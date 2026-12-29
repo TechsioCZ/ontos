@@ -2211,6 +2211,8 @@ it.live('counts only families with a single eligible leaf covering all remaining
       id,
       localized: { en: { name: 'Screw' } },
       name: id,
+      // The base fixture says 'nerez A2'. Only leaves may supply the alloy in this test.
+      parameters: [{ label: 'Materiál', unit: '', value: 'nerez' }],
       sku: id,
       variants: [
         {
@@ -2227,6 +2229,9 @@ it.live('counts only families with a single eligible leaf covering all remaining
   });
   return withMerchandise(state, (fixture) =>
     Effect.gen(function* technicalSearchPage() {
+      // Both families match the shared parent material, but the split family has A2 only on 5 × 20.
+      expect(yield* idsOf(fixture, { q: 'screw nerez 5x10' })).toEqual(['split', 'together']);
+      expect(yield* idsOf(fixture, { q: '5x10 A4' })).toEqual(['split']);
       for (const size of ['5x10', '5 × 10', '5 x 10', '5×10']) {
         const q = `screw DIN7997 ${size} A2 skrutka iso123 csn456`;
         const page = yield* catalogPage(fixture, { fields: 'card', pageSize: 1, q });
