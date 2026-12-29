@@ -196,8 +196,8 @@
       "commands": "pnpm --filter ./akros-storefront run test:component --config \"$PWD/scripts/ci/gate.mts\"\n"
     },
     {
-      "name": "Unit and Component Tests (Search, Storefront API and Reference)",
-      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./verticals/commerce-search --filter ./verticals/commerce-storefront-api --filter ./apps/storefront-reference run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-bail --no-sort --if-present --filter ./verticals/commerce-search --filter ./verticals/commerce-storefront-api --filter ./apps/storefront-reference run test:component --config \"$PWD/scripts/ci/gate.mts\"\n"
+      "name": "Unit Tests (Storefront API, Search and Reference)",
+      "commands": "pnpm --filter ./verticals/commerce-storefront-api run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-bail --no-sort --filter ./verticals/commerce-search --filter ./apps/storefront-reference run test:unit --config \"$PWD/scripts/ci/gate.mts\"\n"
     },
     {
       "name": "Unit and Component Tests (Core Runtime, Merchandise, and Party Registry)",

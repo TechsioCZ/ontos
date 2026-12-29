@@ -445,8 +445,9 @@ it("renders a caption without treating an asset identity as a file grant", async
     transcript: words("Přepis"),
     type: "mediaPlacement",
   });
-  const media = within(within(article).getByRole("figure"));
-  expect(media.getByText("Obrázek 1", { selector: "figcaption" })).toBeTruthy();
+  const figure = within(article).getByRole("figure");
+  expect(figure.querySelector("figcaption")?.textContent).toBe("Obrázek 1");
+  const media = within(figure);
   expect(media.getByText("Médium není dostupné. Šroub")).toBeTruthy();
   expect(media.getByText("Detail")).toBeTruthy();
   expect(media.getByText("Přepis")).toBeTruthy();
