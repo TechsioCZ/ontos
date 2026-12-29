@@ -1341,8 +1341,8 @@ const HEALING_INTERVAL = Duration.minutes(1);
 const HEALING_BACKOFF_CAP = Duration.minutes(15);
 
 /** The inputs of one host's credential healing. */
-export interface ModuleCredentialHealingInput<Requirements> {
-  readonly activeProviderKeyIds: Effect.Effect<ReadonlySet<string>, unknown, Requirements>;
+export interface ModuleCredentialHealingInput<Requirements, ReadError> {
+  readonly activeProviderKeyIds: Effect.Effect<ReadonlySet<string>, ReadError, Requirements>;
   readonly callers: readonly string[];
   readonly held: Ref.Ref<ProvisioningOutput>;
   readonly holders: Effect.Effect<readonly Pick<CredentialHolder, 'handOver'>[]>;
@@ -1367,7 +1367,8 @@ export interface ModuleCredentialHealingInput<Requirements> {
  */
 export const healModuleCredentialsOnce = Effect.fn('AppHost.healModuleCredentialsOnce')(function* healOnce<
   Requirements,
->(input: ModuleCredentialHealingInput<Requirements>, streaks: Ref.Ref<ModuleCredentialHealingStreaks>) {
+  ReadError,
+>(input: ModuleCredentialHealingInput<Requirements, ReadError>, streaks: Ref.Ref<ModuleCredentialHealingStreaks>) {
   const active = yield* input.activeProviderKeyIds.pipe(Effect.option);
   const before = yield* Ref.getAndUpdate(streaks, (counted) => ({
     ...counted,
@@ -1438,7 +1439,9 @@ export const healModuleCredentialsOnce = Effect.fn('AppHost.healModuleCredential
  * Keeps this host's callers holding live module credentials, in the background, for as long as it serves: one
  * healing step a minute, backing off (up to a quarter hour) while a pass keeps failing.
  */
-export const healModuleCredentials = <Requirements,>(input: ModuleCredentialHealingInput<Requirements>) =>
+export const healModuleCredentials = <Requirements, ReadError>(
+  input: ModuleCredentialHealingInput<Requirements, ReadError>,
+) =>
   Effect.gen(function* healCredentials() {
     let backoff = HEALING_INTERVAL;
     const streaks = yield* Ref.make<ModuleCredentialHealingStreaks>({ revocations: 0, unreadable: 0 });
@@ -2078,10 +2081,13 @@ const forwardDuringDrain = Effect.fn('AppHost.forwardDuringDrain')(function* for
 /** Methods a host may send again: they ask for a representation and change nothing. */
 const SAFE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD']);
 
+const discardResponseStream = <Failure,>({ stream }: { readonly stream: Stream.Stream<Uint8Array, Failure> }) =>
+  Stream.runDrain(stream).pipe(Effect.timeout('2 seconds'), Effect.ignore);
+
 /** Reads and drops an answer that will not be sent (a refusal's short body), bounded so it can never hold a request. */
 const discardBody = (response: HttpServerResponse.HttpServerResponse) =>
   Match.value(response.body).pipe(
-    Match.tag('Stream', ({ stream }) => Stream.runDrain(stream).pipe(Effect.timeout('2 seconds'), Effect.ignore)),
+    Match.tag('Stream', discardResponseStream),
     Match.orElse(() => Effect.void),
   );
 
@@ -3241,23 +3247,28 @@ export const stopSignal = Effect.callback<string>((resume) => {
 
 if (import.meta.main) {
   // Supply discovery lazily: the host runs it only with the demo fixtures and keeps its database scope private.
-  const program = readSymmyDemoCustomerEnvironment.pipe(
-    Effect.provide(SymmyDemoCustomerDiscoveryLive),
+  const discoverCustomers = Layer.build(SymmyDemoCustomerDiscoveryLive).pipe(
+    Effect.flatMap((context) => Effect.provideContext(readSymmyDemoCustomerEnvironment, context)),
+    Effect.scoped,
     Effect.mapError(customerDiscoveryHostError),
-    runAppHost,
+  );
+  const program = runAppHost(discoverCustomers).pipe(
     Effect.scoped,
     Effect.raceFirst(stopSignal),
-    Effect.provide(NodeHttpServer.layer(withKeepAlive(createServer), { host: '127.0.0.1', port: CONTROL_PORT })),
-    Effect.provide(ReleaseAccessRuntimeLive),
-    Effect.provide(Layer.merge(HostRefusalsLive, SupersedeDrainsLive)),
+    Layer.effectDiscard,
+    Layer.provide(NodeHttpServer.layer(withKeepAlive(createServer), { host: '127.0.0.1', port: CONTROL_PORT })),
+    Layer.provide(ReleaseAccessRuntimeLive),
+    Layer.provide(Layer.merge(HostRefusalsLive, SupersedeDrainsLive)),
     // Every authority transition re-observes legacy owner completion, as the operator publisher does.
-    Effect.provide(
+    Layer.provide(
       Layer.merge(ApplicationCompositionAuthorityAdminDatabaseLive, ApplicationCompositionLegacyOwnersLive),
     ),
-    Effect.provide(Layer.succeed(DatabaseIdentityEnrollmentContext, APP_DATABASE_IDENTITY_ENROLLMENT)),
-    Effect.provide(FetchHttpClient.layer),
-    Effect.provide(NodeServices.layer),
-    Effect.provide(ProcessDatabasePoolsLive),
+    Layer.provide(Layer.succeed(DatabaseIdentityEnrollmentContext, APP_DATABASE_IDENTITY_ENROLLMENT)),
+    Layer.provide(FetchHttpClient.layer),
+    Layer.provide(NodeServices.layer),
+    Layer.provide(ProcessDatabasePoolsLive),
+    Layer.build,
+    Effect.scoped,
     Effect.provideService(UrlParams.CurrentRedactedNames, authenticationQueryRedactions),
     Effect.tapCause((cause) => Console.error(formatAppHostStop(cause))),
   );

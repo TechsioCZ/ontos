@@ -256,8 +256,7 @@ if (import.meta.main) {
   const result = await Effect.runPromiseExit(
     Command.run(command, { version: '1.0.0' }).pipe(
       // Operator processes own their database pool registry like every Node host (Core pools are host-scoped).
-      Effect.provide(ProcessDatabasePoolsLive),
-      Effect.provide(NodeServices.layer),
+      Effect.provide(Layer.merge(NodeServices.layer, ProcessDatabasePoolsLive)),
     ),
   );
   process.exitCode = Exit.isFailure(result) ? 1 : 0;

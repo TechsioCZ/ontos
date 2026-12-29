@@ -499,6 +499,13 @@ const command = Command.make(
       }
       return yield* Effect.void;
     }),
+).pipe(
+  Command.provide(
+    ActiveApplicationCompositionConfigLive.pipe(
+      Layer.provide(ActiveApplicationCompositionSourceLive),
+      Layer.provide(FetchHttpClient.layer),
+    ),
+  ),
 );
 
 const isPublishFailure = Schema.is(AccessCatalogPublishError);
@@ -510,12 +517,6 @@ if (isMain) {
       // A refusal prints its reason alone, never the stack of a failure the operator can act on.
       Effect.tapError((error) =>
         Console.error(`Access catalog publication failed: ${isPublishFailure(error) ? error.reason : String(error)}`),
-      ),
-      Effect.provide(
-        ActiveApplicationCompositionConfigLive.pipe(
-          Layer.provide(ActiveApplicationCompositionSourceLive),
-          Layer.provide(FetchHttpClient.layer),
-        ),
       ),
       Effect.provide(Layer.mergeAll(nodeServicesLayer, secureRandomLayer)),
     ),

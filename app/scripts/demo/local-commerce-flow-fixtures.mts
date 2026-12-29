@@ -7,7 +7,7 @@ import {
   RegisterIntegrationWorkloadsResponseSchema,
 } from '../../apps/shell-super-app/shared/browser-api.ts';
 import { NodeServices } from '@effect/platform-node';
-import { Config, Console, Effect, Exit, FileSystem, Redacted, Result, Schema } from 'effect';
+import { Config, Console, Effect, Exit, FileSystem, Layer, Redacted, Result, Schema } from 'effect';
 import { FetchHttpClient, HttpClientResponse } from 'effect/http';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
@@ -516,10 +516,9 @@ if (import.meta.main) {
   const exit = await Effect.runPromiseExit(
     seedLocalCommerceFlow.pipe(
       Effect.scoped,
-      Effect.provide(FetchHttpClient.layer),
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: 'error' }),
-      Effect.provide(NodeServices.layer),
       Effect.tapError((failure) => Console.error(Schema.is(DemoSeedError)(failure) ? failure.reason : String(failure))),
+      Effect.provide(Layer.merge(NodeServices.layer, FetchHttpClient.layer)),
     ),
   );
   process.exitCode = Exit.isFailure(exit) ? 1 : 0;

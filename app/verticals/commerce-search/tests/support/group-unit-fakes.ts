@@ -26,9 +26,9 @@ export const catalogOf = (inventory: Map<string, OwnerCategory>, answers: unknow
     });
   const owners: GroupOwnerReads = {
     categoryChanges: (afterEpoch, _edgesAfter, limit) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
         reads.push(`changes:${afterEpoch}:${String(limit)}`);
-        return Schema.decodeUnknownSync(PublicCategoryChangesRowSchema)(answers.shift());
+        return Schema.decodeUnknownEffect(PublicCategoryChangesRowSchema)(answers.shift()).pipe(Effect.orDie);
       }),
     categoryDocuments: (_locale, page, limit) =>
       Effect.sync(() => {

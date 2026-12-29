@@ -1297,6 +1297,26 @@ const cartCommand = (text: string, init: Node | null | undefined) => {
       : init;
   return sourceCall(text, command, 'runCommand');
 };
+const registeredEffects = (text: string, suite: Node | undefined) => {
+  if (
+    suite?.type !== 'ArrowFunctionExpression' ||
+    suite.params[0]?.type !== 'Identifier' ||
+    suite.params[0].name !== 'suite' ||
+    suite.body.type !== 'BlockStatement'
+  ) {
+    return [];
+  }
+  return suite.body.body.flatMap((test) => {
+    if (test.type !== 'ExpressionStatement') {
+      return [];
+    }
+    const run = sourceCall(text, test.expression, 'suite.effect')?.arguments[1];
+    if (run?.type !== 'ArrowFunctionExpression') {
+      return [];
+    }
+    return [run];
+  });
+};
 const cartSource = (file: string, readInput: typeof read) => {
   const text = readInput(file);
   const source = parseSync(file, text);
@@ -1304,6 +1324,7 @@ const cartSource = (file: string, readInput: typeof read) => {
   const calls = new Set<string>();
   const launches = new Map<string, string>();
   let runsExecution = false;
+  let registersJourney = false;
   new Visitor({
     BlockStatement({ body }) {
       const binding = body.at(-2);
@@ -1330,6 +1351,19 @@ const cartSource = (file: string, readInput: typeof read) => {
     },
     CallExpression(node) {
       calls.add(text.slice(node.start, node.end));
+      const layer = sourceCall(text, node.callee, 'it.layer');
+      if (
+        layer &&
+        !node.optional &&
+        text
+          .slice(layer.start, layer.end)
+          .startsWith('it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer),') &&
+        text.slice(layer.start, layer.end).includes('excludeTestServices: true')
+      ) {
+        registersJourney ||= registeredEffects(text, node.arguments[1]).some(
+          (run) => run.body.type === 'Identifier' && run.body.name === 'journeyRun',
+        );
+      }
     },
     FunctionExpression(node) {
       if (node.id?.name === 'factsOfRun') {
@@ -1345,7 +1379,7 @@ const cartSource = (file: string, readInput: typeof read) => {
   for (const comment of source.comments.toReversed()) {
     code = code.slice(0, comment.start) + code.slice(comment.end);
   }
-  return { calls, code, launches, runsExecution };
+  return { calls, code, launches, registersJourney, runsExecution };
 };
 const marketJourneys = 'journeys-market';
 const buyerJourneys = 'journeys-buyer';
@@ -1421,8 +1455,7 @@ const cartDeploymentRuns = (setup: ReturnType<typeof cartSource>, driver: string
   setup.code.includes(`from './storefront-acceptance/cart/browser-${module}.ts'`) &&
   setup.calls.has(driver) &&
   setup.code.includes(`yield* ${driver}`) &&
-  [...setup.calls].some((call) => call.startsWith('it.layer(accessAdminTemplateLayer,')) &&
-  [...setup.calls].some((call) => call.startsWith('suite.effect(') && call.includes('() => journeyRun'));
+  setup.registersJourney;
 
 // Two pairs of deployments share setup, not the journeys they drive. Trace each collected entry through
 // the suite registration and its world to a concrete Playwright title in that lane.
@@ -1603,20 +1636,10 @@ const runsHandoffRestart = (host: string, statement: Node) => {
   if (statement.type !== 'ExpressionStatement') {
     return false;
   }
-  const suite = sourceCall(host, statement.expression, 'describe')?.arguments[1];
-  if (suite?.type !== 'ArrowFunctionExpression' || suite.body.type !== 'BlockStatement') {
-    return false;
-  }
-  return suite.body.body.some((test) => {
-    if (test.type !== 'ExpressionStatement') {
-      return false;
-    }
-    const run = sourceCall(host, test.expression, 'it.live')?.arguments[1];
-    if (run?.type !== 'ArrowFunctionExpression') {
-      return false;
-    }
-    const scenario = sourceCall(host, run.body, 'scenario');
-    const program = sourceCall(host, scenario?.arguments[0], 'Effect.gen');
+  const suite = sourceCall(host, statement.expression, 'it.layer(nativePlatform, { excludeTestServices: true })')
+    ?.arguments[1];
+  return registeredEffects(host, suite).some((run) => {
+    const program = sourceCall(host, run.body, 'Effect.gen');
     return (
       yieldedCalls(program?.arguments[0]).filter(
         (call) => host.slice(call.start, call.end) === 'workerStep(tenantId, intentId)',
@@ -1649,7 +1672,7 @@ const launchesHandoffWorker = (host: string, worker: string) => {
   return (
     source.errors.length === 0 &&
     !declaresTests(worker, handoffWorker) &&
-    importsBinding(source, 'effect-rstest', 'describe') &&
+    importsBinding(source, '../support/persistence.fixture.ts', 'nativePlatform') &&
     importsBinding(source, 'effect-rstest', 'it') &&
     importsBinding(source, 'effect', 'Effect') &&
     importsBinding(source, 'effect/process', 'ChildProcess') &&
@@ -2172,10 +2195,11 @@ it('credits the handoff worker only through the collected process launch', () =>
     missingExecutableTests([handoffWorker], new Set(collected), (file) => (file === handoffHost ? parent : worker));
   expect(missing(host, child)).toEqual([]);
   expect(missing(host, child, [])).toEqual([handoffWorker]);
-  const disabled = host.replace(/it\.live\((?=\s*'after a worker dies mid-call)/u, 'it.skip(');
+  const disabled = host.replace(/suite\.effect\((?=\s*'after a worker dies mid-call)/u, 'suite.effect.skip(');
   expect(disabled).not.toBe(host);
   expect(missing(disabled, child)).toEqual([handoffWorker]);
-  expect(missing(host.replace('describe(', 'describe.skip('), child)).toEqual([handoffWorker]);
+  expect(missing(host.replace('it.layer(', 'it.layer.skip('), child)).toEqual([handoffWorker]);
+  expect(missing(host.replace('(suite) =>', '(unused) =>'), child)).toEqual([handoffWorker]);
   const disconnected = host.replace('const workerStep =', 'const unused =');
   expect(missing(disconnected, child)).toEqual([handoffWorker]);
   expect(
@@ -2257,10 +2281,11 @@ it('credits each Cart browser spec only to the deployment that drives it', () =>
       }
     }
     if (suite !== undefined) {
-      expect(
-        collect(`${cartRoot}/tests/support/commerce-storefront-cart-${suite}-suite.ts`, 'yield* run', 'yield* other'),
-        host,
-      ).toEqual(new Set());
+      const setup = `${cartRoot}/tests/support/commerce-storefront-cart-${suite}-suite.ts`;
+      expect(collect(setup, 'yield* run', 'yield* other'), host).toEqual(new Set());
+      expect(collect(setup, 'it.layer(', 'it.layer.skip('), host).toEqual(new Set());
+      expect(collect(setup, 'suite.effect(', 'suite.effect.skip('), host).toEqual(new Set());
+      expect(collect(setup, '() => journeyRun', '() => other'), host).toEqual(new Set());
     }
   }
 });

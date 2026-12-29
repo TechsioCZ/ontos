@@ -157,14 +157,17 @@ export const confirmLatency = (client: Client) =>
     yield* Effect.forEach(
       misses.filter(({ method }) => !SINGLE_SAMPLE_METHODS.has(method)),
       ({ method }) => {
-        let probe: Effect.Effect<unknown, unknown> = discoverOnce(client);
-        if (method === CALL_TOOL) {
-          probe = timedRequest(
-            client,
-            CALL_TOOL,
-            Effect.tryPromise(async () => await client.callTool({ arguments: {}, name: 'ontos_whoami' })),
-          );
-        }
+        const probe =
+          method === CALL_TOOL
+            ? timedRequest(
+                client,
+                CALL_TOOL,
+                Effect.tryPromise({
+                  catch: (cause) => new McpTransportFailure({ cause }),
+                  try: async () => await client.callTool({ arguments: {}, name: 'ontos_whoami' }),
+                }),
+              ).pipe(Effect.asVoid)
+            : discoverOnce(client).pipe(Effect.asVoid);
         return probe.pipe(
           Effect.andThen(
             Effect.sync((): void => {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { and, count, eq, inArray, isNull, max, or, sql } from 'drizzle-orm';
-import { Config, Console, DateTime, Effect, Schema } from 'effect';
+import { Config, Console, DateTime, Effect, Layer, Schema } from 'effect';
 
 import { CoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
 import {
@@ -302,10 +302,13 @@ if (import.meta.main) {
     readSearchStageState.pipe(
       Effect.flatMap(Schema.encodeEffect(Schema.fromJsonString(StateSchema))),
       Effect.flatMap(Console.log),
-      Effect.provide(ApplicationCompositionAuthorityAdminDatabaseLive),
       // Operator processes own their database pool registry like every Node host (Core pools are host-scoped).
-      Effect.provide(ProcessDatabasePoolsLive),
-      Effect.provide(NodeServices.layer),
+      Effect.provide(
+        ApplicationCompositionAuthorityAdminDatabaseLive.pipe(
+          Layer.provide(ProcessDatabasePoolsLive),
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
     ),
   );
 }

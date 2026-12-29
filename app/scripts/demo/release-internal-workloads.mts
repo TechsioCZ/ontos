@@ -147,8 +147,7 @@ const command = Command.make('release-internal-workloads', { run: Flag.String('r
 
 if (import.meta.main) {
   NodeRuntime.runMain(
-    Command.run(command, { version: '1.0.0' }).pipe(
-      Effect.provide(ReleaseRuntimeLive),
+    Command.run(command.pipe(Command.provide(ReleaseRuntimeLive)), { version: '1.0.0' }).pipe(
       Effect.onExit((exit) =>
         Exit.isFailure(exit)
           ? Console.error(`${LOG_PREFIX} INTERNAL WORKLOAD REGISTRATION FAILED: ${failureReason(exit.cause)}`)

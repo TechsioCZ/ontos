@@ -53,9 +53,9 @@ export const checkOwnerSnapshot = Effect.fn('MigrationConvergence.checkOwnerSnap
   return yield* Effect.void;
 });
 
-export const runOwnerMigrationConvergence = Effect.fn('MigrationConvergence.owner')(function* run(
+export const runOwnerMigrationConvergence = Effect.fn('MigrationConvergence.owner')(function* run<E = never>(
   owner: typeof OwnerSchema.Type,
-  testOnly: { readonly snapshotReceipt?: Effect.Effect<boolean, unknown, FileSystem.FileSystem> } = {},
+  testOnly: { readonly snapshotReceipt?: Effect.Effect<boolean, E, FileSystem.FileSystem> } = {},
 ) {
   const trace = owner === 'core' && (yield* nativeFixturePhases);
   yield* nativeFixturePhase(trace, 'read-history');

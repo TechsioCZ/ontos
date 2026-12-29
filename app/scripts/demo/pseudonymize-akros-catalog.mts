@@ -4,7 +4,7 @@
 // after a bounded record/time budget so one remote operator call stays below its 300 s limit; rerun to continue.
 import { NodeServices } from '@effect/platform-node';
 import { detectImageMimeType } from '@app/core-runtime/media/image-contract';
-import { Cause, Clock, Config, Console, Effect, Exit, FileSystem, Layer, Match, Option, Schema } from 'effect';
+import { Cause, Clock, Config, Console, Effect, Exit, FileSystem, Match, Option, Schema } from 'effect';
 import type { Types } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { Base64 } from 'effect/encoding';
@@ -1104,7 +1104,7 @@ if (import.meta.main) {
       }),
   );
   const exit = await Effect.runPromiseExit(
-    Command.run(cli, { version: '2.0.0' }).pipe(
+    Command.run(cli.pipe(Command.provide(FetchHttpClient.layer)), { version: '2.0.0' }).pipe(
       Effect.scoped,
       Effect.tapErrorTag('DemoSeedError', (error) => Console.error(error.reason)),
       Effect.tapError((error) =>
@@ -1118,8 +1118,8 @@ if (import.meta.main) {
           `Catalog exit: failure=${Cause.hasFails(cause)}, defect=${Cause.hasDies(cause)}, interrupted=${Cause.hasInterrupts(cause)}.`,
         ),
       ),
-      Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: 'manual' }),
+      Effect.provide(NodeServices.layer),
     ),
   );
   process.exitCode = Exit.isFailure(exit) ? 1 : 0;

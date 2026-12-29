@@ -181,9 +181,10 @@ const verifyApplicationCatalog = (client: PgClient.PgClient, expected: Applicati
 
 // The standard vertical gateway exports a closed layer, never a fire-and-forget CLI.
 // Share the module cache, not the owner's resources: build and close a new scope per invocation.
+type OwnerVerification = Layer.Layer<never, Error | string>;
 const anyLayer = Schema.declare(Layer.isLayer);
 const ownerGateway = Schema.Struct({
-  databaseVerification: Schema.declare<Layer.Layer<never, unknown>>((value): value is Layer.Layer<never, unknown> =>
+  databaseVerification: Schema.declare<OwnerVerification>((value): value is OwnerVerification =>
     Schema.is(anyLayer)(value),
   ),
 });

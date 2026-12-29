@@ -45,9 +45,9 @@ const moduleActor = (appId: string): VerifiedGatewayActor => ({
 const crypto = SecureRandom.make((size) => new Uint8Array(size).fill(7));
 
 const fixture = Effect.fn('OrderConsumptionPreflightTest.fixture')(function* fixture() {
+  yield* TestClock.setTime(Date.parse('2026-11-25T10:00:00.000Z'));
   const snapshot = yield* makeApplicationCompositionSnapshotFixture();
   const compositionRevision = snapshot.composition.revision;
-  yield* TestClock.setTime(Date.parse('2026-11-25T10:00:00.000Z'));
   const now = yield* DateTime.now;
   const ref = (moduleId: string, resourceType: string, resourceId: string) => ({
     moduleId,

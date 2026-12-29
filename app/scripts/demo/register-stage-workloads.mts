@@ -461,9 +461,8 @@ export const stageWorkloadFailureReason = (cause: Cause.Cause<unknown>): string 
 
 if (import.meta.main) {
   const result = await Effect.runPromiseExit(
-    Command.run(command, { version: '1.0.0' }).pipe(
-      // Operator processes own their database pool registry like every Node host (Core pools are host-scoped).
-      Effect.provide(ProcessDatabasePoolsLive),
+    // Operator processes own their database pool registry like every Node host (Core pools are host-scoped).
+    Command.run(command.pipe(Command.provide(ProcessDatabasePoolsLive)), { version: '1.0.0' }).pipe(
       Effect.onExit((exit) =>
         Exit.isFailure(exit)
           ? Console.error(`Workload registration stopped: ${stageWorkloadFailureReason(exit.cause)}`)

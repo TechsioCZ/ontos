@@ -1121,13 +1121,12 @@ export const erpEditorGrantsCommand = Command.make(
 
 if (import.meta.main) {
   NodeRuntime.runMain(
-    Command.run(erpEditorGrantsCommand, { version: '1.0.0' }).pipe(
-      Effect.provide(RuntimeLive),
+    Command.run(erpEditorGrantsCommand.pipe(Command.provide(RuntimeLive)), { version: '1.0.0' }).pipe(
       Effect.scoped,
-      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom)),
       Effect.onExit((exit) =>
         Exit.isFailure(exit) ? Console.error(`${LOG} FAILED: ${Cause.pretty(exit.cause)}`) : Effect.void,
       ),
+      Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom)),
     ),
   );
 }

@@ -368,7 +368,10 @@ const MigratorLive = OwnerMigrationPlannerLive(appDirectory).pipe(
 // Logged after the services are provided, so a service that cannot be built is reported too, not a silent exit 1.
 NodeRuntime.runMain(
   main.pipe(
-    Effect.provide(MigratorLive),
+    Layer.effectDiscard,
+    Layer.provide(MigratorLive),
+    Layer.build,
+    Effect.scoped,
     Effect.tapCause((cause) => Effect.logError(Cause.pretty(cause))),
   ),
   { disableErrorReporting: true },

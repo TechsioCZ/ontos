@@ -17,7 +17,7 @@
  */
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { Config, Console, Effect, Result, Schema } from 'effect';
+import { Config, Console, Effect, Layer, Result, Schema } from 'effect';
 
 import { CoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
 import { resolveDeadOutboxDelivery } from '../../packages/core-runtime/src/outbox/dead-delivery-resolution.ts';
@@ -121,9 +121,11 @@ const program = Effect.gen(function* settleOnBoot() {
 
 if (import.meta.main) {
   NodeRuntime.runMain(
-    program.pipe(
-      Effect.provide(ApplicationCompositionAuthorityAdminDatabaseLive),
-      Effect.provide(NodeServices.layer),
+    Layer.effectDiscard(program).pipe(
+      Layer.provide(ApplicationCompositionAuthorityAdminDatabaseLive),
+      Layer.provide(NodeServices.layer),
+      Layer.build,
+      Effect.scoped,
       Effect.tapError(() => Console.error('[symmy-demo-dead-job-settlement] failed; no job was settled')),
     ),
   );

@@ -140,9 +140,9 @@ const availableRevision = (account: StaffAccount, composition: typeof ShellCompo
     ? Effect.succeed(composition.compositionRevision)
     : Effect.fail(new CapacityTargetError({ reason: `composition of ${account.key} is ${composition.state}` }));
 
-export type RegisterSignOut = (signOut: Effect.Effect<unknown, unknown>) => Effect.Effect<void>;
+export type RegisterSignOut = <A, E>(signOut: Effect.Effect<A, E>) => Effect.Effect<void>;
 
-const closeSession = (failed: Ref.Ref<number>, signOut: Effect.Effect<unknown, unknown>) =>
+const closeSession = <A, E>(failed: Ref.Ref<number>, signOut: Effect.Effect<A, E>) =>
   Effect.gen(function* close() {
     const result = yield* Effect.exit(signOut.pipe(Effect.timeout('10 seconds')));
     if (Exit.isFailure(result)) {

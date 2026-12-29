@@ -46,10 +46,10 @@ const command = Command.make(
 if (import.meta.main) {
   const exit = await Effect.runPromiseExit(
     Command.run(command, { version: '1.0.0' }).pipe(
-      Effect.provide(NodeServices.layer),
       Effect.tapError(() =>
         Console.error('Retail self-service grant migration failed; no credential values are logged'),
       ),
+      Effect.provide(NodeServices.layer),
     ),
   );
   process.exitCode = Exit.isFailure(exit) ? 1 : 0;

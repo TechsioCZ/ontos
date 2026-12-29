@@ -226,18 +226,16 @@ const prepareResolution = (
   snapshot: Effect.Success<ReturnType<typeof makeApplicationCompositionSnapshotFixture>>,
   executor: typeof RetailPartyDetailExecutor.Service,
 ) =>
-  Effect.scoped(
-    Effect.flatMap(Layer.build(partyRegistryRetailPartyResolverFactoryLive), (context) =>
-      Effect.provideContext(
-        preparedRetailPartyResolution.pipe(
-          Effect.provideService(
-            ActiveApplicationCompositionService,
-            makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
-          ),
-          Effect.provideService(RetailPartyDetailExecutor, executor),
+  Effect.flatMap(Layer.build(partyRegistryRetailPartyResolverFactoryLive), (context) =>
+    Effect.provideContext(
+      preparedRetailPartyResolution.pipe(
+        Effect.provideService(
+          ActiveApplicationCompositionService,
+          makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
         ),
-        context,
+        Effect.provideService(RetailPartyDetailExecutor, executor),
       ),
+      context,
     ),
   );
 

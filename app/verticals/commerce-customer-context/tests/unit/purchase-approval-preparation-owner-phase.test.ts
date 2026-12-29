@@ -84,6 +84,7 @@ it('registers SQL-free preparation for every purchase Action that reads another 
 });
 
 const triggerPreparation = Effect.fn('PurchaseApprovalPreparationTest.trigger')(function* triggerPreparation() {
+  yield* TestClock.setTime(Date.parse('2026-11-25T10:00:00.000Z'));
   const snapshot = yield* makeApplicationCompositionSnapshotFixture();
   const compositionRevision = snapshot.composition.revision;
   const scope = trustVerifiedGatewayPrincipalContext(
@@ -106,7 +107,6 @@ const triggerPreparation = Effect.fn('PurchaseApprovalPreparationTest.trigger')(
   if (preflight === undefined) {
     return yield* Effect.die('The trigger Action must register preparation');
   }
-  yield* TestClock.setTime(Date.parse('2026-11-25T10:00:00.000Z'));
   const now = yield* DateTime.now;
   const paths: string[] = [];
   const fakeFetch: typeof fetch = (target, init) => {

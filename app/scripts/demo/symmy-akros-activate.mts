@@ -238,8 +238,7 @@ const command = Command.make(
 
 if (import.meta.main) {
   const result = await Effect.runPromiseExit(
-    Command.run(command, { version: '1.0.0' }).pipe(
-      Effect.provide(ProcessDatabasePoolsLive),
+    Command.run(command.pipe(Command.provide(ProcessDatabasePoolsLive)), { version: '1.0.0' }).pipe(
       Effect.provide(NodeServices.layer),
     ),
   );

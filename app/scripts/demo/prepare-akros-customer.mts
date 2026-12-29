@@ -217,10 +217,8 @@ const command = Command.make(
 
 if (import.meta.main) {
   NodeRuntime.runMain(
-    Command.run(command, { version: '1.0.0' }).pipe(
+    Command.run(command.pipe(Command.provide(FetchHttpClient.layer)), { version: '1.0.0' }).pipe(
       Effect.scoped,
-      Effect.provide(FetchHttpClient.layer),
-      Effect.provide(NodeServices.layer),
       Effect.mapError((cause) =>
         Schema.is(AkrosCustomerPreparationError)(cause) ? cause : failed('akros_customer_operator_unavailable'),
       ),
@@ -231,6 +229,7 @@ if (import.meta.main) {
           step: cause.step,
         }),
       ),
+      Effect.provide(NodeServices.layer),
     ),
     { disableErrorReporting: true },
   );

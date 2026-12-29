@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { NodeServices } from '@effect/platform-node';
-import { Console, Effect, Redacted } from 'effect';
+import { Console, Effect, Layer, Redacted } from 'effect';
 import { Command, Flag } from 'effect/cli';
 
 import { IdentityLifecycle } from '../../apps/shell-super-app/api/auth/identity-lifecycle.ts';
@@ -83,8 +83,7 @@ if (import.meta.main) {
   await Effect.runPromise(
     Command.run(command, { version: '1.0.0' }).pipe(
       // Operator processes own their database pool registry like every Node host (Core pools are host-scoped).
-      Effect.provide(ProcessDatabasePoolsLive),
-      Effect.provide(NodeServices.layer),
+      Effect.provide(Layer.merge(NodeServices.layer, ProcessDatabasePoolsLive)),
     ),
   );
 }

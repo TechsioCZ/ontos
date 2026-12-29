@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 import { expect, test } from '@playwright/test';
 import type { Browser, BrowserContext, Locator, Page, Response } from '@playwright/test';
-import { Result, Schema } from 'effect';
+import { Clock, Result, Schema } from 'effect';
 
 import {
   CartBrowserInputJson,
@@ -45,9 +45,16 @@ const credentialsOf = (who: string) => ({
 const WHO = nodeProcess.env['ONTOS_CART_SIGNIN_WHO'] ?? 'customer';
 const KEEP = nodeProcess.env['ONTOS_CART_SIGNIN_KEEP'] === '1';
 
+let lastSignInAt: number | null = null;
 const record = (id: string, facts: Facts): void => {
+  if (lastSignInAt === null) {
+    throw new Error(`No completed sign-in for ${id}`);
+  }
   mkdirSync(output, { recursive: true });
-  writeFileSync(`${output}/${id}.json`, Schema.encodeSync(FactsJson)(facts));
+  writeFileSync(
+    `${output}/${id}.json`,
+    Schema.encodeSync(FactsJson)({ ...facts, steps: { ...facts.steps, lastSignInAt: String(lastSignInAt) } }),
+  );
 };
 
 /*
@@ -91,6 +98,7 @@ const visitor = async (browser: Browser, storageState?: Awaited<ReturnType<Brows
 const signIn = async (page: Page, who: string, returnTo: string) => {
   try {
     await signInThroughPage(page, credentialsOf(who), returnTo);
+    lastSignInAt = Clock.Clock.defaultValue().currentTimeMillisUnsafe();
   } catch (error) {
     const said = await screenText(page);
     throw new Error(`the sign-in of ${who} was not accepted; the page says: ${said}`, { cause: error });
@@ -150,6 +158,7 @@ const finish = async (context: BrowserContext) => {
 };
 
 test.afterEach(async () => {
+  lastSignInAt = null;
   await Promise.all(opened.splice(0).map(finish));
 });
 

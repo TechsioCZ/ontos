@@ -101,9 +101,9 @@ const command = Command.make(
 );
 if (import.meta.main) {
   NodeRuntime.runMain(
-    Command.run(command, { version: '1.0.0' }).pipe(
-      Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
+    Command.run(command.pipe(Command.provide(FetchHttpClient.layer)), { version: '1.0.0' }).pipe(
       Effect.scoped,
+      Effect.provide(NodeServices.layer),
     ),
   );
 }

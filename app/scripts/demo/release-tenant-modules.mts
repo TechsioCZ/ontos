@@ -155,8 +155,10 @@ if (import.meta.main) {
         );
   });
   NodeRuntime.runMain(
-    program.pipe(
-      Effect.provide(ReleaseRuntimeLive),
+    Layer.effectDiscard(program).pipe(
+      Layer.provide(ReleaseRuntimeLive),
+      Layer.build,
+      Effect.scoped,
       // `onExit`, not `tapCause`: it also runs when a signal interrupts the run, so a stop is never silent.
       Effect.onExit((exit) =>
         Exit.isFailure(exit)

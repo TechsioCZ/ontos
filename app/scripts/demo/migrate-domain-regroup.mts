@@ -574,16 +574,16 @@ const command = Command.make(
   ({ backup, ...options }) => migrateDomainRegroup({ ...options, backup: Option.getOrUndefined(backup) }),
 );
 if (import.meta.main) {
-  const RuntimeLive = Layer.mergeAll(admin, NodeServices.layer).pipe(Layer.provide(ConfigurationLive));
+  const RuntimeLive = admin.pipe(Layer.provide(ConfigurationLive));
   NodeRuntime.runMain(
-    Command.run(command, { version: '1.0.0' }).pipe(
-      Effect.provide(RuntimeLive),
+    Command.run(command.pipe(Command.provide(RuntimeLive)), { version: '1.0.0' }).pipe(
       Effect.scoped,
       Effect.tapError((failure) =>
         Console.error(
           `domain regroup migration failed: ${Schema.is(MigrationFailure)(failure) ? failure.reason : String(failure)}`,
         ),
       ),
+      Effect.provide(NodeServices.layer),
     ),
   );
 }

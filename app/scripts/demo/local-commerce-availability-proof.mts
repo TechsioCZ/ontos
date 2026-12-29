@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { NodeServices } from '@effect/platform-node';
-import { Config, Console, Effect, Exit, Schema } from 'effect';
+import { Config, Console, Effect, Exit, Layer, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
 import {
@@ -146,10 +146,9 @@ if (import.meta.main) {
   const exit = await Effect.runPromiseExit(
     program.pipe(
       Effect.scoped,
-      Effect.provide(FetchHttpClient.layer),
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: 'error' }),
-      Effect.provide(NodeServices.layer),
       Effect.tapError((error) => Console.error(Schema.is(DemoSeedError)(error) ? error.reason : String(error))),
+      Effect.provide(Layer.merge(NodeServices.layer, FetchHttpClient.layer)),
     ),
   );
   process.exitCode = Exit.isFailure(exit) ? 1 : 0;

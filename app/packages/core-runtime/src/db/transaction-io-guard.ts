@@ -1,4 +1,3 @@
-import { isEffect } from 'effect/Effect';
 import type { PgClient } from '@effect/sql-pg';
 import type { SqlError } from 'effect/sql/SqlError';
 import { Context, Data, Effect, Option, Predicate, Schema, flow } from 'effect';
@@ -191,8 +190,10 @@ export const declaredEvidenceCallInsideTransaction =
     );
 
 /** Native statements store the scoped SQL checkout on their private acquirer field. */
-const StatementAcquirerSchema = Schema.declare<Acquirer>((value): value is Acquirer => isEffect(value));
-const isStatementAcquirer = Schema.is(StatementAcquirerSchema);
+const NativeEffectSchema = Schema.declare(Effect.isEffect);
+const isStatementAcquirer = Schema.is(
+  Schema.declare<Acquirer>((value): value is Acquirer => Schema.is(NativeEffectSchema)(value)),
+);
 
 /** A statement that borrows its connection (no scoped lease) when it runs outside a transaction. */
 const BorrowingStatementSchema = Schema.Struct({

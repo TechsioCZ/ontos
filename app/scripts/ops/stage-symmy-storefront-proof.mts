@@ -2,7 +2,7 @@
 /** Public, read-only acceptance. Importing this module performs no I/O; it never creates records or accepts secrets. */
 import { createRequire } from 'node:module';
 import { NodeServices } from '@effect/platform-node';
-import { Config, ConfigProvider, Console, Effect, Option, Predicate, Ref, Result, Schema, Stdio } from 'effect';
+import { Config, ConfigProvider, Console, Effect, Layer, Option, Predicate, Ref, Result, Schema, Stdio } from 'effect';
 import { CliConfig, Command, Flag, GlobalFlag } from 'effect/cli';
 
 const slug = Schema.String.check(Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u), Schema.isMaxLength(200));
@@ -435,43 +435,47 @@ const proofCommand = command.pipe(
   ),
 );
 if (import.meta.main) {
+  const run = Effect.gen(function* runCommand() {
+    const stdio = yield* Stdio.Stdio;
+    const args = yield* stdio.args;
+    const informationRequest =
+      args.length === 1 && /^(?:--(?:no-)?(?:help|version)|-[hvV])(?:=.*)?$/u.test(args[0] ?? '');
+    const proofOptions = new Set([
+      '--category-slug',
+      '--gallery-url',
+      '--locale',
+      '--origin',
+      '--product-id',
+      '--product-slug',
+      '--sku',
+      '--timeout-ms',
+    ]);
+    // Scan every token, including value slots. Only proof-owned flags may accompany a proof;
+    // this also rejects built-ins added by future Effect CLI versions before action dispatch.
+    if (
+      !informationRequest &&
+      args.some((arg) => arg.startsWith('-') && !proofOptions.has(arg.split('=', 1)[0] ?? ''))
+    ) {
+      return yield* fail('configuration', 'invalid-input');
+    }
+    return yield* Command.runWith(proofCommand, { renderErrors: false, version: '1.0.0' })(args);
+  }).pipe(
+    Effect.matchEffect({
+      onFailure: (error) => {
+        const message = Schema.is(Schema.instanceOf(SymmyStorefrontProofFailure))(error)
+          ? `${error.stage}:${error.reason}`
+          : 'configuration:invalid-input';
+        return Console.error(`FAIL storefront-proof:${message}`).pipe(Effect.as(false));
+      },
+      onSuccess: () => Effect.succeed(true),
+    }),
+  );
   const successful = await Effect.runPromise(
-    Effect.gen(function* runCommand() {
-      const stdio = yield* Stdio.Stdio;
-      const args = yield* stdio.args;
-      const informationRequest =
-        args.length === 1 && /^(?:--(?:no-)?(?:help|version)|-[hvV])(?:=.*)?$/u.test(args[0] ?? '');
-      const proofOptions = new Set([
-        '--category-slug',
-        '--gallery-url',
-        '--locale',
-        '--origin',
-        '--product-id',
-        '--product-slug',
-        '--sku',
-        '--timeout-ms',
-      ]);
-      // Scan every token, including value slots. Only proof-owned flags may accompany a proof;
-      // this also rejects built-ins added by future Effect CLI versions before action dispatch.
-      if (
-        !informationRequest &&
-        args.some((arg) => arg.startsWith('-') && !proofOptions.has(arg.split('=', 1)[0] ?? ''))
-      ) {
-        return yield* fail('configuration', 'invalid-input');
-      }
-      return yield* Command.runWith(proofCommand, { renderErrors: false, version: '1.0.0' })(args);
-    }).pipe(
-      Effect.matchEffect({
-        onFailure: (error) => {
-          const message = Schema.is(Schema.instanceOf(SymmyStorefrontProofFailure))(error)
-            ? `${error.stage}:${error.reason}`
-            : 'configuration:invalid-input';
-          return Console.error(`FAIL storefront-proof:${message}`).pipe(Effect.as(false));
-        },
-        onSuccess: () => Effect.succeed(true),
-      }),
-      Effect.provide(NodeServices.layer),
-      Effect.provide(SymmyStorefrontProofCliLayer),
+    NodeServices.layer.pipe(
+      Layer.provideMerge(SymmyStorefrontProofCliLayer),
+      Layer.build,
+      Effect.flatMap((context) => Effect.provideContext(run, context)),
+      Effect.scoped,
       Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ preserveEmptyStrings: true })),
     ),
   );

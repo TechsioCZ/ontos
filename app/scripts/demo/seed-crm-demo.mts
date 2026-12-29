@@ -1,5 +1,5 @@
 import { NodeServices } from '@effect/platform-node';
-import { Config, ConfigProvider, Console, DateTime, Effect, Exit, Layer, Redacted, Schema } from 'effect';
+import { Config, ConfigProvider, Console, DateTime, Effect, Exit, Redacted, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { FetchHttpClient } from 'effect/http';
 import { fileURLToPath } from 'node:url';
@@ -271,13 +271,13 @@ if (import.meta.main) {
     ({ apply }) => main(apply),
   ).pipe(Command.withDescription('Seed the local CRM, sales pipeline and Activities demo through the owner Actions.'));
   const exit = await Effect.runPromiseExit(
-    Command.run(command, { version: '1.0.0' }).pipe(
+    Command.run(command.pipe(Command.provide(FetchHttpClient.layer)), { version: '1.0.0' }).pipe(
       Effect.scoped,
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: 'error' }),
-      Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
       Effect.tapError((failure) =>
         Console.error(Schema.is(DemoSeedError)(failure) ? failure.reason : `CRM demo seed failed (${failure._tag}).`),
       ),
+      Effect.provide(NodeServices.layer),
     ),
   );
   process.exitCode = Exit.isFailure(exit) ? 1 : 0;

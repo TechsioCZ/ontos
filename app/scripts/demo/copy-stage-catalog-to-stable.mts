@@ -20,7 +20,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Duration, Effect, Redacted, Result, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
-import { connectSeedClient } from './seed-client.mts';
+import { connectSeedClient, type SeedClient } from './seed-client.mts';
 import { MediaRequestSchema, MediaResponseSchema } from '../../verticals/merchandise/shared/apis/media.ts';
 import { RecordsRequestSchema } from '../../verticals/merchandise/shared/apis/records.ts';
 import {
@@ -105,8 +105,11 @@ const transient = (e) =>
   /HTTP 409|HTTP 50\d|TransportError|Transport error|fetch failed|timed out|Timeout|HTTP 429/u.test(reasonOf(e));
 
 // A client that reconnects after a release change or a transport failure.
-const makeClient = (label, connect) => {
-  let current;
+type WriteResultSchema = Schema.Constraint & {
+  readonly Encoded: { readonly revision: number; readonly image?: string; readonly entityIds?: readonly string[] };
+};
+const makeClient = <E, R>(label: string, connect: () => Effect.Effect<SeedClient, E, R>) => {
+  let current: SeedClient | undefined;
   const ensure = Effect.suspend(() =>
     current
       ? Effect.succeed(current)
@@ -118,7 +121,7 @@ const makeClient = (label, connect) => {
           ),
         ),
   );
-  const run = (f, write = false) =>
+  const run = <A, Error, Services>(f: (client: SeedClient) => Effect.Effect<A, Error, Services>, write = false) =>
     Effect.gen(function* run() {
       for (let attempt = 1; ; attempt += 1) {
         const r = yield* ensure.pipe(Effect.flatMap(f), Effect.result);
@@ -139,10 +142,14 @@ const makeClient = (label, connect) => {
       }
     });
   return {
-    call: (path, schema, payload, result = ApplyCommandResultSchema) =>
-      run((c) => c.call('merchandise', path, enc(schema), payload, enc(result), true), true),
+    call: (
+      path: string,
+      schema: Schema.Constraint,
+      payload: unknown,
+      result: WriteResultSchema = ApplyCommandResultSchema,
+    ) => run((c) => c.call('merchandise', path, enc(schema), payload, enc(result), true), true),
     // A product photo through governed staff media: also a variant's own upload and a library photo.
-    media: (productId, image) =>
+    media: (productId: string, image: string) =>
       run((c) =>
         c.call(
           'merchandise',
@@ -152,7 +159,7 @@ const makeClient = (label, connect) => {
           enc(MediaResponseSchema),
         ),
       ),
-    read: (view) =>
+    read: (view: NonNullable<(typeof RecordsRequestSchema.Encoded)['view']>) =>
       run((c) =>
         // The stable release may lag the repo, so its reads are not held to this checkout's response schema.
         c.call('merchandise', '/reads/records', enc(RecordsRequestSchema), { view }, Schema.Unknown),
@@ -174,7 +181,8 @@ const stageClient = (email) =>
       ),
     ),
   );
-const dump = (client, file) =>
+type CatalogClient = ReturnType<typeof stageClient>;
+const dump = (client: CatalogClient, file: string) =>
   Effect.gen(function* dump() {
     const lines = existsSync(file) ? readFileSync(file, 'utf-8').split('\n').filter(Boolean) : [];
     let offset = lines.length;
@@ -195,7 +203,7 @@ const dump = (client, file) =>
       .map((l) => JSON.parse(l));
   });
 // Every product of a tenant, with variant records (stock on hand per variant), by SKU.
-const listAll = (client, summary = false) =>
+const listAll = (client: CatalogClient, summary = false) =>
   Effect.gen(function* listAll() {
     const all = new Map();
     let revision = 0;
@@ -489,7 +497,12 @@ const program = Effect.gen(function* program() {
     }
     let { revision } = yield* target.read({ limit: 0, summary: true });
     // One write; a stale revision (another writer) is refused unapplied, so a fresh one may retry.
-    const writeCall = (path, schema, command, result = ApplyCommandResultSchema) =>
+    const writeCall = (
+      path: string,
+      schema: Schema.Constraint,
+      command: unknown,
+      result: WriteResultSchema = ApplyCommandResultSchema,
+    ) =>
       Effect.gen(function* writeCall() {
         for (let attempt = 1; ; attempt += 1) {
           const r = yield* target

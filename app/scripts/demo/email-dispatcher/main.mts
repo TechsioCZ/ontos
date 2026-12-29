@@ -78,11 +78,15 @@ const program = Effect.gen(function* runLocalDispatcher() {
     );
     yield* Effect.sleep(intervalMs);
   }
-}).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+});
 
 if (import.meta.main) {
   const exit = await Effect.runPromiseExit(
-    program.pipe(Effect.tapCause(() => Console.error('[email] dispatcher failed to start'))),
+    program.pipe(
+      Effect.scoped,
+      Effect.tapCause(() => Console.error('[email] dispatcher failed to start')),
+      Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+    ),
   );
   if (Exit.isFailure(exit)) {
     process.exitCode = 1;

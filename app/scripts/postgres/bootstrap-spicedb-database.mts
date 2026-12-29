@@ -2,7 +2,7 @@
 
 import { NodeFileSystem } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { Config, ConfigProvider, Console, Effect, Exit, Match, Redacted, Schema } from 'effect';
+import { Config, ConfigProvider, Console, Effect, Exit, Layer, Match, Redacted, Schema } from 'effect';
 import type { FileSystem } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
@@ -121,7 +121,7 @@ export const bootstrapSpiceDatabase = Effect.gen(function* mainEffect() {
 
 if (import.meta.main) {
   const exit = await Effect.runPromiseExit(
-    bootstrapSpiceDatabase.pipe(Effect.provide(NodeFileSystem.layer), Effect.provide(Reactivity.layer)),
+    bootstrapSpiceDatabase.pipe(Effect.provide(Layer.mergeAll(NodeFileSystem.layer, Reactivity.layer))),
   );
   process.exitCode = Exit.isFailure(exit) ? 1 : 0;
 }

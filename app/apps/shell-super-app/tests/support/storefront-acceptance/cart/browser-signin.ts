@@ -616,8 +616,7 @@ export const runSignInJourneys = Effect.fn('CartBrowser.signInJourneys')(functio
       yield* Effect.logInfo('Cart sign-in journey finished', { id, ms, outcome: verdict.outcome });
     });
 
-  // Enrollment signed this customer in once to resume the verified account. Count it conservatively
-  // from now, just as each spec's sign-ins are counted from the end of the spec.
+  // Enrollment resumed the verified account before this point. Only the browser specs report the exact time.
   const signIns = {
     customer: { count: 1, lastAt: yield* Clock.currentTimeMillis },
     other: { count: 0, lastAt: 0 },
@@ -626,7 +625,8 @@ export const runSignInJourneys = Effect.fn('CartBrowser.signInJourneys')(functio
   const run: Run = (id, environment = {}, who = 'customer') =>
     Effect.gen(function* runSpec() {
       // One Chromium project, no retries. Each form submission spends one portal sign-in.
-      const { count, waitMillis } = planSignInSpec(signIns[who], id, yield* Clock.currentTimeMillis);
+      const started = yield* Clock.currentTimeMillis;
+      const { count, waitMillis } = planSignInSpec(signIns[who], id, started);
       if (waitMillis > 0) {
         yield* Effect.sleep(waitMillis);
       }
@@ -655,7 +655,16 @@ export const runSignInJourneys = Effect.fn('CartBrowser.signInJourneys')(functio
           }),
         ),
       );
-      return yield* factsOfRun(directory, id, execution);
+      // A failed spec retains the conservative end time above. On success, time spent checking the Cart
+      // after the last accepted form already counts towards the portal's quiet minute.
+      const facts = yield* factsOfRun(directory, id, execution);
+      const lastAt = Number(said(facts, 'lastSignInAt'));
+      yield* check(
+        Number.isSafeInteger(lastAt) && lastAt >= started && lastAt <= signIns[who].lastAt,
+        `invalid sign-in time for ${id}`,
+      );
+      signIns[who] = { count, lastAt };
+      return facts;
     });
 
   const ctx: Context = { bw, kit, run };

@@ -270,8 +270,8 @@ const verify = Effect.gen(function* verifyCommercePortalAuthDatabase() {
 
 const exit = await Effect.runPromiseExit(
   verify.pipe(
-    Effect.provide(Reactivity.layer),
     Effect.tapError((failure) => Console.error(failure.reason)),
+    Effect.provide(Reactivity.layer),
   ),
 );
 process.exitCode = Exit.isFailure(exit) ? 1 : 0;

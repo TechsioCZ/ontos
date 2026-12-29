@@ -59,7 +59,7 @@ const bootstrapDemoAccessScope = Effect.gen(function* bootstrapDemoAccessScope()
 });
 
 if (import.meta.main) {
-  const exit = await Effect.runPromiseExit(
+  const bootstrap = Layer.effectDiscard(
     bootstrapDemoAccessScope.pipe(
       Effect.mapError(
         (cause) =>
@@ -68,10 +68,8 @@ if (import.meta.main) {
           }),
       ),
       Effect.tapError((failure) => Console.error(`[demo-access-scope] failed (${failure.reason})`)),
-      Effect.provide(DatabaseLive),
-      Effect.provide(NodeServices.layer),
-      Effect.scoped,
     ),
-  );
+  ).pipe(Layer.provide(DatabaseLive), Layer.provide(NodeServices.layer));
+  const exit = await Effect.runPromiseExit(Effect.scoped(Layer.build(bootstrap)));
   process.exitCode = Exit.isFailure(exit) ? 1 : 0;
 }

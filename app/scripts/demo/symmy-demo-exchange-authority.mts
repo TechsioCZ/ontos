@@ -560,14 +560,13 @@ const command = Command.make(
 );
 if (import.meta.main) {
   NodeRuntime.runMain(
-    Command.run(command, { version: '1.0.0' }).pipe(
-      Effect.provide(SymmyDemoExchangeAuthorityLive),
-      Effect.provide(NodeServices.layer),
+    Command.run(command.pipe(Command.provide(SymmyDemoExchangeAuthorityLive)), { version: '1.0.0' }).pipe(
       Effect.tapError(() =>
         Console.error(
           '[symmy-demo-exchange-authority] failed: AKROS demo exchange authority did not converge; no route proof or owner receipt was issued',
         ),
       ),
+      Effect.provide(NodeServices.layer),
     ),
   );
 }

@@ -27,6 +27,7 @@ import { principals, tenants } from '../../packages/core-runtime/src/db/schema.t
 import { installOperationalScope } from '../../packages/core-runtime/src/db/scoped-transaction.ts';
 import { TenantThemeDefinitionSchema } from '../../packages/core-runtime/src/themes/contract.ts';
 import { TenantThemeKit } from '../../packages/core-runtime/src/themes/definition.ts';
+import type { TenantThemeUnavailable } from '../../packages/core-runtime/src/themes/errors.ts';
 import { TenantThemeKitLive } from '../../packages/core-runtime/src/themes/kit.ts';
 import { tenantThemeRepositoryFromTransaction } from '../../packages/core-runtime/src/themes/repository.ts';
 import { demoThemeOfTenant } from './tenant-themes.mts';
@@ -92,7 +93,7 @@ export const seedTenantTheme = Effect.fn('TenantThemeSeed.tenant')(function* see
     .transaction((transaction) =>
       installOperationalScope(transaction, scope, enrollment).pipe(
         Effect.flatMap((scoped) =>
-          Effect.gen(function* seedInScope(): Effect.fn.Return<TenantThemeSeedOutcome, unknown> {
+          Effect.gen(function* seedInScope(): Effect.fn.Return<TenantThemeSeedOutcome, TenantThemeUnavailable> {
             const themes = tenantThemeRepositoryFromTransaction(scoped, tenantId);
             const attached = yield* themes.attached();
             if (attached !== undefined) {
@@ -155,16 +156,14 @@ const RuntimeLive = Layer.unwrap(
 
 if (import.meta.main) {
   NodeRuntime.runMain(
-    Command.run(
-      Command.make('tenant-theme-seed', {}, () => seedTenantThemes),
-      { version: '1.0.0' },
-    ).pipe(
-      Effect.provide(RuntimeLive),
+    Command.run(Command.make('tenant-theme-seed', {}, () => seedTenantThemes).pipe(Command.provide(RuntimeLive)), {
+      version: '1.0.0',
+    }).pipe(
       Effect.scoped,
-      Effect.provide(NodeServices.layer),
       Effect.onExit((exit) =>
         Exit.isFailure(exit) ? Console.error(`${LOG} FAILED: ${Cause.pretty(exit.cause)}`) : Effect.void,
       ),
+      Effect.provide(NodeServices.layer),
     ),
   );
 }

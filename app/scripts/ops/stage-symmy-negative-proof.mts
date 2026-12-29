@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { GatewayAuthenticationRequiredProblemSchema } from '@app/shared-contracts';
-import { Cause, Console, Effect, FileSystem, Option, Redacted, Schema, Stdio } from 'effect';
+import { Cause, Console, Effect, FileSystem, Layer, Option, Redacted, Schema, Stdio } from 'effect';
 import { CliError, Command, Flag } from 'effect/cli';
 
 import {
@@ -313,7 +313,11 @@ if (import.meta.main) {
       }
       return yield* Command.runWith(command, { renderErrors: false, version: '1.0.0' })(args);
     }).pipe(
-      Effect.provide(NodeServices.layer),
+      Layer.effectDiscard,
+      Layer.provide(NodeServices.layer),
+      Layer.build,
+      Effect.scoped,
+      Effect.asVoid,
       Effect.tapCause((cause) =>
         Console.error(
           Option.match(Cause.findErrorOption(cause), {

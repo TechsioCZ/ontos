@@ -236,14 +236,13 @@ const command = Command.make(
 );
 if (import.meta.main) {
   const result = await Effect.runPromiseExit(
-    Command.run(command, { version: '1.0.0' }).pipe(
-      Effect.provide(NodeServices.layer),
-      Effect.provide(FetchHttpClient.layer),
+    Command.run(command.pipe(Command.provide(FetchHttpClient.layer)), { version: '1.0.0' }).pipe(
       Effect.tapError(() =>
         Console.error(
           'Proposal preparation failed. Keep the intent file and reuse it for retry; credentials and response bodies are not logged.',
         ),
       ),
+      Effect.provide(NodeServices.layer),
     ),
   );
   if (Exit.isFailure(result)) {

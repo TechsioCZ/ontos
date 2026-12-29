@@ -4,7 +4,19 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import { NodeServices } from '@effect/platform-node';
-import { Clock, Config, ConfigProvider, Console, Effect, Exit, FileSystem, Path, Redacted, Schema } from 'effect';
+import {
+  Clock,
+  Config,
+  ConfigProvider,
+  Console,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  Path,
+  Redacted,
+  Schema,
+} from 'effect';
 import { Cookies, FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 
 import { demoLegalEntityId } from './fixture-ids.mts';
@@ -560,10 +572,12 @@ const environmentLive = ConfigProvider.layer(
     return ConfigProvider.orElse(ConfigProvider.fromEnv(), file);
   }),
 );
-const runtime = main.pipe(
-  Effect.provide(FetchHttpClient.layer),
-  Effect.provide(environmentLive),
-  Effect.provide(NodeServices.layer),
+const runtime = Layer.effectDiscard(main).pipe(
+  Layer.provide(FetchHttpClient.layer),
+  Layer.provide(environmentLive),
+  Layer.provide(NodeServices.layer),
+  Layer.build,
+  Effect.scoped,
   Effect.tapError((failure) =>
     Console.error(Schema.is(DemoProofError)(failure) ? failure.reason : `Sales demo proof failed (${failure._tag})`),
   ),

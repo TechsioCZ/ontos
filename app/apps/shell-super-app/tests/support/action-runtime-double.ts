@@ -59,7 +59,7 @@ export const makeActionRuntimeDouble = (outcomes: readonly TestActionOutcome[]) 
           ? Effect.fail(outcome.error)
           : Effect.die('Configured action domain failure does not match registration schema');
       }
-      return Effect.sync(() => Schema.decodeUnknownSync(input.registration.descriptor.resultSchema)(outcome.value));
+      return Schema.decodeUnknownEffect(input.registration.descriptor.resultSchema)(outcome.value).pipe(Effect.orDie);
     },
   };
   return { invocationCount: () => invocation, payloads, principals, runtime };

@@ -23,7 +23,7 @@ import {
 } from '@app/core-runtime/modules/active-application-composition';
 import { NodeServices } from '@effect/platform-node';
 import { and, eq, inArray } from 'drizzle-orm';
-import { Console, Effect, Exit, Result, Schema } from 'effect';
+import { Console, Effect, Exit, Layer, Result, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 
 import { AuthenticationService } from '../apps/shell-super-app/api/auth/service.ts';
@@ -178,12 +178,8 @@ const command = Command.make(
 ).pipe(Command.provide(StageMarketOperatorLive));
 
 if (import.meta.main) {
-  const result = await Effect.runPromiseExit(
-    Command.run(command, { version: '1.0.0' }).pipe(
-      // Operator processes own their database pool registry like every Node host (Core pools are host-scoped).
-      Effect.provide(ProcessDatabasePoolsLive),
-      Effect.provide(NodeServices.layer),
-    ),
-  );
+  // The host owns the pool registry for the whole command, including operator teardown.
+  const host = ProcessDatabasePoolsLive.pipe(Layer.provideMerge(NodeServices.layer));
+  const result = await Effect.runPromiseExit(Command.run(command, { version: '1.0.0' }).pipe(Effect.provide(host)));
   process.exitCode = Exit.isFailure(result) ? 1 : 0;
 }

@@ -14,10 +14,10 @@ import type { StorefrontSearchResults } from '../../packages/commerce-storefront
 import { stepFailed } from '../search-local/outcomes.mts';
 import type { Exchange, JsonBody } from './http.mts';
 
-export type ListingRead<R = never> = (
+export type ListingRead<R = never, E = never> = (
   route: 'full' | 'listing',
   body: JsonBody,
-) => Effect.Effect<Pick<Exchange, 'body' | 'status'>, unknown, R>;
+) => Effect.Effect<Pick<Exchange, 'body' | 'status'>, E, R>;
 
 /** Exhaustive owner-observed membership for this query and scope, never taken from Search. */
 export interface FilterEvidence {
@@ -26,12 +26,12 @@ export interface FilterEvidence {
   readonly productIds: readonly string[];
 }
 
-export interface ListingProofInput<R = never> {
+export interface ListingProofInput<R = never, E = never> {
   readonly filter?: FilterEvidence;
   readonly locale?: string;
   readonly pageSize: number;
   readonly query: string;
-  readonly read: ListingRead<R>;
+  readonly read: ListingRead<R, E>;
 }
 
 const failed = (expected: string) => stepFailed('storefront', 'paging and facets', expected, 'not confirmed');
@@ -81,13 +81,13 @@ const exactMembership = (page: StorefrontSearchResults['products'], expected: Re
 };
 
 /** Four positive pages, one cross-operation cursor refusal and at most one complete filtered page. */
-export const runListingProof = Effect.fn('ListingProof.run')(function* runListingProof<R>({
+export const runListingProof = Effect.fn('ListingProof.run')(function* runListingProof<R, E>({
   filter,
   locale = 'cs',
   pageSize: limit,
   query,
   read,
-}: ListingProofInput<R>) {
+}: ListingProofInput<R, E>) {
   const question = { limit, locale, query };
   if (!Schema.is(StorefrontSearchRequestSchema)(question) || query.trim().length === 0) {
     return yield* failed('a valid nonempty storefront question');

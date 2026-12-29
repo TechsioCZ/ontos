@@ -215,10 +215,10 @@ process.once('SIGTERM', interrupt);
 const exit = await Effect.runPromiseExit(
   Command.run(command, { version: '1.0.0' }).pipe(
     Effect.provideServiceEffect(E2eSettings, loadE2eSettings),
-    Effect.provide(NodeServices.layer),
     Effect.tapCause((cause) =>
       Runtime.getErrorReported(Cause.squash(cause)) ? Console.error(Cause.pretty(cause)) : Effect.void,
     ),
+    Effect.provide(NodeServices.layer),
   ),
   { signal: abort.signal },
 );

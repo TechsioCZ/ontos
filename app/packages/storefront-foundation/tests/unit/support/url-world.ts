@@ -159,8 +159,12 @@ export const world = (options: WorldOptions = {}) => {
       rawQuery = '',
       ...request
     }: Partial<PublicUrlRequest> & { readonly rawPath: string }) =>
-      Effect.flatMap(Layer.build(layer).pipe(Effect.map(Context.get(StorefrontUrlResolution))), (resolver) =>
-        resolver.resolve({ rawHost, rawQuery, ...request }),
+      Effect.scoped(
+        Effect.flatMap(Layer.build(layer), (context) =>
+          Context.get(context, StorefrontUrlResolution)
+            .resolve({ rawHost, rawQuery, ...request })
+            .pipe(Effect.provideContext(context)),
+        ),
       ),
   };
 };

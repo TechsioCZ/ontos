@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { Config, Console, Effect, Exit, FileSystem, Path, Redacted, Schema } from 'effect';
+import { Config, Console, Effect, Exit, Layer, FileSystem, Path, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
 import { loadDatabaseIdentityConnections } from '../packages/core-runtime/src/db/config.ts';
@@ -179,7 +179,7 @@ const writeDatabaseTrustBoundaryReport = Effect.gen(function* writeDatabaseTrust
 const isMain = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
   const exit = await Effect.runPromiseExit(
-    writeDatabaseTrustBoundaryReport.pipe(Effect.provide(NodeServices.layer), Effect.provide(Reactivity.layer)),
+    writeDatabaseTrustBoundaryReport.pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
   );
   process.exitCode = Exit.match(exit, {
     onFailure: () => 1,

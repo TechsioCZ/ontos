@@ -8,17 +8,19 @@
  * reviewed Roles, Assignments and memberships of `scripts/demo/permissions.mts`.
  */
 import { NodeServices } from '@effect/platform-node';
-import { Console, Effect, Exit } from 'effect';
+import { Console, Effect, Exit, Layer } from 'effect';
 
 import { runCanonicalDemoRepair } from './local-repair.mts';
 import { ProcessDatabasePoolsLive } from '../zerops/process-database-pools.mts';
 
-const program = runCanonicalDemoRepair()
-  .pipe(Effect.tap(() => Console.log('Demo reviewed access re-seeded; identities and records were not reset.')))
-  .pipe(Effect.provide(NodeServices.layer));
+const program = runCanonicalDemoRepair().pipe(
+  Effect.tap(() => Console.log('Demo reviewed access re-seeded; identities and records were not reset.')),
+);
 
 if (import.meta.main) {
   // Operator processes own their database pool registry like every Node host (Core pools are host-scoped).
-  const exit = await Effect.runPromiseExit(program.pipe(Effect.provide(ProcessDatabasePoolsLive)));
+  const exit = await Effect.runPromiseExit(
+    program.pipe(Effect.provide(Layer.merge(NodeServices.layer, ProcessDatabasePoolsLive))),
+  );
   process.exitCode = Exit.isFailure(exit) ? 1 : 0;
 }

@@ -344,12 +344,16 @@ const command = Command.make(
 
 if (import.meta.main) {
   const exit = await Effect.runPromiseExit(
-    Command.run(command, { version: '1.0.0' }).pipe(
-      Effect.provide(AuthDatabaseFromDatabaseConfigLive.pipe(Layer.provide(adminDatabaseConfigLive))),
+    Command.run(
+      command.pipe(Command.provide(AuthDatabaseFromDatabaseConfigLive.pipe(Layer.provide(adminDatabaseConfigLive)))),
+      { version: '1.0.0' },
+    ).pipe(
+      Layer.effectDiscard,
       // Operator processes own their database pool registry like every Node host (Core pools are host-scoped).
-      Effect.provide(ProcessDatabasePoolsLive),
-      Effect.provide(FetchHttpClient.layer),
-      Effect.provide(NodeServices.layer),
+      Layer.provide(Layer.mergeAll(ProcessDatabasePoolsLive, FetchHttpClient.layer, NodeServices.layer)),
+      Layer.build,
+      Effect.scoped,
+      Effect.asVoid,
       Effect.tapError((problem) =>
         Console.error(
           Schema.is(MachineIdentityError)(problem)

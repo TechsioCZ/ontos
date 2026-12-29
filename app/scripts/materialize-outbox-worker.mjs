@@ -409,10 +409,11 @@ export const makeProductionDependenciesPlugin = ({ packages, path, sharedInstall
 });
 
 /**
+ * @template CatalogError
  * @param {string} importedPath External dependency specifier.
  * @param {Map<string, { manifest: Schema.Schema.Type<typeof PackageManifestSchema> }>} packages Workspace manifests.
  * @param {Record<string, string>} dependencies Collected production versions.
- * @param {Effect.Effect<Readonly<Record<string, string>>, unknown>} defaultCatalog The workspace's default pnpm catalog.
+ * @param {Effect.Effect<Readonly<Record<string, string>>, CatalogError>} defaultCatalog The workspace's default pnpm catalog.
  */
 const collectProductionDependency = (importedPath, packages, dependencies, defaultCatalog) =>
   Effect.gen(function* collectProductionDependencyEffect() {

@@ -1874,9 +1874,7 @@ const command = Command.make(
 
 if (import.meta.main) {
   NodeRuntime.runMain(
-    Command.run(command, { version: '1.0.0' }).pipe(
-      Effect.provide(SymmyDemoCustomerAuthorityLive),
-      Effect.provide(NodeServices.layer),
+    Command.run(command.pipe(Command.provide(SymmyDemoCustomerAuthorityLive)), { version: '1.0.0' }).pipe(
       Effect.tapError((failure) =>
         Console.error(
           `[symmy-demo-customer-authority] failed: ${
@@ -1886,6 +1884,7 @@ if (import.meta.main) {
           }`,
         ),
       ),
+      Effect.provide(NodeServices.layer),
     ),
   );
 }

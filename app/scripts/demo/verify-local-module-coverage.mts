@@ -6,6 +6,7 @@ import { PgClient } from '@effect/sql-pg';
 import { Config, Console, DateTime, Effect, FileSystem, Redacted, Schema } from 'effect';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
+import type { SqlError } from 'effect/sql/SqlError';
 import {
   checkActiveApplicationCompositionSnapshot,
   requireLiveActiveApplicationCompositionLease,
@@ -154,7 +155,7 @@ const baselineProbes: readonly BaselineProbe[] = [
   },
 ];
 
-const captureProbe = (owner: string, query: Effect.Effect<readonly { readonly present: boolean }[], unknown>) =>
+const captureProbe = (owner: string, query: Effect.Effect<readonly { readonly present: boolean }[], SqlError>) =>
   query.pipe(
     Effect.map(([row]) => ({ owner, present: row?.present ?? false })),
     Effect.mapError(() => failure(`${owner}: unable to read canonical owner records`)),

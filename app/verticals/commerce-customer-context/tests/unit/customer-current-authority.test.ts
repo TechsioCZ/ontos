@@ -100,11 +100,11 @@ interface CustomerAuthorityFixtureState {
 }
 
 const harness = Effect.fnUntraced(function* authorityHarness() {
+  yield* TestClock.setTime(Date.parse('2026-11-25T10:00:00.000Z'));
   const snapshot = yield* makeApplicationCompositionSnapshotFixture(
     ['commerce-customer-context'],
     ultramodernApiMarker.buildMarker,
   );
-  yield* TestClock.setTime(Date.parse('2026-11-25T10:00:00.000Z'));
   const pair = yield* Effect.promise(() => generateKeyPair('EdDSA'));
   const jwk = yield* Effect.promise(() => exportJWK(pair.publicKey));
   const environment = {

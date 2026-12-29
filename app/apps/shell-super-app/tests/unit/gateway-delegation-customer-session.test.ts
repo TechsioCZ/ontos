@@ -718,10 +718,9 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
                 ledgerClaims += 1;
               }),
           }),
-          Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
           Effect.provideContext(cryptoServices),
         );
-    }),
+    }).pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch)),
   );
   return {
     authQueries: controlled.queries,

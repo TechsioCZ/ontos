@@ -27,20 +27,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import { NodeServices } from '@effect/platform-node';
-import {
-  Config,
-  Console,
-  DateTime,
-  Duration,
-  Effect,
-  Exit,
-  Layer,
-  Match,
-  Option,
-  Redacted,
-  Schedule,
-  Schema,
-} from 'effect';
+import { Config, Console, DateTime, Duration, Effect, Exit, Match, Option, Redacted, Schedule, Schema } from 'effect';
 import type { Scope } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { Cookies, FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
@@ -1132,11 +1119,10 @@ const command = Command.make(
 
 if (import.meta.main) {
   const result = await Effect.runPromiseExit(
-    Command.run(command, { version: '1.0.0' }).pipe(
-      // Operator processes own their database pool registry like every Node host (Core pools are host-scoped).
-      Effect.provide(ProcessDatabasePoolsLive),
-      Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
-    ),
+    // Operator processes own their database pool registry like every Node host (Core pools are host-scoped).
+    Command.run(command.pipe(Command.provide(ProcessDatabasePoolsLive), Command.provide(FetchHttpClient.layer)), {
+      version: '1.0.0',
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
   process.exitCode = Exit.isFailure(result) ? 1 : 0;
 }

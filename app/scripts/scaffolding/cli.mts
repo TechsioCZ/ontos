@@ -179,10 +179,10 @@ type TypedGeneratorContext<Config> = Omit<GeneratorContext, 'config'> & {
   readonly config: Config;
 };
 
-type LocalGenerator<Config, Result extends GeneratorResult> = (
+type LocalGenerator<Config, Result extends GeneratorResult, E> = (
   context: TypedGeneratorContext<Config>,
   core: GeneratorCore,
-) => Effect.Effect<Result, unknown, NodeServices.NodeServices>;
+) => Effect.Effect<Result, E, NodeServices.NodeServices>;
 
 export interface RouteRefreshInput {
   readonly appId: string;
@@ -262,14 +262,14 @@ interface CommandDefinition {
   readonly requiredFlags: readonly string[];
 }
 
-interface CommandDefinitionInput<Config, Result extends GeneratorResult> {
+interface CommandDefinitionInput<Config, Result extends GeneratorResult, E> {
   readonly afterGenerate?: (
     result: GeneratorResult,
     options: RunScaffoldOptions,
     workspaceRoot: string,
   ) => Effect.Effect<void, ScaffoldingError, ChildProcessSpawner.ChildProcessSpawner>;
   readonly flags: readonly string[];
-  readonly generator: LocalGenerator<Config, Result>;
+  readonly generator: LocalGenerator<Config, Result, E>;
   readonly help: string;
   readonly requiredFlags: readonly string[];
   readonly toConfig: (flags: ParsedScaffoldFlags) => Effect.Effect<Config, ScaffoldingError>;
@@ -285,8 +285,9 @@ const failScaffolding = (message: string, cause?: unknown): Effect.Effect<never,
 const runCodesmithGenerator = Effect.fn('runCodesmithGenerator')(function* runCodesmithGeneratorEffect<
   Config extends GeneratorConfig,
   Result extends GeneratorResult,
+  E,
 >(
-  generator: LocalGenerator<Config, Result>,
+  generator: LocalGenerator<Config, Result, E>,
   workspaceRoot: string,
   config: Config,
 ): Effect.fn.Return<Result, ScaffoldingError, NodeServices.NodeServices> {
@@ -333,8 +334,8 @@ const runCodesmithGenerator = Effect.fn('runCodesmithGenerator')(function* runCo
   );
 });
 
-const defineCommand = <Config extends GeneratorConfig, Result extends GeneratorResult>(
-  definition: CommandDefinitionInput<Config, Result>,
+const defineCommand = <Config extends GeneratorConfig, Result extends GeneratorResult, E>(
+  definition: CommandDefinitionInput<Config, Result, E>,
 ): CommandDefinition => ({
   afterGenerate: definition.afterGenerate,
   flags: definition.flags,
@@ -352,7 +353,10 @@ const defineCommand = <Config extends GeneratorConfig, Result extends GeneratorR
  */
 const actionHttpGeneratorEntry: LocalGenerator<
   ActionHttpScaffoldConfig | CoreActionHttpScaffoldConfig,
-  ActionHttpScaffoldResult | CoreActionHttpScaffoldResult
+  ActionHttpScaffoldResult | CoreActionHttpScaffoldResult,
+  Effect.Error<
+    ReturnType<typeof coreActionHttpGenerator | typeof actionHttpProposalGenerator | typeof actionHttpGenerator>
+  >
 > = (context, core) => {
   const { config } = context;
   if ('scope' in config) {

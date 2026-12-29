@@ -2,7 +2,7 @@
 /** Explicit audited setup input, never a runtime fallback or an API-key ownership registry. */
 import { createHash } from 'node:crypto';
 import { NodeServices } from '@effect/platform-node';
-import { Console, Effect } from 'effect';
+import { Console, Effect, Layer } from 'effect';
 import { Command, Flag } from 'effect/cli';
 
 import { demoAgentProfileSetup } from '../../apps/shell-super-app/api/auth/demo-seed/agent-profiles.ts';
@@ -30,8 +30,7 @@ if (import.meta.main) {
   await Effect.runPromise(
     Command.run(command, { version: '1.0.0' }).pipe(
       // Operator processes own their database pool registry like every Node host (Core pools are host-scoped).
-      Effect.provide(ProcessDatabasePoolsLive),
-      Effect.provide(NodeServices.layer),
+      Effect.provide(Layer.merge(NodeServices.layer, ProcessDatabasePoolsLive)),
     ),
   );
 }

@@ -433,9 +433,8 @@ const command = Command.make('local-stack').pipe(
 );
 
 NodeRuntime.runMain(
-  Command.run(command, { version: '1.0.0' }).pipe(
-    Effect.provide(StackProcesses.layer(app)),
-    Effect.provide(NodeServices.layer),
+  Command.run(command.pipe(Command.provide(StackProcesses.layer(app))), { version: '1.0.0' }).pipe(
     Effect.scoped,
+    Effect.provide(NodeServices.layer),
   ),
 );

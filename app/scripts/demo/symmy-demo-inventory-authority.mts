@@ -111,16 +111,16 @@ export const bootstrapSymmyDemoInventoryAuthority = Effect.gen(function* bootstr
 
 if (import.meta.main) {
   NodeRuntime.runMain(
-    bootstrapSymmyDemoInventoryAuthority.pipe(
-      Effect.provide(SymmyDemoInventoryAuthorityLive),
+    Layer.build(SymmyDemoInventoryAuthorityLive).pipe(
+      Effect.flatMap((authority) => Effect.provideContext(bootstrapSymmyDemoInventoryAuthority, authority)),
+      Effect.scoped,
       Effect.flatMap(({ outcome }) => Console.log(`[symmy-demo-inventory-authority] ${outcome}`)),
-      Effect.provide(NodeCrypto.layerSecureRandom),
-      Effect.provide(NodeServices.layer),
       Effect.onExit((exit) =>
         Exit.isFailure(exit)
           ? Console.error('[symmy-demo-inventory-authority] failed; no authority is assumed')
           : Effect.void,
       ),
+      Effect.provide(Layer.merge(NodeCrypto.layerSecureRandom, NodeServices.layer)),
     ),
     { disableErrorReporting: true },
   );

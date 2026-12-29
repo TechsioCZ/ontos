@@ -67,10 +67,6 @@ import {
 import { ShellInstalledModuleCatalogLive, installedModuleCatalog } from '../api/modules/installed-module-catalog.ts';
 import type { ShellInstalledCatalog } from '../api/modules/installed-module-catalog.ts';
 
-/** Reads the operator accounts file named by `ONTOS_STAGE_ACCOUNTS_FILE`; its values are never logged. */
-const readAccountsFile: StageAccountsFileReader = (path) =>
-  readStageAccountsFileContents(path).pipe(Effect.provide(NodeServices.layer));
-
 /*
  * The pinned catalog artifact (O69) also names the workload keys the composition's carriers declare
  * (`accessWorkload`). Core knows no deployment's workload keys, so this process root reads them as data;
@@ -213,14 +209,13 @@ export const makeStageAccountsAuthDatabase = (databases: DatabaseConnectionPair)
  * (each stage tenant's OntOS Search corpus is reconciled with exactly them), their approved catalog pins and the
  * revision the published release belongs to.
  */
-const stageInstalledCatalog = installedModuleCatalog.pipe(
-  Effect.provide(
-    ShellInstalledModuleCatalogLive.pipe(
-      Layer.provide(ActiveApplicationCompositionConfigLive),
-      Layer.provide(ActiveApplicationCompositionSourceLive),
-      Layer.provide(FetchHttpClient.layer),
-    ),
-  ),
+const stageInstalledCatalog = ShellInstalledModuleCatalogLive.pipe(
+  Layer.provide(ActiveApplicationCompositionConfigLive),
+  Layer.provide(ActiveApplicationCompositionSourceLive),
+  Layer.provide(FetchHttpClient.layer),
+  Layer.build,
+  Effect.flatMap((context) => Effect.provideContext(installedModuleCatalog, context)),
+  Effect.scoped,
   Effect.mapError(
     () =>
       new StageAccountsBootstrapError({
@@ -322,11 +317,18 @@ const dryRunOf = Effect.fn('StageAccountsBootstrap.dryRun')(function* dryRunEffe
   release: StageRelease,
   connections: StageAccountsConnections,
 ) {
-  const rehearsal = yield* rehearseStageAccounts(configuration, {
-    composition: { contracts: release.catalog.contracts },
-    modules: release.modules,
-  }).pipe(
-    Effect.provide(makeStageAccountsRuntime(connections, release.catalog.composition.revision)),
+  const rehearsal = yield* makeStageAccountsRuntime(connections, release.catalog.composition.revision).pipe(
+    Layer.build,
+    Effect.flatMap((context) =>
+      Effect.provideContext(
+        rehearseStageAccounts(configuration, {
+          composition: { contracts: release.catalog.contracts },
+          modules: release.modules,
+        }),
+        context,
+      ),
+    ),
+    Effect.scoped,
     reportUnopenedPools,
   );
   yield* Effect.forEach(stageAccountsDryRunLines(rehearsal), (line) => Console.log(line), { discard: true });
@@ -338,11 +340,18 @@ const realRunOf = Effect.fn('StageAccountsBootstrap.realRun')(function* realRunE
   release: StageRelease,
   connections: StageAccountsConnections,
 ) {
-  const result = yield* bootstrapStageAccounts(configuration, {
-    composition: { contracts: release.catalog.contracts },
-    modules: release.modules,
-  }).pipe(
-    Effect.provide(makeStageAccountsRuntime(connections, release.catalog.composition.revision)),
+  const result = yield* makeStageAccountsRuntime(connections, release.catalog.composition.revision).pipe(
+    Layer.build,
+    Effect.flatMap((context) =>
+      Effect.provideContext(
+        bootstrapStageAccounts(configuration, {
+          composition: { contracts: release.catalog.contracts },
+          modules: release.modules,
+        }),
+        context,
+      ),
+    ),
+    Effect.scoped,
     reportUnopenedPools,
   );
   yield* Effect.forEach(
@@ -381,6 +390,9 @@ const program = Effect.fn('StageAccountsBootstrap.program')(function* stageAccou
   const catalog = yield* stageInstalledCatalog;
   const modules = yield* stageApprovedModules(catalog);
   const declaredWorkloadKeys = yield* stageDeclaredWorkloadKeys;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const readAccountsFile: StageAccountsFileReader = (path) =>
+    readStageAccountsFileContents(path).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
   const configuration = yield* loadStageAccountsConfiguration(readAccountsFile, declaredWorkloadKeys);
   const connections = yield* stageAccountsConnections(configuration.databaseAdminUrl);
   return yield* (execution === 'commit' ? realRunOf : dryRunOf)(configuration, { catalog, modules }, connections);
@@ -407,7 +419,11 @@ export const main = makeStageAccountsCommand(program).pipe(
 
 if (import.meta.main) {
   const exit = await Effect.runPromiseExit(
-    main.pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom)), Effect.scoped),
+    Layer.effectDiscard(main).pipe(
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom)),
+      Layer.build,
+      Effect.scoped,
+    ),
   );
   process.exitCode = Exit.isFailure(exit) ? 1 : 0;
 }

@@ -85,8 +85,12 @@ const adminDatabaseConfigLive = Layer.effect(
 await Effect.runPromise(
   program.pipe(
     Effect.scoped,
-    Effect.provide(AuthDatabaseFromDatabaseConfigLive.pipe(Layer.provide(adminDatabaseConfigLive))),
-    Effect.provide(environmentLive),
-    Effect.provide(NodeServices.layer),
+    Effect.provide(
+      AuthDatabaseFromDatabaseConfigLive.pipe(
+        Layer.provide(adminDatabaseConfigLive),
+        Layer.provideMerge(environmentLive),
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
   ),
 );

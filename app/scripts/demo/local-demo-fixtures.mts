@@ -424,10 +424,14 @@ if (import.meta.main) {
   const exit = await Effect.runPromiseExit(
     main.pipe(
       Effect.scoped,
-      Effect.provide(Layer.mergeAll(FetchHttpClient.layer, authDatabaseLive)),
-      Effect.provide(localConfigLive),
+      Layer.effectDiscard,
+      Layer.provide(Layer.merge(FetchHttpClient.layer, authDatabaseLive)),
+      Layer.provide(localConfigLive),
+      Layer.provide(Layer.merge(NodeServices.layer, ProcessDatabasePoolsLive)),
+      Layer.build,
+      Effect.scoped,
+      Effect.asVoid,
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: 'error' }),
-      Effect.provide(Layer.mergeAll(NodeServices.layer, ProcessDatabasePoolsLive)),
       Effect.tapError((failure) =>
         Console.error(
           `Local fixtures stopped (${failure._tag}). ${Schema.is(DemoSeedError)(failure) && !failure.reason.includes(': HTTP ') ? failure.reason : 'Check local configuration, Shell readiness, and the preceding bootstrap output.'}`,

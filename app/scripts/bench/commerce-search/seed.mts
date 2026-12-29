@@ -1949,13 +1949,11 @@ type SetupGatewayRequest =
   | { readonly audience: OwnerAudience; readonly legalEntityId: string };
 
 /** The part of the native ingress the setup transport addresses. */
-export interface BenchmarkNativeGateway {
+export interface BenchmarkNativeGateway<E = never> {
   readonly compositionRevision: string;
   readonly ownerOrigins: ReadonlyMap<string, string>;
   readonly shell: {
-    readonly issueFixtureSetupGateway: (
-      input: SetupGatewayRequest,
-    ) => Effect.Effect<{ readonly token: string }, unknown>;
+    readonly issueFixtureSetupGateway: (input: SetupGatewayRequest) => Effect.Effect<{ readonly token: string }, E>;
   };
 }
 
@@ -1966,7 +1964,7 @@ const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json)
  * Resolves one owner call to its native origin, real route and gateway authority: the declared
  * owner audience, and the measured seller exactly for seller-scoped owner definitions.
  */
-export const benchmarkNativeRoute = (ingress: BenchmarkNativeGateway, request: BenchmarkOwnerRequest) =>
+export const benchmarkNativeRoute = <E,>(ingress: BenchmarkNativeGateway<E>, request: BenchmarkOwnerRequest) =>
   Effect.gen(function* routeNative() {
     const failure = (cause: string) => ownerFailure(request.path, cause);
     const { audience } = request;
@@ -1997,7 +1995,7 @@ export const benchmarkNativeRoute = (ingress: BenchmarkNativeGateway, request: B
 
 /** The authorized native setup gateway of A-04: owner audience, optional seller scope, real routes. */
 const nativeTransport =
-  (ingress: BenchmarkNativeGateway): BenchmarkOwnerTransport =>
+  <E,>(ingress: BenchmarkNativeGateway<E>): BenchmarkOwnerTransport =>
   (request) =>
     Effect.gen(function* sendNative() {
       const failure = (cause: string) => ownerFailure(request.path, cause);
@@ -2015,7 +2013,7 @@ const nativeTransport =
  * Seeds one measured tenant: 100,000 Products × five real Variants through the native ingress.
  * The bench run supplies the configured tenant, seller, storefront, B2C market and authorized ingress.
  */
-export const seedBenchmarkTenant = (target: BenchmarkSeedTarget, ingress: BenchmarkNativeGateway) =>
+export const seedBenchmarkTenant = <E,>(target: BenchmarkSeedTarget, ingress: BenchmarkNativeGateway<E>) =>
   runBenchmarkSeed(target, nativeTransport(ingress), benchmarkFixture.products);
 
 export const benchmarkCohorts = {

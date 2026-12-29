@@ -104,7 +104,17 @@ import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, HttpRouter, Layer } from '@modern-js/bff-effect/effect-edge';
 import { CommerceCustomerContextApiRuntime } from './commerce-customer-context-api-runtime.ts';
 import type { CommerceCustomerContextApiRuntimeDefinition } from './commerce-customer-context-api-runtime.ts';
-import { Context, Layer as GovernedReadLayer, Logger, Option, Redacted, References, Schema, Tracer } from 'effect';
+import {
+  Context,
+  Function as Fn,
+  Layer as GovernedReadLayer,
+  Logger,
+  Option,
+  Redacted,
+  References,
+  Schema,
+  Tracer,
+} from 'effect';
 import { PartyRegistryRetailPartyResolverFactory } from '../src/integrations/party-registry-retail-party-resolver.ts';
 import { preparedRetailPartyResolution } from '../src/integrations/prepared-retail-party-resolution.ts';
 import { retailEnrollmentTargetIdentityLive } from '../src/integrations/retail-enrollment-binding-live.ts';
@@ -1930,8 +1940,10 @@ export const makeCommerceCustomerContextApiRuntime = (
   });
 };
 
-export const commerceCustomerContextApiRuntimeLayer = (...args: CommerceCustomerContextApiRuntimeArguments) =>
-  Layer.sync(CommerceCustomerContextApiRuntime, () => makeCommerceCustomerContextApiRuntime(...args));
+const assembleConfiguredApi = Fn.tupled(makeCommerceCustomerContextApiRuntime);
+export const commerceCustomerContextApiRuntimeLayer = (
+  ...configuration: Parameters<typeof makeCommerceCustomerContextApiRuntime>
+) => Layer.sync(CommerceCustomerContextApiRuntime, () => assembleConfiguredApi(configuration));
 
 /** Production verifies Bearer assertions against the process gateway configuration. */
 const processGatewayPrincipalVerificationLive: Layer.Layer<never> = Layer.empty;

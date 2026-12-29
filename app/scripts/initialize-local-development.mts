@@ -798,7 +798,7 @@ export const initializeLocalDevelopment = (
       Effect.mapError(() => failure('local_contract_invalid', 'The pinned access catalog artifact could not be read')),
     );
     const installedModuleKeys = installedModuleKeysOf(moduleIds, accessModules);
-    const authUser = yield* Effect.gen(function* initializeContext() {
+    const initializeContext = Effect.gen(function* initializeContext() {
       const ensuredAuthUser = yield* ensureAuthUser(configuration);
       const database = yield* CoreDatabase;
       yield* reconcileCoreContext(database.executor, ensuredAuthUser.userId, installedModuleKeys);
@@ -879,8 +879,10 @@ export const initializeLocalDevelopment = (
         ],
       }).pipe(Effect.mapError((error) => failure('local_persistence_failed', `${error.code}: ${error.reason}`)));
       return ensuredAuthUser;
-    }).pipe(
-      Effect.provide(makeLocalDevelopmentRuntime(configuration)),
+    });
+    const authUser = yield* Layer.build(makeLocalDevelopmentRuntime(configuration)).pipe(
+      Effect.flatMap((runtime) => Effect.provideContext(initializeContext, runtime)),
+      Effect.scoped,
       Effect.catchTag('AuthDatabaseConnectionError', () =>
         failure('local_persistence_failed', 'The local authentication database could not be opened'),
       ),

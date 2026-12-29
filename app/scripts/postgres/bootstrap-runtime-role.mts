@@ -24,10 +24,7 @@ const readRuntimePassword = (
 ): Effect.Effect<Redacted.Redacted, RuntimeRoleBootstrapError> =>
   Schema.decodeEffect(Schema.URLFromString)(connection.connectionString).pipe(
     Effect.flatMap((url) =>
-      Effect.try({
-        catch: (cause) => cause,
-        try: () => url.searchParams.getAll('password').at(-1) ?? decodeURIComponent(url.password),
-      }),
+      Effect.try(() => url.searchParams.getAll('password').at(-1) ?? decodeURIComponent(url.password)),
     ),
     Effect.mapError(() => bootstrapFailure(`Unable to read the ${identity.urlKey} PostgreSQL role credentials`)),
     Effect.flatMap((password) =>

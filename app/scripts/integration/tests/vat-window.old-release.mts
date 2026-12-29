@@ -149,7 +149,7 @@ const shiftedClock = (real: Clock.Clock, offsetMillis: number): Clock.Clock => {
 };
 const calendarDateOf = (millis: number) => new Date(millis).toISOString().slice(0, 10);
 
-const exerciseOldReleaseWindow = () =>
+it.live('the old release keeps reading and writing whole while the new release migrated its database', () =>
   Effect.gen(function* oldReleaseWindow() {
     const report = yield* windowReport;
     if (Option.isNone(report)) {
@@ -158,6 +158,7 @@ const exerciseOldReleaseWindow = () =>
     const fixture = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(FixtureSchema))(
       readFileSync(yield* Config.String('ONTOS_VAT_WINDOW_FIXTURE'), 'utf-8'),
     );
+    const crypto = yield* Layer.build(NodeCrypto.layer);
     const connections = yield* loadDatabaseConnectionPair();
     const adminPg = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 2 });
     const runtimeDb = yield* makeTestDatabaseFromClient(
@@ -176,6 +177,7 @@ const exerciseOldReleaseWindow = () =>
       ownerFixtureRetention: 'retain-complete-context',
     }).pipe(
       Effect.provideService(NativeReadTestOwnerRegistration, merchandiseRegistration),
+      Effect.provideContext(crypto),
       // The rehearsal drops its clone with every row this context wrote.
       Scope.provide(yield* Scope.make()),
     );
@@ -203,7 +205,7 @@ const exerciseOldReleaseWindow = () =>
       [tenantId],
     );
 
-    const readContext = yield* Layer.build(native.layer);
+    const readContext = yield* Layer.build(native.layer).pipe(Effect.provideContext(crypto));
     const read = (input: RecordsRequestEncoded) =>
       native.runtime
         .runRead({
@@ -360,6 +362,7 @@ const exerciseOldReleaseWindow = () =>
       resourceType: 'party.registry.counterparty',
       tenantId,
     };
+    const finance = yield* Layer.build(financeBoundary);
     const financeApply = Effect.fn('VatWindow.finance')(function* financeApply(
       financeCommand: Schema.Json,
       expectedRevision: number,
@@ -385,6 +388,8 @@ const exerciseOldReleaseWindow = () =>
       };
       const factory = yield* prepareApplyCommandServices(payload, context).pipe(
         Effect.provideService(CommandReferenceValidators, { invoice: () => Effect.void }),
+        Effect.provideContext(finance),
+        Effect.provideContext(crypto),
       );
       return yield* financeDb.transaction((tx) =>
         installOperationalScope(tx, financeScope, defineDatabaseIdentityEnrollment([])).pipe(
@@ -606,11 +611,5 @@ const exerciseOldReleaseWindow = () =>
       }),
     );
     return yield* Effect.void;
-  });
-
-it.layer(Layer.merge(NodeCrypto.layer, financeBoundary), { excludeTestServices: true })((suite) => {
-  suite.effect(
-    'the old release keeps reading and writing whole while the new release migrated its database',
-    exerciseOldReleaseWindow,
-  );
-});
+  }),
+);

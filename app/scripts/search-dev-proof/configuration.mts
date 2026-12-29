@@ -888,13 +888,13 @@ export const liveConfigurationOwner = (
   languageTag: string = STOREFRONT_LOCALE,
 ): ConfigurationOwner => {
   const target = { kind: STOREFRONT, storefrontAppId } as const;
-  const read = <A,>(
+  const read = <A, E>(
     step: string,
     call: (
       bearer: Redacted.Redacted,
       correlation: string,
       options: { readonly baseUrl: string; readonly compositionRevision: string },
-    ) => Effect.Effect<A, unknown>,
+    ) => Effect.Effect<A, E>,
   ) =>
     Effect.gen(function* ownerRead() {
       const context = yield* ownerCallContext(session, OWNER_PHASE, step, AUDIENCE);

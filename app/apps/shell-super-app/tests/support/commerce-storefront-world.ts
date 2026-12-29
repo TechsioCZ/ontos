@@ -1795,7 +1795,8 @@ export const makeWorld = Effect.fn(function* makeWorld(
       method: 'POST',
     });
     expect(answer.status, answer.text).toBe(200);
-    return (yield* Schema.decodeUnknownEffect(TokenSchema)(answer.text)).access_token;
+    const token = yield* Schema.decodeUnknownEffect(TokenSchema)(answer.text).pipe(Effect.orDie);
+    return token.access_token;
   });
   const edgeOrigin = processes.get(edge)?.origin ?? '';
   const context = (

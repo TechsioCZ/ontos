@@ -5,19 +5,7 @@ import {
   NoticeVersionsRequestSchema,
   NoticeVersionsResponseSchema,
 } from '@app/privacy/api';
-import {
-  Config,
-  ConfigProvider,
-  Console,
-  DateTime,
-  Effect,
-  Exit,
-  FileSystem,
-  Layer,
-  Redacted,
-  Result,
-  Schema,
-} from 'effect';
+import { Config, ConfigProvider, Console, DateTime, Effect, Exit, FileSystem, Redacted, Result, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { FetchHttpClient } from 'effect/http';
 import { fileURLToPath } from 'node:url';
@@ -317,11 +305,11 @@ if (import.meta.main) {
     ),
   );
   const exit = await Effect.runPromiseExit(
-    Command.run(command, { version: '1.0.0' }).pipe(
+    Command.run(command.pipe(Command.provide(FetchHttpClient.layer)), { version: '1.0.0' }).pipe(
       Effect.scoped,
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: 'error' }),
-      Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
       Effect.tapError((failure) => Console.error(describeFailure(failure))),
+      Effect.provide(NodeServices.layer),
     ),
   );
   process.exitCode = Exit.isFailure(exit) ? 1 : 0;
