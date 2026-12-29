@@ -4252,6 +4252,16 @@ const recordOrderErpImport = Effect.fn('Merchandise.recordOrderErpImport')(funct
   );
 });
 
+const withDeliveryInstructions = (
+  order: StoredOrder,
+  { deliveryRecipient, note, shipTogether }: CommandOf<'PlaceStorefrontOrder'>,
+  input: MerchandiseCommandInput,
+): StoredOrder => {
+  const shipment = input.akrosStorefront === true ? { ...order, shipTogether: shipTogether ?? true } : order;
+  const addressed = deliveryRecipient === undefined ? shipment : { ...shipment, deliveryRecipient };
+  return note === undefined || note === '' ? addressed : { ...addressed, note };
+};
+
 const withOrderPayment = (order: StoredOrder, payment: OrderPayment | undefined): StoredOrder =>
   payment === undefined ? order : { ...order, payment };
 
@@ -4623,14 +4633,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   const inMarket = market === undefined ? billed : { ...billed, market };
   const withAccount =
     value.customerAccountId === undefined ? inMarket : { ...inMarket, customerAccountId: value.customerAccountId };
-  const withRecipient =
-    value.deliveryRecipient === undefined
-      ? withAccount
-      : { ...withAccount, deliveryRecipient: value.deliveryRecipient };
-  const order: StoredOrder = withOrderPayment(
-    value.note === undefined || value.note === '' ? withRecipient : { ...withRecipient, note: value.note },
-    payment,
-  );
+  const order = withOrderPayment(withDeliveryInstructions(withAccount, value, input), payment);
   const entity = yield* entityIdOf(order.id);
   // Only locally fulfilled lines write an ORDER movement; cancellation refunds those debits alone.
   const placedMovements = yield* Effect.forEach(

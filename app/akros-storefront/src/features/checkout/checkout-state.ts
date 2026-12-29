@@ -74,6 +74,7 @@ export interface CheckoutDraft {
   note: string;
   paymentMethodId: string;
   pickupBranch?: AkrosPickupBranch;
+  shipTogether?: boolean;
   vatId: string;
 }
 
@@ -355,6 +356,7 @@ const checkoutDraftSchema = Schema.declare<CheckoutDraft>(
   (value): value is CheckoutDraft =>
     isObjectOrArray(value) &&
     (!hasProperty(value, "cuttingNotes") || isCuttingNotes(value.cuttingNotes)) &&
+    (!hasProperty(value, "shipTogether") || isCheckoutFlag(value.shipTogether)) &&
     (!hasProperty(value, "pickupBranch") ||
       Schema.is(AkrosPickupBranchSchema)(value.pickupBranch)) &&
     draftKeys.every((key) => hasProperty(value, key) && isCheckoutText(value[key])) &&

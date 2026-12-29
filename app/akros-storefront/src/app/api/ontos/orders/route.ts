@@ -3,6 +3,7 @@ import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import "server-only";
 import { createHash } from "node:crypto";
+import { getBrandId } from "@/brand/market-policy";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { onlinePaymentRedirectUrl } from "@/ontos/mock-payment";
 import { isConfirmedOrder } from "@/ontos/order-answer";
@@ -247,6 +248,8 @@ export const POST = async (request: Request) => {
       billingCompany: billingCompanyOf(draft),
       // The total the recap showed (the owner's quote, net first); the owner refuses another one (TOTAL_CHANGED).
       expectedTotalMinor: terms.totalMinor,
+      // Omitted on older submissions; keep the exact replay digest and let the owner default new orders.
+      shipTogether: getBrandId() === "akros" ? draft.shipTogether : undefined,
     };
     const payload = { command, expectedRevision: snapshot.revision };
     const digest = createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 24);

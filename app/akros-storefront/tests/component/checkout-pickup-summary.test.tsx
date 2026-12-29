@@ -144,6 +144,7 @@ describe("checkout pickup review", () => {
           email: "verified@example.test",
           paymentMethodId: "CASH_AT_STORE",
           pickupBranch: "011",
+          shipTogether: false,
         },
         version: 1,
       }),
@@ -153,6 +154,11 @@ describe("checkout pickup review", () => {
     const section = branch.closest("section");
     assert.ok(section);
     expect(section.textContent).not.toContain("Údlice");
+    expect(section.textContent).toContain(
+      "Při přesunu zboží z jiné pobočky může příprava trvat o 1–2 dny déle.",
+    );
+    expect(section.textContent).toContain("Vyčkejte na výzvu");
+    expect(section.textContent).toContain("Částečné dodání povoleno");
     expect(section.textContent).not.toContain("Hlavní 10");
   });
   it("shows the pickup stores instead of the customer delivery address", async () => {
@@ -166,6 +172,7 @@ describe("checkout pickup review", () => {
     expect(text).toContain("Chřibská 207/41");
     expect(text).toContain("182 00 Praha 8 – Ďáblice");
     expect(text).toContain("Prodejní sklad Ostrava");
+    expect(text).toContain("Odeslat objednávku najednou");
     expect(text).toContain("Prodejní sklad Chomutov – Údlice");
     expect(text).not.toContain("Hlavní 10");
     expect(screen.queryByRole("heading", { name: "Dodací údaje" })).toBeNull();

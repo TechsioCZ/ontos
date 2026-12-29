@@ -104,9 +104,11 @@ describe("checkout cart quantity", () => {
         .getByText(/400 ks skladem.*1 ks na objednání/iu)
         .closest('[data-sf-line-state="backorder"]'),
     ).not.toBeNull();
+    expect(screen.getByText(/cena se může změnit do odeslání objednávky/iu)).toBeTruthy();
     await user.click(quantityButton("decrement"));
     await waitFor(() => expect(storedQuantity()).toBe(400));
     expect(screen.queryByText(/na objednání/iu)).toBeNull();
+    expect(screen.queryByText(/cena se může změnit/iu)).toBeNull();
   });
   it("shows each cut as its exact piece request and removes only that row", async () => {
     const profile = { ...line, quantity: 2, unit: "m", variantId: "profile" };

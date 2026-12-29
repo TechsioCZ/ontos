@@ -826,6 +826,23 @@ describe("real order boundary", () => {
       name: "Firma s.r.o.",
     });
   });
+  it.each([true, false])(
+    "sends AKROS complete delivery separately from the note: %s",
+    async (shipTogether) => {
+      rstest.stubEnv("STOREFRONT_BRAND", "akros");
+      const note = "Řezání Ø 10 mm";
+      const response = await submit("Firma", "PPL", { note, shipTogether });
+      expect(response.status).toBe(200);
+      const { command } = await actionPayload();
+      expect(command).toMatchObject({ note, shipTogether });
+    },
+  );
+  it("excludes AKROS shipping instructions in a different storefront", async () => {
+    const response = await submit("Firma", "PPL", { shipTogether: false });
+    expect(response.status).toBe(200);
+    const { command } = await actionPayload();
+    expect(command.shipTogether).toBeUndefined();
+  });
   it("refuses a note longer than the order stores before placing anything", async () => {
     const response = await submit("Company", "PPL", { note: "Ž".repeat(1001) });
     expect(response.status).toBe(400);

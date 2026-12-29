@@ -2229,6 +2229,32 @@ const applyParcelCommand = (store: MerchandiseState, command: CommandInput) =>
     tax: TEST_TAX,
   });
 
+it.effect('AKROS requires a complete delivery by default and stores the split permission without a second charge', () =>
+  Effect.gen(function* shipmentPreference() {
+    const state = yield* seeded;
+    const note = 'Přibalit šrouby Ø 10 mm';
+    const together = yield* applyParcelCommand(state, guestOrder({ note }));
+    const first = EffectArray.getUnsafe(together.state.orders, 0);
+    expect(first).toMatchObject({ note, shipTogether: true });
+    const split = guestOrder({ note, shipTogether: false });
+    const partial = yield* applyParcelCommand(state, split);
+    expect(partial.state.orders[0]).toMatchObject({
+      note,
+      shipping: first.shipping,
+      shipTogether: false,
+      totalMinor: first.totalMinor,
+    });
+    const replay = yield* applyParcelCommand(partial.state, split);
+    expect(replay.storefrontOrder?.outcome).toBe('REPLAYED');
+    const changed = yield* applyParcelCommand(partial.state, guestOrder({ note, shipTogether: true })).pipe(
+      Effect.flip,
+    );
+    expect(isConflict(changed)).toBe(true);
+    const other = yield* apply(state, guestOrder(), 'other-store');
+    expect(other.state.orders[0]?.shipTogether).toBeUndefined();
+  }),
+);
+
 it.effect('edited AKROS parcel limits change the next quote and cannot be configured in another shop', () =>
   Effect.gen(function* configuredParcels() {
     const state = yield* seeded;

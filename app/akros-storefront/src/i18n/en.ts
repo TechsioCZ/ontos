@@ -386,7 +386,7 @@ export const en: Dictionary = {
     },
     availability: "Availability",
     backorder: (available: string, missing: string, unit: string) =>
-      `${available} ${unit} in stock, ${missing} ${unit} on backorder`,
+      `${available} ${unit} in stock, ${missing} ${unit} on backorder. The price may change until you place the order.`,
     backToShop: "Back to the shop",
     chooseDelivery: "Choose shipping and payment",
     decrementQuantityOf: (label: string) => `Decrease quantity: ${label}`,
@@ -616,10 +616,14 @@ export const en: Dictionary = {
       paymentTitle: "Payment",
       pickupBranchLabel: "Collection branch",
       pickupBranchNote:
-        "Wait for the collection notice. You can pay at the branch in cash or by card at the terminal.",
+        "Transferring goods from another branch may take an extra 1–2 days. Wait for the collection notice. You can pay at the branch in cash or by card at the terminal.",
       pickupLocations: "Personal pickup is available at these stores:",
       priceNote: "Price according to the current OntOS price list",
       retry: "Try again",
+      shipTogether: "Ship the entire order together",
+      shipTogetherNote:
+        "Clear this box to let AKROS split the order without further consent. We will agree any additional delivery charges with you separately.",
+      splitAllowed: "Partial delivery allowed",
       title: "Shipping",
     },
     demoNotice: "This is an interactive demo. No data is sent and no real order is created.",

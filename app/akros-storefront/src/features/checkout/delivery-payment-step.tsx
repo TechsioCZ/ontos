@@ -11,6 +11,7 @@ import { Button } from "@techsio/ui-kit/atoms/button";
 import { Icon } from "@techsio/ui-kit/atoms/icon";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { StatusText } from "@techsio/ui-kit/atoms/status-text";
+import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
 import { RadioGroup } from "@techsio/ui-kit/molecules/radio-group";
 import { RadioGroupLabel } from "@/components/form-controls";
 import { useCheckout } from "./checkout-provider";
@@ -103,6 +104,29 @@ const DeliveryDetails = ({ delivery }: { delivery: ReturnType<typeof getDelivery
       />
       <StatusText className="sf-checkout-section-note" size="sm">
         {copy.pickupBranchNote}
+      </StatusText>
+    </div>
+  );
+};
+
+const ShipmentPreference = () => {
+  const brand = useBrand();
+  const { draft, updateDraft } = useCheckout();
+  const copy = useDictionary().checkout.delivery;
+  if (brand.id !== "akros") {
+    return null;
+  }
+  return (
+    <div className="grid gap-3">
+      <FormCheckbox
+        checked={draft.shipTogether ?? true}
+        id="checkout-ship-together"
+        label={copy.shipTogether}
+        onCheckedChange={(shipTogether) => updateDraft((current) => ({ ...current, shipTogether }))}
+        size="sm"
+      />
+      <StatusText className="sf-checkout-section-note" size="sm">
+        {copy.shipTogetherNote}
       </StatusText>
     </div>
   );
@@ -246,6 +270,7 @@ export const DeliveryPaymentStep = () => {
           </RadioGroup>
           <LiveText id="delivery-methods-state" text={deliveryState} />
           <DeliveryDetails delivery={delivery} />
+          <ShipmentPreference />
         </section>
         <section aria-labelledby="payment-title">
           <h2 className="sf-checkout-section-heading" id="payment-title">

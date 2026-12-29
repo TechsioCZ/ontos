@@ -94,6 +94,7 @@ export const ApplyPlaceStorefrontOrderCommandSchema = Schema.TaggedStruct('Place
   paymentMethod: Schema.optionalKey(StorefrontPaymentMethodSchema),
   pickupBranch: Schema.optionalKey(AkrosPickupBranchSchema),
   shippingMethod: ShippingMethodSchema,
+  shipTogether: Schema.optionalKey(Schema.Boolean),
 });
 
 export const StorefrontIssueCodeSchema = Schema.Literals([

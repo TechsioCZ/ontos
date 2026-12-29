@@ -420,6 +420,7 @@ const orderSignature = ({
       ["email", accountEmail ?? draft.email.trim()],
       ["deliveryId", draft.deliveryId],
       ["pickupBranch", draft.pickupBranch],
+      ["shipTogether", draft.shipTogether === false ? false : undefined],
       ["paymentMethodId", draft.paymentMethodId],
       ["billing", draft.billing],
       ["delivery", getDeliveryAddress(draft)],

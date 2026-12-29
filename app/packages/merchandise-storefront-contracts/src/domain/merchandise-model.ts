@@ -1094,7 +1094,9 @@ export const OrderSchema = Schema.Struct({
    * are shown as stored; only `false` orders carry amounts this rule reproduces.
    */
   pricesIncludeVat: Schema.optionalKey(Schema.Boolean),
+  /** AKROS complete delivery instruction, independent of any later change of carrier. */
   shipping: Schema.optionalKey(OrderShippingSchema),
+  shipTogether: Schema.optionalKey(Schema.Boolean),
   status: OrderStatusSchema,
   totalMinor: MinorAmountSchema,
   totalVatMinor: MinorAmountSchema,

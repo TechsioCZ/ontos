@@ -382,7 +382,7 @@ export const sk: Dictionary = {
     },
     availability: availabilityLabel,
     backorder: (available: string, missing: string, unit: string) =>
-      `${available} ${unit} na sklade, ${missing} ${unit} na objednávku`,
+      `${available} ${unit} na sklade, ${missing} ${unit} na objednávku. Cena sa môže zmeniť do odoslania objednávky.`,
     backToShop: "Späť do obchodu",
     chooseDelivery: "Vybrať dopravu a platbu",
     decrementQuantityOf: (label: string) => `Znížiť množstvo: ${label}`,
@@ -614,10 +614,14 @@ export const sk: Dictionary = {
       paymentTitle: "Platba",
       pickupBranchLabel: "Pobočka na osobný odber",
       pickupBranchNote:
-        "Počkajte na výzvu na vyzdvihnutie. Na pobočke môžete zaplatiť v hotovosti alebo kartou na termináli.",
+        "Pri presune tovaru z inej pobočky môže príprava trvať o 1–2 dni dlhšie. Počkajte na výzvu na vyzdvihnutie. Na pobočke môžete zaplatiť v hotovosti alebo kartou na termináli.",
       pickupLocations: "Osobný odber je možný v týchto predajniach:",
       priceNote: "Cena podľa aktuálneho cenníka OntOS",
       retry: retryLabel,
+      shipTogether: "Odoslať objednávku naraz",
+      shipTogetherNote:
+        "Ak zrušíte začiarknutie, AKROS môže objednávku rozdeliť bez ďalšieho súhlasu. Prípadné ďalšie dopravné s vami dohodneme individuálne.",
+      splitAllowed: "Čiastočné dodanie povolené",
       title: "Doprava",
     },
     demoNotice:

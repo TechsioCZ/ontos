@@ -380,7 +380,7 @@ export const cs = {
     },
     availability: "Dostupnost",
     backorder: (available: string, missing: string, unit: string) =>
-      `${available} ${unit} skladem, ${missing} ${unit} na objednání`,
+      `${available} ${unit} skladem, ${missing} ${unit} na objednání. Cena se může změnit do odeslání objednávky.`,
     backToShop: "Zpět do obchodu",
     chooseDelivery: "Vybrat dopravu a platbu",
     decrementQuantityOf: (label: string) => `Snížit množství: ${label}`,
@@ -613,10 +613,14 @@ export const cs = {
       paymentTitle: "Platba",
       pickupBranchLabel: "Pobočka pro osobní odběr",
       pickupBranchNote:
-        "Vyčkejte na výzvu k vyzvednutí. Na pobočce můžete zaplatit hotově nebo kartou na terminálu.",
+        "Při přesunu zboží z jiné pobočky může příprava trvat o 1–2 dny déle. Vyčkejte na výzvu k vyzvednutí. Na pobočce můžete zaplatit hotově nebo kartou na terminálu.",
       pickupLocations: "Osobní odběr je možný v těchto prodejnách:",
       priceNote: "Cena podle aktuálního ceníku OntOS",
       retry: retryLabel,
+      shipTogether: "Odeslat objednávku najednou",
+      shipTogetherNote:
+        "Po zrušení zaškrtnutí může AKROS objednávku rozdělit bez dalšího souhlasu. Případné další dopravné s vámi dohodneme individuálně.",
+      splitAllowed: "Částečné dodání povoleno",
       title: "Doprava",
     },
     demoNotice:

@@ -161,6 +161,7 @@ const ReviewDestination = ({ draft, pickup }: { draft: CheckoutDraft; pickup: bo
 };
 
 const ReviewDestinationSection = ({ draft, pickup }: { draft: CheckoutDraft; pickup: boolean }) => {
+  const brand = useBrand();
   const { checkout } = useDictionary();
   return (
     <section aria-labelledby="delivery-review-title">
@@ -171,6 +172,13 @@ const ReviewDestinationSection = ({ draft, pickup }: { draft: CheckoutDraft; pic
         {pickup ? checkout.review.pickupTitle : checkout.steps.address}
       </h2>
       <ReviewDestination draft={draft} pickup={pickup} />
+      {brand.id === "akros" && (
+        <p>
+          {draft.shipTogether === false
+            ? checkout.delivery.splitAllowed
+            : checkout.delivery.shipTogether}
+        </p>
+      )}
     </section>
   );
 };

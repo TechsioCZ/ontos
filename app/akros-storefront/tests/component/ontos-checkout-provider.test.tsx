@@ -311,6 +311,7 @@ describe("OntOS submission recovery", () => {
     { lineChange: { variantId: "other" }, name: "variant" },
     { draftChange: { deliveryId: "DPD" }, name: "shipping" },
     { draftChange: { pickupBranch: "011" as const }, name: "pickup branch" },
+    { draftChange: { shipTogether: false }, name: "split shipment permission" },
     { draftChange: { company: "Other company" }, name: "company note" },
     { draftChange: { vatId: "CZ01234567" }, name: "DIČ beyond the note limit" },
     {
@@ -610,7 +611,14 @@ describe("OntOS submission recovery", () => {
       expect(await screen.findByText("130 Kč")).toBeDefined();
       expect(screen.getByText("40 Kč")).toBeDefined();
       expect(screen.getByText("150 Kč")).toBeDefined();
+      const together = screen.getByRole<HTMLInputElement>("checkbox", {
+        name: "Odeslat objednávku najednou",
+      });
+      expect(together.checked).toBe(true);
+      await user.click(together);
+      expect(together.checked).toBe(false);
       await user.click(screen.getByText(/DPD/u));
+      expect(together.checked).toBe(false);
       expect(await screen.findByText("50 Kč")).toBeDefined();
       expect(screen.queryByText("40 Kč")).toBeNull();
       if (changed) {
@@ -630,7 +638,7 @@ describe("OntOS submission recovery", () => {
       );
       expect(orders).toHaveLength(1);
       expect(orders[0]).toMatchObject({
-        draft: { deliveryId: "DPD", paymentMethodId: "CASH_ON_DELIVERY" },
+        draft: { deliveryId: "DPD", paymentMethodId: "CASH_ON_DELIVERY", shipTogether: false },
         terms: { paymentMinor: dpdFee, shippingMinor: 15_000 },
       });
     },
