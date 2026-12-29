@@ -30,16 +30,17 @@ const decodePaymentOrder = Schema.decodeUnknownOption(
 
 /**
  * Reads the order a verified Comgate notify names by its order reference (the order number): only the amount,
- * currency and current payment attempt, never contact, address or lines. Null when no such online storefront order
+ * currency and requested payment attempt, never contact, address or lines. Null when no such online storefront order
  * exists.
  */
 export const readPaymentOrderByNumber = async (
   orderNumber: string,
+  providerRef: string,
   options: OperationOptions = {},
 ): Promise<PaymentOrder | null> => {
   const raw = await storefrontRead(
     "/currency-aware/merchandise/records",
-    { view: { storefront: true, storefrontPaymentOrder: { orderNumber } } },
+    { view: { storefront: true, storefrontPaymentOrder: { orderNumber, providerRef } } },
     options,
   );
   if (raw === null) {

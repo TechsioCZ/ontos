@@ -123,10 +123,12 @@ export const StorefrontOrderStatusLookupSchema = Schema.Struct({
 /** The payment lookup of one storefront order by its order number, for the verified gateway notify. */
 export const StorefrontPaymentOrderLookupSchema = Schema.Struct({
   orderNumber: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+  /** Select the registered transaction behind this notification, not a more recent retry. */
+  providerRef: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9._~-]{1,64}$/u))),
 });
 export type StorefrontPaymentOrderLookup = typeof StorefrontPaymentOrderLookupSchema.Type;
 
-/** What a verified gateway notify needs of one order: its amount, currency and current payment attempt. */
+/** What a verified gateway notify needs of one order: its amount, currency and requested payment attempt. */
 export const StorefrontPaymentOrderSchema = Schema.Struct({
   currency: MarketCurrencySchema,
   id: OrderIdReferenceSchema,

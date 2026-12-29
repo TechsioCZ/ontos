@@ -2,6 +2,8 @@ import { Array as EffectArray, DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { MerchandiseCommandSchema, MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
+import { notificationPayment } from '../../src/services/comgate-attempts.ts';
+import { StoredOrderSchema } from '../../shared/apis/records.ts';
 import { evolveMerchandiseState, TEST_TAX } from '../support/state-evolution.ts';
 
 const clientRequestId = 'delayed-payment-0001';
@@ -75,6 +77,29 @@ it.effect('a delayed Comgate success settles the frozen order after a retry, not
       totalMinor: order.totalMinor,
     });
     const second = yield* record(retry.state, 'CG-2', 'PENDING');
+    const stored = Schema.decodeUnknownSync(StoredOrderSchema)(
+      Schema.encodeSync(StoredOrderSchema)(EffectArray.getUnsafe(second.state.orders, 0)),
+    );
+    expect(notificationPayment(stored, 'CG-1')).toMatchObject({ providerRef: 'CG-1', status: 'FAILED' });
+    expect(notificationPayment(stored, 'CG-2')).toMatchObject({ providerRef: 'CG-2', status: 'PENDING' });
+    expect(notificationPayment(stored, 'CG-missing')).toBeNull();
+    expect(stored.comgateAttempts).toEqual([
+      { currency: 'CZK', providerRef: 'CG-1', status: 'FAILED', totalMinor: order.totalMinor },
+      { currency: 'CZK', providerRef: 'CG-2', status: 'PENDING', totalMinor: order.totalMinor },
+    ]);
+    for (const [providerRef, outcome] of [
+      ['CG-1', 'PENDING'],
+      ['CG-1', 'FAILED'],
+      ['CG-3', 'PAID'],
+      ['CG-3', 'PENDING'],
+    ] as const) {
+      const rejected = yield* record(second.state, providerRef, outcome).pipe(Effect.flip);
+      expect(Schema.is(MerchandiseLifecycleConflict)(rejected)).toBe(true);
+    }
+    const changed = { ...second.state, orders: [{ ...stored, totalMinor: stored.totalMinor + 1 }] };
+    expect(notificationPayment(EffectArray.getUnsafe(changed.orders, 0), 'CG-1')).toBeNull();
+    const mismatch = yield* record(changed, 'CG-1', 'PAID').pipe(Effect.flip);
+    expect(Schema.is(MerchandiseLifecycleConflict)(mismatch)).toBe(true);
     const settled = yield* record(second.state, 'CG-1', 'PAID');
     expect(settled.state.orders).toHaveLength(1);
     expect(settled.state.orders[0]).toMatchObject({
