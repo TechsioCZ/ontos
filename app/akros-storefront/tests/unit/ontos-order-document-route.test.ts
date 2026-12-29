@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { orderDocumentHref } from "@/ontos/order-model";
@@ -62,10 +63,16 @@ const decodeRead = Schema.decodeUnknownSync(
 let network: Awaited<ReturnType<typeof serveHttp>>;
 /** The proofs Merchandise was asked to serve a document for. */
 let proofs: string[];
+let content: string;
+let mimeType: string;
+let digest: string;
 
 beforeEach(async () => {
   rstest.resetModules();
   proofs = [];
+  content = pdf;
+  mimeType = "application/pdf";
+  digest = createHash("sha256").update(pdf).digest("hex");
   const { GET } = await import("@/app/api/ontos/orders/[order]/documents/[document]/route");
   const shell = storefrontApiDouble(
     (call) =>
@@ -87,10 +94,10 @@ beforeEach(async () => {
           asked.kind === invoice.kind &&
           asked.number === invoice.number
           ? Response.json({
-              contentBase64: Buffer.from(pdf).toString("base64"),
-              contentSha256: "a".repeat(64),
+              contentBase64: Buffer.from(content).toString("base64"),
+              contentSha256: digest,
               filename: "Faktura FV-12/2025.pdf",
-              mimeType: "application/pdf",
+              mimeType,
             })
           : Response.json({ _tag: "MediaNotFoundProblem", status: 404 }, { status: 404 });
       }
@@ -151,6 +158,13 @@ const download = async (href: string, cookie?: string) => {
   return response;
 };
 
+const checkRejected = async (suffix: string) => {
+  const response = await download(`${orderDocumentHref(orderId, invoice)}${suffix}`, portalSession);
+  expect(response.ok).toBe(false);
+  expect(response.headers.get("cache-control")).toBe("private, no-store");
+  expect(await response.text()).toBe("");
+};
+
 describe("GET /api/ontos/orders/[order]/documents/[document]", () => {
   it("serves the signed-in customer's own document as a PDF attachment, by the order's proof", async () => {
     const response = await download(orderDocumentHref(orderId, invoice), portalSession);
@@ -164,14 +178,61 @@ describe("GET /api/ontos/orders/[order]/documents/[document]", () => {
     expect(proofs).toEqual([clientRequestId]);
   });
 
-  it("serves a guest or an e-mail link by the proof in the link, and nothing for a wrong one", async () => {
-    const guest = await download(orderDocumentHref(orderId, invoice, clientRequestId));
-    expect(guest.status).toBe(200);
-    const guessed = "sf-00000000-0000-4000-8000-000000000000";
-    const wrong = await download(orderDocumentHref(orderId, invoice, guessed));
-    expect(wrong.status).toBe(404);
-    expect(proofs).toEqual([clientRequestId, guessed]);
+  it("opens the same verified PDF inline for browser printing", async () => {
+    const response = await download(
+      `${orderDocumentHref(orderId, invoice)}?view=inline`,
+      portalSession,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-disposition")).toMatch(/^inline;/u);
+    expect(response.headers.get("content-type")).toBe("application/pdf");
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(await response.text()).toBe(pdf);
   });
+
+  it("retains the separate ŠroubShop guest download, but its link never grants inline access", async () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
+    const href = `${orderDocumentHref(orderId, invoice)}?proof=${clientRequestId}`;
+    const downloadLink = await download(href);
+    expect(downloadLink.status).toBe(200);
+    expect(downloadLink.headers.get("content-disposition")).toMatch(/^attachment;/u);
+    const viewer = await download(`${href}&view=inline`);
+    expect(viewer.status).toBe(404);
+    const wrong = await download(
+      `${orderDocumentHref(orderId, invoice)}?proof=sf-00000000-0000-4000-8000-000000000000`,
+    );
+    expect(wrong.status).toBe(404);
+  });
+
+  it("never admits a direct link by submission proof or an unlisted document", async () => {
+    const href = `${orderDocumentHref(orderId, invoice)}?proof=${clientRequestId}`;
+    const guest = await download(href);
+    const viewer = await download(`${href}&view=inline`);
+    const missing = orderDocumentHref(orderId, { ...invoice, number: "OTHER" });
+    const absent = await download(`${missing}?view=inline`, portalSession);
+    expect([guest.status, viewer.status, absent.status]).toEqual([404, 404, 404]);
+    expect(proofs).toEqual([]);
+  });
+
+  it.each(["mime", "signature", "truncated", "digest"])(
+    "rejects invalid %s before serving bytes",
+    async (invalid) => {
+      if (invalid === "mime") {
+        mimeType = "text/html";
+      }
+      if (invalid === "signature") {
+        content = "<html>%%EOF";
+      }
+      if (invalid === "truncated") {
+        content = "%PDF-1.7\n";
+      }
+      digest =
+        invalid === "digest" ? "a".repeat(64) : createHash("sha256").update(content).digest("hex");
+      await checkRejected("");
+      await checkRejected("?view=inline");
+    },
+  );
 
   it("answers 404 without a proof, for another customer's order and for a malformed document key", async () => {
     const unproven = await download(orderDocumentHref(orderId, invoice));

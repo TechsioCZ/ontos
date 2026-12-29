@@ -2,7 +2,6 @@ import { AKROS_CUT_PILOT } from "@app/merchandise-storefront-contracts/merchandi
 import { getConfig } from "@/ontos/config";
 import type { Metadata } from "next";
 import Image from "next/image";
-import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { cache, Suspense } from "react";
 import { Badge } from "@techsio/ui-kit/atoms/badge";
@@ -39,7 +38,12 @@ import { purchaseProductOf, purchaseVariantOf } from "@/ontos/catalog-projection
 import { renderOperation } from "@/ontos/render-operation";
 import { pendingWarehouseStock } from "@/ontos/warehouse-stock";
 import type { CatalogProduct } from "@/ontos/catalog-types";
-import { localizedAlternates, redirectToShownSlug, searchOf } from "@/ontos/localized-pages";
+import {
+  absolutePageUrl,
+  localizedAlternates,
+  redirectToShownSlug,
+  searchOf,
+} from "@/ontos/localized-pages";
 
 const productUrlPath = (slug: string) => `/produkt/${slug}`;
 
@@ -70,14 +74,7 @@ export const generateMetadata = async ({ params }: ProductPageProps): Promise<Me
   if (!product) {
     return { title: cs.product.title };
   }
-  const requestHeaders = await headers();
-  const host = requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host");
-  const origin =
-    host !== null && host !== ""
-      ? `${requestHeaders.get("x-forwarded-proto") ?? "https"}://${host}`
-      : undefined;
-  const absolute = (path: string) =>
-    origin === undefined ? path : new URL(path, origin).toString();
+  const absolute = await absolutePageUrl();
   const title =
     product.seoTitle !== undefined && product.seoTitle !== "" ? product.seoTitle : product.name;
   const description =

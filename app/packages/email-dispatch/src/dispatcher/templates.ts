@@ -7,6 +7,8 @@ import { orderEmailCopy } from './order-email-copy.ts';
 
 export const AkrosOrderEmailEventSchema = EmailDeliveryEventSchema.pick([
   'ORDER_CREATED',
+  'PAYMENT_PENDING',
+  'PAYMENT_CONFIRMED',
   'CONFIRMED',
   'SHIPPED',
   'DELIVERED',
@@ -88,6 +90,8 @@ export const shippingMethodName = (
 export const orderEventLabel = (order: AkrosOrderInput, event: AkrosOrderEmailEvent): string =>
   Match.value(event).pipe(
     Match.when('ORDER_CREATED', () => 'Přijetí objednávky'),
+    Match.when('PAYMENT_PENDING', () => 'Čekáme na platbu'),
+    Match.when('PAYMENT_CONFIRMED', () => 'Potvrzení úhrady'),
     Match.when('CONFIRMED', () => 'Zpracovává se'),
     Match.when('SHIPPED', () => (isPickupOrder(order) ? 'Připraveno k vyzvednutí' : 'Předáno dopravci')),
     Match.when('DELIVERED', () => 'Dokončená'),

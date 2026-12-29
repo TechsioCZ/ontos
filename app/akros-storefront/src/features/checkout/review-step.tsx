@@ -16,12 +16,15 @@ import { methodName } from "./method-name";
 import { AddressText, PickupLocations } from "./address-fields";
 import {
   checkoutSteps,
+  orderDraft,
   getCheckoutTotals,
   getDelivery,
   getDeliveryAddress,
   getDeliveryLocation,
   getPayment,
   isPickupDelivery,
+  missingPickupBranch,
+  selectedBranch,
 } from "@/features/checkout/checkout-state";
 import { formatPrice } from "@/lib/format";
 import type { MoneyFormat } from "@/lib/format";
@@ -122,7 +125,22 @@ const shownAmount = (shown: boolean, minor: number | null, money: MoneyFormat) =
 /** The pickup stores replace the customer's delivery address; a carrier keeps the delivery address. */
 const ReviewDestination = ({ draft, pickup }: { draft: CheckoutDraft; pickup: boolean }) => {
   const brand = useBrand();
-  const copy = useDictionary().checkout.review;
+  const { checkout } = useDictionary();
+  const copy = checkout.review;
+  const { methods } = useCheckout();
+  const delivery = getDelivery(draft, methods);
+  const branch = selectedBranch(draft, delivery);
+  if (branch) {
+    return (
+      <>
+        <p>{branch.title}</p>
+        <p>{checkout.delivery.pickupBranchNote}</p>
+      </>
+    );
+  }
+  if (missingPickupBranch(draft, delivery)) {
+    return <p>{checkout.validation.pickupBranchRequired}</p>;
+  }
   if (!pickup) {
     return (
       <>
@@ -153,6 +171,27 @@ const ReviewDestinationSection = ({ draft, pickup }: { draft: CheckoutDraft; pic
         {pickup ? checkout.review.pickupTitle : checkout.steps.address}
       </h2>
       <ReviewDestination draft={draft} pickup={pickup} />
+    </section>
+  );
+};
+
+const ReviewBilling = ({ draft }: { draft: CheckoutDraft }) => {
+  const { checkout } = useDictionary();
+  return (
+    <section aria-labelledby="billing-review-title">
+      <h2
+        className="mb-4 text-(length:--sf-checkout-heading-size) leading-(--sf-checkout-heading-leading) font-medium"
+        id="billing-review-title"
+      >
+        {checkout.review.billingTitle}
+      </h2>
+      <AddressText address={draft.billing} />
+      <div>
+        <p>{draft.email}</p>
+        <p>{draft.company}</p>
+        {draft.companyId && <p>{checkout.address.companyIdValue(draft.companyId)}</p>}
+        {draft.vatId && <p>{checkout.address.vatIdValue(draft.vatId)}</p>}
+      </div>
     </section>
   );
 };
@@ -210,13 +249,17 @@ export const ReviewStep = () => {
     }
     return totals.vat === null ? copy.netPending : formatPrice(totals.vat, money);
   };
+  const needsBranch = missingPickupBranch(draft, delivery);
   const blockedReason = () => {
+    if (needsBranch) {
+      return checkout.validation.pickupBranchRequired;
+    }
     if (termsChange !== null) {
       return copy.termsTitle;
     }
     return quote?.canContinue === false ? quote.blockedReason : server.note;
   };
-  const blocked = !verified || quote?.canContinue === false || termsChange !== null;
+  const blocked = needsBranch || !verified || quote?.canContinue === false || termsChange !== null;
   const disabled = sending || submitted || !cart.lines.length || blocked;
   return (
     <form
@@ -299,23 +342,9 @@ export const ReviewStep = () => {
           </div>
         </dl>
         <div className="sf-checkout-review-addresses sf-checkout-compact-copy wrap-anywhere">
-          <section aria-labelledby="billing-review-title">
-            <h2
-              className="mb-4 text-(length:--sf-checkout-heading-size) leading-(--sf-checkout-heading-leading) font-medium"
-              id="billing-review-title"
-            >
-              {copy.billingTitle}
-            </h2>
-            <AddressText address={draft.billing} />
-            <div>
-              <p>{draft.email}</p>
-              <p>{draft.company}</p>
-              {draft.companyId && <p>{checkout.address.companyIdValue(draft.companyId)}</p>}
-              {draft.vatId && <p>{checkout.address.vatIdValue(draft.vatId)}</p>}
-            </div>
-          </section>
+          <ReviewBilling draft={draft} />
           <ReviewDestinationSection draft={draft} pickup={pickup} />
-          <ReviewNote note={draft.note} title={checkout.address.noteTitle} />
+          <ReviewNote note={orderDraft(draft, cart).note} title={checkout.address.noteTitle} />
         </div>
       </section>
       <div className="sf-checkout-actions">

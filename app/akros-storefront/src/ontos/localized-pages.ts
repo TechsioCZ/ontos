@@ -1,8 +1,20 @@
 import "server-only";
+import { headers } from "next/headers";
 import { permanentRedirect } from "next/navigation";
 import { getMarketResolution, marketHref } from "./active-market";
 import type { LocaleSlugs } from "./catalog-types";
 import { localizeHref } from "./market-locale";
+
+/** Canonical and sharing URLs use the same routed Host that selects the storefront channel. */
+export const absolutePageUrl = async () => {
+  const requestHeaders = await headers();
+  const host = requestHeaders.get("host");
+  const origin =
+    host !== null && host !== ""
+      ? `${requestHeaders.get("x-forwarded-proto") ?? "https"}://${host}`
+      : undefined;
+  return (path: string) => (origin === undefined ? path : new URL(path, origin).toString());
+};
 
 /**
  * Product and category pages live at the slug of the request language (`/en/produkt/<english-slug>`). A record that has

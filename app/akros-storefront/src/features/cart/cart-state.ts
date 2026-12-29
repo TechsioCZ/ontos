@@ -21,13 +21,20 @@ export const CartDealerDiscountSchema = Schema.Struct({
   bps: Schema.Int.check(Schema.isBetween({ maximum: 9999, minimum: 1 })),
 });
 
+export const CartPriceGroupStampSchema = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
+
 export interface CartItemSnapshot {
   dealerDiscount?: typeof CartDealerDiscountSchema.Type;
   imageAlt: string;
   imageSrc: string;
+  lengthMm?: number;
   minimumQuantity: number;
   name: string;
+  /** Current Merchandise measurement only, not the legacy display weight index. */
+  parcelWeightGrams?: number;
   priceExcludingVatMinor?: number;
+  /** Prior quote comparison only; never a source of pricing or discount authority. */
+  priceGroupStamp?: string;
   priceMinor: number;
   productId: string;
   /** The quantity break the server quote charges the line at, when it is cheaper than the base price. */

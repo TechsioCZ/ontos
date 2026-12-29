@@ -462,13 +462,17 @@ it('replenishment uses the product minimum, independently of variant availabilit
 });
 
 const akrosOrder = (current: MerchandiseState, command: ReturnType<typeof order>) =>
-  evolveMerchandiseState(current, Schema.decodeUnknownSync(MerchandiseCommandSchema)(command), {
-    actor,
-    akrosStorefront: true,
-    now: DateTime.makeUnsafe(at),
-    resourceId: 'akros-test-order',
-    tax: TEST_TAX,
-  });
+  evolveMerchandiseState(
+    current,
+    Schema.decodeUnknownSync(MerchandiseCommandSchema)({ pickupBranch: '001', ...command }),
+    {
+      actor,
+      akrosStorefront: true,
+      now: DateTime.makeUnsafe(at),
+      resourceId: 'akros-test-order',
+      tax: TEST_TAX,
+    },
+  );
 
 it.effect('AKROS prices every ordered piece at the reached tier without reserving or releasing ERP stock', () =>
   Effect.gen(function* akrosBackorders() {

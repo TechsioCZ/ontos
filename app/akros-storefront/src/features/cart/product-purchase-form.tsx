@@ -134,7 +134,9 @@ const isBuyDisabled = ({
   validQuantity: boolean;
 }) => !ready || adding || maximum <= 0 || !validQuantity || isPurchaseUnavailable(item);
 
-/** Why a quantity within the stock cannot be bought; more than the stock is told by the stock notice. */
+const purchaseAmount = (value: number, locale: string) =>
+  value.toLocaleString(locale, { maximumFractionDigits: 6 });
+
 const orderQuantityError = (
   quantity: number,
   minimum: number,
@@ -143,7 +145,7 @@ const orderQuantityError = (
   cs: Dictionary,
   locale: string,
 ) => {
-  const format = (value: number) => value.toLocaleString(locale, { maximumFractionDigits: 6 });
+  const format = (value: number) => purchaseAmount(value, locale);
   if (!Number.isFinite(quantity)) {
     return cs.product.quantityRequired;
   }
@@ -284,7 +286,7 @@ const QuantityAdjustment = ({
 }) => {
   const cs = useDictionary();
   const { locale } = useMoney();
-  const format = (value: number) => value.toLocaleString(locale, { maximumFractionDigits: 6 });
+  const format = (value: number) => purchaseAmount(value, locale);
   return (
     <NumericInput.StatusText
       className="col-span-full text-start"
@@ -318,7 +320,7 @@ const VariantBuyLabel = ({
         {cs.product.buy}
         <br />
         <small>
-          {quantityToAdd.toLocaleString(money.locale)} {unit}
+          {purchaseAmount(quantityToAdd, money.locale)} {unit}
         </small>
       </span>
     );
@@ -330,7 +332,7 @@ const VariantBuyLabel = ({
         <br />
         {cs.variants.wholePackage}{" "}
         <small>
-          ({packageQuantity.toLocaleString(money.locale)} {unit})
+          ({purchaseAmount(packageQuantity, money.locale)} {unit})
         </small>
       </span>
     );
@@ -470,7 +472,7 @@ const VariantOrderControl = ({ mode, product, variant }: VariantOrderControlProp
           id={`${inputId}-hint`}
           size="sm"
         >
-          {cs.product.orderIncrement(step.toLocaleString(money.locale), item.unit)}
+          {cs.product.orderIncrement(purchaseAmount(step, money.locale), item.unit)}
         </NumericInput.StatusText>
       )}
       {hasError && (
@@ -491,8 +493,8 @@ const VariantOrderControl = ({ mode, product, variant }: VariantOrderControlProp
           status="warning"
         >
           {cs.product.packageMismatch(
-            packageQuantity.toLocaleString(money.locale),
-            (item.quantityStep ?? item.minimumQuantity).toLocaleString(money.locale),
+            purchaseAmount(packageQuantity, money.locale),
+            purchaseAmount(item.quantityStep ?? item.minimumQuantity, money.locale),
             item.unit,
           )}
         </NumericInput.StatusText>
@@ -1191,7 +1193,7 @@ const SingleProductPurchase = ({
             id={`${inputId}-hint`}
             size="sm"
           >
-            {cs.product.orderIncrement(step.toLocaleString(money.locale), purchaseItem.unit)}
+            {cs.product.orderIncrement(purchaseAmount(step, money.locale), purchaseItem.unit)}
           </NumericInput.StatusText>
         )}
         {hasError && (

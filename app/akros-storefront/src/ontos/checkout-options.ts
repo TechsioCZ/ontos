@@ -1,4 +1,8 @@
 import {
+  AkrosParcelSettingsSchema,
+  AkrosPickupLocationsSchema,
+} from "@app/merchandise-storefront-contracts/akros-shipping";
+import {
   paymentFitsShipping,
   ShippingMethodSchema,
   storefrontPaymentMethods,
@@ -17,6 +21,7 @@ import { storefrontRuntime } from "./runtime";
 
 const CheckoutOptions = Schema.Struct({
   carrierTrackingAvailable: Schema.Boolean,
+  parcelTariffs: Schema.optionalKey(AkrosParcelSettingsSchema),
   paymentAvailable: Schema.Boolean,
   paymentMethods: Schema.mutable(
     Schema.Array(
@@ -33,6 +38,7 @@ const CheckoutOptions = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         id: Schema.String,
+        pickupBranches: Schema.optionalKey(AkrosPickupLocationsSchema),
         priceMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
         title: Schema.String,
       }),

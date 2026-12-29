@@ -3,6 +3,7 @@ import { useNavigate } from '@modern-js/plugin-tanstack/runtime';
 import { EmptyState, PageHeader, SectionCard, Toaster, useRecordDraft } from '@app/admin-ui';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 import {
+  akrosParcelSettingsOf,
   mainSourceProductsOnlyFor,
   WarehouseDisplaySchema,
   warehouseDisplayFor,
@@ -28,7 +29,7 @@ import {
   useAtomSubscribe,
   useAtomValue,
 } from '@app/core-runtime/ui/form';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Equal, Option, Schema } from 'effect';
 import { Atom } from 'effect/reactivity';
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -52,6 +53,8 @@ import {
   saveStorefrontCatalog,
   storefrontsData,
 } from '../../../../market-admin/page-data.ts';
+import { parcelDraft, ParcelTariffs, parcelValue, validParcels } from '../../../../market-admin/parcel-tariffs.tsx';
+import type { ParcelDraft } from '../../../../market-admin/parcel-tariffs.tsx';
 import type { WriteFailure } from '../../../../market-admin/page-data.ts';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { UltramodernRouteHead } from '../../../ultramodern-route-head';
@@ -171,18 +174,24 @@ export const StorefrontListingSetting = ({
   const [failure, setFailure] = useState<WriteFailure | null>(null);
   const showsWarehouses = showsProductWarehouses(appId);
   const catalog = settings.storefrontCatalogSettings ?? {};
-  const record = useRecordDraft<{ mainSourceProductsOnly: boolean; warehouseDisplay: WarehouseDisplay }, never>({
-    isValid: () => settings.canManageCatalog === true,
+  const record = useRecordDraft<
+    { mainSourceProductsOnly: boolean; parcels: ParcelDraft | null; warehouseDisplay: WarehouseDisplay },
+    never
+  >({
+    isValid: ({ parcels }) => settings.canManageCatalog === true && (parcels === null || validParcels(parcels)),
     refresh,
     revision: settings.revision,
     runtime: browserRuntime,
-    save: (value, revision) => {
+    save: (value, revision, confirmed) => {
       setFailure(null);
       return saveStorefrontCatalog(
         appId,
         value.mainSourceProductsOnly,
         revision,
         showsWarehouses ? value.warehouseDisplay : undefined,
+        value.parcels !== null && !Equal.equals(value.parcels, confirmed.parcels)
+          ? parcelValue(value.parcels)
+          : undefined,
       ).pipe(
         Effect.map((outcome) => {
           if (!outcome.ok) {
@@ -201,6 +210,7 @@ export const StorefrontListingSetting = ({
     },
     server: {
       mainSourceProductsOnly: mainSourceProductsOnlyFor(catalog, appId),
+      parcels: appId === 'akros-storefront' ? parcelDraft(akrosParcelSettingsOf(catalog)) : null,
       warehouseDisplay: warehouseDisplayFor(catalog, appId),
     },
   });
@@ -246,6 +256,14 @@ export const StorefrontListingSetting = ({
           </p>
         )}
       </FormRoot>
+      {record.draft.parcels !== null && (
+        <ParcelTariffs
+          draft={record.draft.parcels}
+          onChange={(parcels) => record.setDraft((draft) => ({ ...draft, parcels }))}
+          readOnly={settings.canManageCatalog !== true}
+          saving={saving}
+        />
+      )}
       {settings.canManageCatalog === true && (
         <Button disabled={!record.canSave} onClick={handleSave} severity="primary" size="sm">
           {text(saving ? 'eshops.listing.saving' : 'eshops.listing.save')}

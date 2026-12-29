@@ -1,5 +1,7 @@
 "use client";
 
+import { orderDocumentCopy } from "./order-document-copy";
+
 import { grossUnitPriceMinor, orderLineGrossesMinor } from "@app/merchandise/domain/order-totals";
 import StoreLink from "@/components/store-link";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
@@ -34,14 +36,16 @@ const AccountPaymentRow = ({
   if (order.payment === undefined) {
     return null;
   }
-  const status = order.payment.status ?? "UNPAID";
+  const { label, method, priceMinor, status = "UNPAID" } = order.payment;
+  const methodOnly =
+    (method === "BANK_TRANSFER_ADVANCE" || method === "CASH_ON_DELIVERY") && status !== "PAID";
   return (
     <div className="flex flex-wrap justify-between gap-(--dimension-16)">
       <dt>{paymentLabel}</dt>
       <dd>
-        {methodName(methodNames, "payment", order.payment.method, order.payment.label)}
-        {order.payment.priceMinor > 0 ? ` · ${formatPrice(order.payment.priceMinor, money)}` : null}
-        {` · ${statusLabels[status]}`}
+        {methodName(methodNames, "payment", method, label)}
+        {!methodOnly && priceMinor > 0 ? ` · ${formatPrice(priceMinor, money)}` : null}
+        {methodOnly ? null : ` · ${statusLabels[status]}`}
       </dd>
     </div>
   );
@@ -202,7 +206,7 @@ export const AccountOrderDetail = ({
           </p>
         </AccountPanel>
       </div>
-      <OrderErpFollowUp copy={text} locale={locale} money={money} order={order} />
+      <OrderErpFollowUp copy={orderDocumentCopy(cs)} locale={locale} money={money} order={order} />
       {repeatable && hasCutReorders && (
         <div className="mb-(--dimension-24)">
           <AccountPanel title={text.cutReorderTitle}>

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { OrderErpDocumentKindSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { StorefrontOrderDocumentSchema } from "@app/merchandise-storefront-contracts/storefront-media";
 import type { OperationOptions } from "@ontos/storefront-runtime";
@@ -59,8 +60,17 @@ export const readOrderDocument = async (
     if (body === undefined) {
       throw new OntosError("Order document response is malformed", 502, "order_document_malformed");
     }
+    const bytes = Buffer.from(body.contentBase64, "base64");
+    if (
+      bytes.toString("base64") !== body.contentBase64 ||
+      !/^%PDF-(?:1\.[0-7]|2\.0)[\r\n]/u.test(bytes.subarray(0, 9).toString("latin1")) ||
+      !/%%EOF[\t\n\r ]*$/u.test(bytes.subarray(-1024).toString("latin1")) ||
+      createHash("sha256").update(bytes).digest("hex") !== body.contentSha256
+    ) {
+      return undefined;
+    }
     return {
-      bytes: new Uint8Array(Buffer.from(body.contentBase64, "base64")),
+      bytes: new Uint8Array(bytes),
       filename: body.filename,
     };
   } catch (error) {

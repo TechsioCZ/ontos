@@ -1,5 +1,6 @@
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import "server-only";
+import { getBrandId } from "@/brand/market-policy";
 import { storefrontRead } from "./gateway";
 
 import { OrderErpDocumentKindSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
@@ -99,7 +100,7 @@ export const readOrderStatus = async (
   if (payment !== undefined) {
     result.payment = payment;
   }
-  if (documents !== undefined && documents.length > 0) {
+  if (getBrandId() === "sroubshop" && documents !== undefined && documents.length > 0) {
     result.documents = documents.map(({ file, kind, number: documentNumber }) => ({
       file: { ...file },
       kind,

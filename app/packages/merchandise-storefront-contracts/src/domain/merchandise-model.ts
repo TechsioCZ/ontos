@@ -1,6 +1,7 @@
 // Merchandise catalog, pricing, inventory and order domain model.
 // Money is integer CZK minor units. Order lines snapshot name, sku, price and VAT at creation and never
 // re-read the current product afterwards (brief requirement 7d).
+import { AkrosParcelSettingsSchema, AkrosPickupBranchSchema, defaultAkrosParcelSettings } from './akros-shipping.ts';
 import { DealerDiscountSchema } from '@app/shared-contracts/order-line-amounts';
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import { CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
@@ -311,10 +312,15 @@ export const StorefrontCatalogSettingsSchema = Schema.Record(
   Schema.Struct({
     feedLocks: Schema.optionalKey(Schema.Array(FeedLockSchema)),
     mainSourceProductsOnly: Schema.Boolean,
+    parcelTariffs: Schema.optionalKey(AkrosParcelSettingsSchema),
     warehouseDisplay: Schema.optionalKey(WarehouseDisplayReadSchema),
   }),
 );
 export type StorefrontCatalogSettings = typeof StorefrontCatalogSettingsSchema.Type;
+const akrosShopId = StorefrontAppIdSchema.make('akros-storefront');
+/** Both AKROS channels use the company's current CZK parcel settings. */
+export const akrosParcelSettingsOf = (settings: StorefrontCatalogSettings) =>
+  settings[akrosShopId]?.parcelTariffs ?? defaultAkrosParcelSettings;
 /** Both stage shops sell the imported AKROS source catalogue, so they list only its main products by default. */
 const MAIN_SOURCE_PRODUCTS_ONLY_STOREFRONTS: ReadonlySet<string> = new Set([
   'akros-storefront',
@@ -805,8 +811,11 @@ export const shippingMethodFor = (method: ShippingMethod, brand?: string) =>
 export const OrderShippingSchema = Schema.Struct({
   label: Schema.String,
   method: ShippingMethodSchema,
+  pickupBranch: Schema.optionalKey(AkrosPickupBranchSchema),
   /** Gross shipping price (incl. VAT). */
   priceMinor: MinorAmountSchema,
+  /** Not all physical measurements were available: check this parcel before dispatch. */
+  requiresReview: Schema.optionalKey(Schema.Literal(true)),
   /** The standard rate in force when the order was placed (0 for a non-payer). */
   vatRate: VatPercentSchema,
 });

@@ -11,7 +11,7 @@ const projection = Schema.Struct({
     wording: Schema.String.check(Schema.makeFilter((value) => value.trim().length > 0)),
   }),
   revision,
-});
+}).check(Schema.makeFilter((value) => (value.decision === "ABSENT") === (value.revision === 0)));
 export type CustomerNewsletterConsent = typeof projection.Type;
 export const isCustomerNewsletterConsent = Schema.is(projection);
 

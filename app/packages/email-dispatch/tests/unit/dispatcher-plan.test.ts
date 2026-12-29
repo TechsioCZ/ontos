@@ -131,11 +131,12 @@ describe('ERP document e-mails', () => {
       observedAt: '2026-10-23T08:00:00.000Z',
     },
   };
-  const akros = { ...planOptions, storefrontName: 'AKROS' as const, storefrontUrl: 'https://akros.example.test/' };
-  const documentEmails = (order: AkrosOrderInput, options: Parameters<typeof planAkrosOrderEmails>[1] = akros) =>
+  const shop = { ...planOptions, storefrontUrl: 'https://akros.example.test/' };
+  const documentEmails = (order: AkrosOrderInput, options: Parameters<typeof planAkrosOrderEmails>[1] = shop) =>
     planAkrosOrderEmails(order, options).filter((email) => email.event === 'ERP_DOCUMENT');
 
   test('plans one e-mail per document with a PDF, once by its kind and number, with a link proven by the order', () => {
+    expect(documentEmails(withDocuments, { ...shop, storefrontName: 'AKROS' })).toEqual([]);
     const emails = documentEmails(withDocuments);
     expect(emails.map(({ dedupeKey, eventAt }) => ({ dedupeKey, eventAt }))).toEqual([
       {
@@ -156,10 +157,10 @@ describe('ERP document e-mails', () => {
   });
 
   test('writes the document e-mail in the order language', () => {
-    const [slovak] = documentEmails(withDocuments, { ...akros, language: 'sk' });
+    const [slovak] = documentEmails(withDocuments, { ...shop, language: 'sk' });
     expect(slovak?.html).toContain('<html lang="sk">');
     expect(slovak?.subject).toContain('FV-12/2026');
-    const [english] = documentEmails(withDocuments, { ...akros, language: 'en' });
+    const [english] = documentEmails(withDocuments, { ...shop, language: 'en' });
     expect(english?.html).toContain('<html lang="en">');
     expect(english?.subject).toContain('FV-12/2026');
   });

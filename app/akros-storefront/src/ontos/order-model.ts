@@ -39,15 +39,15 @@ export interface CustomerOrderDocument {
   variableSymbol?: string;
 }
 
-/** Where the storefront serves one document of an order; `proof` is the order's secret submission id. */
+/** Account-only document URL; order proofs never travel in links. */
 export const orderDocumentHref = (
   orderId: string,
   document: { kind: OrderErpDocumentKind; number: string },
-  proof?: string,
+  view: "inline" | "attachment" = "attachment",
 ) => {
   const key = encodeURIComponent(`${document.kind}~${document.number}`);
   const path = `/api/ontos/orders/${encodeURIComponent(orderId)}/documents/${key}`;
-  return proof === undefined ? path : `${path}?proof=${encodeURIComponent(proof)}`;
+  return view === "inline" ? `${path}?view=inline` : path;
 };
 
 /** A parcel of the order as the ERP reported it; the tracking link is https only. */

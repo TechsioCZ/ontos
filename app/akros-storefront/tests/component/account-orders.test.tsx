@@ -148,6 +148,11 @@ describe("account orders from OntOS", () => {
             totalMinor: 24_200,
             variableSymbol: "2026002",
           },
+          {
+            file: { byteSize: 1234, filename: "FV-13-2026.pdf" },
+            kind: "INVOICE",
+            number: "FV-13/2026",
+          },
           { kind: "DELIVERY_NOTE", number: "DL-7/2026" },
         ],
         observedAt: "2026-10-13T08:05:00Z",
@@ -167,11 +172,26 @@ describe("account orders from OntOS", () => {
     );
     const documents = document.querySelector<HTMLElement>("[data-order-documents]");
     assert.ok(documents);
-    expect(within(documents).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(documents).getAllByRole("listitem")).toHaveLength(3);
+    expect(within(documents).getByText(/FV-12\/2026/u)).toBeTruthy();
+    expect(within(documents).getByText(/FV-13\/2026/u)).toBeTruthy();
     // Only a document whose PDF the ERP delivered downloads, from the customer's own order.
-    const downloads = within(documents).getAllByRole("link");
+    const downloads = within(documents).getAllByRole("link", { name: "Stáhnout PDF" });
+    const viewers = within(documents).getAllByRole("link", { name: "Otevřít PDF / Tisk" });
+    expect(viewers.map((link) => link.getAttribute("href"))).toEqual(
+      downloads.map((link) => `${link.getAttribute("href")}?view=inline`),
+    );
+    for (const viewer of viewers) {
+      expect(viewer.hasAttribute("download")).toBe(false);
+      expect(viewer.getAttribute("target")).toBe("_blank");
+    }
     expect(downloads.map((link) => link.getAttribute("href"))).toEqual([
       `/api/ontos/orders/${reportedOrder.id}/documents/${encodeURIComponent("INVOICE~FV-12/2026")}`,
+      `/api/ontos/orders/${reportedOrder.id}/documents/${encodeURIComponent("INVOICE~FV-13/2026")}`,
+    ]);
+    expect(downloads.map((link) => link.getAttribute("download"))).toEqual([
+      "FV-12-2026.pdf",
+      "FV-13-2026.pdf",
     ]);
     const shipments = document.querySelector<HTMLElement>("[data-order-shipments]");
     assert.ok(shipments);
@@ -189,6 +209,33 @@ describe("account orders from OntOS", () => {
     expect(document.querySelector("[data-order-documents]")).toBeNull();
     expect(document.querySelector("[data-order-shipments]")).toBeNull();
   });
+  it.each([
+    ["BANK_TRANSFER_ADVANCE", "UNPAID", "Bankovní převod"],
+    ["CASH_ON_DELIVERY", "PENDING", "Dobírka (platba při převzetí)"],
+    ["BANK_TRANSFER_ADVANCE", "PAID", "Bankovní převod · Zaplaceno"],
+    ["CASH_ON_DELIVERY", "PAID", "Dobírka (platba při převzetí) · Zaplaceno"],
+    ["ONLINE_GATEWAY", "FAILED", "Platba kartou · Platba selhala"],
+  ] as const)(
+    "shows %s payment for %s independently of delivery and invoices",
+    (method, status, expected) => {
+      const delivered: CustomerOrder = {
+        ...orders[1],
+        erpState: {
+          documents: [{ kind: "INVOICE", number: "FV1", paidMinor: 24_200, totalMinor: 24_200 }],
+          observedAt: "2026-10-13T08:05:00Z",
+          shipments: [{ packageState: "DELIVERED", shippedAt: "2026-09-04T08:00:00Z" }],
+        },
+        payment: { label: method, method, priceMinor: status === "PENDING" ? 100 : 0, status },
+      };
+      render(
+        <CartProvider storage={null}>
+          <AccountOrderDetail order={delivered} />
+        </CartProvider>,
+      );
+      expect(screen.getByText(expected, { selector: "dd" })).toBeTruthy();
+    },
+  );
+
   it("adds a payment row to the order summary", () => {
     const paidOrder: CustomerOrder = {
       ...orders[0],

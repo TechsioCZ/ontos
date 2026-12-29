@@ -310,6 +310,7 @@ it.effect(
       ] as const) {
         const command = {
           ...order(quantity, unitNet, `akros-qty-${String(quantity)}`),
+          pickupBranch: '011',
           shippingMethod: 'OSOBNI_ODBER',
         };
         const result = yield* evolveMerchandiseState(
@@ -341,6 +342,7 @@ it.effect('applies one eligible percentage after an AKROS break or an explicitly
         ...order(quantity, 99, `customer-${String(quantity)}`),
         customerAccountId: 'test-customer',
         lines: [quantity === 100 ? { ...line, customerGroupPrice: assigned } : line],
+        pickupBranch: '011',
         shippingMethod: 'OSOBNI_ODBER',
       };
       const result = yield* evolveMerchandiseState(

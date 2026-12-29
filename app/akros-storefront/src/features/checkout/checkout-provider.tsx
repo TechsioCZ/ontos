@@ -1,5 +1,9 @@
 "use client";
 
+import {
+  AkrosParcelSettingsSchema,
+  AkrosPickupLocationsSchema,
+} from "@app/merchandise-storefront-contracts/akros-shipping";
 import { Option, Result, Schema } from "effect";
 import type { Dispatch, ReactNode } from "react";
 import type { Dictionary } from "@/i18n";
@@ -35,6 +39,7 @@ import {
   getPayment,
   getReachableStep,
   getDeliveryAddress,
+  orderDraft,
   parseCheckoutDraft,
 } from "@/features/checkout/checkout-state";
 import { useDictionary, useMarketCountries } from "@/ontos/market-context";
@@ -42,6 +47,8 @@ import type { ReceiveCartQuote } from "@/ontos/cart-revalidation";
 import { isCartQuote } from "@/ontos/cart-quote";
 import { marketRequestHeaders } from "@/ontos/market-locale";
 import { guestOrderKey } from "./guest-order-confirmation";
+import { shippingForCart } from "./shipping-for-cart";
+import type { ShippingOptions } from "./shipping-for-cart";
 import { OrderNotPlacedError } from "./order-not-placed-error";
 
 const isCheckoutRejectionError = Schema.is(Schema.instanceOf(CheckoutRejectionError));
@@ -59,6 +66,7 @@ const submitErrorAction = "submit-error";
 const storageResultAction = "storage-result";
 const methodsSchema = Schema.fromJsonString(
   Schema.Struct({
+    parcelTariffs: Schema.optionalKey(AkrosParcelSettingsSchema),
     paymentMethods: Schema.Array(
       Schema.Struct({
         id: Schema.String,
@@ -70,6 +78,7 @@ const methodsSchema = Schema.fromJsonString(
     shippingMethods: Schema.Array(
       Schema.Struct({
         id: Schema.String,
+        pickupBranches: Schema.optionalKey(AkrosPickupLocationsSchema),
         priceMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
         title: Schema.String,
       }),
@@ -88,10 +97,6 @@ const pendingSchema = Schema.fromJsonString(
   ),
 );
 type PendingOrder = NonNullable<typeof pendingSchema.Type>;
-interface ShippingOptions {
-  methods: DeliveryMethod[];
-  paymentMethods: PaymentMethod[];
-}
 
 interface PlacedOrder {
   id: string;
@@ -220,6 +225,7 @@ const requestShippingOptions = async (signal: AbortSignal): Promise<ShippingOpti
     return Result.isSuccess(decoded)
       ? {
           methods: [...decoded.success.shippingMethods],
+          parcelTariffs: decoded.success.parcelTariffs,
           paymentMethods: [...decoded.success.paymentMethods],
         }
       : null;
@@ -413,10 +419,11 @@ const orderSignature = ({
       ],
       ["email", accountEmail ?? draft.email.trim()],
       ["deliveryId", draft.deliveryId],
+      ["pickupBranch", draft.pickupBranch],
       ["paymentMethodId", draft.paymentMethodId],
       ["billing", draft.billing],
       ["delivery", getDeliveryAddress(draft)],
-      // The display note is truncated on the server, but the billing identifiers are not.
+      ["orderNote", draft.note],
       [
         "note",
         [
@@ -507,7 +514,7 @@ const presendError = async (
   input: PresendInput & Pick<SubmitOrderInput, "countries">,
 ): Promise<string | null> => {
   const { acceptedTerms, cart, countries, draft, errors, refreshShippingOptions } = input;
-  const current = await refreshShippingOptions();
+  const current = shippingForCart(await refreshShippingOptions(), cart, draft.deliveryId);
   if (current === null) {
     return errors.methodsUnavailable;
   }
@@ -829,7 +836,12 @@ const useCheckoutContextValue = ({
   }));
   const { errors } = useDictionary().checkout;
   const countries = useMarketCountries();
-  const { methodsStatus, options, refreshShippingOptions } = useCheckoutReads(checkoutDispatch);
+  const {
+    methodsStatus,
+    options: offers,
+    refreshShippingOptions,
+  } = useCheckoutReads(checkoutDispatch);
+  const options = shippingForCart(offers, cart, draft.deliveryId);
   const storageRef = useRef<CheckoutStorage | null>(null);
   const completed = useRef<PlacedOrder | null>(null);
   const submitting = useRef(false);
@@ -916,7 +928,7 @@ const useCheckoutContextValue = ({
       cart,
       checkoutDispatch,
       countries,
-      draft,
+      draft: orderDraft(draft, cart),
       errors,
       key: pendingKey,
       receiveQuote,

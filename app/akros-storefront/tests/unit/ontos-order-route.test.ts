@@ -40,6 +40,7 @@ interface CustomerOrdersFixture {
 }
 let customerOrders: CustomerOrdersFixture;
 let onlinePayment = false;
+let pickupOffered = false;
 let currency = "CZK";
 /** Issues the owner refuses the order with; null places it. */
 let ownerRefusal: Schema.JsonObject[] | null = null;
@@ -139,6 +140,52 @@ const routeRequest = async (path: string, init?: RequestInit) => {
   return response;
 };
 
+const checkoutOffer = () => {
+  const base = { carrierTrackingAvailable: false, paymentAvailable: onlinePayment };
+  if (pickupOffered) {
+    return {
+      ...base,
+      paymentMethods: [
+        {
+          id: "CASH_AT_STORE",
+          priceMinor: 0,
+          shippingMethodIds: ["OSOBNI_ODBER"],
+          title: "Na pobočce",
+        },
+      ],
+      shippingMethods: [
+        {
+          id: "OSOBNI_ODBER",
+          pickupBranches: [{ code: "011", title: "Ostrava" }],
+          priceMinor: 0,
+          title: "Osobní odběr",
+        },
+      ],
+    };
+  }
+  const paymentMethods = [
+    {
+      id: "CASH_ON_DELIVERY",
+      priceMinor: 0,
+      shippingMethodIds: ["PPL"],
+      title: "Platba v hotovosti",
+    },
+  ];
+  if (onlinePayment) {
+    paymentMethods.push({
+      id: "ONLINE_GATEWAY",
+      priceMinor: 0,
+      shippingMethodIds: ["PPL"],
+      title: "Platba kartou (demo)",
+    });
+  }
+  return {
+    ...base,
+    paymentMethods,
+    shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
+  };
+};
+
 /** The shipping price and payment fee the recap showed; the fixture's owner offers PPL at 129 Kč and free cash. */
 let shownTerms: { paymentMinor: number; shippingMinor: number; totalMinor?: number } | null = {
   paymentMinor: 0,
@@ -153,6 +200,7 @@ beforeEach(async () => {
   marketLocale = "cs";
   customerOrders = { orders: [], totalOrders: 0 };
   onlinePayment = false;
+  pickupOffered = false;
   currency = "CZK";
   ownerRefusal = null;
   settlement = { issues: [], lines: [], outcome: "ABANDONED" };
@@ -231,34 +279,7 @@ beforeEach(async () => {
           }
           const marketId = input.query.view?.storefrontCatalog?.marketId;
           const catalog = {
-            checkout: {
-              carrierTrackingAvailable: false,
-              paymentAvailable: onlinePayment,
-              paymentMethods: onlinePayment
-                ? [
-                    {
-                      id: "CASH_ON_DELIVERY",
-                      priceMinor: 0,
-                      shippingMethodIds: ["PPL"],
-                      title: "Platba v hotovosti",
-                    },
-                    {
-                      id: "ONLINE_GATEWAY",
-                      priceMinor: 0,
-                      shippingMethodIds: ["PPL"],
-                      title: "Platba kartou (demo)",
-                    },
-                  ]
-                : [
-                    {
-                      id: "CASH_ON_DELIVERY",
-                      priceMinor: 0,
-                      shippingMethodIds: ["PPL"],
-                      title: "Platba v hotovosti",
-                    },
-                  ],
-              shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
-            },
+            checkout: checkoutOffer(),
             products: [],
             revision: 7,
             totalProducts: 0,
@@ -536,6 +557,30 @@ describe("real order boundary", () => {
         },
       });
     }
+  });
+
+  it("forwards only a branch from the fresh pickup offer to the owner", async () => {
+    const payment = { paymentMethodId: "CASH_AT_STORE" };
+    const stale = await submit("Company", "PPL", { pickupBranch: "011" });
+    expect(stale.status).toBe(400);
+    pickupOffered = true;
+    shownTerms = { paymentMinor: 0, shippingMinor: 0 };
+    const missing = await submit("Company", "OSOBNI_ODBER", payment);
+    const unavailable = await submit("Company", "OSOBNI_ODBER", {
+      ...payment,
+      pickupBranch: "006",
+    });
+    expect([missing.status, unavailable.status]).toEqual([400, 400]);
+    expect(await actions()).toHaveLength(0);
+    const selected = await submit("Company", "OSOBNI_ODBER", { ...payment, pickupBranch: "011" });
+    expect(selected.status).toBe(200);
+    expect(await actionPayload()).toMatchObject({
+      command: {
+        expectedShippingPriceMinor: 0,
+        pickupBranch: "011",
+        shippingMethod: "OSOBNI_ODBER",
+      },
+    });
   });
 
   it("places against fresh revision using admitted identity and owner shipping prices, not browser identity", async () => {

@@ -80,6 +80,13 @@ const mount = (canManageCatalog = true, appId = 'akros-storefront') =>
       </>,
     );
   });
+const tariff = (name: string) => document.querySelector<HTMLInputElement>(`input[name="${name}"]`);
+const editTariff = (name: string, value: string) =>
+  acted(() => {
+    const field = Option.getOrThrow(Option.fromNullOr(tariff(name)));
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, value);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
 const toggle = () => acted(() => input().click());
 const clickSave = () => acted(() => save().click());
 const saved = () => text().includes(copy('eshops.listing.saved'));
@@ -104,6 +111,7 @@ it.live('lists only main products by default on AKROS and SroubShop and on no ot
     ] as const) {
       yield* mount(true, appId);
       expect(input().checked).toBe(checked);
+      expect(tariff('PPL-maxLengthCm') !== null).toBe(appId === 'akros-storefront');
       expect(text().includes(copy('eshops.warehouses.label'))).toBe(appId !== 'n1-storefront');
       unmountAll();
     }
@@ -174,6 +182,7 @@ it.live('offers no Save action without catalog management permission', () =>
     yield* mount(false);
     expect(input().checked).toBe(true);
     expect(input().readOnly).toBe(true);
+    expect(tariff('DPD-codMinor')?.readOnly).toBe(true);
     expect(text()).toContain(copy('eshops.warehouses.label'));
     expect(text()).toContain(copy('eshops.warehouses.availability'));
     expect(document.querySelector('input[type="radio"]')).toBeNull();
@@ -210,5 +219,65 @@ it.live('keeps a conflicting draft and lets the person reload the saved version'
     expect(input().checked).toBe(true);
     expect(text()).not.toContain(copy('failures.conflict'));
     expect(commands).toHaveLength(1);
+  }).pipe(Effect.provide(network)),
+);
+
+it.live('saves exact AKROS tariffs without changing listing or warehouse preferences', () =>
+  Effect.gen(function* saveParcels() {
+    yield* mount();
+    expect(tariff('PPL-maxLengthCm')?.value).toBe('120');
+    expect(tariff('DPD-maxWeightGrams')?.value).toBe('');
+    yield* editTariff('PPL-maxLengthCm', '130');
+    yield* editTariff('PPL-grossPriceMinor', '130,29');
+    yield* editTariff('DPD-maxWeightGrams', '2.001');
+    yield* editTariff('DPD-codMinor', '0');
+    yield* editTariff('DPD-freeFromMinor', '2500');
+    expect(commands).toEqual([]);
+    yield* clickSave();
+    yield* networkIdle;
+    yield* waitUntil(saved);
+    expect(commands).toEqual([
+      {
+        command: {
+          _tag: 'ConfigureStorefrontCatalog',
+          mainSourceProductsOnly: true,
+          parcelTariffs: {
+            DPD: {
+              codMinor: 0,
+              freeFromMinor: 250_000,
+              grossPriceMinor: 15_000,
+              maxLengthCm: 170,
+              maxWeightGrams: 2001,
+            },
+            PPL: { codMinor: 4000, freeFromMinor: 300_000, grossPriceMinor: 13_029, maxLengthCm: 130 },
+          },
+          storefrontAppId: 'akros-storefront',
+          warehouseDisplay: 'availability',
+        },
+        expectedRevision: 17,
+      },
+    ]);
+    expect(save().disabled).toBe(true);
+  }).pipe(Effect.provide(network)),
+);
+
+it.live('blocks invalid tariffs even when another setting changed', () =>
+  Effect.gen(function* invalidParcels() {
+    yield* mount();
+    yield* toggle();
+    for (const [name, invalid, valid] of [
+      ['PPL-maxLengthCm', '0', '120'],
+      ['PPL-maxLengthCm', '1000000001', '120'],
+      ['DPD-maxWeightGrams', '0.0001', ''],
+      ['PPL-codMinor', '-1', '40'],
+      ['DPD-freeFromMinor', '', '3000'],
+      ['DPD-grossPriceMinor', '1,009', '150'],
+    ] as const) {
+      yield* editTariff(name, invalid);
+      expect(save().disabled).toBe(true);
+      yield* editTariff(name, valid);
+      expect(save().disabled).toBe(false);
+    }
+    expect(commands).toEqual([]);
   }).pipe(Effect.provide(network)),
 );

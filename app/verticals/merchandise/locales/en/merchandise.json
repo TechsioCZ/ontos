@@ -264,6 +264,8 @@
           "shipmentTrack": "Track shipment",
           "paymentErp": "Paid according to the ERP: {{paid}} (document {{documentNumber}}, reported {{reportedAt}})",
           "goodsNet": "Goods excl. VAT",
+          "parcelReview": "Before dispatch",
+          "parcelReviewDetails": "Length or weight is missing. Check the parcel against the carrier’s limits.",
           "shippingNet": "Shipping excl. VAT",
           "shippingTariff": "tariff {{gross}} incl. VAT",
           "paymentFee": "Payment fee (excl. VAT)",

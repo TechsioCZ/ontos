@@ -21,9 +21,11 @@ const billing = {
   street: "Hlavní 10",
 };
 
+let configuredPickup = false;
 let network: Awaited<ReturnType<typeof serveHttp>>;
 
 beforeEach(async () => {
+  configuredPickup = false;
   localStorage.clear();
   sessionStorage.clear();
   localStorage.setItem(
@@ -77,7 +79,19 @@ beforeEach(async () => {
             title: "Platba v prodejně při převzetí",
           },
         ],
-        shippingMethods: [{ id: "OSOBNI_ODBER", priceMinor: 0, title: "Osobní odběr" }],
+        shippingMethods: [
+          {
+            id: "OSOBNI_ODBER",
+            pickupBranches: configuredPickup
+              ? [
+                  { code: "011", title: "Ostrava – Vítkovice" },
+                  { code: "006", title: "Údlice" },
+                ]
+              : undefined,
+            priceMinor: 0,
+            title: "Osobní odběr",
+          },
+        ],
       });
     }
     if (pathname === "/api/ontos/cart") {
@@ -101,21 +115,48 @@ afterEach(async () => {
   await network.close();
 });
 
+const renderReview = async () => {
+  await act(async () => {
+    renderStorefront(
+      <NextRouter>
+        <CartProvider>
+          <CheckoutProvider>
+            <CartQuoteProvider>
+              <ReviewStep />
+            </CartQuoteProvider>
+          </CheckoutProvider>
+        </CartProvider>
+      </NextRouter>,
+    );
+  });
+};
+
 describe("checkout pickup review", () => {
+  it("shows only the chosen branch for configured pickup", async () => {
+    configuredPickup = true;
+    sessionStorage.setItem(
+      "sf-checkout-v2",
+      JSON.stringify({
+        draft: {
+          ...createCheckoutDraft(),
+          billing,
+          deliveryId: "OSOBNI_ODBER",
+          email: "verified@example.test",
+          paymentMethodId: "CASH_AT_STORE",
+          pickupBranch: "011",
+        },
+        version: 1,
+      }),
+    );
+    await renderReview();
+    const branch = await screen.findByText("Ostrava – Vítkovice");
+    const section = branch.closest("section");
+    assert.ok(section);
+    expect(section.textContent).not.toContain("Údlice");
+    expect(section.textContent).not.toContain("Hlavní 10");
+  });
   it("shows the pickup stores instead of the customer delivery address", async () => {
-    await act(async () => {
-      renderStorefront(
-        <NextRouter>
-          <CartProvider>
-            <CheckoutProvider>
-              <CartQuoteProvider>
-                <ReviewStep />
-              </CartQuoteProvider>
-            </CheckoutProvider>
-          </CartProvider>
-        </NextRouter>,
-      );
-    });
+    await renderReview();
     const heading = await waitFor(() => screen.getByRole("heading", { name: "Místo odběru" }));
     const section = heading.closest("section");
     assert.ok(section);

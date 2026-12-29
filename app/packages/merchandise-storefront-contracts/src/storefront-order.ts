@@ -5,6 +5,7 @@
  * `PlaceStorefrontOrder`; the Storefront API edge's demo order route and the demo storefronts state it from here.
  */
 import { DealerDiscountSchema } from '@app/shared-contracts/order-line-amounts';
+import { AkrosPickupBranchSchema } from './domain/akros-shipping.ts';
 import { Schema } from 'effect';
 
 import { MarketIdSchema, StorefrontMarketSchema } from './domain/market-offers.ts';
@@ -91,6 +92,7 @@ export const ApplyPlaceStorefrontOrderCommandSchema = Schema.TaggedStruct('Place
   note: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(1000))),
   partyId: Schema.optionalKey(PartyIdSchema),
   paymentMethod: Schema.optionalKey(StorefrontPaymentMethodSchema),
+  pickupBranch: Schema.optionalKey(AkrosPickupBranchSchema),
   shippingMethod: ShippingMethodSchema,
 });
 
@@ -244,9 +246,12 @@ export const CartDraftLineSchema = Schema.Struct({
   dealerDiscount: Schema.optionalKey(DealerDiscountSchema),
   imageAlt: Schema.String,
   imageSrc: Schema.String,
+  lengthMm: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
   minimumQuantity: Schema.Finite.check(Schema.isGreaterThan(0)),
   name: Schema.String,
+  parcelWeightGrams: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
   priceExcludingVatMinor: Schema.optionalKey(MinorAmountSchema),
+  priceGroupStamp: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))),
   priceMinor: MinorAmountSchema,
   productId: ProductIdSchema,
   quantity: QuantitySchema,

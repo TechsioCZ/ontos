@@ -4,6 +4,7 @@
  * receipt or status, and a signed-in customer's own orders. Merchandise answers them in its records read; the
  * Storefront API edge's demo records route admits only these views and answers only the storefront fields below.
  */
+import { AkrosParcelSettingsSchema, AkrosPickupLocationsSchema } from './domain/akros-shipping.ts';
 import { CartLookupSchema, CartSnapshotSchema } from './storefront-order.ts';
 import { Schema, Struct } from 'effect';
 
@@ -203,10 +204,16 @@ export const StorefrontPaymentMethodOptionSchema = Schema.Struct({
 /** The checkout options of the storefront's company: shipping methods and prices, payment and tracking. */
 export const StorefrontCheckoutOptionsSchema = Schema.Struct({
   carrierTrackingAvailable: Schema.Boolean,
+  parcelTariffs: Schema.optionalKey(AkrosParcelSettingsSchema),
   paymentAvailable: Schema.Boolean,
   paymentMethods: Schema.optionalKey(Schema.Array(StorefrontPaymentMethodOptionSchema)),
   shippingMethods: Schema.Array(
-    Schema.Struct({ id: ShippingMethodSchema, priceMinor: MinorAmountSchema, title: Schema.String }),
+    Schema.Struct({
+      id: ShippingMethodSchema,
+      pickupBranches: Schema.optionalKey(AkrosPickupLocationsSchema),
+      priceMinor: MinorAmountSchema,
+      title: Schema.String,
+    }),
   ),
 });
 

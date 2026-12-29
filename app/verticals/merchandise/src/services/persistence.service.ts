@@ -97,6 +97,7 @@ import {
   orderCurrency,
   paymentFitsShipping,
   sameSku,
+  akrosParcelSettingsOf,
   shippingMethodFor,
   shippingMethods,
   storefrontPaymentMethods,
@@ -121,6 +122,7 @@ import type {
   ShippingMethod,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
+  goodsGrossMinor,
   nextOrderNumber,
   orderLineGrossesMinor,
   orderLineNetMinor,
@@ -148,6 +150,8 @@ import {
   QUANTITY_DECIMAL_PLACES,
 } from '@app/merchandise-storefront-contracts/order-quantity';
 import { storefrontBrandOf } from '../../shared/domain/storefront-brand.ts';
+import { akrosPickupBranches, quoteAkrosShipping } from '@app/merchandise-storefront-contracts/akros-shipping';
+import type { AkrosShipment, AkrosParcelSettings } from '@app/merchandise-storefront-contracts/akros-shipping';
 import { offeredShippingMethodsOf } from '../../shared/domain/storefront-shipping.ts';
 import {
   assignCategory,
@@ -3632,15 +3636,45 @@ const checkoutPaymentMethods = (shippingOffer: readonly ShippingMethod[]) =>
   }));
 
 /** Checkout shipping methods, priced in the catalog market's currency when the read names a market. */
-const checkoutShippingMethods = (pricing: Option.Option<StoredMarket>, shippingOffer: readonly ShippingMethod[]) =>
-  shippingOffer.map((id) => ({
-    id,
-    priceMinor: Option.match(pricing, {
-      onNone: () => shippingMethods[id].grossPriceMinor,
-      onSome: (market) => convertGrossMinor(shippingMethods[id].grossPriceMinor, market),
-    }),
-    title: shippingMethods[id].label,
-  }));
+const checkoutShippingMethods = (
+  pricing: Option.Option<StoredMarket>,
+  shippingOffer: readonly ShippingMethod[],
+  parcelTariffs: AkrosParcelSettings | undefined,
+  akros: boolean,
+) =>
+  shippingOffer.map((id) => {
+    const offer = {
+      id,
+      priceMinor:
+        parcelTariffs !== undefined && (id === 'DPD' || id === 'PPL')
+          ? parcelTariffs[id].grossPriceMinor
+          : Option.match(pricing, {
+              onNone: () => shippingMethods[id].grossPriceMinor,
+              onSome: (market) => convertGrossMinor(shippingMethods[id].grossPriceMinor, market),
+            }),
+      title: shippingMethods[id].label,
+    };
+    return akros && id === 'OSOBNI_ODBER' ? { ...offer, pickupBranches: akrosPickupBranches } : offer;
+  });
+
+const checkoutOffers = (
+  pricing: Option.Option<StoredMarket>,
+  shippingOffer: readonly ShippingMethod[],
+  settings: MerchandiseState['storefrontCatalogSettings'],
+  akros: boolean,
+) => {
+  const parcelTariffs =
+    akros && Option.match(pricing, { onNone: () => true, onSome: (market) => market.currency === 'CZK' })
+      ? akrosParcelSettingsOf(settings ?? {})
+      : undefined;
+  const checkout = {
+    carrierTrackingAvailable: false,
+    paymentAvailable: true,
+    paymentMethods: checkoutPaymentMethods(shippingOffer),
+    shippingMethods: checkoutShippingMethods(pricing, shippingOffer, parcelTariffs, akros),
+  } as const;
+  return parcelTariffs === undefined ? checkout : { ...checkout, parcelTariffs };
+};
 
 /** A storefront order naming a market without settings: rejected before any line is priced. */
 const marketUnavailableResult = (marketId: MarketId): StorefrontOrderResult => ({
@@ -3660,26 +3694,88 @@ const notOfferedIssue = (state: MerchandiseState, line: StorefrontLineRequest): 
   };
 };
 
+const parcelMeasurement = (
+  product: Product,
+  variant: ProductVariant | undefined,
+  cutLengthMm: number | undefined,
+  quantity: number,
+): AkrosShipment['lines'][number] => {
+  const lengthMm = cutLengthMm ?? Option.getOrUndefined(product.lengthMm ?? Option.none());
+  const unitWeight = variant?.weightGrams;
+  const inheritedWeight =
+    variant === undefined || product.variants?.length === 1
+      ? Option.getOrUndefined(product.weightGrams ?? Option.none())
+      : undefined;
+  return {
+    lengthCm: lengthMm === undefined ? undefined : lengthMm / 10,
+    quantity: normalizeQuantity(quantity),
+    unitWeightGrams: unitWeight !== undefined && unitWeight > 0 ? unitWeight : inheritedWeight,
+  };
+};
+
+/** Recalculate from the owner's actual discounted lines, never from the browser's fee or measurements. */
+const parcelForOrder = (
+  method: ShippingMethod,
+  state: MerchandiseState,
+  market: OrderMarket | undefined,
+  input: MerchandiseCommandInput,
+  lines: readonly OrderLine[],
+  measurements: AkrosShipment['lines'],
+) => {
+  const rates = akrosParcelSettingsOf(state.storefrontCatalogSettings ?? {});
+  return input.akrosStorefront === true &&
+    currencyOf(market) === 'CZK' &&
+    (method === 'PPL' || method === 'DPD') &&
+    lines.length > 0
+    ? quoteAkrosShipping(
+        { ...rates[method], method },
+        {
+          discountedGoodsGrossMinor: goodsGrossMinor({ lines, pricesIncludeVat: false }),
+          lines: measurements,
+        },
+      )
+    : undefined;
+};
+type ParcelQuote = ReturnType<typeof parcelForOrder>;
+
 /** The order's shipping, priced in the market currency for market orders. */
 const storefrontShippingOf = (
   value: CommandOf<'PlaceStorefrontOrder'>,
   state: MerchandiseState,
   market: OrderMarket | undefined,
   input: MerchandiseCommandInput,
+  parcel: ParcelQuote,
 ): { readonly issue: StorefrontIssue } | { readonly shipping: OrderShipping } => {
+  if (parcel === null) {
+    return {
+      issue: {
+        code: 'SHIPPING_UNAVAILABLE',
+        message: 'Zásilka překračuje limity dopravce. Vyberte prosím jinou dopravu.',
+      },
+    };
+  }
+  const pickup = input.akrosStorefront === true && value.shippingMethod === 'OSOBNI_ODBER';
+  const branch = pickup ? akrosPickupBranches.find(({ code }) => code === value.pickupBranch) : undefined;
+  if ((pickup && branch === undefined && value.dryRun !== true) || (!pickup && value.pickupBranch !== undefined)) {
+    return { issue: { code: 'SHIPPING_UNAVAILABLE', message: 'Pro osobní odběr zvolte jednu z nabízených poboček.' } };
+  }
   const method = shippingMethodFor(value.shippingMethod, pickupBrandOf(state, input));
   const vat = shippingVatResolution(input);
   if ('message' in vat) {
     return { issue: { code: 'PRICE_UNAVAILABLE', message: vat.message } };
   }
-  return {
-    shipping: {
-      label: method.label,
-      method: value.shippingMethod,
-      priceMinor: market === undefined ? method.grossPriceMinor : convertGrossMinor(method.grossPriceMinor, market),
-      vatRate: vat.vatRate,
-    },
+  const shipping: OrderShipping = {
+    label: branch === undefined ? method.label : `Osobní odběr – ${branch.title}`,
+    method: value.shippingMethod,
+    priceMinor:
+      parcel?.grossPriceMinor ??
+      (market === undefined ? method.grossPriceMinor : convertGrossMinor(method.grossPriceMinor, market)),
+    vatRate: vat.vatRate,
   };
+  if (branch !== undefined) {
+    return { shipping: { ...shipping, pickupBranch: branch.code } };
+  }
+  return { shipping: parcel?.requiresReview === true ? { ...shipping, requiresReview: true } : shipping };
 };
 
 const shippingIssueOf = (
@@ -3720,8 +3816,9 @@ const checkedStorefrontShipping = (
   market: OrderMarket | undefined,
   input: MerchandiseCommandInput,
   issues: StorefrontIssue[],
+  parcel: ParcelQuote,
 ): OrderShipping => {
-  const priced = storefrontShippingOf(value, state, market, input);
+  const priced = storefrontShippingOf(value, state, market, input, parcel);
   if ('issue' in priced) {
     issues.push(priced.issue);
     return { label: '', method: value.shippingMethod, priceMinor: 0, vatRate: 0 };
@@ -4152,6 +4249,7 @@ const checkedStorefrontPayment = (
   value: CommandOf<'PlaceStorefrontOrder'>,
   market: OrderMarket | undefined,
   issues: StorefrontIssue[],
+  parcel: ParcelQuote,
 ): OrderPayment | undefined => {
   const offered: readonly StorefrontPaymentMethod[] = offeredPaymentMethods;
   if (value.paymentMethod !== undefined && !offered.includes(value.paymentMethod)) {
@@ -4165,7 +4263,11 @@ const checkedStorefrontPayment = (
       message: 'Zvolený způsob platby nelze použít se zvolenou dopravou. Vyberte prosím jiný.',
     });
   }
-  const payment = storefrontPaymentOf(value.paymentMethod);
+  const selected = storefrontPaymentOf(value.paymentMethod);
+  const payment =
+    selected?.method === 'CASH_ON_DELIVERY' && parcel?.codMinor !== undefined && parcel.codMinor !== null
+      ? { ...selected, priceMinor: parcel.codMinor }
+      : selected;
   const paymentIssue = paymentIssueOf(value, payment, market);
   if (paymentIssue !== undefined) {
     issues.push(paymentIssue);
@@ -4374,6 +4476,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   const market = pricedMarketOf(orderMarket);
   const issues = billingIssues(input.vies);
   const lines: OrderLine[] = [];
+  const measurements: AkrosShipment['lines'][number][] = [];
   const requested = { bars: new Map<string, number>(), metres: new Map<string, number>() };
   const debits: (OrderStockStep & WholeBarLedger)[] = [];
   yield* Effect.forEach(
@@ -4390,7 +4493,9 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
       }
       const { cut, product, tax, unit, wholeBarLedger } = resolved;
       // The line keeps the names the shopper's language showed; Czech where the product has none in it.
-      const variantNames = product.variants?.find((variant) => variant.id === unit.variantId)?.localized;
+      const variant = product.variants?.find((candidate) => candidate.id === unit.variantId);
+      const variantNames = variant?.localized;
+      measurements.push(parcelMeasurement(product, variant, cut?.cutLengthMm, line.quantity));
       const pricing = {
         productId: product.id,
         productName: displayNameOf(product, value.locale),
@@ -4430,8 +4535,9 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     { concurrency: 1, discard: true },
   );
   checkedStorefrontShippingOffer(value, input, issues);
-  const shipping = checkedStorefrontShipping(value, state, market, input, issues);
-  const payment = checkedStorefrontPayment(value, market, issues);
+  const parcel = parcelForOrder(value.shippingMethod, state, market, input, lines, measurements);
+  const shipping = checkedStorefrontShipping(value, state, market, input, issues, parcel);
+  const payment = checkedStorefrontPayment(value, market, issues, parcel);
   const draftTotals = orderTotals({ lines, payment, shipping });
   const draftLines = storefrontLines({ lines, pricesIncludeVat: false, shipping });
   // Fulfillment reserves cuts first. An ordinary movement then invalidates any remaining count for that variant.
@@ -4771,8 +4877,10 @@ const editedOrderDetails = (
   const reason = value.reason === undefined || value.reason === '' ? {} : { reason: value.reason };
   if (value.shipping !== undefined) {
     const method = shippingMethodFor(value.shipping.method, pickupBrandOf(state, input));
+    const unchanged = existing.shipping?.method === value.shipping.method ? existing.shipping : undefined;
     const shipping = {
-      label: method.label,
+      ...unchanged,
+      label: unchanged?.label ?? method.label,
       method: value.shipping.method,
       priceMinor: value.shipping.priceMinor,
       vatRate: shippingVatRate,
@@ -4969,6 +5077,41 @@ const configureFeed = (
   });
 };
 
+const configureStorefrontCatalog = (
+  state: MerchandiseState,
+  command: CommandOf<'ConfigureStorefrontCatalog'>,
+  input: MerchandiseCommandInput,
+): Effect.Effect<MerchandiseChange, MerchandiseCommandError> => {
+  const current = state.storefrontCatalogSettings?.[command.storefrontAppId];
+  if (
+    command.parcelTariffs !== undefined &&
+    (input.akrosStorefront !== true || command.storefrontAppId !== 'akros-storefront')
+  ) {
+    return Effect.fail(conflict('Ceník balíkové dopravy patří pouze e-shopu AKROS.'));
+  }
+  const settings = { ...current, mainSourceProductsOnly: command.mainSourceProductsOnly };
+  const listing =
+    command.parcelTariffs === undefined ? settings : { ...settings, parcelTariffs: command.parcelTariffs };
+  return Effect.succeed({
+    entityIds: [],
+    state:
+      current?.mainSourceProductsOnly === command.mainSourceProductsOnly &&
+      (command.parcelTariffs === undefined || Equal.equals(current.parcelTariffs, command.parcelTariffs)) &&
+      (command.warehouseDisplay === undefined || current.warehouseDisplay === command.warehouseDisplay)
+        ? state
+        : {
+            ...state,
+            storefrontCatalogSettings: {
+              ...state.storefrontCatalogSettings,
+              [command.storefrontAppId]:
+                command.warehouseDisplay === undefined
+                  ? listing
+                  : { ...listing, warehouseDisplay: command.warehouseDisplay },
+            },
+          },
+  });
+};
+
 const commandChange = (
   state: MerchandiseState,
   command: MerchandiseCommand,
@@ -5005,25 +5148,7 @@ const commandChange = (
     return configureFeed(state, command);
   }
   if (Predicate.isTagged(command, 'ConfigureStorefrontCatalog')) {
-    const current = state.storefrontCatalogSettings?.[command.storefrontAppId];
-    const listing = { ...current, mainSourceProductsOnly: command.mainSourceProductsOnly };
-    return Effect.succeed({
-      entityIds: [],
-      state:
-        current?.mainSourceProductsOnly === command.mainSourceProductsOnly &&
-        (command.warehouseDisplay === undefined || current.warehouseDisplay === command.warehouseDisplay)
-          ? state
-          : {
-              ...state,
-              storefrontCatalogSettings: {
-                ...state.storefrontCatalogSettings,
-                [command.storefrontAppId]:
-                  command.warehouseDisplay === undefined
-                    ? listing
-                    : { ...listing, warehouseDisplay: command.warehouseDisplay },
-              },
-            },
-    });
+    return configureStorefrontCatalog(state, command, input);
   }
   return Match.value(command).pipe(
     Match.tag('CreateProduct', (value) => addProduct(state, value, input)),
@@ -6538,17 +6663,16 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         customerOrders === undefined
           ? storefrontResponse
           : { ...storefrontResponse, totalOrders: customerOrders.total };
-      const shippingOffer = offeredShippingMethodsOf(storefrontBrandOf(store.legalEntityId));
       const withCheckout =
         view.storefrontCheckout === true
           ? {
               ...withCustomerOrders,
-              checkout: {
-                carrierTrackingAvailable: false,
-                paymentAvailable: true,
-                paymentMethods: checkoutPaymentMethods(shippingOffer),
-                shippingMethods: checkoutShippingMethods(market.scope.pricing, shippingOffer),
-              },
+              checkout: checkoutOffers(
+                market.scope.pricing,
+                offeredShippingMethodsOf(storefrontBrandOf(store.legalEntityId)),
+                head.storefrontCatalogSettings,
+                (yield* storefrontKindOf(store.legalEntityId)) === 'akros',
+              ),
             }
           : withCustomerOrders;
       const withPage =

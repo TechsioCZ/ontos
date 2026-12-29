@@ -81,7 +81,12 @@ const parseOrderBody = async (
     throw new RequestError(400, t.server.orders.invalidDelivery);
   }
   const delivery = options.shippingMethods.find((method) => method.id === draft.deliveryId);
-  if (delivery === undefined) {
+  if (
+    delivery === undefined ||
+    (delivery.pickupBranches !== undefined &&
+      !delivery.pickupBranches.some(({ code }) => code === draft.pickupBranch)) ||
+    (delivery.pickupBranches === undefined && draft.pickupBranch !== undefined)
+  ) {
     throw new RequestError(400, t.server.orders.invalidDelivery);
   }
   // Only a payment that goes with the chosen delivery (OntOS refuses any other pairing too).
@@ -207,6 +212,7 @@ export const POST = async (request: Request) => {
         lastName: address.lastName,
         phone: address.phone,
       },
+      pickupBranch: draft.pickupBranch,
       shippingMethod: delivery.id,
       // Shipping method precedes the expected price in the idempotency payload. The price is the one the shopper was
       // shown: only the owner decides, after it looked up a replay of this request, and refuses another price

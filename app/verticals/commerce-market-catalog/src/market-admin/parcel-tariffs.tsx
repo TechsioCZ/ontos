@@ -1,0 +1,116 @@
+import { FormInput } from '@app/admin-ui/form-controls';
+import { Schema } from 'effect';
+import { AkrosParcelSettingsSchema } from '@app/merchandise-storefront-contracts/akros-shipping';
+import type { AkrosParcelSettings } from '@app/merchandise-storefront-contracts/akros-shipping';
+
+const carriers = ['PPL', 'DPD'] as const;
+const fields = [
+  { decimals: 2, key: 'grossPriceMinor', label: 'Doprava s DPH (Kč)' },
+  { decimals: 2, key: 'codMinor', label: 'Příplatek za dobírku (Kč)' },
+  { decimals: 2, key: 'freeFromMinor', label: 'Doprava zdarma od (Kč)' },
+  { decimals: 0, key: 'maxLengthCm', label: 'Maximální délka (cm)' },
+  { decimals: 3, key: 'maxWeightGrams', label: 'Maximální hmotnost (kg, nepovinné)' },
+] as const;
+type Field = (typeof fields)[number];
+type Tariff = Record<Field['key'], string>;
+export type ParcelDraft = Record<(typeof carriers)[number], Tariff>;
+
+// Keep decimal text while editing; never round a fractional haléř or gram into a different tariff.
+const decimalText = (value: number, decimals: number) => {
+  const digits = String(value).padStart(decimals + 1, '0');
+  const fraction = digits.slice(-decimals).replace(/0{1,3}$/u, '');
+  return digits.slice(0, -decimals) + (fraction === '' ? '' : `,${fraction}`);
+};
+const tariffDraft = (value: AkrosParcelSettings['PPL']) => ({
+  codMinor: decimalText(value.codMinor, 2),
+  freeFromMinor: decimalText(value.freeFromMinor, 2),
+  grossPriceMinor: decimalText(value.grossPriceMinor, 2),
+  maxLengthCm: String(value.maxLengthCm),
+  maxWeightGrams: value.maxWeightGrams === undefined ? '' : decimalText(value.maxWeightGrams, 3),
+});
+export const parcelDraft = (value: AkrosParcelSettings) => ({
+  DPD: tariffDraft(value.DPD),
+  PPL: tariffDraft(value.PPL),
+});
+
+const decimalPattern = /^(?<whole>\d+)(?:[,.](?<fraction>\d+))?$/u;
+const units = (text: string, decimals: number) => {
+  const match = decimalPattern.exec(text)?.groups;
+  const fraction = match?.['fraction'] ?? '';
+  if (match === undefined || fraction.length > decimals) {
+    return Number.NaN;
+  }
+  return Number(`${match['whole']}${fraction.padEnd(decimals, '0')}`);
+};
+const invalid = (field: Field, text: string) => {
+  if (field.key === 'maxWeightGrams' && text === '') {
+    return false;
+  }
+  const value = units(text, field.decimals);
+  return !Schema.is(AkrosParcelSettingsSchema.fields.PPL.fields[field.key])(value);
+};
+export const validParcels = (draft: ParcelDraft) =>
+  carriers.every((carrier) => fields.every((field) => !invalid(field, draft[carrier][field.key])));
+const tariffValue = (draft: Tariff) => {
+  const base = {
+    codMinor: units(draft.codMinor, 2),
+    freeFromMinor: units(draft.freeFromMinor, 2),
+    grossPriceMinor: units(draft.grossPriceMinor, 2),
+    maxLengthCm: units(draft.maxLengthCm, 0),
+  };
+  return draft.maxWeightGrams === '' ? base : { ...base, maxWeightGrams: units(draft.maxWeightGrams, 3) };
+};
+export const parcelValue = (draft: ParcelDraft): AkrosParcelSettings => ({
+  DPD: tariffValue(draft.DPD),
+  PPL: tariffValue(draft.PPL),
+});
+
+const errors = {
+  0: 'Zadejte celé číslo větší než nula.',
+  2: 'Zadejte nezápornou částku s nejvýše dvěma desetinnými místy.',
+  3: 'Zadejte kladnou hmotnost s nejvýše třemi desetinnými místy, nebo pole nechte prázdné.',
+};
+export const ParcelTariffs = ({
+  draft,
+  onChange,
+  readOnly,
+  saving,
+}: {
+  readonly draft: ParcelDraft;
+  readonly onChange: (value: ParcelDraft) => void;
+  readonly readOnly: boolean;
+  readonly saving: boolean;
+}) => (
+  <div className="grid w-full gap-200">
+    {carriers.map((carrier) => (
+      <fieldset className="min-w-0" key={carrier}>
+        <legend className="font-medium">{carrier} na adresu</legend>
+        <div className="grid gap-150 sm:grid-cols-2">
+          {fields.map((field) => {
+            const { decimals, key, label } = field;
+            const value = draft[carrier][key];
+            const error = invalid(field, value);
+            return (
+              <FormInput
+                disabled={saving}
+                helpText={error ? errors[decimals] : undefined}
+                inputMode={decimals === 0 ? 'numeric' : 'decimal'}
+                key={key}
+                label={label}
+                name={`${carrier}-${key}`}
+                onChange={(event) =>
+                  onChange({ ...draft, [carrier]: { ...draft[carrier], [key]: event.currentTarget.value } })
+                }
+                readOnly={readOnly}
+                required={key !== 'maxWeightGrams'}
+                size="sm"
+                validateStatus={error ? 'error' : 'default'}
+                value={value}
+              />
+            );
+          })}
+        </div>
+      </fieldset>
+    ))}
+  </div>
+);

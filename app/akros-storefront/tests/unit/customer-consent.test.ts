@@ -123,6 +123,9 @@ describe("customer newsletter consent boundary", () => {
       null,
       {},
       { ...projection, decision: "UNKNOWN" },
+      { ...projection, decision: "GRANTED" },
+      { ...projection, decision: "WITHDRAWN" },
+      { ...projection, revision: 1 },
       { ...projection, notice: { ...projection.notice, wording: " " } },
       { ...projection, notice: { ...projection.notice, noticeVersionId: "" } },
       { ...projection, revision: -1 },
@@ -174,6 +177,40 @@ describe("customer newsletter consent boundary", () => {
       ["/portal-account/consent", "GET"],
       ["/portal-account/consent", "GET"],
     ]);
+  });
+
+  it("confirms only the requested decision, next revision and acknowledged notice", async () => {
+    const { origin } = network;
+    const submit = (choice: typeof input) =>
+      fetch(`${origin}${routePath}`, {
+        body: JSON.stringify(choice),
+        headers: { "content-type": "application/json", origin },
+        method: "POST",
+      });
+    const granted = { ...projection, decision: "GRANTED", revision: 1 };
+    const inconsistent = [
+      { ...granted, decision: "WITHDRAWN" },
+      { ...granted, revision: 2 },
+      { ...granted, notice: { ...granted.notice, noticeVersionId: "another-version" } },
+    ];
+    ownerResponse = () => Response.json(inconsistent.shift());
+    const responses = await Promise.all(inconsistent.map(() => submit(input)));
+    expect(responses.map((response) => response.status)).toEqual([503, 503, 503]);
+    ownerResponse = () => Response.json(granted);
+    const first = await submit(input);
+    const replay = await submit(input);
+    expect(await first.json()).toEqual({ consent: granted });
+    expect(await replay.json()).toEqual({ consent: granted });
+    const withdrawn = { ...granted, decision: "WITHDRAWN", revision: 2 };
+    ownerResponse = () => Response.json(withdrawn);
+    const response = await submit({
+      ...input,
+      decision: "WITHDRAWN",
+      expectedRevision: 1,
+      noticeAcknowledged: false,
+      requestId: "44444444-4444-4444-8444-444444444444",
+    });
+    expect(await response.json()).toEqual({ consent: withdrawn });
   });
 
   it("never repeats a choice after an owner outage", async () => {

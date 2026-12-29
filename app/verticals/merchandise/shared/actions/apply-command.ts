@@ -1,3 +1,4 @@
+import { AkrosParcelSettingsSchema } from '@app/merchandise-storefront-contracts/akros-shipping';
 import { ImportImageUrlSchema } from '../domain/import-image-url.ts';
 import { NativeNewVariantsSchema, UpdateNativeProductCommandSchema } from '../domain/native-product.ts';
 import {
@@ -575,6 +576,7 @@ const ConfigureFeedCommandSchema = Schema.TaggedStruct('ConfigureFeed', {
 
 const ApplyConfigureStorefrontCatalogCommandSchema = Schema.TaggedStruct('ConfigureStorefrontCatalog', {
   mainSourceProductsOnly: Schema.Boolean,
+  parcelTariffs: Schema.optionalKey(AkrosParcelSettingsSchema),
   storefrontAppId: StorefrontAppIdSchema,
   warehouseDisplay: Schema.optionalKey(WarehouseDisplaySchema),
 });

@@ -151,14 +151,11 @@ const subscribeOrderStatus = ({ clientRequestId, orderId, setState }: OrderStatu
   };
 };
 
-const createOrderStatusStore = (
-  identity: OrderStatusIdentity,
-  initialSnapshot: State = loadingState,
-) => {
-  let snapshot = initialSnapshot;
+const createOrderStatusStore = (identity: OrderStatusIdentity) => {
+  let snapshot: State = loadingState;
   return {
     ...identity,
-    getServerSnapshot: () => initialSnapshot,
+    getServerSnapshot: (): State => loadingState,
     getSnapshot: () => snapshot,
     subscribe: (listener: () => void) =>
       subscribeOrderStatus({
@@ -200,7 +197,7 @@ export const LiveOrderStatus = ({
 }) => {
   const [store, setStore] = useState(() => createOrderStatusStore({ clientRequestId, orderId }));
   if (store.clientRequestId !== clientRequestId || store.orderId !== orderId) {
-    setStore(createOrderStatusStore({ clientRequestId, orderId }, store.getSnapshot()));
+    setStore(createOrderStatusStore({ clientRequestId, orderId }));
   }
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
   const { account, checkout } = useDictionary();
@@ -253,7 +250,7 @@ export const LiveOrderStatus = ({
                 <a
                   className="underline"
                   download={document.file.filename}
-                  href={orderDocumentHref(orderId, document, clientRequestId)}
+                  href={`${orderDocumentHref(orderId, document)}?proof=${encodeURIComponent(clientRequestId)}`}
                 >
                   {account.orderDetail.erpDocumentKinds[document.kind]} {document.number} (
                   {account.orderDetail.erpDocumentDownload})

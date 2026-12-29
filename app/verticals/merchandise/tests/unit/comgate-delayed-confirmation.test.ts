@@ -1,0 +1,94 @@
+import { Array as EffectArray, DateTime, Effect, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
+import { MerchandiseCommandSchema, MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
+import type { MerchandiseState } from '../../shared/apis/records.ts';
+import { evolveMerchandiseState, TEST_TAX } from '../support/state-evolution.ts';
+
+const clientRequestId = 'delayed-payment-0001';
+const decode = Schema.decodeUnknownSync(MerchandiseCommandSchema);
+const apply = (state: MerchandiseState, command: typeof MerchandiseCommandSchema.Encoded, resourceId: string) =>
+  evolveMerchandiseState(state, decode(command), {
+    actor: {
+      principalId: '20000000-0000-4000-8000-000000000002',
+      tenantId: '20000000-0000-4000-8000-000000000001',
+    },
+    akrosStorefront: true,
+    now: DateTime.makeUnsafe('2026-10-19T10:00:00Z'),
+    resourceId,
+    storefrontBrand: 'AKROS',
+    tax: TEST_TAX,
+  });
+
+const placed = Effect.gen(function* placeCardOrder() {
+  const created = yield* apply(
+    { movements: [], orders: [], products: [] },
+    {
+      _tag: 'CreateProduct',
+      active: true,
+      category: 'Test',
+      lowStockThreshold: 0,
+      name: 'Test',
+      priceMinor: 100_000,
+      sku: 'TEST',
+      taxClassificationCode: 'cz.vat.standard',
+      unit: 'ks',
+    },
+    'product',
+  );
+  const result = yield* apply(
+    created.state,
+    {
+      _tag: 'PlaceStorefrontOrder',
+      clientRequestId,
+      contact: { email: 'test@example.invalid', name: 'Test' },
+      deliveryAddress: { city: 'Brno', postalCode: '602 00', street: 'Test 1' },
+      lines: [{ expectedUnitPriceMinor: 100_000, productId: 'product', quantity: 1 }],
+      partyId: 'test-party',
+      paymentMethod: 'ONLINE_GATEWAY',
+      shippingMethod: 'PPL',
+    },
+    'order',
+  );
+  expect(result.storefrontOrder?.outcome).toBe('PLACED');
+  return result.state;
+});
+
+it.effect('a delayed Comgate success settles the frozen order after a retry, not the repriced catalog', () =>
+  Effect.gen(function* delayedConfirmation() {
+    const state = yield* placed;
+    const order = EffectArray.getUnsafe(state.orders, 0);
+    const record = (from: MerchandiseState, providerRef: string, outcome: 'FAILED' | 'PENDING' | 'PAID') =>
+      apply(
+        from,
+        { _tag: 'RecordStorefrontPayment', orderId: order.id, outcome, provider: 'COMGATE', providerRef },
+        `${providerRef}-${outcome}`,
+      );
+    const first = yield* record(state, 'CG-1', 'PENDING');
+    const failed = yield* record(first.state, 'CG-1', 'FAILED');
+    const repriced = yield* apply(failed.state, { _tag: 'ChangePrice', id: 'product', priceMinor: 108_000 }, 'reprice');
+    expect(EffectArray.getUnsafe(repriced.state.products, 0).currentPriceMinor).toBe(108_000);
+    const start = { _tag: 'StartStorefrontPayment', clientRequestId, orderId: order.id } as const;
+    const retry = yield* apply(repriced.state, start, 'retry');
+    expect(retry.storefrontOrder).toMatchObject({
+      orderNumber: order.number,
+      outcome: 'PAYMENT_STARTED',
+      totalMinor: order.totalMinor,
+    });
+    const second = yield* record(retry.state, 'CG-2', 'PENDING');
+    const settled = yield* record(second.state, 'CG-1', 'PAID');
+    expect(settled.state.orders).toHaveLength(1);
+    expect(settled.state.orders[0]).toMatchObject({
+      id: order.id,
+      lines: order.lines,
+      number: order.number,
+      payment: { providerRef: 'CG-1', status: 'PAID' },
+      shipping: order.shipping,
+      totalMinor: order.totalMinor,
+      totalVatMinor: order.totalVatMinor,
+    });
+    const lateFailure = yield* record(settled.state, 'CG-2', 'FAILED').pipe(Effect.flip);
+    expect(Schema.is(MerchandiseLifecycleConflict)(lateFailure)).toBe(true);
+    const closed = yield* apply(settled.state, start, 'closed');
+    expect(closed.storefrontOrder?.issues).toMatchObject([{ code: 'ORDER_ALREADY_PAID' }]);
+  }),
+);

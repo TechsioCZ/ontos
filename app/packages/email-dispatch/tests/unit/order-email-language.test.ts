@@ -57,7 +57,7 @@ describe('order e-mails in the language of the order Market', () => {
   for (const language of ['cs', 'sk', 'en'] as const) {
     test(`every ${language} e-mail names shipping and payment by method code and carries no stored Czech label`, () => {
       const emails = planAkrosOrderEmails(stored, { ...planOptions, language });
-      expect(emails.map((email) => email.event)).toEqual(['ORDER_CREATED', 'CONFIRMED', 'SHIPPED', 'DELIVERED']);
+      expect(emails.map((email) => email.event)).toEqual(['ORDER_CREATED', 'CONFIRMED']);
       const relabelled = {
         ...stored,
         payment: { label: 'internal-payment', method: 'BANK_TRANSFER_ADVANCE', priceMinor: 0, status: 'UNPAID' },
@@ -103,4 +103,51 @@ test('the lines, the shipping and the total in an order e-mail add up', () => {
   expect(text).not.toContain('9,26 Kč');
   expect(text).toContain('129,00 Kč');
   expect(text).toContain('138,25 Kč');
+});
+
+test('AKROS separates acceptance, waiting and actual settlement and leaves fulfilment to ERP', () => {
+  const options = { ...planOptions, language: 'en' as const, paymentsSince: stored.createdAt };
+  const order = { ...stored, history: [], status: 'CONFIRMED' };
+  const plan = (payment: AkrosOrderInput['payment']) =>
+    planAkrosOrderEmails(payment === undefined ? order : { ...order, payment }, options);
+  const card = { method: 'ONLINE_GATEWAY' as const, provider: 'COMGATE', providerRef: 'CG-1' };
+  for (const status of ['PENDING', 'PAID'] as const) {
+    for (const selection of [
+      { method: card.method },
+      { ...card, provider: 'MOCK_HOSTED' },
+      { ...card, providerRef: ' ' },
+    ]) {
+      expect(plan({ ...selection, status }).map((mail) => mail.event)).toEqual(['ORDER_CREATED', 'CONFIRMED']);
+    }
+    const decoded = Schema.decodeUnknownSync(Schema.toEncoded(AkrosOrderInputSchema))({
+      ...order,
+      payment: { ...card, status },
+    });
+    expect(decoded.payment).toEqual({ ...card, status });
+    for (const paymentsSince of [null, order.updatedAt]) {
+      expect(planAkrosOrderEmails(decoded, { ...options, paymentsSince }).map((mail) => mail.event)).toEqual([
+        'ORDER_CREATED',
+        'CONFIRMED',
+      ]);
+    }
+  }
+  const waiting = plan({ ...card, status: 'PENDING' });
+  expect(waiting.map((mail) => mail.event)).toEqual(['ORDER_CREATED', 'CONFIRMED', 'PAYMENT_PENDING']);
+  expect(waiting[2]?.text).toContain('awaiting payment');
+  for (const status of ['UNPAID', 'FAILED', 'CANCELLED'] as const) {
+    expect(plan({ method: 'CASH_ON_DELIVERY', status }).map((mail) => mail.event)).toEqual([
+      'ORDER_CREATED',
+      'CONFIRMED',
+    ]);
+  }
+  expect(plan({ method: 'BANK_TRANSFER_ADVANCE', status: 'UNPAID' })[2]?.event).toBe('PAYMENT_PENDING');
+  const paid = plan({ ...card, status: 'PAID' });
+  expect(paid.map((mail) => mail.event)).toEqual(['ORDER_CREATED', 'CONFIRMED', 'PAYMENT_CONFIRMED']);
+  expect(paid[2]?.dedupeKey).toBe(`akros-order:${order.id}:PAYMENT_CONFIRMED`);
+  expect(paid[2]?.text).toContain('received payment');
+  expect(paid[0]?.text).toBe(waiting[0]?.text);
+  expect(paid[1]?.text).toBe(waiting[1]?.text);
+  expect(planAkrosOrderEmails({ ...order, status: 'CANCELLED' }, options).map((mail) => mail.event)).toEqual([
+    'ORDER_CREATED',
+  ]);
 });

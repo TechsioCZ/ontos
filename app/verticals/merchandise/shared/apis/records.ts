@@ -23,7 +23,6 @@ import {
   ProductSchema,
   StockMovementIdSchema,
   StockMovementSchema,
-  ShippingMethodSchema,
   FeedAccessSchema,
   WarehouseDisplayReadSchema,
   StorefrontCatalogSettingsSchema,
@@ -40,7 +39,7 @@ import {
   StorefrontCustomerOrdersLookupSchema,
   StorefrontOrderStatusLookupSchema,
   StorefrontOrderStatusSchema,
-  StorefrontPaymentMethodOptionSchema,
+  StorefrontCheckoutOptionsSchema,
   StorefrontPaymentOrderLookupSchema,
   StorefrontPaymentOrderSchema,
 } from '@app/merchandise-storefront-contracts/storefront-records';
@@ -317,20 +316,7 @@ export type RecordsRequestEncoded = typeof RecordsRequestSchema.Encoded;
  * has it.
  */
 export const RecordsResponseSchema = Schema.Struct({
-  checkout: Schema.optionalKey(
-    Schema.Struct({
-      carrierTrackingAvailable: Schema.Boolean,
-      paymentAvailable: Schema.Boolean,
-      paymentMethods: Schema.optionalKey(Schema.Array(StorefrontPaymentMethodOptionSchema)),
-      shippingMethods: Schema.Array(
-        Schema.Struct({
-          id: ShippingMethodSchema,
-          priceMinor: MinorAmountSchema,
-          title: Schema.String,
-        }),
-      ),
-    }),
-  ),
+  checkout: Schema.optionalKey(StorefrontCheckoutOptionsSchema),
   /** AI proposals for this company's orders; present for staff principals admitted to the registered records read. */
   aiChanges: Schema.optionalKey(MerchandiseAiSliceSchema),
   categories: Schema.optionalKey(Schema.Array(CategoryNodeSchema)),
