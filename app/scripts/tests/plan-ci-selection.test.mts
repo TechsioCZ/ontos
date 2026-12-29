@@ -6,7 +6,7 @@ import { expect, it } from 'effect-rstest';
 import { knownTask, SHELL_CART_WORLDS, taskDirectory } from '../ci/ci-matrices-rules.mts';
 import { parseCiMatrices } from '../ci/ci-matrices.mts';
 import type { CiWorkspacePackage } from '../plan-ci-checks.mts';
-import { planCiChecks } from '../plan-ci-checks.mts';
+import { matchingPackages, planCiChecks } from '../plan-ci-checks.mts';
 
 /** The demo trunk's matrices: the shared file with the overlay its gates workflow names. */
 const templates = Result.getOrThrow(
@@ -567,6 +567,9 @@ it('selects each newly collected owner integration task without running its neig
   const taskState = plan(`app/${WORK_TASKS_DIRECTORY}/src/services/task-state.ts`);
   expect(taskState.mode).toBe('affected');
   expect(taskState.affectedPackages).toEqual([WORK_TASKS]);
+  expect(taskState.jobs.unitPlain.map(({ setup }) => setup)).toEqual([undefined]);
+  const selected = unitCommands(taskState).flatMap((command) => matchingPackages(command, packages));
+  expect(selected.map(({ name }) => name)).toEqual([WORK_TASKS]);
   expect(ownerTasks(taskState.integration)).toEqual([`./${WORK_TASKS_DIRECTORY}`]);
   expect(taskState.expected['service-integration']).toBe('success');
   const workforce = plan('app/verticals/workforce/src/services/workforce-state.ts');
