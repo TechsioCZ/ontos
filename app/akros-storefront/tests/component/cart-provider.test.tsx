@@ -60,8 +60,12 @@ describe("CartProvider", () => {
     const view = render(purchase(priceGroupStamp));
     expect(screen.getByRole("link", { name: "Košík, 0 položek" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Přidat do košíku: Screw" }));
-    await screen.findByRole("link", { name: "Košík, 1 položka" });
-    expect(JSON.parse(localStorage.getItem(key) ?? "null").lines).toMatchObject([{ quantity: 10 }]);
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(key) ?? "null").lines).toMatchObject([
+        { priceGroupStamp, quantity: 10 },
+      ]),
+    );
+    expect(screen.getByRole("link", { name: "Košík, 1 položka" })).toBeTruthy();
     view.unmount();
     render(purchase("b".repeat(64)));
     await screen.findByRole("link", { name: "Košík, 1 položka" });
