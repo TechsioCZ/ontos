@@ -204,7 +204,9 @@ it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
       Effect.gen(function* aboveTwoMebibytes() {
         const h = yield* harness();
         yield* h.initialize;
-        yield* seed(h, { guestCarts: 25, perCart: 100, principalCarts: 25 });
+        // A deferred trigger rechecks the entire revision for each selection. Keep the same 5,000
+        // real writes and 50:50 holder mix, but spread them across smaller revisions.
+        yield* seed(h, { guestCarts: 50, perCart: 50, principalCarts: 50 });
         const pages = yield* walk(h, Option.some(500));
         const entries = entriesOf(pages);
         expect(entries).toHaveLength(5000);

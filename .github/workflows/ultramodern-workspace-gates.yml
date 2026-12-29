@@ -1133,13 +1133,17 @@ jobs:
           bash scripts/ci/restore-node-unit-artifacts.sh "$RUNNER_TEMP/native-composition-units"
           bash scripts/unpack-unit-build-outputs.sh "$RUNNER_TEMP/native-composition-units" .output
 
-      - name: Download this run's service images and migrated database while installing the workspace
-        id: integration-archive
+      # Restoring PostgreSQL reads only the producer's pinned images, archive and checked-out SQL.
+      # Start it here, not after pnpm, and require the restore before starting SpiceDB from the same images.
+      - name: Restore this run's PostgreSQL clusters while installing the workspace
+        id: integration-workers
+        working-directory: app
         if: matrix.suite == 'integration'
         background: true
         timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
+          ONTOS_CI_ISOLATED_WORKERS: '2'
           INTEGRATION_DATABASE_ARCHIVE: ${{ runner.temp }}/integration-database
         run: |
           for attempt in 1 2 3; do
@@ -1150,11 +1154,13 @@ jobs:
             if [ "$attempt" = 3 ]; then exit "$status"; fi
             echo "::warning::the integration database download attempt $attempt ended with status $status; retrying"
           done
+          unset GH_TOKEN
+          bash scripts/ci/restore-integration-workers.sh
 
       # Only independent clusters pull. Every owner row uses the images exported with its database.
       - name: Pull integration service images
         id: integration-images
-        if: matrix.suite != 'integration'
+        if: &needs-fresh-cluster matrix.suite == 'bootstrap' || matrix.suite == 'database' || matrix.browser == 'sessions' || matrix.browser == 'recovery'
         background: true
         working-directory: app
         run: bash scripts/ci/pull-images.sh
@@ -1168,7 +1174,7 @@ jobs:
           lockfile-verdict: ${{ needs.node-artifact-build.result == 'success' && 'reuse' || '' }}
 
       # The Chromium build is pinned by the Playwright version in the lockfile; its system libraries are the image's.
-      # main's cache warmer saves it for main's lockfile; the demo trunk saves its own below, from its one browser row.
+      # main's cache warmer saves it for main's lockfile; the demo trunk saves its own from the sessions row.
       # Numbered Shell shards and standalone Cart browser worlds also launch Chromium.
       - name: Restore the Playwright Chromium build
         id: playwright-cache
@@ -1189,6 +1195,7 @@ jobs:
         run: bash scripts/ci/install-chromium-with-diagnostics.sh @playwright/test --filter @app/shell-super-app
 
       - name: Create the local SpiceDB TLS certificate
+        if: matrix.browser != 'reference' && matrix.browser != 'storefront'
         working-directory: app
         # SpiceDB serves TLS only; every client pins this certificate as SPICEDB_CA_CERT.
         run: |
@@ -1204,23 +1211,19 @@ jobs:
       - name: Wait for integration service images
         wait: integration-images
 
-      - name: Wait for the same-run service archive
-        wait: integration-archive
+      - name: Require this run's restored PostgreSQL clusters and service images
+        wait: integration-workers
 
-      # Starting SpiceDB needs the local TLS certificate, unlike downloading this run's archive.
-      - name: Restore this run's service images and migrated database into independent worker clusters
-        id: integration-workers
+      - name: Start isolated SpiceDB datastores with the local TLS certificate
         if: matrix.suite == 'integration'
-        background: true
-        timeout-minutes: 15
         working-directory: app
         env:
           ONTOS_CI_ISOLATED_WORKERS: '2'
           INTEGRATION_DATABASE_ARCHIVE: ${{ runner.temp }}/integration-database
-        run: bash scripts/ci/restore-integration-workers.sh
+        run: bash scripts/ci/start-integration-workers.sh spicedb
 
       - name: Start fresh PostgreSQL and SpiceDB services
-        if: matrix.suite == 'bootstrap' || matrix.suite == 'browser' || matrix.suite == 'database'
+        if: *needs-fresh-cluster
         working-directory: app
         run: |
           # Disposable CI pages do not need the hosted runner's slow persistent disk.
@@ -1247,7 +1250,7 @@ jobs:
       # The demo trunk's login roles are initialized for local development before anything migrates
       # (scripts/postgres/bootstrap-runtime-role.mts); every row that starts its own services does it once.
       - name: Initialize fresh local database login identities
-        if: matrix.suite == 'bootstrap' || matrix.suite == 'browser' || matrix.suite == 'database'
+        if: *needs-fresh-cluster
         working-directory: app
         env:
           DATABASE_LOGIN_ROLE_POLICY: initialize-local
@@ -1308,20 +1311,11 @@ jobs:
       - name: Wait for the Chromium install
         wait: chromium-install
 
-      # The reference page specs serve their own requests and write traces in their own package. They need
-      # Chromium but neither a database nor a running Shell, so start them before the browser row migrates.
-      - name: Run the reference storefront's browser checks without retries
-        id: reference-browser
-        background: true
-        if: matrix.suite == 'browser'
-        working-directory: app
-        run: mise exec -- pnpm --filter @app/storefront-reference test:browser
-
       # Bootstrap already migrated and verified every owner through its assembled stage entry point. The
       # database producer migrates once for every owner row, whose isolated workers restore its archive; the
       # browser checks migrate their own database and need nobody.
       - name: Apply and verify Core, Auth, and Contacts migrations, plus Party Registry
-        if: matrix.suite == 'browser' || matrix.suite == 'database'
+        if: matrix.browser == 'sessions' || matrix.browser == 'recovery' || matrix.suite == 'database'
         working-directory: app
         # The Commerce portal authentication realm is optional and owns its own Drizzle
         # configuration, migration journal and runtime role. Naming its database pair here is what
@@ -1384,9 +1378,6 @@ jobs:
           MIGRATION_EQUIVALENCE_TEST_DATABASE_URL: postgresql://ontos_ci_admin:ontos_ci_admin@localhost:5433/postgres
           MIGRATION_EQUIVALENCE_TEST_SANDBOX: owned-postgres18
         run: mise exec -- pnpm exec rstest --project owned-cluster --pool.maxWorkers 1
-
-      - name: Wait for the restored worker clusters
-        wait: integration-workers
 
       # The native owner fixtures read the Composition these exact built artifacts form; the path is exported only
       # after the derivation decoded it as consumers decode it.
@@ -1455,7 +1446,7 @@ jobs:
       # so the demo trunk keeps its own Chromium build. Saved once installed, before the tests can fail.
       - name: Save the Playwright Chromium build of the demo trunk
         if: >-
-          success() && matrix.suite == 'browser' && steps.playwright-cache.outputs.cache-hit != 'true' &&
+          success() && matrix.browser == 'sessions' && steps.playwright-cache.outputs.cache-hit != 'true' &&
           github.ref == 'refs/heads/demo/sales-crm'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -1463,12 +1454,12 @@ jobs:
           key: ${{ steps.playwright-cache.outputs.cache-primary-key }}
 
       - name: Run parallel authenticated browser tests without retries
-        if: matrix.suite == 'browser'
+        if: matrix.browser == 'sessions'
         working-directory: app
         run: mise exec -- pnpm --filter @app/shell-super-app test:e2e
 
       - name: Verify browser recovery into a newly published release
-        if: matrix.suite == 'browser'
+        if: matrix.browser == 'recovery'
         working-directory: app
         env:
           ONTOS_E2E_RETAINED_PARTY_R2: 'true'
@@ -1480,12 +1471,14 @@ jobs:
       # The reference storefront under its *.localhost host names, which Chromium maps to loopback, with JavaScript
       # on and off. It shares the Chromium build above and its traces land beside the other browser traces.
       - name: Run the storefront browser project without retries
-        if: matrix.suite == 'browser'
+        if: matrix.browser == 'storefront'
         working-directory: app
         run: mise exec -- pnpm --filter @app/shell-super-app test:e2e:storefront
 
-      - name: Wait for the reference storefront browser checks
-        wait: reference-browser
+      - name: Run the reference storefront's browser checks without retries
+        if: matrix.browser == 'reference'
+        working-directory: app
+        run: mise exec -- pnpm --filter @app/storefront-reference test:browser
 
       # Diagnostics are named per attempt: a re-run that fails again keeps both failures' evidence, and an
       # upload under a name the run already holds would fail instead of keeping either.
@@ -1493,10 +1486,12 @@ jobs:
         if: failure() && matrix.suite == 'browser'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: shell-browser-failure-diagnostics-${{ github.run_attempt }}
+          name: shell-browser-failure-diagnostics-${{ matrix.browser }}-${{ github.run_attempt }}
           path: |
             app/apps/shell-super-app/test-results/**/trace.zip
             app/apps/shell-super-app/test-results/**/error-context.md
+            app/apps/storefront-reference/test-results/**/trace.zip
+            app/apps/storefront-reference/test-results/**/error-context.md
           if-no-files-found: ignore
           retention-days: 3
 
@@ -1562,10 +1557,11 @@ jobs:
     env: *integration-environment
     steps: *integration-steps
 
-  # The authenticated browser checks migrate their own database and need no other job, so they start with
-  # the run. An affected plan that leaves the Shell alone selects none.
+  # The plan's single browser row activates all four projects. R2 replaces the whole active release;
+  # it and the session tests each own their database and Shell. Neither storefront needs a database.
+  # Running the reference project's Chromium pool beside the sessions exhausted their fixture deadline.
   browser-integration:
-    name: Browser integration
+    name: Browser integration (${{ matrix.browser }})
     needs: [ci-plan]
     if: ${{ !cancelled() && needs.ci-plan.result == 'success' && needs.ci-plan.outputs.integrationBrowser != '[]' }}
     runs-on: ubuntu-24.04
@@ -1573,6 +1569,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        browser: [sessions, recovery, storefront, reference]
         include: ${{ fromJSON(needs.ci-plan.outputs.integrationBrowser) }}
     env: *integration-environment
     steps: *integration-steps

@@ -15,6 +15,7 @@ export const SHELL_CART_SPLITS = [
   'cart-pricing-journeys-guest',
   'cart-pricing-journeys-lines',
   'cart-resilience-owner-faults',
+  'commerce-storefront-cart-browser',
   'commerce-storefront-cart-buyer-browser',
   'commerce-storefront-cart-permissions-browser',
   'commerce-storefront-cart-signin-browser',
@@ -26,7 +27,6 @@ export const SHELL_CART_WORLDS = [
   ...SHELL_CART_SPLITS,
   'cart-lost-reply-guest',
   'cart-price-confirmation-guest',
-  'commerce-storefront-cart-browser',
   'commerce-storefront-cart-recovery-browser',
 ] as const;
 

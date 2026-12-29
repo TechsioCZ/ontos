@@ -97,8 +97,10 @@ it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
         Effect.gen(function* builtBundle() {
           const fs = yield* FileSystem.FileSystem;
           // Inside the workspace, so the bundle resolves its external `effect` as a built unit does.
+          const cache = path.join(workspace, 'node_modules', '.cache');
+          yield* fs.makeDirectory(cache, { recursive: true });
           const directory = yield* fs.makeTempDirectoryScoped({
-            directory: path.join(workspace, 'node_modules', '.cache'),
+            directory: cache,
             prefix: 'hosted-credential-claim-',
           });
           const entry = path.join(directory, bundling.format === 'esm' ? 'entry.ts' : 'entry.cts');

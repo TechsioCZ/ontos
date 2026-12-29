@@ -25,7 +25,7 @@ jq -e --arg revision "$GITHUB_SHA" --arg database "$POSTGRES_DB" --arg user "$PO
   '.revision == $revision and .database == $database and .user == $user' \
   "$INTEGRATION_DATABASE_ARCHIVE/manifest.json" >/dev/null
 
-bash scripts/ci/start-integration-workers.sh
+bash scripts/ci/start-integration-workers.sh postgres
 
 restore_worker() {
   local database="ontos-ci-db-$1" baseline_pid status=0
@@ -91,4 +91,4 @@ ALTER DATABASE :"source" RENAME TO :"baseline";
 ALTER DATABASE :"baseline" IS_TEMPLATE true ALLOW_CONNECTIONS false;
 SQL
 done
-echo "$ONTOS_CI_ISOLATED_WORKERS independent PostgreSQL clusters and SpiceDB datastores are ready."
+echo "$ONTOS_CI_ISOLATED_WORKERS independent PostgreSQL clusters are ready."

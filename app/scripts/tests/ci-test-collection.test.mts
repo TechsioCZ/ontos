@@ -69,6 +69,7 @@ const expectRejection = <A,>(check: () => A, code: string, input?: CollectionInp
 const uncollectedCensus = 'missing-suite';
 const uncollectedBrowser = 'missing-browser-suite';
 const disconnectedBrowser = 'unjoined browser job';
+const misplacedBrowser = 'browser recovery sharing the sessions runner';
 const browserUnknownStep = 'browser unknown step key';
 const browserUnknownDefaults = 'browser unknown defaults key';
 const invalidPackageSelector = 'package selector without dot slash';
@@ -133,7 +134,8 @@ const browserDispatchMutation = (mutation: string, workflow: string, shell: stri
   const transforms = new Map([
     [invalidPackageSelector, () => workflow.replaceAll('@app/shell-super-app', shell)],
     [syntaxOnlyBrowserShell, () => workflow.replace(anchor, `shell: bash -n {0}\n        ${anchor}`)],
-    [disconnectedBrowser, () => workflow.replace('wait: reference-browser', 'wait: chromium-install')],
+    [disconnectedBrowser, () => workflow.replace(anchor, `background: true\n        ${anchor}`)],
+    [misplacedBrowser, () => workflow.replace("if: matrix.browser == 'recovery'", "if: matrix.browser == 'sessions'")],
     [browserUnknownStep, () => workflow.replace(anchor, `futureDispatchOption: do not execute\n        ${anchor}`)],
     [
       browserUnknownDefaults,
@@ -590,6 +592,7 @@ const WorkflowSchema = Schema.Struct({
       strategy: Schema.optionalKey(
         Schema.Struct({
           matrix: Schema.Struct({
+            browser: Schema.optionalKey(Schema.Array(Schema.String)),
             include: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.Unknown)])),
           }),
         }),
@@ -1560,25 +1563,19 @@ const isBrowserRunner = (step: WorkflowInputStep) => {
     (run.split(/\s+/u).some((token) => browserRunners.has(token)) || /(?:^|\s)playwright\s+test(?:\s|$)/u.test(run))
   );
 };
-const lintRunner = 'test:lint-rules';
-// Only credit a background runner if a subsequent, unconditional wait propagates its exit status.
-const joinedBrowserStep = (steps: readonly WorkflowInputStep[], input: WorkflowInputStep) => {
-  if (input['background'] !== true) {
-    return input;
+const browserRole = (step: WorkflowInputStep) => {
+  if (hasRunnerToken(step, 'test:e2e')) {
+    return 'sessions';
   }
-  const { background, id, ...step } = input;
-  const join = steps.slice(steps.indexOf(input) + 1).find((candidate) => candidate['wait'] === id);
-  if (
-    !background ||
-    id !== 'reference-browser' ||
-    !hasRunnerToken(input, 'test:browser') ||
-    join === undefined ||
-    Object.keys(join).some((key) => key !== 'name' && key !== 'wait')
-  ) {
-    return rejectCollection(unsupportedDispatchStep, input);
+  if (hasRunnerToken(step, 'test:e2e:storefront')) {
+    return 'storefront';
   }
-  return step;
+  if (hasRunnerToken(step, 'test:browser')) {
+    return 'reference';
+  }
+  return 'recovery';
 };
+const lintRunner = 'test:lint-rules';
 const browserCollection = (inputs: BrowserInputs) => {
   const collected = new Set<string>();
   if (!inputs.browserEnabled) {
@@ -1592,11 +1589,18 @@ const browserCollection = (inputs: BrowserInputs) => {
   expect(job.strategy?.matrix.include, 'browser matrix dispatcher').toBe(
     `\${{ fromJSON(needs.ci-plan.outputs.integrationBrowser) }}`,
   );
-  const steps = job.steps ?? [];
-  for (const input of steps.filter(isBrowserRunner)) {
-    const step = modelStep(inputs.workflow, job, joinedBrowserStep(steps, input));
-    if (!stepEnabled(step, ["matrix.suite == 'browser'"])) {
-      continue;
+  const projects = job.strategy?.matrix.browser ?? [];
+  expect(projects.toSorted()).toEqual(['recovery', 'reference', 'sessions', 'storefront']);
+  const remaining = new Set(projects);
+  for (const input of (job.steps ?? []).filter(isBrowserRunner)) {
+    const step = modelStep(inputs.workflow, job, input);
+    const role = browserRole(input);
+    if (
+      step.if !== `matrix.browser == '${role}'` ||
+      !remaining.delete(role) ||
+      (role === 'recovery' && step.env?.['ONTOS_E2E_RETAINED_PARTY_R2'] !== 'true')
+    ) {
+      rejectCollection(uncollectedBrowser, step);
     }
     const { directory } = step;
     expect(
@@ -1611,6 +1615,9 @@ const browserCollection = (inputs: BrowserInputs) => {
         }
       }
     }
+  }
+  if (remaining.size !== 0) {
+    rejectCollection(uncollectedBrowser, [...remaining]);
   }
   return collected;
 };
@@ -2326,10 +2333,13 @@ const cartJourneyIds = (file: string) => {
   const ids: string[] = [];
   new Visitor({
     CallExpression({ arguments: args, callee }) {
-      if (callee.type !== 'Identifier' || !['cartSignInSuite', 'selectedJourneyIds'].includes(callee.name)) {
+      if (
+        callee.type !== 'Identifier' ||
+        !['cartBrowserSuite', 'cartSignInSuite', 'selectedJourneyIds'].includes(callee.name)
+      ) {
         return;
       }
-      const list = args[callee.name === 'cartSignInSuite' ? 1 : 0];
+      const list = args[callee.name === 'selectedJourneyIds' ? 0 : 1];
       if (list?.type !== 'ArrayExpression') {
         throw new Error(`${file}: expected a literal list of Cart journeys`);
       }
@@ -2859,6 +2869,7 @@ it.each([
   'syntax-only inherited browser shell',
   browserUnknownStep,
   disconnectedBrowser,
+  misplacedBrowser,
   browserUnknownDefaults,
   'invocation removed',
   'uninvoked package',

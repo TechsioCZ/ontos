@@ -152,6 +152,10 @@ if [[ "${1:-}" == --execute ]]; then
     if [[ "$task" == *-rest ]]; then set -- -t "^(?!$prefix)" "$@"; else set -- -t "^$prefix" "$@"; fi
   fi
   case "$task" in
+    whole:shell-commerce-storefront-cart-browser)
+      export ONTOS_CART_BROWSER_ONLY=i1.browse,i1.first-add,i1.guest-path,i1.guest-recap,i1.refused-add,i1.change-reload-remove,i1.second-session,i1.session-lost ;;
+    whole:shell-commerce-storefront-cart-browser-rest)
+      export ONTOS_CART_BROWSER_ONLY=i4.stale-revision,i2.signin-add-read,i2.retail-lifecycle,i2.revoked ;;
     whole:shell-commerce-storefront-cart-signin-browser)
       export ONTOS_CART_BROWSER_ONLY=i2.signin.enrollment,i2.signin.lifecycle,i2.signin.transfer-empty,i2.signin.old-session ;;
     whole:shell-commerce-storefront-cart-signin-browser-rest)

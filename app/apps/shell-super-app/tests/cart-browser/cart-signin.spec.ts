@@ -377,8 +377,9 @@ test('signin.second-device', async ({ browser }) => {
   const add = await pressAdd(first.page);
   const cart = await cartState(first.page);
   if (add.state === 'ADDED' && cart.state === 'LINES') {
-    const second = await signedIn(browser, '/cart');
-    const there = await cartState(second.page);
+    // Observe the redirect's own Cart read. Navigating to /cart again can cancel it mid-flight.
+    const second = await visitor(browser);
+    const there = await signedInToCart(second.page);
     s.set('secondDevice', there.state);
     s.set('secondShowsLine', String(there.text.includes('Částka')));
     s.set('secondScreen', there.text);

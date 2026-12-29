@@ -38,6 +38,9 @@ if pin="$db" bash "$restore"; then exit 1; fi
 if wrong="$MOCK_SPICE" bash "$restore"; then exit 1; fi
 [[ ! -e "$scratch/started" ]]
 bash "$restore"
+[[ "$(sort "$scratch/started")" == "$(printf '%s\n' ontos-ci-db-{1,2})" ]]
+if wrong="$db" bash scripts/ci/start-integration-workers.sh spicedb; then exit 1; fi
+bash scripts/ci/start-integration-workers.sh spicedb
 [[ "$(sort "$scratch/started")" == "$(printf '%s\n' ontos-ci-{db,spicedb}-{1,2})" ]]
 rm "$scratch/loaded"
 echo damaged >>"$INTEGRATION_DATABASE_ARCHIVE/images.tar.zst"

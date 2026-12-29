@@ -1043,7 +1043,7 @@ it('runs every unit, component or whole suite of every workspace package exactly
       return [`${directory} test`];
     }
     return split.flatMap((script) =>
-      directory === SHELL_DIRECTORY && script === 'test:unit'
+      [SHELL_DIRECTORY, 'verticals/commerce-customer-context'].includes(directory) && script === 'test:unit'
         ? [`${directory} ${script} 1/2`, `${directory} ${script} 2/2`]
         : [`${directory} ${script}`],
     );
