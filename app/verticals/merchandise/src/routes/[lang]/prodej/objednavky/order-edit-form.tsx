@@ -752,7 +752,7 @@ const useOrderEditForm = ({
     guard,
     labels:
       estimate !== undefined && shippingPrice !== null
-        ? { ...saveLabelsFor(language), save: 'Potvrdit dopravné a uložit' }
+        ? { ...saveLabelsFor(language), save: t('merchandise.ui.confirmFreight') }
         : saveLabelsFor(language),
     leave,
     linesInvalid,
@@ -791,29 +791,30 @@ const renderFreightConfirmation = ({
   order,
   shippingInvalid,
   shippingPrice,
+  t,
 }: ReturnType<typeof useOrderEditForm>) => (
-  <SectionCard title="Dopravné TOPTRANS">
+  <SectionCard title={t('merchandise.ui.toptransFreight')}>
     <div className="flex flex-col gap-150">
       <StatusText showIcon status="warning">
-        Předběžná cena {estimate} není v součtu. Po dohodě se zákazníkem zadejte celé konečné dopravné, ne rozdíl.
+        {t('merchandise.ui.freightEstimateNotice', { estimate })}
       </StatusText>
       <orderEditForm.shippingPrice
         clampValueOnBlur={false}
         disabled={draft.shippingAgreed === true}
         formatOptions={MONEY_FORMAT}
         id="edit-shipping-price"
-        label={`Konečné dopravné s DPH (${currencyUnit})`}
+        label={t('merchandise.ui.finalFreightInclVat', { currency: currencyUnit })}
         locale="cs-CZ"
         min={0.01}
         name="shippingPrice"
         size="sm"
-        {...(shippingInvalid ? { helpText: 'Zadejte částku vyšší než nula.', invalid: true } : {})}
+        {...(shippingInvalid ? { helpText: t('merchandise.ui.positiveFreightRequired'), invalid: true } : {})}
       />
       {shippingPrice !== null && (
         <orderEditForm.shippingAgreed
           id="edit-shipping-agreed"
           invalid={needsAgreement}
-          label={`Zákazník souhlasí s dopravným ${formatMoney(shippingPrice, orderCurrency(order))} s DPH.`}
+          label={t('merchandise.ui.freightAgreed', { gross: formatMoney(shippingPrice, orderCurrency(order)) })}
           size="sm"
         />
       )}

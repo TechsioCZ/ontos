@@ -57,6 +57,9 @@ beforeEach(async () => {
   clearSharedReads();
   network = await serveHttp(async (request) => {
     const path = new URL(request.url).pathname;
+    if (path.endsWith("/search-suggestions")) {
+      return Response.json({ groups: [{ group: "CONTENT", items: [] }], state: "suggestions" });
+    }
     if (path === searchPath) {
       const context = nextRequest(request.url, {
         headers: request.headers,

@@ -131,10 +131,6 @@ const measure = (tariff: AkrosTariff, shipment: AkrosShipment) => {
   return { missingWeight, requiresReview: requiresReview || missingWeight, weightGrams };
 };
 
-const calculateToptransRate = Option.liftThrowable((tariff: AkrosTariff, postcode: string, weightGrams: number) =>
-  tariff.toptransRate?.(postcode, weightGrams),
-);
-
 const toptransQuote = (
   tariff: AkrosTariff,
   shipment: AkrosShipment,
@@ -142,8 +138,12 @@ const toptransQuote = (
 ) => {
   const postcode = shipment.postcode?.trim();
   const rate =
-    !missingWeight && postcode !== undefined && /^\d{3} ?\d{2}$/u.test(postcode) && positive(weightGrams)
-      ? Option.getOrUndefined(calculateToptransRate(tariff, postcode.replace(' ', ''), weightGrams))
+    tariff.toptransRate !== undefined &&
+    !missingWeight &&
+    postcode !== undefined &&
+    /^\d{3} ?\d{2}$/u.test(postcode) &&
+    positive(weightGrams)
+      ? Option.getOrUndefined(Option.liftThrowable(tariff.toptransRate)(postcode.replace(' ', ''), weightGrams))
       : undefined;
   return money(rate) && rate > 0
     ? { codMinor: 0, grossPriceMinor: rate, requiresReview }
