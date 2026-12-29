@@ -86,10 +86,38 @@ const pageRouteIdentity = (path: string): string =>
     .map((segment) => (segment.startsWith(':') ? ':parameter' : segment))
     .join('/');
 
+/** Named views use the exact same remote, page gate, company requirement and navigation decision.
+ * They are destinations, not additional entrypoints. The owner alone selects their static addresses. */
+const pageView = Schema.Struct({
+  detail: Schema.Boolean,
+  icon: CoreShellIconSchema,
+  key: stableKey,
+  label: CoreShellLabelSchema,
+  order,
+  routePath: routePath.check(
+    Schema.makeFilter((path) => (!path.includes(':') && path.length <= 195) || 'A view needs a concrete path'),
+  ),
+});
+interface PagePaths {
+  readonly routePath: string;
+  readonly views?: readonly (typeof pageView.Type)[];
+}
+export const shellPageRoutes = (page: PagePaths): readonly { readonly routePath: string; readonly view?: string }[] => [
+  { routePath: page.routePath },
+  ...(page.views ?? []).flatMap(({ detail, key, routePath: path }) =>
+    detail
+      ? [
+          { routePath: path, view: key },
+          { routePath: `${path}/:id`, view: key },
+        ]
+      : [{ routePath: path, view: key }],
+  ),
+];
+
 /** Linear validation across the complete approved inventory, independent of request-time matching. */
-export const shellPageRouteCatalogIssue = (pages: readonly { readonly routePath: string }[]): string | undefined => {
+export const shellPageRouteCatalogIssue = (pages: readonly PagePaths[]): string | undefined => {
   const claimed = new Map<string, string>();
-  for (const { routePath: path } of pages) {
+  for (const { routePath: path } of pages.flatMap(shellPageRoutes)) {
     if (isReservedShellRouteRoot(path.slice(1).split('/')[0])) {
       return `page contribution ${path} intersects a reserved Shell route`;
     }
@@ -203,6 +231,14 @@ export const ShellPageContributionSchema = Schema.Struct({
   /** This page mounts in the browser and publishes no server-rendered fragment. */
   rendering: Schema.optionalKey(Schema.Literal('browser')),
   routePath,
+  views: Schema.optionalKey(
+    Schema.NonEmptyArray(pageView).check(
+      Schema.isMaxLength(20),
+      Schema.makeFilter(
+        (views) => new Set(views.map(({ key }) => key)).size === views.length || 'A page view needs its own key',
+      ),
+    ),
+  ),
 }).check(protectedDeclaration);
 
 /**

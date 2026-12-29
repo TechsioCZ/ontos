@@ -56,12 +56,13 @@ import type { ProductLoadState } from './product-list-page.ts';
 import { CategorySearchCombobox } from './category-search-combobox.tsx';
 import { useDebounced } from './product-reads.ts';
 import { ProductBulkBar } from './product-bulk-bar.tsx';
-import { CategoryAdminButton } from './category-admin-panel.tsx';
+import { StorefrontCategories } from './storefront-categories.tsx';
 import { CategoryDialog, CreateProductDialog, PriceChangeDialog, ReceiptDialog } from './product-forms.tsx';
 import { ALL_CATEGORIES, DEFAULT_SORT, SORTS, sortSelectItems } from './select-items.ts';
 import { selectItem } from '../../../../ui/select-item.ts';
 import type { ProductsTableStatus } from './products-table.tsx';
 import { ProductsTable } from './products-table.tsx';
+import { priceGroupData } from './price-list-reads.ts';
 import { PriceLists } from './price-lists.tsx';
 
 const merchandiseI18nResources = {
@@ -276,10 +277,6 @@ const useProductListPage = ({ context, legalEntityId, productTagCatalog }: Recor
       reloadCategories();
     }
   };
-  const onCategoriesCommitted = (message: string) => {
-    onCommitted(message);
-    reloadCategories();
-  };
   const clearFilters = () => {
     setFilters(noFilters);
     setTreeCategory(null);
@@ -365,7 +362,6 @@ const useProductListPage = ({ context, legalEntityId, productTagCatalog }: Recor
     k,
     labelCategory,
     labelItems,
-    onCategoriesCommitted,
     onCommitted,
     openDetail,
     openDialog,
@@ -513,7 +509,6 @@ const ProductFilters = ({ page }: { readonly page: ProductListPage }) => {
 
 const RecordsPageContent = (props: RecordsPageContentProps) => {
   const page = useProductListPage(props);
-  const [showPriceLists, setShowPriceLists] = useState(false);
   const {
     archived,
     bulkBusy,
@@ -525,7 +520,6 @@ const RecordsPageContent = (props: RecordsPageContentProps) => {
     dialog,
     filtersActive,
     k,
-    onCategoriesCommitted,
     onCommitted,
     openDetail,
     openDialog,
@@ -546,61 +540,26 @@ const RecordsPageContent = (props: RecordsPageContentProps) => {
     tableStatus,
     tagFilter,
   } = page;
-  const hasImportedProducts = (ready?.symmyProductCount ?? 0) > 0;
-  if (showPriceLists) {
-    return (
-      <>
-        <UltramodernRouteHead />
-        <div className="flex min-w-0 flex-col gap-250">
-          <PageHeader
-            actions={
-              <Button appearance="outline" onClick={() => setShowPriceLists(false)} severity="secondary" type="button">
-                {k('detail.back')}
-              </Button>
-            }
-            title={k('priceLists.tab')}
-          />
-          <PriceLists key={props.legalEntityId} />
-        </div>
-      </>
-    );
-  }
   return (
     <>
       <UltramodernRouteHead />
       <div className="flex h-[calc(var(--height-sidebar-viewport)_-_2*var(--spacing-250))] min-h-0 w-full min-w-0 flex-col gap-250">
         <PageHeader
           actions={
-            canWrite || hasImportedProducts ? (
+            canWrite ? (
               <div className="flex flex-wrap items-center gap-100">
-                {hasImportedProducts && (
-                  <Button
-                    appearance="outline"
-                    onClick={() => setShowPriceLists(true)}
-                    severity="secondary"
-                    size="sm"
-                    type="button"
-                  >
-                    {k('priceLists.tab')}
-                  </Button>
-                )}
-                {canWrite && (
-                  <>
-                    <CategoryAdminButton onCommitted={onCategoriesCommitted} />
-                    <Button
-                      appearance="outline"
-                      icon="icon-[mdi--package-down]"
-                      onClick={() => openDialog('receipt')}
-                      severity="secondary"
-                      size="sm"
-                    >
-                      {k('actions.receipt')}
-                    </Button>
-                    <Button icon="icon-[mdi--plus]" onClick={() => openDialog('create')} severity="primary" size="sm">
-                      {k('actions.newProduct')}
-                    </Button>
-                  </>
-                )}
+                <Button
+                  appearance="outline"
+                  icon="icon-[mdi--package-down]"
+                  onClick={() => openDialog('receipt')}
+                  severity="secondary"
+                  size="sm"
+                >
+                  {k('actions.receipt')}
+                </Button>
+                <Button icon="icon-[mdi--plus]" onClick={() => openDialog('create')} severity="primary" size="sm">
+                  {k('actions.newProduct')}
+                </Button>
               </div>
             ) : undefined
           }
@@ -735,36 +694,58 @@ const RecordsPageContent = (props: RecordsPageContentProps) => {
 
 /** The Shell prepares the first page with the header indicators and the category filter before it reveals the page. */
 export const preloadPage = modulePagePreload(
+  (props) => {
+    const key = productScope(props.context);
+    return props.routeParams['view'] === 'price-lists' && key !== undefined ? priceGroupData.preload(key) : Effect.void;
+  },
   (props) =>
-    productListData.preload({
-      legalEntityId: legalEntityOf(props),
-      query: firstProductPage(PAGE_SIZE),
-      scope: productScope(props.context),
-    }),
-  (props) => categoryChoicesData.preload(productCategoryKey(legalEntityOf(props), props.context)),
+    props.routeParams['view'] === undefined
+      ? productListData.preload({
+          legalEntityId: legalEntityOf(props),
+          query: firstProductPage(PAGE_SIZE),
+          scope: productScope(props.context),
+        })
+      : Effect.void,
+  (props) =>
+    props.routeParams['view'] === undefined
+      ? categoryChoicesData.preload(productCategoryKey(legalEntityOf(props), props.context))
+      : Effect.void,
 );
 
-export const RecordsPage = (props: Partial<ModulePageProps>) => {
+const CatalogDestination = (props: Partial<ModulePageProps>) => {
+  const view = props.routeParams?.['view'];
+  const id = props.routeParams?.['id'];
+  const scope = productScope(props.context) ?? legalEntityOf(props);
   const location = useRouterState({ select: (router) => router.location.href });
+  if (view === 'price-lists') {
+    return <PriceLists id={id} key={scope} scope={productScope(props.context)} />;
+  }
+  if (view === 'storefront-categories') {
+    return <StorefrontCategories id={id} key={scope} />;
+  }
   return (
-    <FederatedI18nBoundary
-      defaultNamespace="merchandise"
-      fallbackLanguage="en"
-      resources={merchandiseI18nResources}
-      supportedLanguages={['en', 'cs']}
-    >
-      <TagCatalogScope kind="product">
-        {(productTagCatalog) => (
-          <RecordsPageContent
-            context={props.context}
-            key={`${productScope(props.context) ?? ''}|${location}`}
-            legalEntityId={legalEntityOf(props)}
-            productTagCatalog={productTagCatalog}
-          />
-        )}
-      </TagCatalogScope>
-    </FederatedI18nBoundary>
+    <TagCatalogScope kind="product">
+      {(productTagCatalog) => (
+        <RecordsPageContent
+          context={props.context}
+          key={`${productScope(props.context) ?? ''}|${location}`}
+          legalEntityId={legalEntityOf(props)}
+          productTagCatalog={productTagCatalog}
+        />
+      )}
+    </TagCatalogScope>
   );
 };
+
+export const RecordsPage = (props: Partial<ModulePageProps>) => (
+  <FederatedI18nBoundary
+    defaultNamespace="merchandise"
+    fallbackLanguage="en"
+    resources={merchandiseI18nResources}
+    supportedLanguages={['en', 'cs']}
+  >
+    <CatalogDestination {...props} />
+  </FederatedI18nBoundary>
+);
 
 export default RecordsPage;

@@ -1215,6 +1215,7 @@ export {
   ShellSearchContributionSchema,
   ShellTimelineContributionSchema,
   isReservedShellRouteRoot,
+  shellPageRoutes,
   shellRecordPageIssue,
   shellRecordPageLocation,
   recordViewRequest,

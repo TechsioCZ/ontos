@@ -256,6 +256,24 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
           },
           expose: './PageRecords',
           routePath: '/provoz/produkty',
+          views: [
+            {
+              detail: true,
+              icon: 'icon-[mdi--tag-multiple-outline]',
+              key: 'price-lists',
+              label: { cs: 'Ceníky', en: 'Price lists' },
+              order: 506,
+              routePath: '/provoz/ceniky',
+            },
+            {
+              detail: true,
+              icon: 'icon-[mdi--file-tree-outline]',
+              key: 'storefront-categories',
+              label: { cs: 'Kategorie e-shopu', en: 'Shop categories' },
+              order: 507,
+              routePath: '/provoz/kategorie-eshopu',
+            },
+          ],
         }),
         // </generated-module-shell-pages>
       ],

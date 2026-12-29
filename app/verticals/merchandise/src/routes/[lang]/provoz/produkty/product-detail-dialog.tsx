@@ -1,3 +1,5 @@
+import { isProductDetailTab } from './catalog-url.ts';
+import type { ProductDetailTab } from './catalog-url.ts';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
@@ -72,20 +74,6 @@ import { isSymmyImported } from './symmy-product.ts';
 import type { ProductMarket } from '@app/merchandise-storefront-contracts/market-offers';
 import { browserAtomRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { useRecordForm } from '../../../../ui/record-form.ts';
-
-const ProductDetailTabSchema = Schema.Literals([
-  'detail',
-  'variants',
-  'priceLists',
-  'eshop',
-  'content',
-  'markets',
-  'prices',
-  'movements',
-]);
-/** The tabs of the product editor, owned by the page so the active tab survives a product reload. */
-export type ProductDetailTab = typeof ProductDetailTabSchema.Type;
-const isProductDetailTab = Schema.is(ProductDetailTabSchema);
 
 export interface ProductDetailViewProps {
   readonly canMoveStock?: boolean;
@@ -648,7 +636,11 @@ export const ProductDetailView = ({
   const dirty = record.dirty || movementDirty;
   // Router navigation, including browser Back and Shell links, asks the same question as every other way out. The
   // guard owns the browser's prompt for a closing tab.
-  const blocker = useBlocker({ enableBeforeUnload: false, shouldBlockFn: () => dirty, withResolver: true });
+  const blocker = useBlocker({
+    enableBeforeUnload: false,
+    shouldBlockFn: ({ current, next }) => dirty && current.pathname !== next.pathname,
+    withResolver: true,
+  });
   const guard = useUnsavedChangesGuard({
     draft: record,
     navigation: blocker,

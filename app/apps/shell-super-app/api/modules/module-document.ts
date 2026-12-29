@@ -161,7 +161,8 @@ export const loadOwnerPage = Effect.fn('Shell.loadOwnerPage')(function* loadOwne
     return yield* new ModuleDocumentUnavailable();
   }
   // Only the pinned owner can declare this. Do not fetch a whole document to discover it contains no fragment.
-  if (page.rendering === 'browser') {
+  // Named views mount the approved component with Shell route parameters; the primary route's SSR fragment is not their markup.
+  if (page.rendering === 'browser' || page.views?.some(({ key }) => key === target.routeParameters['view']) === true) {
     return target;
   }
   const path = page.routePath
