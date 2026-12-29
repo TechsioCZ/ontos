@@ -20,7 +20,7 @@ import {
   readPriceGroups,
   priceGroupData,
 } from './price-list-reads.ts';
-import type { PriceDirectory, PriceGroups, PriceList, PriceListFailure, PriceListVariant } from './price-list-reads.ts';
+import type { ComparedList, PriceGroups, PriceList, PriceListFailure, PriceListVariant } from './price-list-reads.ts';
 import { dateLabel, priceListName } from './price-list-format.ts';
 import { PriceEntries, PriceListTable, PriceListStatus } from './price-list-table.tsx';
 import { CatalogLink, CatalogSearch, CatalogSelect } from './catalog-table.tsx';
@@ -79,39 +79,66 @@ const ReadState = ({ reason }: { readonly reason?: PriceListFailure | undefined 
   );
 };
 
-const priceListRank = (list: PriceList) => {
-  if (list.status === 'current') {
-    return list.products > 0 ? 0 : 1;
-  }
-  return list.status === 'scheduled' ? 2 : 3;
+const classLabelKey = 'priceLists.classLabel';
+const directoryStates = ['all', 'current', 'noPrices', 'scheduled', 'retired'] as const;
+const comparisonStates = ['current', 'noPrices', 'unverified', 'scheduled', 'retired', 'all'] as const;
+const listFilters = (query: CatalogQuery, comparing: boolean) => {
+  const states = comparing ? comparisonStates : directoryStates;
+  const orders = comparing
+    ? (['valid', 'name', 'recent'] as const)
+    : (['valid', 'name', 'products', 'recent'] as const);
+  return {
+    order: orders.find((value) => value === query.sort) ?? orders[0],
+    orders,
+    states,
+    status: states.find((value) => value === query.state) ?? states[0],
+  };
 };
 
-const statusFilter = (status: string | undefined) =>
-  status === 'current' || status === 'scheduled' || status === 'retired' || status === 'noPrices' ? status : 'all';
-const orderOf = (value: string | undefined) =>
-  value === 'name' || value === 'products' || value === 'recent' ? value : 'valid';
+const skuStates = {
+  absent: 'noPrices',
+  configuration: 'unverified',
+  conflict: 'unverified',
+  found: 'current',
+  retired: 'retired',
+  scheduled: 'scheduled',
+  unavailable: 'unverified',
+} as const;
+const listState = (list: PriceList | ComparedList) => {
+  if ('price' in list) {
+    return skuStates[list.price.state];
+  }
+  return list.status === 'current' && list.products === 0 ? 'noPrices' : list.status;
+};
+
+const priceListRank = (list: PriceList | ComparedList) => comparisonStates.indexOf(listState(list));
+const startOf = (list: PriceList | ComparedList) =>
+  'price' in list && list.price.state === 'found' ? list.price.effectiveFrom : list.activeFrom;
 const fold = (text: string) => text.normalize('NFD').replaceAll(/\p{M}/gu, '').toLocaleLowerCase('cs');
 
-const priceListSlice = (directory: PriceDirectory, query: CatalogQuery, language: string, classLabel: string) => {
+const priceListSlice = <T extends PriceList | ComparedList>(
+  lists: readonly T[],
+  query: CatalogQuery,
+  language: string,
+  classLabel: string,
+  comparing: boolean,
+) => {
   const needle = fold(query.q?.trim() ?? '');
-  const status = statusFilter(query.state);
-  const order = orderOf(query.sort);
+  const { order, states, status } = listFilters(query, comparing);
   const collator = new Intl.Collator(language, { numeric: true, sensitivity: 'base' });
-  const matches = directory.lists.filter((list) => {
-    const state = list.status === 'current' && list.products === 0 ? 'noPrices' : list.status;
-    return (
-      (status === 'all' || status === state) &&
-      (needle === '' ||
-        [priceListName(list, classLabel), list.name, list.businessCode, list.code].some((value) =>
-          fold(value).includes(needle),
-        ))
-    );
-  });
+  const searchResults = lists.filter(
+    (list) =>
+      needle === '' ||
+      [priceListName(list, classLabel), list.name, list.businessCode, list.code].some((value) =>
+        fold(value).includes(needle),
+      ),
+  );
+  const matches = status === 'all' ? searchResults : searchResults.filter((list) => status === listState(list));
   const sorted = matches.toSorted((left, right) => {
     const difference = {
       name: 0,
-      products: right.products - left.products,
-      recent: right.activeFrom.localeCompare(left.activeFrom),
+      products: 'products' in left && 'products' in right ? right.products - left.products : 0,
+      recent: startOf(right).localeCompare(startOf(left)),
       valid: priceListRank(left) - priceListRank(right),
     }[order];
     return (
@@ -124,9 +151,10 @@ const priceListSlice = (directory: PriceDirectory, query: CatalogQuery, language
   const offset = page.pageIndex * page.pageSize;
   return {
     count: sorted.length,
-    filtered: needle !== '' || status !== 'all',
+    filtered: needle !== '' || status !== states[0],
     page,
     rows: sorted.slice(offset, offset + page.pageSize),
+    unverified: status === 'current' && searchResults.some((list) => listState(list) === 'unverified'),
   };
 };
 
@@ -230,100 +258,120 @@ const PriceListDetail = ({
 };
 
 const Comparison = ({
-  directory,
+  groups,
   productId,
-  slice,
   url,
   variant,
 }: {
-  readonly directory: PriceDirectory;
-  readonly productId?: string | undefined;
-  readonly slice: ReturnType<typeof priceListSlice>;
+  readonly groups: PriceGroups;
+  readonly productId: string;
   readonly url: CatalogUrl;
-  readonly variant: PriceListVariant | undefined;
+  readonly variant: PriceListVariant;
 }) => {
-  const id = variant?.catalogVariantId;
-  const request = useMemo(
-    () => (id === undefined ? Effect.undefined : readPriceComparison(id, slice.rows, directory.scope)),
-    [directory, id, slice],
-  );
-  const answer = usePriceRead(request);
-  const clear = () => url.update({ page: null, q: null, state: null });
-  if (id !== undefined && answer?.status !== 'ready') {
-    return <ReadState reason={answer?.status === 'error' ? answer.reason : undefined} />;
-  }
-  return (
-    <PriceListTable
-      comparison={answer?.status === 'ready' ? answer.value : undefined}
-      count={slice.count}
-      onClear={slice.filtered ? clear : undefined}
-      page={slice.page}
-      productId={productId}
-      rows={slice.rows}
-      url={url}
-      variant={variant}
-    />
-  );
-};
-
-const selectionOf = (saved: ProductRecord | undefined, choice: string | undefined) => {
-  const variants = saved === undefined ? [] : priceListVariants(saved);
-  const variant =
-    choice === undefined && variants.length === 1 ? variants[0] : variants.find((item) => item.id === choice);
-  const missing =
-    saved !== undefined &&
-    (variants.length === 0 ||
-      (choice !== undefined && variant === undefined) ||
-      (variant !== undefined && variant.catalogVariantId === undefined));
-  return { missing, variant, variants };
-};
-
-const usePriceListSlice = (directory: PriceDirectory, query: CatalogQuery, language: string, classLabel: string) => {
-  const { page = '', q = '', size = '', sort = '', state = '' } = query;
-  return useMemo(
-    () => priceListSlice(directory, { page, q, size, sort, state }, language, classLabel),
-    [classLabel, directory, language, page, q, size, sort, state],
-  );
-};
-
-const PriceListOverview = ({
-  directory,
-  product,
-  url,
-  variantId,
-}: Selection & { readonly directory: PriceDirectory; readonly url: CatalogUrl }) => {
   const k = useProductLabel();
   const { language } = useModernI18n();
-  const { productId, sort, state } = url.query;
-  const slice = usePriceListSlice(directory, url.query, language, k('priceLists.classLabel'));
+  const id = variant.catalogVariantId;
+  const request = useMemo(
+    () => (id === undefined ? Effect.fail('variantUnavailable' as const) : readPriceComparison(id, groups)),
+    [groups, id],
+  );
+  const answer = usePriceRead(request);
+  if (answer?.status !== 'ready') {
+    return <ReadState reason={answer?.reason} />;
+  }
+  const slice = priceListSlice(answer.value.lists, url.query, language, k(classLabelKey), true);
+  return (
+    <>
+      {slice.unverified && (
+        <StatusText showIcon status="warning">
+          {k('priceLists.partial')}
+        </StatusText>
+      )}
+      <PriceListTable
+        comparison={answer.value}
+        count={slice.count}
+        empty={k(slice.unverified ? 'priceLists.noneVerified' : 'priceLists.noSkuPrices')}
+        onClear={slice.filtered ? () => url.update({ page: null, q: null, state: null }) : undefined}
+        page={slice.page}
+        productId={productId}
+        rows={slice.rows}
+        url={url}
+        variant={variant}
+      />
+    </>
+  );
+};
+
+const usePriceListSelection = (
+  product: ProductRecord | undefined,
+  productId: string | undefined,
+  choice: string | undefined,
+) => {
   const request = useMemo(
     () => (product === undefined && productId !== undefined ? selectedProduct(productId) : Effect.undefined),
     [product, productId],
   );
   const picked = usePriceRead(request);
   const saved = product ?? (picked?.status === 'ready' ? picked.value : undefined);
-  const { missing, variant, variants } = selectionOf(saved, url.query.variantId ?? variantId);
+  const variants = saved === undefined ? [] : priceListVariants(saved);
+  const variant =
+    choice === undefined && variants.length === 1 ? variants[0] : variants.find((item) => item.id === choice);
+  const selection = {
+    saved,
+    showVariants: variants.length > 1 || (variants.length === 1 && variant === undefined),
+    variant,
+    variants,
+  };
+  if (saved === undefined) {
+    return productId === undefined
+      ? { ...selection, view: 'directory' as const }
+      : { ...selection, reason: picked?.status === 'error' ? picked.reason : undefined, view: 'pending' as const };
+  }
+  if (choice === undefined && variants.length > 1) {
+    return { ...selection, view: 'choose' as const };
+  }
+  if (variant?.catalogVariantId === undefined) {
+    return { ...selection, reason: 'variantUnavailable' as const, view: 'pending' as const };
+  }
+  return { ...selection, saved, variant, view: 'comparison' as const };
+};
+
+const Directory = ({ groups, url }: { readonly groups: PriceGroups; readonly url: CatalogUrl }) => {
+  const k = useProductLabel();
+  const { language } = useModernI18n();
+  const request = useMemo(() => readPriceLists(groups), [groups]);
+  const answer = usePriceRead(request);
+  if (answer?.status !== 'ready') {
+    return <ReadState reason={answer?.reason} />;
+  }
+  const slice = priceListSlice(answer.value.lists, url.query, language, k(classLabelKey), false);
+  return (
+    <PriceListTable
+      count={slice.count}
+      empty={k('priceLists.empty')}
+      onClear={slice.filtered ? () => url.update({ page: null, q: null, state: null }) : undefined}
+      page={slice.page}
+      rows={slice.rows}
+      url={url}
+    />
+  );
+};
+
+const PriceListOverview = ({
+  groups,
+  product,
+  url,
+  variantId,
+}: Selection & { readonly groups: PriceGroups; readonly url: CatalogUrl }) => {
+  const k = useProductLabel();
+  const { productId } = url.query;
+  const selection = usePriceListSelection(product, productId, url.query.variantId ?? variantId);
+  const { saved, showVariants, variant, variants, view } = selection;
+  const comparing = view !== 'directory';
+  const { order, orders, states, status } = listFilters(url.query, comparing);
   return (
     <>
       <div className="flex flex-wrap items-end gap-150">
-        <CatalogSearch label={k('priceLists.search')} url={url} />
-        <CatalogSelect
-          label={k('columns.status')}
-          name="state"
-          onChange={(value) => url.update({ page: null, state: value === 'all' ? undefined : value })}
-          options={['all', 'current', 'noPrices', 'scheduled', 'retired'].map((value) => [
-            value,
-            k(`priceLists.${value}`),
-          ])}
-          value={statusFilter(state)}
-        />
-        <CatalogSelect
-          label={k('sort.label')}
-          name="sort"
-          onChange={(value) => url.update({ page: null, sort: value === 'valid' ? undefined : value })}
-          options={['valid', 'name', 'products', 'recent'].map((value) => [value, k(`priceLists.${value}`)])}
-          value={orderOf(sort)}
-        />
         {product === undefined && (
           <div className="min-w-0 grow basis-64">
             <ProductSearchCombobox
@@ -332,7 +380,7 @@ const PriceListOverview = ({
               label={k('priceLists.product')}
               loadingMessage={k('states.loading')}
               noResultsMessage={k('states.noResults')}
-              onSelect={(next) => url.update({ page: null, productId: next?.id, variantId: null })}
+              onSelect={(next) => url.update({ page: null, productId: next?.id, state: null, variantId: null })}
               placeholder={k('filters.search')}
               retryLabel={k('common.retry')}
               selected={saved ?? null}
@@ -340,7 +388,7 @@ const PriceListOverview = ({
             />
           </div>
         )}
-        {(variants.length > 1 || (variants.length === 1 && variant === undefined)) && (
+        {showVariants && (
           <div className="min-w-0 grow basis-64">
             <Combobox
               clearable={false}
@@ -348,7 +396,9 @@ const PriceListOverview = ({
               items={variants.map(({ id, name, sku }) => ({ id, label: `${sku} · ${name}`, value: id }))}
               label={k('priceLists.variant')}
               noResultsMessage={k('priceLists.noVariants')}
-              onChange={([next]) => url.update({ variantId: next })}
+              onChange={([next]) =>
+                url.update({ page: null, tab: product === undefined ? null : 'priceLists', variantId: next })
+              }
               openOnClick
               placeholder={k('priceLists.pickVariant')}
               translations={comboboxTranslations}
@@ -356,10 +406,29 @@ const PriceListOverview = ({
             />
           </div>
         )}
+        {(view === 'directory' || view === 'comparison') && (
+          <>
+            <CatalogSearch label={k('priceLists.search')} url={url} />
+            <CatalogSelect
+              label={k(comparing ? 'priceLists.skuFilter' : 'columns.status')}
+              name="state"
+              onChange={(value) => url.update({ page: null, state: value === states[0] ? null : value })}
+              options={states.map((value) => [value, k(`priceLists.${comparing ? 'skuStates.' : ''}${value}`)])}
+              value={status}
+            />
+            <CatalogSelect
+              label={k('sort.label')}
+              name="sort"
+              onChange={(value) => url.update({ page: null, sort: value === 'valid' ? undefined : value })}
+              options={orders.map((value) => [value, k(`priceLists.${value}`)])}
+              value={order}
+            />
+          </>
+        )}
         {product === undefined && productId !== undefined && (
           <Button
             appearance="outline"
-            onClick={() => url.update({ productId: null, variantId: null })}
+            onClick={() => url.update({ page: null, productId: null, state: null, variantId: null })}
             severity="secondary"
             size="sm"
             type="button"
@@ -368,28 +437,11 @@ const PriceListOverview = ({
           </Button>
         )}
       </div>
-      {missing && <ReadState reason="variantUnavailable" />}
-      {product === undefined && productId !== undefined && picked?.status !== 'ready' ? (
-        <ReadState reason={picked?.reason} />
-      ) : (
-        <Comparison directory={directory} productId={saved?.id} slice={slice} url={url} variant={variant} />
-      )}
+      {view === 'directory' && <Directory groups={groups} url={url} />}
+      {view === 'pending' && <ReadState reason={selection.reason} />}
+      {view === 'choose' && <StatusText status="default">{k('priceLists.chooseSku')}</StatusText>}
+      {view === 'comparison' && <Comparison groups={groups} productId={saved.id} url={url} variant={variant} />}
     </>
-  );
-};
-
-const Directory = ({
-  groups,
-  product,
-  url,
-  variantId,
-}: Selection & { readonly groups: PriceGroups; readonly url: CatalogUrl }) => {
-  const request = useMemo(() => readPriceLists(groups), [groups]);
-  const answer = usePriceRead(request);
-  return answer?.status === 'ready' ? (
-    <PriceListOverview directory={answer.value} product={product} url={url} variantId={variantId} />
-  ) : (
-    <ReadState reason={answer?.reason} />
   );
 };
 
@@ -402,7 +454,7 @@ export const PriceLists = ({ id, product, scope, variantId }: Selection) => {
   const answer = usePriceRead(request, refresh);
   const directory = answer?.status === 'ready' ? answer.value : undefined;
   const list = directory?.groups.find((row) => row.id === id);
-  const title = list === undefined ? k('priceLists.tab') : priceListName(list, k('priceLists.classLabel'));
+  const title = list === undefined ? k('priceLists.tab') : priceListName(list, k(classLabelKey));
   const back = catalogHref(url.directory('priceLists'), url.query, {
     itemsPage: null,
     itemsSize: null,
@@ -464,7 +516,7 @@ export const PriceLists = ({ id, product, scope, variantId }: Selection) => {
       {directory === undefined && <ReadState reason={answer?.status === 'error' ? answer.reason : undefined} />}
       {directory !== undefined && id !== undefined && <PriceListDetail directory={directory} id={id} url={url} />}
       {directory !== undefined && id === undefined && (
-        <Directory groups={directory} product={product} url={url} variantId={variantId} />
+        <PriceListOverview groups={directory} product={product} url={url} variantId={variantId} />
       )}
       {id === undefined && (
         <div className="text-fg-secondary text-sm">

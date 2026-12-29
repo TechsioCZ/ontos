@@ -7,7 +7,14 @@ import type { ColumnDef } from '@techsio/ui-kit/organisms/data-table';
 import { Table } from '@techsio/ui-kit/organisms/table';
 import { Predicate, Schema } from 'effect';
 import { useProductLabel } from './product-form-labels.ts';
-import type { ListPrice, PriceComparison, PriceList, PriceListVariant, PriceEntry } from './price-list-reads.ts';
+import type {
+  ComparedList,
+  ListPrice,
+  PriceComparison,
+  PriceList,
+  PriceListVariant,
+  PriceEntry,
+} from './price-list-reads.ts';
 import type { CatalogUrl } from './catalog-url.ts';
 import { catalogHref, priceListEntryHref } from './catalog-url.ts';
 import { CatalogLink, CatalogTable } from './catalog-table.tsx';
@@ -90,160 +97,145 @@ export const PriceListStatus = ({ list }: { readonly list: PriceList }) => {
   );
 };
 
-const priceListColumns = (
-  k: ProductLabel,
-  language: string,
-  url: CatalogUrl,
-  href: (list: PriceList) => string,
-  comparison: PriceComparison | undefined,
-) => {
-  const classLabel = k('priceLists.classLabel');
-  const name = (list: PriceList) => priceListName(list, classLabel);
-  const date = dateLabel(language);
-  const number = formatter(language);
-  const money = formatter(language, comparison?.scope.currencyCode);
-  const priceOf = (list: PriceList): ListPrice =>
-    list.status === 'current'
-      ? (comparison?.prices.get(list.id) ?? { state: 'configuration' })
-      : { state: list.status };
-  const columns: ColumnDef<PriceList>[] = [
-    {
-      accessorKey: 'name',
-      cell: ({ row }) => (
-        <CatalogLink go={url.go} href={href(row.original)}>
-          {name(row.original)}
-        </CatalogLink>
-      ),
-      header: k('priceLists.list'),
-      meta: { type: 'string' },
-    },
-    {
-      accessorKey: 'status',
-      cell: ({ row }) => <PriceListStatus list={row.original} />,
-      header: k('columns.status'),
-      meta: { type: 'string', width: 155 },
-    },
-    {
-      accessorKey: 'products',
-      cell: ({ row }) => <span className="font-medium tabular-nums">{number(String(row.original.products))}</span>,
-      header: k('stats.products'),
-      meta: { align: 'end', type: 'number', width: 115 },
-    },
-    {
-      accessorKey: 'variants',
-      cell: ({ row }) => <span className="tabular-nums">{number(String(row.original.variants))}</span>,
-      header: k('columns.sku'),
-      meta: { align: 'end', type: 'number', width: 90 },
-    },
-  ];
-  if (comparison === undefined) {
-    columns.push({
-      accessorKey: 'activeFrom',
-      cell: ({ row: { original: list } }) =>
-        list.effectiveTo === null ? date(list.activeFrom) : `${date(list.activeFrom)} – ${date(list.effectiveTo)}`,
-      header: k('priceLists.validity'),
-      meta: { type: 'string', width: 285 },
-    });
-  } else {
-    columns.push(
-      {
-        cell: ({ row }) => {
-          const price = priceOf(row.original);
-          return (
-            <span className="font-medium tabular-nums">{price.state === 'found' ? money(price.amount) : '—'}</span>
-          );
-        },
-        header: k(netLabel),
-        id: 'net',
-        meta: { align: 'end', type: 'number', width: 155 },
-      },
-      {
-        cell: ({ row }) => {
-          const price = priceOf(row.original);
-          if (price.state === 'retired' || price.state === 'scheduled') {
-            return '—';
-          }
-          return price.state === 'found' ? date(price.effectiveFrom) : k(`priceLists.${price.state}`);
-        },
-        header: k('priceLists.priceStatus'),
-        id: 'validity',
-        meta: { type: 'string', width: 205 },
-      },
-    );
-  }
-  return { columns, name };
-};
-
-export const PriceListTable = ({
-  comparison,
-  count,
-  onClear,
-  page,
-  productId,
-  rows,
-  url,
-  variant,
-}: {
-  readonly comparison?: PriceComparison | undefined;
+type PriceListTableProps = {
   readonly count: number;
+  readonly empty: string;
   readonly onClear?: (() => void) | undefined;
   readonly page: ProductsPage;
-  readonly productId?: string | undefined;
-  readonly rows: readonly PriceList[];
   readonly url: CatalogUrl;
-  readonly variant?: PriceListVariant | undefined;
-}) => {
-  const k = useProductLabel();
-  const { language } = useModernI18n();
+} & (
+  | { readonly comparison?: undefined; readonly rows: readonly PriceList[] }
+  | {
+      readonly comparison: PriceComparison;
+      readonly productId: string;
+      readonly rows: readonly ComparedList[];
+      readonly variant: PriceListVariant;
+    }
+);
+
+const priceListTableModel = (props: PriceListTableProps, k: ProductLabel, language: string) => {
+  const { count, empty, onClear, page, url } = props;
+  const classLabel = k('priceLists.classLabel');
+  const name = (list: PriceList | ComparedList) => priceListName(list, classLabel);
+  const date = dateLabel(language);
   const number = formatter(language);
-  const money = formatter(language, comparison?.scope.currencyCode);
-  const href = (list: PriceList) =>
+  const href = (list: PriceList | ComparedList) =>
     catalogHref(`${url.directory('priceLists')}/${encodeURIComponent(list.id)}`, url.query, {
       priceListId: null,
       priceListSearch: null,
-      productId,
+      productId: props.comparison === undefined ? null : props.productId,
       productRevision: null,
       products: null,
       tab: null,
-      variantId: variant?.id ?? url.query.variantId,
+      variantId: props.comparison === undefined ? null : props.variant.id,
     });
-  const { columns, name } = priceListColumns(k, language, url, href, comparison);
+  const nameColumn = <T extends PriceList | ComparedList>(): ColumnDef<T> => ({
+    accessorKey: 'name',
+    cell: ({ row }) => (
+      <CatalogLink go={url.go} href={href(row.original)}>
+        {name(row.original)}
+      </CatalogLink>
+    ),
+    header: k('priceLists.list'),
+    meta: { type: 'string' },
+  });
+  const table = {
+    count,
+    empty: onClear === undefined ? empty : k('priceLists.noResults'),
+    label: name,
+    onClear,
+    onOpen: (list: PriceList | ComparedList) => url.go(href(list)),
+    page,
+    url,
+  };
+  if (props.comparison === undefined) {
+    const columns: ColumnDef<PriceList>[] = [
+      nameColumn<PriceList>(),
+      {
+        accessorKey: 'status',
+        cell: ({ row }) => <PriceListStatus list={row.original} />,
+        header: k('columns.status'),
+        meta: { type: 'string', width: 155 },
+      },
+      {
+        accessorKey: 'products',
+        cell: ({ row }) => <span className="font-medium tabular-nums">{number(String(row.original.products))}</span>,
+        header: k('stats.products'),
+        meta: { align: 'end', type: 'number', width: 115 },
+      },
+      {
+        accessorKey: 'variants',
+        cell: ({ row }) => <span className="tabular-nums">{number(String(row.original.variants))}</span>,
+        header: k('columns.sku'),
+        meta: { align: 'end', type: 'number', width: 90 },
+      },
+      {
+        accessorKey: 'activeFrom',
+        cell: ({ row: { original: list } }) =>
+          list.effectiveTo === null ? date(list.activeFrom) : `${date(list.activeFrom)} – ${date(list.effectiveTo)}`,
+        header: k('priceLists.validity'),
+        meta: { type: 'string', width: 285 },
+      },
+    ];
+    return { table: { ...table, columns, rows: props.rows } };
+  }
+  const { comparison, variant } = props;
+  const money = formatter(language, comparison.scope.currencyCode);
+  const columns: ColumnDef<ComparedList>[] = [
+    nameColumn<ComparedList>(),
+    {
+      cell: ({ row }) => {
+        const { price } = row.original;
+        return <span className="font-medium tabular-nums">{price.state === 'found' ? money(price.amount) : '—'}</span>;
+      },
+      header: k(netLabel),
+      id: 'net',
+      meta: { align: 'end', type: 'number', width: 155 },
+    },
+    {
+      cell: ({ row }) => {
+        const { price } = row.original;
+        if (price.state === 'found') {
+          return date(price.effectiveFrom);
+        }
+        return k(price.state === 'absent' ? 'priceLists.skuAbsent' : `priceLists.${price.state}`);
+      },
+      header: k('priceLists.priceStatus'),
+      id: 'validity',
+      meta: { type: 'string', width: 300 },
+    },
+  ];
+  return { comparison, money, number, table: { ...table, columns, rows: props.rows }, variant };
+};
+
+export const PriceListTable = (props: PriceListTableProps) => {
+  const k = useProductLabel();
+  const { language } = useModernI18n();
+  const model = priceListTableModel(props, k, language);
+  if (model.comparison === undefined) {
+    return <CatalogTable<PriceList> {...model.table} />;
+  }
+  const { comparison, money, number, variant } = model;
   return (
     <>
-      {variant !== undefined && comparison !== undefined && (
-        <div className="flex flex-wrap items-center gap-150 text-sm">
-          <strong>{variant.sku}</strong>
-          <span>
-            {k('priceLists.basis', {
-              channel: comparison.scope.channelId,
-              currency: comparison.scope.currencyCode,
-              market: comparison.scope.marketId,
-              quantity: number(comparison.scope.unitQuantity),
-              unit: variant.unit,
-            })}
-          </span>
-          <span className="font-medium tabular-nums">
-            {k('priceLists.base')}:{' '}
-            {comparison.base.state === 'found'
-              ? money(comparison.base.amount)
-              : k(`priceLists.${comparison.base.state}`)}
-          </span>
-        </div>
-      )}
-      <CatalogTable
-        columns={columns}
-        count={count}
-        empty={k(onClear === undefined ? 'priceLists.empty' : 'priceLists.noResults')}
-        label={name}
-        onClear={onClear}
-        onOpen={(list) => url.go(href(list))}
-        page={page}
-        rows={rows}
-        url={url}
-      />
-      {comparison !== undefined && variant !== undefined && (
-        <PublicTiers base={comparison.base} money={money} number={number} unit={variant.unit} />
-      )}
+      <div className="flex flex-wrap items-center gap-150 text-sm">
+        <strong>{variant.sku}</strong>
+        <span>
+          {k('priceLists.basis', {
+            channel: comparison.scope.channelId,
+            currency: comparison.scope.currencyCode,
+            market: comparison.scope.marketId,
+            quantity: number(comparison.scope.unitQuantity),
+            unit: variant.unit,
+          })}
+        </span>
+        <span className="font-medium tabular-nums">
+          {k('priceLists.base')}:{' '}
+          {comparison.base.state === 'found' ? money(comparison.base.amount) : k(`priceLists.${comparison.base.state}`)}
+        </span>
+      </div>
+      <CatalogTable<ComparedList> {...model.table} />
+      <PublicTiers base={comparison.base} money={money} number={number} unit={variant.unit} />
     </>
   );
 };
