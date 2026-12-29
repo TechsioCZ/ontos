@@ -213,9 +213,14 @@ const registrationSchema = Schema.Struct({
   termsAccepted: Schema.Literal(true),
 });
 const decodeRegistration = Schema.decodeUnknownOption(registrationSchema);
+export interface RegistrationCompany {
+  readonly dic?: string;
+  readonly ico: string;
+  readonly name: string;
+}
 /** The Storefront API's enrollment start; the seller is the one the storefront's access token names. */
-type RegistrationEnrollment = Pick<typeof registrationSchema.Type, "email" | "password"> & {
-  company?: Schema.JsonObject;
+export type RegistrationEnrollment = Pick<typeof registrationSchema.Type, "email" | "password"> & {
+  company?: RegistrationCompany;
   displayName: string;
   journey: "RETAIL_SELF_ENROLLMENT";
   phone?: string;
@@ -224,7 +229,7 @@ type RegistrationEnrollment = Pick<typeof registrationSchema.Type, "email" | "pa
 const registrationCompany = (
   registration: typeof registrationSchema.Type,
   t: Dictionary,
-): Schema.JsonObject | undefined => {
+): RegistrationCompany | undefined => {
   if (registration.b2b !== true) {
     return undefined;
   }

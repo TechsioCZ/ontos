@@ -156,6 +156,47 @@ const registration = {
   requestId,
   termsAccepted: true,
 };
+const b2bOwnerAnswer =
+  (
+    enrollment: () => Response = () =>
+      Response.json({ attempt: { state: "IN_PROGRESS" }, outcome: "CREATED" }),
+  ) =>
+  (request: Request) => {
+    const { pathname } = new URL(request.url);
+    if (pathname === `${ownerBase}/inquiries`) {
+      return Response.json({ requestId: registration.requestId, taskId: "b2b-lead-task" });
+    }
+    if (pathname === `${ownerBase}/customer-enrollments`) {
+      return enrollment();
+    }
+    return Response.json({ code: "unexpected_owner_request" }, { status: 500 });
+  };
+const b2bDetails = (dic: string) =>
+  [
+    "Firma: AKROS Test s.r.o.",
+    "IČO: 12345678",
+    `DIČ: ${dic}`,
+    "Kontaktní osoba: Real Customer",
+    "E-mail: real@example.test",
+    "Telefon: +420 777 123 456",
+  ].join("\n");
+const b2bLeadBody = (dic: string) => ({
+  description: [
+    "B2B registrace z webu AKROS – ověřte firmu a přidělte B2B přístup.",
+    "",
+    b2bDetails(dic),
+  ].join("\n"),
+  inquiry: {
+    email: "real@example.test",
+    kind: "CONTACT",
+    message: b2bDetails(dic),
+    name: "Real Customer",
+    requestId,
+    subject: "B2B registrace: AKROS Test s.r.o.",
+  },
+  title: "Žádost o B2B účet: AKROS Test s.r.o.",
+});
+
 const submit = (body: Schema.JsonObject, requestOrigin: string | null = origin) => {
   const headers = new Headers({
     "content-type": "application/json",
@@ -350,7 +391,7 @@ describe("owner-backed customer account transport", () => {
     },
   );
   it("stages declared B2B company details with the retail enrollment and normalizes the optional VAT id", async () => {
-    ownerAnswer = () => Response.json({ attempt: { state: "IN_PROGRESS" }, outcome: "CREATED" });
+    ownerAnswer = b2bOwnerAnswer();
     const response = await submit({
       ...registration,
       b2b: true,
@@ -359,7 +400,15 @@ describe("owner-backed customer account transport", () => {
       ico: " 12345678 ",
     });
     expect(response.status).toBe(200);
-    const sent = requestAt(ownerRequests, 0);
+    expect(ownerRequests).toHaveLength(2);
+    const lead = requestAt(ownerRequests, 0);
+    expect(new URL(lead.url).pathname).toBe(`${ownerBase}/inquiries`);
+    expect(lead.headers.get("idempotency-key")).toMatch(
+      new RegExp(`^sf-inquiry-${requestId}-[\\da-f-]{36}$`, "u"),
+    );
+    expect(await lead.json()).toEqual(b2bLeadBody("CZ12345678"));
+    const sent = requestAt(ownerRequests, 1);
+    expect(new URL(sent.url).pathname).toBe(`${ownerBase}/customer-enrollments`);
     expect(await sent.json()).toEqual({
       company: { dic: "CZ12345678", ico: "12345678", name: "AKROS Test s.r.o." },
       displayName: "Real Customer",
@@ -370,7 +419,7 @@ describe("owner-backed customer account transport", () => {
     });
   });
   it("accepts a B2B registration without the optional VAT id", async () => {
-    ownerAnswer = () => Response.json({ attempt: { state: "IN_PROGRESS" }, outcome: "CREATED" });
+    ownerAnswer = b2bOwnerAnswer();
     const response = await submit({
       ...registration,
       b2b: true,
@@ -379,12 +428,26 @@ describe("owner-backed customer account transport", () => {
       ico: "12345678",
     });
     expect(response.status).toBe(200);
-    expect(await requestAt(ownerRequests, 0).json()).toMatchObject({
+    expect(ownerRequests).toHaveLength(2);
+    expect(await requestAt(ownerRequests, 0).json()).toEqual(b2bLeadBody("neuvedeno"));
+    expect(await requestAt(ownerRequests, 1).json()).toMatchObject({
       company: { ico: "12345678", name: "AKROS Test s.r.o." },
       journey: "RETAIL_SELF_ENROLLMENT",
     });
   });
-  it("does not stage company fields for a B2C registration", async () => {
+  it("refuses a B2B registration before enrollment when the staff lead cannot be filed", async () => {
+    ownerAnswer = () => Response.json({ code: "ACTION_SERVICE_UNAVAILABLE" }, { status: 503 });
+    const response = await submit({
+      ...registration,
+      b2b: true,
+      companyName: "AKROS Test s.r.o.",
+      ico: "12345678",
+    });
+    expect(response.status).toBe(503);
+    expect(ownerRequests).toHaveLength(1);
+    expect(new URL(requestAt(ownerRequests, 0).url).pathname).toBe(`${ownerBase}/inquiries`);
+  });
+  it("does not stage company fields or a lead for a B2C registration", async () => {
     ownerAnswer = () => Response.json({ attempt: { state: "IN_PROGRESS" }, outcome: "CREATED" });
     const response = await submit({
       ...registration,
@@ -394,6 +457,10 @@ describe("owner-backed customer account transport", () => {
       ico: "87654321",
     });
     expect(response.status).toBe(200);
+    expect(ownerRequests).toHaveLength(1);
+    expect(new URL(requestAt(ownerRequests, 0).url).pathname).toBe(
+      `${ownerBase}/customer-enrollments`,
+    );
     const sent = await requestAt(ownerRequests, 0).json();
     expect(sent).not.toHaveProperty("company");
   });
