@@ -1,3 +1,4 @@
+import { staffDirectories } from '@app/shared-contracts/staff-addresses';
 import type { ModulePageProps } from '@app/shared-contracts/page-data';
 import { FederatedI18nBoundary, useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { Link } from '@techsio/ui-kit/atoms/link';
@@ -9,14 +10,16 @@ import { UltramodernRouteHead } from '../../../ultramodern-route-head';
 type ProductsPageProps = Partial<Pick<ModulePageProps, 'context' | 'search'>>;
 
 /** The one products screen: ERP (Symmy) products are ordinary rows of "Produkty" with the mark "Importováno přes Symmy". */
-const productsPath = (language: string | undefined) => `/${language ?? 'cs'}/provoz/produkty`;
+const productsPath = (language: string | undefined) => `/${language ?? 'cs'}${staffDirectories.products.routePath}`;
 
 /** The former ERP products page: an old link or bookmark lands on "Produkty". */
 const ProductsRedirect = () => {
   const { language, t } = useModernI18n();
   const target = productsPath(language);
   useEffect(() => {
-    window.location.replace(target);
+    if (window.location.pathname !== target) {
+      window.location.replace(`${target}${window.location.search}${window.location.hash}`);
+    }
   }, [target]);
   return (
     <p className="text-fg-secondary text-sm">

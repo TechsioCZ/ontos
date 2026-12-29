@@ -64,7 +64,7 @@ const productFailureKey = (reason: string) => {
 };
 
 const ProductDetailPageContent = ({ context, legalEntityId, routeParams, search }: ProductDetailPageContentProps) => {
-  const { language, t } = useModernI18n();
+  const { t } = useModernI18n();
   const k = (path: string) => t(`merchandise.pages.products.${path}`);
   const navigate = useNavigate();
   const toaster = useToast();
@@ -77,7 +77,7 @@ const ProductDetailPageContent = ({ context, legalEntityId, routeParams, search 
   const returnSearch = productDirectorySearch(catalogSearch(url.query.products ?? ''));
   const back = () => {
     void browserRuntime.runPromise(
-      Effect.tryPromise(navigate.bind(undefined, { href: `/${language ?? 'cs'}/provoz/produkty${returnSearch}` })).pipe(
+      Effect.tryPromise(navigate.bind(undefined, { href: `${url.directory('products')}${returnSearch}` })).pipe(
         Effect.timeout('10 seconds'),
         Effect.matchEffect({
           onFailure: (error) =>

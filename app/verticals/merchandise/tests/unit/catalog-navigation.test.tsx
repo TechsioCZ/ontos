@@ -7,12 +7,14 @@ import {
   pinTestDocument,
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
-import { Effect, Option } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 import { RecordsApi, RecordsRequestSchema } from '../../shared/apis/records.ts';
 import { RecordsPage, preloadPage } from '../../src/routes/[lang]/provoz/produkty/page.tsx';
-import ProductDetailRoute from '../../src/routes/[lang]/provoz/produkty/[id]/page.tsx';
+import ProductDetailRoute, {
+  ProductDetailPageRouteParams,
+} from '../../src/routes/[lang]/provoz/produkty/[id]/page.tsx';
 import {
   categoryChoicesData,
   productDetailData,
@@ -20,7 +22,7 @@ import {
 } from '../../src/routes/[lang]/provoz/produkty/products-api.ts';
 import { mountInRoute } from '../support/module-ui.ts';
 
-const path = '/cs/provoz/produkty';
+const path = '/cs/katalog/produkty';
 const context = {
   legalEntityId: 'company-a',
   principalId: '00000000-0000-4000-8000-000000000001',
@@ -130,8 +132,11 @@ it.live(
       const { href } = router.state.location;
       expect(new URLSearchParams(router.state.location.searchStr).get('products')).toBe(search);
       yield* Effect.sync(unmountAll);
-      const detail = yield* mountInRoute(<ProductDetailRoute context={context} />, {
-        path: 'provoz/produkty/$id',
+      const routeParams = yield* Schema.decodeUnknownEffect(ProductDetailPageRouteParams)({
+        id: router.state.location.pathname.split('/').at(-1),
+      });
+      const detail = yield* mountInRoute(<ProductDetailRoute context={context} routeParams={routeParams} />, {
+        path: 'katalog/produkty/$id',
         url: href,
       });
       yield* waitUntil(() => buttons('Zpět na produkty').length === 1);

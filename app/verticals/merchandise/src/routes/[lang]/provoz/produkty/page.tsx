@@ -279,7 +279,7 @@ const useShownOnceAnswered = (answered: boolean) => {
 };
 
 const useProductListPage = ({ context, legalEntityId, productTagCatalog }: RecordsPageContentProps) => {
-  const { language, t } = useModernI18n();
+  const { t } = useModernI18n();
   const navigate = useNavigate();
   const toaster = useToast();
   const k = (path: string) => t(`merchandise.pages.products.${path}`);
@@ -370,7 +370,7 @@ const useProductListPage = ({ context, legalEntityId, productTagCatalog }: Recor
   const detailHref = (id: ProductRecord['id']) => {
     const hint = productDetailSearch(context, revision)();
     return catalogHref(
-      `/${language ?? 'cs'}/provoz/produkty/${encodeURIComponent(id)}`,
+      `${url.directory('products')}/${encodeURIComponent(id)}`,
       {},
       {
         productRevision: 'productRevision' in hint ? String(hint.productRevision) : null,

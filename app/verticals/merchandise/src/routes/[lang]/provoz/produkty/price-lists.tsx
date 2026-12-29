@@ -389,7 +389,7 @@ export const PriceLists = ({ id, product, scope, variantId }: Selection) => {
   const directory = answer?.status === 'ready' ? answer.value : undefined;
   const list = directory?.groups.find((row) => row.id === id);
   const title = list === undefined ? k('priceLists.tab') : priceListName(list, k('priceLists.classLabel'));
-  const back = catalogHref(`${url.root}/ceniky`, url.query, {
+  const back = catalogHref(url.directory('priceLists'), url.query, {
     itemsPage: null,
     itemsSize: null,
     itemsSort: null,

@@ -71,7 +71,7 @@ const useCategoryPage = (id: string | undefined) => {
 };
 
 const directoryPath = (url: CatalogUrl, id?: string) => {
-  const path = `${url.root}/kategorie`;
+  const path = url.directory('categories');
   return catalogHref(id === undefined ? path : `${path}/${encodeURIComponent(id)}`, url.query, { create: null });
 };
 const categoryColumns = (

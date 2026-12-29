@@ -1,4 +1,4 @@
-import { notFound, throwTanstackRedirect } from '@modern-js/plugin-tanstack/runtime';
+import { notFound, redirect } from '@modern-js/plugin-tanstack/runtime';
 import type { NotFoundError } from '@modern-js/plugin-tanstack/runtime';
 import { Effect } from 'effect';
 
@@ -57,11 +57,26 @@ export const legacyCanonicalRedirects: ReadonlyMap<string, string> = new Map([
   ['/siampark/provoz/dokumenty', '/provoz/dokumenty'],
   ['/provoz/ukoly', '/ukoly'],
   ['/profil', '/profile'],
-  // The former ERP products screen: Symmy products are ordinary rows of "Produkty", in every company.
-  ['/katalog/produkty', '/provoz/produkty'],
 ]);
 
-const redirectTo = (href: string): never => throwTanstackRedirect(href);
+const bookmarkDestination = (template: string, parameters: Readonly<Record<string, string>>): string | undefined => {
+  const parts: string[] = [];
+  for (const part of template.slice(1).split('/')) {
+    if (!part.startsWith(':')) {
+      parts.push(part);
+      continue;
+    }
+    const value = parameters[part.slice(1)];
+    if (value === undefined || value === '' || value === '.' || value === '..' || /[/\\]/u.test(value)) {
+      return undefined;
+    }
+    parts.push(encodeURIComponent(value));
+  }
+  return `/${parts.join('/')}`;
+};
+
+// A complete href preserves the query verbatim. Routing it as a `to` template normalizes even slashes inside filters.
+const redirectTo = (href: string) => Effect.fail(redirect({ href }));
 
 export type CanonicalPageModel =
   | ModuleTargetPageModel
@@ -82,7 +97,7 @@ export const loader = ({
       const legacyTarget = legacyCanonicalRedirects.get(canonicalPath);
       if (legacyTarget !== undefined) {
         const { search } = new URL(request.url);
-        return redirectTo(`/${encodeURIComponent(params.lang)}${legacyTarget}${search}`);
+        return yield* redirectTo(`/${encodeURIComponent(params.lang)}${legacyTarget}${search}`);
       }
       const platformPage = agentPlatformPageByPath.get(canonicalPath);
       let model: CanonicalPageModel;
@@ -93,9 +108,16 @@ export const loader = ({
       } else if (canonicalPath === CONNECTIONS_ADMIN_PATH) {
         model = yield* loadConnectionsAdminPageModel(request);
       } else {
-        model = yield* loadModulePageModel({ canonicalPath, request }).pipe(
-          Effect.tap((target) => prepareModuleTarget(target, request)),
-        );
+        model = yield* loadModulePageModel({ canonicalPath, request });
+        if (model.state === 'resolved' && model.target.redirectTo !== undefined) {
+          // Only the admitted template supplies path structure. The BFF already decoded each opaque ID once.
+          const destination = bookmarkDestination(model.target.redirectTo, model.routeParams);
+          if (destination === undefined || destination === canonicalPath) {
+            return notFound({ throw: true });
+          }
+          return yield* redirectTo(`/${encodeURIComponent(params.lang)}${destination}${new URL(request.url).search}`);
+        }
+        yield* prepareModuleTarget(model, request);
       }
       return requireSignedIn(request, model);
     }),

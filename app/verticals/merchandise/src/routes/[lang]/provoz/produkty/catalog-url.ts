@@ -1,3 +1,4 @@
+import { staffDirectories } from '@app/shared-contracts/staff-addresses';
 import type { ProductListQuery } from './products-api.ts';
 import { SORTS } from './select-items.ts';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
@@ -84,7 +85,8 @@ export const useCatalogUrl = () => {
     void navigate({ href, replace, resetScroll: false });
   };
   const update = (change: Change, replace = false) => go(catalogHref(path, query, change), replace);
-  return { go, path, query, root: `/${language ?? 'cs'}/provoz`, update };
+  const directory = (name: keyof typeof staffDirectories) => `/${language ?? 'cs'}${staffDirectories[name].routePath}`;
+  return { directory, go, path, query, update };
 };
 export type CatalogUrl = ReturnType<typeof useCatalogUrl>;
 

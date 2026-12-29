@@ -198,7 +198,7 @@ export const PriceListTable = ({
   const number = formatter(language);
   const money = formatter(language, comparison?.scope.currencyCode);
   const href = (list: PriceList) =>
-    catalogHref(`${url.root}/ceniky/${encodeURIComponent(list.id)}`, url.query, {
+    catalogHref(`${url.directory('priceLists')}/${encodeURIComponent(list.id)}`, url.query, {
       productId,
       productRevision: null,
       products: null,

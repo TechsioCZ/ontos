@@ -700,10 +700,16 @@ it.effect('resolves independently addressable page views and their details under
       key: 'folders',
       label: { cs: 'Složky', en: 'Folders' },
       order: 21,
+      redirectFrom: ['/operations/folders', '/old/folders'],
       routePath: '/folders',
     };
     const contributions = owner.manifest.publicSurface.shellContributions;
-    contributions.pages = contributions.pages.map((page) => ({ ...page, views: [view] }));
+    contributions.pages = contributions.pages.map((page) => ({
+      ...page,
+      redirectFrom: ['/old/properties'],
+      rendererPath: '/owner/properties',
+      views: [view],
+    }));
     const approved = yield* makeInstalledModuleCatalogLoader(makeCompositionSnapshot([owner]));
     const answers: PageGateAnswers = { 'property.registry.page.open': 'allowed' };
     const composition = makeShellComposition({
@@ -727,7 +733,41 @@ it.effect('resolves independently addressable page views and their details under
       outcome: 'resolved',
       routeParameters: { id: 'abc', view: 'folders' },
     });
+    expect(yield* composition.resolveModuleTarget(context, { canonicalPath: '/old/properties' })).toMatchObject({
+      outcome: 'resolved',
+      redirectTo: '/property-registry',
+      routeParameters: {},
+    });
+    expect(yield* composition.resolveModuleTarget(context, { canonicalPath: '/old/folders' })).toMatchObject({
+      outcome: 'resolved',
+      redirectTo: '/folders',
+      routeParameters: { view: 'folders' },
+    });
+    for (const previous of ['/operations/folders', '/old/folders']) {
+      expect(yield* composition.resolveModuleTarget(context, { canonicalPath: `${previous}/0001%20A` })).toMatchObject({
+        outcome: 'resolved',
+        redirectTo: '/folders/:id',
+        routeParameters: { id: '0001 A', view: 'folders' },
+      });
+    }
+    for (const path of [
+      '/owner/properties',
+      '/old/folders/extra/segment',
+      '/old/folders/a%2Fb',
+      '/old/folders/%ZZ',
+      '/old/folders/a%5Cb',
+    ]) {
+      expect(yield* composition.resolveModuleTarget(context, { canonicalPath: path })).toEqual({
+        outcome: 'not_found',
+      });
+    }
+    expect(yield* composition.resolveModuleTarget(context, { canonicalPath: '/folders/abc' })).not.toHaveProperty(
+      'redirectTo',
+    );
     answers['property.registry.page.open'] = 'denied';
+    expect(yield* composition.resolveModuleTarget(context, { canonicalPath: '/old/folders/abc' })).toEqual({
+      outcome: 'forbidden',
+    });
     expect((yield* composition.compose(context)).navigation).toEqual([]);
     expect((yield* composition.resolveModuleTarget(context, { canonicalPath: '/folders/abc' })).outcome).toBe(
       'forbidden',

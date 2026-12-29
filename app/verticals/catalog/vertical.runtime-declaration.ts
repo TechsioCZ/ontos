@@ -1284,6 +1284,8 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
             role: 'page',
             scope: 'tenant',
           },
+          // This retired ERP screen has no staff address. Keep its governed entrypoint, not a second URL owner.
+          entrypointOnly: true,
           expose: './PageProducts',
           routePath: '/katalog/produkty',
         }),

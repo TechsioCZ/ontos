@@ -230,3 +230,43 @@ it.live('redirects a legacy path without a query string to the bare domain path'
     expect(bff.requests).toEqual([]);
   }).pipe(Effect.provide(bff.browser));
 });
+
+it.live.each([
+  ['cs', '/provoz/produkty', '/katalog/produkty'],
+  ['en', '/provoz/produkty/0011%20A', '/katalog/produkty/:id'],
+  ['cs', '/provoz/kategorie-eshopu/0011%20A', '/katalog/kategorie/:id'],
+  ['en', '/provoz/kategorie', '/katalog/kategorie'],
+  ['cs', '/provoz/ceniky/0011%20A', '/cenotvorba/ceniky/:id'],
+] as const)('opens a saved %s bookmark %s in one hop with the original query', ([lang, from, redirectTo]) => {
+  const bff = canonicalBff({
+    resolveModuleTarget: () => Effect.succeed({ ...target, redirectTo, routeParameters: { id: '0011 A' } }),
+  });
+  return Effect.gen(function* bookmark() {
+    const search =
+      '?tab=priceLists&variantId=0001&products=%3Fq%3DM6%2520%2526%2520M8%26page%3D3&tag=1&tag=2&next=//outside.test';
+    const request = requestFor(`/${lang}${from}/${search}`);
+    const thrown = yield* Effect.flip(
+      Effect.tryPromise({ catch: (cause) => cause, try: () => loader({ params: { lang }, request }) }),
+    );
+    if (!isRedirect(thrown)) {
+      expect.unreachable('Expected the admitted bookmark to redirect');
+    }
+    const response = resolveRedirectResponse(thrown, request);
+    expect(response.status).toBe(307);
+    expect(response.headers.get('Location')).toBe(`/${lang}${redirectTo.replace(':id', '0011%20A')}${search}`);
+    expect(targetRequests(bff)).toEqual([{ canonicalPath: from, compositionRevision: shellCompositionRevision }]);
+  }).pipe(Effect.provide(bff.browser));
+});
+
+it.live('opens the current products page without the former reverse redirect', () => {
+  const bff = canonicalBff();
+  return Effect.gen(function* canonicalProducts() {
+    const model = yield* Effect.promise(() =>
+      loader({ params: { lang: 'cs' }, request: requestFor('/cs/katalog/produkty?q=0011') }),
+    );
+    expect(model).toMatchObject({ search: '?q=0011', state: 'resolved' });
+    expect(targetRequests(bff)).toEqual([
+      { canonicalPath: '/katalog/produkty', compositionRevision: shellCompositionRevision },
+    ]);
+  }).pipe(Effect.provide(bff.browser));
+});

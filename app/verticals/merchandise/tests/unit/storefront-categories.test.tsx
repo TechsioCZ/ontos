@@ -13,7 +13,7 @@ import { RecordsApi, RecordsRequestSchema } from '../../shared/apis/records.ts';
 import { RecordsPage, preloadPage } from '../../src/routes/[lang]/provoz/produkty/page.tsx';
 import { mountInRoute } from '../support/module-ui.ts';
 
-const path = '/cs/provoz/kategorie';
+const path = '/cs/katalog/kategorie';
 const view = 'storefront-categories';
 const context = {
   legalEntityId: 'company-a',

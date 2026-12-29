@@ -41,19 +41,8 @@ const expose = Schema.String.check(
   Schema.isMaxLength(200),
   Schema.isPattern(/^\.\/[A-Za-z][A-Za-z0-9._-]*(?:\/[A-Za-z][A-Za-z0-9._-]*)*$/u),
 );
-const routeParameterPattern = /^:(?<name>[a-z][A-Za-z0-9]*)$/u;
 const routeParameterName = Schema.String.check(Schema.isPattern(/^[a-z][A-Za-z0-9]*$/u));
 const routePath = CoreShellPageRoutePathSchema;
-
-/** The parameter names one already-validated page route template declares, in route order. */
-const pageRouteParameters = (path: string): readonly string[] =>
-  path
-    .slice(1)
-    .split('/')
-    .flatMap((segment) => {
-      const name = routeParameterPattern.exec(segment)?.groups?.['name'];
-      return name === undefined ? [] : [name];
-    });
 
 /** Native Shell screens and ingress prefixes are never installable module page roots. */
 const reservedShellRouteRoots = new Set([
@@ -86,38 +75,88 @@ const pageRouteIdentity = (path: string): string =>
     .map((segment) => (segment.startsWith(':') ? ':parameter' : segment))
     .join('/');
 
-/** Named views use the exact same remote, page gate, company requirement and navigation decision.
- * They are destinations, not additional entrypoints. The owner alone selects their static addresses. */
+const directoryPath = routePath.check(
+  Schema.makeFilter((path) => (!path.includes(':') && path.length <= 195) || 'A view needs a concrete path'),
+);
+
+/** Named views use the exact same remote, page gate, company requirement and navigation decision. */
 const pageView = Schema.Struct({
   detail: Schema.Boolean,
   icon: CoreShellIconSchema,
   key: stableKey,
   label: CoreShellLabelSchema,
   order,
-  routePath: routePath.check(
-    Schema.makeFilter((path) => (!path.includes(':') && path.length <= 195) || 'A view needs a concrete path'),
-  ),
+  redirectFrom: directoryPath.pipe(Schema.NonEmptyArray, Schema.optionalKey),
+  routePath: directoryPath,
 });
 interface PagePaths {
+  readonly entrypointOnly?: true;
+  readonly redirectFrom?: readonly string[];
   readonly routePath: string;
   readonly views?: readonly (typeof pageView.Type)[];
 }
-export const shellPageRoutes = (page: PagePaths): readonly { readonly routePath: string; readonly view?: string }[] => [
-  { routePath: page.routePath },
-  ...(page.views ?? []).flatMap(({ detail, key, routePath: path }) =>
-    detail
-      ? [
-          { routePath: path, view: key },
-          { routePath: `${path}/:id`, view: key },
-        ]
-      : [{ routePath: path, view: key }],
-  ),
-];
+interface ShellPageRoute {
+  readonly redirectTo?: string;
+  readonly routePath: string;
+  readonly view?: string;
+}
 
-/** Linear validation across the complete approved inventory, independent of request-time matching. */
+/** An old address can only lead to its own current destination, never to an arbitrary next URL. */
+const addresses = (path: string, previous: readonly string[] = []): readonly ShellPageRoute[] => [
+  { routePath: path },
+  ...previous.map((from) => ({ redirectTo: path, routePath: from })),
+];
+export const shellPageRoutes = (page: PagePaths): readonly ShellPageRoute[] => {
+  if (page.entrypointOnly === true) {
+    return [];
+  }
+  return [
+    ...addresses(page.routePath, page.redirectFrom),
+    ...(page.views ?? []).flatMap(({ detail, key, redirectFrom, routePath: path }) => {
+      const routes = addresses(path, redirectFrom);
+      const members = detail
+        ? addresses(
+            `${path}/:id`,
+            redirectFrom?.map((from) => `${from}/:id`),
+          )
+        : [];
+      return [...routes, ...members].map((route) => ({ ...route, view: key }));
+    }),
+  ];
+};
+
+// Compare only same-namespace templates of the same depth. A static sibling must not capture
+// even one bookmarked ID on either side of a move, regardless of registration order.
+const bookmarkOverlap = (paths: Iterable<string>, moves: ReadonlySet<string>): string | undefined => {
+  const templates = Array.from(paths, (path) => ({ parts: path.slice(1).split('/'), path }));
+  const buckets = Map.groupBy(templates, ({ parts }) => parts[0]);
+  for (const bucket of buckets.values()) {
+    for (const { parts, path } of bucket) {
+      if (!moves.has(path)) {
+        continue;
+      }
+      const conflict = bucket.find(
+        (other) =>
+          path !== other.path &&
+          parts.length === other.parts.length &&
+          parts.every(
+            (segment, i) =>
+              segment === other.parts[i] || segment.startsWith(':') || other.parts[i]?.startsWith(':') === true,
+          ),
+      );
+      if (conflict !== undefined) {
+        return `Shell bookmark ${path} intersects ${conflict.path}`;
+      }
+    }
+  }
+  return undefined;
+};
+
+/** Check the complete approved inventory, including old names and implicit detail templates. */
 export const shellPageRouteCatalogIssue = (pages: readonly PagePaths[]): string | undefined => {
   const claimed = new Map<string, string>();
-  for (const { routePath: path } of pages.flatMap(shellPageRoutes)) {
+  const moves = new Set<string>();
+  for (const { redirectTo, routePath: path } of pages.flatMap(shellPageRoutes)) {
     if (isReservedShellRouteRoot(path.slice(1).split('/')[0])) {
       return `page contribution ${path} intersects a reserved Shell route`;
     }
@@ -127,8 +166,12 @@ export const shellPageRouteCatalogIssue = (pages: readonly PagePaths[]): string 
       return `ambiguous Shell page routes ${previous} and ${path}`;
     }
     claimed.set(identity, path);
+    if (redirectTo !== undefined) {
+      moves.add(path);
+      moves.add(redirectTo);
+    }
   }
-  return undefined;
+  return moves.size === 0 ? undefined : bookmarkOverlap(claimed.values(), moves);
 };
 
 const allowsRead = (access: string): boolean => access === 'read' || access === 'historical_read';
@@ -226,8 +269,13 @@ export const ShellPageContributionSchema = Schema.Struct({
   componentKey,
   contributionKey,
   entrypoint: pageEntrypoint,
+  /** Keep a governed renderer available by entrypoint without claiming a staff URL. */
+  entrypointOnly: Schema.optionalKey(Schema.Literal(true)),
   expose,
   legalEntityScope: Schema.optionalKey(Schema.Literal('optional')),
+  redirectFrom: routePath.pipe(Schema.NonEmptyArray, Schema.optionalKey),
+  /** Owner-local SSR transport, never used to build a staff link. */
+  rendererPath: Schema.optionalKey(routePath),
   /** This page mounts in the browser and publishes no server-rendered fragment. */
   rendering: Schema.optionalKey(Schema.Literal('browser')),
   routePath,
@@ -239,7 +287,29 @@ export const ShellPageContributionSchema = Schema.Struct({
       ),
     ),
   ),
-}).check(protectedDeclaration);
+}).check(
+  protectedDeclaration,
+  Schema.makeFilter((page): string | undefined => {
+    if (
+      page.entrypointOnly === true &&
+      (page.redirectFrom !== undefined ||
+        page.views !== undefined ||
+        isReservedShellRouteRoot(page.routePath.split('/')[1]))
+    ) {
+      return 'An entrypoint-only page cannot publish addresses or use a reserved renderer root';
+    }
+    const parameters = coreShellRouteParameterNames(page.routePath).join('/');
+    for (const path of [page.rendererPath, ...(page.redirectFrom ?? [])]) {
+      if (
+        path !== undefined &&
+        (isReservedShellRouteRoot(path.split('/')[1]) || coreShellRouteParameterNames(path).join('/') !== parameters)
+      ) {
+        return 'Renderer and previous addresses must preserve the page parameters and avoid reserved roots';
+      }
+    }
+    return undefined;
+  }),
+);
 
 /**
  * Offers a public component as the Home summary. The Shell renders the lowest `order` the person can open whose
@@ -461,17 +531,17 @@ export type ShellRecordPage = typeof ShellRecordPageSchema.Type;
 /** Why a record page does not resolve to exactly one same-module page whose route takes exactly its parameter. */
 export const shellRecordPageIssue = (
   recordPage: ShellRecordPage,
-  pages: readonly { readonly contributionKey: string; readonly routePath: string }[],
+  pages: readonly { readonly contributionKey: string; readonly entrypointOnly?: true; readonly routePath: string }[],
 ): string | undefined => {
   if ('none' in recordPage) {
     return undefined;
   }
   const candidates = pages.filter((page) => page.contributionKey === recordPage.page);
   const [page] = candidates;
-  if (candidates.length !== 1 || page === undefined) {
+  if (candidates.length !== 1 || page === undefined || page.entrypointOnly === true) {
     return `record page ${recordPage.page} is not a page contribution of the module`;
   }
-  const parameters = pageRouteParameters(page.routePath);
+  const parameters = coreShellRouteParameterNames(page.routePath);
   const expected = recordPage.parameter.in === 'path' ? [recordPage.parameter.name] : [];
   return parameters.length === expected.length && parameters.every((name, index) => name === expected[index])
     ? undefined
@@ -539,7 +609,9 @@ const validatePageReferences = (
   contributions: OntosShellContributions,
   references: ShellContributionReferenceSets,
 ): string | undefined => {
-  const pageKeys = new Set(contributions.pages.map(({ contributionKey: key }) => key));
+  const pageKeys = new Set(
+    contributions.pages.flatMap((page) => (page.entrypointOnly === true ? [] : [page.contributionKey])),
+  );
   for (const contribution of contributions.navigation) {
     const issue = referenceIssue(pageKeys, contribution.pageKey, 'navigation contribution');
     if (issue !== undefined) {
@@ -591,7 +663,11 @@ const disagreesWithEarlier = (
  * route for a query selector.
  */
 export const shellSearchPresentationPageIssue = (contributions: OntosShellContributions): string | undefined => {
-  const pages = new Map(contributions.pages.map((page) => [String(page.contributionKey), page] as const));
+  const pages = new Map(
+    contributions.pages.flatMap((page) =>
+      page.entrypointOnly === true ? [] : [[String(page.contributionKey), page] as const],
+    ),
+  );
   const earlierFamilies: CoreSearchPresentationMetadata[] = [];
   const earlierGroups: CoreSearchPresentationMetadata[] = [];
   for (const { presentation } of contributions.search) {

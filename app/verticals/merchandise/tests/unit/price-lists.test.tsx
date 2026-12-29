@@ -379,7 +379,7 @@ it.live(
       const context = { legalEntityId: id(17), principalId: id(27), tenantId };
       yield* Effect.promise(() => preloadPage({ context, routeParams, search: '?size=100' }));
       const { router } = yield* mountInRoute(<RecordsPage context={context} routeParams={routeParams} />, {
-        url: '/cs/provoz/ceniky?size=100',
+        url: '/cs/cenotvorba/ceniky?size=100',
       });
       yield* loaded('Velkoobchod 110');
       expect(tableRows().slice(0, 3)).toEqual([
@@ -408,7 +408,7 @@ it.live('matches the translated name in a shared English price list search', () 
   const { network } = owners();
   return Effect.gen(function* localizedSearch() {
     yield* pinTestDocument;
-    yield* mountInRoute(<PriceLists />, { language: 'en', url: '/en/provoz/ceniky?q=Class+2' });
+    yield* mountInRoute(<PriceLists />, { language: 'en', url: '/en/cenotvorba/ceniky?q=Class+2' });
     yield* loaded('T26 · Class 2');
     expect(tableRows()).toEqual([expect.stringContaining('T26 · Class 2')]);
     expect(text()).not.toContain('SYMMY_T26_TRIDA_2');
@@ -421,11 +421,11 @@ it.live(
     const { network, priceRequests, selections, views } = owners();
     return Effect.gen(function* inspectList() {
       yield* pinTestDocument;
-      const url = '/cs/provoz/ceniky?q=0011&state=current&sort=products&size=100';
+      const url = '/cs/cenotvorba/ceniky?q=0011&state=current&sort=products&size=100';
       const { router } = yield* mountInRoute(<PriceLists />, { url });
       yield* loaded('T26 · Třída 2');
       expect(tableRows()).toHaveLength(1);
-      const path = `/cs/provoz/ceniky/${id(11)}`;
+      const path = `/cs/cenotvorba/ceniky/${id(11)}`;
       const anchor = document.querySelector<HTMLAnchorElement>('tbody a');
       expect(anchor?.getAttribute('href')).toContain(path);
       yield* acted(() => anchor?.click());
@@ -445,7 +445,7 @@ it.live(
         page: { limit: 50, offset: 0, sort: 'lowest' },
       });
       const back = document.querySelector<HTMLAnchorElement>('header a')?.getAttribute('href');
-      expect(back).toContain('/cs/provoz/ceniky?');
+      expect(back).toContain('/cs/cenotvorba/ceniky?');
       expect(back).toContain('q=0011');
       expect(back).toContain('sort=products');
       expect(back).not.toContain('itemsSort');
@@ -597,7 +597,7 @@ it.live('reopens a shared comparison, batches over 100 active groups, and does n
   return Effect.gen(function* share() {
     yield* pinTestDocument;
     const { router } = yield* mountInRoute(<PriceLists />, {
-      url: '/cs/provoz/ceniky?productId=product-1&variantId=product-1&size=200',
+      url: '/cs/cenotvorba/ceniky?productId=product-1&variantId=product-1&size=200',
     });
     yield* loaded('Cena není nastavena');
     expect(counts()).toEqual([100, 1]);
@@ -619,7 +619,7 @@ it.live('never replaces an invalid variant from a shared URL with the only varia
   return Effect.gen(function* invalid() {
     yield* pinTestDocument;
     yield* mountInRoute(<PriceLists product={product} />, {
-      url: `/cs/provoz/produkty/product-1?tab=priceLists&variantId=${'a'.repeat(301)}&q=0011`,
+      url: `/cs/katalog/produkty/product-1?tab=priceLists&variantId=${'a'.repeat(301)}&q=0011`,
     });
     yield* loaded('Položku nelze jednoznačně');
     expect(tableRows()).toHaveLength(1);
@@ -635,7 +635,7 @@ it.live(
     return Effect.gen(function* reopen() {
       yield* pinTestDocument;
       const { router } = yield* mountInRoute(<PriceLists id={id(11)} />, {
-        url: `/cs/provoz/ceniky/${id(11)}?q=0011&itemsPage=3&itemsSort=lowest&itemsSize=25`,
+        url: `/cs/cenotvorba/ceniky/${id(11)}?q=0011&itemsPage=3&itemsSort=lowest&itemsSize=25`,
       });
       yield* loaded('SKU-M6');
       const params = new URLSearchParams(router.state.location.searchStr);
