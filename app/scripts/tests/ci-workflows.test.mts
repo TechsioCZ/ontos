@@ -809,6 +809,92 @@ it("never spends the repository's REST request limit on this run's own artifacts
   }
 });
 
+const ConcurrencyStepSchema = Schema.Struct({
+  background: Schema.optional(Schema.Boolean),
+  id: Schema.optional(Schema.String),
+  uses: Schema.optional(Schema.String),
+  wait: Schema.optional(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+  'wait-all': Schema.optional(Schema.Unknown),
+});
+const ConcurrencyWorkflowSchema = Schema.Struct({
+  jobs: Schema.Record(
+    Schema.String,
+    Schema.Struct({
+      steps: Schema.optional(
+        Schema.Array(
+          Schema.Struct({
+            ...ConcurrencyStepSchema.fields,
+            parallel: Schema.optional(Schema.Array(ConcurrencyStepSchema)),
+          }),
+        ),
+      ),
+    }),
+  ),
+});
+const CompositeActionSchema = Schema.Struct({
+  runs: Schema.Struct({
+    steps: Schema.optional(Schema.Array(Schema.Struct({ uses: Schema.optional(Schema.String) }))),
+  }),
+});
+
+/** The repository actions the runner fetches only when a step using this local composite action starts. */
+const lateFetchedActions = (uses: string | undefined): readonly string[] => {
+  if (uses?.startsWith('./') !== true) {
+    return [];
+  }
+  const { runs } = Schema.decodeUnknownSync(CompositeActionSchema)(
+    parse(readFileSync(new URL(`../../../${uses.slice(2)}/action.yml`, import.meta.url), 'utf-8')),
+  );
+  return (runs.steps ?? []).flatMap((step) => {
+    if (step.uses === undefined) {
+      return [];
+    }
+    return step.uses.startsWith('./') ? lateFetchedActions(step.uses) : [step.uses];
+  });
+};
+
+it('never lets two concurrent steps fetch the same action', () => {
+  // The runner deletes and unpacks an action its "Set up job" did not fetch in the step that first needs it, with no
+  // lock: concurrent local composite actions that share one break each other (run 52638695134). Set up job fetches
+  // every `uses:` written in the job itself, whatever its `if`.
+  const workflows = new URL('../../../.github/workflows/', import.meta.url);
+  const races = readdirSync(workflows)
+    .filter((file) => file.endsWith('.yml'))
+    .flatMap((file) => {
+      const { jobs } = Schema.decodeUnknownSync(ConcurrencyWorkflowSchema)(
+        parse(readFileSync(new URL(file, workflows), 'utf-8')),
+      );
+      return Object.entries(jobs).flatMap(([job, { steps = [] }]) => {
+        const fetchedInSetUp = new Set(
+          steps.flatMap((step) => [step, ...(step.parallel ?? [])]).map(({ uses }) => uses),
+        );
+        const background = new Map<string, readonly string[]>();
+        const shared = new Set<string>();
+        for (const [index, step] of steps.entries()) {
+          if (step['wait-all'] !== undefined) {
+            background.clear();
+          }
+          for (const id of [step.wait ?? []].flat()) {
+            background.delete(id);
+          }
+          const busy = [...background.values()].flat();
+          const starting = (step.parallel ?? [step]).map(({ uses }) => [...new Set(lateFetchedActions(uses))]);
+          for (const [position, actions] of starting.entries()) {
+            const others = new Set([...busy, ...starting.slice(0, position).flat()]);
+            for (const action of actions.filter((each) => others.has(each) && !fetchedInSetUp.has(each))) {
+              shared.add(`${file} ${job}: ${action}`);
+            }
+          }
+          if (step.background === true) {
+            background.set(step.id ?? String(index), starting.flat());
+          }
+        }
+        return [...shared];
+      });
+    });
+  expect(races).toEqual([]);
+});
+
 /** Every file below an app directory with this suffix, relative to the app root. */
 const integrationFiles = (directory: string, suffix: string): readonly string[] =>
   readdirSync(new URL(directory, APP_ROOT_URL), { recursive: true, withFileTypes: true })

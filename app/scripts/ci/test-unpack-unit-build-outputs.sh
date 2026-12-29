@@ -2,7 +2,7 @@
 # Exercise the real zstd, tar and publication of a downloaded Node build set.
 set -euo pipefail
 
-subject="$(cd "$(dirname "$0")/.." && pwd)/unpack-unit-build-outputs.sh"
+subject="$(dirname "$0")/../unpack-unit-build-outputs.sh"
 scratch="$(mktemp -d)"
 trap 'rm -rf -- "$scratch"' EXIT
 

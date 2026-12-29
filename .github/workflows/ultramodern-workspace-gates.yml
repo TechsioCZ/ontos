@@ -1114,6 +1114,14 @@ jobs:
           config="$(mktemp -d "$RUNNER_TEMP/docker.XXXXXXXX")"
           echo "DOCKER_CONFIG=$config" >> "$GITHUB_ENV"
 
+      # Never true on these Linux rows: the step only makes "Set up job" fetch this pin. A local composite action fetches
+      # its nested actions when its step starts, and the two background restores and the install, which all use this one,
+      # run together: each deleted and unpacked the same _actions directory and 37 owner rows failed (run 52638695134).
+      # Once fetched, the runner reuses it. Keep the pin equal to the one in those actions.
+      - name: Fetch download-artifact once for the concurrent restores and install
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+
       # The XML well-formedness and schema checks of Channel Publication read what it serves with libxml2. Without the
       # tool they would report NOT_RUN and the row would stay green, so a row that runs that package installs it.
       - name: Install xmllint for the Channel Publication XML checks
