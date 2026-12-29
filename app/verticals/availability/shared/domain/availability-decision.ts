@@ -30,9 +30,11 @@ export const AvailabilityOwnerQualificationSchema = Schema.Struct({
         Schema.TaggedStruct('PROVEN', { quantity: reusableQuantity }),
         Schema.TaggedStruct('UNPROVEN', {}),
       ]),
-      uncertaintyReasons: Schema.optionalKey(
-        Schema.Array(Schema.Literals(['CONFLICT', 'SOURCE_COVERAGE_UNCERTAIN', 'UNRESOLVED_RESERVATION_EFFECT'])),
-      ),
+      uncertaintyReasons: Schema.Literals([
+        'CONFLICT',
+        'SOURCE_COVERAGE_UNCERTAIN',
+        'UNRESOLVED_RESERVATION_EFFECT',
+      ]).pipe(Schema.Array, Schema.optionalKey),
       usability: Schema.Literals(['USABLE', 'UNUSABLE', 'INDETERMINATE']),
     }),
   ),

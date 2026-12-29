@@ -70,18 +70,18 @@
     "@app/storefront-url-contracts": "workspace:*"
   },
   "devDependencies": {
-    "@effect/tsgo": "0.73.2",
+    "@effect/tsgo": "0.80.0",
     "@modern-js/app-tools": "catalog:ultramodern",
     "@modern-js/app-tools-extensions": "catalog:ultramodern",
     "@modern-js/plugin-bff-build-extensions": "catalog:ultramodern",
     "@modern-js/ultramodern-app-tools": "catalog:ultramodern",
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.12",
     "drizzle-kit": "1.0.0-rc.5-ab785fc",
     "effect-rstest": "1.0.0",
     "pg": "8.22.0",
     "rsbuild-plugin-dts": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz",
-    "tsrs": "7.1.0-beta.tsrs3",
+    "tsrs": "7.1.0",
     "typescript": "7.1.2",
     "wrangler": "4.137.0"
   },

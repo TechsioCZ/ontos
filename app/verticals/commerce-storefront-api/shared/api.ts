@@ -27,6 +27,10 @@ import { StorefrontLiveChangesChannelApi } from '@app/commerce-storefront-api-co
 import { StorefrontCatalogReadsChannelApi } from '@app/commerce-storefront-api-contracts/storefront-catalog-reads';
 import { CustomerEnrollmentsChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollments';
 import { CustomerEnrollmentDetailChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollment-detail';
+import { CartChangesChannelApi } from '@app/commerce-storefront-api-contracts/cart-changes';
+import { CartsChannelApi } from '@app/commerce-storefront-api-contracts/carts';
+import { CheckoutChangesChannelApi } from '@app/commerce-storefront-api-contracts/checkout-changes';
+import { CheckoutChannelApi } from '@app/commerce-storefront-api-contracts/checkout';
 import { PortalAccountChannelApi } from '@app/commerce-storefront-api-contracts/portal-account';
 import { PortalAccountChangesChannelApi } from '@app/commerce-storefront-api-contracts/portal-account-changes';
 import { InvoicesChannelApi } from '@app/commerce-storefront-api-contracts/invoices';
@@ -105,6 +109,10 @@ export const commerceStorefrontApiApi: CommerceStorefrontApi = HttpApi.make('Com
   .addHttpApi(PortalAccountChannelApi)
   .addHttpApi(PortalAccountChangesChannelApi)
   .addHttpApi(InvoicesChannelApi)
+  .addHttpApi(CartsChannelApi)
+  .addHttpApi(CartChangesChannelApi)
+  .addHttpApi(CheckoutChannelApi)
+  .addHttpApi(CheckoutChangesChannelApi)
   // </generated-governed-http-api-additions>
   // The public routes of the Storefront API's OpenAPI document and Swagger documentation, excluded from the document.
   .addHttpApi(StorefrontDocumentationApi)

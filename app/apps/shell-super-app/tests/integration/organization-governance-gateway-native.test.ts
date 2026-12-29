@@ -52,6 +52,7 @@ import {
   readVerifiedGatewayWorkload,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { AuthenticationNamespaceRegistrationSchema } from '@app/core-runtime/auth/external-identity-contracts';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
   AuthenticationNamespaceRegistry,
   makeAuthenticationNamespaceRegistry,
@@ -108,7 +109,6 @@ import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tes
 import { ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { SHELL_DATABASE_IDENTITY_ENROLLMENT } from '../../api/database-identity-enrollment.ts';
 
-const namespaceId = 'native.organization.staff';
 const privacyKey = 'native-organization-privacy-module';
 const symmyKey = 'native-organization-symmy-module';
 const readKey = 'integration.symmy.api.symmy-source-organization-facts';
@@ -355,7 +355,7 @@ it.live(
             'objects',
           );
           yield* admin.executor.execute(
-            sql`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${human.authBindingId}::uuid,${tenantId}::uuid,${human.principalId}::uuid,${namespaceId},'better_auth','user',${human.principalId},'active')`,
+            sql`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${human.authBindingId}::uuid,${tenantId}::uuid,${human.principalId}::uuid,${STAFF_AUTHENTICATION_NAMESPACE_ID},'better_auth','user',${human.principalId},'active')`,
             'objects',
           );
           const email = `${human.principalId}@organization.test`;
@@ -376,7 +376,7 @@ it.live(
             'objects',
           );
           yield* admin.executor.execute(
-            sql`insert into core.principal_auth_bindings(tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${tenantId}::uuid,${principalId}::uuid,${namespaceId},'better_auth','api_key',${providerKey},'active')`,
+            sql`insert into core.principal_auth_bindings(tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${tenantId}::uuid,${principalId}::uuid,${STAFF_AUTHENTICATION_NAMESPACE_ID},'better_auth','api_key',${providerKey},'active')`,
             'objects',
           );
         }
@@ -455,7 +455,7 @@ it.live(
         );
         const namespace = yield* Schema.decodeUnknownEffect(AuthenticationNamespaceRegistrationSchema)({
           allowedAudiences: ['privacy', 'symmy-integration'],
-          authenticationNamespaceId: namespaceId,
+          authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
           provider: 'better_auth',
           requiresOperationAdmission: false,
           reservationPrincipalKind: 'human',
@@ -473,7 +473,10 @@ it.live(
           LegalEntityContextLive.pipe(Layer.provide(Layer.succeed(CoreDatabase, runtime))),
           GatewayNativeEvidenceLive.pipe(Layer.provideMerge(Layer.succeed(CoreDatabase, runtime))),
           Layer.succeed(AuthDatabase, auth),
-          Layer.succeed(PrincipalResolver, makePrincipalResolver(runtime, { authenticationNamespaceId: namespaceId })),
+          Layer.succeed(
+            PrincipalResolver,
+            makePrincipalResolver(runtime, { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID }),
+          ),
           Layer.succeed(TenantModuleStateService, makeTenantModuleStateService(runtime)),
           Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
           Layer.succeed(GatewayDelegationExchangeLedger, makeGatewayDelegationExchangeLedger(auth.executor)),
@@ -533,7 +536,6 @@ it.live(
             Effect.provide(GatewayOriginatorEvidenceLive),
             Effect.provide(services),
             Effect.provideService(ConfigProvider.ConfigProvider, config),
-            Effect.provideService(AuthenticationNamespaceRegistry, registry),
           );
         const runtimeServices = Layer.mergeAll(
           services,
@@ -567,7 +569,7 @@ it.live(
           const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
             authBindingId: human.authBindingId,
             authContextRef: `better-auth-session:${human.sessionId}`,
-            authenticationNamespaceId: namespaceId,
+            authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
             authMethod: 'session',
             legalEntityId,
             principalId: human.principalId,
@@ -836,7 +838,7 @@ it.live(
             'objects',
           );
           yield* admin.executor.execute(
-            sql`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${integrationBinding}::uuid,${tenantId}::uuid,${integrationId}::uuid,${namespaceId},'better_auth','api_key',${integrationKey},'active')`,
+            sql`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${integrationBinding}::uuid,${tenantId}::uuid,${integrationId}::uuid,${STAFF_AUTHENTICATION_NAMESPACE_ID},'better_auth','api_key',${integrationKey},'active')`,
             'objects',
           );
           yield* admin.executor.execute(
@@ -846,7 +848,7 @@ it.live(
           const nonhumanPrincipal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
             authBindingId: integrationBinding,
             authContextRef: `better-auth-api-key:${integrationKey}`,
-            authenticationNamespaceId: namespaceId,
+            authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
             authMethod: 'api_key',
             legalEntityId,
             principalId: integrationId,

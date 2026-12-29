@@ -5,6 +5,7 @@ import type { CartLine, CartState } from "./cart-state";
 import {
   CartDealerDiscountSchema,
   CartCutRequestSchema,
+  CartPriceGroupStampSchema,
   createEmptyCart,
   normalizeOrderQuantity,
 } from "./cart-state";
@@ -24,9 +25,12 @@ const storedLineSchema = Schema.Struct({
   dealerDiscount: storedOptional(CartDealerDiscountSchema),
   imageAlt: Schema.String,
   imageSrc: Schema.String,
+  lengthMm: storedOptional(positiveQuantity),
   minimumQuantity: positiveQuantity,
   name: Schema.String,
+  parcelWeightGrams: storedOptional(positiveQuantity),
   priceExcludingVatMinor: storedOptional(nonNegativePrice),
+  priceGroupStamp: storedOptional(CartPriceGroupStampSchema),
   priceMinor: nonNegativePrice,
   productId: Schema.String,
   quantity: positiveQuantity,
@@ -49,6 +53,7 @@ const storedCartSchema = Schema.fromJsonString(
 
 const parseStoredLine = (
   candidate: (typeof storedCartSchema.Type.lines)[number],
+  backorders: boolean,
 ): CartLine | undefined => {
   if (
     Schema.is(Schema.JsonObject)(candidate) &&
@@ -83,18 +88,18 @@ const parseStoredLine = (
     return line;
   }
   delete line.cutQuote;
-  const quantity = normalizeOrderQuantity(line, line.quantity);
+  const quantity = normalizeOrderQuantity(line, line.quantity, backorders);
   return quantity > 0 ? { ...line, quantity } : undefined;
 };
 
-export const parseStoredCart = (value: string | null): CartState => {
+export const parseStoredCart = (value: string | null, backorders = false): CartState => {
   const parsed = Schema.decodeUnknownResult(storedCartSchema)(value);
   if (Result.isFailure(parsed)) {
     return createEmptyCart();
   }
 
   const lines = parsed.success.lines.flatMap((candidate) => {
-    const line = parseStoredLine(candidate);
+    const line = parseStoredLine(candidate, backorders);
     return line === undefined ? [] : [line];
   });
   return { lines, version: 3 };

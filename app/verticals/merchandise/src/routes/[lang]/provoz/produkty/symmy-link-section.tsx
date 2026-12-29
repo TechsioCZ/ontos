@@ -82,7 +82,7 @@ export const SymmyLinkSection = ({ onCommitted, onReload, product, revision }: S
       ) : (
         <>
           <p className="text-fg-secondary text-sm" data-symmy-link="refused">
-            {`Odpojeno od Symmy ${refusedAt === undefined ? '' : formatDateTime(DateTime.formatIso(refusedAt))}. `}
+            {`Odpojeno od Symmy ${refusedAt === undefined ? '' : refusedAt.pipe(DateTime.formatIso, formatDateTime)}. `}
             Symmy produkt znovu nepropojí, dokud ERP produkt nezmění nebo dokud propojení nepovolíte.
           </p>
           <Button

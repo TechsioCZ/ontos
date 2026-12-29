@@ -73,12 +73,15 @@ const relayProblem = (kind: string, status: number, fields?: ProblemFields) =>
   problem(`RelayCounterpartyInvitationCommunicationAction${kind}Problem`, status, fields);
 
 /** The fake Shell issuer and relay Action: the issuer always issues, the Action answers as scripted. */
-const relayPeer = (answer: () => Response) => {
+const ownKey = { apiKey: 'fictional-relay-key', tenantId: TENANT };
+const relayPeer = (answer: () => Response, credentials = [ownKey]) => {
+  const issued: string[] = [];
   const relayed: string[] = [];
   const fetch: typeof globalThis.fetch = (input, init) => {
     const request = new Request(input, init);
     const { pathname } = new URL(request.url);
     if (pathname.endsWith(ISSUE_PATH)) {
+      issued.push(pathname);
       return Promise.resolve(
         Response.json({
           apiBaseUrl: '/commerce-customer-context-api',
@@ -99,9 +102,7 @@ const relayPeer = (answer: () => Response) => {
       Layer.mergeAll(
         ConfigProvider.layer(
           ConfigProvider.fromUnknown({
-            [INVITATION_RELAY_CREDENTIALS_VARIABLE]: JSON.stringify([
-              { apiKey: 'fictional-relay-key', tenantId: TENANT },
-            ]),
+            [INVITATION_RELAY_CREDENTIALS_VARIABLE]: JSON.stringify(credentials),
             ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: 'https://customer.fixture.test',
             ONTOS_SHELL_GATEWAY_BASE_URL: 'https://shell.fixture.test/shell-super-app-api',
           }),
@@ -110,7 +111,7 @@ const relayPeer = (answer: () => Response) => {
       ),
     ),
   );
-  return { layer, relayed };
+  return { issued, layer, relayed };
 };
 
 const runOnce = (answer: () => Response) => {
@@ -150,6 +151,22 @@ const outages = [
 ] as const;
 
 describe('The invitation relay worker over the production relay transport', () => {
+  it.effect('never asks the Shell with an unresolved or duplicate key of the Tenant', () =>
+    Effect.gen(function* unresolvedKey() {
+      yield* TestClock.setTime(ISSUED_MS);
+      const unresolved = { apiKey: ['$', '{migrator_RELAY_KEY}'].join(''), tenantId: TENANT };
+      for (const credentials of [[unresolved], [ownKey, unresolved], [ownKey, ownKey]]) {
+        const peer = relayPeer(relayProblem('Forbidden', 403), credentials);
+        const failure = yield* handleRequestCounterpartyInvitationCommunication(reference, delivery).pipe(
+          Effect.provide(peer.layer),
+          Effect.flip,
+        );
+        expect(Schema.is(OutboxWorkerDeferred)(failure)).toBe(true);
+        expect(peer.issued).toHaveLength(0);
+      }
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   for (const [name, answer] of finalRefusals) {
     it.effect(`fails at once on ${name} of the relay Action, never waiting for the expiry`, () =>
       Effect.gen(function* failsAtOnce() {

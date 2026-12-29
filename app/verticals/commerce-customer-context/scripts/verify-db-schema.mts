@@ -164,6 +164,7 @@ const EXPECTED_RUNTIME_ROUTINES = [
   'read_profile_dealer_discount',
   'read_profile_reconciliation',
   'read_profile_trading_gate',
+  'read_purchase_candidate_evidence',
   'read_purchase_limit_policies',
   'read_reconciliation_payment_terms',
   'read_retail_enrollment_account_party',
@@ -188,6 +189,7 @@ const EXPECTED_RUNTIME_ROUTINES = [
   'record_portal_enrollment_outcome',
   'record_privacy_measure_execution',
   'record_profile_reconciliation_owner_outcome',
+  'record_purchase_candidate_evidence',
   'record_saved_address_source_receipt',
   'recover_buyer_approval_revalidation',
   'recover_market_retirement_reservation',
@@ -272,6 +274,7 @@ const EXPECTED_TRIGGER_NAMES = [
   'ccc_profile_ico_inventory_refresh',
   'ccc_profile_ico_migration_history_append_only',
   'ccc_profile_source_receipts_append_only',
+  'ccc_purchase_candidate_evidence_append_only',
   'ccc_purchase_currency_policy_revision_guard',
   'ccc_quantity_rule_assignment_guard',
   'ccc_quantity_rule_revision_guard',
@@ -446,7 +449,8 @@ const verify = Effect.gen(function* verifyCommerceCustomerContextSchema() {
                        'ccc_profile_history_append_only',
                        'ccc_reconciliation_members_append_only',
                        'ccc_party_merge_observations_append_only_trg',
-                       'ccc_reconciliation_owner_outcomes_append_only_trg'
+                       'ccc_reconciliation_owner_outcomes_append_only_trg',
+                       'ccc_purchase_candidate_evidence_append_only'
                      )) as append_only_trigger_count,
                  (select count(*)::integer
                     from pg_catalog.pg_trigger as trigger_record
@@ -534,7 +538,7 @@ const verify = Effect.gen(function* verifyCommerceCustomerContextSchema() {
       row.exclusion_count !== 11,
       row.group_description_column_count !== 1,
       row.group_description_constraint_count !== 1,
-      row.append_only_trigger_count !== 19,
+      row.append_only_trigger_count !== 20,
       row.trigger_count !== EXPECTED_TRIGGER_NAMES.length,
       !sameStrings(row.trigger_names, EXPECTED_TRIGGER_NAMES),
       row.journal_count !== 1,
@@ -563,7 +567,7 @@ const verify = Effect.gen(function* verifyCommerceCustomerContextSchema() {
           `replayInfrastructureSafe=${row.replay_infrastructure_safe}, rawRuntimePrivileges=${row.raw_runtime_privilege_count}, exclusions=${row.exclusion_count}/11, ` +
           `groupDescriptionColumn=${row.group_description_column_count}/1, ` +
           `groupDescriptionConstraint=${row.group_description_constraint_count}/1, ` +
-          `appendOnlyTriggers=${row.append_only_trigger_count}/19, ` +
+          `appendOnlyTriggers=${row.append_only_trigger_count}/20, ` +
           `triggers=${row.trigger_count}/${EXPECTED_TRIGGER_NAMES.length}, ` +
           `missingTriggers=[${missingTriggers.join(',')}], unexpectedTriggers=[${unexpectedTriggers.join(',')}], ` +
           `journal=${row.journal_count}/1, ` +

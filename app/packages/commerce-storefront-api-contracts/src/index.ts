@@ -32,6 +32,7 @@ export {
   StorefrontRateLimitedProblemSchema,
   StorefrontRequestTooLargeProblemSchema,
   StorefrontRetryableRateLimitedProblemSchema,
+  StorefrontSelectionParameterSchema,
   StorefrontTimeoutProblemSchema,
   StorefrontUnavailableProblemSchema,
   makeStorefrontProblem,

@@ -27,8 +27,8 @@ type NoticeStatus = typeof NoticeStatusSchema.Type;
 const SectionStatusSchema = Schema.Literals([FORBIDDEN, LOADING, NOT_FOUND, UNAVAILABLE]);
 type SectionStatus = typeof SectionStatusSchema.Type;
 
-const formatInstant = (instant: DateTime.Utc): string => formatDate(DateTime.formatIso(instant));
-const formatInstantDateTime = (instant: DateTime.Utc): string => formatDateTime(DateTime.formatIso(instant));
+const formatInstant = (instant: DateTime.Utc): string => instant.pipe(DateTime.formatIso, formatDate);
+const formatInstantDateTime = (instant: DateTime.Utc): string => instant.pipe(DateTime.formatIso, formatDateTime);
 
 const noticeKey = (status: NoticeStatus): string => {
   if (status === NOT_FOUND) {

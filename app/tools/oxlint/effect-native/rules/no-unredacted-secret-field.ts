@@ -218,14 +218,14 @@ interface RuleOptions {
 
 function readOptions(raw: unknown): RuleOptions {
   const given = (raw ?? {}) as Record<string, unknown>;
-  const includePaths = stringList(given.includePaths, DEFAULT_INCLUDE_PATHS);
+  const includePaths = stringList(given['includePaths'], DEFAULT_INCLUDE_PATHS);
   return {
-    allowPaths: stringList(given.allowPaths, DEFAULT_ALLOW_PATHS),
-    ignoreTestFiles: typeof given.ignoreTestFiles === 'boolean' ? given.ignoreTestFiles : true,
+    allowPaths: stringList(given['allowPaths'], DEFAULT_ALLOW_PATHS),
+    ignoreTestFiles: typeof given['ignoreTestFiles'] === 'boolean' ? given['ignoreTestFiles'] : true,
     includePaths: includePaths.length > 0 ? includePaths : DEFAULT_INCLUDE_PATHS,
-    reexportModules: stringList(given.reexportModules, DEFAULT_REEXPORT_MODULES),
-    secretConfigKeys: compile(given.secretConfigKeys, DEFAULT_SECRET_CONFIG_KEYS, 'u'),
-    secretNames: compile(given.secretNames, DEFAULT_SECRET_NAMES, 'iu'),
+    reexportModules: stringList(given['reexportModules'], DEFAULT_REEXPORT_MODULES),
+    secretConfigKeys: compile(given['secretConfigKeys'], DEFAULT_SECRET_CONFIG_KEYS, 'u'),
+    secretNames: compile(given['secretNames'], DEFAULT_SECRET_NAMES, 'iu'),
   };
 }
 
@@ -394,7 +394,12 @@ const publicApiRecord = (context: Context, field: ESTree.TSPropertySignature | u
   if (!field || field.optional) return false;
   const readonly = builtinTypeArguments(context, field.typeAnnotation?.typeAnnotation, 'Readonly');
   const record = readonly?.length === 1 ? builtinTypeArguments(context, readonly[0], 'Record') : null;
-  return record?.length === 2 && record[0]?.type === 'TSStringKeyword' && genuineHttpApiConstraint(context, record[1]);
+  return (
+    record?.length === 2 &&
+    record[0]?.type === 'TSStringKeyword' &&
+    record[1] !== undefined &&
+    genuineHttpApiConstraint(context, record[1])
+  );
 };
 
 const referencesOperationBinding = (
@@ -619,7 +624,10 @@ export const rule = defineRule({
     const isRedaction = (node: AnyNode): boolean => {
       const expression = unwrap(node);
       const member = resolveMember(expression.type === 'CallExpression' ? (expression.callee as AnyNode) : expression);
-      return member?.namespace === 'Schema' && (member.member === 'Redacted' || member.member === 'RedactedFromSelf');
+      return (
+        member?.namespace === 'Schema' &&
+        (member.member === 'Redacted' || member.member === 'RedactedFromSelf' || member.member === 'RedactedFromValue')
+      );
     };
 
     const isPipeIdentifier = (node: AnyNode): boolean => {

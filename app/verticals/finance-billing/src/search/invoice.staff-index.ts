@@ -174,16 +174,13 @@ const staffIndexCodes = (
 const invoiceStaffIndexUpsert = (entry: InvoiceStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
   return Effect.map(
-    Effect.map(
-      Effect.all(
-        [
-          staffIndexCodes('invoice-number', fields.invoiceNumber, entry.resourceId, version),
-          staffIndexCodes('order-number', fields.orderNumber, entry.resourceId, version),
-          staffIndexCodes('company-id', fields.companyId, entry.resourceId, version),
-        ],
-        { concurrency: 1 },
-      ),
-      (kinds) => kinds.flat(),
+    Effect.all(
+      [
+        staffIndexCodes('invoice-number', fields.invoiceNumber, entry.resourceId, version),
+        staffIndexCodes('order-number', fields.orderNumber, entry.resourceId, version),
+        staffIndexCodes('company-id', fields.companyId, entry.resourceId, version),
+      ],
+      { concurrency: 1 },
     ),
     (codes): StaffIndexUpsert => {
       const upsert: StaffIndexUpsert = {
@@ -198,7 +195,7 @@ const invoiceStaffIndexUpsert = (entry: InvoiceStaffIndexEntry) => {
         kind: 'upsert',
         resourceId: entry.resourceId,
         structured: {
-          codes,
+          codes: codes.flat(),
           facets: [],
           fields: [
             ...staffIndexTexts('title', [['number', staffIndexField(fields, 'number')]], version),

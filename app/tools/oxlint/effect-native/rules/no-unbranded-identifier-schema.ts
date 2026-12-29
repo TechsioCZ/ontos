@@ -185,13 +185,17 @@ interface RuleOptions {
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
   return {
-    brandHelpers: stringArray(record.brandHelpers, DEFAULT_BRAND_HELPERS),
-    identifierKeyPattern: stringOption(record.identifierKeyPattern, DEFAULT_KEY_PATTERN, false),
-    identifierSchemaNamePattern: stringOption(record.identifierSchemaNamePattern, DEFAULT_SCHEMA_NAME_PATTERN, false),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    ignoreTests: record.ignoreTests === true,
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    reexportModules: stringArray(record.reexportModules, DEFAULT_REEXPORT_MODULES),
+    brandHelpers: stringArray(record['brandHelpers'], DEFAULT_BRAND_HELPERS),
+    identifierKeyPattern: stringOption(record['identifierKeyPattern'], DEFAULT_KEY_PATTERN, false),
+    identifierSchemaNamePattern: stringOption(
+      record['identifierSchemaNamePattern'],
+      DEFAULT_SCHEMA_NAME_PATTERN,
+      false,
+    ),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    ignoreTests: record['ignoreTests'] === true,
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    reexportModules: stringArray(record['reexportModules'], DEFAULT_REEXPORT_MODULES),
   };
 }
 
@@ -543,10 +547,6 @@ export const rule = defineRule({
       return isSchemaConstructorArgument(current) || isSpreadFieldBag(node);
     };
 
-    const propertyKey = (property: ESTree.ObjectProperty): string | null => {
-      return keyName(property.key, property.computed);
-    };
-
     const isModuleDeclarator = (declarator: ESTree.VariableDeclarator): boolean => {
       const declaration = declarator.parent;
       if (declaration?.type !== 'VariableDeclaration') return false;
@@ -580,7 +580,7 @@ export const rule = defineRule({
     const reportProperty = (property: ESTree.ObjectExpression['properties'][number]): void => {
       if (property.type !== 'Property') return;
       if (property.kind !== 'init' || property.method) return;
-      const key = propertyKey(property);
+      const key = keyName(property.key, property.computed);
       if (key === null || !keyPattern.test(key)) return;
       const value = unwrap(property.value);
       // A value that resolves to an in-file declarator this rule already reports is the

@@ -34,7 +34,7 @@ export const PropertyRecordSchema = Schema.Struct({
   legalEntityRef: LegalEntityRefSchema,
   lifecycleState: PropertyLifecycleSchema,
   name: PropertyTextSchema,
-  note: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
+  note: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   propertyRef: PropertyRefSchema,
   propertyType: Schema.optionalKey(PropertyTextSchema),
   responsibleEmployeeIds: Schema.optionalKey(ResponsibleEmployeeIdsSchema),
@@ -44,27 +44,27 @@ export const PropertyRecordSchema = Schema.Struct({
 });
 export const UnitRecordSchema = Schema.Struct({
   archive: Schema.optionalKey(ArchiveMarkSchema),
-  capacity: Schema.toEncoded(Schema.OptionFromNullOr(Schema.Int.check(Schema.isGreaterThan(0)))),
+  capacity: Schema.Int.check(Schema.isGreaterThan(0)).pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   code: PropertyTextSchema,
   lifecycleState: UnitLifecycleSchema,
   name: PropertyTextSchema,
-  note: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
+  note: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   propertyRef: PropertyRefSchema,
-  unitKind: Schema.toEncoded(Schema.OptionFromNullOr(PropertyTextSchema)),
+  unitKind: PropertyTextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   unitRef: UnitRefSchema,
 });
 export const AssetRecordSchema = Schema.Struct({
-  acquiredAt: Schema.toEncoded(Schema.OptionFromNullOr(PropertyDateSchema)),
+  acquiredAt: PropertyDateSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   assetRef: AssetRefSchema,
   category: PropertyTextSchema,
   code: PropertyTextSchema,
-  lastServiceAt: Schema.toEncoded(Schema.OptionFromNullOr(PropertyDateSchema)),
+  lastServiceAt: PropertyDateSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   lifecycleState: AssetLifecycleSchema,
   name: PropertyTextSchema,
-  nextServiceAt: Schema.toEncoded(Schema.OptionFromNullOr(PropertyDateSchema)),
+  nextServiceAt: PropertyDateSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   propertyRef: PropertyRefSchema,
-  serialNumber: Schema.toEncoded(Schema.OptionFromNullOr(PropertyTextSchema)),
-  unitRef: Schema.toEncoded(Schema.OptionFromNullOr(UnitRefSchema)),
+  serialNumber: PropertyTextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  unitRef: UnitRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 });
 export const PropertyStateSchema = Schema.Struct({
   assets: Schema.Array(AssetRecordSchema),
@@ -75,11 +75,15 @@ export type PropertyState = typeof PropertyStateSchema.Type;
 export const RecordsRequestSchema = Schema.Struct({
   /** Archived properties and units are returned only when asked for (the staff register toggle). */
   includeArchived: Schema.optionalKey(Schema.Boolean),
-  propertyId: Schema.optionalKey(
-    Schema.toEncoded(Schema.String.check(Schema.isUUID()).pipe(Schema.brand('ResourceId'))),
+  propertyId: Schema.String.check(Schema.isUUID()).pipe(
+    Schema.brand('ResourceId'),
+    Schema.toEncoded,
+    Schema.optionalKey,
   ),
-  resourceId: Schema.optionalKey(
-    Schema.toEncoded(Schema.String.check(Schema.isUUID()).pipe(Schema.brand('ResourceId'))),
+  resourceId: Schema.String.check(Schema.isUUID()).pipe(
+    Schema.brand('ResourceId'),
+    Schema.toEncoded,
+    Schema.optionalKey,
   ),
 });
 export type RecordsRequest = typeof RecordsRequestSchema.Type;

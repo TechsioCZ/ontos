@@ -298,7 +298,7 @@ const CategoryHistory = ({ selected }: { readonly selected: CategoryNode }) => (
           .toSorted((a, b) => DateTime.toEpochMillis(b.at) - DateTime.toEpochMillis(a.at))
           .map((entry) => (
             <li key={`${DateTime.formatIso(entry.at)}-${entry.fields.join(',')}`}>
-              {`${formatDateTime(DateTime.formatIso(entry.at))} — ${entry.fields.join(', ')}: ${entry.before} → ${entry.after}`}
+              {`${entry.at.pipe(DateTime.formatIso, formatDateTime)} — ${entry.fields.join(', ')}: ${entry.before} → ${entry.after}`}
             </li>
           ))}
       </ul>
@@ -549,7 +549,10 @@ const CategoryCreateFields = ({ onCancel, onCreated, revision }: CategoryCreateF
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useSlugFollowingName();
-  const draft = newCategoryDraftOf(Option.getOrElse(useAtomValue(newCategoryForm.values), () => EMPTY_NEW_CATEGORY));
+  const draft = useAtomValue(newCategoryForm.values).pipe(
+    Option.getOrElse(() => EMPTY_NEW_CATEGORY),
+    newCategoryDraftOf,
+  );
   const setParent = useAtomSet(newCategoryFields.parent.setValue);
   const slug = useAtomValue(newCategorySlugText);
   const invalid = newCategoryInvalid(draft);

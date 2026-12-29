@@ -13,7 +13,9 @@ import { cloneDatabase, createTemplateDatabase, dropDatabase, replacedDatabase }
 
 /** A native client that stays usable for every cleanup finalizer the scenario registers after it. */
 export const acquireScenarioPgClient = (connectionString: string, maxConnections: number) =>
-  acquireOutlivingCleanup(Layer.build(PgClient.layer({ maxConnections, url: Redacted.make(connectionString) }))).pipe(
+  PgClient.layer({ maxConnections, url: Redacted.make(connectionString) }).pipe(
+    Layer.build,
+    acquireOutlivingCleanup,
     Effect.map(Context.get(PgClient.PgClient)),
   );
 

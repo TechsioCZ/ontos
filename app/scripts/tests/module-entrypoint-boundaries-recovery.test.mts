@@ -26,6 +26,7 @@ it.live('publishes the CCC recovery read from its package and rejects every owne
           `${owner}/src`,
           'packages',
           'verticals/commerce-market-catalog',
+          'verticals/inventory',
           'verticals/party-registry',
           'verticals/privacy',
         ].map((folder) => readPricingSourceTree(root, folder)),

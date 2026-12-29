@@ -63,7 +63,7 @@ const AttributeValueSchema = Schema.Union([
 ]);
 const AttributeSchema = Schema.Struct({
   attributeDefinitionRef: AttributeDefinitionRefSchema,
-  values: Schema.optionalKey(Schema.Array(AttributeValueSchema)),
+  values: AttributeValueSchema.pipe(Schema.Array, Schema.optionalKey),
 });
 
 /** `brandRef` exists only for kind `brand`. */
@@ -158,16 +158,16 @@ const priceTierProblem = (prices: readonly (typeof PriceSchema.Type)[]): string 
 };
 
 const VariantSchema = Schema.Struct({
-  attributes: Schema.optionalKey(Schema.Array(AttributeSchema)),
+  attributes: AttributeSchema.pipe(Schema.Array, Schema.optionalKey),
   /** Exact Variant trade-item GTIN. Catalog requires an active Product and Variant and a company-scoped route. */
   gtin: Schema.optionalKey(GtinSchema),
   /** The stable business identity of the variant: a re-sent variant with the same identifier is the same Variant. */
   identifier: Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'variantId']), value: text(300) }),
   lifecycle: Schema.optionalKey(Schema.Literals(['WORK_IN_PROGRESS', 'ACTIVE', 'RETIRED'])),
-  localized: Schema.optionalKey(Schema.Array(LocalizedSchema)),
+  localized: LocalizedSchema.pipe(Schema.Array, Schema.optionalKey),
   /**
    * The ERP's sales terms of the variant, owned by the ERP while it states them. `orderMultiple` (Abra
-   * `storeunits.x_indivisiblequantity` of the main unit): a line must be a multiple of it, and it is the minimum.
+   * `storeunits.x_indivisiblequantity` of the main unit) is the step from zero. `minimumQuantity` is the independent minimum.
    * `packageQuantity`: the pieces in one pack, sold as whole packs beside loose pieces. `null` states there is none
    * (no step forced; what the ERP set earlier goes). A term left out keeps what the shop has.
    */
@@ -185,22 +185,22 @@ const VariantSchema = Schema.Struct({
 });
 
 const SymmyProductSchema = Schema.Struct({
-  attributes: Schema.optionalKey(Schema.Array(AttributeSchema)),
+  attributes: AttributeSchema.pipe(Schema.Array, Schema.optionalKey),
   brand: Schema.optionalKey(BrandSchema),
-  categories: Schema.optionalKey(Schema.Array(ProductCategoryRefSchema)),
+  categories: ProductCategoryRefSchema.pipe(Schema.Array, Schema.optionalKey),
   description: Schema.optionalKey(ProductDescriptionSchema),
   /** Unsupported: Catalog has no Product GTIN target. Put an exact trade-item GTIN on its Variant instead. */
   gtin: Schema.optionalKey(GtinSchema),
   /** The stable business identity of the product: a re-sent product with the same identifier is the same Product. */
   identifier: Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'erpId']), value: text(300) }),
   lifecycle: Schema.optionalKey(Schema.Literals(['DRAFT', 'ACTIVE', 'RETIRED'])),
-  localized: Schema.optionalKey(Schema.Array(LocalizedSchema)),
+  localized: LocalizedSchema.pipe(Schema.Array, Schema.optionalKey),
   manufacturer: Schema.optionalKey(ManufacturerSchema),
-  media: Schema.optionalKey(Schema.Array(MediaSchema)),
+  media: MediaSchema.pipe(Schema.Array, Schema.optionalKey),
   name: ProductNameSchema,
   productType: Schema.optionalKey(ProductTypeRefSchema),
-  relationships: Schema.optionalKey(Schema.Array(RelationshipSchema)),
-  sizes: Schema.optionalKey(Schema.Array(SymmyOwnerRefSchema)),
+  relationships: RelationshipSchema.pipe(Schema.Array, Schema.optionalKey),
+  sizes: SymmyOwnerRefSchema.pipe(Schema.Array, Schema.optionalKey),
   sku: Schema.optionalKey(text(300)),
   /** The first variant is the initial variant, created together with the product. */
   variants: Schema.NonEmptyArray(VariantSchema).check(

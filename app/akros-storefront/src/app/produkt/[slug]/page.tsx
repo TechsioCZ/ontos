@@ -2,7 +2,6 @@ import { AKROS_CUT_PILOT } from "@app/merchandise-storefront-contracts/merchandi
 import { getConfig } from "@/ontos/config";
 import type { Metadata } from "next";
 import Image from "next/image";
-import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { cache, Suspense } from "react";
 import { Badge } from "@techsio/ui-kit/atoms/badge";
@@ -22,7 +21,9 @@ import { ProductVariantsProvider } from "@/features/cart/product-variants-contex
 import { FavoriteButton } from "@/features/favorites/favorite-button";
 import { formatPrice, formatWeight, priceUnavailableText } from "@/lib/format";
 import { getProductDescriptionParagraphs } from "@/lib/product-description";
-import { getProductStockStatus, stockStatusLabel } from "@/lib/product-stock";
+import { requestChannel } from "@/ontos/channel";
+import { displayedAmounts } from "@/lib/product-price";
+import { getProductStockStatus, itemStockLabel } from "@/lib/product-stock";
 import { getVariantRangeFilters } from "@/lib/product-variant-filters";
 import { parseVariantIds, resolveVariantSelection } from "@/lib/product-variant-links";
 import {
@@ -37,7 +38,12 @@ import { purchaseProductOf, purchaseVariantOf } from "@/ontos/catalog-projection
 import { renderOperation } from "@/ontos/render-operation";
 import { pendingWarehouseStock } from "@/ontos/warehouse-stock";
 import type { CatalogProduct } from "@/ontos/catalog-types";
-import { localizedAlternates, redirectToShownSlug, searchOf } from "@/ontos/localized-pages";
+import {
+  absolutePageUrl,
+  localizedAlternates,
+  redirectToShownSlug,
+  searchOf,
+} from "@/ontos/localized-pages";
 
 const productUrlPath = (slug: string) => `/produkt/${slug}`;
 
@@ -68,14 +74,7 @@ export const generateMetadata = async ({ params }: ProductPageProps): Promise<Me
   if (!product) {
     return { title: cs.product.title };
   }
-  const requestHeaders = await headers();
-  const host = requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host");
-  const origin =
-    host !== null && host !== ""
-      ? `${requestHeaders.get("x-forwarded-proto") ?? "https"}://${host}`
-      : undefined;
-  const absolute = (path: string) =>
-    origin === undefined ? path : new URL(path, origin).toString();
+  const absolute = await absolutePageUrl();
   const title =
     product.seoTitle !== undefined && product.seoTitle !== "" ? product.seoTitle : product.name;
   const description =
@@ -123,7 +122,12 @@ const getStockState = (status: ReturnType<typeof getProductStockStatus>) => {
   }
   return status === "in-stock" ? "available" : "unavailable";
 };
-const getPurchaseState = (product: CatalogProduct, cs: Dictionary, money: Money) => {
+const getPurchaseState = (
+  product: CatalogProduct,
+  cs: Dictionary,
+  money: Money,
+  channel: NonNullable<Parameters<typeof itemStockLabel>[2]>,
+) => {
   const { detail } = product;
   const purchaseProduct = purchaseProductOf(product);
   // One array for the table and the variant modal, so the RSC payload carries the variants once.
@@ -139,9 +143,9 @@ const getPurchaseState = (product: CatalogProduct, cs: Dictionary, money: Money)
     singleVariant !== undefined && singleVariant.priceTiers.length > 0
       ? singleVariant.priceTiers
       : detail.priceTiers;
-  const basePriceTier =
-    purchasePriceTiers.find((tier) => tier.minimumQuantity === purchaseItem.minimumQuantity) ??
-    purchasePriceTiers[0];
+  const basePriceTier = purchasePriceTiers.find(
+    (tier) => tier.priceMinor === purchaseItem.priceMinor,
+  );
   // A product with several variants has no one package (the projection carries its cheapest variant's):
   // each variant row and variant detail shows its own.
   const packageQuantity = hasMultipleVariants ? undefined : purchaseItem.packageQuantity;
@@ -164,12 +168,7 @@ const getPurchaseState = (product: CatalogProduct, cs: Dictionary, money: Money)
     value.toLocaleString(money.locale, { maximumFractionDigits });
   const priceUnavailableReason = getPriceUnavailableReason(purchaseItem, cs, money);
   const purchaseStock = getProductStockStatus(purchaseItem);
-  const simpleStockLabel = stockStatusLabel(
-    cs,
-    purchaseStock,
-    purchaseItem.belowPackage,
-    purchaseItem.unit,
-  );
+  const simpleStockLabel = itemStockLabel(cs, purchaseItem, channel);
   const stockState = getStockState(purchaseStock);
 
   return {
@@ -274,7 +273,13 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
 
   const category = getCategoryById(product.categoryId);
   const categoryTrail = category ? getCategoryTrail(category) : [];
-  const purchase = getPurchaseState(product, cs, money);
+  const brand = getBrand();
+  const channel = {
+    brand: brand.id,
+    business: (await requestChannel()) === "B2B",
+    formatLocale: money.locale,
+  };
+  const purchase = getPurchaseState(product, cs, money, channel);
   const { cutPilotEnabled, cutToLengthEnabled } = getConfig();
   const allowConfiguredCutting = cutToLengthEnabled && money.currency === "CZK";
   const cuttingSettings =
@@ -300,9 +305,10 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
     ...purchase,
     ...table,
     allowConfiguredCutting,
-    brand: getBrand(),
+    brand,
     category,
     categoryTrail,
+    channel,
     cs,
     cuttingSettings,
     detailVariant: table.detailVariant && withStock(table.detailVariant),
@@ -322,6 +328,9 @@ const getVariantStockLabel = (data: ProductPageData) => {
   }
   if (unknownVariantCount > 0) {
     return cs.product.variantsUnknown;
+  }
+  if (data.brand.id === "akros") {
+    return cs.product.onOrder;
   }
   if (belowPackageVariantCount > 0) {
     return cs.product.stockStatus["below-package"];
@@ -484,15 +493,85 @@ const ProductFacts = ({ data }: { data: ProductPageData }) => {
   );
 };
 
+const ComparisonPrice = ({ data }: { data: ProductPageData }) => {
+  const { BaseCustomerPrice, cs, customerPrice, money, originalPriceMinor, purchaseItem } = data;
+  if (customerPrice?.basePriceExcludingVatMinor !== undefined) {
+    return (
+      <p className="sf-product-detail__price-row" data-sf-base-price="">
+        <span>{cs.product.basePrice}</span>
+        <BaseCustomerPrice>
+          {formatPrice(customerPrice.basePriceExcludingVatMinor, money)} {cs.product.excludingVat}
+        </BaseCustomerPrice>
+      </p>
+    );
+  }
+  if (
+    customerPrice ||
+    originalPriceMinor === undefined ||
+    originalPriceMinor <= purchaseItem.priceMinor
+  ) {
+    return null;
+  }
+  return (
+    <p className="sf-product-detail__price-row">
+      <span>{cs.product.originalPrice}</span>
+      <s>
+        {formatPrice(originalPriceMinor, money)}
+        {data.channel.brand === "akros" && ` ${cs.product.includingVat}`}
+      </s>
+    </p>
+  );
+};
+
+const unitPriceLabels = (cs: Dictionary, netFirst: boolean) => ({
+  primaryLabel: netFirst ? cs.product.priceExcludingVat : cs.product.priceIncludingVat,
+  primaryTax: netFirst ? cs.product.excludingVat : cs.product.includingVat,
+  secondaryLabel: netFirst ? cs.product.priceIncludingVat : cs.product.priceExcludingVat,
+});
+
+const ProductPriceRows = ({ data }: { data: ProductPageData }) => {
+  const { basePriceTier, cs, customerPrice, money, purchaseItem } = data;
+  const akros = data.channel.brand === "akros";
+  const net = customerPrice?.netMinor ?? basePriceTier?.priceExcludingVatMinor;
+  const netFirst = akros && data.channel.business && net !== undefined;
+  const { primaryLabel, primaryTax, secondaryLabel } = unitPriceLabels(cs, netFirst);
+  const primaryCustomer = akros && customerPrice !== undefined;
+  const secondaryCustomer = !akros && customerPrice !== undefined;
+  const headline = (
+    <p
+      className="sf-product-detail__price-row sf-product-detail__price-row--total"
+      data-sf-your-price={primaryCustomer ? "" : undefined}
+    >
+      <span>{primaryCustomer ? `${cs.product.yourPrice} ${primaryTax}` : primaryLabel}</span>
+      <strong>{formatPrice(netFirst ? net : purchaseItem.priceMinor, money)}</strong>
+    </p>
+  );
+  return (
+    <>
+      {akros && headline}
+      {net !== undefined && (
+        <p
+          className="sf-product-detail__price-row"
+          data-sf-your-price={secondaryCustomer ? "" : undefined}
+        >
+          <span>{secondaryCustomer ? cs.product.yourPrice : secondaryLabel}</span>
+          <strong>
+            {formatPrice(netFirst ? purchaseItem.priceMinor : net, money)}
+            {secondaryCustomer && ` ${cs.product.excludingVat}`}
+          </strong>
+        </p>
+      )}
+      <ComparisonPrice data={data} />
+      {!akros && headline}
+    </>
+  );
+};
+
 const ProductBuying = ({ data }: { data: ProductPageData }) => {
   const {
-    BaseCustomerPrice,
-    basePriceTier,
     cs,
-    customerPrice,
     money,
     number,
-    originalPriceMinor,
     priceUnavailableReason,
     product,
     purchaseItem,
@@ -506,19 +585,26 @@ const ProductBuying = ({ data }: { data: ProductPageData }) => {
       {purchasePriceTiers.length > 1 &&
         (priceUnavailableReason === undefined || priceUnavailableReason === "") && (
           <dl aria-label={cs.product.quantityPricing} className="sf-price-tiers">
-            {purchasePriceTiers.map((tier) => (
-              <div key={tier.minimumQuantity}>
-                <dt>
-                  {cs.product.from} {number(tier.minimumQuantity)} {purchaseItem.unit}
-                </dt>
-                <dd>
-                  {formatPrice(tier.priceMinor, money)}
-                  <span className="sf-price-tiers__net">
-                    {formatPrice(tier.priceExcludingVatMinor, money)} {cs.product.excludingVat}
-                  </span>
-                </dd>
-              </div>
-            ))}
+            {purchasePriceTiers.map((tier) => {
+              const amounts = displayedAmounts(
+                tier.priceMinor,
+                tier.priceExcludingVatMinor,
+                data.channel,
+                cs,
+                money,
+              );
+              return (
+                <div key={tier.minimumQuantity}>
+                  <dt>
+                    {cs.product.from} {number(tier.minimumQuantity)} {purchaseItem.unit}
+                  </dt>
+                  <dd>
+                    {amounts.primary}
+                    <span className="sf-price-tiers__net">{amounts.secondary}</span>
+                  </dd>
+                </div>
+              );
+            })}
           </dl>
         )}
 
@@ -533,47 +619,7 @@ const ProductBuying = ({ data }: { data: ProductPageData }) => {
           </p>
         </div>
       ) : (
-        <>
-          {customerPrice ? (
-            <>
-              {/* The signed-in customer's own Price Group price, next to the price everyone else pays. */}
-              <p className="sf-product-detail__price-row" data-sf-your-price="">
-                <span>{cs.product.yourPrice}</span>
-                <strong>
-                  {formatPrice(customerPrice.netMinor, money)} {cs.product.excludingVat}
-                </strong>
-              </p>
-              {customerPrice.basePriceExcludingVatMinor !== undefined && (
-                <p className="sf-product-detail__price-row" data-sf-base-price="">
-                  <span>{cs.product.basePrice}</span>
-                  <BaseCustomerPrice>
-                    {formatPrice(customerPrice.basePriceExcludingVatMinor, money)}{" "}
-                    {cs.product.excludingVat}
-                  </BaseCustomerPrice>
-                </p>
-              )}
-            </>
-          ) : (
-            basePriceTier !== undefined && (
-              <p className="sf-product-detail__price-row">
-                <span>{cs.product.priceExcludingVat}</span>
-                <strong>{formatPrice(basePriceTier.priceExcludingVatMinor, money)}</strong>
-              </p>
-            )
-          )}
-          {!customerPrice &&
-            originalPriceMinor !== undefined &&
-            originalPriceMinor > purchaseItem.priceMinor && (
-              <p className="sf-product-detail__price-row">
-                <span>{cs.product.originalPrice}</span>
-                <s>{formatPrice(originalPriceMinor, money)}</s>
-              </p>
-            )}
-          <p className="sf-product-detail__price-row sf-product-detail__price-row--total">
-            <span>{cs.product.priceIncludingVat}</span>
-            <strong>{formatPrice(purchaseItem.priceMinor, money)}</strong>
-          </p>
-        </>
+        <ProductPriceRows data={data} />
       )}
       {purchaseItem.availabilityUnknown === true &&
         (priceUnavailableReason === undefined || priceUnavailableReason === "") && (

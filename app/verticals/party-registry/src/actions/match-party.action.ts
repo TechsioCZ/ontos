@@ -57,7 +57,7 @@ const handleMatchParty = Effect.fn('MatchPartyAction.handleMatchParty')(
       // As in create-party: a command outside the organization source contract is a final, committed rejection.
       Effect.catchTag('PartyEvidenceInsufficient', (refusal) =>
         isOrganizationSourceContractViolation(refusal)
-          ? Effect.succeed(commitActionThenReject(refusal))
+          ? refusal.pipe(commitActionThenReject, Effect.succeed)
           : Effect.fail(refusal),
       ),
     ),

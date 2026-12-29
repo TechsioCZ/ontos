@@ -63,19 +63,19 @@ export type CustomerListRequest = typeof CustomerListRequestSchema.Type;
  * dense list views. Contact fields expose only the current non-PERSONAL Contact Points.
  */
 export const CustomerListItemSchema = Schema.Struct({
-  city: Schema.toEncoded(Schema.OptionFromNullOr(CustomerTextSchema)),
-  companyId: Schema.toEncoded(Schema.OptionFromNullOr(CustomerIcoSchema)),
+  city: CustomerTextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  companyId: CustomerIcoSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   counterpartyId: PartyRegistryResourceIdJsonSchema,
   counterpartyRef: CounterpartyRefSchema,
   createdAt: CounterpartyIsoTimestampSchema,
-  displayName: Schema.toEncoded(Schema.OptionFromNullOr(CustomerTextSchema)),
-  email: Schema.toEncoded(Schema.OptionFromNullOr(CustomerTextSchema)),
+  displayName: CustomerTextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  email: CustomerTextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   partyId: PartyRegistryResourceIdJsonSchema,
   partyRef: PartyRefSchema,
   partyRevision: Schema.Finite.check(Schema.isInt(), Schema.isGreaterThan(0)),
-  phone: Schema.toEncoded(Schema.OptionFromNullOr(CustomerTextSchema)),
+  phone: CustomerTextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   status: Schema.Literals(['ACTIVE', 'ARCHIVED']),
-  vatId: Schema.toEncoded(Schema.OptionFromNullOr(CustomerVatIdSchema)),
+  vatId: CustomerVatIdSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 });
 export type CustomerListItem = typeof CustomerListItemSchema.Type;
 

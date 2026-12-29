@@ -1,6 +1,7 @@
-import { Effect, Match, Option, Predicate, Result, Schema } from 'effect';
+import { Effect, Match, Option, Predicate, Redacted, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '../../src/auth/staff-authentication-namespace.ts';
 import { ActionPermissionDenied } from '../../src/actions/errors.ts';
 import {
   preserveSystemPrincipalContextTrust,
@@ -874,6 +875,53 @@ const directWorkloadScope: OperationalScope = {
 const workloadOnlyCarrier = {
   accessActor: workloadActorDeclaration({ subject: 'workload' }),
 } satisfies GateCarrier;
+
+it.effect('a delegated prerequisite narrows the Action without supplying company authority', () =>
+  Effect.gen(function* prerequisiteScope() {
+    const legalEntityId = LegalEntityIdSchema.make(uid(60));
+    const entrypointKey = 'finance.invoice.void';
+    const scope = trustVerifiedGatewayPrincipalContext(
+      { ...directWorkloadScope, authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID, legalEntityId },
+      REVISION,
+      {
+        assertion: Redacted.make('admitted'),
+        audience: 'finance-billing',
+        prerequisiteRoute: {
+          legalEntityId,
+          operations: [{ entrypointKey, schemaVersion: '1' }],
+          principalId: workloadPrincipal,
+          routeCode: 'group',
+          routeId: uid(41),
+          routeKey: 'groupIntake',
+          routeRevision: '1',
+          sourceRouteId: uid(42),
+          sourceRouteRevision: '1',
+          tenantId: tenant,
+        },
+      },
+      callerOf('commerce-order'),
+    );
+    const input = (key: string, schemaVersion: string): GateInput => ({
+      carrier: { ...workloadOnlyCarrier, entrypoint: { entrypointKey: key }, schemaVersion },
+      legalEntityScope: 'required',
+      now,
+      scope,
+    });
+    const registered = harness({
+      kinds: kindSource('integration'),
+      workloads: workloadRegistry([storefront], workloadPrincipal, [legalEntityId]),
+    });
+    const exact = input(entrypointKey, '1');
+    const wrong = input('finance.invoice.other', '1');
+    expect((yield* registered.gate.decide(exact)).outcome).toBe('ALLOWED');
+    expect((yield* registered.gate.decide(wrong)).outcome).toBe('DENIED');
+    expect(
+      (yield* registered.gate.decideMany([exact, wrong, input(entrypointKey, '2')])).map(({ outcome }) => outcome),
+    ).toEqual(['ALLOWED', 'DENIED', 'DENIED']);
+    const unregistered = harness({ kinds: kindSource('integration'), workloads: workloadRegistry([storefront]) });
+    expect((yield* unregistered.gate.decide(exact)).outcome).toBe('DENIED');
+  }),
+);
 
 it.effect('admits an exclusive module workload by its active binding, with no human grant or identity admission', () =>
   Effect.gen(function* exclusiveWorkload() {

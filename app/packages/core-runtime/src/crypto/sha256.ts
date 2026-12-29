@@ -1,6 +1,8 @@
 import { Effect, PlatformError, Schema } from 'effect';
 import type { Duration } from 'effect';
 
+export { computeCanonicalValueHash } from '../actions/canonical-value-hash.ts';
+
 /** Host rejections can echo the input. Keep only the operation, never the original error or its cause. */
 const unsupported = Schema.is(Schema.Struct({ name: Schema.Literal('NotSupportedError') }));
 const unavailable = (cause: unknown) =>

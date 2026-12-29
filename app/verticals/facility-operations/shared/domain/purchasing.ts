@@ -114,7 +114,7 @@ export const StockMovementSchema = Schema.Struct({
   quantity: Schema.Int,
   reason: TextSchema(500),
   refs: Schema.Array(StockRefSchema),
-  serialNumbers: Schema.optionalKey(Schema.Array(SerialNumberSchema)),
+  serialNumbers: SerialNumberSchema.pipe(Schema.Array, Schema.optionalKey),
   warehouseId: StockWarehouseIdSchema,
 });
 export type StockMovement = typeof StockMovementSchema.Type;
@@ -182,7 +182,7 @@ export const DeliveryLineSchema = Schema.Struct({
   batch: Schema.optionalKey(BatchSchema),
   lineId: PurchaseLineIdSchema,
   quantity: QuantitySchema,
-  serialNumbers: Schema.optionalKey(Schema.Array(SerialNumberSchema)),
+  serialNumbers: SerialNumberSchema.pipe(Schema.Array, Schema.optionalKey),
 });
 
 export const PurchaseDeliverySchema = Schema.Struct({
@@ -362,8 +362,8 @@ export const PurchasingStateSchema = Schema.Struct({
   orders: Schema.Array(PurchaseOrderSchema),
   plannedIssues: Schema.Array(StockPlannedIssueSchema),
   quotes: Schema.Array(SupplierQuoteSchema),
-  salesOrders: Schema.optionalKey(Schema.Array(SalesOrderSchema)),
-  salesQuotes: Schema.optionalKey(Schema.Array(SalesQuoteSchema)),
+  salesOrders: SalesOrderSchema.pipe(Schema.Array, Schema.optionalKey),
+  salesQuotes: SalesQuoteSchema.pipe(Schema.Array, Schema.optionalKey),
   suppliers: Schema.Array(SupplierSchema),
   warehouses: Schema.Array(StockWarehouseSchema),
 });

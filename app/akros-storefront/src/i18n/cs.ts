@@ -437,11 +437,12 @@ export const cs = {
   auth: {
     accountUnavailable: "Účet je dočasně nedostupný.",
     alreadyRegistered: "Již jste registrováni?",
+    b2bLabel: "Registruji se jako firma (B2B)",
     backToLogin: "Zpět na přihlášení",
     benefits: {
       discounts: {
-        text: "Speciální partnerské ceny pro stálé odběratele a stavební firmy.",
-        title: "Individuální slevové akce",
+        text: "Při registraci na firmu uložíme název firmy, IČO a volitelně DIČ.",
+        title: "Firemní nákup (B2B)",
       },
       faster: {
         text: "Uložené fakturační a dodací adresy pro bleskové dokončení objednávek.",
@@ -456,11 +457,15 @@ export const cs = {
         title: "Seznam přání",
       },
     },
-    benefitsTitle: "Velkoobchodní výhody",
+    benefitsTitle: "Výhody zákaznického účtu",
+    companyName: "Název firmy",
+    companyRequired: "Vyplňte název firmy.",
     consent: "Souhlasím s obchodními podmínkami a zásadami zpracování osobních údajů",
     create: "Vytvořit účet",
     createAccountLink: "Vytvořte si ho zde",
     creating: "Vytvářím účet…",
+    dic: "DIČ (nepovinné)",
+    dicInvalid: "DIČ musí mít tvar CZ a 8 až 10 číslic.",
     email: "E-mailová adresa",
     enrollment: {
       admitted: "Účet je připraven.",
@@ -485,6 +490,9 @@ export const cs = {
     },
     firstName: "Jméno",
     forgotPassword: "Zapomněli jste heslo?",
+    ico: "IČO",
+    icoInvalid: "IČO musí mít 8 číslic.",
+    icoRequired: "Vyplňte IČO.",
     lastName: "Příjmení",
     loggingIn: "Přihlašuji…",
     logIn: "Přihlásit se",
@@ -519,7 +527,7 @@ export const cs = {
     registrationFailed: "Registrace se nepodařila.",
     registrationHeading: "Registrace nového zákazníka",
     registrationIntro:
-      "Vytvořte si profesionální účet a získejte okamžitý přístup k velkoobchodním výhodám.",
+      "Vytvořte si zákaznický účet. Pokud nakupujete na firmu, zaškrtněte B2B registraci a doplňte název firmy a IČO.",
     registrationNotAccepted: "Registrace nebyla přijata.",
     registrationTitle: "Registrace",
     rememberMe: "Zapamatovat si mě",
@@ -564,6 +572,8 @@ export const cs = {
       verifyFailed: "Cenu a sklad nyní nelze ověřit v OntOS. Zboží nebylo přidáno.",
     },
     availability: "Dostupnost",
+    backorder: (available: string, missing: string, unit: string) =>
+      `${available} ${unit} skladem, ${missing} ${unit} na objednání. Cena se může změnit do odeslání objednávky.`,
     backToShop: "Zpět do obchodu",
     chooseDelivery: "Vybrat dopravu a platbu",
     decrementQuantityOf: (label: string) => `Snížit množství: ${label}`,
@@ -649,6 +659,7 @@ export const cs = {
       openCart: "Přejít do košíku",
       title: "Náhled nákupního košíku",
     },
+    orderLimit: (quantity: string, unit: string) => `Lze objednat nejvýše ${quantity} ${unit}.`,
     price: "Cena",
     priceCheckNote: "Aktuální cenu ověří košík",
     product: "Produkt",
@@ -747,6 +758,8 @@ export const cs = {
       company: "Firma (volitelné)",
       companyId: "IČ (volitelné)",
       companyIdValue: (value: string) => `IČ: ${value}`,
+      cuttingHelp:
+        "Uveďte počet a délku dílů. Požadavek nemění cenu objednávky. Všechny poznámky včetně označení položek mohou mít dohromady nejvýše 1 000 znaků.",
       deliveryAddress: "Dodací adresa",
       differentDelivery: "Zboží chci doručit na jinou adresu než fakturační",
       edit: "Změnit",
@@ -791,9 +804,16 @@ export const cs = {
         "U platby kartou budete přesměrováni do platební brány; platební údaje zadáváte pouze tam.",
       paymentNote: "Zvolený způsob platby se uloží k objednávce.",
       paymentTitle: "Platba",
+      pickupBranchLabel: "Pobočka pro osobní odběr",
+      pickupBranchNote:
+        "Při přesunu zboží z jiné pobočky může příprava trvat o 1–2 dny déle. Vyčkejte na výzvu k vyzvednutí. Na pobočce můžete zaplatit hotově nebo kartou na terminálu.",
       pickupLocations: "Osobní odběr je možný v těchto prodejnách:",
       priceNote: "Cena podle aktuálního ceníku OntOS",
       retry: retryLabel,
+      shipTogether: "Odeslat objednávku najednou",
+      shipTogetherNote:
+        "Po zrušení zaškrtnutí může AKROS objednávku rozdělit bez dalšího souhlasu. Případné další dopravné s vámi dohodneme individuálně.",
+      splitAllowed: "Částečné dodání povoleno",
       title: "Doprava",
     },
     demoNotice:
@@ -805,6 +825,8 @@ export const cs = {
         CONFIRMED: "Objednávka se zpracovává",
         DELIVERED: "Objednávka dokončena",
         ORDER_CREATED: "Potvrzení přijetí objednávky",
+        PAYMENT_CONFIRMED: "Platba potvrzena",
+        PAYMENT_PENDING: "Čekáme na platbu",
         SHIPPED: shippedStatus,
       },
       loading: "Ověřuji odeslání potvrzovacího e-mailu…",
@@ -834,6 +856,8 @@ export const cs = {
       methodsNoLongerOffered:
         "Zvolenou dopravu nebo platbu už OntOS nenabízí. Vyberte ji prosím znovu.",
       methodsUnavailable: "Možnosti dopravy a platby nyní nelze ověřit v OntOS.",
+      minimumGoods:
+        "Hodnota zboží po slevách musí být alespoň 50,00 Kč bez DPH. Přidejte zboží. Doprava ani dobírka se nezapočítávají.",
       notOfferedInMarket:
         "Některé zboží není v nabídce tohoto trhu. Odeberte ho z košíku a objednávku odešlete znovu.",
       notPlaced:
@@ -1023,6 +1047,7 @@ export const cs = {
       note: (max: number) => `Poznámka může mít nejvýše ${max} znaků.`,
       paymentRequired: "Vyberte způsob platby z nabídky OntOS.",
       phone: "Zadejte platné telefonní číslo.",
+      pickupBranchRequired: "Vyberte pobočku pro osobní odběr.",
       postalCode: (example: string) =>
         example === "" ? "Zadejte platné PSČ." : `Zadejte PSČ ve tvaru ${example}.`,
       required: "Vyplňte toto pole.",
@@ -1296,6 +1321,7 @@ export const cs = {
     excludingVat: "bez DPH",
     from: "od",
     imageNumber: (index: number) => `obrázek ${index}`,
+    includingVat: "s DPH",
     incrementPackages: "Zvýšit počet balení",
     incrementQuantity: "Zvýšit množství",
     length: "Délka (mm)",
@@ -1308,12 +1334,16 @@ export const cs = {
     noValidPrice: "OntOS pro tuto položku nevrátil platnou cenu.",
     noVariantsForFilters: "Pro zadané filtry nebyla nalezena varianta.",
     oneVariant: "Jedna varianta",
+    onOrder: "Na objednání",
     orderIncrement: (quantity: string, unit: string) => `Odběr po ${quantity} ${unit}`,
     originalPrice: "Původní cena",
     otherActions: "Další akce produktu",
+    packageMismatch: (pack: string, step: string, unit: string) =>
+      `Balení po ${pack} ${unit} neodpovídá kroku ${step} ${unit}. Zkontrolujte počet balení.`,
     packageQuantity: "Počet v balení",
     packageQuantityInvalid: "Zadejte platný počet celých balení podle dostupného skladu.",
     packagesOf: (label: string) => `Počet celých balení ${label}`,
+    partialStock: "Částečně skladem, zbytek na objednání",
     perUnit: "za jednotku",
     price: "Cena",
     priceExcludingVat: "Cena bez DPH",

@@ -2,8 +2,8 @@ import { Schema } from 'effect';
 
 const Uuid = Schema.String.check(Schema.isUUID());
 const PrincipalId = Uuid.pipe(Schema.brand('PrincipalId'));
-const optionalDetail = Schema.optionalKey(Schema.OptionFromNullOr(Schema.String));
-const optionalPrincipal = Schema.optionalKey(Schema.OptionFromNullOr(PrincipalId));
+const optionalDetail = Schema.String.pipe(Schema.OptionFromNullOr, Schema.optionalKey);
+const optionalPrincipal = PrincipalId.pipe(Schema.OptionFromNullOr, Schema.optionalKey);
 
 /** The agent administration audit of the selected company (the only audit the Agents page reads). */
 export const IdentityAdministrationAuditInputSchema = Schema.Struct({
@@ -19,7 +19,7 @@ export const IdentityAdministrationAuditDetailsSchema = Schema.Struct({
   description: optionalDetail,
   displayName: optionalDetail,
   email: optionalDetail,
-  legalEntityId: Schema.optionalKey(Schema.OptionFromNullOr(Uuid.pipe(Schema.brand('LegalEntityId')))),
+  legalEntityId: Uuid.pipe(Schema.brand('LegalEntityId'), Schema.OptionFromNullOr, Schema.optionalKey),
   newRoleKey: optionalDetail,
   newRoleLabel: optionalDetail,
   newStatus: optionalDetail,

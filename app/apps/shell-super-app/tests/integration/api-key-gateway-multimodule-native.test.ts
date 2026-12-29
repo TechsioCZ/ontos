@@ -25,6 +25,7 @@ import { Reactivity } from 'effect/reactivity';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 
 import { createShellRuntimeContract } from '../../../../scripts/ontos-shell-runtime-contract.ts';
+import { PLATFORM_KEY_OWNER } from '../../api/auth/platform-key-owner.ts';
 import { SHELL_DATABASE_IDENTITY_ENROLLMENT } from '../../api/database-identity-enrollment.ts';
 import {
   ApiKeyGatewayNativeFixtureError,
@@ -146,8 +147,14 @@ it.live(
           yield* shell.provisionModuleSource('privacy'),
         ];
         const principals = credentials.map(({ principalId }) => principalId);
-        expect(new Set(principals).size).toBe(3);
+        expect(new Set([...principals, actor.principalId, actor.issuerPrincipalId]).size).toBe(5);
         expect(new Set(credentials.map(({ providerKeyId }) => providerKeyId)).size).toBe(3);
+        // Neither the primary nor an additional relay can borrow the signed-in human's provider identity.
+        expect(PLATFORM_KEY_OWNER.id).not.toBe(shell.providerUserId);
+        for (const { providerKeyId } of credentials) {
+          const owners = yield* admin`select reference_id from auth.apikey where id = ${providerKeyId}`;
+          expect(owners).toEqual([{ reference_id: PLATFORM_KEY_OWNER.id }]);
+        }
         const issue = (apiKey: Redacted.Redacted) =>
           issueApiKeyGatewayContext(
             {

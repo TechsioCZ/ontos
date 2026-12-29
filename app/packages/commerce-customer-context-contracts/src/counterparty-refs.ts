@@ -23,7 +23,11 @@ export const CounterpartyPurchasingProfileViewRefSchema = Schema.Struct({
   tenantId,
 });
 
-/** The published Counterparty Permission catalog (#328). */
+/**
+ * The published Counterparty Permission catalog (#328) as the Storefront API's closed vocabulary names it. The Cart
+ * permission `counterparty.cart.read` (#1933) is deliberately not in it: it is read from the owner record by the
+ * purchase-purpose context, never through a view this vocabulary types.
+ */
 export const CounterpartyPermissionCodeViewSchema = Schema.Literals([
   'counterparty.profile.read',
   'counterparty.purchase.prepare',

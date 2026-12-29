@@ -8,8 +8,8 @@ import type { PublicationOutput } from '../domain/outputs.ts';
  * today, in which version, who may call it, how it states completeness and invalidation, what is still missing and which
  * owner issue carries it. It records what the code declares, never what a runtime proved. A row names Channel
  * Publication as a caller only where the owner's own declaration does; every other row stays `BLOCKED_UPSTREAM` for
- * Channel Publication until the owner delivers. The rendered table in
- * `docs/architecture/CHANNEL_PUBLICATION_GAPS.md` is checked against this data, so the two cannot drift apart.
+ * Channel Publication until the owner delivers. D27 maintains the table in `docs/architecture/CHANNEL_PUBLICATION_GAPS.md` by hand.
+ * The declaration tests do not compare the Markdown.
  */
 
 /**
@@ -81,7 +81,7 @@ export const OWNER_CONTRACT_MATRIX: readonly ContractRow[] = [
     invalidation: 'No exact offer URL contract or corresponding currentness evidence',
     key: 'EXACT_OFFER_ADDRESS',
     missingContract:
-      'The Registry and Storefront must agree on an exact offer URL contract. The current Storefront page explicitly uses quantity one and accepts another quantity through a request header; D27 cannot invent URL parameters',
+      'The reference Storefront takes an anonymous Variant quantity from a header or defaults to one. Neither establishes the full selection from the URL. Registry, D24, D27 and the product owner must agree on supported offers and exact navigation.',
     operation: 'No exact offer URL operation in the current Registry contract',
     outputsBlocked: FEEDS,
     owner: 'STOREFRONT_ADDRESSES',
@@ -135,7 +135,8 @@ export const OWNER_CONTRACT_MATRIX: readonly ContractRow[] = [
     invalidation:
       'The `changes` kind states whether anything it answers from moved since a kept position; it is taken in for the Tenant inside a claimed delivery, and a move revalidates the whole application',
     key: 'CATALOG_OFFERS',
-    missingContract: 'A stable id of a Unit',
+    missingContract:
+      'Stability across Unit code changes is open. Catalog supplies unitId and unitRuleRevision. D27 keys quantity by amount and Unit code. A label change alone preserves identity.',
     operation: 'commerce.catalog.api.catalog-publication-source (POST /reads/catalog-publication-source)',
     outputsBlocked: FEEDS,
     owner: 'CATALOG',
@@ -151,7 +152,7 @@ export const OWNER_CONTRACT_MATRIX: readonly ContractRow[] = [
       '`published-content-set`: `completeness` on the last page of an unchanged, uncut traversal, only for the declared Content scope; for a Storefront context bounded by `nextApplicabilityBoundary`',
     heldCopyAfterFailure: true,
     input:
-      'Published Content per use and language (Tenant, Channel or Storefront scope); the feed description an application approved for a Variant (use `product-feed-description`, Storefront scope)',
+      'Published Content by use, scope and language, including `product-feed-description` for a standalone Variant in a Storefront. Wording approval remains open under #2368.',
     invalidation:
       '`content-changes` feed after a kept position (selection, publication, reference-binding, external-domain changes), taken in per scope inside a claimed delivery; four outbox topics exist and none is delivered to Channel Publication',
     key: 'CONTENT',
@@ -176,7 +177,7 @@ export const OWNER_CONTRACT_MATRIX: readonly ContractRow[] = [
       'The `changes` kind states whether a rule was written, started or ended since a kept position; it is taken in for the Tenant inside a claimed delivery, and a move revalidates the whole application',
     key: 'DISCLOSURE',
     missingContract:
-      'Acceptance of the Proposed ADR-0038 amendment for public B2B disclosure; a batch over many addresses (a sitemap asks address by address)',
+      'Public B2B scope and joint acceptance remain open. D27 deduplicates Products in batches of up to 50 and falls back to individual reads. It asks for one Category at a time.',
     operation: 'commerce.assortment.api.publication-disclosure (POST /reads/publication-disclosure)',
     outputsBlocked: ALL,
     owner: 'ASSORTMENT',
@@ -286,7 +287,7 @@ export const OWNER_CONTRACT_MATRIX: readonly ContractRow[] = [
     invalidation: 'None: no change signal, so a new or ended rule shows at the next build',
     key: 'RETENTION_RULES',
     missingContract:
-      'Rule versions the Controller and Retention Rule Authority approved (operator data), and for a sitemap the record Controller the operator states per Tenant; without them no output is built',
+      'Identify the Controller and approved rule versions per category for the Tenant and output. Missing coverage of a POSSIBLE_REFERENCE category blocks an otherwise built output. Withdrawal remains possible.',
     operation: 'privacy.core.api.retention-classification (POST /reads/retention-classification)',
     outputsBlocked: ALL,
     owner: 'PRIVACY',

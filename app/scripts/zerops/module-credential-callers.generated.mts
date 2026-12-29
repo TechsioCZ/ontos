@@ -27,5 +27,7 @@ export const DECLARED_DELEGATED_CALLERS: readonly string[] = Object.freeze([
   'payment-term-catalog',
   'pricing',
   'privacy',
+  'promotion',
   'symmy-integration',
+  'tax',
 ]);

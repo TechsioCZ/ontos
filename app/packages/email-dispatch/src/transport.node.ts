@@ -61,13 +61,12 @@ export const emailTransport = Effect.gen(function* nodeEmailTransport(): Effect.
         ? { configured: true, label: 'Cloudflare Email Service API' }
         : { configured: false, label: null },
       providerLayer: (from: string) =>
-        Layer.effect(
-          EmailDeliveryService,
-          Layer.build(FetchHttpClient.layer).pipe(
-            Effect.flatMap((context) =>
-              makeCloudflareEmailDelivery({ ...cloudflareApi, from }).pipe(Effect.provideContext(context)),
-            ),
+        FetchHttpClient.layer.pipe(
+          Layer.build,
+          Effect.flatMap((context) =>
+            makeCloudflareEmailDelivery({ ...cloudflareApi, from }).pipe(Effect.provideContext(context)),
           ),
+          Layer.effect(EmailDeliveryService),
         ),
       testSinkLayer,
     };

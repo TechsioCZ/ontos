@@ -635,10 +635,20 @@ const snapshotConfiguration = Effect.fn('qualityAudit.snapshotConfiguration')(fu
 
 const verifyFallowCounts = (results: readonly AuditResult[]) => {
   const discovery = results.find((result) => result.name === FALLOW_FILES);
-  const health = results.find((result) => result.name === FALLOW_HEALTH);
-  return discovery?.status === 'reported' && health?.status === 'reported' && discovery.files !== health.files
-    ? Effect.fail(failure('Fallow discovery and complexity coverage disagree'))
-    : Effect.void;
+  if (discovery?.status === 'reported') {
+    const health = results.find((result) => result.name === FALLOW_HEALTH);
+    if (health?.status === 'reported' && discovery.files !== health.files) {
+      return Effect.fail(failure('Fallow discovery and complexity coverage disagree'));
+    }
+    if (
+      results.some(
+        ({ coverage }) => coverage.discoveredFiles !== undefined && coverage.discoveredFiles !== discovery.files,
+      )
+    ) {
+      return Effect.fail(failure('Fallow discovery banner and file list disagree'));
+    }
+  }
+  return Effect.void;
 };
 
 const isAsset = (file: string) => file.endsWith('.css') || file.endsWith('.html');
@@ -718,6 +728,31 @@ const reconcileCoverage = Effect.fn('qualityAudit.reconcileCoverage')(function* 
   return yield* reconcileFallowCoverage(directory, files, results, expectedWorkspaces);
 });
 
+// Fallow 3.22 lists the largest sources at WARN level on large workspaces. Keep that line
+// visible and check its file count against `list --files`. No second line or other warning qualifies.
+const discoveryLine =
+  /^(?:\d+\.\d+s +)WARN fallow: discovered (?<count>[1-9]\d*) files; largest: (?<listing>.+)\. If analysis stalls or runs out of memory, exclude large generated files via ignorePatterns or --max-file-size\.$/u;
+const discoverySize = (text: string) => {
+  const groups = discoveryLine.exec(text)?.groups;
+  const files = groups?.['listing']?.split(', ');
+  return files?.length === 6 &&
+    /^and [1-9]\d* more$/u.test(files[5] ?? '') &&
+    files.slice(0, 5).every((file) => /^[\w./@-]+ \(\d+\.\d MB\)$/u.test(file))
+    ? Number(groups?.['count'])
+    : undefined;
+};
+
+export const readAnalyzerBanner = (step: AuditStep, stderr: string) => {
+  const message = stderr.trim();
+  if (!message || (step.name === 'jscpd' && message === `Using config from ${step.args[1]}`)) {
+    return Effect.succeed(null);
+  }
+  const count = step.tool === 'fallow' && step.name !== FALLOW_FILES ? discoverySize(message) : undefined;
+  return count === undefined
+    ? Effect.fail(failure('Analyzer emitted diagnostics; inspect stderr.txt before trusting coverage'))
+    : Console.warn(message).pipe(Effect.as(count));
+};
+
 const executeStep = Effect.fn('qualityAudit.executeStep')(function* executeStepEffect(
   root: string,
   directory: string,
@@ -795,10 +830,7 @@ const executeStep = Effect.fn('qualityAudit.executeStep')(function* executeStepE
     if (exitCode !== 0) {
       return yield* failure(`Analyzer exited ${exitCode}; inspect stdout.txt and stderr.txt`);
     }
-    const stderr = yield* fs.readFileString(stderrPath);
-    if (stderr.trim().length > 0 && !(step.name === 'jscpd' && stderr.trim() === `Using config from ${step.args[1]}`)) {
-      return yield* failure('Analyzer emitted diagnostics; inspect stderr.txt before trusting coverage');
-    }
+    const discoveredFiles = yield* readAnalyzerBanner(step, yield* fs.readFileString(stderrPath));
     const reportPath = step.report ?? stdoutPath;
     const report = yield* fs.readFileString(reportPath);
     yield* fs.writeFileString(path.join(directory, step.name === 'knip' ? 'report.ndjson' : 'report.json'), report);
@@ -815,7 +847,13 @@ const executeStep = Effect.fn('qualityAudit.executeStep')(function* executeStepE
         findings: validated.findings - imports.length,
       };
     }
-    return step.name === 'knip' ? yield* evaluateKnip(report, directory) : yield* validateReport(step.name, report);
+    if (step.name === 'knip') {
+      return yield* evaluateKnip(report, directory);
+    }
+    const validated = yield* validateReport(step.name, report);
+    return discoveredFiles === null
+      ? validated
+      : { ...validated, coverage: { ...validated.coverage, discoveredFiles } };
   }).pipe(Effect.result);
   if (Result.isFailure(evaluated)) {
     const diagnostic = String(evaluated.failure);

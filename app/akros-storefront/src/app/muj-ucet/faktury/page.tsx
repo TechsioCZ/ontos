@@ -1,3 +1,4 @@
+import { orderDocumentCopy } from "@/features/account/order-document-copy";
 import { AccountShell } from "@/components/account-shell";
 import StoreLink from "@/components/store-link";
 import { AccountHeading } from "@/features/account/account-content";
@@ -14,13 +15,15 @@ export const generateMetadata = async () => {
 };
 
 const InvoicesPage = async ({ searchParams }: { searchParams: Promise<{ page?: string }> }) => {
-  const [customer, params, { account }, { formatLocale }] = await Promise.all([
+  const [customer, params, dictionary, { formatLocale }] = await Promise.all([
     requireCustomerAccount(),
     searchParams,
     getDictionary(),
     getActiveMarket(),
   ]);
   const { invoices, page, pages } = await readCustomerInvoices(customer, Number(params.page));
+  const { account } = dictionary;
+  const copy = orderDocumentCopy(dictionary);
   const title = account.shell.invoices;
   return (
     <AccountShell active="invoices">
@@ -36,7 +39,7 @@ const InvoicesPage = async ({ searchParams }: { searchParams: Promise<{ page?: s
             >
               <div>
                 <OrderDocument
-                  copy={account.orderDetail}
+                  copy={copy}
                   document={document}
                   locale={formatLocale}
                   money={orderMoney(order)}

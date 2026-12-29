@@ -15,6 +15,16 @@ const shopCompany = company('ONTOS_SHOP_STOREFRONT_LEGAL_ENTITY_ID', AKROS_LEGAL
 const akrosCompany = company('ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID', AKROS_PLAYGROUND_LEGAL_ENTITY_ID);
 const n1Origin = Config.String('ONTOS_N1_STOREFRONT_ORIGIN').pipe(Effect.orElseSucceed(() => ''));
 
+/** The admitted company selects the shop. The local demo also exports ŠroubShop under the historical AKROS key. */
+export const storefrontKindOf = Effect.fn('Merchandise.storefrontKindOf')(function* storefrontKindOf(
+  legalEntityId: string,
+) {
+  if (legalEntityId === (yield* shopCompany)) {
+    return 'sroubshop' as const;
+  }
+  return legalEntityId === (yield* akrosCompany) ? ('akros' as const) : ('other' as const);
+});
+
 const storefront = (storefrontAppId: string, origin: string | undefined) => {
   const url = URL.parse(origin ?? '');
   return url !== null && (url.protocol === 'https:' || url.protocol === 'http:')
@@ -27,11 +37,11 @@ export const productStorefrontOf = Effect.fn('Merchandise.productStorefrontOf')(
   legalEntityId: string,
   origins: { readonly akros: string | undefined; readonly shop: string | undefined },
 ) {
-  // The local demo also exports the ŠroubShop fixture under the historical AKROS key.
-  if (legalEntityId === (yield* shopCompany)) {
+  const kind = yield* storefrontKindOf(legalEntityId);
+  if (kind === 'sroubshop') {
     return storefront('sroubshop-storefront', origins.shop);
   }
-  if (legalEntityId === (yield* akrosCompany)) {
+  if (kind === 'akros') {
     return storefront('akros-storefront', origins.akros);
   }
   return legalEntityId === ESHOP_LEGAL_ENTITY_ID ? undefined : storefront('n1-storefront', yield* n1Origin);

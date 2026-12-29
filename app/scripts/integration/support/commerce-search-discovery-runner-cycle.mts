@@ -370,6 +370,23 @@ export const runDiscoveryEnrollments = (
   );
 };
 
+/** One worker drains both seed requests. Each lane still needs its own settled request and serving revision. */
+export const runDiscoveryEnrollmentPair = Effect.fnUntraced(function* runEnrollmentPair(
+  first: DiscoveryRunnerInput,
+  second: DiscoveryDeliveryInput,
+  wake: OutboxWakeService,
+) {
+  if (!matchesCatalog(second)) {
+    return yield* Effect.fail(new Error('Discovery runner Catalog basis does not belong to this tenant and language'));
+  }
+  return yield* runCycle(first, (watermark, waitMs) =>
+    Effect.all(
+      [observePublication(first, watermark, waitMs, wake), observePublication(second, watermark, waitMs, wake)],
+      { concurrency: 2 },
+    ),
+  );
+});
+
 interface NoticeObservation {
   readonly awaited: number;
   readonly settled_at: string;

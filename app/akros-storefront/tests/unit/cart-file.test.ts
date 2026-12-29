@@ -61,6 +61,17 @@ describe("cart CSV export", () => {
 });
 
 describe("cart CSV import", () => {
+  it("keeps header-like SKUs and isolates quantities outside the import contract", () => {
+    expect(parseCsv("SKU-001;0,25\n00012;0.0000001\n00012;1,75")).toStrictEqual({
+      invalid: [{ code: "00012", row: 2 }],
+      rows: [
+        { code: "SKU-001", quantity: 0.25, row: 1 },
+        { code: "00012", quantity: 1.75, row: 3 },
+      ],
+      truncated: false,
+    });
+  });
+
   it("reads headerless comma files with LF and quoted cells", () => {
     expect(parseCsv('A1,10\n"B,2","1 000"\n\nC3,x\n,5\n').rows).toStrictEqual([
       { code: "A1", quantity: 10, row: 1 },

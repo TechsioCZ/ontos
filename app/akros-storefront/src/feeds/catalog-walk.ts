@@ -1,6 +1,8 @@
 import "server-only";
 import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
+import { Schema } from "effect";
+import { getBrandId } from "@/brand/market-policy";
 import { dictionaryFor } from "@/i18n";
 import type { StoreCurrency } from "@/lib/format";
 import { getProductDescriptionParagraphs } from "@/lib/product-description";
@@ -9,7 +11,7 @@ import { readCatalog } from "@/ontos/catalog-server";
 import type { CatalogCategory, CatalogProduct, CatalogProductVariant } from "@/ontos/catalog-types";
 import { isImagePlaceholder } from "@/ontos/media-path";
 import { storefrontRuntime } from "@/ontos/runtime";
-import { plainText } from "./feed-format";
+import { amount, plainText } from "./feed-format";
 
 /** The market a feed is built for (resolved through market.ts from the path segment). */
 export interface FeedMarket {
@@ -35,7 +37,7 @@ export interface FeedItem {
   inStock: boolean;
   /** Internal Czech page path with query (`/produkt/<slug>?variantDetail=<id>`); localize with `localizeHref`. */
   path: string;
-  /** Price with VAT in minor units of `currency`. */
+  /** Price with VAT for the first orderable quantity, in minor units of `currency`. */
   priceMinor: number;
   productName: string;
   sku: string;
@@ -144,12 +146,24 @@ type SharedFields = Pick<
   "brand" | "categoryTrail" | "currency" | "description" | "productName"
 >;
 
-/** Where the catalogue has no prose, describe the actual unit of sale shown on the detail page. */
+/** Quote the smallest purchasable lot, keeping the gross unit price visible before channel truncation. */
 const saleDescription = (locale: string) => {
-  const { minimumOrder } = dictionaryFor(locale).product;
-  const quantity = new Intl.NumberFormat(locale);
-  return (name: string, offer: CatalogProduct | CatalogProductVariant) =>
-    `${name}. ${minimumOrder}: ${quantity.format(offer.minimumQuantity)} ${offer.unit}.`;
+  const { minimumOrder, onOrder } = dictionaryFor(locale).product;
+  const quantity = new Intl.NumberFormat(locale, { maximumFractionDigits: 6 });
+  const backorders = getBrandId() === "akros";
+  return (offer: CatalogProduct | CatalogProductVariant, currency: StoreCurrency, copy: string) => {
+    const { minimumQuantity, priceMinor, sku, unit } = offer;
+    const inStock = offer.stockCount >= minimumQuantity;
+    const terms = `${minimumOrder}: ${quantity.format(minimumQuantity)} ${unit}.`;
+    const unitPrice = `${amount({ currency, priceMinor })} ${currency}/${unit}.`;
+    return {
+      description: [sku, unitPrice, terms, !inStock && backorders ? onOrder : "", copy]
+        .filter(Boolean)
+        .join(" "),
+      inStock,
+      priceMinor: Math.round(priceMinor * minimumQuantity),
+    };
+  };
 };
 
 type DescribeSale = ReturnType<typeof saleDescription>;
@@ -161,16 +175,15 @@ const variantItem = (
   describe: DescribeSale,
 ): FeedItem => ({
   ...shared,
-  description:
-    plainText(variant.description) ??
-    shared.description ??
-    describe(filled(variant.label) ?? product.name, variant),
+  ...describe(
+    variant,
+    shared.currency,
+    plainText(variant.description) ?? shared.description ?? filled(variant.label) ?? product.name,
+  ),
   groupId: product.id,
   id: variant.id,
   imageSrc: realImage(variant.imageSrc) ?? realImage(product.imageSrc),
-  inStock: variant.stockCount > 0,
   path: variantPath(product, variant),
-  priceMinor: variant.priceMinor,
   sku: variant.sku,
   stockCount: variant.stockCount,
   title:
@@ -203,12 +216,10 @@ const feedItemsOf = (
       ? [
           {
             ...shared,
-            description: description ?? describe(product.name, product),
+            ...describe(product, product.currency, description ?? product.name),
             id: product.id,
             imageSrc: realImage(product.imageSrc),
-            inStock: product.stockCount > 0,
             path: productPath(product),
-            priceMinor: product.priceMinor,
             sku: product.sku,
             stockCount: product.stockCount,
             title: product.name,
@@ -278,6 +289,28 @@ export const eachCardPage = async (
   });
 };
 
+/** The shared projection drops inactive variants but does not carry publication flags. */
+const unpublished = Schema.is(
+  Schema.Struct({ id: Schema.String, published: Schema.Literal(false) }),
+);
+const withVariants = Schema.is(Schema.Struct({ variantRecords: Schema.Array(Schema.Unknown) }));
+const hiddenVariants = (page: Schema.JsonObject) => {
+  const hidden = new Set<string>();
+  if (Array.isArray(page.products)) {
+    const products: readonly unknown[] = page.products;
+    for (const product of products) {
+      if (withVariants(product)) {
+        for (const variant of product.variantRecords) {
+          if (unpublished(variant)) {
+            hidden.add(variant.id);
+          }
+        }
+      }
+    }
+  }
+  return hidden;
+};
+
 /**
  * Every sellable offer of the market, handed to `emit` page by page (never the whole catalogue at once). Each owner
  * read answers products up to the variant budget with the offset of the next page, so the walk reads on from there:
@@ -307,6 +340,7 @@ export const walkCatalog = async (
           ),
       );
     const read = projectProducts(page, locale);
+    const hidden = hiddenVariants(page);
     const next = read.nextOffset;
     // A lost cursor must fail the build, not publish and cache a partial catalogue for an hour.
     if (
@@ -322,7 +356,7 @@ export const walkCatalog = async (
     const fresh: FeedItem[] = [];
     for (const product of read.products) {
       for (const item of feedItemsOf(product, trailOf, describe)) {
-        if (!seen.has(item.id)) {
+        if (!seen.has(item.id) && !hidden.has(item.id)) {
           seen.add(item.id);
           fresh.push(item);
         }

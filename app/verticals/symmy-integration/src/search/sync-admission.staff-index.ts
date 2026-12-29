@@ -159,15 +159,12 @@ const staffIndexCodes = (
 const syncAdmissionStaffIndexUpsert = (entry: SyncAdmissionStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
   return Effect.map(
-    Effect.map(
-      Effect.all(
-        [
-          staffIndexCodes('admission-id', fields.admissionId, entry.resourceId, version),
-          staffIndexCodes('partner', fields.partner, entry.resourceId, version),
-        ],
-        { concurrency: 1 },
-      ),
-      (kinds) => kinds.flat(),
+    Effect.all(
+      [
+        staffIndexCodes('admission-id', fields.admissionId, entry.resourceId, version),
+        staffIndexCodes('partner', fields.partner, entry.resourceId, version),
+      ],
+      { concurrency: 1 },
     ),
     (codes): StaffIndexUpsert => {
       const listAccessBase = {
@@ -182,7 +179,7 @@ const syncAdmissionStaffIndexUpsert = (entry: SyncAdmissionStaffIndexEntry) => {
         kind: 'upsert',
         resourceId: entry.resourceId,
         structured: {
-          codes,
+          codes: codes.flat(),
           facets: [],
           fields: [
             ...staffIndexTexts('title', [['reference', staffIndexField(fields, 'reference')]], version),

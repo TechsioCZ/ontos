@@ -34,7 +34,7 @@ export const UpdateEmployeeActionForbiddenProblemSchema = makeProblemDetailsSche
       'workforce_permission_denied',
       'workforce_scope_mismatch',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const UpdateEmployeeActionNotFoundProblemSchema = makeProblemDetailsSchema(

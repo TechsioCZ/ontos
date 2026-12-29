@@ -557,6 +557,25 @@ it.effect('keeps a refused replay refused whatever the post-attempt hook answers
   }),
 );
 
+const makeRecoveryWindowHarness = Effect.fn(function* recoveryWindowHarness(action: AnyActionRegistration) {
+  const ownerRegistration = fixtureOwner(action);
+  // The harness's own composition observation is valid for an hour; this proof moves the clock a week, so the
+  // composition is observed again at every load, as the live source does.
+  const observeComposition = makeOwnerApplicationCompositionFixture({ ownerRegistration });
+  const { expectedDeployment } = yield* observeComposition;
+  return yield* makeActionTestHarness({
+    actionPermission: 'allowed',
+    applicationComposition: makeActiveApplicationCompositionService(
+      observeComposition.pipe(
+        Effect.map(({ snapshot }) => snapshot),
+        Effect.orDie,
+      ),
+    ),
+    expectedDeployment,
+    ownerRegistration,
+  });
+});
+
 it.effect('answers a saved reply inside the recovery window and withholds it after', () =>
   Effect.gen(function* recoveryWindow() {
     const day = 24 * 60 * 60 * 1000;
@@ -564,22 +583,7 @@ it.effect('answers a saved reply inside the recovery window and withholds it aft
     yield* TestClock.setTime(committedAt);
     const probe: CounterProbe = { handlerRuns: 0, policyRuns: 0 };
     const action = counterAction(probe);
-    const ownerRegistration = fixtureOwner(action);
-    // The harness's own composition observation is valid for an hour; this proof moves the clock a week, so the
-    // composition is observed again at every load, as the live source does.
-    const observeComposition = makeOwnerApplicationCompositionFixture({ ownerRegistration });
-    const { expectedDeployment } = yield* observeComposition;
-    const harness = yield* makeActionTestHarness({
-      actionPermission: 'allowed',
-      applicationComposition: makeActiveApplicationCompositionService(
-        observeComposition.pipe(
-          Effect.map(({ snapshot }) => snapshot),
-          Effect.orDie,
-        ),
-      ),
-      expectedDeployment,
-      ownerRegistration,
-    });
+    const harness = yield* makeRecoveryWindowHarness(action);
 
     const inside = yield* harness.runtime.runAction(request(action, { idempotencyKey: 'inside-window' }));
     const outside = yield* harness.runtime.runAction(request(action, { idempotencyKey: 'outside-window' }));
@@ -596,6 +600,32 @@ it.effect('answers a saved reply inside the recovery window and withholds it aft
     expect(probe.handlerRuns).toBe(2);
     expect(harness.snapshot().committed).toHaveLength(2);
   }),
+);
+
+it.effect(
+  'answers the saved reply exactly seven days after the commit and withholds it one millisecond later (#1973)',
+  () =>
+    Effect.gen(function* recoveryWindowBoundary() {
+      const day = 24 * 60 * 60 * 1000;
+      const committedAt = Date.UTC(2026, 10, 1, 12, 0);
+      yield* TestClock.setTime(committedAt);
+      const probe: CounterProbe = { handlerRuns: 0, policyRuns: 0 };
+      const action = counterAction(probe);
+      const harness = yield* makeRecoveryWindowHarness(action);
+
+      const original = yield* harness.runtime.runAction(request(action, { idempotencyKey: 'boundary-window' }));
+      yield* TestClock.setTime(committedAt + 7 * day);
+      const atBoundary = yield* harness.runtime.runAction(request(action, { idempotencyKey: 'boundary-window' }));
+      yield* TestClock.setTime(committedAt + 7 * day + 1);
+      const afterBoundary = yield* harness.runtime
+        .runAction(request(action, { idempotencyKey: 'boundary-window' }))
+        .pipe(Effect.flip);
+
+      expect(atBoundary).toEqual(original);
+      expect(Predicate.isTagged(afterBoundary, 'ActionAlreadyCommitted')).toBe(true);
+      expect(probe.handlerRuns).toBe(1);
+      expect(harness.snapshot().committed).toHaveLength(1);
+    }),
 );
 
 it.effect('measures the recovery window with the clock that stamped the commit, whatever PostgreSQL time says', () =>

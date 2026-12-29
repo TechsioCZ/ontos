@@ -2,6 +2,8 @@
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
 import { CoreSearchResourceRefSchema } from '@app/core-runtime';
+import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
+import { PricingQuotationBindingSchema } from '@app/pricing-contracts/domain/quotation';
 import { PricingCommitmentConfirmationBindingSchema } from '@app/pricing-contracts/domain/commitment-confirmation';
 import {
   OrderBuyerPrincipalIdSchema,
@@ -23,16 +25,49 @@ const approvedResponse = Schema.Struct({
   tenantId: OrderTenantIdSchema,
   validUntil: Schema.DateTimeUtcFromString,
 });
+const samePurchase = Schema.toEquivalence(PricingQuotationBindingSchema);
+
+export const matchesGuestCurrentPurchase = (
+  purchase: typeof PricingQuotationBindingSchema.Type,
+  { decision, subject }: typeof CurrentPricingDecisionRequestSchema.Type,
+) => {
+  const { contextRef, contextRevision } = decision.purchasingContext;
+  return (
+    subject.kind === 'GUEST' &&
+    purchase.subject.kind === 'GUEST' &&
+    decision.lines.every(({ catalog }) => catalog.unitRef.resourceType === 'commerce.catalog.product-unit') &&
+    samePurchase(purchase, {
+      candidateRef: purchase.candidateRef,
+      commercialScope: decision.commercialScope,
+      currencyCode: decision.currencyCode,
+      lines: decision.lines.map(({ catalog, occurrenceId }) => ({
+        occurrenceId,
+        quantity: {
+          amount: catalog.quantity.resulting,
+          unitRef: { ...catalog.unitRef, resourceType: 'commerce.catalog.product-unit' as const },
+        },
+        selection: catalog.selection,
+      })),
+      monetaryBoundary: decision.monetaryBoundary,
+      subject: { ...subject, purchaseContext: { contextRef, contextRevision } },
+      tenantId: decision.tenantId,
+    })
+  );
+};
+
 export const PreparedDirectPricingBindingResponseSchema = Schema.Struct({
   ...approvedResponse.fields,
   buyerPrincipalId: Schema.optional(OrderBuyerPrincipalIdSchema),
+  currentDecision: Schema.optional(CurrentPricingDecisionRequestSchema),
   provenance: Schema.Literal('commerce.order.prepared-pricing-binding.v2'),
   quotationRef: Schema.optional(Schema.String.check(Schema.isMinLength(1))),
 }).check(
   Schema.makeFilter(
-    ({ binding, buyerPrincipalId }) =>
+    ({ binding, buyerPrincipalId, currentDecision, quotationRef }) =>
       binding.decisionBundleVersion === 'order-acceptance-bundle.v2' &&
-      (binding.purchase.subject.kind === 'GUEST') === (buyerPrincipalId === undefined),
+      (binding.purchase.subject.kind === 'GUEST') === (buyerPrincipalId === undefined) &&
+      (currentDecision === undefined ||
+        (quotationRef === undefined && matchesGuestCurrentPurchase(binding.purchase, currentDecision))),
   ),
 );
 export const PreparedOrderPricingBindingResponseSchema = Schema.Union([

@@ -16,7 +16,7 @@ const sharedEnvironment = ConfigProvider.fromUnknown({
 
 const read = (appId: string) =>
   ownModuleCredential(appId).pipe(
-    Effect.map((key) => (Option.isSome(key) ? Option.some(Redacted.value(key.value)) : Option.none<string>())),
+    Effect.map((key) => (Option.isSome(key) ? key.value.pipe(Redacted.value, Option.some) : Option.none<string>())),
     Effect.provideService(ConfigProvider.ConfigProvider, sharedEnvironment),
   );
 

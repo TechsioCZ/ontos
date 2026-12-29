@@ -1,3 +1,4 @@
+import { catalogNetMinor } from "@/lib/product-price";
 import type {
   CatalogCategory,
   CatalogData,
@@ -241,9 +242,7 @@ export const createCatalog = (catalogData: CatalogData, categoryData: CategoryDa
         isSale: product.isSale,
         name: product.name,
         originalPriceMinor: product.originalPriceMinor,
-        priceExcludingVatMinor: product.detail.priceTiers.find(
-          (tier) => tier.priceMinor === product.priceMinor,
-        )?.priceExcludingVatMinor,
+        priceExcludingVatMinor: catalogNetMinor(product),
         // Only a group of several variants has no single price; one variant is a concrete item.
         priceIsFrom: product.variantSummary.count > 1,
         priceMinor: product.priceMinor,

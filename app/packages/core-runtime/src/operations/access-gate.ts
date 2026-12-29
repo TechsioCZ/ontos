@@ -362,7 +362,9 @@ export const bindAccessGate = (gate: UnboundAccessGate, ports: AccessEnforcement
         const current = yield* currentness
           .read(input.scope, input.legalEntityScope, administrative, transaction)
           .pipe(
-            Effect.catchTag('AccessAuthorityChanging', (failure) => Effect.fail(authorityTakenByAccessWriter(failure))),
+            Effect.catchTag('AccessAuthorityChanging', (failure) =>
+              failure.pipe(authorityTakenByAccessWriter, Effect.fail),
+            ),
           );
         if (!sameAuthorityRevision(before, current)) {
           return yield* authorityTakenByAccessWriter();

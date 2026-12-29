@@ -87,7 +87,12 @@ export const readCatalogSourceProductPage = Effect.fn('CatalogSourceProductPage.
               source: sourceOf(variant),
               variantId: variant.variantId,
             };
-            return sku === undefined ? projected : { ...projected, sku: sku.code };
+            if (sku === undefined) {
+              return projected;
+            }
+            return 'sourceContinuation' in sku
+              ? { ...projected, sku: sku.code, sourceContinuation: sku.sourceContinuation }
+              : { ...projected, sku: sku.code };
           }),
         };
       }),

@@ -285,7 +285,7 @@ const monthLabel = (date: CalendarDay): string =>
 const mondayOf = (date: CalendarDay): CalendarDay => {
   const day = DateTime.makeUnsafe(`${date}T00:00:00.000Z`);
   const sundayBasedWeekDay = DateTime.getPartUtc(day, 'weekDay');
-  return DateTime.formatIsoDateUtc(DateTime.subtract(day, { days: (sundayBasedWeekDay + 6) % 7 }));
+  return day.pipe(DateTime.subtract({ days: (sundayBasedWeekDay + 6) % 7 }), DateTime.formatIsoDateUtc);
 };
 
 const inRange = (date: CalendarDay | undefined, range: MetricRange): boolean =>

@@ -42,9 +42,11 @@ if [[ "${1:-}" == --task ]]; then
   export ONTOS_INTEGRATION_EVENTS=''
   report_failure() {
     local code=$? file event detail
+    local -a matrices=(scripts/ci-matrices.json)
+    if [[ -n "${CI_MATRICES_OVERLAY:-}" ]]; then matrices+=("$CI_MATRICES_OVERLAY"); fi
     set +e
     if [[ "$code" != 0 && -n "${INTEGRATION_FAILURES:-}" && "$task" =~ ^[a-z0-9./:#-]+$ ]] &&
-      jq -e --arg task "$task" 'any(.integration[].tasks[]?; . == $task)' scripts/ci-matrices.json >/dev/null; then
+      jq -se --arg task "$task" 'any(.[].integration[]?.tasks[]?; . == $task)' "${matrices[@]}" >/dev/null; then
       if [[ -s "$ONTOS_INTEGRATION_EVENTS" ]]; then
         phase=test
         while IFS= read -r event; do
@@ -80,6 +82,14 @@ if [[ "${1:-}" == --task ]]; then
   TIMEFORMAT="Suite CPU: task=$task user=%3Us system=%3Ss"
   time bash "${BASH_SOURCE[0]}" --execute "$task" || status=$?
   echo "Suite wall time: $((SECONDS - started))s slot=$ONTOS_CI_WORKER_SLOT task=$task status=$status"
+  if [[ "$status" != 0 && -n "${ONTOS_CI_ISOLATED_WORKERS:-}" ]]; then
+    # The next task empties this engine and the job removes it, so its last words are only readable here.
+    engine="ontos-ci-spicedb-$ONTOS_CI_WORKER_SLOT"
+    docker inspect --format \
+      "Engine $engine: status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} started={{.State.StartedAt}} finished={{.State.FinishedAt}} error={{.State.Error}}" \
+      "$engine" || true
+    { docker logs --timestamps "$engine" 2>&1 || true; } | awk '!/"level":"info"/' | tail -n 200
+  fi
   exit "$status"
 fi
 
@@ -97,9 +107,22 @@ customer_context_migrations=(
   tests/integration/organization-profile-ico-migration-postgres.test.ts
   tests/integration/stage-recovery-lane15-lifecycle.test.ts
 )
+retail_profile=tests/integration/retail-customer-profile-atomicity.test.ts
 party_migrations=(
   tests/integration/official-identifier-original-input-migration.test.ts
   tests/integration/verification-removal-migration.test.ts
+)
+# The three Guest pricing journeys alone took 520 s before the Lines worlds started in the same 720 s
+# shard. Keep these long, independently composed files out of the hash draw and under the same supervisor.
+cart_worlds=(
+  cart-price-confirmation-guest
+  cart-pricing-journeys-guest
+  cart-pricing-journeys-lines
+  cart-resilience-owner-faults
+  commerce-storefront-cart-browser
+  commerce-storefront-cart-permissions-browser
+  commerce-storefront-cart-recovery-browser
+  commerce-storefront-cart-signin-browser
 )
 excluding() {
   excluded=()
@@ -110,7 +133,17 @@ if [[ "${1:-}" == --execute ]]; then
   task="${2:?}"
   set --
   if [[ -n "${ONTOS_INTEGRATION_EVENTS:-}" ]]; then set -- --config "$PWD/scripts/ci/gate.mts"; fi
+  for world in "${cart_worlds[@]}"; do
+    if [[ "$task" == "whole:shell-$world" ]]; then
+      exec timeout --foreground --kill-after=20s 12m bash "${BASH_SOURCE[0]}" --shell-shard "$task" \
+        mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
+        "tests/integration/$world.test.ts" --pool.maxWorkers 1 "$@"
+    fi
+  done
   case "$task" in
+    whole:retail-profile-atomicity)
+      exec mise exec -- pnpm --filter ./verticals/party-registry run test:integration:shared \
+        "$retail_profile" --pool.maxWorkers 1 "$@" ;;
     whole:party-worker)
       exec mise exec -- pnpm --filter ./verticals/party-registry run test:integration:worker-cycle --pool.maxWorkers 1 "$@" ;;
     whole:migrations)
@@ -131,6 +164,9 @@ if [[ "${1:-}" == --execute ]]; then
     whole:storefront-acceptance)
       exec mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
         tests/integration/storefront-e0-acceptance.test.ts --pool.maxWorkers 1 "$@" ;;
+    whole:storefront-sitemap)
+      exec mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
+        tests/integration/channel-publication-sitemap.test.ts --pool.maxWorkers 1 "$@" ;;
     # Nine independent worlds took 16 minutes in a single file. Partition by suite, not by individual case
     # names: the outcomes partition is the exact complement of the other two, so it also runs any future
     # ungrouped case.
@@ -151,6 +187,9 @@ if [[ "${1:-}" == --execute ]]; then
     whole:pricing-routes)
       exec mise exec -- pnpm exec rstest --project integration \
         scripts/integration/symmy-c14-pricing-routes-conformance.test.mts --pool.maxWorkers 1 "$@" ;;
+    whole:retail-search-metrics)
+      exec mise exec -- pnpm exec rstest --project integration \
+        scripts/integration/commerce-search-metrics.test.mts --pool.maxWorkers 1 "$@" ;;
     whole:migrator-owner-access)
       exec mise exec -- pnpm exec rstest --project integration \
         scripts/integration/migrator-runtime-owner-access.test.mts --pool.maxWorkers 1 "$@" ;;
@@ -213,6 +252,7 @@ if [[ "${1:-}" == --execute ]]; then
       --exclude scripts/integration/symmy-c14-customer-owner-conformance.test.mts \
       --exclude scripts/integration/symmy-c14-customer-roundtrip-conformance.test.mts \
       --exclude scripts/integration/symmy-c14-pricing-routes-conformance.test.mts \
+      --exclude scripts/integration/commerce-search-metrics.test.mts \
       --exclude scripts/integration/scoped-owner-migrations.test.mts \
       --exclude scripts/integration/migrator-runtime-owner-access.test.mts \
       --exclude scripts/integration/stage-recovery-lifecycle.test.mts \
@@ -222,7 +262,7 @@ if [[ "${1:-}" == --execute ]]; then
       --exclude scripts/integration/commerce-search-discovery.test.mts "$@"
   fi
   if [[ "$task" == ./verticals/party-registry#* ]]; then
-    excluding "${party_migrations[@]}"
+    excluding "${party_migrations[@]}" "$retail_profile"
     exec mise exec -- pnpm --filter ./verticals/party-registry run test:integration:shared --pool.maxWorkers 1 \
       --shard "${task##*#}" "${excluded[@]}" "$@"
   fi
@@ -238,10 +278,14 @@ if [[ "${1:-}" == --execute ]]; then
   fi
   # The storefront acceptance and Current Price worlds run as their own whole: tasks, never inside a Shell shard.
   if [[ "$task" == ./apps/shell-super-app#* ]]; then
+    excluded=()
+    for world in "${cart_worlds[@]}"; do excluded+=(--exclude "tests/integration/$world.test.ts"); done
     # The command line replaces rstest.config.ts's exclude list, so the config's operator and replay files are repeated here.
     # The five commerce-storefront invitation, payment-terms and consent files: demo trunk only: the Shell refuses to relay a signed-in storefront customer between modules (subject_authentication_unavailable); put back by the repair "D26 trunk repair R" (#1599)
     exec timeout --foreground --kill-after=20s 12m bash "${BASH_SOURCE[0]}" --shell-shard "$task" \
       mise exec -- pnpm --filter "${task%#*}" run test:integration --pool.maxWorkers 1 --shard "${task##*#}" \
+      "${excluded[@]}" \
+      --exclude tests/integration/channel-publication-sitemap.test.ts \
       --exclude tests/integration/storefront-e0-acceptance.test.ts \
       --exclude tests/integration/commerce-storefront-price.test.ts \
       --exclude tests/integration/person-invitation-runtime.test.ts \
@@ -309,15 +353,26 @@ status=0
 # no packing can pair them with a heavy proof. The reviewed people save crossed its unchanged 30 s bound
 # under load again after moving between hash shards. Isolate that file, not a mutable Shell shard number.
 # D25 runs for minutes, but each real storefront page still has an 8 s read budget. Keep it off the parallel lanes
-# regardless of Shell's file sharding. Proofs with minutes-long budgets share it with one lane.
-exclusive_tasks=(whole:storefront-acceptance whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4 whole:reviewed-people-apply)
+# regardless of Shell's file sharding.
+# Retail search hit its 10 s request deadline alongside other owners when a new file shifted its root shard.
+# The native Retail profile rollback twice overran 30 s beside Core's concurrent publication processes.
+# Give the file its own turn, independent of the shard its name would otherwise select.
+exclusive_tasks=(whole:storefront-acceptance whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4 whole:reviewed-people-apply whole:retail-search-metrics whole:retail-profile-atomicity)
+# Demo mixes Shell shards with owner tasks. Run Shell worlds alone after the exclusive proofs: two Cart
+# worlds can exhaust a 16 GB runner. Only the remaining owner tasks may use both lanes.
+shell_tasks=()
 parallel_tasks=()
 for task in "${tasks[@]}"; do
   if [[ " ${exclusive_tasks[*]} " == *" $task "* ]]; then
     ONTOS_CI_WORKER_SLOT=0 bash scripts/ci/run-integration-suites.sh --task "$task" || status=$?
+  elif [[ "$task" == ./apps/shell-super-app#* || "$task" == whole:storefront-* || "$task" == whole:shell-* ]]; then
+    shell_tasks+=("$task")
   else
     parallel_tasks+=("$task")
   fi
+done
+for task in "${shell_tasks[@]}"; do
+  ONTOS_CI_WORKER_SLOT=0 bash scripts/ci/run-integration-suites.sh --task "$task" || status=$?
 done
 if [[ ${#parallel_tasks[@]} -gt 0 ]]; then
   printf '%s\0' "${parallel_tasks[@]}" |

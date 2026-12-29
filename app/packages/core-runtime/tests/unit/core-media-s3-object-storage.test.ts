@@ -102,6 +102,11 @@ const storageOn = (settings: S3ObjectStorageConfigValue, answer: (recorded: Reco
   return { ...stub, storage: makeS3ObjectStorage(settings).pipe(stub.withProvider) };
 };
 
+const statWithTag = (etag: string, contentEtags: boolean, headers: Record<string, string> = {}) =>
+  storageOn(configWith({ contentEtags }), () => ok({ 'content-length': '3', etag, ...headers })).storage.pipe(
+    Effect.flatMap((storage) => storage.stat(key)),
+  );
+
 const failureOf = <Value>(effect: Effect.Effect<Value, ObjectStorageFailure>) => Effect.flip(effect);
 
 const partSizes = (total: number, chunk: number, part: number) =>
@@ -309,10 +314,34 @@ it.layer(NodeCrypto.layer)('the S3 object storage adapter against a scripted pro
       const real = storageOn(configWith(), () =>
         ok({ 'content-length': '3', etag: '"abc"', 'x-amz-version-id': 'v-123' }),
       );
-      expect(yield* (yield* real.storage).stat(key)).toStrictEqual({ byteSize: 3, versionRef: 'v-123' });
+      expect(yield* (yield* real.storage).stat(key)).toStrictEqual({
+        byteSize: 3,
+        identifiesContent: true,
+        versionRef: 'v-123',
+      });
       // Only a printable-ASCII token travels into a pin.
       const unsafe = storageOn(configWith(), () => ok({ 'content-length': '3', etag: '"a b\u00E9"' }));
       expect(yield* (yield* unsafe.storage).stat(key)).toStrictEqual({ byteSize: 3 });
+    }),
+  );
+
+  suite.effect('only a qualified store can vouch for a content ETag, including multipart', () =>
+    Effect.gen(function* qualifiedPins() {
+      const digest = '0123456789abcdef0123456789abcdef';
+      for (const tag of [`"${digest}"`, `"${digest}-3"`]) {
+        expect(yield* statWithTag(tag, false)).toStrictEqual({ byteSize: 3, versionRef: `etag:${tag}` });
+        expect(yield* statWithTag(tag, true)).toStrictEqual({
+          byteSize: 3,
+          identifiesContent: true,
+          versionRef: `etag:${tag}`,
+        });
+        expect(
+          (yield* statWithTag(tag, true, { 'x-amz-version-id': `etag:${tag}` })).identifiesContent,
+        ).toBeUndefined();
+      }
+      for (const tag of ['null', '"null"', '""', '"opaque"', `W/"${digest}"`, `"${digest}-0"`]) {
+        expect((yield* statWithTag(tag, true)).identifiesContent, tag).toBeUndefined();
+      }
     }),
   );
 
@@ -412,17 +441,23 @@ it.layer(NodeCrypto.layer)('the S3 object storage adapter against a scripted pro
     }),
   );
 
-  suite.effect('fails a read whose connection ends before the announced length', () =>
+  suite.effect('fails short reads and rejects excess bytes before forwarding them', () =>
     Effect.gen(function* framing() {
       const short = storageOn(configWith(), () => reply(new Response('abc', { headers: { 'content-length': '10' } })));
       const opened = yield* (yield* short.storage).get(key);
       expect(opened.stat.byteSize).toBe(10);
-      const failure = yield* Effect.flip(Stream.runDrain(opened.body));
+      const failure = yield* opened.body.pipe(Stream.runDrain, Effect.flip);
       expect(Schema.is(ObjectStorageNetworkError)(failure)).toBe(true);
 
       const exact = storageOn(configWith(), () => reply(new Response('abc', { headers: { 'content-length': '3' } })));
       const complete = yield* (yield* exact.storage).get(key);
       expect([...(yield* Stream.runCollect(complete.body))].map((chunk) => chunk.byteLength)).toStrictEqual([3]);
+
+      const extra = storageOn(configWith(), () => reply(new Response('abcd', { headers: { 'content-length': '3' } })));
+      const overlong = yield* (yield* extra.storage).get(key);
+      // The first chunk already exceeds the declared length. It must not release a previously held chunk.
+      const rejected = yield* overlong.body.pipe(Stream.runHead, Effect.flip);
+      expect(Schema.is(ObjectStorageNetworkError)(rejected)).toBe(true);
     }),
   );
 
@@ -438,7 +473,7 @@ it.layer(NodeCrypto.layer)('the S3 object storage adapter against a scripted pro
     Effect.gen(function* timeout() {
       const { storage } = storageOn(configWith({ requestTimeoutMillis: Option.some(1000) }), () => HANG);
       const service = yield* storage;
-      const fiber = yield* Effect.forkChild(failureOf(service.stat(key)));
+      const fiber = yield* service.stat(key).pipe(failureOf, Effect.forkChild);
       yield* TestClock.adjust(1000);
       expect(Schema.is(ObjectStorageTimeout)(yield* Fiber.join(fiber))).toBe(true);
     }),

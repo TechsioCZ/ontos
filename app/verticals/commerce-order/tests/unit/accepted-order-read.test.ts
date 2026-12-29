@@ -1,6 +1,9 @@
 import { DateTime, Effect, Schema, Struct } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { DirectBundleSchema } from '../../shared/domain/direct-order.ts';
+import { DirectBundleSchema, verifyDirectPurchase } from '../../shared/domain/direct-order.ts';
+import type { CommitDirect, DirectBinding, DirectBundle } from '../../shared/domain/direct-order.ts';
+import { directBundleHash } from '../../src/services/direct-order-persistence.ts';
+import { withTaxPurchaser } from '../support/accepted-commercial.ts';
 import { OrderAcceptanceBundleSchema } from '../../shared/domain/order-commitment.ts';
 import { computeOrderBundleHash } from '../../src/services/order-commitment-persistence.ts';
 import { acceptedOrderExport } from '../../src/services/accepted-order-export.ts';
@@ -23,34 +26,42 @@ const legalEntityId = gatewayLegalEntityId;
 const tenantId = gatewayTenantId;
 const orderRef = { moduleId: 'commerce.order', resourceId: orderId, resourceType: 'commerce.order.order', tenantId };
 
+const directRow = Effect.fn('AcceptedOrderReadTest.directRow')(function* directRow(
+  bundle: DirectBundle,
+  binding: DirectBinding,
+  commit: CommitDirect,
+) {
+  const acceptedAt = bundle.orderCommitmentTime;
+  const committedAt = DateTime.add(DateTime.makeUnsafe(acceptedAt), { seconds: 7 });
+  return {
+    ...binding,
+    approvalRequestId: null,
+    bundle: yield* Schema.encodeEffect(Schema.toCodecJson(DirectBundleSchema))(bundle),
+    bundleApprovalRequestId: null,
+    buyerPrincipalId: null,
+    commitmentCorrelationId: binding.submissionId,
+    committedAt: DateTime.toDateUtc(committedAt),
+    completedAt: null,
+    consumptionIntent: null,
+    orderId,
+    orderNumber,
+    snapshot: {
+      ...storedDirectEvidence(commit, binding.bundleHash),
+      acceptedAt,
+      binding,
+      committedAt: DateTime.formatIso(committedAt),
+      orderNumber,
+      orderRef,
+      version: 'accepted-order.v2',
+    },
+  };
+});
+
 it.effect('reads a Guest by its persisted number and rejects detached or tampered snapshots', () =>
   Effect.gen(function* guest() {
     const { commit, prepare } = yield* directOrderInput(verifiedScope({ legalEntityId, tenantId }));
     const { binding, bundle } = prepare;
-    const acceptedAt = bundle.orderCommitmentTime;
-    const committedAt = DateTime.add(DateTime.makeUnsafe(acceptedAt), { seconds: 7 });
-    const row = {
-      ...binding,
-      approvalRequestId: null,
-      bundle: yield* Schema.encodeEffect(Schema.toCodecJson(DirectBundleSchema))(bundle),
-      bundleApprovalRequestId: null,
-      buyerPrincipalId: null,
-      commitmentCorrelationId: binding.submissionId,
-      committedAt: DateTime.toDateUtc(committedAt),
-      completedAt: null,
-      consumptionIntent: null,
-      orderId,
-      orderNumber,
-      snapshot: {
-        ...storedDirectEvidence(commit, binding.bundleHash),
-        acceptedAt,
-        binding,
-        committedAt: DateTime.formatIso(committedAt),
-        orderNumber,
-        orderRef,
-        version: 'accepted-order.v2',
-      },
-    };
+    const row = yield* directRow(bundle, binding, commit);
     const staff = yield* staffRow(row);
     expect(yield* Effect.isFailure(acceptedOrderExport(row))).toBe(true);
     expect(staff.record).toMatchObject({ number: orderNumber, orderRef, status: 'COMMITTED' });
@@ -79,6 +90,34 @@ it.effect('reads a Guest by its persisted number and rejects detached or tampere
     ]) {
       expect(yield* Effect.isFailure(staffRow({ ...row, ...change }))).toBe(true);
     }
+  }),
+);
+
+// #2394: an Order accepted before a Guest's TAX named the Guest's own purchase stays readable, with its original
+// amounts and number, while a new admission of the same Bundle is refused.
+it.effect('keeps reading a Guest Order retained from before #2394 that a new admission refuses', () =>
+  Effect.gen(function* retainedGuest() {
+    const { commit, prepare } = yield* directOrderInput(verifiedScope({ legalEntityId, tenantId }));
+    const { partyId } = prepare.bundle.purchase.buyer;
+    const commercial = withTaxPurchaser(prepare.bundle.commercial, {
+      _tag: 'RETAIL_CUSTOMER',
+      purchasingSubjectRef: partyId,
+    });
+    const bundle = { ...prepare.bundle, commercial };
+    const binding = { ...prepare.binding, bundleHash: yield* directBundleHash(bundle) };
+    expect(yield* verifyDirectPurchase(prepare.bundle, prepare.binding, 'NEW')).toBe(true);
+    expect(yield* verifyDirectPurchase(bundle, binding, 'NEW')).toBe(false);
+    expect(yield* verifyDirectPurchase(bundle, binding, 'RETAINED')).toBe(true);
+    const row = yield* directRow(bundle, binding, commit);
+    const staff = yield* staffRow(row);
+    expect(staff.record).toMatchObject({ number: orderNumber, orderRef, status: 'COMMITTED' });
+    const other = withTaxPurchaser(prepare.bundle.commercial, {
+      _tag: 'RETAIL_CUSTOMER',
+      purchasingSubjectRef: 'party-of-someone-else',
+    });
+    const foreign = { ...prepare.bundle, commercial: other };
+    const foreignBinding = { ...prepare.binding, bundleHash: yield* directBundleHash(foreign) };
+    expect(yield* Effect.isFailure(staffRow(yield* directRow(foreign, foreignBinding, commit)))).toBe(true);
   }),
 );
 

@@ -49,9 +49,11 @@ import { assortmentProductClassificationV1Read } from './src/api/assortment-prod
 import { AssortmentProductCurrentApi } from '@app/catalog-selection-contracts/assortment-product-current';
 import { assortmentProductCurrentRead } from './src/api/assortment-product-current.read.ts';
 import { AssortmentSelectionAssessmentV1Api } from './shared/apis/assortment-selection-assessment-v1.ts';
+import { assortmentSelectionAssessmentV1Read } from './src/api/assortment-selection-assessment-v1.read.ts';
 import { AssortmentSetCompositionV1Api } from './shared/apis/assortment-set-composition-v1.ts';
 import { AttributeDefinitionDetailApi } from './shared/apis/attribute-definition-detail.ts';
 import { attributeDefinitionDetailRead } from './src/api/attribute-definition-detail.read.ts';
+import { assortmentSetCompositionV1Read } from './src/api/assortment-set-composition-v1.read.ts';
 import { bindInitialVariantSourceAction } from './src/actions/bind-initial-variant-source.action.ts';
 import { BindInitialVariantSourceActionApi } from './shared/apis/bind-initial-variant-source-action.ts';
 import { BindInitialVariantSourceRecoveryApi } from './shared/apis/bind-initial-variant-source-recovery.ts';
@@ -180,6 +182,8 @@ import { gtinCurrentRead } from './src/api/gtin-current.read.ts';
 import { GtinHistoryApi } from './shared/apis/gtin-history.ts';
 import { GuestProductClassificationApi } from '@app/catalog-selection-contracts/guest-product-classification';
 import { guestProductClassificationRead } from './src/api/guest-product-classification.read.ts';
+import { HistoricalSelectionEquivalenceApi } from './shared/apis/historical-selection-equivalence.ts';
+import { historicalSelectionEquivalenceRead } from './src/api/historical-selection-equivalence.read.ts';
 import { importSourceAssertionAction } from './src/actions/import-source-assertion.action.ts';
 import { ImportSourceAssertionRecoveryApi } from './shared/apis/import-source-assertion-recovery.ts';
 import { ListingGroupsApi } from './shared/apis/listing-groups.ts';
@@ -606,6 +610,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'gtin-current': GtinCurrentApi,
       'gtin-history': GtinHistoryApi,
       'guest-product-classification': GuestProductClassificationApi,
+      'historical-selection-equivalence': HistoricalSelectionEquivalenceApi,
       'import-source-assertion-recovery': ImportSourceAssertionRecoveryApi,
       'list-product-categories': ListProductCategoriesApi,
       'list-products': ListProductsApi,
@@ -808,6 +813,16 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'attribute-definition-detail',
         operationKey: 'attributeDefinitionDetail.execute',
         registration: attributeDefinitionDetailRead,
+      },
+      {
+        apiKey: 'assortment-selection-assessment-v1',
+        operationKey: 'assortmentSelectionAssessmentV1.execute',
+        registration: assortmentSelectionAssessmentV1Read,
+      },
+      {
+        apiKey: 'assortment-set-composition-v1',
+        operationKey: 'assortmentSetCompositionV1.execute',
+        registration: assortmentSetCompositionV1Read,
       },
       {
         apiKey: 'bind-initial-variant-source-action',
@@ -1020,6 +1035,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'guest-product-classification',
         operationKey: 'guestProductClassification.execute',
         registration: guestProductClassificationRead,
+      },
+      {
+        apiKey: 'historical-selection-equivalence',
+        operationKey: 'historicalSelectionEquivalence.execute',
+        registration: historicalSelectionEquivalenceRead,
       },
       {
         apiKey: 'list-product-categories',
@@ -1356,7 +1376,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         evidence: ['commerce.catalog.evidence.open-selection-population-complete'],
         key: catalogOpenSelectionPopulationRequirementKey,
         provider: {
-          entrypointKey: 'commerce.cart.api.open-selection-population',
+          entrypointKey: 'commerce.cart.api.open-selection-population-v2',
           moduleId: 'commerce.cart',
           schemaVersion: '1',
         },
@@ -1440,6 +1460,8 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     assortmentProductClassificationV1Read,
     assortmentProductCurrentRead,
     attributeDefinitionDetailRead,
+    assortmentSelectionAssessmentV1Read,
+    assortmentSetCompositionV1Read,
     bindInitialVariantSourceRecoveryRead,
     catalogCategorySourceRead,
     catalogDocumentCurrentRead,
@@ -1474,6 +1496,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     guestProductClassificationRead,
     listingGroupsRead,
     listingGroupStateRead,
+    historicalSelectionEquivalenceRead,
     listProductCategoriesRead,
     listProductsRead,
     manageListingGroupRecoveryRead,

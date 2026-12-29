@@ -70,8 +70,10 @@ export const CustomerProfileIcoMigrationRecordSchema = Schema.Struct({
 });
 export const CustomerProfileIcoMigrationPlanSchema = Schema.Struct({
   ...CustomerProfileIcoMigrationPlanInputSchema.fields,
-  authorityRevision: Schema.optionalKey(
-    Schema.toEncoded(Schema.OptionFromNullOr(Schema.Int.check(Schema.isGreaterThan(0)))),
+  authorityRevision: Schema.Int.check(Schema.isGreaterThan(0)).pipe(
+    Schema.OptionFromNullOr,
+    Schema.toEncoded,
+    Schema.optionalKey,
   ),
   correlationCoverageVersion: Schema.optionalKey(Schema.String),
   homeCorrelationWitnesses: Schema.optionalKey(IcoCorrelationWitnessesSchema),
@@ -85,8 +87,10 @@ export const CustomerProfileIcoMigrationPlanSchema = Schema.Struct({
 export type CustomerProfileIcoMigrationPlan = typeof CustomerProfileIcoMigrationPlanSchema.Type;
 export const MigrateCustomerProfileIcoPayloadSchema = Schema.Struct({
   ...CustomerProfileIcoMigrationInputSchema.fields,
-  expectedAuthorityRevision: Schema.optionalKey(
-    Schema.toEncoded(Schema.OptionFromNullOr(Schema.Int.check(Schema.isGreaterThan(0)))),
+  expectedAuthorityRevision: Schema.Int.check(Schema.isGreaterThan(0)).pipe(
+    Schema.OptionFromNullOr,
+    Schema.toEncoded,
+    Schema.optionalKey,
   ),
   expectedPartySnapshotVersion: Schema.String.check(Schema.isMinLength(1)),
   expectedTargetInventoryVersion: Schema.String.check(Schema.isMinLength(1)),
@@ -102,7 +106,7 @@ export const MigrateCustomerProfileIcoPayloadSchema = Schema.Struct({
 );
 export type MigrateCustomerProfileIcoPayload = typeof MigrateCustomerProfileIcoPayloadSchema.Type;
 export const MigrateCustomerProfileIcoResultSchema = Schema.Struct({
-  partyFenceId: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
+  partyFenceId: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   phase: Schema.Literals(['STAGING', 'COMMERCE']),
   plan: CustomerProfileIcoMigrationPlanSchema,
   replayed: Schema.Boolean,
@@ -123,8 +127,10 @@ export class CustomerProfileIcoMigrationRejected extends Schema.TaggedError<Cust
 ) {}
 
 const TrustedMigrationObservationSchema = Schema.Struct({
-  authorityRevision: Schema.optionalKey(
-    Schema.toEncoded(Schema.OptionFromNullOr(Schema.Int.check(Schema.isGreaterThan(0)))),
+  authorityRevision: Schema.Int.check(Schema.isGreaterThan(0)).pipe(
+    Schema.OptionFromNullOr,
+    Schema.toEncoded,
+    Schema.optionalKey,
   ),
   legalEntityId: CustomerProfileIcoMigrationTargetSchema.fields.legalEntityId,
   observedAt: ProfileInstantSchema,

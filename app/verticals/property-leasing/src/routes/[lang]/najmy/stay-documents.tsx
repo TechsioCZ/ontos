@@ -90,7 +90,7 @@ const printSheet = (sheet: RegistrationSheet, context: NoticeContext) => {
   )}</h1><dl><dt>Ubytovatel</dt><dd>Nájempark</dd><dt>Jednotka</dt><dd>${escapeHtml(
     [context.unitLabel, context.propertyLabel, context.propertyAddress].filter((part) => part !== '').join(', '),
   )}</dd><dt>Rezervace / nájem</dt><dd>${escapeHtml(context.partyName)}</dd><dt>Období</dt><dd>${escapeHtml(
-    `${formatDate(sheet.startDate)} – ${day(Option.getOrNull(sheet.endDate))}`,
+    `${formatDate(sheet.startDate)} – ${sheet.endDate.pipe(Option.getOrNull, day)}`,
   )}</dd><dt>Účel pobytu</dt><dd>${escapeHtml(sheet.purpose)}</dd><dt>Založil</dt><dd>${escapeHtml(
     `${principalLabel(sheet.authorPrincipalId)}, ${formatInstant(sheet.createdAt)}`,
   )}</dd></dl><table><thead><tr><th>#</th><th>Jméno a příjmení</th><th>Datum narození</th><th>Státní občanství</th><th>Číslo dokladu</th><th>Adresa trvalého pobytu</th></tr></thead><tbody>${rows}</tbody></table>${
@@ -163,7 +163,10 @@ export const RegistrationSheetCard = ({
             </div>
             <DetailList
               items={[
-                { label: 'Období', value: `${formatDate(sheet.startDate)} – ${day(Option.getOrNull(sheet.endDate))}` },
+                {
+                  label: 'Období',
+                  value: `${formatDate(sheet.startDate)} – ${sheet.endDate.pipe(Option.getOrNull, day)}`,
+                },
                 { label: 'Účel pobytu', value: sheet.purpose || 'Neuvedeno' },
                 { label: 'Ubytovaní', value: sheet.occupants.map((occupant) => occupant.name).join(', ') },
                 {

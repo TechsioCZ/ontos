@@ -1,3 +1,7 @@
+import {
+  InventoryBackendConfigurationCurrentRequestSchema,
+  InventoryBackendConfigurationCurrentResponseSchema,
+} from '@app/inventory-contracts/inventory-backend-configuration-current';
 import { priceDecimalValuesEqual } from '@app/pricing-contracts/domain/price-definition';
 import { DateTime, Effect, Predicate } from 'effect';
 import {
@@ -20,10 +24,6 @@ import {
   RevisePricePayloadSchema,
   RevisePriceResultSchema,
 } from '../../verticals/pricing/shared/actions/revise-price.ts';
-import {
-  InventoryBackendConfigurationCurrentRequestSchema,
-  InventoryBackendConfigurationCurrentResponseSchema,
-} from '../../verticals/inventory/shared/apis/inventory-backend-configuration-current.ts';
 import {
   StockLocationDetailRequestSchema,
   StockLocationDetailResponseSchema,

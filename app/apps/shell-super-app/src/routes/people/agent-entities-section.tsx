@@ -40,7 +40,7 @@ const agentTimeFormat = new Intl.DateTimeFormat('cs-CZ', {
 });
 const formatAgentTime = (time: DateTime.Utc): string => DateTime.formatIntl(time, agentTimeFormat);
 const auditDetail = (entry: AgentAuditEntry, field: string): string | undefined =>
-  Option.getOrUndefined(Option.flatten(Option.fromUndefinedOr(entry.details[field])));
+  Option.fromUndefinedOr(entry.details[field]).pipe(Option.flatten, Option.getOrUndefined);
 const STATUS_OPERATION = 'change-status';
 const AgentDetailSearchSchema = Schema.Struct({ agent: Schema.optionalKey(Schema.String) });
 

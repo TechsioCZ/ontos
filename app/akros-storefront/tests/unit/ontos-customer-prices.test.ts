@@ -27,7 +27,7 @@ const productId = "11111111-1111-4111-8111-111111111111";
 const variantId = "22222222-2222-4222-8222-222222222222";
 const unitId = "44444444-4444-4444-8444-444444444444";
 const groupId = "33333333-3333-4333-8333-333333333333";
-const sharedPage = (eligibility: { discountsExcluded?: boolean } = {}) =>
+const sharedPage = (eligibility: { discountsExcluded?: boolean } = {}, sku = "FIXTURE-ONLY") =>
   projectProducts({
     products: [
       {
@@ -40,7 +40,7 @@ const sharedPage = (eligibility: { discountsExcluded?: boolean } = {}) =>
         grossPriceMinor: 121,
         id: "fixture-product",
         name: "Contract fixture",
-        sku: "FIXTURE-ONLY",
+        sku,
         slug: "fixture-product",
         stockOnHand: 10,
         vatRate: 21,
@@ -127,6 +127,35 @@ const listing = (count: number) => {
   }));
   return { full, page: projectProducts({ products, revision: 1 }) };
 };
+
+it("picks the customer's cheapest in-stock variant, not a cheaper backorder or a later break", async () => {
+  rstest.stubEnv("STOREFRONT_BRAND", "akros");
+  const { full } = listing(2);
+  const [product] = full;
+  const page = projectProducts({
+    products: [
+      {
+        ...product,
+        variantRecords: [
+          { ...product.variantRecords[0], availability: "OUT_OF_STOCK", stockOnHand: 0 },
+          {
+            ...product.variantRecords[1],
+            availability: "IN_STOCK",
+            priceTiers: [{ minimumQuantity: 500, priceExcludingVatMinor: 50, priceMinor: 61 }],
+            stockOnHand: 500,
+          },
+        ],
+      },
+    ],
+    revision: 1,
+  });
+  const result = await readPrices(page, true);
+  expect(result.products[0]?.detail.variants[0]?.priceMinor).toBe(97);
+  expect(result.products[0]?.variantSummary).toMatchObject({
+    minGrossPriceMinor: 121,
+    minNetPriceMinor: 100,
+  });
+});
 
 it.each([120, 10])("prices all three listing cards with %i variants each", async (count) => {
   const { full, page } = listing(count);
@@ -269,6 +298,24 @@ describe("customer catalogue price refusals at the charge boundary", () => {
     ]);
     expect(groupPriceClaimOf(page, { productId: "fixture-product" })).toBeUndefined();
     expect(shared.products[0]?.detail.priceTiers[1]?.priceExcludingVatMinor).toBe(80);
+  });
+
+  it("excludes AKROS metal from dealer discounts without removing its quantity breaks", async () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
+    portalRequest.mockResolvedValue(
+      Response.json({ dealerDiscountBps: 1000, outcome: "PRICED", prices: [noGroupPrice] }),
+    );
+    const page = sharedPage({ discountsExcluded: false }, "31001");
+    page.products[0]?.detail.priceTiers.push({
+      minimumQuantity: 5,
+      priceExcludingVatMinor: 80,
+      priceMinor: 97,
+    });
+    const priced = await readPrices(page, true);
+    expect(dealerDiscountOf(priced, { productId: "fixture-product" })).toBeUndefined();
+    expect(
+      priced.products[0]?.detail.priceTiers.map((tier) => tier.priceExcludingVatMinor),
+    ).toEqual([100, 80]);
   });
 
   it.each([true, undefined])(

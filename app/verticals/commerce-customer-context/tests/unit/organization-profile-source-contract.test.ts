@@ -56,7 +56,7 @@ const template = {
   },
 } as const;
 const native = { ...template.payload, subject: { ...template.payload.subject, counterpartyRef } };
-it.effect('distinguishes omitted, false and true VAT assertions in both replay fingerprints', () =>
+it.effect('preserves historical VAT distinctions in both v1 replay fingerprints', () =>
   Effect.gen(function* vatFingerprint() {
     const decoded = yield* Schema.decodeUnknownEffect(OrganizationProfileSourceCreateTemplateSchema)(template);
     const payload = yield* Schema.decodeUnknownEffect(CreateCounterpartyPurchasingProfilePayloadSchema)(native);

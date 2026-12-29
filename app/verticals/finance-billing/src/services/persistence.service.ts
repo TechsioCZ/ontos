@@ -276,7 +276,7 @@ const draftTotals = Effect.fn('Finance.draftTotals')(function* draftTotals(draft
 });
 const calendarDateOf = (value: DateTime.Utc) => DateTime.formatIsoDateUtc(value);
 const addCalendarDays = (date: string, days: number) =>
-  calendarDateOf(DateTime.add(DateTime.makeUnsafe(`${date}T00:00:00.000Z`), { days }));
+  DateTime.makeUnsafe(`${date}T00:00:00.000Z`).pipe(DateTime.add({ days }), calendarDateOf);
 const findInvoice = (
   state: FinanceState,
   ref: Invoice['ref'],
@@ -1272,7 +1272,7 @@ const handleCreateAccountingExport = Effect.fn('Finance.handleCreateAccountingEx
             refusal.documentNumber === undefined ? refusal.problem : `${refusal.problem}: ${refusal.documentNumber}`,
           ),
         ),
-      SchemaError: (cause) => Effect.fail(constructionUnavailable(cause)),
+      SchemaError: (cause) => cause.pipe(constructionUnavailable, Effect.fail),
     }),
   );
   let accountingExport: NonNullable<FinanceState['accountingExports']>[number] = {

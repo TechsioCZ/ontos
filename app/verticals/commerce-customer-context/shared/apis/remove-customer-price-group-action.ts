@@ -31,7 +31,7 @@ export const RemoveCustomerPriceGroupActionForbiddenProblemSchema = makeProblemD
       'operation_context_invalid',
       'customer_price_group_scope_mismatch',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const RemoveCustomerPriceGroupActionNotFoundProblemSchema = makeProblemDetailsSchema(

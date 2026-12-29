@@ -5,11 +5,26 @@ import { SourceSyncProcessingPolicySchema } from '@app/privacy-contracts/domain/
 import { buildSymmySourceSyncProcessingPolicy } from './symmy-demo-customer-authority.mts';
 import {
   symmyDemoAuthorityDateRefusals,
+  symmyDemoCustomerWorkerCalls,
   symmyDemoDocumentedCustomers,
   symmyDemoSourceSyncPolicyDates,
   symmyDemoSourceSyncUncoveredWrites,
 } from './symmy-demo-customer-readiness.mts';
 import { symmyCustomerPlannedOperations } from '../../verticals/symmy-integration/src/persistence/symmy-customer-plan.ts';
+
+it.effect('checks only the company-scoped buyer VAT call for a customer with vatPayer false', () =>
+  Effect.gen(function* test() {
+    const calls = symmyDemoCustomerWorkerCalls(yield* symmyDemoDocumentedCustomers);
+    expect(calls.filter(({ audience }) => audience === 'tax')).toEqual([
+      {
+        audience: 'tax',
+        company: true,
+        entrypointKey: 'commerce.tax.import-buyer-vat-status',
+        workloadKey: 'commerce.tax.symmy-buyer-vat-status',
+      },
+    ]);
+  }),
+);
 
 const now = DateTime.makeUnsafe('2026-12-17T12:00:00.000Z');
 const identities = {

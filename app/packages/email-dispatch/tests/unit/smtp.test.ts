@@ -127,8 +127,8 @@ class SmtpFixture extends Context.Service<SmtpFixture, FakeSmtp>()(
   '@app/email-dispatch/tests/unit/smtp.test/SmtpFixture',
 ) {}
 const smtpTestLayer = (mode: Mode, from = 'finance@najempark.demo', timeoutMs = 10_000) =>
-  Layer.unwrap(
-    Effect.map(startFakeSmtp(mode), (server) =>
+  startFakeSmtp(mode).pipe(
+    Effect.map((server) =>
       Layer.merge(
         Layer.succeed(SmtpFixture, server),
         SmtpEmailDeliveryLive({ from, host: '127.0.0.1', port: server.port, timeoutMs }).pipe(
@@ -136,6 +136,7 @@ const smtpTestLayer = (mode: Mode, from = 'finance@najempark.demo', timeoutMs = 
         ),
       ),
     ),
+    Layer.unwrap,
   );
 
 const message = {
@@ -299,7 +300,7 @@ describe('SMTP email delivery adapter', () => {
         );
         const delivery = recipientDelivery(transport, 'a@b.cz', 'qa@akros-e2e.test');
         expect(Option.isSome(delivery)).toBe(true);
-        const context = yield* Layer.build(Option.getOrThrow(delivery));
+        const context = yield* delivery.pipe(Option.getOrThrow, Layer.build);
         expect(server.messages).toHaveLength(0);
         const receipt = yield* Context.get(context, EmailDeliveryService).send({
           ...message,

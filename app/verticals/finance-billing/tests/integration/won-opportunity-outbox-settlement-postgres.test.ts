@@ -282,7 +282,7 @@ it.layer(nativeServices, { excludeTestServices: true })('won opportunity Outbox 
 
       // Tax first said this company is not ready 72 hours ago (and a minute), and still says so.
       const unsetOpportunity = yield* uuid;
-      const waitedSince = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { hours: 72, minutes: 1 }));
+      const waitedSince = (yield* DateTime.now).pipe(DateTime.subtract({ hours: 72, minutes: 1 }), DateTime.formatIso);
       const leftWonLedger = ownLedger();
       const leftWonOpportunity = yield* uuid;
       const cases: readonly {

@@ -3,7 +3,7 @@ import type {
   TaxDependencyUnavailable,
   TaxInputStale,
   TaxStateIndeterminate,
-} from '../../shared/domain/tax-kernel/tax-non-success-outcome.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-non-success-outcome';
 
 export {
   TaxCaseUnsupportedSchema,
@@ -15,7 +15,7 @@ export {
   TaxRuleOverlapSchema,
   TaxStateIndeterminateSchema,
   UnsupportedTaxRegimeSchema,
-} from '../../shared/domain/tax-kernel/tax-non-success-outcome.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-non-success-outcome';
 export type {
   TaxCaseUnsupported,
   TaxNonSuccessOutcome,
@@ -24,7 +24,7 @@ export type {
   TaxRuleOverlap,
   TaxStateIndeterminate,
   TaxUnsupportedRequirement,
-} from '../../shared/domain/tax-kernel/tax-non-success-outcome.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-non-success-outcome';
 
 /**
  * Why a required material input or fact cannot be established as Current: known stale, unavailable, or

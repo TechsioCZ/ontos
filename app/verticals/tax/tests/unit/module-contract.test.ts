@@ -3,6 +3,7 @@ import { OwnerActionApprovalApi } from '@app/core-runtime/access/approvals/owner
 import { getReadPermissionTargetResolver } from '../../../../packages/core-runtime/src/reads/definition.ts';
 import { describe, expect, it } from 'effect-rstest';
 import { taxApi } from '../../shared/api.ts';
+import { admitPurchaseCandidateRead } from '../../src/api/admit-purchase-candidate.read.ts';
 import { getTaxReadiness } from '../../src/api/tax-client.ts';
 import {
   FinalizeOrderTaxResultSchema,
@@ -14,12 +15,17 @@ import { createTaxRuleRevisionAction } from '../../src/actions/create-tax-rule-r
 import { declareSellerVatRegimeAction } from '../../src/actions/declare-seller-vat-regime.action.ts';
 import { endTaxRuleRevisionAction } from '../../src/actions/end-tax-rule-revision.action.ts';
 import { finalizeOrderTaxAction } from '../../src/actions/finalize-order-tax.action.ts';
+import { importBuyerVatStatusAction } from '../../src/actions/import-buyer-vat-status.action.ts';
 import { importSellerVatRegimeDeclarationsAction } from '../../src/actions/import-seller-vat-regime-declarations.action.ts';
 import { applicableTaxRuleSetRead } from '../../src/api/applicable-tax-rule-set.read.ts';
 import { finalOrderTaxRead } from '../../src/api/final-order-tax.read.ts';
 import { sellerVatRegimeAtInstantRead } from '../../src/api/seller-vat-regime-at-instant.read.ts';
 import { taxRuleHistoryRead } from '../../src/api/tax-rule-history.read.ts';
 import { listTaxRulesRead } from '../../src/api/list-tax-rules.read.ts';
+import { purchasePurposeGrossBasisRead } from '../../src/api/purchase-purpose-gross-basis.read.ts';
+import { purchasePurposeGrossBasisVerificationRead } from '../../src/api/purchase-purpose-gross-basis-verification.read.ts';
+import { purchasePurposeTaxRead } from '../../src/api/purchase-purpose-tax.read.ts';
+import { purchasePurposeTaxVerificationRead } from '../../src/api/purchase-purpose-tax-verification.read.ts';
 import { publicGrossPriceRead } from '../../src/api/public-gross-price.read.ts';
 import { taxEvaluationRead } from '../../src/api/tax-evaluation.read.ts';
 import { taxManifest } from '../../vertical.manifest.ts';
@@ -32,6 +38,7 @@ const taxActionRegistrations = [
   declareSellerVatRegimeAction,
   endTaxRuleRevisionAction,
   finalizeOrderTaxAction,
+  importBuyerVatStatusAction,
   importSellerVatRegimeDeclarationsAction,
 ];
 
@@ -45,9 +52,11 @@ const governanceActionKeys = [
   'commerce.tax.correct-tax-rule-revision',
   'commerce.tax.create-tax-rule',
   'commerce.tax.create-tax-rule-revision',
+  'commerce.tax.declare-buyer-vat-status',
   'commerce.tax.declare-seller-vat-regime',
   'commerce.tax.end-tax-rule-revision',
   'commerce.tax.finalize-order-tax',
+  'commerce.tax.import-buyer-vat-status',
   'commerce.tax.import-seller-vat-regime-declarations',
 ];
 
@@ -119,12 +128,18 @@ describe('Tax module contract', () => {
   it('publishes the headless Tax Rule and Seller VAT Regime Declaration governance surface', () => {
     expect(taxManifest.module.id).toBe('commerce.tax');
     expect(Object.keys(taxManifest.publicSurface.api).toSorted()).toEqual([
+      'admit-purchase-candidate',
       'applicable-tax-rule-set',
       'final-order-tax',
+      'import-buyer-vat-status-action',
       'import-seller-vat-regime-declarations-action',
       'list-tax-rules',
       'owner-action-approvals',
       'public-gross-price',
+      'purchase-purpose-gross-basis',
+      'purchase-purpose-gross-basis-verification',
+      'purchase-purpose-tax',
+      'purchase-purpose-tax-verification',
       'seller-vat-regime-at-instant',
       'seller-vat-regime-history',
       'tax-correction-preview',
@@ -139,6 +154,7 @@ describe('Tax module contract', () => {
       governanceActionKeys,
     );
     expect(taxManifest.publicSurface.resourceTypes.map(({ key }) => key).toSorted()).toEqual([
+      'commerce.tax.buyer-vat-status-declaration',
       'commerce.tax.order-tax-finalization',
       'commerce.tax.seller-vat-regime-declaration',
       'commerce.tax.tax-rule',
@@ -164,12 +180,28 @@ describe('Tax module contract', () => {
     }
   });
 
-  it('#923 #924 #925 F3-F6 F29 offers no Action or read for buyer VAT status; only seller evidence is recordable', () => {
+  it('#2284 D-D the buyer VAT status is a TAX-owned manual or worker declaration, no read, no derivation from a party fact', () => {
     const surface = [
       ...taxManifest.publicSurface.actions.map(({ descriptor }) => descriptor.actionKey),
       ...Object.keys(taxManifest.publicSurface.api),
     ];
-    expect(surface.filter((key) => /buyer|customer|counterparty|b2b|b2c/u.test(key))).toEqual([]);
+    // Superseded #923 #924 #925 F3-F6 F29 ("no buyer Action"): the product owner moved the buyer's status into TAX (D-D).
+    expect(surface.filter((key) => /buyer|customer|counterparty|b2b|b2c/u.test(key))).toEqual([
+      'commerce.tax.declare-buyer-vat-status',
+      'commerce.tax.import-buyer-vat-status',
+      'import-buyer-vat-status-action',
+    ]);
+    const buyerAction = taxManifest.publicSurface.actions.find(
+      ({ descriptor }) => descriptor.actionKey === 'commerce.tax.declare-buyer-vat-status',
+    );
+    expect(buyerAction?.descriptor.accessDeclaration).toMatchObject({
+      key: 'commerce.tax.buyer-vat-status.declare',
+      risk: 'critical',
+      selectors: [],
+    });
+    expect(buyerAction?.descriptor.auditProfile).toBe('sensitive');
+    expect(buyerAction?.descriptor.legalEntityScope).toBe('required');
+    expect(buyerAction?.descriptor.idempotency).toBe('required');
   });
 
   it('907-Q08 #964 no external seller route: the Seller VAT Regime enters only through the governed declare and import Actions', () => {
@@ -243,12 +275,42 @@ describe('Tax module contract', () => {
     ]);
     expect(taxManifest.publicSurface.operationContracts).toEqual([
       {
+        apiKey: 'admit-purchase-candidate',
+        operationKey: 'admitPurchaseCandidate.execute',
+        registration: admitPurchaseCandidateRead,
+      },
+      {
+        apiKey: 'import-buyer-vat-status-action',
+        operationKey: 'importBuyerVatStatusAction.execute',
+        registration: importBuyerVatStatusAction,
+      },
+      {
         apiKey: 'import-seller-vat-regime-declarations-action',
         operationKey: 'importSellerVatRegimeDeclarationsAction.execute',
         registration: importSellerVatRegimeDeclarationsAction,
       },
       { apiKey: 'list-tax-rules', operationKey: 'listTaxRules.execute', registration: listTaxRulesRead },
       { apiKey: 'public-gross-price', operationKey: 'publicGrossPrice.execute', registration: publicGrossPriceRead },
+      {
+        apiKey: 'purchase-purpose-gross-basis-verification',
+        operationKey: 'purchasePurposeGrossBasisVerification.execute',
+        registration: purchasePurposeGrossBasisVerificationRead,
+      },
+      {
+        apiKey: 'purchase-purpose-gross-basis',
+        operationKey: 'purchasePurposeGrossBasis.execute',
+        registration: purchasePurposeGrossBasisRead,
+      },
+      {
+        apiKey: 'purchase-purpose-tax-verification',
+        operationKey: 'purchasePurposeTaxVerification.execute',
+        registration: purchasePurposeTaxVerificationRead,
+      },
+      {
+        apiKey: 'purchase-purpose-tax',
+        operationKey: 'purchasePurposeTax.execute',
+        registration: purchasePurposeTaxRead,
+      },
     ]);
     expect(importAction?.descriptor.legalEntityScope).toBe('required');
     expect(importAction?.descriptor.idempotency).toBe('required');

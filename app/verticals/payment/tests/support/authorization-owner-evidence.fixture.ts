@@ -109,6 +109,7 @@ const termUse = (
     : {
         _tag: 'USABLE',
         entitlementEvidenceRef: period.entitlementEvidenceRef,
+        origin: 'EXPLICIT_CHOICE',
         paymentTermRef,
         semanticSnapshot: period.semanticSnapshot,
       };

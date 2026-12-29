@@ -32,9 +32,9 @@ const resources = {
 
 const ns = 'finance-billing.vatSettings';
 
-const day = (instant: DateTime.Utc) => formatDate(DateTime.formatIso(instant));
+const day = (instant: DateTime.Utc) => instant.pipe(DateTime.formatIso, formatDate);
 /** Periods are half-open: the last day shown is the day before the next period starts. */
-const lastDay = (end: DateTime.Utc) => day(DateTime.subtract(end, { milliseconds: 1 }));
+const lastDay = (end: DateTime.Utc) => end.pipe(DateTime.subtract({ milliseconds: 1 }), day);
 
 type ReadyClassification = Extract<ClassificationView, { readonly state: 'ready' }>;
 type ReadySettings = Extract<VatSettings, { readonly state: 'ready' }>;

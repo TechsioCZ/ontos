@@ -21,6 +21,7 @@ import {
 } from '../../src/integrations/material-evidence-owner-final-fence.ts';
 import type {
   PricingOwnerMaterialEvidenceGenerationConfirmation,
+  PricingOwnerMaterialEvidenceFenceGatewayFailure,
   PricingOwnerMaterialEvidenceFenceGateway,
   PricingOwnerMaterialEvidenceFenceGatewayResult,
 } from '../../src/integrations/material-evidence-owner-final-fence.ts';
@@ -216,7 +217,7 @@ describe('shared-transaction Pricing fence phase isolation', () => {
       const observe = <Success>(
         owner: string,
         phase: 'confirm' | 'verify',
-        operation: Effect.Effect<Success, PricingOwnerMaterialEvidenceFenceGatewayUnavailable>,
+        operation: Effect.Effect<Success, PricingOwnerMaterialEvidenceFenceGatewayFailure>,
       ) =>
         Effect.gen(function* observeOwnerPhase() {
           events.push(`${owner}:${phase}:started`);

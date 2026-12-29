@@ -1,13 +1,14 @@
 # Channel Publication backend handoff (#1744)
 
-What a later consumer, for example a screen in the existing OntOS Admin (D28.2, #1836/#1901), can call and what it may
-conclude from the answers. Status date: 2026-12-12, branch `feat/d27-delivery`. No screen, facade, role or second
-transport is part of this; a screen needs its own product decision. Nothing is deployed, and no operation was run
-against a real owner: with the production composition no Publication Target can be created (see
-[Missing contracts](#missing-contracts)). The design is in [Channel Publication](CHANNEL_PUBLICATION.md), the owner
-gaps in [the gap register](CHANNEL_PUBLICATION_GAPS.md).
+## Current state
 
-## Completion overview (#1710)
+For callers on `main` at `99656a3056`, checked 26 December 2026. A screen in OntOS Admin (#1836/#1901) needs its own decision.
+
+The [Registry integration](CHANNEL_PUBLICATION.md#registry-integration-after-d25) covers public addresses and internal composition. Check the [owner matrix](CHANNEL_PUBLICATION_GAPS.md#owner-contract-matrix-1722) for supported operations and the separate exact-offer gap. Use the [handoff](CHANNEL_PUBLICATION_MIGRATION_HANDOFF.md#inventory) for deployment evidence and H1–H4 results.
+
+## Completion overview of 2026-12-12 (#1710)
+
+Historical, and no longer the current state; that is [above](#current-state).
 
 Read on 2026-12-12 from the parent issues and the 30 leaf evidence files. "D27 layer" means with test owners; it is never
 an integrated PASS. The parent issues stay open.
@@ -27,7 +28,7 @@ The evidence per leaf is in `app/docs/evidence/1710/`, the gaps per owner in
 
 ## Calling
 
-- Actions are `POST /channel-publication/actions/<name>` and Reads are `POST /reads/<name>` under this module's API
+- Staff Actions are `POST /channel-publication/actions/<name>` and staff Reads are `POST /reads/<name>` under this module's API
   base (`/channel-publication-api`), with the existing Shell gateway assertion. An Action needs an `Idempotency-Key`.
 - Typed clients: `execute<Name>` from `@app/channel-publication/api/client` for Actions and
   `@app/channel-publication/api/<name>/client` for Reads. Request and response schemas are in
@@ -37,10 +38,7 @@ The evidence per leaf is in `app/docs/evidence/1710/`, the gaps per owner in
 - Scope: every operator operation has `legalEntityScope: 'forbidden'`. It runs in the Tenant, and a company selected
   in the caller's session is ignored; it neither blocks nor widens a call. The selling legal entity of a feed is
   context data of the target, not the caller's company.
-- Authority: the caller's Principal needs an Assignment of a Role revision that adopted the capability, and the module
-  has to be active for the Tenant. Declaring a capability grants nothing and the module ships no business Role. Every
-  Read and change of one target declares it as its record, so a role can be limited to named targets through Core's
-  targets grants; one that names none reaches every target of the Tenant.
+- Check the [effective staff permission and module state](CHANNEL_PUBLICATION_MIGRATION_HANDOFF.md#permissions), including Role provenance for existing Tenants. Core target grants can restrict a single-target Read or change to named targets. Without a target restriction the capability reaches every target of the Tenant.
 - A `sensitive` or `critical` Action may answer `403 action_approval_required` to a caller who may only propose it.
 
 ## Refusals common to the operations
@@ -83,8 +81,7 @@ when the Storefront Registry states its application retired; `recover-target` au
 
 ### Internal Actions
 
-A person is refused with 403 whatever permissions they hold; only the named workload is admitted. A consumer never
-calls these.
+Staff clients cannot call these. The integration uses `admit-owner-refresh` with `targetId` and optional `signalsOnly: true`, returning the scheduled admission outcomes below. A signal check requests no build. The four system jobs have separate [enrollment](CHANNEL_PUBLICATION_MIGRATION_HANDOFF.md#permissions).
 
 | Action                    | Workload (`commerce.channel-publication.…`) | Input                                                                                                                   | Outcome                                                           | State on 2026-12-12                                                      |
 | ------------------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------ |
@@ -99,59 +96,55 @@ announces, so a manual refresh and a scheduled one pass through the same build a
 
 ## Reads
 
+The six Reads below are for staff. The separate internal [`current-sitemap-targets` Read](CHANNEL_PUBLICATION_GAPS.md#document-address-of-a-site-scope-2374) requires D24 and a verified Storefront client with a company. It has no staff capability.
+
 Capability `commerce.channel-publication.<name>.read`, risk routine, evidence metadata only. Refusals: 401, 403, 404
 `target_not_found` (all but `list-targets`) and 503.
 
-| Read                | Input                                         | Answers                                                                                                                                                                                                                                                                                                       |
-| ------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `list-targets`      | `pageSize?` (1 to 100), `after?`              | Targets of the Tenant the caller's access filter allows, with context, intent, configuration version and whether a revision is published; `next` when more follow                                                                                                                                             |
-| `target-detail`     | `targetId`                                    | Commercial context, owner evidence references, active settings (bounded, with `entriesOmitted`), refresh schedule, registration, public document key where the deployment can derive it                                                                                                                       |
-| `status-summary`    | `targetId`                                    | Intent, what stored state says about serving, published revision (50 evidence references, the rest in `evidenceOmitted`), last issuance, latest attempt with `failureReason` and `failureDetail`, open refresh requests, withdrawal and history                                                               |
-| `problem-groups`    | `targetId`, `itemKeyOffset?` (0 to 1,000,000) | Reasons with guidance, item keys of every affected item (20 per group per page, `nextItemKeyOffset` when a group has more) and counts, each marked exact or a lower bound; `itemChanges` since the pass before (`NEW`, `CHANGED`, `UNCHANGED`, `ENDED`, `UNVERIFIED`); `coverage`; offers the Tenant excluded |
-| `item-explanation`  | `targetId`, `item`                            | `NOTHING_PUBLISHED`, `EXCLUDED_BY_TENANT`, `AWAITING_REFRESH`, `HELD_BACK_IN_LATEST_ATTEMPT` or `NOT_DETERMINED`, with findings, `change` since the pass before and `inPublishedRevision`                                                                                                                     |
-| `operation-outcome` | `targetId`, one recorded operation            | What became of an `Activation` epoch, a `Configuration` version, a `Refresh` request or a `Withdrawal`, or `NotFound`; whether the caller requested it                                                                                                                                                        |
+| Read                | Input                                         | Answers                                                                                                                                                                                                                                                                                                              |
+| ------------------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list-targets`      | `pageSize?` (1 to 100), `after?`              | Targets of the Tenant the caller's access filter allows, with context, intent, configuration version and whether a revision is published; `next` when more follow                                                                                                                                                    |
+| `target-detail`     | `targetId`                                    | Commercial context, owner evidence references, active settings (bounded, with `entriesOmitted`), refresh schedule, registration, public document key only if derivation succeeds and its digest matches                                                                                                              |
+| `status-summary`    | `targetId`                                    | Intent, what stored state says about serving, published pointer and receipt, latest revision with artifacts and bounded evidence (`evidenceOmitted`), last issuance, latest attempt with `failureReason` and `failureDetail`, open refresh requests, holds, retention, invalidation sequence, withdrawal and history |
+| `problem-groups`    | `targetId`, `itemKeyOffset?` (0 to 1,000,000) | Reasons with guidance, item keys of every affected item (20 per group per page, `nextItemKeyOffset` when a group has more) and counts, each marked exact or a lower bound; `itemChanges` since the pass before (`NEW`, `CHANGED`, `UNCHANGED`, `ENDED`, `UNVERIFIED`); `coverage`; offers the Tenant excluded        |
+| `item-explanation`  | `targetId`, `item`                            | `NOTHING_PUBLISHED`, `EXCLUDED_BY_TENANT`, `AWAITING_REFRESH`, `HELD_BACK_IN_LATEST_ATTEMPT` or `NOT_DETERMINED`, with findings, `change` since the pass before and `inPublishedRevision`                                                                                                                            |
+| `operation-outcome` | `targetId`, one recorded operation            | What became of an `Activation` epoch, a `Configuration` version, a `Refresh` request or a `Withdrawal`, or `NotFound`; whether the caller requested it                                                                                                                                                               |
 
-A Read never changes anything and has no field for a price or a credential. `target-detail` returns the derived public
-document key and owner evidence references, and `status-summary` and findings return diagnostic text the builder
-states. A port's free text is not copied by the sitemap and offer paths, and stored diagnostic and evidence text that
-carries an address, a host or a credential shape is withheld (`[withheld]`). That filter matches patterns: an owner
-adapter still has to send codes and fixed texts, not its error messages.
+Reads leave state unchanged. Keep the document key and URLs containing it out of reports and logs.
+Review diagnostic text and owner references before sharing them. Stored text matching address, host or
+credential patterns is withheld (`[withheld]`). Adapters must still use codes and fixed messages.
 
 ## What an operator needs and where it is
 
-| Need                                  | Operation                                                                                                              |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Find a target                         | `list-targets`, `target-detail`                                                                                        |
-| See the real state                    | `status-summary`                                                                                                       |
-| Find problems, understand one item    | `problem-groups`, `item-explanation`                                                                                   |
-| Create and configure                  | `create-target`, `update-configuration`                                                                                |
-| Category mapping, override, exclusion | `set-category-mapping`, `set-offer-override`, `change-exclusion`                                                       |
-| Frequency                             | `set-refresh-interval`                                                                                                 |
-| Start and stop a feed                 | `activate-feed`, `deactivate-feed`, then `operation-outcome` for the withdrawal                                        |
-| Refresh a feed by hand                | `request-manual-refresh`, then `operation-outcome` for the returned id                                                 |
-| Unclear result                        | `operation-outcome`, `status-summary`, then `recover-target`                                                           |
-| Fix source data                       | `guidance` names the owning domain and next step. The source owner's own operation fixes it, not D27                   |
-| Address of a feed                     | `<public base URL>/channel-publication/public/<target-detail.publicDocumentKey>`; no key without the deployment secret |
-| Address of a sitemap                  | `https://<site host><path prefix>/sitemap.xml` of the Storefront Application, once it relays the target's document     |
-| A released recipient registration     | `attest-registration-release`, after the recipient no longer reads the source for that target                          |
+| Need                                  | Operation                                                                                                                                        |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Find a target                         | `list-targets`, `target-detail`                                                                                                                  |
+| See the real state                    | `status-summary`                                                                                                                                 |
+| Find problems, understand one item    | `problem-groups`, `item-explanation`                                                                                                             |
+| Create and configure                  | `create-target`, `update-configuration`                                                                                                          |
+| Category mapping, override, exclusion | `set-category-mapping`, `set-offer-override`, `change-exclusion`                                                                                 |
+| Frequency                             | `set-refresh-interval`                                                                                                                           |
+| Start and stop a feed                 | `activate-feed`, `deactivate-feed`, then `operation-outcome` for the withdrawal                                                                  |
+| Refresh a feed by hand                | `request-manual-refresh`, then `operation-outcome` for the returned id                                                                           |
+| Unclear result                        | `operation-outcome`, `status-summary`, then `recover-target`                                                                                     |
+| Fix source data                       | `guidance` names the owning domain and next step. The source owner's own operation fixes it, not D27                                             |
+| Address of a feed                     | `<public base URL>/channel-publication/public/<target-detail.publicDocumentKey>`; if absent, verify derivation and stored digest with operations |
+| Address of a sitemap                  | `https://<site host><path prefix>/sitemap.xml` of the Storefront Application, once it relays the target's document                               |
+| A released recipient registration     | `attest-registration-release`, after the recipient no longer reads the source for that target                                                    |
 
 ## Reading the outcomes
 
-- **Created** is not activated or issued. A new feed is `NEVER_ACTIVATED`.
-- **Waiting or running**: intent `ACTIVE` with an open refresh request, or the latest attempt `RUNNING`.
-- **Candidate built** is not issued: `latestRevision.issued` is `false`. **Issued** is `published` and `lastIssuance`.
-- **Serving**: `NOT_REFUSED_BY_STORED_STATE` says only that nothing stored withholds the revision. The restore hold and
-  the public route are checked where a request is served.
-- **Recipient acknowledgement**: `receipt` is `RECEIPT_UNKNOWN` unless an acknowledgement of exactly that revision is
-  recorded. Nothing records one today.
+- A created feed starts `NEVER_ACTIVATED`. A sitemap starts active. Neither state proves issuance.
+- **Waiting or running** means intent `ACTIVE` with an open refresh request, or the latest attempt `RUNNING`.
+- **Current file.** Read `published` separately from the latest candidate and issuance history. [Verify the revision](CHANNEL_PUBLICATION_MIGRATION_HANDOFF.md#verify-the-published-revision) before reporting file details or [recipient use](CHANNEL_PUBLICATION_MIGRATION_HANDOFF.md#inventory).
+- **Serving.** `NOT_REFUSED_BY_STORED_STATE` covers stored state only. The public route also checks module state, workload bindings and the restore hold.
 - **Problems**: `certainty` `CONFIRMED` is an owner's established fact, `UNVERIFIED` an owner that could not confirm,
   `TENANT_CHOICE` the Tenant's own setting. The owning domain `NOT_ESTABLISHED` means no owner is named for the code.
   `coverage` `NOT_ATTEMPTED` or `NOT_RECORDED` means unknown, never zero.
 - **What was observed**: `coverage` names the attempt's configuration version and activation epoch. `basis`
   `SUPERSEDED` says the target changed since (configuration, epoch, intent or an invalidation): the findings describe
   that attempt, an item answers `AWAITING_REFRESH`, and neither says the item is in or out of the next file.
-- **Withdrawal**: `COMPLETE` only when every controlled path is proven stopped. It says nothing about removal at the
-  source or at the recipient.
+- **Withdrawal.** Inspect unresolved paths in `operation-outcome` for `PARTIALLY_VERIFIED`. Check `ORIGIN`, `PART_URLS` and `RESPONSE_CACHE` independently. Investigate `STOREFRONT_ROUTE` only for sitemaps. A feed has no relay and that path counts as stopped by construction. `COMPLETE` covers all controlled paths only. It proves no downstream deletion.
 
 ## Lost response and recovery
 
@@ -169,15 +162,3 @@ adapter still has to send codes and fixed texts, not its error messages.
 Core records the invocation, the Principal, the Action and its outcome. D27 keeps the Principal with what the request
 made: the intent event, the configuration version, the refresh request, the withdrawal and the registration release.
 No historical file or raw owner payload is archived.
-
-## Missing contracts
-
-| Missing                                                                            | Effect for a consumer                                                                                                       | Owner                                        |
-| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| Owner reads for context, offers, prices, availability, addresses, content and more | No target can be created (`create-target` answers 503 `context_verification_unavailable`), activated or built in production | Listed per input in the gap register (#1722) |
-| Derivation of a target's public address (`PublicKeyPort`)                          | `create-target` answers 503 `public_key_unavailable` once owners confirm the context                                        | Deployment decision (#1736)                  |
-| Confirmation of a Catalog category (`CatalogCategoryConfirmationPort`)             | A new category mapping answers 503                                                                                          | Catalog                                      |
-| Public document route                                                              | No recipient URL                                                                                                            | Boundary approval (#1736)                    |
-| Operator publication of the later Catalog Release, then Adoption in Novinky        | Until both happen an existing Tenant has no staff access                                                                    | #1553                                        |
-| Core list access for a subset of targets, and detail access below the whole Tenant | Two operators of one Tenant cannot see different targets                                                                    | Core                                         |
-| Address and Content verification per application                                   | Address scope and Content stay unverified                                                                                   | #1575, #1576, #2230, #2231, #2232            |

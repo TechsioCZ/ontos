@@ -2,7 +2,7 @@ import { shippingChargeOf } from './accepted-order-facts.ts';
 import { OriginalRecipientBindingSchema } from '@app/communications-contracts/communication-request';
 import { Effect, Match, Predicate, Schema } from 'effect';
 import { isAcceptedPurchaseValid } from '../../shared/domain/accepted-purchase.ts';
-import { isAcceptedCommercialValid } from '../../shared/domain/accepted-commercial.ts';
+import { commercialTrustOf, isAcceptedCommercialValid } from '../../shared/domain/accepted-commercial.ts';
 import { DirectOrderSchema } from '../../shared/domain/direct-order.ts';
 import { OrderCommitmentRejected } from '../../shared/domain/order-commitment.ts';
 import type { StoredAcceptedOrder } from './accepted-order-read.ts';
@@ -24,6 +24,7 @@ const unavailable = () =>
     code: 'order_commitment_unavailable',
     reason: 'Accepted Order handoff unavailable',
   });
+const unavailableBy = (cause: unknown) => Object.defineProperty(unavailable(), 'cause', { value: cause });
 
 // The caller supplies the current access decision. Submission authority only evidenced the purchase.
 export const acceptedOrderHandoff = Effect.fn('AcceptedOrder.handoff')(function* acceptedOrderHandoff(
@@ -46,9 +47,10 @@ export const acceptedOrderHandoff = Effect.fn('AcceptedOrder.handoff')(function*
     return yield* unavailable();
   }
   const { commercial, purchase } = order.bundle;
+  const trust = yield* commercialTrustOf(purchase, 'RETAINED').pipe(Effect.mapError(unavailableBy));
   if (
     !isAcceptedPurchaseValid(purchase) ||
-    !isAcceptedCommercialValid(commercial, purchase, order.bundle.orderCommitmentTime)
+    !isAcceptedCommercialValid(commercial, purchase, order.bundle.orderCommitmentTime, trust)
   ) {
     return yield* unavailable();
   }

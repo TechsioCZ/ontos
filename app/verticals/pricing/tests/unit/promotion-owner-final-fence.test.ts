@@ -4,18 +4,28 @@ import {
 } from '@app/core-runtime';
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import type { PricingOwnerMaterialEvidenceFenceGatewayRequest as PricingTypedOwnerFenceRequest } from '@app/pricing-contracts/domain/material-evidence';
-import { PricingSetBackedMaterialEvidenceFenceSourceSchema } from '@app/pricing-contracts/domain/material-evidence';
+import {
+  PricingSetBackedMaterialEvidenceFenceSourceSchema,
+  PricingMaterialEvidenceUnverifiableFailure,
+} from '@app/pricing-contracts/domain/material-evidence';
 import { VerifiedPromotionApplicationSetSchema } from '@app/pricing-contracts/domain/promotion-application-set';
 import type { PricingDecision } from '@app/pricing-contracts/pricing-decision';
 import { DateTime, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { PricingOwnerMaterialEvidenceFenceGatewayUnavailable } from '../../src/integrations/material-evidence-owner-final-fence.ts';
+import {
+  makePricingMaterialEvidenceOwnerFinalFenceFromGateways,
+  PricingOwnerMaterialEvidenceFenceGatewayRejected,
+  PricingOwnerMaterialEvidenceFenceGatewayUnavailable,
+} from '../../src/integrations/material-evidence-owner-final-fence.ts';
 import type { PricingOwnerMaterialEvidenceFenceGatewayRequest } from '../../src/integrations/material-evidence-owner-final-fence.ts';
 import { makePricingPromotionOwnerFinalFenceGateway } from '../../src/integrations/promotion-owner-final-fence.ts';
 import type { PricingPromotionOwnerForRequest } from '../../src/integrations/promotion-owner-final-fence.ts';
 import { promotionOwnerMaterial } from '../../src/integrations/promotion-source-evidence.ts';
-import { PricingPromotionUnavailable } from '../../src/services/promotion-application.service.ts';
+import {
+  PricingPromotionUnavailable,
+  PricingPromotionVoucherRejected,
+} from '../../src/services/promotion-application.service.ts';
 import { verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
 import { makeIssue779Scenario } from './support/issue-779-line-value.fixture.ts';
 
@@ -436,6 +446,124 @@ describe('Promotion owner final fence with selected material (#1808)', () => {
         })
         .pipe(Effect.flip);
       expect(failure.reason).toMatch(/changed after the price was calculated/u);
+    }),
+  );
+});
+
+const rejection = (reasonCode: 'INELIGIBLE_CHOICE' | 'INACTIVE_PROMOTION') =>
+  new PricingPromotionVoucherRejected({
+    reason: 'Promotion rejected a Voucher choice held by this purchase',
+    reasonCode,
+    retryable: false,
+  });
+
+describe('a known Promotion rejection at the final fence is not an outage (#1957)', () => {
+  const installed = Effect.succeed(snapshot([promotionModule]));
+
+  it.effect(
+    'maps a rejected source-free ask to a non-retryable rejection with the code, and an outage stays retryable',
+    () =>
+      Effect.gen(function* distinguishesRejection() {
+        const verifyRequest = yield* makeVerifyRequest;
+        for (const reasonCode of ['INELIGIBLE_CHOICE', 'INACTIVE_PROMOTION'] as const) {
+          const gateway = makePricingPromotionOwnerFinalFenceGateway(
+            installed,
+            () => () => Effect.fail(rejection(reasonCode)),
+          );
+          const failure = yield* gateway.verifyOpaqueProofsAgainstCurrentState(verifyRequest).pipe(Effect.flip);
+          expect(failure).toBeInstanceOf(PricingOwnerMaterialEvidenceFenceGatewayRejected);
+          expect(failure).toMatchObject({ ownerModuleId: 'commerce.promotion', reasonCode, retryable: false });
+        }
+        const outage = makePricingPromotionOwnerFinalFenceGateway(
+          installed,
+          () => () => Effect.fail(new PricingPromotionUnavailable({ reason: 'owner down', retryable: true })),
+        );
+        const failure = yield* outage.verifyOpaqueProofsAgainstCurrentState(verifyRequest).pipe(Effect.flip);
+        expect(failure).toBeInstanceOf(PricingOwnerMaterialEvidenceFenceGatewayUnavailable);
+        expect(failure).toMatchObject({ retryable: true });
+      }),
+  );
+
+  it.effect('maps a rejected replay of retained material to a non-retryable rejection', () =>
+    Effect.gen(function* rejectedReplay() {
+      const { request } = yield* selectedMaterial;
+      const gateway = makePricingPromotionOwnerFinalFenceGateway(
+        installed,
+        replaying([Effect.fail(rejection('INELIGIBLE_CHOICE'))]),
+      );
+      const failure = yield* gateway.verifyOpaqueProofsAgainstCurrentState(request).pipe(Effect.flip);
+      expect(failure).toBeInstanceOf(PricingOwnerMaterialEvidenceFenceGatewayRejected);
+      expect(failure).toMatchObject({ reasonCode: 'INELIGIBLE_CHOICE', retryable: false });
+    }),
+  );
+
+  it.effect('refuses a candidate that holds a Voucher choice before any owner call, as a rejection', () =>
+    Effect.gen(function* refusesHeldChoice() {
+      const verifyRequest = yield* makeVerifyRequest;
+      const { decision } = verifyRequest.verificationContext;
+      const held: PricingDecision = {
+        ...decision,
+        voucherChoices: {
+          product: decision.lines
+            .slice(0, 1)
+            .map(({ occurrenceId }) => ({ occurrenceId, voucherId: '00000000-0000-4000-8000-0000000019a1' })),
+        },
+      };
+      let asked = 0;
+      const gateway = makePricingPromotionOwnerFinalFenceGateway(installed, () => () => {
+        asked += 1;
+        return Effect.die('A held Voucher choice must never reach the owner');
+      });
+      const failure = yield* gateway
+        .verifyOpaqueProofsAgainstCurrentState({
+          ...verifyRequest,
+          verificationContext: { ...verifyRequest.verificationContext, decision: held },
+        })
+        .pipe(Effect.flip);
+      expect(failure).toMatchObject({ reasonCode: 'CHOICES_NOT_ADMITTED', retryable: false });
+      expect(asked).toBe(0);
+    }),
+  );
+
+  it.effect('reaches the publication fence as a non-retryable unverifiable failure naming the code', () =>
+    Effect.gen(function* nonRetryableAtTheFence() {
+      const verifyRequest = yield* makeVerifyRequest;
+      const rejected = Effect.fail(
+        new PricingOwnerMaterialEvidenceFenceGatewayRejected({
+          ownerModuleId: 'commerce.promotion',
+          reason: 'Promotion rejected a Voucher choice held by this purchase',
+          reasonCode: 'INACTIVE_PROMOTION',
+          retryable: false,
+        }),
+      );
+      const promotion = {
+        confirmObservedGenerationsThrough: () => rejected,
+        verifyOpaqueProofsAgainstCurrentState: () => rejected,
+      };
+      const unused = {
+        confirmObservedGenerationsThrough: () => Effect.die('Unused owner'),
+        verifyOpaqueProofsAgainstCurrentState: () => Effect.die('Unused owner'),
+      };
+      const fence = makePricingMaterialEvidenceOwnerFinalFenceFromGateways(
+        {
+          'commerce.catalog': unused,
+          'commerce.customer-context': unused,
+          'commerce.market-catalog': unused,
+          'commerce.pricing': unused,
+          'commerce.promotion': promotion,
+        },
+        revision,
+      );
+      const failure = yield* fence
+        .verifyImmediatelyBeforePublication({
+          candidateRef: verifyRequest.candidateRef,
+          scope: subjectScope,
+          sources: [],
+        })
+        .pipe(Effect.flip);
+      expect(failure).toBeInstanceOf(PricingMaterialEvidenceUnverifiableFailure);
+      expect(failure).toMatchObject({ retryable: false });
+      expect(failure.reason).toContain('INACTIVE_PROMOTION');
     }),
   );
 });

@@ -102,7 +102,7 @@ it.live('serves anyway when a step fails, hangs or ignores interruption, with ex
       warmUp([
         databasePoolWarmUp(Effect.fail({ reason: 'connect ECONNREFUSED postgresql://secret@db18' })),
         step('spicedb', Effect.never),
-        step('composition', Effect.uninterruptible(Deferred.await(release))),
+        step('composition', release.pipe(Deferred.await, Effect.uninterruptible)),
         step('imports', Effect.die('boom')),
       ]),
     );
@@ -183,7 +183,7 @@ it.live('uses only select 1, a SpiceDB schema read, the composition load and cat
     yield* runLogged(warmUp([databasePoolWarmUp(pool(1))]));
     expect(yield* Ref.get(statements)).toEqual(['select 1']);
     yield* Ref.set(statements, []);
-    yield* runLogged(warmUp([databasePoolWarmUp(Effect.succeed(Option.none()))]));
+    yield* runLogged(warmUp([Option.none().pipe(Effect.succeed, databasePoolWarmUp)]));
     expect(yield* Ref.get(statements)).toEqual([]);
   }),
 );

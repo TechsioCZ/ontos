@@ -19,7 +19,7 @@ import { FormBuilder, FormReact, FormRoot, TextField, useAtomValue } from '@app/
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { useState } from 'react';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
-import type { Order, ProductRecord } from '../../../../../shared/apis/records.ts';
+import type { Order, ProductRecord, StaffOrder } from '../../../../../shared/apis/records.ts';
 import { OrderErpImportedSchema, orderCurrency } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type {
   ErpImportRejectedLine,
@@ -46,6 +46,7 @@ import { ErpDocumentDownload } from './erp-document-download.tsx';
 import {
   erpWaitAge,
   erpWaitAgeText,
+  erpWaitSince,
   orderErpOverdue,
   orderWaitsForErp,
   refusalOfSku,
@@ -176,7 +177,7 @@ const OrderHistory = ({
           <div className="flex flex-wrap items-baseline gap-x-150 gap-y-50">
             <span className="font-semibold text-sm">{t(historyKindKeys[entry.kind])}</span>
             <span className="text-fg-secondary text-xs">
-              {formatDateTime(DateTime.formatIso(entry.at))} · {historyActorLabel(entry, currentPrincipalId, t)}
+              {entry.at.pipe(DateTime.formatIso, formatDateTime)} · {historyActorLabel(entry, currentPrincipalId, t)}
             </span>
           </div>
           {entry.before !== undefined && entry.kind !== 'CREATED' ? (
@@ -340,7 +341,7 @@ const DemoOrderCleanup = (props: DemoOrderCleanupProps) => {
 
 /** Which order actions the panel and the page offer for this order in its current state. */
 const orderDetailAffordances = (
-  order: Order,
+  order: StaffOrder,
   customers: CustomerDirectory,
   canWrite: boolean,
   canEditOrders: boolean,
@@ -360,7 +361,10 @@ const orderDetailAffordances = (
   return {
     cancel,
     forward,
-    showCleanup: canCleanupDemo && ((order.demo === true && storefront) || order.status === 'CANCELLED'),
+    showCleanup:
+      canCleanupDemo &&
+      order.paymentsAfterCancellation === undefined &&
+      ((order.demo === true && storefront) || order.status === 'CANCELLED'),
     showCustomerConversion:
       canEditOrders &&
       storefront &&
@@ -382,7 +386,7 @@ const renderOrderSummary = ({ order, t }: { readonly order: Order; readonly t: T
     items={[
       {
         label: t('merchandise.pages.orders.detail.createdAt'),
-        value: formatDateTime(DateTime.formatIso(order.createdAt)),
+        value: order.createdAt.pipe(DateTime.formatIso, formatDateTime),
       },
       {
         label: t('merchandise.pages.orders.detail.grossTotal'),
@@ -394,9 +398,24 @@ const renderOrderSummary = ({ order, t }: { readonly order: Order; readonly t: T
 
 const isImportedByErp = Schema.is(OrderErpImportedSchema);
 
-const formatInstant = (value: DateTime.Utc) => formatDateTime(DateTime.formatIso(value));
+const formatInstant = (value: DateTime.Utc) => value.pipe(DateTime.formatIso, formatDateTime);
 
-const paymentValue = (order: Order, t: Translate) => {
+const paymentValue = (order: StaffOrder, t: Translate) => {
+  if (order.paymentsAfterCancellation !== undefined) {
+    return (
+      <span className="flex flex-col gap-50">
+        {order.paymentsAfterCancellation.map(({ currency, paidAt, providerRef, totalMinor }) => (
+          <StatusText key={providerRef} showIcon status="warning">
+            {t('merchandise.pages.orders.detail.refundPayment', {
+              amount: formatMoney(totalMinor, currency),
+              at: formatInstant(paidAt),
+              reference: providerRef,
+            })}
+          </StatusText>
+        ))}
+      </span>
+    );
+  }
   if (order.payment === undefined) {
     return t(
       order.demo === true
@@ -436,7 +455,7 @@ const paymentValue = (order: Order, t: Translate) => {
 const erpWaitingValue = (order: Order, erpReporting: boolean, now: DateTime.Utc, t: Translate) => {
   const values = {
     age: erpWaitAgeText(erpWaitAge(order, now)),
-    waitingSince: formatInstant(order.createdAt),
+    waitingSince: formatInstant(erpWaitSince(order)),
   };
   return orderErpOverdue(order, erpReporting, now) ? (
     <StatusText showIcon status="error">
@@ -641,11 +660,11 @@ const renderOrderFields = ({
       },
       {
         label: t('merchandise.pages.orders.detail.createdAt'),
-        value: formatDateTime(DateTime.formatIso(order.createdAt)),
+        value: order.createdAt.pipe(DateTime.formatIso, formatDateTime),
       },
       {
         label: t('merchandise.pages.orders.detail.updatedAt'),
-        value: formatDateTime(DateTime.formatIso(order.updatedAt)),
+        value: order.updatedAt.pipe(DateTime.formatIso, formatDateTime),
       },
     ]}
   />

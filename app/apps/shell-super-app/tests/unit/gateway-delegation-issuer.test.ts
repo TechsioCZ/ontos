@@ -26,7 +26,6 @@ import {
   AuthenticationNamespaceRegistry,
   makeAuthenticationNamespaceRegistry,
 } from '@app/core-runtime/auth/external-identity-admission';
-import { AuthenticationNamespaceRegistrationSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import { NodeCrypto } from '@effect/platform-node';
 import { readVerifiedGatewayActor } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
@@ -224,18 +223,8 @@ const scopeResolverDouble = (failure: DelegationCase['contextFailure'], requests
   },
 });
 
-/** The staff namespace the unit principal authenticates in; its API-key subjects need no external admission. */
-const staffNamespace = makeAuthenticationNamespaceRegistry([
-  Schema.decodeSync(AuthenticationNamespaceRegistrationSchema)({
-    allowedAudiences: ['catalog'],
-    authenticationNamespaceId: 'ontos.staff.better-auth.v1',
-    provider: 'better-auth',
-    requiresOperationAdmission: false,
-    reservationPrincipalKind: 'service',
-    subjectTypes: ['api_key'],
-    trustedAttesterPrincipalIds: [],
-  }),
-]);
+// A mint must derive its staff audience from the verified caller, not from an ambient registration.
+const staffNamespace = makeAuthenticationNamespaceRegistry([]);
 
 /**
  * Core's own scope resolver over the real decision gate. Only the database rows are fixed: the subject is an active
@@ -576,6 +565,7 @@ const delegationCase = Effect.fn('DelegationIssuerTest.case')(function* delegati
   }).pipe(Layer.provide(scopeGrantRegistrarLayer(registrar.registrar)));
   const moduleStates = moduleStatesFor(installedModulesOf(snapshot.composition.modules, input), input.moduleState);
   const callerKeyId = input.providerKeyId ?? sourceKeyId;
+  const enrolmentReads: string[] = [];
   const callerKind = input.callerKind ?? 'service';
   // Issued for the catalog build of the release under test, exactly as the platform attests it.
   const attestedCatalog = attestedForCatalogBuild(catalogEnrolment, {
@@ -613,7 +603,10 @@ const delegationCase = Effect.fn('DelegationIssuerTest.case')(function* delegati
         load: Effect.succeed([catalogEnrolment]),
         loadAttested: Effect.succeed([attestedCatalog]),
         loadAttestedOf: (providerKeyId: string) =>
-          Effect.succeed(attestedCatalog.providerKeyId === providerKeyId ? [attestedCatalog] : []),
+          Effect.sync(() => {
+            enrolmentReads.push(providerKeyId);
+            return attestedCatalog.providerKeyId === providerKeyId ? [attestedCatalog] : [];
+          }),
       }),
       Effect.provideService(ShellInstalledModuleCatalog, {
         load:
@@ -684,6 +677,7 @@ const delegationCase = Effect.fn('DelegationIssuerTest.case')(function* delegati
   );
   return {
     coreQueries,
+    enrolmentReads,
     ledgerAttempts,
     ledgerClaims,
     publicKey,
@@ -721,6 +715,7 @@ it.effect(
   () =>
     Effect.gen(function* validDelegation() {
       const result = yield* delegationCase();
+      expect(result.enrolmentReads).toEqual([sourceKeyId]);
       const exit = result.result;
       expect(Exit.isSuccess(exit)).toBe(true);
       expect(result.coreQueries).toBe(0);

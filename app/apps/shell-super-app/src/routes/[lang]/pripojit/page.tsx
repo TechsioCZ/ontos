@@ -482,7 +482,7 @@ const useCancel = () => {
   const cancelled = useAtomValue(cancelConnection);
   return {
     cancel: useAtomSet(cancelConnection),
-    cancelFailure: Option.getOrUndefined(AsyncResult.error(cancelled)),
+    cancelFailure: cancelled.pipe(AsyncResult.error, Option.getOrUndefined),
     cancelling: cancelled.waiting || AsyncResult.isSuccess(cancelled),
   };
 };

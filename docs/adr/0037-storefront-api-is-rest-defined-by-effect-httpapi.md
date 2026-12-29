@@ -524,6 +524,36 @@ These questions do not grant purchase authority, reserve stock or supply an Orde
 at ten seconds per question. Batch by owner, not one call per Variant. Registry admission counts towards the
 four owner attempts for each facts, grouping or stock page and the nine attempts for a personal price page.
 
+## Amendment, 29 December 2026: AKROS checkout on the demo branch
+
+**Scope.** The AKROS acceptance criteria for pricing, delivery and payment (§§9, 15–19) require the following
+optional fields on the existing demo Merchandise and Orders operations. This is a demo-branch contract, not a
+change to the main branch's published interface or authorization to switch a live shop. No route, required
+field, status, header or error code changes.
+
+- The `records` and `customer-orders` answers, including their currency-aware versions, can carry the offered
+  `parcelTariffs` and `pickupBranches`. An order can retain a `pickupBranch`, a shipment `requiresReview`
+  flag and the customer's `shipTogether` instruction. Both `place` operations accept the branch and delivery
+  instruction. The owner checks the offered branch, carrier availability and charges at placement.
+- `customer-carts` and `save-carts` can retain `lengthMm`, `parcelWeightGrams` and `priceGroupStamp` per line.
+  They are not order claims: the server requotes from current item measurements and customer pricing.
+- A `storefrontPaymentOrder` lookup on either `records` operation can identify the transaction by `providerRef`
+  as well as the order number. A previous attempt must belong to that order and match its currency and amount.
+  The private attempt history is not part of the answer. A lookup never confirms payment.
+
+## Amendment, 29 December 2026: the Cart Voucher on the demo branch
+
+The requested Guest Cart fix needs one optional response field on the existing `GET /carts/current` route.
+The held `choices.vouchers.cartVoucherId` identifies a choice, not a saving. Only the freshly verified
+`amounts.voucher` states its effect: `NOT_APPLIED` or `APPLIED` with a positive exact `discount` (`amount`,
+`currencyCode` and `amountBasis`: `GROSS` or `NET_TAX_EXCLUSIVE`). The amount is the allocation for the
+whole-Cart Voucher alone. It is already reflected in the priced lines, total and applicable Tax. The storefront
+must neither deduct it again nor estimate it from successive Cart totals. No statement means no verified
+outcome, not a zero discount. No typed code or internal proof is returned.
+
+This addition is scoped to the demo branch. No route, request, existing field, role, error, signed-in
+Voucher switch or production rollout changes.
+
 ## Considered options
 
 1. **Keep the generator as the source.** Rejected: a route would be stated in command-line flags, the HttpApi it
@@ -541,3 +571,14 @@ four owner attempts for each facts, grouping or stock page and the nine attempts
 - A route change is a change of the HttpApi definition and shows up in the committed OpenAPI document, which
   review sees.
 - A Product page asks up to three resources (Product, price, availability) where one request answered before.
+
+## Amendment, 28 December 2026: B2B customer registration company details
+
+> **Status.** Approved by the Product Owner in the HITL decision on issue #2457 (28 December 2026) for the v1
+> OpenAPI definition and released baseline.
+
+The `customer-enrollments.start` request gains an optional `company` object with `name` (required, 1 to 300 characters),
+`ico` (required Czech IČO as 8 digits) and `dic` (optional Czech VAT ID `CZ` followed by 8 to 10 digits). It is valid
+only for `journey: RETAIL_SELF_ENROLLMENT`; when absent (a B2C registration) the request is unchanged. The edge
+forwards the declared company details to the Commerce Portal realm with the rest of the Retail registration intent.
+No route, status, header or response changes.

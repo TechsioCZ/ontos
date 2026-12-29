@@ -8,9 +8,9 @@ import { ProductCard } from "@techsio/ui-kit/molecules/product-card";
 
 import { AddToCartButton } from "@/features/cart/add-to-cart-button";
 import { FavoriteButton } from "@/features/favorites/favorite-button";
-import { useDictionary, useMoney } from "@/ontos/market-context";
+import { useDictionary, useMarket, useMoney } from "@/ontos/market-context";
 import { formatPrice } from "@/lib/format";
-import { describeCatalogPrice } from "@/lib/product-price";
+import { describeCatalogPrice, displayedAmounts } from "@/lib/product-price";
 import { productStockTone, stockStatusLabel } from "@/lib/product-stock";
 import type { CartItemSnapshot } from "@/features/cart/cart-state";
 import type { CatalogProductSummary } from "@/ontos/catalog-types";
@@ -84,6 +84,10 @@ const ProductTags = ({ cs, product }: { cs: Dictionary; product: ProductGridItem
   );
 };
 
+const isBackorderCard = (channel: ReturnType<typeof useMarket>, product: ProductGridItem) =>
+  channel?.brand === "akros" &&
+  (product.stock.status === "out-of-stock" || product.stock.status === "below-package");
+
 const ProductPriceContent = ({
   cs,
   money,
@@ -95,6 +99,25 @@ const ProductPriceContent = ({
   price: ReturnType<typeof describeCatalogPrice>;
   product: ProductGridItem;
 }) => {
+  const channel = useMarket();
+  if (price.kind !== "unavailable" && isBackorderCard(channel, product)) {
+    return cs.product.onOrder;
+  }
+  const amounts =
+    channel?.brand === "akros"
+      ? displayedAmounts(product.priceMinor, product.priceExcludingVatMinor, channel, cs, money)
+      : undefined;
+  const currentPrice = amounts ? (
+    <span className="grid gap-1">
+      <span>
+        {product.priceIsFrom && `${cs.product.from} `}
+        {amounts.primary}
+      </span>
+      <small className="font-normal text-fg-secondary">{amounts.secondary}</small>
+    </span>
+  ) : (
+    price.label
+  );
   const comparisonPrice = product.originalPriceMinor;
   const hasDiscount =
     !product.priceIsFrom &&
@@ -113,10 +136,11 @@ const ProductPriceContent = ({
           {discountPercentage === 0 ? "<1%" : `-${discountPercentage}%`}
         </span>
         <span className="flex flex-wrap items-baseline justify-center gap-1">
-          <span>{price.label}</span>
+          <span>{currentPrice}</span>
           <del className="sf-product-card__original-price">
             <span className="sr-only">{cs.product.originalPrice}: </span>
             {formatPrice(comparisonPrice, money)}
+            {amounts && ` ${cs.product.includingVat}`}
           </del>
         </span>
       </>
@@ -132,7 +156,7 @@ const ProductPriceContent = ({
       </span>
     );
   }
-  return price.label;
+  return currentPrice;
 };
 
 const renderProductAction = ({
@@ -197,6 +221,7 @@ export const ProductGrid = ({
 }) => {
   const cs = useDictionary();
   const money = useMoney();
+  const channel = useMarket();
   const isListing = columns === "catalog" || columns === "featured";
   const imageSizes = isListing
     ? "(max-width: 359px) 100vw, (max-width: 1100px) 50vw, 234px"
@@ -216,6 +241,7 @@ export const ProductGrid = ({
         // Groups show the owner-provided lower bound; a concrete item shows its exact price.
         const price = describeCatalogPrice(product, cs, money);
         const priceUnavailable = price.kind === "unavailable";
+        const onOrder = !priceUnavailable && isBackorderCard(channel, product);
         const supportingText = product.description.trim() || `${cs.product.sku}: ${product.sku}`;
 
         return (
@@ -258,19 +284,21 @@ export const ProductGrid = ({
               </ProductCard.Name>
 
               <div className="sf-product-card__stock-row flex flex-wrap items-center justify-between gap-2 py-1">
-                <ProductCard.Stock
-                  className="sf-catalog-product-card__stock m-0 uppercase"
-                  status={productStockTone(product.stock.status)}
-                >
-                  {product.stock.kind === "quantity"
-                    ? stockStatusLabel(
-                        cs,
-                        product.stock.status,
-                        product.stock.belowPackage,
-                        product.stock.unit,
-                      )
-                    : cs.product.stockStatus[product.stock.status]}
-                </ProductCard.Stock>
+                {!onOrder && (
+                  <ProductCard.Stock
+                    className="sf-catalog-product-card__stock m-0 uppercase"
+                    status={productStockTone(product.stock.status)}
+                  >
+                    {product.stock.kind === "quantity"
+                      ? stockStatusLabel(
+                          cs,
+                          product.stock.status,
+                          product.stock.belowPackage,
+                          product.stock.unit,
+                        )
+                      : cs.product.stockStatus[product.stock.status]}
+                  </ProductCard.Stock>
+                )}
                 {product.hasVariants && product.priceIsFrom && (
                   <Badge className="whitespace-nowrap" severity="secondary" size="sm">
                     {cs.product.moreVariants}
@@ -293,13 +321,14 @@ export const ProductGrid = ({
               >
                 <ProductPriceContent cs={cs} money={money} price={price} product={product} />
               </ProductCard.Price>
-              {product.customerPrice && !priceUnavailable && (
+              {product.customerPrice && !priceUnavailable && !onOrder && (
                 <p
                   className="m-0 text-center text-xs leading-[1.4] text-(--color-fg-secondary)"
                   data-sf-your-price=""
                 >
-                  {cs.product.yourPrice} {formatPrice(product.customerPrice.netMinor, money)}{" "}
-                  {cs.product.excludingVat}
+                  {cs.product.yourPrice}{" "}
+                  {channel?.brand !== "akros" &&
+                    `${formatPrice(product.customerPrice.netMinor, money)} ${cs.product.excludingVat}`}
                 </p>
               )}
 

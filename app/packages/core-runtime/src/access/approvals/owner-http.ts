@@ -96,7 +96,7 @@ const recoverDefect = <Value, Failure, Requirements>(effect: Effect.Effect<Value
     }),
   );
 const bearerChallenge = HttpEffect.appendPreResponseHandler((_request, response) =>
-  Effect.succeed(HttpServerResponse.setHeader(response, 'www-authenticate', 'Bearer')),
+  response.pipe(HttpServerResponse.setHeader('www-authenticate', 'Bearer'), Effect.succeed),
 );
 
 const challengeAuthentication = <Failure>(failure: Failure) =>

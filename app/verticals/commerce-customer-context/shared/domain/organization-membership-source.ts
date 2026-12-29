@@ -187,20 +187,16 @@ export const OrganizationGroupMembershipSchema = Schema.Struct({
   assignedAt: CustomerGroupIsoTimestampSchema,
   assignmentReason: Schema.optionalKey(Schema.Never),
   effectiveFrom: CustomerGroupIsoTimestampSchema,
-  effectiveTo: Schema.toEncoded(Schema.OptionFromNullOr(CustomerGroupIsoTimestampSchema)),
+  effectiveTo: CustomerGroupIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   groupRef: CustomerGroupRefSchema,
   membershipRef: CustomerGroupMembershipRefSchema,
   profile: OrganizationMembershipProfileSchema,
-  removal: Schema.toEncoded(
-    Schema.OptionFromNullOr(
-      Schema.Struct({
-        effectiveAt: CustomerGroupIsoTimestampSchema,
-        kind: Schema.Literals(['EXPLICIT_END', 'EXPLICIT_CANCEL', 'GROUP_ARCHIVED']),
-        reason: Schema.optionalKey(Schema.Never),
-        recordedAt: CustomerGroupIsoTimestampSchema,
-      }),
-    ),
-  ),
+  removal: Schema.Struct({
+    effectiveAt: CustomerGroupIsoTimestampSchema,
+    kind: Schema.Literals(['EXPLICIT_END', 'EXPLICIT_CANCEL', 'GROUP_ARCHIVED']),
+    reason: Schema.optionalKey(Schema.Never),
+    recordedAt: CustomerGroupIsoTimestampSchema,
+  }).pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   revision: CustomerGroupRevisionSchema,
   state: Schema.Literals(['VALID', 'CANCELLED']),
 }).check(

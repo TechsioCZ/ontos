@@ -5,12 +5,12 @@ import {
   TaxEvaluationRequestRejectionReasonSchema,
   TaxEvaluationRequestSchema,
   TaxForeignEvidenceOriginSchema,
-} from '../domain/tax-evaluation-contracts.ts';
-import { CustomerSafeTaxProjectionSchema } from '../domain/tax-kernel/customer-safe-tax-projection.ts';
-import { BoundedIdentifierSchema } from '../domain/tax-kernel/tax-domain-primitives.ts';
-import { TaxNonSuccessOutcomeSchema } from '../domain/tax-kernel/tax-non-success-outcome.ts';
-import { TaxOutcomeSuccessSchema } from '../domain/tax-kernel/tax-outcome.ts';
-import { OrderCommitmentTimeSchema } from '../domain/tax-kernel/tax-time.ts';
+} from '@app/tax-contracts/domain/tax-evaluation-contracts';
+import { CustomerSafeTaxProjectionSchema } from '@app/tax-contracts/domain/tax-kernel/customer-safe-tax-projection';
+import { BoundedIdentifierSchema } from '@app/tax-contracts/domain/tax-kernel/tax-domain-primitives';
+import { TaxNonSuccessOutcomeSchema } from '@app/tax-contracts/domain/tax-kernel/tax-non-success-outcome';
+import { TaxOutcomeSuccessSchema } from '@app/tax-contracts/domain/tax-kernel/tax-outcome';
+import { OrderCommitmentTimeSchema } from '@app/tax-contracts/domain/tax-kernel/tax-time';
 import { OrderTaxFinalizationRefSchema } from '../resources/order-tax-finalization.ts';
 
 /** Commerce-owned identity of the exact final submission; TAX never mints or derives it (#944 F2, #941 F2). */

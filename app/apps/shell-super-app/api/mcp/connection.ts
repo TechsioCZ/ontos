@@ -31,7 +31,7 @@ export interface VerifiedAccessToken {
 const AccessTokenClaims = Schema.Struct({
   [OAUTH_GRANT_CLAIM]: Schema.String,
   scope: Schema.optional(Schema.String),
-  scp: Schema.optional(Schema.Array(Schema.String)),
+  scp: Schema.String.pipe(Schema.Array, Schema.optional),
   sub: Schema.String,
 });
 const SigningKeys = Schema.Struct({

@@ -32,6 +32,8 @@ const shippingLine = (order: Order, pickupBrand: string | undefined): string | u
     ? undefined
     : `${pickupBrand === undefined ? order.shipping.label : order.shipping.label.replace('Kavárna Doma, Brno', pickupBrand)} · ${formatMoney(order.shipping.priceMinor, orderCurrency(order))}`;
 
+const needsParcelReview = (order: Order) => order.shipping?.requiresReview === true;
+
 const PartyBlock = ({
   badge,
   rows,
@@ -125,6 +127,10 @@ export const OrderParties = ({
                 value: deliveryAddress === undefined ? undefined : addressLine(deliveryAddress),
               },
               { label: t('merchandise.ui.shipping'), value: shipping },
+              {
+                label: t(key('parcelReview')),
+                value: needsParcelReview(order) ? t(key('parcelReviewDetails')) : undefined,
+              },
             ]}
             title={t(key('delivery'))}
           />

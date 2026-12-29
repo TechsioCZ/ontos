@@ -42,8 +42,10 @@ import {
   STAFF_AUTHENTICATION_NAMESPACE_ID,
   staffAuthenticationNamespaceRegistryLayer,
 } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { Config, ConfigProvider, Context, Data, Effect, Layer, Schema, pipe } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 import { Client } from 'pg';
 
@@ -346,9 +348,9 @@ const fixture = Effect.fn('TaxHistoricalAccess.fixture')(function* fixtureEffect
     resolver,
     accessGate.layer,
   );
-  const compositionSource = Layer.succeed(
-    ActiveApplicationCompositionService,
-    makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+  const compositionSource = Effect.succeed(snapshot).pipe(
+    makeActiveApplicationCompositionService,
+    Layer.succeed(ActiveApplicationCompositionService),
   );
   // Keep the declared scripted gate already bound: a live authority preparation cannot rebind a double.
   // The production runner still owns the real module gates, composition lock and access fence.
@@ -377,6 +379,8 @@ const fixture = Effect.fn('TaxHistoricalAccess.fixture')(function* fixtureEffect
     makeReadRuntimeLive(deployment, taxRegistration).pipe(
       Layer.provide(dependencies),
       Layer.provide(compositionSource),
+      // The module also hosts reads that call other modules; none of them runs here.
+      Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer)))),
     ),
     actionRuntime.pipe(
       Layer.provide(

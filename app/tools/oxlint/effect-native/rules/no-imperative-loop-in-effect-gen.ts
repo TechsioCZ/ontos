@@ -109,14 +109,14 @@ type RuleOptions = Readonly<ReturnType<typeof readOptions>>;
 function readOptions(context: Context) {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    includeTests: boolean(record.includeTests, false),
-    includeScripts: boolean(record.includeScripts, false),
-    allowForOfWithoutMutation: boolean(record.allowForOfWithoutMutation, false),
-    flagCounters: boolean(record.flagCounters, true),
-    genMembers: stringArray(record.genMembers, DEFAULT_GEN_MEMBERS),
-    effectModules: stringArray(record.effectModules, DEFAULT_EFFECT_MODULES),
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    includeTests: boolean(record['includeTests'], false),
+    includeScripts: boolean(record['includeScripts'], false),
+    allowForOfWithoutMutation: boolean(record['allowForOfWithoutMutation'], false),
+    flagCounters: boolean(record['flagCounters'], true),
+    genMembers: stringArray(record['genMembers'], DEFAULT_GEN_MEMBERS),
+    effectModules: stringArray(record['effectModules'], DEFAULT_EFFECT_MODULES),
   };
 }
 

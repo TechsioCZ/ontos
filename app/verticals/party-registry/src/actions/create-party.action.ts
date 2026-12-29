@@ -107,7 +107,7 @@ export const handleCreateParty = (
       // Nothing was written yet and the same command can never pass: Core completes the invocation with this rejection,
       // so a retry with the same key gets it back instead of running again and the caller sees a final refusal.
       isOrganizationSourceContractViolation(refusal)
-        ? Effect.succeed(commitActionThenReject(refusal))
+        ? refusal.pipe(commitActionThenReject, Effect.succeed)
         : Effect.fail(refusal),
     ),
   );

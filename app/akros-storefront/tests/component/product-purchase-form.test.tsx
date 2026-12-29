@@ -16,6 +16,8 @@ import { compareVariants, toFilterBounds, VARIANT_PAGE_SIZE } from "@/lib/produc
 import { createCatalog } from "@/ontos/catalog-model";
 import type { CatalogProduct, CatalogProductVariant } from "@/ontos/catalog-types";
 
+import { testMarket } from "../support/market-fixture";
+import { MarketProvider } from "@/ontos/market-context";
 import { browserAt, serveHttp } from "../support/http";
 import { renderStorefront as render, StorefrontProviders } from "../support/storefront";
 
@@ -120,6 +122,15 @@ const CartLines = () => {
     </>
   );
 };
+
+const akrosDetail = (item: CatalogProduct, variant?: CatalogProductVariant) => (
+  <MarketProvider market={{ ...testMarket, brand: "akros", live: [] }}>
+    <CartProvider storage={null}>
+      <ProductPurchaseForm product={item} variant={variant} />
+      <CartLines />
+    </CartProvider>
+  </MarketProvider>
+);
 
 // Every purchase awaits a verdict served over real loopback HTTP.
 let network: Awaited<ReturnType<typeof serveHttp>>;
@@ -278,6 +289,186 @@ describe("ProductPurchaseForm", () => {
       await cutNetwork.close();
       browserAt(url);
     }
+  });
+
+  it("adds the actual AKROS 100 m pack over 95.5 m of stock, even before the minimum is reached", async () => {
+    const user = userEvent.setup();
+    const chain = {
+      ...variants[0],
+      minimumQuantity: 0.5,
+      packageQuantity: 100,
+      quantityStep: 0.5,
+      stockCount: 95.5,
+      unit: "m",
+    };
+    answer = async (request) => {
+      const { cart } = await request.json();
+      return Response.json({
+        belowMinimum: true,
+        canCheckout: false,
+        cart,
+        issues: ["minimum"],
+        priceChanged: false,
+      });
+    };
+    render(
+      <MarketProvider market={{ ...testMarket, brand: "akros", live: [] }}>
+        <CartProvider storage={null}>
+          <ProductPurchaseForm product={product} variants={[chain]} />
+          <CartLines />
+        </CartProvider>
+      </MarketProvider>,
+    );
+    expect(quantityFor(chain, "package").value).toBe("1");
+    const buy = buyFor(chain, "package");
+    expect(buy.disabled).toBe(false);
+    await user.click(buy);
+    await waitFor(() =>
+      expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toMatchObject([
+        { quantity: 100, stockCount: 95.5, unit: "m" },
+      ]),
+    );
+  });
+
+  it("buys two 500-piece packs of a standalone AKROS product at its 1,000-piece price", async () => {
+    const user = userEvent.setup();
+    const standalone = {
+      ...product,
+      detail: {
+        ...product.detail,
+        priceTiers: [
+          { minimumQuantity: 100, priceExcludingVatMinor: 200, priceMinor: 242 },
+          { minimumQuantity: 1000, priceExcludingVatMinor: 100, priceMinor: 121 },
+        ],
+        variants: [],
+      },
+      minimumQuantity: 100,
+      packageQuantity: 500,
+      priceMinor: 242,
+      quantityStep: 1,
+      variantSummary: {
+        count: 0,
+        minGrossPriceMinor: null,
+        stockOnHand: product.stockCount,
+        units: [],
+      },
+    };
+    render(akrosDetail(standalone));
+    expect(quantityFor().value).toBe("100");
+    const packs = screen.getByRole<HTMLInputElement>("spinbutton", {
+      name: `Počet celých balení ${product.name}`,
+    });
+    expect(packs.value).toBe("1");
+    await user.clear(packs);
+    await user.type(packs, "2");
+    await user.click(screen.getByRole("button", { name: `Koupit celé balení ${product.name}` }));
+    await waitFor(() => {
+      const lines = JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value);
+      expect(lines).toMatchObject([
+        { priceMinor: 121, productId: product.id, quantity: 1000, sku: product.sku },
+      ]);
+      expect(lines[0]).not.toHaveProperty("variantId");
+    });
+  });
+
+  it("drops the previous AKROS variant's quantity and correction when switching to single pieces", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      akrosDetail(product, { ...variants[0], minimumQuantity: 30, quantityStep: 20 }),
+    );
+    const first = quantityFor();
+    await user.clear(first);
+    await user.type(first, "41");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(first.value).toBe("60"));
+    expect(screen.getByText(/41 ks.*60 ks/u)).toBeTruthy();
+    rerender(akrosDetail(product, { ...variants[1], minimumQuantity: 1, quantityStep: 1 }));
+    const second = quantityFor();
+    expect(second.value).toBe("1");
+    expect(screen.queryByText(/41 ks.*60 ks/u)).toBeNull();
+    await user.clear(second);
+    await user.type(second, "3");
+    await user.tab();
+    expect(second.value).toBe("3");
+    await user.click(buyFor());
+    await waitFor(() =>
+      expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toMatchObject([
+        { quantity: 3, variantId: variants[1].id },
+      ]),
+    );
+  });
+
+  it("uses the approved B2B aggregate and the matching net tier, not the first or cheapest tier", () => {
+    const live = {
+      ...variants[0],
+      minimumQuantity: 100,
+      priceMinor: 12_100,
+      priceTiers: [
+        { minimumQuantity: 1, priceExcludingVatMinor: 12_000, priceMinor: 14_520 },
+        { minimumQuantity: 100, priceExcludingVatMinor: 10_000, priceMinor: 12_100 },
+        { minimumQuantity: 500, priceExcludingVatMinor: 9000, priceMinor: 10_890 },
+      ],
+      quantityStep: 1,
+      stockCount: 500,
+    };
+    const { container } = render(
+      <MarketProvider market={{ ...testMarket, brand: "akros", business: true, live: [] }}>
+        <CartProvider storage={null}>
+          <ProductPurchaseForm product={product} variants={[live]} />
+        </CartProvider>
+      </MarketProvider>,
+    );
+    expect(container.querySelector(".sf-variant-table__availability")?.textContent).toMatch(
+      /Skladem 500 ks/iu,
+    );
+    expect(container.querySelector(".sf-variant-table__amount")?.textContent).toMatch(
+      /100,00\sKč bez DPH/u,
+    );
+    expect(container.querySelector(".sf-variant-table__net")?.textContent).toMatch(
+      /121,00\sKč s DPH/u,
+    );
+  });
+
+  it("names the unrounded decimal pack and step in the affected variant's warning", () => {
+    const live = {
+      ...variants[0],
+      minimumQuantity: 0.001,
+      packageQuantity: 0.0025,
+      quantityStep: 0.001,
+      unit: "kg",
+    };
+    render(
+      <MarketProvider market={{ ...testMarket, brand: "akros", live: [] }}>
+        <CartProvider storage={null}>
+          <ProductPurchaseForm product={product} variants={[live]} />
+        </CartProvider>
+      </MarketProvider>,
+    );
+    const packs = quantityFor(live, "package");
+    expect(packs.value).toBe("2");
+    const warning = screen.getByText(/0,0025 kg.*0,001 kg/u);
+    expect(packs.getAttribute("aria-describedby")).toContain(warning.id);
+  });
+
+  it("does not silently invent a 300 piece pack when the AKROS pack of 250 conflicts with the step of 100", () => {
+    const live = {
+      ...variants[0],
+      minimumQuantity: 100,
+      packageQuantity: 250,
+      quantityStep: 100,
+      stockCount: 0,
+    };
+    render(
+      <MarketProvider market={{ ...testMarket, brand: "akros", live: [] }}>
+        <CartProvider storage={null}>
+          <ProductPurchaseForm product={product} variants={[live]} />
+        </CartProvider>
+      </MarketProvider>,
+    );
+    expect(quantityFor(live, "package").value).toBe("2");
+    expect(screen.getAllByText("Na objednání").length).toBeGreaterThan(0);
+    expect(screen.getByText(/250 ks.*100 ks.*balení/u)).toBeTruthy();
+    expect(buyFor(live).disabled).toBe(false);
   });
 
   it.each([45, 9])(

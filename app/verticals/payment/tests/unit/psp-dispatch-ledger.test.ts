@@ -67,9 +67,18 @@ describe('#1158 Provider dispatch ledger replay request', () => {
           replayWindowMs: Option.some(86_400_000),
           requestHash: 'b'.repeat(64),
         },
-        window: { expiresAt, startsAt: preparedAt },
+        window: { expiresAt: DateTime.add(preparedAt, { minutes: 30 }), startsAt: preparedAt },
       }),
     );
+  });
+
+  it('#2166 An earlier stored session expiry bounds collection replay only', () => {
+    const earlier = DateTime.add(preparedAt, { minutes: 5 });
+    const requestBody = Option.some(new TextEncoder().encode(`expires_at=${DateTime.toEpochMillis(earlier) / 1000}`));
+    const collect = replayRequestOf(stripeRecord({ requestBody }));
+    expect(Option.getOrThrow(collect).window.expiresAt).toEqual(earlier);
+    const refund = replayRequestOf(stripeRecord({ operationKind: 'REFUND', requestBody }));
+    expect(Option.getOrThrow(refund).window.expiresAt).toEqual(expiresAt);
   });
 
   it('#1158 Replay only for the exact same operation key', () => {

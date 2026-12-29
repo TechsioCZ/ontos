@@ -1,5 +1,6 @@
+import { parseStoredCart } from "@/features/cart/cart-storage";
 import { settleBrowser } from "../support/browser";
-import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
 import { CheckoutProvider, useCheckout } from "@/features/checkout/checkout-provider";
@@ -9,6 +10,9 @@ import type { CheckoutDraft } from "@/features/checkout/checkout-state";
 import type { CartLine } from "@/features/cart/cart-state";
 import { createCartCollection } from "@/features/cart/cart-collection";
 import { CheckoutLayout } from "@/features/checkout/checkout-layout";
+import { DeliveryPaymentStep } from "@/features/checkout/delivery-payment-step";
+import { AddressStep } from "@/features/checkout/address-step";
+import { cartLineKey } from "@/features/cart/cart-state";
 import { ReviewStep } from "@/features/checkout/review-step";
 import { CartQuoteProvider } from "@/ontos/cart-revalidation";
 
@@ -54,6 +58,7 @@ const Probe = ({
   lineChange?: Partial<CartLine>;
 }) => {
   const {
+    acceptTerms,
     accountEmail,
     completeOrder,
     draft,
@@ -61,6 +66,7 @@ const Probe = ({
     ready,
     storageError,
     submitted,
+    termsChange,
     updateDraft,
   } = useCheckout();
   const { activeCartId, cart, dispatch, selectCart } = useCart();
@@ -70,6 +76,11 @@ const Probe = ({
         data-testid="ready"
         value={String(ready && accountEmail !== null && accountEmail !== "" && methods.length > 0)}
       />
+      {termsChange && (
+        <button data-testid="accept-terms" onClick={acceptTerms} type="button">
+          Accept terms
+        </button>
+      )}
       <data data-testid="count" value={cart.lines.length} />
       <data data-testid="stock" value={cart.lines[0]?.stockCount} />
       <data data-testid="submitted" value={String(submitted)} />
@@ -299,6 +310,8 @@ describe("OntOS submission recovery", () => {
     { lineChange: { productId: "other" }, name: "product" },
     { lineChange: { variantId: "other" }, name: "variant" },
     { draftChange: { deliveryId: "DPD" }, name: "shipping" },
+    { draftChange: { pickupBranch: "011" as const }, name: "pickup branch" },
+    { draftChange: { shipTogether: false }, name: "split shipment permission" },
     { draftChange: { company: "Other company" }, name: "company note" },
     { draftChange: { vatId: "CZ01234567" }, name: "DIČ beyond the note limit" },
     {
@@ -524,6 +537,113 @@ describe("OntOS submission recovery", () => {
     expect(requests).toHaveLength(rejection === "quote" ? 1 : 2);
   });
 
+  it.each([false, true])(
+    "submits selected DPD and COD only at accepted rates, changed before submit: %s",
+    async (changed) => {
+      const user = userEvent.setup();
+      const cart = parseStoredCart(localStorage.getItem("akros-demo-cart-v3"));
+      localStorage.setItem(
+        "akros-demo-cart-v3",
+        JSON.stringify({ ...cart, lines: cart.lines.map((line) => ({ ...line, vatRate: 21 })) }),
+      );
+      let dpdFee = 5000;
+      const orders: unknown[] = [];
+      await startNetwork(async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path === "/api/ontos/checkout") {
+          return Response.json({
+            parcelTariffs: {
+              DPD: {
+                codMinor: dpdFee,
+                freeFromMinor: 300_000,
+                grossPriceMinor: 15_000,
+                maxLengthCm: 170,
+              },
+              PPL: {
+                codMinor: 4000,
+                freeFromMinor: 300_000,
+                grossPriceMinor: 13_000,
+                maxLengthCm: 120,
+              },
+            },
+            paymentMethods: [
+              {
+                id: "CASH_ON_DELIVERY",
+                priceMinor: 0,
+                shippingMethodIds: ["PPL", "DPD"],
+                title: "Dobírka",
+              },
+            ],
+            shippingMethods: [
+              { id: "PPL", priceMinor: 12_900, title: "PPL" },
+              { id: "DPD", priceMinor: 12_900, title: "DPD" },
+            ],
+          });
+        }
+        if (path.endsWith("/account")) {
+          return Response.json({ account: null });
+        }
+        if (path.endsWith("/cart")) {
+          return Response.json({ canCheckout: true, issues: [], priceChanged: false });
+        }
+        if (path !== "/api/ontos/orders") {
+          return new Response(null, { status: 404 });
+        }
+        orders.push(await request.json());
+        return Response.json({
+          orderId: "parcel-order",
+          orderNumber: "OBJ-1",
+          outcome: "PLACED",
+          totalMinor: 15_121 + dpdFee,
+          totalVatMinor: 3492,
+        });
+      });
+      render(
+        <NextRouter>
+          <CartProvider>
+            <CheckoutProvider>
+              <DeliveryPaymentStep />
+              <Probe />
+            </CheckoutProvider>
+          </CartProvider>
+        </NextRouter>,
+      );
+      expect(await screen.findByText("130 Kč")).toBeDefined();
+      expect(screen.getByText("40 Kč")).toBeDefined();
+      expect(screen.getByText("150 Kč")).toBeDefined();
+      const together = screen.getByRole<HTMLInputElement>("checkbox", {
+        name: "Odeslat objednávku najednou",
+      });
+      expect(together.checked).toBe(true);
+      await user.click(together);
+      expect(together.checked).toBe(false);
+      await user.click(screen.getByText(/DPD/u));
+      expect(together.checked).toBe(false);
+      expect(await screen.findByText("50 Kč")).toBeDefined();
+      expect(screen.queryByText("40 Kč")).toBeNull();
+      if (changed) {
+        dpdFee = 5500;
+        await user.click(screen.getByTestId("submit"));
+        expect(await screen.findByText("55 Kč")).toBeDefined();
+        const accept = await screen.findByTestId("accept-terms");
+        await waitFor(() =>
+          expect(screen.getByTestId<HTMLDataElement>("failed").value).toBe("true"),
+        );
+        expect(orders).toHaveLength(0);
+        await user.click(accept);
+      }
+      await user.click(screen.getByTestId("submit"));
+      await waitFor(() =>
+        expect(screen.getByTestId<HTMLDataElement>("submitted").value).toBe("true"),
+      );
+      expect(orders).toHaveLength(1);
+      expect(orders[0]).toMatchObject({
+        draft: { deliveryId: "DPD", paymentMethodId: "CASH_ON_DELIVERY", shipTogether: false },
+        terms: { paymentMinor: dpdFee, shippingMinor: 15_000 },
+      });
+    },
+  );
+
   it("places a guest order without an account and keeps the receipt for the guest confirmation", async () => {
     const user = userEvent.setup();
     await startNetwork(async (request) => {
@@ -558,14 +678,34 @@ describe("OntOS submission recovery", () => {
         totalVatMinor: 21,
       });
     });
+    const cart = JSON.parse(localStorage.getItem("akros-demo-cart-v3") ?? "null");
+    const material = { ...cart.lines[0], name: "Tyč", sku: "BAR", unit: "m", variantId: "v1" };
+    localStorage.setItem("akros-demo-cart-v3", JSON.stringify({ ...cart, lines: [material] }));
+    const stored = JSON.parse(sessionStorage.getItem("sf-checkout-v2") ?? "null");
+    stored.draft.cuttingNotes = { [cartLineKey({ ...material, variantId: "v2" })]: "Other item" };
+    sessionStorage.setItem("sf-checkout-v2", JSON.stringify(stored));
     render(
-      <CartProvider>
-        <CheckoutProvider>
-          <Probe />
-        </CheckoutProvider>
-      </CartProvider>,
+      <NextRouter>
+        <CartProvider>
+          <CheckoutProvider>
+            <AddressStep />
+            <Probe />
+          </CheckoutProvider>
+        </CartProvider>
+      </NextRouter>,
     );
     await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("methods").value).toBe("1"));
+    const cutting = screen.getByRole("textbox", { name: /Tyč.*BAR/u });
+    await user.type(cutting, "2 × 500 mm");
+    const note = screen.getByRole("textbox", { name: /Poznámka k objednávce/u });
+    fireEvent.change(note, { target: { value: "x".repeat(990) } });
+    const form = note.closest("form");
+    if (!form) {
+      throw new Error("Missing checkout form");
+    }
+    fireEvent.submit(form);
+    expect(await screen.findByText(/nejvýše 1000 znaků/u)).toBeDefined();
+    fireEvent.change(note, { target: { value: "Balit zvlášť" } });
     await user.click(screen.getByTestId("submit"));
     await waitFor(() =>
       expect(screen.getByTestId<HTMLDataElement>("submitted").value).toBe("true"),
@@ -582,6 +722,9 @@ describe("OntOS submission recovery", () => {
     }
     expect(new URL(request.url).pathname).toBe("/api/ontos/orders");
     const body = await request.json();
+    expect(body.draft.note).toBe("Balit zvlášť\nŘezání [BAR, 1 m]: 2 × 500 mm");
+    expect(body.draft.cuttingNotes).toBeUndefined();
+    expect(body.cart.lines).toEqual([material]);
     expect(body.draft.email).toBe("verified@example.test");
     expect(JSON.parse(sessionStorage.getItem("sf-guest-order") ?? "null")).toEqual({
       clientRequestId: body.clientRequestId,

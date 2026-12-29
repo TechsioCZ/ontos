@@ -13,7 +13,8 @@ import type { ManageSymmyRoutesPayload } from '../../shared/actions/manage-symmy
 import { manageSymmyRoutesAction } from '../../src/actions/manage-symmy-routes.action.ts';
 import type { manageSymmyRoutesServices } from '../../src/actions/manage-symmy-routes.action.ts';
 import { SymmyRouteEnrollmentRefused } from '../../src/ops/symmy-route-enrollment-refused.ts';
-import { symmyManagedRouteId } from '../../src/ops/symmy-route-templates.ts';
+import { symmyRuntimePrerequisites } from '../../src/ops/symmy-route-enrollment.ts';
+import { symmyManagedRouteId, symmyManagedSourceRouteId } from '../../src/ops/symmy-route-templates.ts';
 import { symmyIntegrationRegistration } from '../../vertical.registration.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -74,7 +75,8 @@ const recordingServices = () => {
     enable: (input) => {
       enabled.push(input);
       steps.push(`enable ${input.request.routeKey}`);
-      return Effect.succeed({
+      const [first, ...rest] = symmyRuntimePrerequisites(input.request);
+      const receipt = {
         changeToken: enabled.length,
         executors: [],
         // The products route's write workload is the one the executor did not hold yet.
@@ -93,7 +95,10 @@ const recordingServices = () => {
         routeId: input.request.routeId,
         routeKey: input.request.routeKey,
         sourcePeers: [],
-      });
+      };
+      return Effect.succeed(
+        first === undefined ? receipt : { ...receipt, runtimePrerequisites: [first, ...rest] as const },
+      );
     },
     enableVariantGtin: (input) => {
       features.push(input);
@@ -221,6 +226,31 @@ describe('integration.symmy.manage-symmy-routes', () => {
         }),
       ]);
       expect(disabled[0]?.attribution.operatorRef.startsWith(`${adminPrincipalId}@`)).toBe(true);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('reports the unchecked TAX handover for the logical customer source, not the physical route', () =>
+    Effect.gen(function* customerVat() {
+      const scope = { legalEntityId, principalId: integrationPrincipalId, tenantId };
+      const input = Schema.decodeUnknownSync(ManageSymmyRoutesPayloadSchema)({
+        changes: [{ kind: 'enable', routeKey: 'customersBatch', settings: { retentionDays: 30, source } }],
+        integrationPrincipalId,
+        reason: 'Enable customer imports',
+      });
+      const { outcome } = yield* run('allowed', recordingServices().services, 'customer-vat', input);
+      expect(Result.isSuccess(outcome) ? outcome.success.routes : undefined).toMatchObject([
+        {
+          routeId: symmyManagedRouteId(scope, 'customersBatch'),
+          runtimePrerequisites: [
+            {
+              checked: 'not_checked',
+              configuration: 'ONTOS_TAX_BUYER_VAT_STATUS_SOURCES',
+              runtime: 'tax',
+              sourceRouteId: symmyManagedSourceRouteId(scope, 'customersBatch'),
+            },
+          ],
+        },
+      ]);
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 

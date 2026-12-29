@@ -1,3 +1,4 @@
+import { PreparedDirectPricingBindingResponseSchema } from '@app/commerce-order-contracts/prepared-order-pricing-binding';
 import { NodeCrypto } from '@effect/platform-node';
 import {
   OperationContextUnavailable,
@@ -11,13 +12,14 @@ import type { OperationalScope } from '@app/core-runtime';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { ConfigProvider, DateTime, Effect, Layer, Match, Redacted, Schema } from 'effect';
+import { ConfigProvider, DateTime, Effect, Layer, Match, Predicate, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
+import type { FreshCurrentOwners } from '../../src/actions/manage-quotation.action.ts';
 import {
   pricingCommitmentOwnerProof,
   PricingOwnerProofUnavailable,
@@ -25,9 +27,14 @@ import {
 import {
   commitmentConfirmationProductionForScope,
   pricingCommitmentAlgorithmFactoriesLive,
+  PricingCommitmentConfirmationCurrentAuthority,
   verifyRetainedQuotationValidity,
 } from '../../src/integrations/commitment-confirmation-production.ts';
-import { PricingFinalizationAuthorityUnavailable } from '../../src/integrations/order-finalization-owner-gateways.ts';
+import {
+  PricingFinalizationAuthorityUnavailable,
+  preparedGuestCurrentRequest,
+} from '../../src/integrations/order-finalization-owner-gateways.ts';
+import { issueProductionCurrent } from '../../src/integrations/commitment-confirmation-current-authority.ts';
 import {
   makePricingQuotationRevalidationService,
   PricingQuotationRevalidationFactory,
@@ -169,6 +176,43 @@ const production =
       Effect.map((services) => installed.push({ installedScope, services })),
     );
 
+/** An installed Current authority that must not be built before the permanent Order binding is verified. */
+const unexpectedEvaluation = () => Effect.die('The Current evaluation must not run without a verified Order binding');
+type FactoryProbe = (
+  services: InstalledProduction['services'],
+  installedScope: OperationalScope,
+) => Effect.Effect<void>;
+const probeMissingAuthority: () => FactoryProbe = () => (services) =>
+  Effect.gen(function* currentNotInstalled() {
+    const commercialTotal = yield* makeIssue788CommercialTotal().pipe(Effect.orDie);
+    expect(
+      Match.value(yield* services.issueCurrent({ binding: makeIssue788Binding(commercialTotal) })).pipe(
+        Match.tag('SOURCE_UNVERIFIABLE', ({ reason, retryable }) => ({ reason, retryable })),
+        Match.orElse(({ _tag }) => _tag),
+      ),
+    ).toEqual({
+      reason: 'CURRENT_CONFIRMATION_PRODUCTION_AUTHORITY_NOT_INSTALLED',
+      retryable: true,
+    });
+  });
+
+const probeOrderBinding: (calls: () => number) => FactoryProbe = (forScopeCalls) => (services) =>
+  Effect.gen(function* currentThroughOrderGateway() {
+    const before = orderTransport.requestsTo(preparedBindingPath).length;
+    const commercialTotal = yield* makeIssue788CommercialTotal().pipe(Effect.orDie);
+    expect(
+      Match.value(yield* services.issueCurrent({ binding: makeIssue788Binding(commercialTotal) })).pipe(
+        Match.tag('SOURCE_UNVERIFIABLE', ({ reason, retryable }) => ({ reason, retryable })),
+        Match.orElse(({ _tag }) => _tag),
+      ),
+    ).toEqual({
+      reason: 'PERMANENT_ORDER_BINDING_UNVERIFIABLE',
+      retryable: true,
+    });
+    const reads = orderTransport.requestsTo(preparedBindingPath).slice(before);
+    expect(reads.map((sent) => sent.headers.get('authorization'))).toEqual([ownerBearer]);
+    expect(forScopeCalls()).toBe(0);
+  });
 const checkFactory = (
   install: (
     transaction: Parameters<typeof commitmentConfirmationProductionForScope>[0],
@@ -250,6 +294,125 @@ const checkFactory = (
     expect(harness.snapshot().ownerQueries).toEqual([]);
   });
 
+const checkCurrentProbe = (probe: (forScopeCalls: () => number) => FactoryProbe, installedAuthority: boolean) =>
+  Effect.gen(function* probeAfterRead() {
+    const installed: InstalledProduction[] = [];
+    const received: FreshCurrentOwners[] = [];
+    let forScopeCalls = 0;
+    const install = checkFactory(production(revision, installed), orderScope, revision);
+    yield* installedAuthority
+      ? install.pipe(
+          Effect.provideService(PricingCommitmentConfirmationCurrentAuthority, {
+            forScope: (owners) => {
+              received.push(owners);
+              return Effect.sync(() => {
+                forScopeCalls += 1;
+                return unexpectedEvaluation;
+              });
+            },
+            issue: (input, ports) => issueProductionCurrent(input).pipe(Effect.provide(ports)),
+          }),
+        )
+      : install;
+    const { installedScope, services } = yield* Effect.fromNullishOr(installed[0]).pipe(Effect.orDie);
+    if (installedAuthority) {
+      const owners = yield* Effect.fromNullishOr(received[0]).pipe(Effect.orDie);
+      expect(owners).not.toHaveProperty('select');
+      expect(owners).not.toHaveProperty('transaction');
+      expect(owners.scope).toBe(installedScope);
+      expect(owners.compositionRevision).toBe(revision);
+    }
+    yield* probe(() => forScopeCalls)(services, installedScope);
+  });
+
+const guestProbe =
+  (
+    binding: ReturnType<typeof makeIssue788Binding>,
+    quotation: ReturnType<typeof makeIssue788Quotation>,
+  ): ((calls: () => number) => FactoryProbe) =>
+  (calls) =>
+  (services) =>
+    Effect.gen(function* refuseGuest() {
+      const current = yield* services.issueCurrent({ binding });
+      const quoted = yield* services.issueQuotation({
+        binding,
+        materialEvidence: quotation.materialEvidence,
+        quotation,
+        requestedBinding: binding.purchase,
+      });
+      for (const outcome of [current, quoted]) {
+        expect(Predicate.isTagged(outcome, 'SOURCE_UNVERIFIABLE') && outcome.reason).toBe(
+          'PERMANENT_ORDER_BINDING_UNVERIFIABLE',
+        );
+      }
+      expect(calls()).toBe(0);
+    });
+
+const directGuest = () =>
+  Effect.gen(function* verifyDirectGuest() {
+    const total = yield* makeIssue788CommercialTotal();
+    const base = makeIssue788Binding(total);
+    const candidateId = '55555555-5555-4555-8555-555555555555';
+    const binding = {
+      ...base,
+      decisionBundleVersion: 'order-acceptance-bundle.v2',
+      purchase: { ...base.purchase, candidateRef: candidateId },
+    };
+    const now = yield* DateTime.now;
+    const response = {
+      binding,
+      cartCandidateHash: 'a'.repeat(64),
+      cartCandidateRef: {
+        moduleId: 'commerce.cart',
+        resourceId: candidateId,
+        resourceType: 'commerce.cart.final-cart-candidate',
+        tenantId: orderScope.tenantId,
+      },
+      legalEntityId,
+      observedAt: DateTime.formatIso(now),
+      provenance: 'commerce.order.prepared-pricing-binding.v2',
+      tenantId: orderScope.tenantId,
+      validUntil: now.pipe(DateTime.add({ minutes: 1 }), DateTime.formatIso),
+    };
+    const prepared = yield* Schema.decodeUnknownEffect(PreparedDirectPricingBindingResponseSchema)(response);
+    expect(prepared.binding.purchase.subject.kind).toBe('GUEST');
+    expect(prepared.buyerPrincipalId).toBeUndefined();
+    const aligned = yield* Schema.decodeUnknownEffect(PreparedDirectPricingBindingResponseSchema)({
+      ...response,
+      cartCandidateRef: { ...response.cartCandidateRef, tenantId: total.decision.tenantId },
+      legalEntityId: total.decision.commercialScope.sellingLegalEntityId,
+      tenantId: total.decision.tenantId,
+    });
+    const guest = {
+      guestEvidenceRef: 'guest-evidence:788:a',
+      guestSessionRef: 'guest-session:788:a',
+      kind: 'GUEST' as const,
+    };
+    const withGuest = (subject: typeof guest) => ({
+      ...aligned,
+      currentDecision: {
+        decision: {
+          ...total.decision,
+          purchasingContext: { ...total.decision.purchasingContext, actor: subject, subject },
+        },
+        subject,
+      },
+    });
+    const exact = withGuest(guest);
+    expect(preparedGuestCurrentRequest(exact)).toEqual(exact.currentDecision);
+    expect(preparedGuestCurrentRequest(withGuest({ ...guest, guestEvidenceRef: 'other' }))).toBeUndefined();
+    expect(preparedGuestCurrentRequest(withGuest({ ...guest, guestSessionRef: 'other' }))).toBeUndefined();
+    expect(preparedGuestCurrentRequest({ ...exact, quotationRef: 'quoted' })).toBeUndefined();
+    const transport = makeOwnerTransport(revision, [
+      { path: preparedBindingPath, respond: () => Response.json(response) },
+    ]);
+    yield* checkCurrentProbe(guestProbe(binding, makeIssue788Quotation(total)), true).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, (input, init) => Promise.resolve(transport.answer(input, init))),
+    );
+    expect(transport.requestsTo(preparedBindingPath)).toHaveLength(2);
+    expect(transport.delegations.map(({ audience }) => audience)).toEqual(['commerce-order', 'commerce-order']);
+  });
+
 const withOwnerProofConfiguration = (configuration: ConfigProvider.ConfigProvider) =>
   Layer.mergeAll(NodeCrypto.layer, pricingCommitmentAlgorithmFactoriesLive, ConfigProvider.layer(configuration));
 
@@ -271,7 +434,7 @@ it.layer(
     pricingCommitmentAlgorithmFactoriesLive,
     // Pricing's own key, handed over the way the host does; nothing reads a module key from configuration.
     Layer.effectDiscard(holdTestModuleCredentials({ pricing: 'pricing-unit-module-key' })),
-    ConfigProvider.layer(ConfigProvider.orElse(ownerProofConfiguration, ownerTransportConfiguration)),
+    ownerProofConfiguration.pipe(ConfigProvider.orElse(ownerTransportConfiguration), ConfigProvider.layer),
     Layer.succeed(FetchHttpClient.Fetch, (input, init) => Promise.resolve(orderTransport.answer(input, init))),
   ),
 )('Pricing production factory composition context', (suite) => {
@@ -326,7 +489,7 @@ it.layer(withOwnerProofConfiguration(ownerProofConfiguration))('Retained quotati
       const terms = yield* makeIssue788CommercialTotal();
       const quotation = makeIssue788Quotation(terms);
       const verifiedAt = '2026-09-28T12:01:00.000Z';
-      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(verifiedAt)));
+      yield* DateTime.makeUnsafe(verifiedAt).pipe(DateTime.toEpochMillis, TestClock.setTime);
       const proof = yield* pricingCommitmentOwnerProof;
       const revalidation = (yield* PricingQuotationRevalidationFactory).make({
         authenticity: {
@@ -360,13 +523,32 @@ it.layer(withOwnerProofConfiguration(ownerProofConfiguration))('Retained quotati
       );
       expect(issued.issuedAt).toBe(verifiedAt);
       expect(yield* proof.verifyProof(issued)).toBe(true);
-      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(quotation.validity.validUntil)));
+      yield* DateTime.makeUnsafe(quotation.validity.validUntil).pipe(DateTime.toEpochMillis, TestClock.setTime);
       const expiry = Match.value(yield* issuance.issue(input)).pipe(
         Match.tag('SOURCE_INVALID', ({ reason }) => reason),
         Match.orElse(({ _tag }) => _tag),
       );
       expect(expiry).toBe('QUOTATION_EXPIRED');
     }),
+  );
+});
+
+it.layer(
+  Layer.mergeAll(
+    NodeCrypto.layer,
+    pricingCommitmentAlgorithmFactoriesLive,
+    Layer.effectDiscard(holdTestModuleCredentials({ pricing: 'pricing-unit-module-key' })),
+    ownerProofConfiguration.pipe(ConfigProvider.orElse(ownerTransportConfiguration), ConfigProvider.layer),
+    Layer.succeed(FetchHttpClient.Fetch, (input, init) => Promise.resolve(orderTransport.answer(input, init))),
+  ),
+)('Pricing production Current-backed issuance composition (#902)', (suite) => {
+  suite.effect('stays unverifiable when no production Current authority is installed', () =>
+    checkCurrentProbe(probeMissingAuthority, false),
+  );
+  suite.effect('a verified direct guest cannot borrow the gateway principal or fall back to a Quotation', directGuest);
+
+  suite.effect('asks the actual Order owner for the permanent binding before any Current evaluation', () =>
+    checkCurrentProbe(probeOrderBinding, true),
   );
 });
 

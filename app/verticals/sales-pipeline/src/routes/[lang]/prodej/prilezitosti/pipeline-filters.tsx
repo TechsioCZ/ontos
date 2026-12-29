@@ -124,7 +124,7 @@ const pipelineFilterForm = FormReact.make(
     .addField('owner', Schema.String)
     .addField('search', Schema.String)
     .addField('stage', Schema.String)
-    .addField('tag', Schema.OptionFromNullOr(Schema.toType(TagIdSchema)))
+    .addField('tag', TagIdSchema.pipe(Schema.toType, Schema.OptionFromNullOr))
     .addField('unassignedOnly', Schema.Boolean),
   {
     fields: {

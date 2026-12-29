@@ -83,6 +83,28 @@ enrollment and reactivates the stock route that the legacy-scope migration retir
 The stage stock source is qualified by namespace `akros-erp`, external scope `akros`, customer configuration `akros`
 and issuer `{"backendId": "akros-erp", "backendKind": "external_business_system"}`.
 
+## Same item, changed ERP identity
+
+Do not rename the item in ABRA to clear a conflict. An email saying `conflict` alone does not identify the failed
+operation. Match the job's effect to `CatalogAssignVariantSku` / `sku_action_conflict` in the OntOS worker log. A
+different operation, a stale revision and an idempotency conflict need different investigations.
+
+1. In Catalog, read the current loose holder and revision with `sku-lookup`. Compare the previous and incoming
+   **Variant** source records and the two Catalog Variant IDs. Verify the same physical item with independent ERP
+   evidence. Equal SKUs or descriptions alone are not evidence. Stop for another item, another source, a package,
+   multiple variants or two existing shop rows.
+2. With staff permission `commerce.catalog.sku.correct`, submit `correct-sku` in the tenant, not with the connector
+   key. Supply the exact `code`, `expectedRevision`, `previousTarget` and `target` (both `VARIANT`), `reason`,
+   `evidenceRefs` and `sourceContinuation: { previousRecordId, recordId }` using the exact qualified Variant record
+   strings (including the `variant:variantId:` prefix when present). Only if the new Variant already has a verified
+   **different** Current code that must stay, include `keepTargetSku: { code, expectedRevision }` inside
+   `sourceContinuation`. The earlier code is then retained as Historical, not released. A normal SKU correction
+   without `sourceContinuation` never transfers a shop item.
+3. After approval, send a new occurrence of the incoming record, not the failed job's idempotency key. Verify the
+   qualified source page has one Current item, the original shop ID and slug carry the new Variant's price and stock,
+   and a repeat does not change stock. Prior receipts and orders still identify their original records. An incomplete
+   price or a missing or stale tracked balance must be resolved at its owner before the shop changes identity.
+
 ## Local import benchmarks
 
 Two opt-in integration benchmarks measure the real Shell ingress, governed dispatch, durable admission, worker and

@@ -17,20 +17,20 @@ import type { DeliveryScope } from './scope.ts';
 
 const StoredOrderSchema = Schema.Union([
   Schema.toEncoded(AkrosOrderInputSchema),
-  Schema.fromJsonString(Schema.toEncoded(AkrosOrderInputSchema)),
+  AkrosOrderInputSchema.pipe(Schema.toEncoded, Schema.fromJsonString),
 ]);
 const StoredReminderSchema = Schema.Union([
   Schema.toEncoded(RentReminderInputSchema.fields.reminder),
-  Schema.fromJsonString(Schema.toEncoded(RentReminderInputSchema.fields.reminder)),
+  RentReminderInputSchema.fields.reminder.pipe(Schema.toEncoded, Schema.fromJsonString),
 ]);
 const StoredInvoiceDirectionSchema = Schema.toEncoded(RentReminderInputSchema.fields.invoiceDirection);
 const StoredNotificationsSchema = Schema.Union([
-  Schema.Array(Schema.toEncoded(AgendaNotificationInputSchema)),
-  Schema.fromJsonString(Schema.Array(Schema.toEncoded(AgendaNotificationInputSchema))),
+  AgendaNotificationInputSchema.pipe(Schema.toEncoded, Schema.Array),
+  AgendaNotificationInputSchema.pipe(Schema.toEncoded, Schema.Array, Schema.fromJsonString),
 ]);
 const StoredPreferenceSchema = Schema.Union([
   Schema.toEncoded(AgendaPreferenceInputSchema),
-  Schema.fromJsonString(Schema.toEncoded(AgendaPreferenceInputSchema)),
+  AgendaPreferenceInputSchema.pipe(Schema.toEncoded, Schema.fromJsonString),
 ]);
 /** Per source and tick; the function caps it at 100. */
 export const PENDING_PAGE_SIZE = 10;
@@ -76,7 +76,7 @@ export const readPendingDeliveries = Effect.fn('EmailSources.readPendingDeliveri
     union
     select pending.tenant_id::text, pending.legal_entity_id::text, pending.delivery_id
     from (select 1 where ${akrosStorefront !== undefined}) enabled
-    cross join lateral demo_email.pending_deliveries(${PENDING_PAGE_SIZE}, ${tenantId}::uuid, ${legalEntityId}::uuid) pending
+    cross join lateral demo_email.pending_deliveries(${PENDING_PAGE_SIZE}, ${tenantId}::uuid, ${legalEntityId}::uuid, true) pending
     where pending.tenant_id = ${tenantId}::uuid
       and pending.legal_entity_id = ${legalEntityId}::uuid
       and pending.delivery_id like 'akros-order:%'`;
@@ -127,14 +127,25 @@ export const readAkrosOrders = Effect.fn('EmailSources.readAkrosOrders')(functio
     return [];
   }
   const sql = yield* PgClient.PgClient;
-  const rows = yield* sql<{ readonly order: unknown }>`
-      select r.document as "order" from demo_merchandise.orders r
+  const rows = yield* sql<{ readonly order: unknown; readonly paymentsSince: string | null }>`
+      select r.document as "order", s.value as "paymentsSince" from demo_merchandise.orders r
+      left join demo_email.settings s on s.key = 'akros_payments_since:' || r.legal_entity_id::text
+        and s.value ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'
+        and pg_input_is_valid(s.value, 'timestamptz')
+        and r.created_at >= case when pg_input_is_valid(s.value, 'timestamptz') then s.value::timestamptz end
       where r.tenant_id = ${scope.tenantId}::uuid and r.legal_entity_id = ${scope.legalEntityId}::uuid
         and r.id in ${sql.in(orderIds)}
       order by r.created_at, r.id`;
-  return yield* Effect.forEach(rows, (row) => Schema.decodeUnknownEffect(StoredOrderSchema)(row.order), {
-    concurrency: 1,
-  });
+  return yield* Effect.forEach(
+    rows,
+    (row) =>
+      Schema.decodeUnknownEffect(StoredOrderSchema)(row.order).pipe(
+        Effect.map((order) => ({ order, paymentsSince: row.paymentsSince })),
+      ),
+    {
+      concurrency: 1,
+    },
+  );
 });
 
 const MarketLocalesSchema = Schema.Struct({

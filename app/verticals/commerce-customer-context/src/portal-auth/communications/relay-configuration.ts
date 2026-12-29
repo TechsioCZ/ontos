@@ -1,5 +1,7 @@
 import { Config, Effect, Option, Redacted, Schema } from 'effect';
 
+import { UNRESOLVED_REFERENCE } from '../../integrations/invitation-proof-sealer.ts';
+
 /**
  * The deployment configuration the Portal Auth communication relay needs once a worker host enabled it (#1406 D1). The relay is
  * enabled by the realm's own configuration plus the relay credential (`request-relay.ts#portalAuthCommunicationRelayAdopted`);
@@ -50,10 +52,14 @@ export interface PortalAuthCommunicationRelayConfiguration {
   readonly shellBaseUrl: URL;
 }
 
-/** The relay credential, unless it is unset or blank: a blank value names no credential. */
-export const relayCredential: Effect.Effect<Option.Option<Redacted.Redacted>> = Config.Redacted(
+/* Even an unresolved key blocks the legacy undeclared DIRECT route. Never present it to the Shell. */
+export const namedRelayCredential: Effect.Effect<Option.Option<Redacted.Redacted>> = Config.Redacted(
   PORTAL_AUTH_COMMUNICATION_RELAY_VARIABLES.apiKey,
 ).pipe(Effect.option, Effect.map(Option.filter((apiKey) => Redacted.value(apiKey).trim().length > 0)));
+
+export const relayCredential = namedRelayCredential.pipe(
+  Effect.map(Option.filter((apiKey) => !UNRESOLVED_REFERENCE.test(Redacted.value(apiKey).trim()))),
+);
 
 const gatewayUrl = (key: string) => Config.schema(GatewayHttpUrlSchema, key).pipe(Effect.option);
 

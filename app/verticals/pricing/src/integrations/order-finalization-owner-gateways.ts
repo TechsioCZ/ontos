@@ -5,6 +5,8 @@ import {
   FinalCartCandidateRequestSchema,
 } from '@app/commerce-cart-finalization-contracts/final-cart-candidate';
 import { executeFinalCartCandidateWithAuthorization } from '@app/commerce-cart-finalization-contracts/final-cart-candidate/client';
+import { matchesGuestCurrentPurchase } from '@app/commerce-order-contracts/prepared-order-pricing-binding';
+import type { PreparedOrderPricingBindingResponse } from '@app/commerce-order-contracts/prepared-order-pricing-binding';
 import { executePreparedOrderPricingBindingWithAuthorization } from '@app/commerce-order-contracts/prepared-order-pricing-binding/client';
 import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import { PricingCommitmentConfirmationBindingSchema } from '@app/pricing-contracts/domain/commitment-confirmation';
@@ -61,11 +63,26 @@ export type FinalizationCallers = typeof FinalizationCallersSchema.Type;
 const sameBinding = Schema.toEquivalence(PricingCommitmentConfirmationBindingSchema);
 const sameRequest = Schema.toEquivalence(CurrentPricingDecisionRequestSchema);
 
-/**
- * Owner evidence for finalization, acting for the subject of `scope`. The subject is the buyer: every
- * candidate and binding read here must name `scope.principalId` as its buyer, so a caller can only obtain
- * evidence for its own buyer's final candidate. The calling module is carried by the verified actor.
- */
+// A direct guest has no buyer Principal. Only Order can attest the request frozen with its bundle.
+export const preparedGuestCurrentRequest = (prepared: PreparedOrderPricingBindingResponse) => {
+  const { purchase } = prepared.binding;
+  const { subject } = purchase;
+  return prepared.provenance === 'commerce.order.prepared-pricing-binding.v2' &&
+    prepared.buyerPrincipalId === undefined &&
+    prepared.quotationRef === undefined &&
+    subject.kind === 'GUEST' &&
+    prepared.cartCandidateRef.moduleId === 'commerce.cart' &&
+    prepared.cartCandidateRef.resourceType === 'commerce.cart.final-cart-candidate' &&
+    prepared.cartCandidateRef.tenantId === prepared.tenantId &&
+    prepared.cartCandidateRef.resourceId === purchase.candidateRef &&
+    prepared.currentDecision !== undefined &&
+    prepared.currentDecision.decision.tenantId === prepared.tenantId &&
+    prepared.currentDecision.decision.commercialScope.sellingLegalEntityId === prepared.legalEntityId &&
+    matchesGuestCurrentPurchase(purchase, prepared.currentDecision)
+    ? prepared.currentDecision
+    : undefined;
+};
+
 export const pricingFinalizationOwnerGateways = Effect.fn('PricingFinalization.ownerGateways')(function* ownerGateways(
   scope: OperationalScope,
   compositionRevision: string,
@@ -146,12 +163,25 @@ export const pricingFinalizationOwnerGateways = Effect.fn('PricingFinalization.o
       !sameBinding(prepared.binding, binding) ||
       prepared.tenantId !== scope.tenantId ||
       prepared.legalEntityId !== scope.legalEntityId ||
-      prepared.buyerPrincipalId === undefined ||
-      !finalizationBuyerMatchesSubject(prepared.buyerPrincipalId, scope.principalId) ||
       DateTime.isGreaterThan(prepared.observedAt, now) ||
       !DateTime.isGreaterThan(prepared.validUntil, now)
     ) {
       return yield* unavailable('The retained permanent Attempt and Bundle no longer match');
+    }
+    const quotationRef = 'quotationRef' in prepared ? prepared.quotationRef : undefined;
+    if (prepared.buyerPrincipalId === undefined) {
+      const pricing = preparedGuestCurrentRequest(prepared);
+      if (callers !== 'order' || pricing === undefined) {
+        return yield* unavailable('Order did not attest the exact guest Current request');
+      }
+      return {
+        candidate: { candidateHash: prepared.cartCandidateHash, pricing },
+        provenance: prepared.provenance,
+        quotationRef,
+      };
+    }
+    if (!finalizationBuyerMatchesSubject(prepared.buyerPrincipalId, scope.principalId)) {
+      return yield* unavailable('Order named another buyer');
     }
     const candidate = yield* readCandidate(prepared.cartCandidateRef, prepared.cartCandidateHash);
     if (
@@ -163,7 +193,12 @@ export const pricingFinalizationOwnerGateways = Effect.fn('PricingFinalization.o
     ) {
       return yield* unavailable('Order and Cart disagree about the final buyer or purchase context');
     }
-    return candidate;
+    // Only a direct prepared binding states its pricing source; an Order Quotation is never repriced as Current.
+    return {
+      candidate,
+      provenance: prepared.provenance,
+      quotationRef,
+    };
   });
   return { credentialFor, readCandidate, verifyBinding };
 });

@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
+import {
+  ASSORTMENT_REQUEST_IDENTITY,
+  SHELL_GATEWAY_ISSUER_IDENTITY,
+  loadDatabaseIdentityConnections,
+} from '@app/core-runtime';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 import type {
   DatabaseIdentity,
@@ -10,11 +15,16 @@ import type {
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { registerTestGatewayScopeGrant } from '@app/core-runtime/testing/gateway-scope-grant';
 import { NodeCrypto } from '@effect/platform-node';
-import type { PgClient } from '@effect/sql-pg';
+import { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
-import { Clock, DateTime, Effect, Option, Ref, Schema } from 'effect';
+import { Clock, Context, DateTime, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
 
-import type { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
+import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
+import {
+  acquireOutlivingCleanup,
+  layerTestDatabase,
+  layerTestDatabaseFromClient,
+} from '../../../../packages/core-runtime/tests/support/database.ts';
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
 import {
@@ -67,6 +77,38 @@ export const identityConnectionString = (connections: DatabaseIdentityConnection
     Effect.orDie,
     Effect.map((configuration) => configuration.connectionString),
   );
+
+class FixtureDatabase extends Context.Service<FixtureDatabase, GuestVisibilityDatabases['admin']>()(
+  '@app/assortment/tests/support/FixtureDatabase',
+) {}
+
+const gatewayClient = (connectionString: string) =>
+  PgClient.layer({ url: Redacted.make(connectionString) }).pipe(
+    Layer.build,
+    acquireOutlivingCleanup,
+    Effect.map((services) => Context.get(services, PgClient.PgClient)),
+  );
+
+/** The administrative login (identity setup, raw reads) and the Assortment request login with its gateway grant. */
+export const assortmentDatabases = Effect.gen(function* acquireAssortmentDatabases() {
+  const identities = yield* loadDatabaseIdentityConnections({
+    enrollment,
+    envPath: '/dev/null',
+  });
+  const adminClient = yield* gatewayClient(identities.admin.connectionString);
+  const issuer = yield* gatewayClient(yield* identityConnectionString(identities, SHELL_GATEWAY_ISSUER_IDENTITY));
+  const request = yield* identityConnectionString(identities, ASSORTMENT_REQUEST_IDENTITY);
+  const admin = Context.get(
+    yield* Layer.build(layerTestDatabaseFromClient(FixtureDatabase, adminClient, coreRelations)),
+    FixtureDatabase,
+  );
+  const runtime = Context.get(
+    yield* Layer.build(layerTestDatabase(FixtureDatabase, { connectionString: request, relations: coreRelations })),
+    FixtureDatabase,
+  );
+  const sealed: GuestVisibilityDatabases = { admin, gateway: { admin: adminClient, issuer }, runtime };
+  return sealed;
+});
 
 /** A registered gateway scope grant and the trusted scope that redeems it. */
 interface SealedGrant {

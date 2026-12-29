@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { Config, Context, Effect, Layer, Match, Option, Schema } from 'effect';
+import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -58,6 +59,7 @@ import {
   STAFF_AUTHENTICATION_NAMESPACE_ID,
   staffAuthenticationNamespaceRegistryLayer,
 } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 
 import type { AccessDecision } from '../../packages/core-runtime/src/access/decision/contract.ts';
 import { DecisionCheck } from '../../packages/core-runtime/src/access/decision/engine.ts';
@@ -322,6 +324,7 @@ const fixture = Effect.fn('TaxBaselineSeed.fixture')(function* fixtureEffect() {
     makeReadRuntimeLive(deployment, taxRegistration).pipe(
       Layer.provide(dependencies),
       Layer.provide(compositionSource),
+      Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer)))),
     ),
     ActionRepositoryLive,
     Layer.succeed(ActionPermission, allowedPermission),

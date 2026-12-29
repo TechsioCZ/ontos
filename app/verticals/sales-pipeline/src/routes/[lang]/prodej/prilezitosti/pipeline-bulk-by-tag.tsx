@@ -72,7 +72,7 @@ const bulkByTagForm = FormReact.make(
     .addField('bulkAction', Schema.String)
     .addField('owner', Schema.String)
     .addField('stage', Schema.String)
-    .addField('tagId', Schema.OptionFromNullOr(Schema.toType(TagIdSchema)))
+    .addField('tagId', TagIdSchema.pipe(Schema.toType, Schema.OptionFromNullOr))
     .addField('tagKind', Schema.String),
   {
     fields: { bulkAction: ChoiceField, owner: ChoiceField, stage: ChoiceField, tagId: TagChoice, tagKind: ChoiceField },

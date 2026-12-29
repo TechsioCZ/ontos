@@ -135,13 +135,13 @@ interface RuleOptions {
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    exclude: stringArray(record.exclude, DEFAULT_EXCLUDE),
-    rootFiles: stringArray(record.rootFiles, DEFAULT_ROOT_FILES),
-    members: stringArray(record.members, DEFAULT_MEMBERS),
-    maxPerRoot: positiveInteger(record.maxPerRoot, 1, 0),
-    reexportModules: stringArray(record.reexportModules, DEFAULT_REEXPORT_MODULES),
-    includeTests: record.includeTests === true,
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    exclude: stringArray(record['exclude'], DEFAULT_EXCLUDE),
+    rootFiles: stringArray(record['rootFiles'], DEFAULT_ROOT_FILES),
+    members: stringArray(record['members'], DEFAULT_MEMBERS),
+    maxPerRoot: positiveInteger(record['maxPerRoot'], 1, 0),
+    reexportModules: stringArray(record['reexportModules'], DEFAULT_REEXPORT_MODULES),
+    includeTests: record['includeTests'] === true,
   };
 }
 

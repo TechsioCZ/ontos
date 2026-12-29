@@ -129,6 +129,9 @@ const expectStatus = async (page: Page, expected: 'choose' | 'noVariants' | 'can
   await expect(status.locator('span:not([aria-hidden]):not(:empty)')).toBeVisible();
   const choices = page.locator('main section nav');
   await expect(choices).toHaveCount(expected === 'noVariants' ? 0 : 1);
+  if (expected === 'choose') {
+    await expect(status).toContainText(labels.choose);
+  }
   if (expected === 'cannotBeAsked') {
     await expect(variant(page, 'variant-4')).toHaveAttribute('aria-current', 'true');
   }

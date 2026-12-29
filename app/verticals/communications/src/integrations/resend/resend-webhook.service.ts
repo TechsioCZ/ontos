@@ -138,7 +138,7 @@ export const receiveResendCallback = Effect.fn('ResendWebhook.receive')(function
     return yield* new ResendWebhookRouteUnknown({});
   }
   // the expected failures travel as a value, so what leaves as a failure is only a defect or a shutdown
-  const exit = yield* Effect.exit(Effect.result(receiveOnRoute(request, route.value)));
+  const exit = yield* receiveOnRoute(request, route.value).pipe(Effect.result, Effect.exit);
   if (Exit.isSuccess(exit)) {
     return yield* Effect.fromResult(exit.value);
   }

@@ -183,6 +183,8 @@
           "address": "Adresa",
           "recipient": "Příjemce",
           "sameAsBilling": "Shodná s fakturační adresou",
+          "refundReview": "Úhrada po stornu",
+          "refundPayment": "Předat účetní k vrácení: Comgate potvrdila po stornu platbu {{amount}} ({{reference}}, {{at}}). Neexpedovat.",
           "paymentReference": "Reference platby: {{reference}}",
           "payment": "Platba",
           "paymentStatus": {
@@ -264,6 +266,8 @@
           "shipmentTrack": "Sledovat zásilku",
           "paymentErp": "Uhrazeno podle ERP: {{paid}} (doklad {{documentNumber}}, nahlášeno {{reportedAt}})",
           "goodsNet": "Zboží bez DPH",
+          "parcelReview": "Před expedicí",
+          "parcelReviewDetails": "Chybí rozměr nebo hmotnost. Ověřte, že zásilka splňuje limity dopravce.",
           "shippingNet": "Doprava bez DPH",
           "shippingTariff": "tarif {{gross}} s DPH",
           "paymentFee": "Poplatek za platbu (bez DPH)",

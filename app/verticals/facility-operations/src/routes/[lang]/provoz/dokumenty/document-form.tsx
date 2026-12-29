@@ -243,7 +243,7 @@ const makeDocumentForm = () =>
       .addField('contractType', Schema.String)
       .addField('description', Schema.String)
       .addField('file', Schema.OptionFromNullOr(Schema.instanceOf(File)))
-      .addField('links', Schema.Array(Schema.toType(SubjectRefSchema)))
+      .addField('links', SubjectRefSchema.pipe(Schema.toType, Schema.Array))
       .addField('noticeDateInput', Schema.String)
       .addField('noticePeriod', Schema.String)
       .addField('owner', Schema.String)

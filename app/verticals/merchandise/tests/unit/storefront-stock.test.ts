@@ -3,7 +3,11 @@ import { expect, it } from 'effect-rstest';
 import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import { MerchandiseCommandSchema, MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
-import { OrderStatusSchema, VariantIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import {
+  OrderStatusSchema,
+  ProductVariantSchema,
+  VariantIdSchema,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
 import { TEST_RATES, TEST_TAX } from '../support/tax-fixtures.ts';
@@ -456,3 +460,105 @@ it('replenishment uses the product minimum, independently of variant availabilit
   expect(record.lowStock).toBe(false);
   expect(record.variantRecords?.find((variant) => variant.id === 'empty-variant')?.availability).toBe('OUT_OF_STOCK');
 });
+
+const akrosOrder = (current: MerchandiseState, command: ReturnType<typeof order>) =>
+  evolveMerchandiseState(
+    current,
+    Schema.decodeUnknownSync(MerchandiseCommandSchema)({ pickupBranch: '001', ...command }),
+    {
+      actor,
+      akrosStorefront: true,
+      now: DateTime.makeUnsafe(at),
+      resourceId: 'akros-test-order',
+      tax: TEST_TAX,
+    },
+  );
+
+it.effect('AKROS prices every ordered piece at the reached tier without reserving or releasing ERP stock', () =>
+  Effect.gen(function* akrosBackorders() {
+    const request = order(1000, 'akros-backorder-test');
+    for (const current of [state, { ...state, movements: [] }]) {
+      const quote = yield* akrosOrder(current, { ...request, dryRun: true });
+      expect(quote.storefrontOrder).toMatchObject({ issues: [], outcome: 'VALID', totalMinor: 7260 });
+      expect(quote.state).toBe(current);
+      const placed = yield* akrosOrder(current, request);
+      expect(placed.storefrontOrder).toMatchObject({ outcome: 'PLACED', totalMinor: 7260 });
+      expect(placed.state.orders[0]?.lines).toMatchObject([{ quantity: 1000, unitPriceMinor: 6 }]);
+      expect(placed.state.movements).toEqual(current.movements);
+      const replay = yield* akrosOrder(placed.state, request);
+      expect(replay.storefrontOrder?.outcome).toBe('REPLAYED');
+      const cancelled = yield* run(
+        replay.state,
+        {
+          _tag: 'ChangeOrderStatus',
+          id: requireFixture(placed.storefrontOrder?.orderId),
+          status: 'CANCELLED',
+        },
+        'akros-cancel',
+      );
+      expect(cancelled.state.movements).toEqual(current.movements);
+    }
+  }),
+);
+
+it.effect('AKROS still rejects untracked stock, withdrawn offers, invalid multiples and stale prices', () =>
+  Effect.gen(function* akrosInvalidOffer() {
+    const request = order(1000, 'akros-invalid-offer');
+    const product = requireFixture(state.products[0]);
+    const untracked = yield* akrosOrder({ ...state, products: [{ ...product, stockTracked: false }] }, request);
+    expect(untracked.storefrontOrder?.issues[0]?.code).toBe('AVAILABILITY_UNKNOWN');
+    const hidden = yield* akrosOrder({ ...state, products: [{ ...product, published: false }] }, request);
+    expect(hidden.storefrontOrder?.issues[0]?.code).toBe('NOT_AVAILABLE');
+    const invalid = yield* akrosOrder(state, order(1001, 'akros-off-step'));
+    expect(invalid.storefrontOrder?.issues[0]?.code).toBe('PACKAGE_QUANTITY');
+    const stale = yield* akrosOrder(state, {
+      ...request,
+      lines: [{ ...requireFixture(request.lines[0]), expectedUnitPriceMinor: 8 }],
+    });
+    expect(stale.storefrontOrder?.issues[0]?.code).toBe('PRICE_CHANGED');
+  }),
+);
+
+it.effect(
+  'AKROS validates an independent sales multiple and keeps the quantity tier on metal without a dealer discount',
+  () =>
+    Effect.gen(function* akrosStepsAndPrice() {
+      const product = requireFixture(state.products[0]);
+      const variant = requireFixture(product.variants?.[0]);
+      const offer = {
+        ...variant,
+        catalogVariantId: 'metal-card',
+        discountsExcluded: false,
+        grossPriceMinor: 303,
+        minimumQuantity: 30,
+        orderQuantityMode: 'MINIMUM_MULTIPLE',
+        packageQuantity: 500,
+        priceMinor: 250,
+        priceTiers: [{ minimumQuantity: 100, priceExcludingVatMinor: 110, priceMinor: 133 }],
+        sku: '31001',
+        sourceOrderMultiple: 20,
+      } as const;
+      const current = {
+        ...state,
+        products: [{ ...product, variants: [Schema.decodeUnknownSync(ProductVariantSchema)(offer)] }],
+      };
+      for (const [quantity, unitNet, valid] of [
+        [30, 250, false],
+        [40, 250, true],
+        [41, 250, false],
+        [100, 110, true],
+      ] as const) {
+        const request = order(quantity, `order-${String(quantity)}`);
+        const result = yield* akrosOrder(current, {
+          ...request,
+          lines: [{ ...requireFixture(request.lines[0]), dealerDiscountBps: 1000, expectedUnitPriceMinor: unitNet }],
+        });
+        if (valid) {
+          expect(result.state.orders[0]?.lines[0]).toMatchObject({ quantity, unitPriceMinor: unitNet });
+          expect(result.state.orders[0]?.lines[0]?.dealerDiscount).toBeUndefined();
+        } else {
+          expect(result.storefrontOrder?.issues[0]?.code).toBe('PACKAGE_QUANTITY');
+        }
+      }
+    }),
+);

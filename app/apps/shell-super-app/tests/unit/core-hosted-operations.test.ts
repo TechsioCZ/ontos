@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import {
   STAFF_AUTHENTICATION_NAMESPACE_ID,
   staffAuthenticationNamespaceRegistryLayer,
@@ -35,7 +37,6 @@ import { TestClock } from 'effect/testing';
 import { NodeCrypto } from '@effect/platform-node';
 import { expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair } from 'jose';
-import releasedCatalog from '../../../../topology/authorization-catalog.json' with { type: 'json' };
 
 import {
   authenticateHostedOperationPrincipal,
@@ -357,7 +358,9 @@ const withBootReadRuntime = Effect.fn('CoreHostedOperationTest.bootReadRuntime')
   compositionRevision: string,
 ) {
   const scope = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)(requester);
-  const modules = yield* Schema.decodeUnknownEffect(AccessCatalogModulesSchema)(releasedCatalog.modules);
+  const { modules } = yield* Schema.decodeUnknownEffect(
+    Schema.fromJsonString(Schema.Struct({ modules: AccessCatalogModulesSchema })),
+  )(readFileSync(new URL('../../../../topology/authorization-catalog.json', import.meta.url), 'utf-8'));
   const current = modules
     .flatMap(({ descriptors }) => descriptors)
     .find(({ accessDeclaration }) => accessDeclaration.key === 'core.media.asset-current.read');

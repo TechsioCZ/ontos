@@ -68,7 +68,7 @@ export const makePrivacyNoticePresentationService = Effect.fn('PrivacyNoticePres
     const host = yield* WebCrypto.WebCrypto;
     const key = yield* Effect.try({
       catch: unavailable,
-      try: () => base64url.decode(Redacted.value(configuration.signingKey)),
+      try: () => configuration.signingKey.pipe(Redacted.value, (input) => base64url.decode(input)),
     });
     if (
       key.length !== 32 ||

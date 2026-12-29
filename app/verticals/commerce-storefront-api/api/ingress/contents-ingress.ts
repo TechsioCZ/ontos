@@ -1,6 +1,7 @@
 import { readContent, listContent, readProductContent } from '../application/read-resources.ts';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
+import { Effect, Predicate } from 'effect';
 import { Aead, Mac } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
@@ -18,7 +19,18 @@ export const contentsChannelEntrypoint = defineTenantModuleEntrypoint({
 
 export const contentsChannelIngressLive = HttpApiBuilder.group(commerceStorefrontApiApi, 'contents', (handlers) =>
   handlers
-    .handle('article-image', publicRead({ channels: ['B2C'], routeKey: 'contents.article-image' }, answerArticleImage))
+    .handle(
+      'article-image',
+      publicRead(
+        { channels: ['B2C'], routeKey: 'contents.article-image' },
+        (request: Parameters<typeof answerArticleImage>[0], channel) =>
+          answerArticleImage(request, channel).pipe(
+            Effect.mapError((failure) =>
+              Predicate.isTagged(failure, 'ContentContextRefused') ? failure.problem : failure,
+            ),
+          ),
+      ),
+    )
     .handle('read', publicRead({ channels: ['B2C'], routeKey: 'contents.read' }, readContent))
     .handle('product-read', publicRead({ channels: ['B2C'], routeKey: 'contents.product-read' }, readProductContent))
     .handle(

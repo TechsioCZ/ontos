@@ -42,7 +42,7 @@ export const addMonths = (month: string, count: number): string => {
 };
 
 export const addCalendarDaysTo = (date: string, days: number): string =>
-  DateTime.formatIsoDateUtc(DateTime.add(DateTime.makeUnsafe(`${date}T12:00:00.000Z`), { days }));
+  DateTime.makeUnsafe(`${date}T12:00:00.000Z`).pipe(DateTime.add({ days }), DateTime.formatIsoDateUtc);
 
 /** Issue date of a recurring invoice in `period` (YYYY-MM) on `issueDay`. */
 export const recurringIssueDate = (period: string, issueDay: number): string =>
@@ -449,10 +449,10 @@ const ExportMetaSchema = Schema.Struct({
   issuer: Schema.optionalKey(
     Schema.Struct({
       city: Schema.optionalKey(Schema.String),
-      ico: Schema.optionalKey(Schema.toEncoded(IssuerIcoSchema)),
+      ico: IssuerIcoSchema.pipe(Schema.toEncoded, Schema.optionalKey),
       name: Schema.optionalKey(Schema.String),
       street: Schema.optionalKey(Schema.String),
-      vatId: Schema.optionalKey(Schema.toEncoded(IssuerVatIdSchema)),
+      vatId: IssuerVatIdSchema.pipe(Schema.toEncoded, Schema.optionalKey),
       zip: Schema.optionalKey(Schema.String),
     }),
   ),

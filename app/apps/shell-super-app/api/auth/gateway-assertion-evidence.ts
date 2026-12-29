@@ -1,11 +1,15 @@
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
-import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
+import {
+  freezeRegisteredGatewayWorkload,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
 import type {
   RegisteredGatewayWorkload,
   RegisteredGatewayRouteScope,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import {
   EXTERNAL_GATEWAY_ASSERTION_VERSION,
+  DELEGATED_GATEWAY_ASSERTION_VERSION,
   NATIVE_ROUTE_READ_GATEWAY_ASSERTION_VERSION,
   DELEGATED_NATIVE_ROUTE_READ_GATEWAY_ASSERTION_VERSION,
   STOREFRONT_ACCESS_TOKEN_USE,
@@ -26,18 +30,6 @@ import type { GatewayModuleBinding } from './gateway-delegation-policy.ts';
 import type { ModuleCredentialEnrolmentSource } from './module-credential-enrolment.service.ts';
 import { GatewayDelegationVerification } from './gateway-delegation-verification.ts';
 import { optionalStorefrontClientAdmission } from './storefront-client/admission.ts';
-
-/** Only scalar facts and the two finite nested restrictions cross this private evidence boundary. */
-export const snapshotRegisteredGatewayWorkload = (workload: RegisteredGatewayWorkload): RegisteredGatewayWorkload => {
-  const snapshot = { ...workload };
-  if (workload.organizationProcessingRead !== undefined) {
-    snapshot.organizationProcessingRead = Object.freeze({ ...workload.organizationProcessingRead });
-  }
-  if (workload.recovery !== undefined) {
-    snapshot.recovery = Object.freeze({ ...workload.recovery });
-  }
-  return Object.freeze(snapshot);
-};
 
 interface VerifiedAssertionEvidence {
   readonly compositionRevision: string;
@@ -75,8 +67,7 @@ class VerifiedGatewayAssertionValue {
             routeScope: routeScope === undefined ? undefined : Object.freeze(routeScope),
             sourceActor: evidence.sourceActor === undefined ? undefined : Object.freeze({ ...evidence.sourceActor }),
             sourceValidity: Object.freeze({ ...evidence.sourceValidity }),
-            workload:
-              evidence.workload === undefined ? undefined : snapshotRegisteredGatewayWorkload(evidence.workload),
+            workload: evidence.workload === undefined ? undefined : freezeRegisteredGatewayWorkload(evidence.workload),
           })
         : undefined;
     Object.freeze(this);
@@ -168,7 +159,7 @@ export const admitStorefrontAccessToken = Effect.fn('GatewayDelegation.admitStor
               : delegationForbidden('subject_not_delegable')(cause),
           ),
         StorefrontClientUnavailable: (cause) =>
-          Effect.fail(delegationUnavailable('subject_authentication_unavailable')(cause)),
+          cause.pipe(delegationUnavailable('subject_authentication_unavailable'), Effect.fail),
       }),
     );
     return source.principal;
@@ -184,6 +175,21 @@ type ExternalSessionAdmission = (
   Effect.Services<ReturnType<typeof validateDelegationAuthentication>> | ModuleCredentialEnrolmentSource
 >;
 
+const sourceRouteEvidence = (source: SupportedGatewayContextClaims) => {
+  if (source.ver === DELEGATED_GATEWAY_ASSERTION_VERSION && source.membershipAdmission !== undefined) {
+    return { routeScope: source.membershipAdmission, sourceActor: source.act };
+  }
+  return {
+    routeScope:
+      source.ver === EXTERNAL_GATEWAY_ASSERTION_VERSION ||
+      source.ver === NATIVE_ROUTE_READ_GATEWAY_ASSERTION_VERSION ||
+      source.ver === DELEGATED_NATIVE_ROUTE_READ_GATEWAY_ASSERTION_VERSION
+        ? source.routeScope
+        : undefined,
+    sourceActor: source.ver === DELEGATED_NATIVE_ROUTE_READ_GATEWAY_ASSERTION_VERSION ? source.act : undefined,
+  };
+};
+
 /** Verifies a live request's subject assertion exactly as its source module issued it, then rechecks its authentication. */
 export const admitAssertionSubject = Effect.fn('GatewayDelegation.admitAssertion')(function* admitAssertionSubject(
   input: ModuleSourceAssertionInput & {
@@ -196,6 +202,13 @@ export const admitAssertionSubject = Effect.fn('GatewayDelegation.admitAssertion
   const source = yield* verifyModuleSourceAssertion(input);
   // An assertion restricted to one owner operation (ADR-0034 amendment of 8 December 2026) is never a delegation subject.
   if ('operation' in source && source.operation !== undefined) {
+    return yield* delegationForbidden('subject_assertion_finite')();
+  }
+  if (
+    source.ver === DELEGATED_GATEWAY_ASSERTION_VERSION &&
+    source.membershipAdmission !== undefined &&
+    input.nativeRouteRead !== true
+  ) {
     return yield* delegationForbidden('subject_assertion_finite')();
   }
   let revalidatedContext: RevalidatedSubjectContext | undefined;
@@ -229,22 +242,16 @@ export const admitAssertionSubject = Effect.fn('GatewayDelegation.admitAssertion
     expiresAtEpochSeconds: source.exp,
     principal,
     providerKeyId: input.binding.providerKeyId,
-    routeScope:
-      source.ver === EXTERNAL_GATEWAY_ASSERTION_VERSION ||
-      source.ver === NATIVE_ROUTE_READ_GATEWAY_ASSERTION_VERSION ||
-      source.ver === DELEGATED_NATIVE_ROUTE_READ_GATEWAY_ASSERTION_VERSION
-        ? source.routeScope
-        : undefined,
+    ...sourceRouteEvidence(source),
     scopePrincipal: trustVerifiedGatewayPrincipalContext(principal, source.compositionRevision, {
       assertion: input.assertion,
       audience: input.binding.sourceAppId,
     }),
-    sourceActor: source.ver === DELEGATED_NATIVE_ROUTE_READ_GATEWAY_ASSERTION_VERSION ? source.act : undefined,
     sourceAppId: source.aud,
     sourceBuildMarker: source.targetBuildMarker,
     sourceKey: source.jti,
     sourceValidity: Object.freeze({ expiresAt: source.exp, issuedAt: source.iat }),
-    workload: source.ver === 4 ? snapshotRegisteredGatewayWorkload(source.workload) : undefined,
+    workload: source.ver === 4 ? freezeRegisteredGatewayWorkload(source.workload) : undefined,
   };
   return {
     ...evidence,

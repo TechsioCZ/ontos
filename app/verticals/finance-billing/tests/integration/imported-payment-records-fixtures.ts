@@ -80,8 +80,9 @@ const withInvoiceValues = (
 /** The 24 import dates of stage ledger A, 2025-12-06 … 2026-10-13. */
 export const salesImportDays = (): readonly string[] =>
   Array.from({ length: 24 }, (_, index) =>
-    DateTime.formatIsoDateUtc(
-      DateTime.add(DateTime.makeUnsafe('2025-12-06T12:00:00.000Z'), { days: Math.round((index * 311) / 23) }),
+    DateTime.makeUnsafe('2025-12-06T12:00:00.000Z').pipe(
+      DateTime.add({ days: Math.round((index * 311) / 23) }),
+      DateTime.formatIsoDateUtc,
     ),
   );
 

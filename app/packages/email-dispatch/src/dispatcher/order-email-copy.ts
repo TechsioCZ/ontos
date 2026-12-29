@@ -77,6 +77,8 @@ const cs: OrderEmailCopy = {
     CONFIRMED: (number) => `Vaši objednávku č. ${number} jsme přijali ke zpracování a připravujeme ji k expedici.`,
     DELIVERED: (number) => `Objednávka č. ${number} je dokončená. Děkujeme za nákup.`,
     ORDER_CREATED: (number) => `Děkujeme za vaši objednávku č. ${number}. Přijali jsme ji a předali ke zpracování.`,
+    PAYMENT_CONFIRMED: (number) => `Přijali jsme platbu za objednávku č. ${number}.`,
+    PAYMENT_PENDING: (number) => `Čekáme na platbu za objednávku č. ${number}.`,
     SHIPPED: (number, via, pickup) =>
       pickup
         ? `Objednávka č. ${number} je připravena k vyzvednutí${via}.`
@@ -105,12 +107,21 @@ const cs: OrderEmailCopy = {
     ZASILKOVNA: 'Zásilkovna – výdejní místo',
   },
   shop: (brand) => `Obchod ${brand}`,
-  statuses: { CANCELLED: 'Stornovaná', CONFIRMED: 'Zpracovává se', DELIVERED: 'Dokončená', ORDER_CREATED: 'Nová' },
+  statuses: {
+    CANCELLED: 'Stornovaná',
+    CONFIRMED: 'Zpracovává se',
+    DELIVERED: 'Dokončená',
+    ORDER_CREATED: 'Nová',
+    PAYMENT_CONFIRMED: 'Platba přijata',
+    PAYMENT_PENDING: 'Čekáme na platbu',
+  },
   subject: {
     CANCELLED: (brand, number) => `${brand} – objednávka ${number} byla stornována`,
     CONFIRMED: (brand, number) => `${brand} – objednávka ${number} se zpracovává`,
     DELIVERED: (brand, number) => `${brand} – objednávka ${number} je dokončená`,
     ORDER_CREATED: (brand, number) => `${brand} – přijali jsme vaši objednávku ${number}`,
+    PAYMENT_CONFIRMED: (brand, number) => `${brand} – Přijali jsme platbu za objednávku č. ${number}`,
+    PAYMENT_PENDING: (brand, number) => `${brand} – Čekáme na platbu za objednávku č. ${number}`,
     SHIPPED: (brand, number, pickup) =>
       pickup
         ? `${brand} – objednávka ${number} je připravena k vyzvednutí`
@@ -150,6 +161,8 @@ const sk: OrderEmailCopy = {
     CONFIRMED: (number) => `Vašu objednávku č. ${number} sme prijali na spracovanie a pripravujeme ju na expedíciu.`,
     DELIVERED: (number) => `Objednávka č. ${number} je dokončená. Ďakujeme za nákup.`,
     ORDER_CREATED: (number) => `Ďakujeme za vašu objednávku č. ${number}. Prijali sme ju a odovzdali na spracovanie.`,
+    PAYMENT_CONFIRMED: (number) => `Prijali sme platbu za objednávku č. ${number}.`,
+    PAYMENT_PENDING: (number) => `Čakáme na platbu za objednávku č. ${number}.`,
     SHIPPED: (number, via, pickup) =>
       pickup
         ? `Objednávka č. ${number} je pripravená na vyzdvihnutie${via}.`
@@ -178,12 +191,21 @@ const sk: OrderEmailCopy = {
     ZASILKOVNA: 'Zásielkovňa – výdajné miesto',
   },
   shop: (brand) => `Obchod ${brand}`,
-  statuses: { CANCELLED: 'Stornovaná', CONFIRMED: 'Spracováva sa', DELIVERED: 'Dokončená', ORDER_CREATED: 'Nová' },
+  statuses: {
+    CANCELLED: 'Stornovaná',
+    CONFIRMED: 'Spracováva sa',
+    DELIVERED: 'Dokončená',
+    ORDER_CREATED: 'Nová',
+    PAYMENT_CONFIRMED: 'Platba prijatá',
+    PAYMENT_PENDING: 'Čakáme na platbu',
+  },
   subject: {
     CANCELLED: (brand, number) => `${brand} – objednávka ${number} bola stornovaná`,
     CONFIRMED: (brand, number) => `${brand} – objednávka ${number} sa spracováva`,
     DELIVERED: (brand, number) => `${brand} – objednávka ${number} je dokončená`,
     ORDER_CREATED: (brand, number) => `${brand} – prijali sme vašu objednávku ${number}`,
+    PAYMENT_CONFIRMED: (brand, number) => `${brand} – Prijali sme platbu za objednávku č. ${number}`,
+    PAYMENT_PENDING: (brand, number) => `${brand} – Čakáme na platbu za objednávku č. ${number}`,
     SHIPPED: (brand, number, pickup) =>
       pickup
         ? `${brand} – objednávka ${number} je pripravená na vyzdvihnutie`
@@ -225,6 +247,8 @@ const en: OrderEmailCopy = {
     DELIVERED: (number) => `Order no. ${number} is complete. Thank you for your purchase.`,
     ORDER_CREATED: (number) =>
       `Thank you for your order no. ${number}. We have received it and passed it on for processing.`,
+    PAYMENT_CONFIRMED: (number) => `We have received payment for order ${number}.`,
+    PAYMENT_PENDING: (number) => `We are awaiting payment for order ${number}.`,
     SHIPPED: (number, via, pickup) =>
       pickup
         ? `Order no. ${number} is ready for pickup${via}.`
@@ -253,12 +277,21 @@ const en: OrderEmailCopy = {
     ZASILKOVNA: 'Packeta – pickup point',
   },
   shop: (brand) => `${brand} shop`,
-  statuses: { CANCELLED: 'Cancelled', CONFIRMED: 'Processing', DELIVERED: 'Complete', ORDER_CREATED: 'New' },
+  statuses: {
+    CANCELLED: 'Cancelled',
+    CONFIRMED: 'Processing',
+    DELIVERED: 'Complete',
+    ORDER_CREATED: 'New',
+    PAYMENT_CONFIRMED: 'Payment received',
+    PAYMENT_PENDING: 'Awaiting payment',
+  },
   subject: {
     CANCELLED: (brand, number) => `${brand} – order ${number} has been cancelled`,
     CONFIRMED: (brand, number) => `${brand} – order ${number} is being processed`,
     DELIVERED: (brand, number) => `${brand} – order ${number} is complete`,
     ORDER_CREATED: (brand, number) => `${brand} – we have received your order ${number}`,
+    PAYMENT_CONFIRMED: (brand, number) => `${brand} – We have received payment for order ${number}`,
+    PAYMENT_PENDING: (brand, number) => `${brand} – We are awaiting payment for order ${number}`,
     SHIPPED: (brand, number, pickup) =>
       pickup
         ? `${brand} – order ${number} is ready for pickup`

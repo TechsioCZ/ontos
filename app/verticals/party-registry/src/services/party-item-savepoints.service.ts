@@ -35,9 +35,9 @@ const unavailable = (cause: unknown) =>
  * The preflight database is the Action runtime's own Core database: inside the Action it joins the open transaction, and
  * Core's pool guard ends a call that would take a second connection instead.
  */
-export const PartyItemSavepointsLive = Layer.effect(
-  PartyItemSavepoints,
-  Effect.map(Effect.service(ActionAuthorizationPreflightDatabase), (database) => ({
+export const PartyItemSavepointsLive = ActionAuthorizationPreflightDatabase.pipe(
+  Effect.service,
+  Effect.map((database) => ({
     attemptEach: Effect.fn('PartyItemSavepoints.attemptEach')(function* attemptEach<Item, Value, Failure, Requirements>(
       items: readonly Item[],
       attempt: (item: Item) => Effect.Effect<Value, Failure, Requirements>,
@@ -67,4 +67,5 @@ export const PartyItemSavepointsLive = Layer.effect(
         .pipe(Effect.mapError(unavailable));
     }),
   })),
+  Layer.effect(PartyItemSavepoints),
 );

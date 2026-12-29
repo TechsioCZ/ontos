@@ -5,6 +5,7 @@ import { Fragment } from 'react';
 import { SectionView } from './content-blocks.tsx';
 import { keyed } from './keyed.ts';
 import { labelsOf } from './labels.ts';
+import { SessionBar } from '../session/session-bar.tsx';
 import { PageHead } from './page-head.tsx';
 import { ProductView } from './product-view.tsx';
 
@@ -37,6 +38,7 @@ export const StorefrontPage = ({ view }: { readonly view: PageView }) => {
   return (
     <>
       <PageHead head={view.head} />
+      <SessionBar language={view.language} />
       <main>
         <Trail label={labels.page.breadcrumb} view={view} />
         <h1>{view.heading}</h1>

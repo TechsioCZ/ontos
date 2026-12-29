@@ -1,3 +1,4 @@
+import { AssignSkuPayloadSchema } from '@app/catalog/api/assign-sku-action';
 import { CatalogSourceCorrelationSchema } from '@app/catalog/domain/catalog-source-correlation';
 import { ProductSchema, ProductUuidSchema } from '@app/catalog/domain/product';
 import type { Product } from '@app/catalog/domain/product';
@@ -15,6 +16,7 @@ const itemFields = {
   variantSources: Schema.Array(
     Schema.Struct({
       id: SymmyQualifiedReadIdSchema,
+      sku: Schema.optionalKey(AssignSkuPayloadSchema.fields.code),
       sourceRecordId: CatalogSourceCorrelationSchema.fields.recordId,
       variantId: ProductUuidSchema,
     }),
@@ -73,11 +75,10 @@ export const mapSymmyProductsProjection = (projection: SymmyInternalProductsProj
     id: item.id,
     product: item.product,
     sourceRecordId: item.source_record_id,
-    variantSources: item.variantSources.map((variant) => ({
-      id: variant.id,
-      sourceRecordId: variant.source_record_id,
-      variantId: variant.variantId,
-    })),
+    variantSources: item.variantSources.map(({ id, sku, source_record_id: sourceRecordId, variantId }) => {
+      const source = { id, sourceRecordId, variantId };
+      return sku === undefined ? source : { ...source, sku };
+    }),
   })),
 });
 

@@ -34,7 +34,7 @@ export type AttributeApplicabilityImpactConfirmation = typeof AttributeApplicabi
 
 export const GovernProductAttributeApplicabilityPayloadSchema = Schema.Struct({
   attributeDefinitionRef: AttributeDefinitionRefSchema,
-  evidenceRefs: Schema.optionalKey(Schema.Array(ProductEvidenceReferenceSchema)),
+  evidenceRefs: ProductEvidenceReferenceSchema.pipe(Schema.Array, Schema.optionalKey),
   // oxlint-disable-next-line effect-native/no-nullable-schema-field -- null is the explicit wire token for no existing revision on initial declaration. expires: 2027-03-31.
   expectedRevision: Schema.NullOr(CatalogRevisionNumberSchema),
   impactConfirmation: Schema.optionalKey(AttributeApplicabilityImpactConfirmationSchema),

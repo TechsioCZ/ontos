@@ -15,7 +15,12 @@ import {
 } from "@/ontos/http";
 
 const noStore = { "cache-control": "no-store" };
-const ownerResponse = async (response: Response, t: Dictionary, responseHeaders: Headers) => {
+const ownerResponse = async (
+  response: Response,
+  t: Dictionary,
+  responseHeaders: Headers,
+  choice?: NonNullable<ReturnType<typeof customerConsentInput>>,
+) => {
   if (!response.ok) {
     const status = [400, 401, 403, 409].includes(response.status) ? response.status : 503;
     const { changed, signIn, unconfirmed } = t.server.consent;
@@ -30,6 +35,17 @@ const ownerResponse = async (response: Response, t: Dictionary, responseHeaders:
   const owner: unknown = await response.json();
   if (!isCustomerNewsletterConsent(owner)) {
     throw new Error("Consent owner returned an invalid projection");
+  }
+  if (
+    choice &&
+    (owner.decision !== choice.decision ||
+      owner.revision !== choice.expectedRevision + 1 ||
+      owner.notice.noticeVersionId !== choice.noticeVersionId)
+  ) {
+    return Response.json(
+      { message: t.server.consent.unconfirmed },
+      { headers: responseHeaders, status: 503 },
+    );
   }
   // OntOS's demo notice is AKROS-worded; a brand with its own consent text shows that text instead.
   const { consentWording } = getBrand();
@@ -87,6 +103,7 @@ export const POST = async (request: Request) => {
       ),
       t,
       responseHeaders,
+      input,
     );
   } catch (error) {
     return problem(error, t.server.consent.saveFailed, responseHeaders);

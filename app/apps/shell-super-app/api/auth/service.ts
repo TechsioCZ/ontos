@@ -894,11 +894,9 @@ export const makeAuthenticationService = Effect.fn('AuthenticationService.make')
             : {
                 complete: resolveContext(resolved, requestHeaders),
                 // A tenant-context session saved no company: it is decided as without a saved one.
-                savedPrincipal: Option.filter(
-                  Option.map(Option.fromUndefinedOr(resolved.savedLegalEntityId), (legalEntityId) =>
-                    Object.freeze({ ...resolved.principal, legalEntityId }),
-                  ),
-                  () => resolved.selectedContextKind === 'company',
+                savedPrincipal: Option.fromUndefinedOr(resolved.savedLegalEntityId).pipe(
+                  Option.map((legalEntityId) => Object.freeze({ ...resolved.principal, legalEntityId })),
+                  Option.filter(() => resolved.selectedContextKind === 'company'),
                 ),
                 setCookieHeaders: resolved.setCookieHeaders,
                 state: 'authenticated',

@@ -192,7 +192,9 @@ const scopeStatementRows = Effect.fn('ActionTestHarness.scopeStatementRows')(fun
   values?: Values,
 ) {
   if (statement === INSTALL_AND_READ_TEST_SCOPE_SQL || statement === INSTALL_TEST_SCOPE_SQL) {
-    [scope.tenantId, scope.legalEntityId] = yield* Schema.decodeUnknownEffect(scopeValuesSchema)(values);
+    const [tenantId, legalEntityId] = yield* Schema.decodeUnknownEffect(scopeValuesSchema)(values);
+    scope.tenantId = tenantId;
+    scope.legalEntityId = legalEntityId;
   }
   if (statement === INSTALL_TEST_SCOPE_SQL) {
     return { rows: [] };

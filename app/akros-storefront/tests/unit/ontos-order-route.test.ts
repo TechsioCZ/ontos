@@ -40,6 +40,7 @@ interface CustomerOrdersFixture {
 }
 let customerOrders: CustomerOrdersFixture;
 let onlinePayment = false;
+let pickupOffered = false;
 let currency = "CZK";
 /** Issues the owner refuses the order with; null places it. */
 let ownerRefusal: Schema.JsonObject[] | null = null;
@@ -139,6 +140,52 @@ const routeRequest = async (path: string, init?: RequestInit) => {
   return response;
 };
 
+const checkoutOffer = () => {
+  const base = { carrierTrackingAvailable: false, paymentAvailable: onlinePayment };
+  if (pickupOffered) {
+    return {
+      ...base,
+      paymentMethods: [
+        {
+          id: "CASH_AT_STORE",
+          priceMinor: 0,
+          shippingMethodIds: ["OSOBNI_ODBER"],
+          title: "Na pobočce",
+        },
+      ],
+      shippingMethods: [
+        {
+          id: "OSOBNI_ODBER",
+          pickupBranches: [{ code: "011", title: "Ostrava" }],
+          priceMinor: 0,
+          title: "Osobní odběr",
+        },
+      ],
+    };
+  }
+  const paymentMethods = [
+    {
+      id: "CASH_ON_DELIVERY",
+      priceMinor: 0,
+      shippingMethodIds: ["PPL"],
+      title: "Platba v hotovosti",
+    },
+  ];
+  if (onlinePayment) {
+    paymentMethods.push({
+      id: "ONLINE_GATEWAY",
+      priceMinor: 0,
+      shippingMethodIds: ["PPL"],
+      title: "Platba kartou (demo)",
+    });
+  }
+  return {
+    ...base,
+    paymentMethods,
+    shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
+  };
+};
+
 /** The shipping price and payment fee the recap showed; the fixture's owner offers PPL at 129 Kč and free cash. */
 let shownTerms: { paymentMinor: number; shippingMinor: number; totalMinor?: number } | null = {
   paymentMinor: 0,
@@ -153,6 +200,7 @@ beforeEach(async () => {
   marketLocale = "cs";
   customerOrders = { orders: [], totalOrders: 0 };
   onlinePayment = false;
+  pickupOffered = false;
   currency = "CZK";
   ownerRefusal = null;
   settlement = { issues: [], lines: [], outcome: "ABANDONED" };
@@ -231,34 +279,7 @@ beforeEach(async () => {
           }
           const marketId = input.query.view?.storefrontCatalog?.marketId;
           const catalog = {
-            checkout: {
-              carrierTrackingAvailable: false,
-              paymentAvailable: onlinePayment,
-              paymentMethods: onlinePayment
-                ? [
-                    {
-                      id: "CASH_ON_DELIVERY",
-                      priceMinor: 0,
-                      shippingMethodIds: ["PPL"],
-                      title: "Platba v hotovosti",
-                    },
-                    {
-                      id: "ONLINE_GATEWAY",
-                      priceMinor: 0,
-                      shippingMethodIds: ["PPL"],
-                      title: "Platba kartou (demo)",
-                    },
-                  ]
-                : [
-                    {
-                      id: "CASH_ON_DELIVERY",
-                      priceMinor: 0,
-                      shippingMethodIds: ["PPL"],
-                      title: "Platba v hotovosti",
-                    },
-                  ],
-              shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
-            },
+            checkout: checkoutOffer(),
             products: [],
             revision: 7,
             totalProducts: 0,
@@ -357,9 +378,9 @@ afterEach(async () => {
 });
 
 const clientRequestId = "sf-12345678-1234-4234-8234-123456789abc";
-const comgateMethods = async (code: string) => {
+const comgateMethods = async (code: string, offered = true) => {
   currency = code;
-  onlinePayment = true;
+  onlinePayment = offered;
   rstest.stubEnv("AKROS_COMGATE_MERCHANT", "fixture");
   rstest.stubEnv("AKROS_COMGATE_SECRET", "fixture");
   rstest.stubEnv("AKROS_COMGATE_TEST", "true");
@@ -538,6 +559,30 @@ describe("real order boundary", () => {
     }
   });
 
+  it("forwards only a branch from the fresh pickup offer to the owner", async () => {
+    const payment = { paymentMethodId: "CASH_AT_STORE" };
+    const stale = await submit("Company", "PPL", { pickupBranch: "011" });
+    expect(stale.status).toBe(400);
+    pickupOffered = true;
+    shownTerms = { paymentMinor: 0, shippingMinor: 0 };
+    const missing = await submit("Company", "OSOBNI_ODBER", payment);
+    const unavailable = await submit("Company", "OSOBNI_ODBER", {
+      ...payment,
+      pickupBranch: "006",
+    });
+    expect([missing.status, unavailable.status]).toEqual([400, 400]);
+    expect(await actions()).toHaveLength(0);
+    const selected = await submit("Company", "OSOBNI_ODBER", { ...payment, pickupBranch: "011" });
+    expect(selected.status).toBe(200);
+    expect(await actionPayload()).toMatchObject({
+      command: {
+        expectedShippingPriceMinor: 0,
+        pickupBranch: "011",
+        shippingMethod: "OSOBNI_ODBER",
+      },
+    });
+  });
+
   it("places against fresh revision using admitted identity and owner shipping prices, not browser identity", async () => {
     const response = await submit();
     expect(response.status).toBe(200);
@@ -587,6 +632,14 @@ describe("real order boundary", () => {
       expect.objectContaining({ id: "ONLINE_GATEWAY" }),
     );
   });
+  it("does not add card payment when Merchandise omits it despite a configured gateway", async () => {
+    expect(await comgateMethods("CZK", false)).toEqual([
+      expect.objectContaining({ id: "CASH_ON_DELIVERY" }),
+    ]);
+    const rejected = await submit("Company", "PPL", { paymentMethodId: "ONLINE_GATEWAY" });
+    expect(rejected.status).toBe(400);
+    expect(await actions()).toHaveLength(0);
+  });
   it("hides Comgate for USD and rejects a forged selection before placement", async () => {
     const paymentMethods = await comgateMethods("USD");
     expect(paymentMethods).not.toContainEqual(expect.objectContaining({ id: "ONLINE_GATEWAY" }));
@@ -596,6 +649,17 @@ describe("real order boundary", () => {
     expect(await actions()).toHaveLength(0);
   });
 
+  it("does not invent a card offer when the owner has disabled it", async () => {
+    const checkout = await routeRequest("/api/ontos/checkout", {
+      headers: { "x-akros-market-locale": marketLocale },
+    });
+    expect(checkout.status).toBe(200);
+    const { paymentMethods } = await checkout.json();
+    expect(paymentMethods).not.toContainEqual(expect.objectContaining({ id: "ONLINE_GATEWAY" }));
+    const rejected = await submit("Company", "PPL", { paymentMethodId: "ONLINE_GATEWAY" });
+    expect(rejected.status).toBe(400);
+    expect(await actions()).toHaveLength(0);
+  });
   it("redirects an online card order to the signed mock hosted payment page", async () => {
     onlinePayment = true;
     const response = await submit("Company", "PPL", { paymentMethodId: "ONLINE_GATEWAY" });
@@ -729,6 +793,15 @@ describe("real order boundary", () => {
       );
     },
   );
+  it("rejects a stale recap below the minimum instead of returning a payment redirect", async () => {
+    ownerRefusal = [{ code: "MINIMUM_QUANTITY" }];
+    const response = await submit("Company", "PPL");
+    expect(response.status).toBe(409);
+    expect(await response.clone().json()).toMatchObject({
+      issues: [{ code: "MINIMUM_ORDER_VALUE" }],
+    });
+    await expect(readOrderResponse(response)).rejects.toThrow(/50.*bez DPH/u);
+  });
   it("maps a missing VAT registration to the DIČ field, not a missing product", async () => {
     ownerRefusal = [{ code: "NOT_FOUND", field: "billingCompany.dic" }];
     const response = await submit("Company", "PPL", { vatId: "CZ01234567" });
@@ -760,6 +833,23 @@ describe("real order boundary", () => {
       ico: "01234567",
       name: "Firma s.r.o.",
     });
+  });
+  it.each([true, false])(
+    "sends AKROS complete delivery separately from the note: %s",
+    async (shipTogether) => {
+      rstest.stubEnv("STOREFRONT_BRAND", "akros");
+      const note = "Řezání Ø 10 mm";
+      const response = await submit("Firma", "PPL", { note, shipTogether });
+      expect(response.status).toBe(200);
+      const { command } = await actionPayload();
+      expect(command).toMatchObject({ note, shipTogether });
+    },
+  );
+  it("excludes AKROS shipping instructions in a different storefront", async () => {
+    const response = await submit("Firma", "PPL", { shipTogether: false });
+    expect(response.status).toBe(200);
+    const { command } = await actionPayload();
+    expect(command.shipTogether).toBeUndefined();
   });
   it("refuses a note longer than the order stores before placing anything", async () => {
     const response = await submit("Company", "PPL", { note: "Ž".repeat(1001) });

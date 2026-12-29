@@ -137,7 +137,7 @@ const assertion = (options: AssertionOptions = {}) =>
 
 const denied = (result: Exit.Exit<void, unknown>) => {
   expect(Exit.isFailure(result)).toBe(true);
-  const error = Option.getOrUndefined(Exit.findErrorOption(result));
+  const error = result.pipe(Exit.findErrorOption, Option.getOrUndefined);
   expect(Schema.is(ExternalIdentityBindingCurrentnessError)(error)).toBe(true);
   if (Schema.is(ExternalIdentityBindingCurrentnessError)(error)) {
     expect(error.code).toBe('identity_forbidden');
@@ -240,7 +240,7 @@ it.effect('rejects absent and ambiguous bindings without an alternate lookup or 
 it.effect('maps malformed persisted revision to unavailable and an invalid expected revision to denied', () =>
   Effect.gen(function* rejectsInvalidRevision() {
     const { result } = yield* assertion({ rows: [bindingRow({ bindingRevision: 0 })] });
-    const error = Option.getOrUndefined(Exit.findErrorOption(result));
+    const error = result.pipe(Exit.findErrorOption, Option.getOrUndefined);
     expect(Schema.is(ExternalIdentityBindingCurrentnessError)(error)).toBe(true);
     if (Schema.is(ExternalIdentityBindingCurrentnessError)(error)) {
       expect(error.code).toBe('identity_unavailable');
@@ -254,7 +254,7 @@ it.effect('maps malformed persisted revision to unavailable and an invalid expec
 it.effect('returns only sanitized unavailable on SQL failure and rolls back without owner observation', () =>
   Effect.gen(function* unavailableBinding() {
     const { assertionStatements, result } = yield* assertion({ failLookup: true });
-    const error = Option.getOrUndefined(Exit.findErrorOption(result));
+    const error = result.pipe(Exit.findErrorOption, Option.getOrUndefined);
     expect(Schema.is(ExternalIdentityBindingCurrentnessError)(error)).toBe(true);
     if (Schema.is(ExternalIdentityBindingCurrentnessError)(error)) {
       expect(error.code).toBe('identity_unavailable');

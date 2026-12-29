@@ -98,7 +98,7 @@ const metadata = ({ client, index, schema }: Fixture) =>
     { concurrency: 1 },
   );
 const apply = (fixture: Fixture) => fixture.client.unsafe(fixture.migration);
-const code = (failure: SqlError) => Option.getOrUndefined(findPostgresFailure(failure))?.code;
+const code = (failure: SqlError) => failure.pipe(findPostgresFailure, Option.getOrUndefined)?.code;
 
 it.layer(Layer.merge(NodeCrypto.layer, NodeServices.layer), { excludeTestServices: true })(
   'Core search v2 cutover',

@@ -89,10 +89,10 @@ export const preparePartyReconciliationNative = Effect.fn('PartyReconciliation.p
     ) =>
       Effect.gen(function* runOwnerSchemaPhase() {
         const child = yield* ChildProcess.make(
-          'pnpm',
-          ['--filter', '@app/party-registry', 'exec', 'node', 'tests/support/current-owner-schema.fixture.ts', phase],
+          process.execPath,
+          ['tests/support/current-owner-schema.fixture.ts', phase],
           {
-            cwd: appRoot,
+            cwd: `${appRoot}verticals/party-registry`,
             env: { ...environment, ...identityEnvironment },
             extendEnv: false,
             stderr: 'pipe',
@@ -257,7 +257,10 @@ export const makePartyReconciliationGateway = Effect.fn('PartyReconciliation.mak
       ),
     );
     const redemption = Context.get(redemptionContext, GatewayAssertionRedemptionService);
-    const compositionContext = yield* Layer.build(makeActiveApplicationCompositionLayer(Effect.succeed(composition)));
+    const compositionContext = yield* Effect.succeed(composition).pipe(
+      makeActiveApplicationCompositionLayer,
+      Layer.build,
+    );
     const verifier = bindGatewayPrincipalVerifier('party-registry', ultramodernApiMarker);
     const authorization = Effect.fn('PartyReconciliation.authorization')(function* authorization(
       actor: typeof TrustedPrincipalContextSchema.Type,

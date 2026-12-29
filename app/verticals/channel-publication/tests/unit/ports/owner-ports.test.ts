@@ -26,7 +26,7 @@ import { PublicPricePort } from '../../../src/ports/public-price.ts';
 import { SiteScopesPort, acceptOfferAddress } from '../../../src/ports/site-scopes.ts';
 import { StorefrontContextPort } from '../../../src/ports/storefront-context.ts';
 import { ownerDown, testEvidence, testOwnerPorts } from '../../support/owner-ports.fixture.ts';
-import { productionPortsLive } from '../../support/production-ports.fixture.ts';
+import { unavailablePortsLive } from '../../support/unavailable-ports.fixture.ts';
 import { epoch, feedContext, invalidations, later, now, sitemapContext, target, version } from '../domain/fixtures.ts';
 
 const selection = Schema.decodeUnknownSync(OfferSelectionSchema)({
@@ -72,7 +72,7 @@ const withSelection = (patch: Partial<typeof OfferSelectionSchema.Encoded>): Off
 const decodeState = (state: string) =>
   Schema.decodeUnknownResult(Schema.Literals(['AVAILABLE', 'UNAVAILABLE', 'INDETERMINATE']))(state);
 
-describe('Owner ports in production composition (#1722)', () => {
+describe('Owner ports while every owner is unavailable (#1722)', () => {
   it.effect('answers CAPABILITY_MISSING from every method of every owner input, never a value', () =>
     Effect.gen(function* askEveryPort() {
       const siteScopes = yield* SiteScopesPort;
@@ -115,10 +115,10 @@ describe('Owner ports in production composition (#1722)', () => {
       ];
       expect(answers).toHaveLength(21);
       expect(answers.every(isMissing)).toBe(true);
-    }).pipe(Effect.provide(productionPortsLive)),
+    }).pipe(Effect.provide(unavailablePortsLive)),
   );
 
-  it.effect('builds nothing with the production composition: every build ends at an owner that is not delivered', () =>
+  it.effect('builds nothing: every build ends at an owner that is not delivered', () =>
     Effect.gen(function* askBuilder() {
       const outcome = yield* (yield* OutputBuilders).build({
         activationEpoch: epoch(1),
@@ -131,7 +131,7 @@ describe('Owner ports in production composition (#1722)', () => {
       });
       expect(Predicate.isTagged(outcome, 'NotBuilt')).toBe(true);
       expect(outcome).toMatchObject({ reason: 'MANDATORY_FACT_UNVERIFIABLE' });
-    }).pipe(Effect.provide(productionPortsLive)),
+    }).pipe(Effect.provide(unavailablePortsLive)),
   );
 });
 

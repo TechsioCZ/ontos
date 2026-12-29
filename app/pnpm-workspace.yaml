@@ -70,8 +70,6 @@ minimumReleaseAgeExclude:
 minimumReleaseAgeStrict: true
 minimumReleaseAgeIgnoreMissingTime: false
 trustPolicy: no-downgrade
-trustPolicyExclude:
-  - 'tsrs@7.1.0-beta.tsrs3'
 trustPolicyIgnoreAfter: 1440
 blockExoticSubdeps: true
 engineStrict: true
@@ -91,10 +89,10 @@ peerDependencyRules:
 overrides:
   '@rspack/core@>=2.3.2 <2.3.7': 2.3.7
   '@rsbuild/core@>=2.3.2 <2.3.10': 2.3.10
-  # Effect TSGo supplies the type-aware lint backend.
-  'oxlint@1.94.0>oxlint-tsgolint': '-'
-  '@effect/tsgo': 0.73.2
-  tsrs: 7.1.0-beta.tsrs3
+  # The cohort's Rust toolchain supplies type-aware lint and type checking; these are optional peer backends.
+  'oxlint@1.99.0>oxlint-tsgolint': '-'
+  '@effect/tsgo': 0.80.0
+  tsrs: 7.1.0
   '@tanstack/router-core': 'https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz'
   '@effect/platform-node-shared': 4.2.2
   node-fetch: ^3.3.2
@@ -141,6 +139,8 @@ patchedDependencies:
   oxlint-plugin-react-doctor@0.9.23: patches/oxlint-plugin-react-doctor@0.9.23.patch
   # upstream: https://github.com/web-infra-dev/nde/tree/main
   ndepe@0.1.13: patches/ndepe@0.1.13.patch
+  # upstream: https://github.com/ultramodernjs/ultramodern.js (share discovery for CommonJS only; ESM roots need independent exports).
+  '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.5': patches/@bleedingdev__modern-js-app-tools-extensions@3.17.0-ultramodern.5.patch
   # upstream: https://github.com/web-infra-dev/modern.js (no upstream change exists yet; temporary local patch until the tool supports a Reference-only merged layer (Layer.merge(Layer.succeed(HttpMiddleware.TracerDisabledWhen)(fn)) after the handler Layer.provide steps of a defineEffectBff layer))
   '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.5': patches/@bleedingdev__modern-js-code-tools@3.17.0-ultramodern.5.patch
   # upstream: https://github.com/ultramodernjs/ultramodern.js (remove once the generator and BFF peers pin Effect 4.2.2).

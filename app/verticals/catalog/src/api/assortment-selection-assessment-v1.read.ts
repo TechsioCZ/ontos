@@ -49,6 +49,13 @@ const assortmentSelectionAssessmentV1Entrypoint = defineTenantModuleEntrypoint({
 
 export const assortmentSelectionAssessmentV1Read = defineRead(
   {
+    accessActor: {
+      callers: ['assortment'],
+      reason:
+        'Assortment asks Catalog whether one exact Selection (Variant, Package Option, Configuration or Set) exists and is Current before it decides purchase; the answer is buyer-independent and relays no customer.',
+      subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
+    },
     accessDeclaration: {
       key: 'commerce.catalog.assortment-selection-assessment-v1.read',
       kind: 'read',

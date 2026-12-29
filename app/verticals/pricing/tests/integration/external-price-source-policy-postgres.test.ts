@@ -371,7 +371,7 @@ it.live('an exact-key grant takes precedence over a standing policy for the same
             ),
           ),
         );
-        expect(Option.getOrThrow(findPostgresFailure(yield* Effect.flip(directStore))).code).toBe('23514');
+        expect((yield* Effect.flip(directStore)).pipe(findPostgresFailure, Option.getOrThrow).code).toBe('23514');
       }
       yield* withAuthority(runtime, scope, (authority) =>
         Effect.gen(function* grantAdmission() {
@@ -543,7 +543,7 @@ it.live('ANY_PRICE_GROUP covers only selectors naming the scoped tenant at the n
         sql`${valid} #- '{exactIdentityKey,priceGroupSelector,priceGroupRef,tenantId}'`,
       ]) {
         const failure = yield* Effect.flip(nativeAssess(invalid));
-        expect(Option.getOrThrow(findPostgresFailure(failure)).code).toBe('22023');
+        expect(failure.pipe(findPostgresFailure, Option.getOrThrow).code).toBe('22023');
       }
     }),
   ),
@@ -646,7 +646,7 @@ it.live('scoped SQL cannot rewrite policy history or store a second overlapping 
       // Independent runtime transactions contend on the same scope. Exactly one can append a row.
       const attempt = scopedSql(directPolicyInsert()).pipe(
         Effect.match({
-          onFailure: (error) => Option.getOrThrow(findPostgresFailure(error)).code,
+          onFailure: (error) => error.pipe(findPostgresFailure, Option.getOrThrow).code,
           onSuccess: () => 'STORED',
         }),
       );

@@ -138,7 +138,7 @@ export interface AgreementCustomerInput {
   readonly revision: number;
   readonly scope: string;
 }
-const CustomerKeySchema = Schema.fromJsonString(Schema.Array(Schema.String));
+const CustomerKeySchema = Schema.String.pipe(Schema.Array, Schema.fromJsonString);
 const customerKey = ({ contract, revision, scope }: AgreementCustomerInput): string =>
   Result.getOrThrow(
     Schema.encodeResult(CustomerKeySchema)([
@@ -362,8 +362,15 @@ export const agreementsView = (page: AgreementsSnapshot, local: AgreementsLocalS
   return {
     /** A lease when rental references were prepared for lease contracts, until the person picks a kind. */
     contractKind: local.chosenContractKind ?? (preparedLeases ? ('LEASE' as const) : ('OTHER' as const)),
-    customers: loaded === undefined ? [] : Option.getOrElse(Result.getSuccess(loaded.customers), () => []),
-    customersFeedback: loaded === undefined ? undefined : Option.getOrUndefined(Result.getFailure(loaded.customers)),
+    customers:
+      loaded === undefined
+        ? []
+        : loaded.customers.pipe(
+            Result.getSuccess,
+            Option.getOrElse(() => []),
+          ),
+    customersFeedback:
+      loaded === undefined ? undefined : loaded.customers.pipe(Result.getFailure, Option.getOrUndefined),
     feedback: local.actionFeedback ?? loadFeedbackOf(page),
     occupancies: rental?.occupancies,
     properties: rental?.properties,

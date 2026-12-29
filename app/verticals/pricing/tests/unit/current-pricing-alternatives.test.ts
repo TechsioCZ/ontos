@@ -246,7 +246,7 @@ const compareTiers = Effect.gen(function* independentTiers() {
   const { usedPrice } = exactPrice.path;
   const { currencySupport } = exactPrice;
   const { input } = tierSelection.evidence;
-  yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(currencySupport.observedAt)));
+  yield* DateTime.makeUnsafe(currencySupport.observedAt).pipe(DateTime.toEpochMillis, TestClock.setTime);
   const loadCurrencySupport = () =>
     Effect.succeed({
       _tag: 'current' as const,
@@ -471,7 +471,7 @@ const compareTiers = Effect.gen(function* independentTiers() {
 
   const { validUntil } = a.catalog.evidence;
   assert(validUntil !== undefined);
-  yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(validUntil)));
+  yield* DateTime.makeUnsafe(validUntil).pipe(DateTime.toEpochMillis, TestClock.setTime);
   expect(yield* run([left, right])).toEqual({ kind: 'incomplete' });
 });
 
@@ -1005,7 +1005,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
     return Effect.gen(function* wrongScope() {
       const { line } = yield* choice('A');
       const purchase = purchaseFor([line]);
-      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(unitPriceFixtureEffectiveAt)));
+      yield* DateTime.makeUnsafe(unitPriceFixtureEffectiveAt).pipe(DateTime.toEpochMillis, TestClock.setTime);
       expect(
         yield* compare([purchase], scope, testCompositionRevision).pipe(
           Effect.provideService(
@@ -1049,7 +1049,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
     const owner = customerContext();
     return Effect.gen(function* finishScope() {
       const { line } = yield* choice('A');
-      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(unitPriceFixtureEffectiveAt)));
+      yield* DateTime.makeUnsafe(unitPriceFixtureEffectiveAt).pipe(DateTime.toEpochMillis, TestClock.setTime);
       const prepared = yield* withModuleOperationExecution(
         execution,
         prepareCurrentPricingAlternatives([purchaseFor([line])], scope, testCompositionRevision),
@@ -1356,7 +1356,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
       Effect.gen(function* denied() {
         const a = yield* choice('A');
         const b = yield* choice('B');
-        yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(unitPriceFixtureEffectiveAt)));
+        yield* DateTime.makeUnsafe(unitPriceFixtureEffectiveAt).pipe(DateTime.toEpochMillis, TestClock.setTime);
         const requests = [purchaseFor([a.line]), purchaseFor([b.line])];
         const result = yield* compare(requests, scope, testCompositionRevision).pipe(
           Effect.provideService(CurrentPricingDecisionEvaluationFactory, {

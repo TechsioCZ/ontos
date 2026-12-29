@@ -4,19 +4,23 @@ import {
   PrivacyOwnerExecutionOutcomeSchema,
 } from '@app/shared-contracts';
 import { CommitDirectSchema, DirectBindingSchema } from '../../shared/domain/direct-order.ts';
+import type { CommitDirect } from '../../shared/domain/direct-order.ts';
 import {
   makeTestDatabaseFromClient,
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { findPostgresFailure } from '@app/core-runtime';
-import { DateTime, Deferred, Effect, Fiber, Option, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Fiber, Option, Schema, Struct } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { blockedOrderDeletion, orderCopyInventory, orderPrivacyCoverage } from '../../src/services/order-privacy.ts';
 import { orderMarketAffectedUseService } from '../../src/services/market-affected-use.service.ts';
 import { orderStaffRecordsOf } from '../../src/services/order-staff-records.ts';
-import { directOrderInput } from '../support/direct-order.ts';
+import { directOrderInput, submissionFor } from '../support/direct-order.ts';
+import { withTaxPurchaser } from '../support/accepted-commercial.ts';
+import { guestPurchaseRefOf } from '@app/tax-contracts/domain/guest-purchase-binding';
+import { directBundleHash } from '../../src/services/direct-order-persistence.ts';
 import { inScope, OrderRecordsDatabase, orderRecordsLayer } from '../support/order-records-database.ts';
 import { moduleActor, verifiedScope } from '../support/verified-gateway-scope.ts';
 
@@ -36,6 +40,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
         const { admin } = yield* OrderRecordsDatabase;
         const scope = yield* freshScope;
         const { commit, prepare } = yield* directOrderInput(scope);
+        const submission = yield* submissionFor(prepare.bundle);
+        yield* request(scope, (s) => s.receive(submission));
         const { binding, proofs } = commit;
         const { legalEntityId, tenantId } = binding;
         yield* request(scope, (s) => s.prepare(prepare));
@@ -49,6 +55,11 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
             'delete from commerce_order.acceptance_bundles where tenant_id=$1 and bundle_id=$2',
           ],
           ['commit', orderId, 'delete from commerce_order.committed_orders where tenant_id=$1 and order_id=$2'],
+          [
+            'submission',
+            binding.submissionId,
+            'delete from commerce_order.order_submissions where tenant_id=$1 and submission_id=$2',
+          ],
           [
             'proofs',
             proofs.requestId,
@@ -112,6 +123,7 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
           responses: [],
           retained: [],
           sources: [],
+          submission: [`submission:${submission.submission.reviewId}`, `submission:${binding.submissionId}`],
         });
         expect(yield* assess(scope, ['bundle', 'commit', 'requests', 'proofs'])).toMatchObject({
           contentStatus: 'FOUND',
@@ -160,6 +172,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
     Effect.gen(function* marketUse() {
       const scope = yield* freshScope;
       const { commit, prepare } = yield* directOrderInput(scope);
+      const submission = yield* submissionFor(prepare.bundle);
+      yield* request(scope, (s) => s.receive(submission));
       const evaluatedAt = yield* DateTime.now;
       const { market, tenantId } = prepare.bundle.purchase;
       const assess = () =>
@@ -188,6 +202,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
       Effect.gen(function* retry() {
         const scope = yield* freshScope;
         const { commit, prepare } = yield* directOrderInput(scope, kind);
+        const submission = yield* submissionFor(prepare.bundle);
+        yield* request(scope, (s) => s.receive(submission));
         const { binding } = prepare;
         const ready = yield* Effect.all(
           [request(scope, (s) => s.prepare(prepare)), request(scope, (s) => s.prepare(prepare))],
@@ -255,10 +271,12 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
   }
 
   for (const kind of ['GUEST', 'RETAIL', 'COUNTERPARTY'] as const) {
-    suite.effect(`only permits replacement after closing the conflicting ${kind} attempt`, () =>
+    suite.effect(`refuses a second attempt even after closing the original ${kind} attempt`, () =>
       Effect.gen(function* closure() {
         const scope = yield* freshScope;
         const { commit, prepare } = yield* directOrderInput(scope, kind);
+        const submission = yield* submissionFor(prepare.bundle);
+        yield* request(scope, (s) => s.receive(submission));
         yield* request(scope, (s) => s.prepare(prepare));
         const conflict = {
           ...prepare,
@@ -272,7 +290,9 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
         yield* request(scope, (s) => s.commit(commit)).pipe(Effect.flip);
         expect(yield* request(scope, (s) => s.outcome(prepare.binding))).toMatchObject({ status: 'CLOSED' });
         expect(yield* history(scope)).toEqual([]);
-        expect(yield* request(scope, (s) => s.prepare(conflict))).toEqual({ revision: 1, status: 'READY' });
+        expect(yield* request(scope, (s) => s.prepare(conflict)).pipe(Effect.flip)).toMatchObject({
+          code: 'order_commitment_conflict',
+        });
         yield* request(scope, (s) => s.commit(commit)).pipe(Effect.flip);
       }),
     );
@@ -282,6 +302,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
     Effect.gen(function* proofIdentity() {
       const scope = yield* freshScope;
       const { commit, prepare } = yield* directOrderInput(scope);
+      const submission = yield* submissionFor(prepare.bundle);
+      yield* request(scope, (s) => s.receive(submission));
       const other = yield* directOrderInput(scope, 'GUEST', 'two');
       yield* request(scope, (s) => s.prepare(prepare));
       yield* request(scope, (s) => s.commit(commit)).pipe(Effect.flip);
@@ -313,6 +335,92 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
     }),
   );
 
+  // #2157/#2160, ADR-0026: one Reservation, Confirmation and Protection cover every line, and the Set and each
+  // required component carry their own Assortment proof. A split or incomplete set is never retained.
+  suite.effect('commits several lines and a Set from one Reservation and retains each constituent proof', () =>
+    Effect.gen(function* oneReservation() {
+      const { admin } = yield* OrderRecordsDatabase;
+      const scope = yield* freshScope;
+      const { commit, prepare } = yield* directOrderInput(scope, 'RETAIL', 'mixed', 'GROSS');
+      const { binding, proofs } = commit;
+      const [fabric] = proofs.items;
+      const set = yield* Effect.orDie(Effect.fromNullishOr(proofs.items[1]));
+      const [component] = yield* Effect.orDie(Effect.fromNullishOr(set.components));
+      const submission = yield* submissionFor(prepare.bundle);
+      yield* request(scope, (s) => s.receive(submission));
+      yield* request(scope, (s) => s.prepare(prepare));
+      for (const line of [
+        { ...set, inventory: { ...set.inventory, proofId: 'protection-2', reservationId: 'reservation-2' } },
+        { ...set, inventory: { ...set.inventory, confirmationId: 'confirmation-2' } },
+        Struct.omit(set, ['components']),
+        { ...set, components: [{ ...component, proofId: fabric.assortment.proofId }] },
+      ]) {
+        const refused = yield* Schema.decodeUnknownEffect(Schema.toType(CommitDirectSchema.fields.proofs))({
+          ...proofs,
+          items: [fabric, line],
+        });
+        expect(yield* request(scope, (s) => s.record(refused)).pipe(Effect.flip)).toMatchObject({
+          code: 'order_commitment_conflict',
+        });
+      }
+      expect(yield* request(scope, (s) => s.outcome(binding))).toMatchObject({ status: 'READY' });
+      yield* request(scope, (s) => s.record(proofs));
+      const { result } = yield* request(scope, (s) => s.commit(commit));
+      expect(result.status).toBe('COMMITTED');
+      const stored = yield* admin`select result from commerce_order.finalization_intents
+        where tenant_id=${binding.tenantId} and attempt_id=${binding.attemptId} and stage='PROOF'`;
+      expect(stored).toEqual([{ result: yield* Schema.encodeEffect(CommitDirectSchema.fields.proofs)(proofs) }]);
+      expect(new Set(proofs.items.map(({ inventory }) => inventory.reservationId)).size).toBe(1);
+      expect(yield* history(scope)).toMatchObject([{ bundle: prepare.bundle, orderRef: result.orderRef }]);
+    }),
+  );
+
+  // #2158/#2163/#2167: each guarantee is judged at the actual write after the clock moved, never at T or at record
+  // time. Protection established inside its Confirmation outlives that Confirmation; its own end is exclusive.
+  suite.effect('judges Inventory Protection at the actual commit and keeps one established in time', () =>
+    Effect.gen(function* actualCommit() {
+      yield* TestClock.setTime(1_800_000_000_000);
+      const now = yield* DateTime.now;
+      const scope = yield* freshScope;
+      const ready = Effect.fn('DirectOrderTest.ready')(function* ready(
+        key: string,
+        inventory: Partial<CommitDirect['proofs']['items'][number]['inventory']>,
+      ) {
+        const { commit, prepare } = yield* directOrderInput(scope, 'GUEST', key);
+        const proofs = yield* Schema.decodeUnknownEffect(Schema.toType(CommitDirectSchema.fields.proofs))({
+          ...commit.proofs,
+          items: commit.proofs.items.map((item) => ({ ...item, inventory: { ...item.inventory, ...inventory } })),
+        });
+        const submission = yield* submissionFor(prepare.bundle);
+        yield* request(scope, (s) => s.receive(submission));
+        yield* request(scope, (s) => s.prepare(prepare));
+        return { ...commit, proofs };
+      });
+      // Established at :57 after its Confirmation lapsed at :56: refused before anything is retained.
+      const late = yield* ready('late', {
+        confirmationExpiresAt: DateTime.subtract(now, { seconds: 4 }),
+        confirmationIssuedAt: DateTime.subtract(now, { seconds: 6 }),
+      });
+      expect(yield* request(scope, (s) => s.record(late.proofs)).pipe(Effect.flip)).toMatchObject({
+        code: 'order_commitment_conflict',
+      });
+      const lapsing = yield* ready('lapsing', {});
+      const boundary = yield* ready('boundary', { expiresAt: DateTime.add(now, { seconds: 21 }) });
+      for (const input of [lapsing, boundary]) {
+        yield* request(scope, (s) => s.record(input.proofs));
+      }
+      // At +21 s the Confirmation (+20 s) has lapsed and the shortened Protection ends exactly now.
+      yield* TestClock.adjust('21 seconds');
+      expect((yield* request(scope, (s) => s.commit(lapsing))).result.status).toBe('COMMITTED');
+      expect(yield* request(scope, (s) => s.commit(boundary)).pipe(Effect.flip)).toMatchObject({
+        code: 'order_commitment_ineligible',
+      });
+      expect(yield* request(scope, (s) => s.outcome(boundary.binding))).toMatchObject({ status: 'READY' });
+      expect(yield* request(scope, (s) => s.outcome(late.binding))).toMatchObject({ status: 'READY' });
+      expect(yield* history(scope)).toHaveLength(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   for (const first of ['commit', 'close', 'expire'] as const) {
     suite.effect(`serializes a waiting request when ${first} wins the Attempt lock`, () =>
       Effect.gen(function* interleaving() {
@@ -320,6 +428,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
         const { admin } = yield* OrderRecordsDatabase;
         yield* TestClock.setTime(1_800_000_000_000);
         const { commit, prepare } = yield* directOrderInput(scope);
+        const submission = yield* submissionFor(prepare.bundle);
+        yield* request(scope, (s) => s.receive(submission));
         yield* request(scope, (s) => s.prepare(prepare));
         yield* request(scope, (s) => s.record(commit.proofs));
         const locked = yield* Deferred.make<boolean>();
@@ -371,6 +481,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
     Effect.gen(function* competingAttempts() {
       const scope = yield* freshScope;
       const { prepare } = yield* directOrderInput(scope);
+      const submission = yield* submissionFor(prepare.bundle);
+      yield* request(scope, (s) => s.receive(submission));
       const competing = {
         ...prepare.binding,
         attemptId: DirectBindingSchema.fields.attemptId.make(yield* uuid),
@@ -385,7 +497,7 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
       );
       const waitForInsert = admin<{ blocked: boolean }>`select exists(select 1 from pg_stat_activity
             where datname=current_database() and wait_event_type='Lock'
-              and query ilike '%insert into%commitment_attempts%') as blocked`.pipe(
+              and query ilike '%order_submissions%for update%') as blocked`.pipe(
         Effect.repeat({ times: 1000, until: (rows) => rows[0]?.blocked === true }),
       );
       // Hold the winner uncommitted. Separate Bundle keys force contention on the submission itself.
@@ -409,6 +521,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
     Effect.gen(function* retryable() {
       const scope = yield* freshScope;
       const { commit, prepare } = yield* directOrderInput(scope);
+      const submission = yield* submissionFor(prepare.bundle);
+      yield* request(scope, (s) => s.receive(submission));
       const { binding, proofs } = commit;
       yield* request(scope, (s) => s.prepare(prepare));
       yield* request(scope, (s) => s.record(proofs));
@@ -431,6 +545,20 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
           code: 'order_commitment_conflict',
         });
       }
+      for (const change of [
+        { reservationId: 'other' },
+        { confirmationId: 'other' },
+        { proofId: 'other' },
+        { confirmationExpiresAt: DateTime.add(yield* DateTime.now, { seconds: 21 }) },
+      ]) {
+        const replacement = yield* Schema.decodeUnknownEffect(Schema.toType(CommitDirectSchema.fields.proofs))({
+          ...revised.proofs,
+          items: revised.proofs.items.map((item) => ({ ...item, inventory: { ...item.inventory, ...change } })),
+        });
+        expect(yield* request(scope, (s) => s.record(replacement)).pipe(Effect.flip)).toMatchObject({
+          code: 'order_commitment_conflict',
+        });
+      }
       yield* request(scope, (s) => s.record(revised.proofs));
       const { result } = yield* request(scope, (s) => s.commit(revised));
       yield* TestClock.adjust('3 minutes');
@@ -450,6 +578,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
         ['mobile', '0000000002'],
       ] as const) {
         const { commit, prepare } = yield* directOrderInput(scope, 'GUEST', channel, 'card', channel);
+        const submission = yield* submissionFor(prepare.bundle);
+        yield* request(scope, (s) => s.receive(submission));
         yield* request(scope, (s) => s.prepare(prepare));
         yield* request(scope, (s) => s.record(commit.proofs));
         expect((yield* request(scope, (s) => s.commit(commit))).result.orderNumber).toBe(number);
@@ -464,6 +594,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
       const one = yield* directOrderInput(scope);
       const two = yield* directOrderInput(scope, 'GUEST', 'two');
       for (const input of [one, two]) {
+        const submission = yield* submissionFor(input.prepare.bundle);
+        yield* request(scope, (s) => s.receive(submission));
         yield* request(scope, (s) => s.prepare(input.prepare));
         yield* request(scope, (s) => s.record(input.commit.proofs));
       }
@@ -489,6 +621,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
     Effect.gen(function* isolation() {
       const scope = yield* freshScope;
       const { commit, prepare } = yield* directOrderInput(scope);
+      const submission = yield* submissionFor(prepare.bundle);
+      yield* request(scope, (s) => s.receive(submission));
       yield* request(scope, (s) => s.prepare(prepare));
       yield* request(scope, (s) => s.record(commit.proofs));
       const { result } = yield* request(scope, (s) => s.commit(commit));
@@ -500,6 +634,7 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
       };
       for (const impostor of [
         verifiedScope(fields, { verified: false }),
+        verifiedScope(fields, { actor }),
         verifiedScope(fields, { actor: moduleActor('pricing') }),
       ]) {
         yield* request(impostor, (s) => s.outcome(commit.binding)).pipe(Effect.flip);
@@ -529,6 +664,38 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
         expect(yield* staff(other, result.orderRef.resourceId)).toEqual([]);
         expect(yield* history(other)).toEqual([]);
       }
+    }),
+  );
+  // #2394: a new Guest admission needs the final TAX of that Guest's own purchase, not the attributed Party
+  // (#2044) and not another Guest with the same e-mail and price; nothing is written for either.
+  suite.effect('refuses a Guest whose final TAX names another purchaser before any Attempt exists', () =>
+    Effect.gen(function* foreignGuestTax() {
+      const scope = yield* freshScope;
+      const { prepare } = yield* directOrderInput(scope);
+      const { bundle } = prepare;
+      const submission = yield* submissionFor(bundle);
+      yield* request(scope, (s) => s.receive(submission));
+      // Another Guest session of the same seller: same lines, e-mail and price, another purchase.
+      const otherGuest = {
+        _tag: 'GUEST',
+        guestPurchaseRef: yield* guestPurchaseRefOf({
+          guestSessionRef: 'guest-2',
+          sellingLegalEntityRef: bundle.purchase.legalEntityId,
+          tenantId: bundle.purchase.tenantId,
+        }),
+      } as const;
+      for (const purchasingSubject of [
+        { _tag: 'RETAIL_CUSTOMER', purchasingSubjectRef: bundle.purchase.buyer.partyId } as const,
+        otherGuest,
+      ]) {
+        const changed = { ...bundle, commercial: withTaxPurchaser(bundle.commercial, purchasingSubject) };
+        const binding = { ...prepare.binding, bundleHash: yield* directBundleHash(changed) };
+        expect(yield* request(scope, (s) => s.prepare({ binding, bundle: changed })).pipe(Effect.flip)).toMatchObject({
+          code: 'order_commitment_conflict',
+        });
+        expect(yield* request(scope, (s) => s.outcome(binding))).toEqual({ status: 'UNKNOWN' });
+      }
+      expect(yield* request(scope, (s) => s.prepare(prepare))).toMatchObject({ status: 'READY' });
     }),
   );
 });

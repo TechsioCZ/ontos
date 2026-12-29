@@ -157,7 +157,12 @@ interface InspectionSession {
 const settledInto = <Value, Failure>(
   deferred: Deferred.Deferred<Value, Failure>,
   effect: Effect.Effect<Value, Failure>,
-) => Effect.uninterruptible(Effect.onExit(Effect.interruptible(effect), (exit) => Deferred.done(deferred, exit)));
+) =>
+  effect.pipe(
+    Effect.interruptible,
+    Effect.onExit((exit) => Deferred.done(deferred, exit)),
+    Effect.uninterruptible,
+  );
 
 /**
  * One shared answer per key, also for callers that ask at the same time. The read of a key runs in ONE fiber of

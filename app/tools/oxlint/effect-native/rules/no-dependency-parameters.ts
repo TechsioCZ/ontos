@@ -66,17 +66,17 @@ interface RuleOptions {
 
 function readOptions(raw: unknown): RuleOptions {
   const given = (raw ?? {}) as Record<string, unknown>;
-  const includePaths = stringList(given.includePaths, DEFAULT_INCLUDE_PATHS);
-  const indexKeys = stringList(given.serviceIndexKeys, DEFAULT_SERVICE_INDEX_KEYS);
+  const includePaths = stringList(given['includePaths'], DEFAULT_INCLUDE_PATHS);
+  const indexKeys = stringList(given['serviceIndexKeys'], DEFAULT_SERVICE_INDEX_KEYS);
   return {
-    allowTypeNames: new Set(stringList(given.allowTypeNames, DEFAULT_ALLOW_TYPE_NAMES)),
-    dependencyTypePattern: compile(given.dependencyTypePattern, DEFAULT_DEPENDENCY_TYPE_PATTERN),
-    expandLocalTypes: boolean(given.expandLocalTypes, true),
-    flagInlineServiceRecords: boolean(given.flagInlineServiceRecords, true),
-    ignore: stringList(given.ignore, DEFAULT_IGNORE),
+    allowTypeNames: new Set(stringList(given['allowTypeNames'], DEFAULT_ALLOW_TYPE_NAMES)),
+    dependencyTypePattern: compile(given['dependencyTypePattern'], DEFAULT_DEPENDENCY_TYPE_PATTERN),
+    expandLocalTypes: boolean(given['expandLocalTypes'], true),
+    flagInlineServiceRecords: boolean(given['flagInlineServiceRecords'], true),
+    ignore: stringList(given['ignore'], DEFAULT_IGNORE),
     includePaths: includePaths.length > 0 ? includePaths : DEFAULT_INCLUDE_PATHS,
-    includeScripts: boolean(given.includeScripts, false),
-    includeTests: boolean(given.includeTests, false),
+    includeScripts: boolean(given['includeScripts'], false),
+    includeTests: boolean(given['includeTests'], false),
     serviceIndexKeys: new Set(indexKeys.length > 0 ? indexKeys : DEFAULT_SERVICE_INDEX_KEYS),
   };
 }
@@ -271,7 +271,7 @@ export const rule = defineRule({
         if (/^(?:root\.)?Context\.Service$/u.test(importedPath(base.callee) ?? '')) {
           const arguments_ = base.typeArguments?.params;
           const contract =
-            arguments_?.length === 2 && arguments_[1].type === 'TSTypeReference'
+            arguments_?.length === 2 && arguments_[1]?.type === 'TSTypeReference'
               ? asNode(localType(arguments_[1].typeName))
               : null;
           if (contract?.type === 'TSInterfaceDeclaration') taggedContracts.add(contract);
@@ -411,10 +411,28 @@ export const rule = defineRule({
       );
     }
 
-    function expandDeclaration(declaration: any, depth: number): Verdict | null {
-      if (!options.expandLocalTypes || !declaration) return null;
-      if (declaration.typeAnnotation) return classify(declaration.typeAnnotation, depth + 1);
-      return inspectBag(declaration, depth + 1);
+    // Recursive option bags can reach the same declaration through many fields. The
+    // remaining expansion budget affects the verdict, so cache each depth separately.
+    const expansions = new Map<AnyNode, (Verdict | null)[]>();
+    function expandDeclaration(declaration: AnyNode | null, depth: number): Verdict | null {
+      if (!options.expandLocalTypes || declaration === null) {
+        return null;
+      }
+      let byDepth = expansions.get(declaration);
+      if (byDepth === undefined) {
+        byDepth = [];
+        expansions.set(declaration, byDepth);
+      }
+      const cached = byDepth[depth];
+      if (cached !== undefined) {
+        return cached;
+      }
+      const result =
+        declaration.type === 'TSTypeAliasDeclaration'
+          ? classify(declaration.typeAnnotation, depth + 1)
+          : inspectBag(declaration, depth + 1);
+      byDepth[depth] = result;
+      return result;
     }
 
     function classifyApplicationReference(
@@ -448,7 +466,7 @@ export const rule = defineRule({
       }
 
       // (e) `options: ActionRuntimeOptions` — the same graph edge, hidden in an option bag.
-      return expandDeclaration(declaration, depth);
+      return expandDeclaration(asNode(declaration), depth);
     }
 
     function classifyReference(node: AnyNode, depth: number): Verdict | null {

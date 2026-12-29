@@ -31,7 +31,7 @@ export const toGrantRow = (record: OAuthGrantRecord): GrantRow => ({
       : record.modules.map((module) => ({ ...module, moduleId: ConnectionModuleIdSchema.make(module.moduleId) })),
 });
 const optionalGrant = (record: Option.Option<OAuthGrantRecord>): GrantRow | undefined =>
-  Option.getOrUndefined(Option.map(toGrantRow)(record));
+  record.pipe(Option.map(toGrantRow), Option.getOrUndefined);
 const nativeModules = (modules: ConnectionModulesRequest) =>
   Schema.decodeEffect(OAuthGrantModulesSchema)(modules).pipe(Effect.mapError(unavailable));
 

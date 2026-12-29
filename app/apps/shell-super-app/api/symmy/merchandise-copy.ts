@@ -92,6 +92,8 @@ export const symmySourceCode = (sourceRecordId: string): string =>
  */
 export interface SymmyVariantFigures {
   readonly discountsExcluded?: boolean;
+  /** Minimum in the sales unit, independently of the order step and the physical pack. */
+  readonly minimumQuantity?: string | null;
   /** The ERP's order multiple (decimal text), or null when it states none; absent when it stated nothing. */
   readonly orderMultiple?: string | null;
   /** The ERP's pieces per pack (decimal text), or null when it states none; absent when it stated nothing. */
@@ -151,6 +153,8 @@ const sourceSkuRefusal = (item: SourceProduct): SourceSkuRefusal | undefined => 
     return 'VARIANT_SKU_NOT_REPRESENTABLE';
   }
   if (
+    (item.variantSources.some((variant) => variant.sourceContinuation !== undefined) &&
+      (item.variantSources.length !== 1 || item.product.variants.length !== 1)) ||
     new Set(skus.map(normalizeSku)).size !== skus.length ||
     new Set(item.variantSources.map(({ variantId }) => variantId)).size !== skus.length
   ) {
@@ -259,13 +263,14 @@ const priceTiersOf = (priceTiers: readonly SymmyKeptPriceTier[]) =>
 /** The sales terms an UpsertSourceProduct Variant carries. */
 type SalesTermsFields = {
   -readonly [
-    Term in 'discountsExcluded' | 'orderMultiple' | 'packageQuantity' | 'priceTiers' | 'unit'
+    Term in 'discountsExcluded' | 'minimumQuantity' | 'orderMultiple' | 'packageQuantity' | 'priceTiers' | 'unit'
   ]?: UpsertCommand['variants'][number][Term];
 };
 
 /** The ERP's sales terms of one Variant as the command carries them; a term never stated is left out (kept). */
 const salesTermsFieldsOf = ({
   discountsExcluded,
+  minimumQuantity,
   orderMultiple,
   packageQuantity,
   priceTiers,
@@ -274,6 +279,9 @@ const salesTermsFieldsOf = ({
   const fields: SalesTermsFields = {};
   if (discountsExcluded !== undefined) {
     fields.discountsExcluded = discountsExcluded;
+  }
+  if (minimumQuantity !== undefined) {
+    fields.minimumQuantity = termNumber(minimumQuantity);
   }
   if (orderMultiple !== undefined) {
     fields.orderMultiple = termNumber(orderMultiple);
@@ -346,6 +354,10 @@ export const symmyUpsertSourceProductCommand = (
     sourceUpdatedAt: item.product.updatedAt,
     variants,
   };
+  const continuation = item.variantSources[0]?.sourceContinuation;
+  if (continuation !== undefined) {
+    Object.assign(unnamed, { sourceContinuation: continuation });
+  }
   const command: UpsertCommand = localized === undefined ? unnamed : { ...unnamed, localized };
   return description === undefined ? command : { ...command, description };
 };
@@ -637,7 +649,7 @@ const describeRefusal = <Failure>(error: Failure) => {
   const cause = Cause.fail(error);
   const response = HttpClientError.isHttpClientError(error) ? error.response : undefined;
   return response === undefined
-    ? Effect.succeed(describe(cause))
+    ? cause.pipe(describe, Effect.succeed)
     : response.text.pipe(
         Effect.map((body) => `${String(response.status)} ${body.slice(0, 600)} (${describe(cause).slice(0, 200)})`),
         Effect.orElseSucceed(() => describe(cause)),
@@ -797,7 +809,7 @@ const upsert = Effect.fn('SymmyMerchandiseCopy.upsert')(function* upsertOne(
   const baseUrl = yield* resolveSymmyOwnerReleaseBase(assertion.apiBaseUrl, 'merchandise');
   // One key per copy run and command: a retry inside the run is the owner's replay, while a later run always reaches
   // the upsert (which answers UNCHANGED without writing), so a return to an earlier value (A → B → A) is applied.
-  const idempotencyInput = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)))([
+  const idempotencyInput = yield* Schema.encodeEffect(Schema.String.pipe(Schema.Array, Schema.fromJsonString))([
     yield* symmyDemoCatalogScopeIdentity(scope),
     'merchandise-copy-v2',
     runId,
@@ -980,6 +992,17 @@ const codesNaming = (item: SourceProduct, only: ReadonlySet<string> = new Set())
  */
 const TARGETED_WRITES = 4;
 
+// An unknown price still allows a stock update. Null means excess precision and takes the row off sale.
+const unpricedCode = (code: string, command: UpsertCommand | undefined) => {
+  if (command === undefined) {
+    return code;
+  }
+  if (command.variants.some((variant) => variant.priceNetMinor === null)) {
+    return `${code}:PRICE_PRECISION`;
+  }
+  return command.variants.some((variant) => variant.priceNetMinor === undefined) ? code : undefined;
+};
+
 /**
  * One copy run; `failed` names the codes of a targeted run whose products did not reach the shop whole, and
  * `failedForThemselves` counts the writes that failed for their product and not for the run. It selects its
@@ -1033,17 +1056,19 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun(
         yield* Console.error(`${LOG} ${item.source_record_id} refused: ${identityRefusal}`);
         return;
       }
+      // Partial updates can keep known terms of the same record, never inherit them across an ERP handover.
+      const partial = incomplete.has(item.product.productRef.resourceId);
+      if (partial && item.variantSources[0]?.sourceContinuation !== undefined) {
+        failed.push(...codesNaming(item, only));
+        outcomes.set('SKIPPED', (outcomes.get('SKIPPED') ?? 0) + 1);
+        return;
+      }
       const command = skipped.has(item.product.productRef.resourceId)
         ? undefined
         : symmyUpsertSourceProductCommand(item, figures);
-      // A product whose price page failed is not written in this sweep. One without a price is still sent: the upsert
-      // never creates a row without a price (never a row at 0 Kč), but an existing row keeps taking its stock figure.
-      const withoutPrice =
-        command !== undefined && command.variants.some((variant) => variant.priceNetMinor === undefined);
-      // A price with more than two decimals is sent as null: the upsert takes the row off sale, never at a rounded price.
-      const imprecise = command?.variants.some((variant) => variant.priceNetMinor === null) === true;
-      if (command === undefined || withoutPrice || imprecise) {
-        unpriced.push(imprecise ? `${code}:PRICE_PRECISION` : code);
+      const withoutPrice = unpricedCode(code, command);
+      if (withoutPrice !== undefined) {
+        unpriced.push(withoutPrice);
       }
       const result =
         command === undefined
@@ -1057,7 +1082,7 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun(
               orLogged(`${item.source_record_id} failed`, { outcome: 'FAILED', reason: null }),
             );
       outcomes.set(result.outcome, (outcomes.get(result.outcome) ?? 0) + 1);
-      if (result.outcome === 'FAILED' || incomplete.has(item.product.productRef.resourceId)) {
+      if (result.outcome === 'FAILED' || partial) {
         failed.push(...codesNaming(item, only));
       }
       if (result.outcome === 'REFUSED') {

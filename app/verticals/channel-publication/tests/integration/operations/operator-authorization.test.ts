@@ -1,23 +1,15 @@
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import { createActionCollector } from '@app/core-runtime/testing/actions';
 import { Effect, Layer, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
 import { makeChannelPublicationApiRuntime } from '../../../api/index.ts';
-import { activateFeedAction } from '../../../src/actions/activate-feed.action.ts';
 import { ListTargetsResponseContract } from '../../../shared/diagnostic-contracts.ts';
-import { CreateTargetPayloadSchema } from '../../../shared/operator-contracts.ts';
 import { ActivationEpochSchema, ConfigurationVersionSchema } from '../../../src/domain/identifiers.ts';
-import { targetOperationsService } from '../../../src/services/target-operations.service.ts';
-import {
-  feedContextPayload,
-  operatorOwners,
-  sitemapContextPayload,
-  testSelection,
-} from '../../support/operator-owners.fixture.ts';
+import { sitemapContextPayload, testSelection } from '../../support/operator-owners.fixture.ts';
 import { mountChannelPublication } from '../../support/operator-http.fixture.ts';
-import type { Caller } from '../../support/operator-http.fixture.ts';
+import { seedTargets, storedState } from '../../support/operator-targets.fixture.ts';
+import type { Mounted } from '../../support/operator-targets.fixture.ts';
 import { uuid } from '../../support/schema-world.fixture.ts';
 
 /*
@@ -26,70 +18,6 @@ import { uuid } from '../../support/schema-world.fixture.ts';
  * needs one is refused as unavailable. Targets are set up through the operator operations with test owners, which only
  * stands in for what an owner would have confirmed.
  */
-
-type Mounted = Effect.Success<ReturnType<typeof mountChannelPublication>>;
-
-/** A sitemap and an activated feed of one Tenant, created by the given Principal through the operator operations. */
-const seedTargets = Effect.fnUntraced(function* seedTargets(mounted: Mounted, operator: Caller) {
-  const { principalId, tenantId } = operator;
-  const decode = Schema.decodeUnknownEffect(CreateTargetPayloadSchema);
-  const sitemap = yield* sitemapContextPayload.pipe(Effect.flatMap(decode));
-  const feed = yield* feedContextPayload.pipe(
-    Effect.flatMap((payload) =>
-      decode({
-        ...payload,
-        registration: { accountKey: tenantId, sourceKey: 'eshop-feed', targetCountry: 'CZ' },
-      }),
-    ),
-  );
-  return yield* mounted.inTenant(tenantId, (transaction) =>
-    Effect.gen(function* seed() {
-      const operations = yield* targetOperationsService(transaction);
-      const collector = createActionCollector(
-        activateFeedAction.descriptor.domainEvents,
-        'commerce.channel-publication',
-        activateFeedAction.descriptor.accessEvidencePolicy,
-      );
-      const createdSitemap = yield* operations.createTarget({ collector, payload: sitemap, principalId });
-      const createdFeed = yield* operations.createTarget({ collector, payload: feed, principalId });
-      yield* operations.activateFeed(
-        collector,
-        {
-          expectedActivationEpoch: ActivationEpochSchema.make(0),
-          output: 'HEUREKA',
-          targetId: createdFeed.targetId,
-        },
-        principalId,
-      );
-      return { feed: createdFeed.targetId, sitemap: createdSitemap.targetId };
-    }).pipe(Effect.provide(operatorOwners)),
-  );
-});
-
-const StoredState = Schema.Array(
-  Schema.Struct({
-    activation_epoch: Schema.Number,
-    configuration_version: Schema.Number,
-    intent_state: Schema.String,
-    interval_seconds: Schema.Number,
-    refresh_requests: Schema.Number,
-  }),
-);
-
-const storedState = (mounted: Mounted, tenantId: string) =>
-  mounted.administrator`
-    SELECT target.activation_epoch::int,
-           target.current_configuration_version::int AS configuration_version,
-           target.intent_state,
-           schedule.interval_seconds::int,
-           (SELECT count(*) FROM channel_publication.refresh_intent AS request
-             WHERE request.tenant_id = target.tenant_id AND request.target_id = target.id)::int AS refresh_requests
-      FROM channel_publication.publication_target AS target
-      JOIN channel_publication.refresh_schedule AS schedule
-        ON schedule.tenant_id = target.tenant_id AND schedule.target_id = target.id
-     WHERE target.tenant_id = ${tenantId}
-     ORDER BY target.output
-  `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(StoredState)), Effect.orDie);
 
 /** Every operator change with a payload that is valid for the seeded targets. */
 const changesOf = (targets: { readonly feed: string; readonly sitemap: string }, newTarget: Schema.Json) => {

@@ -331,9 +331,9 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('per-request reference
           Layer.provideMerge(OccupancyReferenceValidatorsLive),
           Layer.provideMerge(verifier),
           Layer.provideMerge(
-            Layer.succeed(
-              ActiveApplicationCompositionService,
-              makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+            Effect.succeed(snapshot).pipe(
+              makeActiveApplicationCompositionService,
+              Layer.succeed(ActiveApplicationCompositionService),
             ),
           ),
         ),

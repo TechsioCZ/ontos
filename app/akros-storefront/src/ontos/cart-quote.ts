@@ -1,6 +1,10 @@
 import { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { Schema } from "effect";
-import { CartDealerDiscountSchema, CartCutRequestSchema } from "@/features/cart/cart-state";
+import {
+  CartDealerDiscountSchema,
+  CartCutRequestSchema,
+  CartPriceGroupStampSchema,
+} from "@/features/cart/cart-state";
 import type { CartState } from "@/features/cart/cart-state";
 
 export interface QuoteLineIssue {
@@ -18,6 +22,8 @@ interface QuoteTotals {
   totalVatMinor: number;
 }
 export interface Quote {
+  /** All lines and totals verified, but the discounted goods alone fall short of the order minimum. */
+  belowMinimum?: true;
   canCheckout: boolean;
   cart: CartState;
   issues: string[];
@@ -32,9 +38,12 @@ const quoteLine = Schema.Struct({
   dealerDiscount: Schema.optionalKey(CartDealerDiscountSchema),
   imageAlt: Schema.String,
   imageSrc: Schema.String,
+  lengthMm: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
   minimumQuantity: Schema.Number,
   name: Schema.String,
+  parcelWeightGrams: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
   priceExcludingVatMinor: Schema.optional(Schema.Number),
+  priceGroupStamp: Schema.optionalKey(CartPriceGroupStampSchema),
   priceMinor: Schema.Number,
   productId: Schema.String,
   quantity: Schema.Number,
@@ -53,6 +62,7 @@ const quoteLine = Schema.Struct({
 /** A `/api/ontos/cart` answer: the owner's verdict on the exact cart, delivery and payment. */
 export const isCartQuote = Schema.is(
   Schema.Struct({
+    belowMinimum: Schema.optionalKey(Schema.Literal(true)),
     canCheckout: Schema.Boolean,
     cart: Schema.Struct({
       lines: Schema.mutable(Schema.Array(quoteLine)),
@@ -92,3 +102,8 @@ export const isCartQuote = Schema.is(
     ),
   }),
 );
+
+/** Pricing and cart edits remain available below the order minimum. Only canCheckout permits checkout. */
+export const hasVerifiedPrices = (
+  quote: Pick<Quote, "belowMinimum" | "canCheckout" | "priceChanged">,
+) => !quote.priceChanged && (quote.canCheckout || quote.belowMinimum === true);

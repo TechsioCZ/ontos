@@ -1,15 +1,19 @@
+import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Schema } from 'effect';
-import { OperationContextUnavailable } from '@app/core-runtime';
+import { OperationContextUnavailable, ReadHandlerUnavailable } from '@app/core-runtime';
+import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { expect, it } from 'effect-rstest';
 
+import { getReadStages } from '../../../../packages/core-runtime/src/reads/definition.ts';
+import { insideDatabaseTransaction } from '../../../../packages/core-runtime/src/db/transaction-io-guard.ts';
 import { getReadServiceFactory } from '@app/core-runtime/testing/reads';
 
 import {
   CommerceQuantityResolutionRequestSchema,
   CommerceQuantityResolutionResponseSchema,
 } from '../../shared/apis/commerce-quantity-resolution.ts';
+import { unavailableCommerceQuantityCatalogPort } from '../../shared/domain/commerce-quantity-catalog-port.ts';
 import {
-  commerceQuantityResolutionProductionServices,
   commerceQuantityResolutionRead,
   makeCommerceQuantityResolutionServices,
   handleCommerceQuantityResolution,
@@ -126,20 +130,29 @@ it.effect('rejects claimed purchasing scope before invoking dependencies', () =>
   }),
 );
 
-it.effect('the registered production factory fails closed without authoritative Cart context', () =>
-  Effect.gen(function* unavailableProductionContext() {
+it.effect('the registered production factory needs a trusted seller and Storefront before it asks any owner', () =>
+  Effect.gen(function* productionFactory() {
     expect(getReadServiceFactory(commerceQuantityResolutionRead)).toBe(makeCommerceQuantityResolutionServices);
-    const transaction = { invoke: () => Effect.die('Unconfigured purchase context must not access persistence') };
-    expect(makeCommerceQuantityResolutionServices(transaction, scope)).toBe(
-      commerceQuantityResolutionProductionServices,
-    );
-    const failure = yield* makeCommerceQuantityResolutionServices(transaction, scope).pipe(Effect.flip);
+    // The factory refuses a scope without a seller before it touches the transaction.
+    const transaction: ScopedTransactionExecutor = Object.create(null);
+    const { legalEntityId: _seller, ...withoutSeller } = scope;
+    const failure = yield* makeCommerceQuantityResolutionServices(
+      transaction,
+      withoutSeller,
+      'composition-revision-1',
+    ).pipe(Effect.flip);
     expect(Schema.is(OperationContextUnavailable)(failure)).toBe(true);
     expect(failure).toMatchObject({
       code: 'operation_context_unavailable',
       reason: expect.any(String),
     });
-  }),
+    // The fail-closed default of the Catalog port, used wherever no Catalog adapter is supplied.
+    const catalog = unavailableCommerceQuantityCatalogPort();
+    const unavailable = yield* catalog
+      .resolveCurrentSelections({ lines: [], observedAt: request.at, tenantId })
+      .pipe(Effect.flip);
+    expect(unavailable.code).toBe('catalog_selection_unavailable');
+  }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 
 it('declares one scope-wide capability and keeps no per-record permission plan', () => {
@@ -153,3 +166,27 @@ it('declares one scope-wide capability and keeps no per-record permission plan',
   });
   expect(commerceQuantityResolutionRead.descriptor.accessOwnerFacts).toBeUndefined();
 });
+
+it.effect('commits the registered Quantity load before asking Catalog or opening the policy transaction', () =>
+  Effect.gen(function* committedQuantity() {
+    const { readKey } = commerceQuantityResolutionRead.descriptor;
+    const executor: ScopedTransactionExecutor = Object.assign(Object.create(null), {
+      invoke: () => Effect.die('the initial transaction must not be used by a resolution'),
+    });
+    const load = yield* getReadStages(commerceQuantityResolutionRead)(request, {
+      readKey,
+      scope,
+      transaction: () =>
+        Effect.fail(
+          new OperationContextUnavailable({ code: 'operation_context_unavailable', reason: 'policy unavailable' }),
+        ),
+    });
+    const finish = yield* getReadServiceFactory(commerceQuantityResolutionRead)(
+      executor,
+      scope,
+      'composition-revision-1',
+    ).pipe(Effect.flatMap(load), insideDatabaseTransaction(readKey));
+    // There is no active Catalog lease and no policy database in this test: only finish can report that failure.
+    expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(finish))).toBe(true);
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);

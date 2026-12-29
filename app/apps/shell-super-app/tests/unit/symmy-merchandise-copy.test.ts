@@ -40,6 +40,7 @@ import {
 import type { SymmyIngressAdmission } from '../../api/symmy/transport.ts';
 import { symmyUnavailableProblem } from '../../api/symmy/contract.ts';
 import { projectSymmySourceProducts } from '../../api/symmy/source-read-projections.ts';
+import { mapSymmyProductsProjection } from '../../api/symmy/products-public-contract.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const productId = '33333333-3333-4333-8333-333333333333';
@@ -162,6 +163,17 @@ it('carries the ERP order multiple the integration kept: a number, null for none
   )?.variants[0];
   expect(packed).toMatchObject({ packageQuantity: 100 });
   expect(packed).not.toHaveProperty('orderMultiple');
+});
+
+it('passes an independent unit minimum, order step and physical pack without rounding or conflating them', () => {
+  const command = symmyUpsertSourceProductCommand(
+    sourceItem(),
+    new Map([[variantId, { minimumQuantity: '30', orderMultiple: '20', packageQuantity: '250' }]]),
+  );
+  expect(command?.variants[0]).toMatchObject({ minimumQuantity: 30, orderMultiple: 20, packageQuantity: 250 });
+  const cleared = symmyUpsertSourceProductCommand(sourceItem(), new Map([[variantId, { minimumQuantity: null }]]));
+  expect(cleared?.variants[0]).toMatchObject({ minimumQuantity: null });
+  expect(cleared?.variants[0]).not.toHaveProperty('orderMultiple');
 });
 
 it('carries ERP quantity tiers in exact haléře, and takes an imprecise tier off sale instead of rounding it', () => {
@@ -552,7 +564,11 @@ const deniedCatalogPage = () =>
     { headers: { 'content-type': 'application/problem+json' }, status: 403 },
   );
 
-const catalogSkuPage = (sku?: string, localizedNames: ReturnType<typeof sourceItem>['localizedNames'] = []) => {
+const catalogSkuPage = (
+  sku?: string,
+  localizedNames: ReturnType<typeof sourceItem>['localizedNames'] = [],
+  sourceContinuation?: ReturnType<typeof sourceItem>['variantSources'][number]['sourceContinuation'],
+) => {
   const item = sourceItem();
   const correlation = {
     issuerId: route.issuerId,
@@ -564,6 +580,9 @@ const catalogSkuPage = (sku?: string, localizedNames: ReturnType<typeof sourceIt
     source: { ...correlation, recordId: 'variant:variantId:opaque-realization-1' },
     variantId,
   };
+  if (sourceContinuation !== undefined) {
+    Object.assign(variantSource, { sourceContinuation });
+  }
   return Response.json(
     Schema.encodeSync(CatalogSourceProductPageResponseSchema)({
       count: 1,
@@ -641,6 +660,49 @@ it.effect(
         variantId,
       });
     }),
+);
+
+it.effect('passes a confirmed predecessor to the shop only, with figures keyed by the new Variant', () =>
+  Effect.gen(function* confirmedSourceItem() {
+    const previousProductId = '55555555-5555-4555-8555-555555555555';
+    const sourceContinuation = {
+      previousProductId,
+      previousSku: 'ACTUAL-SKU',
+      previousVariantId: '66666666-6666-4666-8666-666666666666',
+      rootProductId: previousProductId,
+    };
+    const current = fixture(false, false, () => catalogSkuPage('ACTUAL-SKU', [], sourceContinuation));
+    const result = yield* projectSymmySourceProducts(
+      route,
+      { limit: 100, offset: 0 },
+      current.admission('continued'),
+      Effect.succeed('continuation-read'),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, current.fakeFetch));
+    const [item] = result.products;
+    assert.isOk(item);
+    const figures = new Map([
+      [sourceContinuation.previousVariantId, { priceNetMinor: 111, stockOnHand: '17' }],
+      [variantId, { priceNetMinor: 222, stockOnHand: '9' }],
+    ]);
+    const command = symmyUpsertSourceProductCommand(item, figures);
+    expect(Schema.decodeUnknownSync(ApplyUpsertSourceProductCommandSchema)(command)).toMatchObject({
+      catalogProductId: productId,
+      sourceContinuation,
+      variants: [{ catalogVariantId: variantId, priceNetMinor: 222, sku: 'ACTUAL-SKU', stockOnHand: 9 }],
+    });
+    expect(mapSymmyProductsProjection(result).products[0]?.variantSources[0]).not.toHaveProperty('sourceContinuation');
+    const [variant] = item.variantSources;
+    assert.isOk(variant);
+    expect(
+      symmyUpsertSourceProductCommand(
+        {
+          ...item,
+          variantSources: [variant, { ...variant, sku: 'OTHER', variantId: sourceContinuation.previousVariantId }],
+        },
+        figures,
+      ),
+    ).toBeUndefined();
+  }),
 );
 
 it.effect('preserves current product names, creation name and assigned SKU through owner projection', () =>
@@ -781,6 +843,7 @@ interface OwnedProduct {
   readonly code: string;
   price: string;
   sku: string;
+  sourceContinuation?: ReturnType<typeof sourceItem>['variantSources'][number]['sourceContinuation'];
   stock: string;
 }
 const uuidOf = (kind: number, index: number) =>
@@ -874,7 +937,7 @@ const ownersOf = (
     catalogReads.push({ named: records.size, products: page.length });
     return {
       count: matching.length,
-      items: page.map(([index, { code, sku }]) => {
+      items: page.map(([index, { code, sku, sourceContinuation }]) => {
         const productRef = {
           moduleId: 'commerce.catalog',
           resourceId: productIdOf(index),
@@ -907,7 +970,12 @@ const ownersOf = (
           source: { ...correlation, recordId: `product:erpId:${code}` },
           variantId: id,
           variantSources: [
-            { sku, source: { ...correlation, recordId: `variant:variantId:${code}-V1` }, variantId: id },
+            {
+              sku,
+              source: { ...correlation, recordId: `variant:variantId:${code}-V1` },
+              sourceContinuation,
+              variantId: id,
+            },
           ],
         };
       }),
@@ -1027,6 +1095,28 @@ const ownersOf = (
     );
   return { admission, called, catalogReads, copy, fakeFetch, hooks, writes };
 };
+
+it.effect('waits for complete sales terms before continuing an ERP record without blocking independent products', () =>
+  Effect.gen(function* waitForHandover() {
+    const products = ownedProducts(2);
+    const [changed] = products;
+    assert.isOk(changed);
+    changed.sourceContinuation = {
+      previousProductId: uuidOf(3, 5),
+      previousSku: changed.sku,
+      previousVariantId: uuidOf(4, 5),
+      rootProductId: uuidOf(3, 5),
+    };
+    const owners = ownersOf(products, 90);
+    owners.hooks.refusesRead = (name) => name === 'symmy-variant-sales-terms';
+    const result = yield* owners.copy();
+    expect(result).toMatchObject({ outcomes: { SKIPPED: 1 } });
+    expect(owners.writes.map(({ code }) => code)).toEqual(['P-0001']);
+    owners.hooks.refusesRead = () => false;
+    yield* owners.copy([changed.code]);
+    expect(owners.writes.map(({ code }) => code)).toEqual(['P-0001', 'P-0000']);
+  }),
+);
 
 it.effect('reads only the named product of a large catalogue, always with its current SKU, price and stock', () =>
   Effect.gen(function* copyOneOfMany() {

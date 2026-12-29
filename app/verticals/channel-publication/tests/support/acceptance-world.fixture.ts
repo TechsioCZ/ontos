@@ -1,7 +1,7 @@
 import type { ActionCollectorMethods } from '@app/core-runtime';
 import { createActionCollector } from '@app/core-runtime/testing/actions';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Deferred, Effect, Exit, Fiber, Layer, Ref, Schema, Stream } from 'effect';
+import { DateTime, Deferred, Effect, Exit, Fiber, Layer, Predicate, Ref, Schema, Stream } from 'effect';
 import { Digest } from 'effect/crypto';
 import { HttpClientRequest } from 'effect/http';
 import type { HttpClient } from 'effect/http';
@@ -16,12 +16,14 @@ import {
 import { refreshRequestedDomainEvents } from '../../src/operations/refresh-request.ts';
 import { OutputBuildersLive } from '../../src/ports/output-builders-live.ts';
 import { OutputBuilders } from '../../src/ports/output-builder.ts';
+import type { BuildOutcome } from '../../src/ports/output-builder.ts';
+import type { OwnerEvidence } from '../../src/ports/outcomes.ts';
 import { FeedStatePortDatabaseLive } from '../../src/refresh/feed-state.ts';
 import { invalidationIntakeOver } from '../../src/refresh/invalidation.ts';
 import type { InvalidationInput } from '../../src/refresh/invalidation.ts';
 import { targetOperationsService } from '../../src/services/target-operations.service.ts';
 import { composedBuilderInputs } from './composed-world.fixture.ts';
-import type { WorldOffer } from './feed-world.fixture.ts';
+import type { WorldOffer, WorldOptions } from './feed-world.fixture.ts';
 import { lifecycleWorldOver } from './lifecycle-world.fixture.ts';
 import type { LifecycleWorld } from './lifecycle-world.fixture.ts';
 import { operatorOwners, testPublicKeyOf } from './operator-owners.fixture.ts';
@@ -54,6 +56,8 @@ export const makeAcceptanceWorld = schemaWorld.pipe(Effect.flatMap(lifecycleWorl
 
 /** What the owners state at one moment. A change of the owners' facts is a later build with other ones. */
 export interface OwnerFacts {
+  /** How the Catalog answers for the inventory of a feed; a whole and established one when not given. */
+  readonly inventory?: WorldOptions;
   readonly offers?: readonly WorldOffer[];
   /** Where the owner of addresses serves the sitemap parts of the built site. */
   readonly partBase?: string;
@@ -61,8 +65,8 @@ export interface OwnerFacts {
 }
 
 /** Every input of both builders, answered by the test owners of those facts. */
-export const ownerInputs = ({ offers = [], partBase = 'https://obchod.cz/', sitemap = {} }: OwnerFacts) =>
-  Layer.merge(composedBuilderInputs(sitemap, offers, new Map()), sitemapLocationPort(partBase));
+export const ownerInputs = ({ inventory, offers = [], partBase = 'https://obchod.cz/', sitemap = {} }: OwnerFacts) =>
+  Layer.merge(composedBuilderInputs(sitemap, offers, new Map(), inventory), sitemapLocationPort(partBase));
 
 type BuilderInputs = ReturnType<typeof ownerInputs>;
 
@@ -89,6 +93,38 @@ export const buildersOver = (world: LifecycleWorld, inputs: BuilderInputs) =>
     // The stored feed state comes last, so it replaces the in-memory one of the test owners.
     Layer.provide(Layer.mergeAll(inputs, FeedStatePortDatabaseLive.pipe(Layer.provide(databaseOf(world))))),
   );
+
+// By default only INPUT has a deadline. The expiry test must detect staging that ignores those rows.
+export const boundedUntil = (
+  builders: Layer.Layer<OutputBuilders>,
+  validUntil: DateTime.Utc,
+  options: { readonly completenessUntil?: DateTime.Utc; readonly unbounded?: OwnerEvidence['owner'] } = {},
+) => {
+  const bounded = (outcome: BuildOutcome): BuildOutcome =>
+    Predicate.isTagged(outcome, 'Built')
+      ? {
+          ...outcome,
+          completeness:
+            options.completenessUntil !== undefined && Predicate.isTagged(outcome.completeness, 'SetComplete')
+              ? {
+                  ...outcome.completeness,
+                  evidence: { ...outcome.completeness.evidence, validUntil: options.completenessUntil },
+                }
+              : outcome.completeness,
+          evidence: outcome.evidence.map((stated) =>
+            stated.owner === options.unbounded ? stated : { ...stated, validUntil },
+          ),
+        }
+      : outcome;
+  return Layer.effect(
+    OutputBuilders,
+    OutputBuilders.pipe(
+      Effect.map(({ build }) => ({
+        build: (request: Parameters<typeof build>[0]) => build(request).pipe(Effect.map(bounded)),
+      })),
+    ),
+  ).pipe(Layer.provide(builders));
+};
 
 const Target = Schema.Struct({
   activationEpoch: Schema.Int,
@@ -243,6 +279,30 @@ export const activeFeed = Effect.fn('Acceptance.activeFeed')(function* activeFee
   yield* activate(world, target);
   return target;
 });
+
+/** One application of its own selling company, with one active Heureka feed. */
+export const shop = Effect.fnUntraced(function* shop(
+  world: LifecycleWorld,
+  tenantId: string,
+  patch: Partial<FeedSpec> = {},
+) {
+  const spec = {
+    account: yield* uuid,
+    application: yield* newApplication,
+    output: 'HEUREKA',
+    sellingLegalEntityId: yield* uuid,
+    tenantId,
+    ...patch,
+  } satisfies FeedSpec;
+  return { spec, target: yield* activeFeed(world, spec) };
+});
+
+export const expireRunningLease = (world: LifecycleWorld, target: SeededTarget) =>
+  world.run(
+    `UPDATE "channel_publication".generation_attempt SET lease_expires_at = now() - interval '1 second'
+     WHERE tenant_id = $1 AND target_id = $2 AND state = 'RUNNING'`,
+    [target.tenantId, target.targetId],
+  );
 
 export const createSitemap = Effect.fn('Acceptance.createSitemap')(function* createSitemap(
   world: LifecycleWorld,
@@ -416,7 +476,7 @@ export const interrupted = Effect.fnUntraced(function* interrupted<Failure, Requ
 /** The production builders, held after they built and before the worker stages, until the test releases them. */
 const heldBuilders = (
   builders: Layer.Layer<OutputBuilders>,
-  reached: Deferred.Deferred<boolean>,
+  reached: Deferred.Deferred<BuildOutcome>,
   release: Deferred.Deferred<boolean>,
 ) =>
   Layer.effect(
@@ -425,7 +485,7 @@ const heldBuilders = (
       Effect.map((built) => ({
         build: (request: Parameters<typeof built.build>[0]) =>
           built.build(request).pipe(
-            Effect.tap(() => Deferred.succeed(reached, true)),
+            Effect.tap((outcome) => Deferred.succeed(reached, outcome)),
             Effect.tap(() => Deferred.await(release)),
           ),
       })),
@@ -442,13 +502,13 @@ export const heldBuild = Effect.fnUntraced(function* heldBuild(
   builders: Layer.Layer<OutputBuilders>,
   options: WorkerRunOptions = {},
 ) {
-  const reached = yield* Deferred.make<boolean>();
+  const reached = yield* Deferred.make<BuildOutcome>();
   const release = yield* Deferred.make<boolean>();
   const fiber = yield* workerRun(world, target, heldBuilders(builders, reached, release), options).pipe(
     Effect.forkScoped,
   );
-  yield* Deferred.await(reached);
-  return { fiber, release: Deferred.succeed(release, true).pipe(Effect.andThen(Fiber.join(fiber))) };
+  const built = yield* Deferred.await(reached);
+  return { built, fiber, release: Deferred.succeed(release, true).pipe(Effect.andThen(Fiber.join(fiber))) };
 });
 
 /** A requested refresh whose worker run is held between its build and its staging. */

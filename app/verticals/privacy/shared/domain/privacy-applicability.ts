@@ -372,7 +372,7 @@ export const PrivacyApplicabilityPolicySchema = Schema.Struct({
     strategy: Schema.Literal('EXPLICIT_PRECEDENCE'),
   }),
   effectiveFrom: PrivacyIsoTimestampSchema,
-  effectiveTo: Schema.toEncoded(Schema.OptionFromNullOr(PrivacyIsoTimestampSchema)),
+  effectiveTo: PrivacyIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   factPredicates: Schema.Array(PrivacyApplicabilityFactPredicateSchema).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(32),

@@ -171,6 +171,8 @@ const ownerCodeCauses = {
   action_invocation_state_invalid: revisionConflict,
   action_request_hash_conflict: { code: 'ACTION_IDEMPOTENCY_CONFLICT' },
   administrative_scope_exceeded: permissionDenied,
+  /** A price confirmation that named terms the Cart no longer holds: the page can name it and show the new terms. */
+  cart_price_terms_changed: { code: 'ACTION_REVISION_CONFLICT', refusal: 'PRICE_TERMS_CHANGED' },
   grantor_not_authorized: permissionDenied,
   privacy_action_rejected: { code: 'CONSENT_UPDATE_REJECTED' },
   /** Privacy's refusals of a customer's own Consent change (#332); a stale revision stays the conflict it is. */
@@ -214,6 +216,10 @@ const uncommittedUnavailableCodes: ReadonlySet<string> = new Set([
   'action_policy_evaluation_failed',
   'action_transaction_failed',
   'address_book_unavailable',
+  /** Cart's own refusals before any write: the Cart is exactly as it was. */
+  'cart_authority_unavailable',
+  'cart_change_unverifiable',
+  'cart_population_unavailable',
   'counterparty_access_unavailable',
   'module_state_check_unavailable',
   'operation_context_unavailable',
@@ -390,7 +396,7 @@ export const restChangeCause = (
     return { code: 'ACTION_IDEMPOTENCY_CONFLICT', status: 422 };
   }
   if (cause.code === 'ACTION_REVISION_CONFLICT' && versioned && record !== 'REJECTED') {
-    return { code: 'ACTION_REVISION_CONFLICT', status: 412 };
+    return { ...cause, status: 412 };
   }
   return cause;
 };

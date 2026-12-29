@@ -153,6 +153,7 @@ jobs:
       actions: read
       contents: read
     outputs:
+      base: ${{ steps.changes.outputs.typecheck-base }}
       mode: ${{ steps.selection.outputs.mode || steps.changes.outputs.mode }}
       expected: ${{ steps.selection.outputs.expected || steps.changes.outputs.expected }}
       source: ${{ steps.selection.outputs.source || steps.changes.outputs.source }}
@@ -179,7 +180,7 @@ jobs:
       # branch, or a branch the checkout does not have, leaves the comparison empty, and the complete suite runs.
       - name: Find the comparison point of a candidate dispatch
         id: candidate
-        if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/candidate/') && inputs.force-ci-full != true
+        if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/candidate/')
         env:
           BASE_REF: ${{ inputs.base-ref }}
         run: |
@@ -196,7 +197,7 @@ jobs:
         env:
           # A push to a branch without a merge queue (the demo trunk) replaces github.event.before with its newest green push.
           BASE_SHA: ${{ steps.candidate.outputs.base || github.event.merge_group.base_sha || github.event.before }}
-          CANDIDATE_DISPATCH: ${{ steps.candidate.outputs.base != '' }}
+          CANDIDATE_DISPATCH: ${{ startsWith(github.ref, 'refs/heads/candidate/') }}
           HEAD_SHA: ${{ github.sha }}
           QUEUE_PROVEN: ${{ needs.queue-proof.outputs.proven }}
           PROOF_RUN: ${{ needs.queue-proof.outputs.run }}
@@ -241,7 +242,7 @@ jobs:
           # A candidate/* dispatch without force-ci-full and a push to the demo trunk narrow the gates to the changed
           # owners and their consumers, or to the rows of the scopes the diff stays inside (scripts/ci-matrices.json).
           # Pull requests, merge groups and pushes to main still run the complete suite.
-          APPLY_AFFECTED: ${{ (steps.candidate.outputs.base != '' || (github.event_name == 'push' && github.ref == 'refs/heads/demo/sales-crm')) && 'true' || 'false' }}
+          APPLY_AFFECTED: ${{ ((steps.candidate.outputs.base != '' && inputs.force-ci-full != true) || (github.event_name == 'push' && github.ref == 'refs/heads/demo/sales-crm')) && 'true' || 'false' }}
         run: |
           args=(--paths-file "$RUNNER_TEMP/ci-changed-paths")
           [[ "$BOOTSTRAP_MODE" != full ]] || args+=(--full)
@@ -525,78 +526,51 @@ jobs:
             echo 'required=true' >>"$GITHUB_OUTPUT"
           fi
 
-      - name: Restore the checkout proof's pinned Chromium and system-library packages
+      - name: Restore the checkout proof's pinned Chromium
         if: steps.checkout-browser.outputs.required == 'true'
         id: checkout-chromium-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.cache/ms-playwright
-            ~/.cache/playwright-apt-debs
+          path: ~/.cache/ms-playwright
           key: playwright-checkout-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/pnpm-lock.yaml') }}
 
       # The probe and stage-proofs.sh resolve Shell's @playwright/test, not the root playwright-core used by N1.
-      - name: Install the checkout proof's pinned Chromium and system libraries
+      - name: Install the checkout proof's pinned Chromium and prove it on this runner
         if: steps.checkout-browser.outputs.required == 'true'
         working-directory: app
-        run: |
-          if [[ -d ~/.cache/playwright-apt-debs ]]; then
-            find ~/.cache/playwright-apt-debs -maxdepth 1 -name '*.deb' -exec sudo cp {} /var/cache/apt/archives/ \;
-          fi
-          mise exec -- pnpm --filter @app/shell-super-app exec playwright install --with-deps chromium
-          mkdir -p ~/.cache/playwright-apt-debs
-          find /var/cache/apt/archives -maxdepth 1 -name '*.deb' -exec cp {} ~/.cache/playwright-apt-debs/ \;
+        run: bash scripts/ci/install-chromium-with-diagnostics.sh @playwright/test --filter @app/shell-super-app
 
-      - name: Save the checkout proof's pinned Chromium and system-library packages
+      - name: Save the checkout proof's pinned Chromium
         if: >-
           success() && steps.checkout-browser.outputs.required == 'true' &&
           steps.checkout-chromium-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/demo/sales-crm'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.cache/ms-playwright
-            ~/.cache/playwright-apt-debs
+          path: ~/.cache/ms-playwright
           key: ${{ steps.checkout-chromium-cache.outputs.cache-primary-key }}
 
       # N1's native-control unit test uses the root playwright-core pin, not Shell's @playwright/test pin.
-      # Cache downloaded browsers and apt archives only; the setup still validates Chromium and its OS libraries.
-      - name: Restore N1's pinned Chromium and system-library packages
+      # Cache the downloaded browser only; the setup still proves Chromium and its OS libraries on this runner.
+      - name: Restore N1's pinned Chromium
         if: contains(matrix.commands, 'pnpm --filter ./n1-storefront run test run')
         id: n1-chromium-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.cache/ms-playwright
-            ~/.cache/playwright-apt-debs
+          path: ~/.cache/ms-playwright
           key: playwright-core-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/pnpm-lock.yaml') }}
 
-      - name: Seed apt with N1's cached Chromium system-library packages
-        if: contains(matrix.commands, 'pnpm --filter ./n1-storefront run test run')
-        run: |
-          if [[ -d ~/.cache/playwright-apt-debs ]]; then
-            find ~/.cache/playwright-apt-debs -maxdepth 1 -name '*.deb' -exec sudo cp {} /var/cache/apt/archives/ \;
-          fi
-
-      - name: Install N1's pinned Chromium and system libraries
+      - name: Install N1's pinned Chromium and prove it on this runner
         if: contains(matrix.commands, 'pnpm --filter ./n1-storefront run test run')
         working-directory: app
-        run: mise exec -- pnpm exec playwright-core install --with-deps chromium
+        run: bash scripts/ci/install-chromium-with-diagnostics.sh playwright-core
 
-      - name: Collect N1's Chromium system-library packages
-        if: contains(matrix.commands, 'pnpm --filter ./n1-storefront run test run')
-        run: |
-          mkdir -p ~/.cache/playwright-apt-debs
-          find /var/cache/apt/archives -maxdepth 1 -name '*.deb' -exec cp {} ~/.cache/playwright-apt-debs/ \;
-
-      - name: Save N1's pinned Chromium and system-library packages
+      - name: Save N1's pinned Chromium
         if: >-
           success() && contains(matrix.commands, 'pnpm --filter ./n1-storefront run test run') && steps.n1-chromium-cache.outputs.cache-hit != 'true' &&
           github.ref == 'refs/heads/demo/sales-crm'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.cache/ms-playwright
-            ~/.cache/playwright-apt-debs
+          path: ~/.cache/ms-playwright
           key: ${{ steps.n1-chromium-cache.outputs.cache-primary-key }}
 
       - name: Run ${{ matrix.name }}
@@ -938,6 +912,77 @@ jobs:
         working-directory: app
         run: mise exec -- pnpm authorization:catalog:artifact:check
 
+  # Keep the graph build off the lint runner. The existing release and project-specific checks still block.
+  whole-repo-typecheck:
+    name: Whole-repository Effect typecheck
+    needs: [ci-plan]
+    if: ${{ !cancelled() && needs.ci-plan.result == 'success' && fromJSON(needs.ci-plan.outputs.expected)['format-and-lint'] == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the app workspace
+        uses: ./.github/actions/install-app
+
+      - name: Install the separately locked AKROS browser test dependencies
+        working-directory: app/e2e/akros
+        run: mise exec -- npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Restore the whole-repository build
+        id: repo-build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/node_modules/.cache/tsgo-repo/focused
+          key: repo-tsrs-${{ runner.os }}-${{ hashFiles('app/.mise.toml', 'app/pnpm-lock.yaml', 'app/tsconfig.base.json', 'app/scripts/ci/typecheck-*.mts') }}-${{ github.sha }}
+          restore-keys: repo-tsrs-${{ runner.os }}-${{ hashFiles('app/.mise.toml', 'app/pnpm-lock.yaml', 'app/tsconfig.base.json', 'app/scripts/ci/typecheck-*.mts') }}-
+
+      - name: Check the entire graph against the planner base
+        id: measure
+        working-directory: app
+        env:
+          COMPARISON_BASE: ${{ needs.ci-plan.outputs.base }}
+        run: |
+          [[ "$COMPARISON_BASE" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Missing comparison base'; exit 1; }
+          git merge-base --is-ancestor "$COMPARISON_BASE" HEAD
+          output=.codex/reports/typecheck-focused
+          mkdir -p "$output"
+          /usr/bin/time -f 'Wall: %e s · Maximum process RSS: %M KiB' -o "$output/metrics.txt" \
+            mise exec -- pnpm typecheck:repo --base "$COMPARISON_BASE"
+
+      - name: Publish typecheck measurements and coverage
+        if: ${{ always() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
+        working-directory: app
+        run: |
+          output=.codex/reports/typecheck-focused
+          cat "$output/summary.md" "$output/metrics.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload typecheck inventory and full diagnostics
+        if: ${{ always() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: typecheck-focused-${{ github.run_id }}-${{ github.run_attempt }}
+          path: app/.codex/reports/typecheck-focused/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Save the verified whole-repository build on the demo trunk
+        if: success() && github.ref == 'refs/heads/demo/sales-crm' && steps.repo-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/node_modules/.cache/tsgo-repo/focused
+          key: ${{ steps.repo-build.outputs.cache-primary-key }}
+
   # The pre-commit hook is the format and lint gate, run from the git root exactly as a commit runs it,
   # over the selected files; the hook's own globs choose what each tool checks. Whole-tree rows collectively cover
   # every tracked file (`git ls-files`), even when the plan narrows other gates.
@@ -1121,45 +1166,26 @@ jobs:
         with:
           lockfile-verdict: ${{ needs.node-artifact-build.result == 'success' && 'reuse' || '' }}
 
-      # The Chromium build is pinned by the Playwright version in the lockfile; its system libraries are not cached.
+      # The Chromium build is pinned by the Playwright version in the lockfile; its system libraries are the image's.
       # main's cache warmer saves it for main's lockfile; the demo trunk saves its own below, from its one browser row.
+      # Numbered Shell shards and standalone Cart browser worlds also launch Chromium.
       - name: Restore the Playwright Chromium build
         id: playwright-cache
-        if: matrix.suite == 'browser'
+        if: &requires-chromium matrix.suite == 'browser' || contains(toJSON(matrix.tasks), './apps/shell-super-app#') || contains(toJSON(matrix.tasks), 'whole:shell-commerce-storefront-cart-')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('app/pnpm-lock.yaml') }}
 
-      # Chromium's system libraries come from apt, whose mirror can serve them at 100 kB/s; their downloaded
-      # packages are cached by image OS and Playwright version, as in stage delivery. apt validates against its index.
-      - name: Name the Chromium system-library package cache
-        id: chromium-debs
-        if: matrix.suite == 'browser'
-        working-directory: app
-        run: |
-          version="$(mise exec -- pnpm --filter @app/shell-super-app exec playwright --version)"
-          echo "key=playwright-apt-debs-$ImageOS-${version// /-}" >> "$GITHUB_OUTPUT"
-
-      - name: Restore the Chromium system-library packages
-        id: chromium-debs-cache
-        if: matrix.suite == 'browser'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/playwright-apt-debs
-          key: ${{ steps.chromium-debs.outputs.key }}
-
-      # The system-library install goes through apt and can take minutes on a slow mirror, so it runs in the
-      # background while the services start and the migrations run; the browser tests wait for it below.
-      - name: Install Chromium and its runtime dependencies
+      # The download runs in the background while the services start and the migrations run; the browser tests wait
+      # for it below.
+      - name: Install Chromium and prove it on this runner
         id: chromium-install
         background: true
-        if: matrix.suite == 'browser'
+        if: *requires-chromium
         timeout-minutes: 10
         working-directory: app
-        env:
-          CHROMIUM_CACHED: ${{ steps.playwright-cache.outputs.cache-hit }}
-        run: bash scripts/ci/install-chromium-with-diagnostics.sh
+        run: bash scripts/ci/install-chromium-with-diagnostics.sh @playwright/test --filter @app/shell-super-app
 
       - name: Create the local SpiceDB TLS certificate
         working-directory: app
@@ -1390,6 +1416,10 @@ jobs:
           ULTRAMODERN_SOURCE_REVISION: ${{ github.sha }}
         run: mise exec -- pnpm node:proof
 
+      # `wait` always runs, including on rows without browser tests where the install was skipped.
+      - name: Wait for the Chromium install
+        wait: chromium-install
+
       # The slowest successful lane's tests took 728 s; Owner Integration 10/13 hung past 2050 s in three of thirty
       # runs and lost its runner. Twenty minutes turns a hang into a red step that prints its diagnostics below.
       - name: Run database, RLS, Action, authorization, identity, Outbox, module-state, Shell, and Contacts integration tests, including Party Registry
@@ -1417,10 +1447,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 1
 
-      # `wait` always runs, including on non-browser rows where the install was skipped.
-      - name: Wait for the Chromium install
-        wait: chromium-install
-
       # A cache is readable from its own ref and the default branch only, and main's entry is keyed by main's lockfile,
       # so the demo trunk keeps its own Chromium build. Saved once installed, before the tests can fail.
       - name: Save the Playwright Chromium build of the demo trunk
@@ -1431,15 +1457,6 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: ${{ steps.playwright-cache.outputs.cache-primary-key }}
-
-      - name: Save the Chromium system-library packages of the demo trunk
-        if: >-
-          success() && matrix.suite == 'browser' && steps.chromium-debs-cache.outputs.cache-hit != 'true' &&
-          github.ref == 'refs/heads/demo/sales-crm'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/playwright-apt-debs
-          key: ${{ steps.chromium-debs.outputs.key }}
 
       - name: Run parallel authenticated browser tests without retries
         if: matrix.suite == 'browser'
@@ -1822,6 +1839,7 @@ jobs:
         stage-units,
         stage-runtime,
         storefront-build,
+        whole-repo-typecheck,
       ]
     runs-on: ubuntu-24.04
     timeout-minutes: 5

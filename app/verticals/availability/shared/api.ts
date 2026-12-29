@@ -1,7 +1,9 @@
 // <generated-governed-http-api-imports>
+import { AdmitPurchaseCandidateApi } from '@app/availability-contracts/admit-purchase-candidate';
 import { CurrentAvailabilityApi } from '@app/availability-contracts/current-availability';
 import { PublicationAvailabilityApi } from '@app/availability-contracts/publication-availability';
 import { CurrentAvailabilitySetApi } from '@app/availability-contracts/current-availability-set';
+import { VerifyCartAvailabilityEvidenceApi } from '@app/availability-contracts/verify-cart-availability-evidence';
 // </generated-governed-http-api-imports>
 
 import { identity } from 'effect';
@@ -31,9 +33,11 @@ export const availabilityFoundationApi = HttpApi.make('AvailabilityApiFoundation
 export const availabilityApi = HttpApi.make('AvailabilityApi')
   .addHttpApi(availabilityFoundationApi)
   // <generated-governed-http-api-additions>
+  .addHttpApi(AdmitPurchaseCandidateApi)
   .addHttpApi(CurrentAvailabilityApi)
   .addHttpApi(PublicationAvailabilityApi)
   .addHttpApi(CurrentAvailabilitySetApi)
+  .addHttpApi(VerifyCartAvailabilityEvidenceApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);

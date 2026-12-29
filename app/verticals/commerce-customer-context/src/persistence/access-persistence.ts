@@ -57,7 +57,11 @@ import {
   PRICING_CUSTOMER_PORTAL_ROLE,
 } from '@app/pricing-contracts/portal-roles';
 import { COUNTERPARTY_CUSTOMER_PORTAL_ROLE, COUNTERPARTY_INVITEE_PORTAL_ROLE } from '../portal-access/portal-roles.ts';
-import { grantOwnerRole } from '../portal-access/retail-binding-portal-access.ts';
+import {
+  grantCartJourneyRoles,
+  grantOwnerRole,
+  revokeCartJourneyRoles,
+} from '../portal-access/retail-binding-portal-access.ts';
 import {
   counterpartyAccessGrantSource,
   counterpartyInvitationRedemptionSource,
@@ -86,20 +90,16 @@ const AccessGrantRowSchema = Schema.Struct({
   granted_by: Schema.String,
   // `access_grant_row` projects its `p_operation_outcome` argument, which a plain listing or lock
   // leaves NULL: only a mutation routine has an outcome to report through the shared row shape.
-  operation_outcome: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.Literals([
-        'ALREADY_ACTIVE',
-        'ALREADY_REVOKED',
-        'APPLIED',
-        'CONFLICT',
-        'LAST_ADMIN_PROTECTED',
-        'PROFILE_NOT_FOUND',
-        'REVOKED',
-        'SCOPE_MISMATCH',
-      ]),
-    ),
-  ),
+  operation_outcome: Schema.Literals([
+    'ALREADY_ACTIVE',
+    'ALREADY_REVOKED',
+    'APPLIED',
+    'CONFLICT',
+    'LAST_ADMIN_PROTECTED',
+    'PROFILE_NOT_FOUND',
+    'REVOKED',
+    'SCOPE_MISMATCH',
+  ]).pipe(Schema.NullOr, Schema.optionalKey),
   permission_code: CounterpartyPermissionCodeSchema,
   principal_id: Schema.String,
   reason: Schema.NullOr(Schema.String),
@@ -127,24 +127,20 @@ const InvitationRowFieldsSchema = Schema.Struct({
   invited_by: Schema.String,
   // `read_access_invitation` projects `NULL::text` into this column: a plain read has no mutation
   // outcome, while `create_access_invitation` and `mutate_access_invitation` alias their own here.
-  operation_outcome: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.Literals([
-        'ALREADY_CLAIMED',
-        'ALREADY_PENDING',
-        'ALREADY_REVOKED',
-        'ALREADY_SENT',
-        'CLAIM_REJECTED',
-        'CLAIMING',
-        'CREATED',
-        'EXPIRED',
-        'INVALID',
-        'RESENT',
-        'REVOKED',
-        'REVISION_CONFLICT',
-      ]),
-    ),
-  ),
+  operation_outcome: Schema.Literals([
+    'ALREADY_CLAIMED',
+    'ALREADY_PENDING',
+    'ALREADY_REVOKED',
+    'ALREADY_SENT',
+    'CLAIM_REJECTED',
+    'CLAIMING',
+    'CREATED',
+    'EXPIRED',
+    'INVALID',
+    'RESENT',
+    'REVOKED',
+    'REVISION_CONFLICT',
+  ]).pipe(Schema.NullOr, Schema.optionalKey),
   reason: Schema.String,
   requested_permission_codes: Schema.Array(CounterpartyPermissionCodeSchema),
   revision: Schema.Int,
@@ -366,10 +362,10 @@ const readAccessInvitationRoutine = defineScopedRoutine({
 
 /* oxlint-disable effect-native/no-nullable-schema-field -- The routine projects SQL NULL for every invitation fact an unknown or unclaimed invitation has none of; the mapping below turns each absence into an omitted public field. */
 const InvitationClaimabilityRowSchema = Schema.Struct({
-  claim_proof_reference: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  claim_proof_reference: Schema.String.pipe(Schema.NullOr, Schema.optionalKey),
   claimable: Schema.Boolean,
-  claimed_by_principal_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  lifecycle: Schema.optionalKey(Schema.NullOr(InvitationLifecycleSchema)),
+  claimed_by_principal_id: Schema.String.pipe(Schema.NullOr, Schema.optionalKey),
+  lifecycle: InvitationLifecycleSchema.pipe(Schema.NullOr, Schema.optionalKey),
 });
 /* oxlint-enable effect-native/no-nullable-schema-field */
 type InvitationClaimabilityRow = typeof InvitationClaimabilityRowSchema.Type;
@@ -609,7 +605,7 @@ export const snapshotCurrentOwnerAccess = (
   return readOwnerGrantRows(transaction, input, false).pipe(
     Effect.flatMap((result) =>
       Result.isFailure(result)
-        ? Effect.fail(accessUnavailable(result.failure))
+        ? result.failure.pipe(accessUnavailable, Effect.fail)
         : Effect.succeed({
             decision: ownerAccessDecisionFromRows(result.success, input),
             rows: result.success.map((row) => ({
@@ -842,8 +838,9 @@ const counterpartyGrantAccess = (
 });
 
 /**
- * The grantee holds the Counterparty portal role, and Pricing's customer roles and Order's buyer role where released (ADR-0036),
- * while this grant row is ACTIVE (one source per row).
+ * The grantee holds the Counterparty portal role, and where a release carries them Pricing's customer roles and Order's
+ * buyer role (ADR-0036), and the Cart's and the four admitting owners' roles (`CART_JOURNEY_OWNER_ROLES`), while this
+ * grant row is ACTIVE (one source per row).
  */
 const followActiveGrant = Effect.fn('CounterpartyAccess.followActiveGrant')(function* followActiveGrant(
   dependencies: CounterpartyAccessPersistenceContext,
@@ -854,27 +851,27 @@ const followActiveGrant = Effect.fn('CounterpartyAccess.followActiveGrant')(func
   yield* portalAccess.grant(access(COUNTERPARTY_CUSTOMER_PORTAL_ROLE));
   yield* grantOwnerRole(portalAccess, access(PRICING_CUSTOMER_PORTAL_ROLE));
   yield* grantOwnerRole(portalAccess, access(ORDER_BUYER_PORTAL_ROLE));
+  yield* grantCartJourneyRoles(portalAccess, access);
   if (row.operation_outcome === 'APPLIED' && row.permission_code === 'counterparty.profile.read') {
     yield* grantOwnerRole(portalAccess, access(PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE));
   }
 }, Effect.mapError(portalAccessUnavailable));
 
 /** A REVOKED grant row ends exactly the portal assignments it stood for. */
-const followRevokedGrant = (dependencies: CounterpartyAccessPersistenceContext, row: AccessGrantRow) => {
-  const roles: AccessPortalGrantInput['role'][] = [
-    ORDER_BUYER_PORTAL_ROLE,
-    PRICING_CUSTOMER_PORTAL_ROLE,
-    COUNTERPARTY_CUSTOMER_PORTAL_ROLE,
-  ];
+const followRevokedGrant = Effect.fn('CounterpartyAccess.followRevokedGrant')(function* followRevokedGrant(
+  dependencies: CounterpartyAccessPersistenceContext,
+  row: AccessGrantRow,
+) {
+  const access = (role: AccessPortalGrantInput['role']) => counterpartyGrantAccess(dependencies, row, role);
+  const { portalAccess } = dependencies;
   if (row.permission_code === 'counterparty.profile.read') {
-    roles.unshift(PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE);
+    yield* portalAccess.revoke(access(PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE));
   }
-  return Effect.forEach(
-    roles,
-    (role) => dependencies.portalAccess.revoke(counterpartyGrantAccess(dependencies, row, role)),
-    { concurrency: 1, discard: true },
-  ).pipe(Effect.mapError(portalAccessUnavailable));
-};
+  yield* revokeCartJourneyRoles(portalAccess, access);
+  yield* portalAccess.revoke(access(ORDER_BUYER_PORTAL_ROLE));
+  yield* portalAccess.revoke(access(PRICING_CUSTOMER_PORTAL_ROLE));
+  yield* portalAccess.revoke(access(COUNTERPARTY_CUSTOMER_PORTAL_ROLE));
+}, Effect.mapError(portalAccessUnavailable));
 
 const grantAccess = (
   dependencies: CounterpartyAccessPersistenceContext,

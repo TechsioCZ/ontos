@@ -116,5 +116,5 @@ await test('stage and gates build drivers use the source-only graph before build
     ),
   )(readFileSync(path.resolve(root, 'package.json'), 'utf-8'));
   ok(manifest.scripts.build.includes('packages/shared-contracts/tsconfig.build.json'));
-  equal(manifest.scripts.typecheck, 'ultramodern-create ultramodern typecheck --build tsconfig.json');
+  equal(manifest.scripts.typecheck, 'ultramodern-create ultramodern typecheck --build tsconfig.json --incremental');
 });

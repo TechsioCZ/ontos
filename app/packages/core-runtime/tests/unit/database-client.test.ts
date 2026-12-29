@@ -377,9 +377,11 @@ it.live('serves twelve owners from the process budget and queues another checkou
     const next = yield* ownerClient(url, parent);
     const acquired = yield* Deferred.make<boolean>();
     const started = yield* Deferred.make<boolean>();
-    yield* Effect.scoped(
-      Effect.andThen(Deferred.succeed(started, true), Effect.andThen(next.reserve, Deferred.succeed(acquired, true))),
-    ).pipe(Effect.forkScoped);
+    yield* Deferred.succeed(started, true).pipe(
+      Effect.andThen(Effect.andThen(next.reserve, Deferred.succeed(acquired, true))),
+      Effect.scoped,
+      Effect.forkScoped,
+    );
     yield* Deferred.await(started);
     yield* Effect.yieldNow;
     expect(yield* Deferred.isDone(acquired)).toBe(false);

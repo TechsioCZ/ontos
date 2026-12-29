@@ -59,7 +59,7 @@ export const customerDetailPageInputKey = (input: CustomerDetailPageInput): Opti
   const scope = pageDataScopeKey(input.context, 'party.registry');
   return scope === undefined
     ? Option.none()
-    : Option.some(Result.getOrThrow(Schema.encodeResult(PageKeySchema)([scope, input.counterpartyId])));
+    : Schema.encodeResult(PageKeySchema)([scope, input.counterpartyId]).pipe(Result.getOrThrow, Option.some);
 };
 
 export const CustomerDetailPageStatusSchema = Schema.Literals([

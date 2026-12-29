@@ -420,15 +420,11 @@ type OwnerStore = ReturnType<typeof makeOwnerStore>;
 const ownerTransaction = (store: OwnerStore, scope: OperationalScope) =>
   Effect.gen(function* openOwnerTransaction() {
     yield* Effect.promise(() => loadModule());
-    const client = yield* Layer.build(
-      scriptedPgClientLayer(
-        Effect.succeed(
-          testSqlConnection((sql, params) =>
-            store.takePause(sql).pipe(Effect.andThen(Effect.sync(() => store.execute(sql, params)))),
-          ),
-        ),
-      ).pipe(Layer.provide(Reactivity.layer)),
-    );
+    const client = yield* Effect.succeed(
+      testSqlConnection((sql, params) =>
+        store.takePause(sql).pipe(Effect.andThen(Effect.sync(() => store.execute(sql, params)))),
+      ),
+    ).pipe(scriptedPgClientLayer, Layer.provide(Reactivity.layer), Layer.build);
     const database = yield* makeWithDefaults({ relations: partyRelations }).pipe(Effect.provideContext(client));
     const transaction: PartyStaffIndexTransaction = {
       invoke: () => Effect.die('The Party staff index invokes no Core routine of its own'),

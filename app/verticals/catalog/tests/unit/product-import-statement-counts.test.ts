@@ -26,6 +26,7 @@ import { localizedProductFactsPersistenceForScope } from '../../src/persistence/
 import { productUnitPersistenceForScope } from '../../src/persistence/product-unit-persistence.ts';
 import { productUnitTargetBasisForScope } from '../../src/persistence/product-unit-target-basis.ts';
 import { skuPersistenceForScope } from '../../src/persistence/sku-persistence.ts';
+import type { SkuChangeOutcome } from '../../src/persistence/sku-persistence.ts';
 import { variantPersistenceForScope } from '../../src/persistence/variant-persistence.ts';
 import {
   LEDGER_INSTANT,
@@ -271,6 +272,11 @@ const assignCategory = (tables: { readonly assigned: boolean; readonly revisions
         ),
       ),
   );
+const appliedSkuRevision = (outcome: SkuChangeOutcome) =>
+  Match.value(outcome).pipe(
+    Match.tag('applied', ({ revision }) => revision),
+    Match.orElse(() => 0),
+  );
 const addedRevision = (outcome: CategoryAssignmentOutcome) =>
   Match.value(outcome).pipe(
     Match.tag('added', ({ assignmentRevision }) => assignmentRevision),
@@ -449,14 +455,37 @@ describe('what one Product card costs the Catalog', () => {
           { ...source, mappingRevision: 'v1', recordId: 'variant:1' },
         ),
       );
-      const locks = ['commercial_sku_reservations update', 'product_variants update'];
-      expectCost(statements, { after: { locks, statements: 12 }, before: { locks, statements: 14 } });
-      expect(
-        Match.value(value).pipe(
-          Match.tag('applied', ({ revision }) => revision),
-          Match.orElse(() => 0),
-        ),
-      ).toBe(1);
+      expectCost(statements, {
+        after: { locks: ['product_variants update'], statements: 12 },
+        before: { locks: ['commercial_sku_reservations update', 'product_variants update'], statements: 14 },
+      });
+      expect(appliedSkuRevision(value)).toBe(1);
+    }).pipe(provided),
+  );
+
+  it.effect('locks the Variant before the reservation when a source rename competes with a confirmed handover', () =>
+    Effect.gen(function* renameSourceSku() {
+      const current = {
+        ...base,
+        current_revision: 1,
+        display_code: 'SKU-1',
+        normalized_code: 'SKU-1',
+        package_definition_id: null,
+        product_id: productIdOf(1),
+        state: 'CURRENT',
+        updated_at: LEDGER_INSTANT,
+        variant_id: variantTarget.variantId,
+      };
+      const { statements, value } = yield* recordStatements(
+        { ...cards(1, 'ACTIVE'), commercial_sku_reservations: [current] },
+        (transaction) =>
+          skuPersistenceForScope(transaction, ledgerScope).assignFromSource(
+            { ...change, code: 'NEW-SKU', expectedRevision: 0, target: variantTarget },
+            { ...source, mappingRevision: 'v1', recordId: 'variant:1' },
+          ),
+      );
+      expect(lockedRowsOf(statements)).toEqual(['product_variants update', 'commercial_sku_reservations update']);
+      expect(appliedSkuRevision(value)).toBe(1);
     }).pipe(provided),
   );
 

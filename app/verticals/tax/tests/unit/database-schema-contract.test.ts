@@ -6,6 +6,7 @@ import {
   TAX_TABLES,
   TAX_TABLE_INVENTORY,
   taxOrderTaxFinalizations,
+  taxBuyerVatStatusDeclarations,
   taxRuleCorrections,
   taxRuleRevisionEndFacts,
   taxRuleRevisions,
@@ -16,11 +17,15 @@ const columnNames = (table: (typeof TAX_TABLES)[number]) => getTableConfig(table
 const uniqueColumns = (table: (typeof TAX_TABLES)[number]) =>
   getTableConfig(table).uniqueConstraints.map((constraint) => constraint.columns.map(({ name }) => name).join(','));
 
-/** `tax_seller_vat_regime_declarations` is merchant-attributed, not Core-governance-attributed (F2-F4); it has no
+/** `tax_buyer_vat_status_declarations` is administrator-attributed with an evidence note ref, not a `provenance_ref` and
+ * `reason`; `tax_seller_vat_regime_declarations` is merchant-attributed, not Core-governance-attributed (F2-F4); it has no
  * `provenance_ref` and its `reason` is nullable (backdated effect only), so it is exempt from the generic
  * governance-attribution shape checked below. */
 const GOVERNANCE_ATTRIBUTED_TABLES = TAX_TABLES.filter(
-  (table) => table !== taxSellerVatRegimeDeclarations && getTableConfig(table).name !== 'gateway_assertion_redemptions',
+  (table) =>
+    table !== taxSellerVatRegimeDeclarations &&
+    table !== taxBuyerVatStatusDeclarations &&
+    getTableConfig(table).name !== 'gateway_assertion_redemptions',
 );
 
 it('owns the TAX governance catalog and scopes every business table with RLS', () => {
@@ -160,4 +165,33 @@ it('keeps gateway assertion replay identities global, unique and expiry-indexed'
     ['tax_gateway_redemptions_identity_uk', ['issuer', 'audience', 'jti']],
   ]);
   expect(config.indexes.map(({ config: index }) => index.name)).toEqual(['tax_gateway_redemptions_expiry_idx']);
+});
+
+it('stores administrator-declared buyer VAT status revisions with validity and provenance', () => {
+  expect(columnNames(taxBuyerVatStatusDeclarations)).toEqual(
+    expect.arrayContaining([
+      'counterparty_ref',
+      'revision',
+      'kind',
+      'status',
+      'valid_from',
+      'valid_to',
+      'actor_principal_id',
+      'recorded_at',
+      'evidence_note_ref',
+      'action_invocation_id',
+      'idempotency_key',
+      'intent_fingerprint',
+    ]),
+  );
+  expect(getTableConfig(taxBuyerVatStatusDeclarations).checks.map(({ name }) => name)).toEqual(
+    expect.arrayContaining(['tax_buyer_vat_status_declarations_kind_ck', 'tax_buyer_vat_status_declarations_shape_ck']),
+  );
+  // The trusted Action time, never a DB default, so the declared start and the row agree.
+  expect(
+    getTableConfig(taxBuyerVatStatusDeclarations).columns.find((column) => column.name === 'recorded_at')?.hasDefault,
+  ).toBe(false);
+  // Payer status is never derived from, or stored beside, a party identifier.
+  expect(columnNames(taxBuyerVatStatusDeclarations).filter((name) => /dic|ico|vat_id|verif/u.test(name))).toEqual([]);
+  expect(uniqueColumns(taxBuyerVatStatusDeclarations)).toContain('tenant_id,legal_entity_id,counterparty_ref,revision');
 });

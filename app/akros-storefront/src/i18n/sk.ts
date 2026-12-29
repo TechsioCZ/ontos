@@ -439,11 +439,12 @@ export const sk: Dictionary = {
   auth: {
     accountUnavailable: "Účet je dočasne nedostupný.",
     alreadyRegistered: "Už ste zaregistrovaní?",
+    b2bLabel: "Registrujem sa ako firma (B2B)",
     backToLogin: "Späť na prihlásenie",
     benefits: {
       discounts: {
-        text: "Špeciálne partnerské ceny pre stálych odberateľov a stavebné firmy.",
-        title: "Individuálne zľavové akcie",
+        text: "Pri registrácii na firmu uložíme názov firmy, IČO a voliteľne DIČ.",
+        title: "Firemný nákup (B2B)",
       },
       faster: {
         text: "Uložené fakturačné a dodacie adresy na bleskové dokončenie objednávok.",
@@ -458,11 +459,15 @@ export const sk: Dictionary = {
         title: "Zoznam želaní",
       },
     },
-    benefitsTitle: "Veľkoobchodné výhody",
+    benefitsTitle: "Výhody zákazníckeho účtu",
+    companyName: "Názov firmy",
+    companyRequired: "Vyplňte názov firmy.",
     consent: "Súhlasím s obchodnými podmienkami a zásadami spracúvania osobných údajov",
     create: "Vytvoriť účet",
     createAccountLink: "Vytvorte si ho tu",
     creating: "Vytváram účet…",
+    dic: "DIČ (nepovinné)",
+    dicInvalid: "DIČ musí mať tvar CZ a 8 až 10 číslic.",
     email: "E-mailová adresa",
     enrollment: {
       admitted: "Účet je pripravený.",
@@ -487,6 +492,9 @@ export const sk: Dictionary = {
     },
     firstName: "Meno",
     forgotPassword: "Zabudli ste heslo?",
+    ico: "IČO",
+    icoInvalid: "IČO musí mať 8 číslic.",
+    icoRequired: "Vyplňte IČO.",
     lastName: "Priezvisko",
     loggingIn: "Prihlasujem…",
     logIn: "Prihlásiť sa",
@@ -521,7 +529,7 @@ export const sk: Dictionary = {
     registrationFailed: "Registrácia sa nepodarila.",
     registrationHeading: "Registrácia nového zákazníka",
     registrationIntro:
-      "Vytvorte si profesionálny účet a získajte okamžitý prístup k veľkoobchodným výhodám.",
+      "Vytvorte si zákaznícky účet. Ak nakupujete na firmu, zaškrtnite B2B registráciu a doplňte názov firmy a IČO.",
     registrationNotAccepted: "Registrácia nebola prijatá.",
     registrationTitle: "Registrácia",
     rememberMe: "Zapamätať si ma",
@@ -566,6 +574,8 @@ export const sk: Dictionary = {
       verifyFailed: "Cenu a skladovú dostupnosť teraz nemožno overiť v OntOS. Tovar nebol pridaný.",
     },
     availability: availabilityLabel,
+    backorder: (available: string, missing: string, unit: string) =>
+      `${available} ${unit} na sklade, ${missing} ${unit} na objednávku. Cena sa môže zmeniť do odoslania objednávky.`,
     backToShop: "Späť do obchodu",
     chooseDelivery: "Vybrať dopravu a platbu",
     decrementQuantityOf: (label: string) => `Znížiť množstvo: ${label}`,
@@ -650,6 +660,7 @@ export const sk: Dictionary = {
       openCart: "Prejsť do košíka",
       title: "Náhľad nákupného košíka",
     },
+    orderLimit: (quantity: string, unit: string) => `Možno objednať najviac ${quantity} ${unit}.`,
     price: "Cena",
     priceCheckNote: "Aktuálnu cenu overí košík",
     product: "Produkt",
@@ -748,6 +759,8 @@ export const sk: Dictionary = {
       company: "Firma (nepovinné)",
       companyId: "IČO (nepovinné)",
       companyIdValue: (value: string) => `IČO: ${value}`,
+      cuttingHelp:
+        "Uveďte počet a dĺžku dielov. Požiadavka nemení cenu objednávky. Všetky poznámky vrátane označenia položiek môžu mať spolu najviac 1 000 znakov.",
       deliveryAddress: "Dodacia adresa",
       differentDelivery: "Tovar chcem doručiť na inú adresu, ako je fakturačná",
       edit: "Zmeniť",
@@ -792,9 +805,16 @@ export const sk: Dictionary = {
         "Pri platbe kartou budete presmerovaní do platobnej brány; platobné údaje zadávate len tam.",
       paymentNote: "Zvolený spôsob platby sa uloží k objednávke.",
       paymentTitle: "Platba",
+      pickupBranchLabel: "Pobočka na osobný odber",
+      pickupBranchNote:
+        "Pri presune tovaru z inej pobočky môže príprava trvať o 1–2 dni dlhšie. Počkajte na výzvu na vyzdvihnutie. Na pobočke môžete zaplatiť v hotovosti alebo kartou na termináli.",
       pickupLocations: "Osobný odber je možný v týchto predajniach:",
       priceNote: "Cena podľa aktuálneho cenníka OntOS",
       retry: retryLabel,
+      shipTogether: "Odoslať objednávku naraz",
+      shipTogetherNote:
+        "Ak zrušíte začiarknutie, AKROS môže objednávku rozdeliť bez ďalšieho súhlasu. Prípadné ďalšie dopravné s vami dohodneme individuálne.",
+      splitAllowed: "Čiastočné dodanie povolené",
       title: "Doprava",
     },
     demoNotice:
@@ -806,6 +826,8 @@ export const sk: Dictionary = {
         CONFIRMED: "Objednávka sa spracováva",
         DELIVERED: "Objednávka dokončená",
         ORDER_CREATED: "Potvrdenie prijatia objednávky",
+        PAYMENT_CONFIRMED: "Platba potvrdená",
+        PAYMENT_PENDING: "Čakáme na platbu",
         SHIPPED: "Odovzdané dopravcovi",
       },
       loading: "Overujem odoslanie potvrdzujúceho e-mailu…",
@@ -836,6 +858,8 @@ export const sk: Dictionary = {
       methodsNoLongerOffered:
         "Zvolenú dopravu alebo platbu už OntOS neponúka. Vyberte ju prosím znova.",
       methodsUnavailable: "Možnosti dopravy a platby teraz nemožno overiť v OntOS.",
+      minimumGoods:
+        "Hodnota tovaru po zľavách musí byť aspoň 50,00 Kč bez DPH. Pridajte tovar. Doprava ani dobierka sa nezapočítavajú.",
       notOfferedInMarket:
         "Časť tovaru nie je v ponuke tohto trhu. Odoberte ho z košíka a objednávku odošlite znova.",
       notPlaced:
@@ -1025,6 +1049,7 @@ export const sk: Dictionary = {
       note: (max: number) => `Poznámka môže mať najviac ${max} znakov.`,
       paymentRequired: "Vyberte spôsob platby z ponuky OntOS.",
       phone: "Zadajte platné telefónne číslo.",
+      pickupBranchRequired: "Vyberte pobočku na osobný odber.",
       postalCode: (example: string) =>
         example === "" ? "Zadajte platné PSČ." : `Zadajte PSČ v tvare ${example}.`,
       required: "Vyplňte toto pole.",
@@ -1297,6 +1322,7 @@ export const sk: Dictionary = {
     excludingVat: "bez DPH",
     from: "od",
     imageNumber: (index: number) => `obrázok ${index}`,
+    includingVat: "s DPH",
     incrementPackages: "Zvýšiť počet balení",
     incrementQuantity: "Zvýšiť množstvo",
     length: "Dĺžka (mm)",
@@ -1309,12 +1335,16 @@ export const sk: Dictionary = {
     noValidPrice: "OntOS pre túto položku nevrátil platnú cenu.",
     noVariantsForFilters: "Pre zadané filtre sa nenašiel žiadny variant.",
     oneVariant: "Jeden variant",
+    onOrder: "Na objednávku",
     orderIncrement: (quantity: string, unit: string) => `Odber po ${quantity} ${unit}`,
     originalPrice: "Pôvodná cena",
     otherActions: "Ďalšie akcie produktu",
+    packageMismatch: (pack: string, step: string, unit: string) =>
+      `Balenie po ${pack} ${unit} nezodpovedá kroku ${step} ${unit}. Skontrolujte počet balení.`,
     packageQuantity: "Počet v balení",
     packageQuantityInvalid: "Zadajte platný počet celých balení podľa dostupného skladu.",
     packagesOf: (label: string) => `Počet celých balení ${label}`,
+    partialStock: "Čiastočne skladom, zvyšok na objednávku",
     perUnit: "za jednotku",
     price: "Cena",
     priceExcludingVat: "Cena bez DPH",

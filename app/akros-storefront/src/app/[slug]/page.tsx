@@ -8,8 +8,9 @@ import { ContactSlot } from "@/components/contact-slot";
 import { ShippingSlot } from "@/components/shipping-slot";
 import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
 import { StorefrontShell } from "@/components/storefront-shell";
-import { getDictionary } from "@/ontos/active-market";
-import { inChannel, requestChannel } from "@/ontos/channel";
+import { getDictionary, marketHref } from "@/ontos/active-market";
+import { absolutePageUrl } from "@/ontos/localized-pages";
+import { requestChannel } from "@/ontos/channel";
 import { isCompanyInfoPage } from "@/ontos/public-company-pages";
 import { articleLanguage, readPage } from "@/ontos/articles";
 
@@ -18,11 +19,7 @@ interface PageProps {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }
 const publishedPage = cache(async (slug: string) => {
-  const shared = isCompanyInfoPage(`/${slug}`) && (await requestChannel()) === "B2B";
-  // The public CMS is published on the retail channel. No customer cookie or catalogue request is relayed.
-  const page = shared
-    ? await inChannel("B2C", async () => await readPage(slug, "cs"))
-    : await readPage(slug, await articleLanguage());
+  const page = await readPage(slug, await articleLanguage());
   if (!page) {
     notFound();
   }
@@ -30,8 +27,16 @@ const publishedPage = cache(async (slug: string) => {
 });
 export const generateMetadata = async ({ params }: PageProps): Promise<Metadata> => {
   const { slug } = await params;
-  const page = await publishedPage(slug);
-  return { description: page.seoDescription, title: page.seoTitle ?? page.title };
+  const [page, absolute, href] = await Promise.all([
+    publishedPage(slug),
+    absolutePageUrl(),
+    marketHref(`/${slug}`),
+  ]);
+  return {
+    alternates: { canonical: absolute(href) },
+    description: page.seoDescription,
+    title: page.seoTitle ?? page.title,
+  };
 };
 
 const PageSlot = ({

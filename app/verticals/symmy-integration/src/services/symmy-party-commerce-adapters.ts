@@ -1,3 +1,5 @@
+import { ImportBuyerVatStatusPayloadSchema } from '@app/tax/actions/import-buyer-vat-status';
+import { executeImportBuyerVatStatusWithAuthorization } from '@app/tax/api/import-buyer-vat-status-action-client';
 import { readSymmyGroupMembershipFacts } from '../../shared/readers/symmy-membership-customer-facts.ts';
 import { SymmyGroupMembershipProfileSchema } from '../../shared/domain/symmy-customer-group-batch.ts';
 import { ChangeOrganizationCustomerProfileIcoActionIneligibleProblemSchema } from '@app/commerce-customer-context/api/change-organization-customer-profile-ico-action';
@@ -126,7 +128,7 @@ import { BULK_OWNER_ACTION_ITEM_LIMIT } from '@app/party-registry/domain/bulk-ow
 import type { GatewayDelegationSubject } from '@app/shared-contracts/gateway-context-server';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
-import { Config, Context, Effect, Layer, Match, Option, Redacted, Result, Schema, Struct } from 'effect';
+import { Config, Context, Effect, Layer, Match, Option, Predicate, Redacted, Result, Schema, Struct } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import {
@@ -197,6 +199,13 @@ const traceProfileStage = Effect.fn('SymmyPartyCommerceAdapters.traceProfileStag
 });
 
 const createPartyActionKey = 'party.registry.create-party';
+const tax = 'commerce.tax';
+const buyerVatOperation = {
+  declaration: 'commerce.tax.buyer-vat-status.import',
+  entrypointKey: 'commerce.tax.import-buyer-vat-status',
+  moduleId: tax,
+  tag: 'ImportBuyerVatStatus',
+} as const;
 const party = 'party.registry';
 const commerce = 'commerce.customer-context';
 const customerProfileSourceDeclaration = 'commerce.customer-context.customer-profile-source.read';
@@ -323,6 +332,7 @@ const operations = [
     moduleId: commerce,
     tag: 'OrganizationCustomerProfileIco',
   },
+  buyerVatOperation,
 ] as const;
 
 type Operation = (typeof operations)[number];
@@ -540,6 +550,19 @@ export const symmyPartyCommerceIntentMatchesEffect = (input: IntentScope, intent
         payload.subject.partyRef.tenantId === input.effect.ref.occurrence.record.route.tenantId &&
         payload.subject.sellingLegalEntityRef.resourceId === input.legalEntityId,
       EnsureRetailProfileFromParty: () => false,
+      ImportBuyerVatStatus: ({ payload }) => {
+        const { record } = input.effect.ref.occurrence;
+        return (
+          input.legalEntityId !== undefined &&
+          payload.sourceEffectId === input.effect.ref.effectId &&
+          record.entityKind === 'CUSTOMER' &&
+          record.issuerId === payload.issuerId &&
+          record.sourceNamespace === payload.sourceNamespace &&
+          record.sourceRecordId === payload.sourceRecordId &&
+          record.route.integrationRouteId === payload.routeId
+        );
+      },
+      ImportBuyerVatStatusFromCounterparty: () => false,
       OnboardCounterpartyCustomer: ({ payload }) =>
         lifecycleSourceMatches(input, payload.sourceReference) &&
         partyCreationTargetMatches(input, payload.partyRef) &&
@@ -676,6 +699,15 @@ const nativeIdentityForIntent = (intent: SymmyPartyCommerceIntent) =>
       EndPartyContactPoint: (selected) => endContactPointRequestIdentity(selected.payload),
       EnsureRetailProfile: (selected) => ensureRetailCustomerProfileRequestIdentity(selected.payload),
       EnsureRetailProfileFromParty: () => Effect.fail(symmyJobWorkerUnavailable()),
+      ImportBuyerVatStatus: ({ payload }) =>
+        Effect.succeed({
+          actionKey: buyerVatOperation.entrypointKey,
+          normalizedPayload: payload,
+          owningModuleKey: tax,
+          schemaVersion: '1',
+          target: {},
+        }),
+      ImportBuyerVatStatusFromCounterparty: () => Effect.fail(symmyJobWorkerUnavailable()),
       OnboardCounterpartyCustomer: (selected) => counterpartyCustomerOnboardRequestIdentity(selected.payload),
       OnboardCounterpartyCustomerFromParty: () => Effect.fail(symmyJobWorkerUnavailable()),
       OrganizationCustomerProfileIco: (selected) =>
@@ -732,6 +764,13 @@ type OwnerCaller =
       'admission' | 'context' | 'legalEntityId'
     >
   | Pick<Extract<SymmyEffectAdapterInput, { readonly admission: object }>, 'admission' | 'context' | 'legalEntityId'>;
+const ownerAudience = (moduleId: string) => {
+  if (moduleId === tax) {
+    return 'tax';
+  }
+  return moduleId === party ? 'party-registry' : 'commerce-customer-context';
+};
+
 /** The delegated credential of one owner call, for the operation its declaration and requirement name. */
 const delegatedOwnerContext = Effect.fn('SymmyPartyCommerceAdapters.delegatedContext')(function* delegatedOwnerContext(
   crypto: SecureRandom.SecureRandom['Service'],
@@ -763,7 +802,7 @@ const delegatedOwnerContext = Effect.fn('SymmyPartyCommerceAdapters.delegatedCon
       : { ...common, _tag: 'RegisteredWorkload' as const, context: input.context };
   const granted = yield* acquireDelegatedGatewayContext(
     {
-      audience: operation.moduleId === party ? 'party-registry' : 'commerce-customer-context',
+      audience: ownerAudience(operation.moduleId),
       callingAppId: OWN_APP_ID,
       legalEntityScope: legalEntityId === undefined ? 'tenant' : 'subject',
       requestCorrelation,
@@ -777,7 +816,6 @@ const delegatedOwnerContext = Effect.fn('SymmyPartyCommerceAdapters.delegatedCon
   }
   return { granted, machineContext, requestCorrelation };
 });
-
 const freshOwnerContext = Effect.fn('SymmyPartyCommerceAdapters.freshContext')(function* freshOwnerContext(
   crypto: SecureRandom.SecureRandom['Service'],
   input: SymmyEffectAdapterInput,
@@ -787,6 +825,12 @@ const freshOwnerContext = Effect.fn('SymmyPartyCommerceAdapters.freshContext')(f
   intent?: SymmyPartyCommerceIntent,
   providerEntrypointKey?: string,
 ) {
+  if (
+    moduleId === tax &&
+    (input.context === undefined || input.legalEntityId === undefined || input.routeKey !== 'customersBatch')
+  ) {
+    return yield* symmyJobWorkerUnavailable();
+  }
   const { granted, machineContext, requestCorrelation } = yield* delegatedOwnerContext(
     crypto,
     input,
@@ -944,6 +988,8 @@ const operationForIntent = (intent: SymmyPartyCommerceIntent) =>
       EndPartyContactPoint: () => operations[15],
       EnsureRetailProfile: () => operations[8],
       EnsureRetailProfileFromParty: () => operations[8],
+      ImportBuyerVatStatus: () => buyerVatOperation,
+      ImportBuyerVatStatusFromCounterparty: () => buyerVatOperation,
       OnboardCounterpartyCustomer: () => operations[12],
       OnboardCounterpartyCustomerFromParty: () => operations[12],
       OrganizationCustomerProfileIco: () => operations[19],
@@ -1318,9 +1364,11 @@ const dependencyReceipt = Effect.fn('SymmyPartyCommerceAdapters.dependencyReceip
   ) {
     return yield* symmyJobWorkerUnavailable();
   }
-  const receipt = yield* Schema.decodeUnknownEffect(SymmyPartyCommerceOwnerReceiptSchema)(
-    Option.getOrUndefined(parent.ownerReceipt ?? Option.none()),
-  ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+  const receipt = yield* (parent.ownerReceipt ?? Option.none()).pipe(
+    Option.getOrUndefined,
+    Schema.decodeUnknownEffect(SymmyPartyCommerceOwnerReceiptSchema),
+    Effect.mapError(symmyJobWorkerUnavailable),
+  );
   const expectedOperation = Match.value(receipt).pipe(
     Match.tags({
       CounterpartyCustomerOnboarded: () => 'party.registry.counterparty-customer-onboard',
@@ -1633,6 +1681,32 @@ const resolveDependencies = Effect.fn('SymmyPartyCommerceAdapters.resolveDepende
           return Option.some<SymmyPartyCommerceIntent>(
             resolveSymmyRetailProfileParty(pending, yield* partyDependencyReceipt(input, pending.fromPartyEffect)),
           );
+        },
+      ),
+      ImportBuyerVatStatusFromCounterparty: Effect.fn('SymmyPartyCommerceAdapters.resolveBuyerVat')(
+        function* resolveBuyerVat(pending) {
+          const parent = pending.fromCounterpartyEffect;
+          const [{ counterpartyRef }, profile] = yield* Effect.all(
+            [
+              counterpartyDependencyReceipt(input, parent),
+              dependencyReceipt(input, { effectKey: 'counterparty-profile', itemKey: parent.itemKey }),
+            ],
+            { concurrency: 2 },
+          );
+          if (
+            !Predicate.isTagged(profile, 'CounterpartyProfileCreated') ||
+            profile.counterpartyRef.resourceId !== counterpartyRef.resourceId
+          ) {
+            return yield* symmyJobWorkerUnavailable();
+          }
+          return Option.some<SymmyPartyCommerceIntent>({
+            _tag: 'ImportBuyerVatStatus',
+            payload: {
+              ...pending.payload,
+              counterpartyRef: counterpartyRef.resourceId,
+              sourceEffectId: input.effect.ref.effectId,
+            },
+          });
         },
       ),
       OnboardCounterpartyCustomerFromParty: Effect.fn('SymmyPartyCommerceAdapters.resolveOnboard')(
@@ -2186,6 +2260,28 @@ const executeIntent = Effect.fn('SymmyPartyCommerceAdapters.execute')(
           },
         ),
         EnsureRetailProfileFromParty: () => Effect.fail(symmyJobWorkerUnavailable()),
+        ImportBuyerVatStatus: Effect.fn('SymmyPartyCommerceAdapters.ImportBuyerVatStatus')(function* importBuyerVat(
+          intent: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'ImportBuyerVatStatus' }>,
+        ) {
+          const payload = yield* Schema.decodeUnknownEffect(ImportBuyerVatStatusPayloadSchema)(intent.payload);
+          const result = yield* executeImportBuyerVatStatusWithAuthorization(
+            payload,
+            context.authorization,
+            context.requestCorrelation,
+            context.options,
+          );
+          if (!Predicate.isTagged(result, 'RECORDED')) {
+            return yield* outcome(input, 'denied');
+          }
+          if (
+            result.sourceEffectSettlement.key !== input.effect.ref.effectId ||
+            result.sourceEffectSettlement.changed !== result.created
+          ) {
+            return yield* symmyJobWorkerUnavailable();
+          }
+          return yield* outcome(input, changedStatus(result.created));
+        }),
+        ImportBuyerVatStatusFromCounterparty: () => Effect.fail(symmyJobWorkerUnavailable()),
         OnboardCounterpartyCustomer: Effect.fn('SymmyPartyCommerceAdapters.OnboardCounterpartyCustomer')(
           function* invokeOnboard(
             intent: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'OnboardCounterpartyCustomer' }>,
@@ -2883,6 +2979,8 @@ const recoverIntent = Effect.fn('SymmyPartyCommerceAdapters.recover')(function* 
       EndPartyContactPoint: (selected) => recoverParty(crypto, input, 'END_CONTACT_POINT', selected),
       EnsureRetailProfile: (selected) => recoverProfile(crypto, input, selected),
       EnsureRetailProfileFromParty: () => Effect.succeed(unavailableRecovery),
+      ImportBuyerVatStatus: () => Effect.succeed(unavailableRecovery),
+      ImportBuyerVatStatusFromCounterparty: () => Effect.succeed(unavailableRecovery),
       OnboardCounterpartyCustomer: (selected) => recoverParty(crypto, input, 'ONBOARD_COUNTERPARTY_CUSTOMER', selected),
       OnboardCounterpartyCustomerFromParty: () => Effect.succeed(unavailableRecovery),
       OrganizationCustomerProfileIco: (selected) => recoverOrganizationIco(crypto, input, selected),
@@ -2929,11 +3027,18 @@ const recoverWithOriginalCommand = Effect.fn('SymmyPartyCommerceAdapters.recover
     ) {
       return unavailableRecovery;
     }
+    if (operation === buyerVatOperation && originalInput.originalRequestHash !== undefined) {
+      const intent = yield* decodeIntent(originalInput, operation);
+      if (!(yield* originalCommandHashMatches(originalInput, intent))) {
+        return unavailableRecovery;
+      }
+    }
     // Only an exact terminal rejection can settle a lost create-party acknowledgement without a receipt.
     const partyCreate = operation.tag === 'PartyCreate' && originalInput.context !== undefined;
+    const fenced = Option.isSome(erp) || operation === buyerVatOperation;
     const original = yield* readOriginalOwnerAttempt(
       originalInput,
-      partyCreate || Option.isSome(erp)
+      partyCreate || fenced
         ? { outcome: yield* outcome(originalInput, 'denied'), when: partyCreate ? 'rejected' : 'fenced' }
         : undefined,
     );
@@ -2950,7 +3055,7 @@ const recoverWithOriginalCommand = Effect.fn('SymmyPartyCommerceAdapters.recover
     if (input.originalInvocationId === undefined) {
       yield* input.recordInvocationId(original.invocationId);
     }
-    if (Option.isSome(erp)) {
+    if (fenced) {
       // A committed owner reply is immutable; ordinary receipt access can be revoked independently.
       const terminal = original.sourceEffectOutcome;
       if (terminal === undefined) {
@@ -3106,7 +3211,7 @@ export const makeSymmyPartyCommerceAdapters = Effect.gen(function* partyCommerce
           input.originalRequestHash === undefined ||
           answer.status === 'accepted_change' ||
           answer.status === 'accepted_no_change' ||
-          Option.isNone(yield* originalErpMembership(input, operation))
+          (operation !== buyerVatOperation && Option.isNone(yield* originalErpMembership(input, operation)))
         ) {
           return answer;
         }

@@ -372,12 +372,13 @@ it.effect('bounds failed attempts per source, counting an attempt before its out
     for (let index = 0; index < 5; index += 1) {
       yield* yield* throttle.reserveAttempt('source-a', limits);
     }
-    yield* throttle.reserveAttempt('source-a', limits);
-    yield* throttle.reserveAttempt('source-a', limits);
+    // Failed attempts keep their slot. Do not execute the refund returned by reserveAttempt.
+    yield* Effect.asVoid(throttle.reserveAttempt('source-a', limits));
+    yield* Effect.asVoid(throttle.reserveAttempt('source-a', limits));
     expect(Result.isFailure(yield* Effect.result(throttle.reserveAttempt('source-a', limits)))).toBe(true);
-    yield* throttle.reserveAttempt('source-b', limits);
+    yield* Effect.asVoid(throttle.reserveAttempt('source-b', limits));
     yield* TestClock.adjust('61 seconds');
-    yield* throttle.reserveAttempt('source-a', limits);
+    yield* Effect.asVoid(throttle.reserveAttempt('source-a', limits));
   }),
 );
 

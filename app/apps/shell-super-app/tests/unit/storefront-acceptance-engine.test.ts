@@ -1,8 +1,9 @@
+import { NodeServices } from '@effect/platform-node';
 import { Effect, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 
 import { detectCapabilities } from '../support/storefront-acceptance/capabilities.ts';
-import { memoryRepository } from '../support/storefront-acceptance/repository.ts';
+import { checkoutRepository, memoryRepository } from '../support/storefront-acceptance/repository.ts';
 import { preRunOutcome, runScenarios } from '../support/storefront-acceptance/runner.ts';
 import type { ScenarioRunner } from '../support/storefront-acceptance/runner.ts';
 import { scenarioRegistry } from '../support/storefront-acceptance/scenarios.ts';
@@ -14,6 +15,7 @@ import {
   detectUpstream,
   upstreamBlocks,
 } from '../support/storefront-acceptance/upstream.ts';
+import { withheldRows } from '../support/storefront-acceptance/withheld.ts';
 
 const foundation = 'packages/storefront-foundation/src';
 const application = 'apps/storefront-reference';
@@ -224,8 +226,33 @@ it.effect('an unpublished D24 operation blocks, and the evidence says the deploy
     const { findings } = yield* detectUpstream(versioned(paths), deployedWith(paths));
     expect(findings.get('category-public-read')).toMatchObject({ blocked: true, evidence: { kind: 'OPENAPI_ABSENT' } });
     expect(findings.get('scoped-content-read')?.blocked).toBe(true);
-    expect(findings.get('availability-evidence')?.evidence.kind).toBe('DECLARED');
+    expect(findings.get('b2b-browse')?.blocked).toBe(true);
+    expect(findings.get('availability-evidence')?.blocked).toBe(true);
+    expect(findings.get('media-bytes')).toMatchObject({ blocked: false, evidence: { kind: 'DECLARED' } });
+    expect(findings.get('media-bytes')?.evidence.detail).toContain('/core/media/public/');
+    expect(findings.get('media-bytes')?.evidence.detail).toContain('Last confirmed');
   }),
+);
+
+it.effect('published routes without a composed observation stay NOT_RUN, including Core images outside D24', () =>
+  Effect.gen(function* missingObservations() {
+    const repository = yield* checkoutRepository;
+    const capabilities = yield* detectCapabilities(repository);
+    const { findings } = yield* detectUpstream(repository, yield* repository.read(D24_OPENAPI));
+    const withheld = withheldRows(true);
+    for (const [id, reason] of [
+      ['E1-06.listing-page', '#2373'],
+      ['E1-07.media', 'Core Media'],
+      ['E1-10.media', 'og:image'],
+      ['E1-13', '403'],
+      ['E1-15.positive', 'B2B'],
+      ['E1-16.availability', 'Inventory'],
+      ['DS-1695', '#2367'],
+    ] as const) {
+      const outcome = preRunOutcome(definition(id), capabilities, findings, false, withheld.get(id));
+      expect(outcome, id).toMatchObject({ reason: expect.stringContaining(reason), status: 'NOT_RUN' });
+    }
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect(
@@ -276,8 +303,8 @@ it.effect('a blocked upstream wins over a missing feature and names the operatio
     const upstream = yield* noUpstream();
     const capabilities = yield* detectCapabilities(memoryRepository({}));
     const outcome = preRunOutcome(definition('E1-06.category'), capabilities, upstream, true);
-    expect(outcome).toMatchObject({ ownerIssues: [451, 700, 1422], status: 'BLOCKED_UPSTREAM' });
-    expect(outcome).toMatchObject({ operation: upstreamBlocks['category-public-read'].operation });
+    expect(outcome).toMatchObject({ ownerIssues: [451, 700, 1422, 2373], status: 'BLOCKED_UPSTREAM' });
+    expect(outcome?.status === 'BLOCKED_UPSTREAM' ? outcome.operation : '').toContain('product-categories');
   }),
 );
 

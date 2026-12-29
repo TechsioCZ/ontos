@@ -82,12 +82,56 @@ export const orderEmailEvents = (order: AkrosOrderInput): readonly OrderEmailEve
   return kept.toSorted((a, b) => epochMillis(a.at) - epochMillis(b.at));
 };
 
+const paymentNotice = (
+  order: AkrosOrderInput,
+  payment: NonNullable<AkrosOrderInput['payment']>,
+): OrderEmailEvent | null => {
+  // Only the stored settlement state is evidence of payment, never a processing transition.
+  const at = order.history?.findLast((entry) => entry.kind === 'PAYMENT')?.at ?? order.updatedAt;
+  if (payment.status === 'PAID') {
+    return { at, event: 'PAYMENT_CONFIRMED' };
+  }
+  if (
+    (order.status === 'NEW' || order.status === 'CONFIRMED') &&
+    (payment.method === 'BANK_TRANSFER_ADVANCE' || payment.method === 'ONLINE_GATEWAY') &&
+    (payment.status === 'PENDING' || payment.status === 'UNPAID')
+  ) {
+    return { at, event: 'PAYMENT_PENDING' };
+  }
+  return null;
+};
+
+// AKROS leaves carrier handoff, pickup and cancellation notices to the ERP.
+const akrosCustomerEvents = (
+  order: AkrosOrderInput,
+  paymentsSince: string | null | undefined,
+): readonly OrderEmailEvent[] => {
+  const events = orderEmailEvents(order).filter(({ event }) => event === 'ORDER_CREATED' || event === 'CONFIRMED');
+  const { payment } = order;
+  if (
+    paymentsSince === null ||
+    paymentsSince === undefined ||
+    epochMillis(order.createdAt) < epochMillis(paymentsSince) ||
+    order.demoCleanup !== undefined ||
+    order.status === 'CANCELLED' ||
+    payment === undefined ||
+    payment.provider === 'MOCK_HOSTED' ||
+    (payment.method === 'ONLINE_GATEWAY' &&
+      (payment.provider !== 'COMGATE' || !/^[A-Za-z0-9._~-]{1,64}$/u.test(payment.providerRef ?? '')))
+  ) {
+    return events;
+  }
+  const notice = paymentNotice(order, payment);
+  return notice === null ? events : [...events, notice];
+};
+
 /** How one storefront company's order e-mails are planned. */
 interface OrderPlanOptions {
   readonly enabledSince: string;
   /** The order's Market language (`orderEmailLanguage`): every e-mail of the order is written in it. */
   readonly language: OrderEmailLanguage;
   readonly legalEntityId: string;
+  readonly paymentsSince?: string | null;
   readonly storefrontName: 'AKROS' | 'ŠroubShop';
   readonly storefrontUrl: string;
   readonly tenantId: string;
@@ -148,7 +192,9 @@ export const planAkrosOrderEmails = (order: AkrosOrderInput, options: OrderPlanO
   ) {
     return [];
   }
-  const statusEmails = orderEmailEvents(order).map((e) => {
+  const events =
+    options.storefrontName === 'AKROS' ? akrosCustomerEvents(order, options.paymentsSince) : orderEmailEvents(order);
+  const statusEmails = events.map((e) => {
     const rendered = akrosOrderEmail(order, e.event, {
       language: options.language,
       reason: e.reason,
@@ -171,7 +217,9 @@ export const planAkrosOrderEmails = (order: AkrosOrderInput, options: OrderPlanO
       text: rendered.text,
     };
   });
-  return [...statusEmails, ...planOrderDocumentEmails(order, recipient, options)];
+  return options.storefrontName === 'AKROS'
+    ? statusEmails
+    : [...statusEmails, ...planOrderDocumentEmails(order, recipient, options)];
 };
 
 export const planRentReminderEmail = (input: RentReminderInput, enabledSince: string): PlannedEmail | null => {

@@ -1,0 +1,260 @@
+{
+  "1934.H1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "moves a Guest Cart into a missing Retail Cart"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "uses an empty Retail Cart"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-receipt-postgres.test.ts",
+        "name": "moves the Guest Cart on the receipt of the real verification"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-receipt-postgres.test.ts",
+        "name": "issues no receipt when an owner is not current"
+      },
+      {
+        "file": "tests/integration/cart-scope-trust-postgres.test.ts",
+        "kind": "tests",
+        "name": "transfers a Guest Cart only inside the proven Storefront, and moves nothing in another one (#1934)",
+        "suite": "cart-integration"
+      },
+      {
+        "file": "tests/integration/cart-scope-trust-postgres.test.ts",
+        "kind": "tests",
+        "name": "writes nothing for a stated Market or Channel the Customer Context owner does not verify (#1925, #1934)",
+        "suite": "cart-integration"
+      }
+    ],
+    "gaps": []
+  },
+  "1934.H6": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-transfer-repeat.test.ts",
+        "name": "moves intent only inside one Tenant, seller, Channel, Storefront and Market"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "writes nothing when an owner refuses or cannot verify the content"
+      },
+      {
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "kind": "tests",
+        "name": "refuses a transfer into another Tenant, seller, Channel or Market and writes nothing (#1934)",
+        "suite": "cart-integration"
+      },
+      {
+        "file": "tests/integration/cart-scope-trust-postgres.test.ts",
+        "kind": "tests",
+        "name": "transfers a Guest Cart only inside the proven Storefront, and moves nothing in another one (#1934)",
+        "suite": "cart-integration"
+      }
+    ],
+    "gaps": []
+  },
+  "1972.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "refuses a removal of an occurrence the Cart does not hold, and any change without verified authority (#1972)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "derives the holder of a scoped CREATE from the scope and refuses a Guest Cart outside one"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-retry-identity.test.ts",
+        "name": "fingerprints a change, a removal and a price confirmation by the Cart and the occurrence they name"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-real-roles-retail.test.ts",
+        "name": "refuses add, change, removal and price confirmation without the prepare right and not the read"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-lifecycle.test.ts",
+        "name": "never reopens a CLOSED Cart"
+      },
+      {
+        "file": "tests/integration/cart-scope-trust-postgres.test.ts",
+        "kind": "tests",
+        "name": "refuses every customer change and read that states another Storefront than the proven one, writing nothing (#1972)",
+        "suite": "cart-integration"
+      },
+      {
+        "file": "tests/integration/cart-scope-trust-postgres.test.ts",
+        "kind": "tests",
+        "name": "writes nothing for a stated Market or Channel the Customer Context owner does not verify (#1925, #1934)",
+        "suite": "cart-integration"
+      }
+    ],
+    "gaps": []
+  },
+  "1993.B4": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/final-cart-candidate-subject.test.ts",
+        "name": "allows an exact candidate read by the recorded buyer through a verified calling module"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/final-cart-candidate-subject.test.ts",
+        "name": "denies an exact candidate read when the subject is not the recorded buyer"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/final-cart-candidate-subject.test.ts",
+        "name": "allows recovery by the recorded buyer without a calling module"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/final-cart-candidate-subject.test.ts",
+        "name": "denies recovery when the subject is not the recorded buyer"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "carries the evidence and only the frozen commitment time that the candidate holds"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "recovers by the source revision and refuses the closing revision or any other in its place"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-final-candidate-recovery-postgres.test.ts",
+        "name": "recovers the frozen final Cart candidate with its exact decimal quantity by both reads"
+      },
+      {
+        "file": "tests/integration/cart-scope-trust-handoff-postgres.test.ts",
+        "kind": "tests",
+        "name": "hands no stored revision of a Cart of another Storefront to the Delivery or Order side (#1993, #1996)",
+        "suite": "cart-integration"
+      }
+    ],
+    "gaps": []
+  },
+  "1996.H2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "fails closed without the #1935 producer evidence and invents none"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-commitment-evidence-postgres.test.ts",
+        "name": "releases the Order commitment context for"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/inventory-qualified-context.test.ts",
+        "name": "is unavailable, never positive, without an owner statement of the Customer Configuration"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/inventory-qualified-context-read.test.ts",
+        "name": "is unavailable, never positive, for unanswered, foreign, conflicting or not yet selected statements"
+      },
+      {
+        "file": "tests/integration/cart-scope-trust-handoff-postgres.test.ts",
+        "kind": "tests",
+        "name": "hands no stored revision of a Cart of another Storefront to the Delivery or Order side (#1993, #1996)",
+        "suite": "cart-integration"
+      }
+    ],
+    "gaps": []
+  },
+  "1973.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-replay-action-runtime.test.ts",
+        "name": "through the Action HTTP seam the handler receives the real receipt"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "re-verifies the purchasing context and the original holder before a stored reply is returned (#1973)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "verifies the authority again before a stored reply is returned to a retry (#1973)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-candidate-receipt-postgres.test.ts",
+        "name": "judges the replay of a stored reply on the receipt of the retry, in production, and on no other (#1973)"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "answers no stored reply to a retry once the Guest session is no longer Current"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-lost-reply-retail.test.ts",
+        "name": "refuses it once the right is revoked"
+      },
+      {
+        "file": "tests/unit/action-saved-reply.test.ts",
+        "kind": "tests",
+        "name": "answers a saved reply inside the recovery window and withholds it after",
+        "suite": "core-unit"
+      },
+      {
+        "file": "tests/integration/cart-scope-trust-replay-postgres.test.ts",
+        "kind": "tests",
+        "name": "never replays the stored reply of a Cart of another Storefront to an operation proven for this one (#1973, #1972)",
+        "suite": "cart-integration"
+      }
+    ],
+    "gaps": []
+  }
+}

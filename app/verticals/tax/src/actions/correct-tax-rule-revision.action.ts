@@ -8,8 +8,8 @@ import { Effect, Schema } from 'effect';
 import {
   CorrectTaxRuleRevisionPayloadSchema,
   CorrectTaxRuleRevisionResultSchema,
-} from '../../shared/actions/tax-governance.ts';
-import type { CorrectTaxRuleRevisionPayload } from '../../shared/actions/tax-governance.ts';
+} from '@app/tax-contracts/actions/tax-governance';
+import type { CorrectTaxRuleRevisionPayload } from '@app/tax-contracts/actions/tax-governance';
 import {
   TaxGovernanceAuditEvidenceSchema,
   TaxGovernanceConflict,

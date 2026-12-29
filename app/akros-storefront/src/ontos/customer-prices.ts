@@ -1,8 +1,10 @@
+import { getBrandId } from "@/brand/market-policy";
 import type { readProducts as catalogRead } from "./catalog-server";
 import "server-only";
 import { requestChannel } from "./channel";
 import { currencyOf } from "@app/merchandise-storefront-contracts/market-offers";
 import {
+  dealerDiscountAllowed,
   discountedNetMinor,
   grossUnitPriceMinor,
 } from "@app/merchandise-storefront-contracts/merchandise-model";
@@ -330,7 +332,7 @@ const offerOf = (
     return undefined;
   }
   const group = prices.groups.get(catalogVariantId);
-  const bps = unit.discountsExcluded === false ? prices.bps : 0;
+  const bps = dealerDiscountAllowed(unit, getBrandId() === "akros") ? prices.bps : 0;
   if (group === undefined && bps === 0) {
     return undefined;
   }
@@ -395,8 +397,12 @@ const cheapestVariant = (
   variants: readonly CatalogProductVariant[],
 ): CatalogProductVariant | undefined => {
   let cheapest: CatalogProductVariant | undefined;
+  const stocked =
+    getBrandId() === "akros" &&
+    variants.some((variant) => variant.stockCount > 0 && variant.priceMinor > 0);
   for (const variant of variants) {
     if (
+      (!stocked || variant.stockCount > 0) &&
       (variant.priceUnavailableReason ?? "") === "" &&
       variant.priceMinor > 0 &&
       (cheapest === undefined || variant.priceMinor < cheapest.priceMinor)
@@ -405,6 +411,17 @@ const cheapestVariant = (
     }
   }
   return cheapest;
+};
+
+const summaryAtPrice = (product: CatalogProduct, cheapest: CatalogProductVariant) => {
+  const summary = {
+    ...Struct.omit(product.variantSummary, ["minNetPriceMinor"]),
+    minGrossPriceMinor: cheapest.priceMinor,
+  };
+  const net = cheapest.priceTiers.find(
+    (tier) => tier.priceMinor === cheapest.priceMinor,
+  )?.priceExcludingVatMinor;
+  return net === undefined ? summary : { ...summary, minNetPriceMinor: net };
 };
 
 /** The product (or its variants) at the customer's group prices; units without one are returned as they are. */
@@ -467,7 +484,7 @@ const personalized = (product: CatalogProduct, prices: CustomerPrices): CatalogP
   };
   if (cheapest !== undefined) {
     priced.priceMinor = cheapest.priceMinor;
-    priced.variantSummary = { ...product.variantSummary, minGrossPriceMinor: cheapest.priceMinor };
+    priced.variantSummary = summaryAtPrice(product, cheapest);
   }
   if (shown?.customerPrice !== undefined) {
     priced.customerPrice = shown.customerPrice;

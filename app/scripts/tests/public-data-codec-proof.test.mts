@@ -243,15 +243,33 @@ const contextualProof = (filename: string, name: string, snapshot = sources): bo
     sources: snapshot,
   });
 
-it('proves actual Party and Commerce digests and all three selectors through real snapshot dependencies', () => {
-  expect(contextualProof(partyFile, 'organizationBusinessSourceInputDigest')).toBe(true);
-  expect(contextualProof(partyFile, 'organizationBusinessOnboardTemplateDigest')).toBe(true);
-  expect(contextualProof(commerceFile, 'fingerprintOrganizationProfileSourceCreateTemplate')).toBe(true);
-  expect(contextualProof(commerceFile, 'fingerprintOrganizationProfileSourceCreate')).toBe(true);
-  for (const name of names) {
-    expect(contextualProof(selectorFile, name), name).toBe(true);
+for (const [filename, exports] of [
+  [partyFile, ['organizationBusinessSourceInputDigest', 'organizationBusinessOnboardTemplateDigest']],
+  [commerceFile, ['fingerprintOrganizationProfileSourceCreateTemplate', 'fingerprintOrganizationProfileSourceCreate']],
+  [selectorFile, names],
+] as const) {
+  for (const name of exports) {
+    it(`proves ${name} through real snapshot dependencies`, () => {
+      expect(contextualProof(filename, name)).toBe(true);
+    });
   }
-});
+}
+
+const fingerprintFile = 'verticals/party-registry/shared/domain/source-fingerprint.ts';
+for (const [label, before, after] of [
+  ['foreign hash', nativeHashImport, `from '${foreignHashModule}'`],
+  ['foreign byte encoder', nativeBytesImport, `from '${foreignBytesModule}'`],
+  ['effectful stage', 'Result.getOrThrow,', 'Result.getOrThrow, value => fetch(value),'],
+  ['synchronous encoder', 'Schema.encodeResult(', 'Schema.encodeSync('],
+] as const) {
+  it(`rejects a Party fingerprint pipeline with a ${label}`, () => {
+    const source = sources.get(fingerprintFile) ?? '';
+    const changed = source.replace(before, after);
+    expect(changed).not.toBe(source);
+    const snapshot = new Map<string, string>([...sources, [fingerprintFile, changed]]);
+    expect(contextualProof(partyFile, 'organizationBusinessSourceInputDigest', snapshot)).toBe(false);
+  });
+}
 
 for (const [name, prefix, suffix] of [
   ['ambient initializer', '', 'const unused=process.env.VALUE;'],

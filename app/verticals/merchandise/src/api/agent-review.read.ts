@@ -17,8 +17,9 @@ const moduleKey = 'demo.merchandise';
 const reviewProductIds = (input: AgentReviewRequest) => [
   ...new Set(
     input.items.flatMap((item) =>
-      Option.toArray(
-        Option.flatMap(Option.fromUndefinedOr(targetProductId(item.command)), Schema.decodeOption(ProductIdSchema)),
+      Option.fromUndefinedOr(targetProductId(item.command)).pipe(
+        Option.flatMap(Schema.decodeOption(ProductIdSchema)),
+        Option.toArray,
       ),
     ),
   ),

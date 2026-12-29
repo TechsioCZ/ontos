@@ -146,7 +146,6 @@ const EMPTY_VARIANT_DETAILS: VariantDetailDraft = {
   description: '',
   flags: { isAction: false, isNew: false, isRecommended: false, isSale: false },
   imageSrc: '',
-  minimumFromErp: false,
   minimumQuantityText: '',
   orderQuantityMode: 'LEGACY_PACKAGES',
   originalPriceText: '',
@@ -205,7 +204,6 @@ const variantDetailsOf = (variant: ProductVariant): VariantDetailDraft => ({
     isSale: variant.isSale === true,
   },
   imageSrc: variant.imageSrc ?? '',
-  minimumFromErp: variant.sourceOrderMultiple !== undefined,
   minimumQuantityText: optionalText(variant.minimumQuantity),
   orderQuantityMode: orderModeOf(variant.orderQuantityMode),
   originalPriceText:
@@ -215,6 +213,7 @@ const variantDetailsOf = (variant: ProductVariant): VariantDetailDraft => ({
   packageFromErp: variant.sourcePackaging === true,
   packageQuantityText: optionalText(variant.packageQuantity),
   parameters: (variant.parameters ?? []).map((parameter, index) => ({ ...parameter, key: index })),
+  sourceOrderMultiple: variant.sourceOrderMultiple,
   sourceUnit: variant.sourceUnit ?? '',
   tiers: tierDraftsOf(variant.priceTiers),
   tiersEdited: false,
@@ -623,7 +622,7 @@ export const VariantPriceHistory = ({ product }: { readonly product: ProductReco
           <Table.Body>
             {sorted.map((row) => (
               <Table.Row key={row.key}>
-                <Table.Cell>{formatDateTime(DateTime.formatIso(row.at))}</Table.Cell>
+                <Table.Cell>{row.at.pipe(DateTime.formatIso, formatDateTime)}</Table.Cell>
                 <Table.Cell>{row.name}</Table.Cell>
                 <Table.Cell align="end" className="tabular-nums">
                   {row.previous === undefined ? 'počáteční cena' : formatMoney(row.previous)}
@@ -959,6 +958,7 @@ const renderVariantPriceTiers = (
     <div className="text-fg-secondary text-xs">
       <p>
         Minimum {record.minimumQuantity ?? 1} {record.sourceUnit ?? unit}
+        {record.sourceOrderMultiple === undefined ? '' : ` · krok ${record.sourceOrderMultiple}`}
         {record.packageQuantity === undefined ? '' : ` · balení ${record.packageQuantity}`}
       </p>
       {record.priceTiers.map((tier) => (

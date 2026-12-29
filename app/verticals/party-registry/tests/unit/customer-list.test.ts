@@ -169,7 +169,7 @@ it('fails closed when a Counterparty has no canonical Party row', () => {
 
 it.effect('reads one scoped page, resolves aliases, and loads Party facts in one bounded pass', () =>
   Effect.gen(function* testListCustomers() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-10-05T00:00:00.000Z')));
+    yield* DateTime.makeUnsafe('2026-10-05T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
     const { selectedTables, selectsLog, transaction } = harness([
       [statsRow({ total: 1 })],
       matched(1, [counterpartyRow, counterpartyRow]),
@@ -208,7 +208,7 @@ it.effect('reads one scoped page, resolves aliases, and loads Party facts in one
 
 it.effect('keeps a page bounded and uses the requested offset past the first 500 rows', () =>
   Effect.gen(function* testDeepPage() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-10-05T00:00:00.000Z')));
+    yield* DateTime.makeUnsafe('2026-10-05T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
     const { selectsLog, transaction } = harness([
       [statsRow({ total: 502 })],
       matched(502, [counterpartyRowOf(500), counterpartyRowOf(501), counterpartyRowOf(0)]),
@@ -328,7 +328,7 @@ it.effect('leaves the whole-register tiles uncounted and out of the answer only 
 
 it.effect('keeps tenant and legal-entity isolation in every query condition', () =>
   Effect.gen(function* testTenantIsolation() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-10-05T00:00:00.000Z')));
+    yield* DateTime.makeUnsafe('2026-10-05T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
     const otherTenantId = '10000000-0000-4000-8000-000000000009';
     const otherLegalEntityId = '20000000-0000-4000-8000-000000000009';
     const [first, second] = yield* Effect.all([
@@ -353,7 +353,7 @@ it.effect('keeps tenant and legal-entity isolation in every query condition', ()
 
 it.effect('pushes status, text search, phone digits and B2B filters into the database query', () =>
   Effect.gen(function* testFilters() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-10-05T00:00:00.000Z')));
+    yield* DateTime.makeUnsafe('2026-10-05T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
     const text = yield* readSearchCondition('Dvořák');
     expect(text.sql).toContain('"counterparties"."archived_at" is not null');
     expect(text.sql).toContain('"customer_list_canonical_party"."archived_at" is not null');
@@ -481,7 +481,7 @@ const readAccessCondition = (listAccess: ListAccessPredicate) =>
 
 it.effect('applies list-access RecordKeyIn in SQL before stats, count and page limits', () =>
   Effect.gen(function* restrictedListAccess() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-10-05T00:00:00.000Z')));
+    yield* DateTime.makeUnsafe('2026-10-05T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
     const allowedId = counterpartyRowOf(7).counterpartyId;
     const { conditions, selectsLog, transaction } = harness([
       [statsRow({ total: 1 })],

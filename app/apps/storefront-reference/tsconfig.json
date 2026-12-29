@@ -24,10 +24,16 @@
   ],
   "references": [
     {
+      "path": "../../packages/core-runtime"
+    },
+    {
       "path": "../../packages/storefront-url-contracts"
     },
     {
       "path": "../../packages/storefront-foundation"
+    },
+    {
+      "path": "../../packages/commerce-storefront-api-contracts"
     }
   ]
 }

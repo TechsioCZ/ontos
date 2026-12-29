@@ -76,7 +76,7 @@ const RecordedReadSchema = Schema.Struct({
   url: Schema.String,
 });
 type RecordedRead = typeof RecordedReadSchema.Type;
-const RecordedReadsJson = Schema.fromJsonString(Schema.Array(RecordedReadSchema));
+const RecordedReadsJson = RecordedReadSchema.pipe(Schema.Array, Schema.fromJsonString);
 const GatewayRequestJson = Schema.fromJsonString(Schema.Struct({ audience: Schema.String }));
 const DocumentGatewayRequestJson = Schema.fromJsonString(
   Schema.Struct({
@@ -404,17 +404,17 @@ const startRead = Effect.fn('BrowserRequestCache.startRead')(function* startRead
   }
   state.reads.set(key, entry);
   // Concurrent callers share the request while it runs; only a successful answer that no write overtook stays.
-  yield* Effect.forkDetach(
-    Fiber.await(fiber).pipe(
-      Effect.tap((exit) =>
-        Effect.sync(() => {
-          const kept = keep && state.generation === generation && Exit.isSuccess(exit) && isOk(exit.value);
-          if (!kept && state.reads.get(key) === entry) {
-            state.reads.delete(key);
-          }
-        }),
-      ),
+  yield* fiber.pipe(
+    Fiber.await,
+    Effect.tap((exit) =>
+      Effect.sync(() => {
+        const kept = keep && state.generation === generation && Exit.isSuccess(exit) && isOk(exit.value);
+        if (!kept && state.reads.get(key) === entry) {
+          state.reads.delete(key);
+        }
+      }),
     ),
+    Effect.forkDetach,
   );
   return entry;
 });
@@ -702,7 +702,7 @@ export const clearBrowserRequestCache = Effect.sync(() => {
  * a request another caller shares.
  */
 export const installBrowserRequestCache = (): void => {
-  if (Option.isSome(MutableRef.get(installed))) {
+  if (installed.pipe(MutableRef.get, Option.isSome)) {
     return;
   }
   const state: CacheState = {

@@ -63,6 +63,16 @@ const revisePayload = Schema.decodeSync(ReviseStorefrontApplicationPayloadSchema
   },
   storefrontApplicationRef: applicationRef,
 });
+const publishPayload = Schema.decodeSync(ReviseStorefrontApplicationPayloadSchema)({
+  allowedChannels: ['B2B'],
+  allowedOrigins: [],
+  effectiveInterval: { effectiveFrom: '2026-10-01T00:00:00.000Z' },
+  expectedRevision: 1,
+  lifecycle: 'ACTIVE',
+  publicPublicationChannels: ['B2B'],
+  reason: 'Publish the B2B Channel to anyone.',
+  storefrontApplicationRef: applicationRef,
+});
 const unexpected = () => Effect.die('unexpected Storefront administration service call');
 const unavailableServices: StorefrontAdministrationService = {
   bindClient: unexpected,
@@ -329,6 +339,87 @@ describe('Storefront Registry administration Actions', () => {
       expect(successCollector.snapshot().outboxMessages.map(({ domainEventIndex }) => domainEventIndex)).toEqual([
         0, 0,
       ]);
+    }).pipe(withUnrecordedStaffWrites),
+  );
+
+  it.effect('passes on the public publication channels a revision states, and none for a silent one', () =>
+    Effect.gen(function* passPublicGrant() {
+      for (const stated of [{ publicPublicationChannels: ['B2B'] as const }, {}]) {
+        const collector = createActionCollector(
+          reviseStorefrontApplicationAction.descriptor.domainEvents,
+          'commerce.storefront-registry',
+          reviseStorefrontApplicationAction.descriptor.accessEvidencePolicy,
+          reviseStorefrontApplicationAction.descriptor.auditEvidenceSchema,
+        );
+        yield* getActionHandler(reviseStorefrontApplicationAction)(
+          { ...revisePayload, ...stated },
+          {
+            actionInvocationId,
+            addDomainEvent: collector.addDomainEvent,
+            addOutboxMessage: collector.addOutboxMessage,
+            compositionRevision: 'test-composition-revision',
+            recordAuditEvidence: collector.recordAuditEvidence,
+            recordDataAccess: collector.recordDataAccess,
+            scope,
+            services: {
+              ...unavailableServices,
+              revise: (command) => {
+                expect('publicPublicationChannels' in command ? command.publicPublicationChannels : undefined).toEqual(
+                  stated.publicPublicationChannels,
+                );
+                return Effect.succeed({
+                  _tag: 'revised',
+                  changed: true,
+                  generation: 2,
+                  previousRevision: 1,
+                  revision: 2,
+                  storefrontApplicationId: applicationRef.resourceId,
+                });
+              },
+            },
+          },
+        );
+        expect(collector.snapshot().auditEvidence).toMatchObject({
+          publicPublicationChannels: stated.publicPublicationChannels ?? [],
+        });
+      }
+    }).pipe(withUnrecordedStaffWrites),
+  );
+
+  it.effect('hands the channels a revision publishes to anyone to the revise routine, as register does', () =>
+    Effect.gen(function* revisePublishes() {
+      const collector = createActionCollector(
+        reviseStorefrontApplicationAction.descriptor.domainEvents,
+        'commerce.storefront-registry',
+        reviseStorefrontApplicationAction.descriptor.accessEvidencePolicy,
+        reviseStorefrontApplicationAction.descriptor.auditEvidenceSchema,
+      );
+      const asked: unknown[] = [];
+      yield* getActionHandler(reviseStorefrontApplicationAction)(publishPayload, {
+        actionInvocationId,
+        addDomainEvent: collector.addDomainEvent,
+        addOutboxMessage: collector.addOutboxMessage,
+        compositionRevision: 'test-composition-revision',
+        recordAuditEvidence: collector.recordAuditEvidence,
+        recordDataAccess: collector.recordDataAccess,
+        scope,
+        services: {
+          ...unavailableServices,
+          revise: (command) => {
+            asked.push(command);
+            return Effect.succeed({
+              _tag: 'revised',
+              changed: true,
+              generation: 2,
+              previousRevision: 1,
+              revision: 2,
+              storefrontApplicationId: applicationRef.resourceId,
+            });
+          },
+        },
+      });
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toMatchObject({ publicPublicationChannels: ['B2B'] });
     }).pipe(withUnrecordedStaffWrites),
   );
 

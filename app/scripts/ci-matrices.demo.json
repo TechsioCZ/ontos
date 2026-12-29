@@ -144,7 +144,8 @@
       "lanes": 2,
       "tasks": [
         "./verticals/work-tasks",
-        "./verticals/workforce"
+        "./verticals/workforce",
+        "whole:shell-commerce-storefront-cart-signin-browser"
       ]
     },
     {
@@ -153,7 +154,9 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./verticals/property-portfolio"
+        "./verticals/property-portfolio",
+        "whole:shell-cart-pricing-journeys-lines",
+        "whole:shell-commerce-storefront-cart-recovery-browser"
       ]
     },
     {
@@ -162,7 +165,18 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "whole:storefront-acceptance"
+        "whole:storefront-acceptance",
+        "whole:shell-cart-pricing-journeys-guest"
+      ]
+    },
+    {
+      "suite": "integration",
+      "name": "Owner Integration (Cart owner faults)",
+      "native-composition": true,
+      "lanes": 2,
+      "tasks": [
+        "whole:shell-cart-price-confirmation-guest",
+        "whole:shell-cart-resilience-owner-faults"
       ]
     }
   ],

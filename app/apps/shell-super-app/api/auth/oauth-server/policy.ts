@@ -195,8 +195,8 @@ const PUBLIC_CLIENT_AUTH_METHODS = ['none', 'private_key_jwt'] as const;
 export const OAuthMetadataDocumentSchema = Schema.StructWithRest(
   Schema.Struct({
     issuer: Schema.optionalKey(Schema.String),
-    revocation_endpoint_auth_methods_supported: Schema.optionalKey(Schema.Array(Schema.String)),
-    token_endpoint_auth_methods_supported: Schema.optionalKey(Schema.Array(Schema.String)),
+    revocation_endpoint_auth_methods_supported: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+    token_endpoint_auth_methods_supported: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   }),
   [Schema.Record(Schema.String, Schema.Json)],
 );

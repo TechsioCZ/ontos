@@ -12,7 +12,7 @@ import { leaseRecords } from './lease-occupant.ts';
 import type { LeaseDetailInput } from './lease-occupant.ts';
 import type { LeaseInvoice, LeaseRelated, LeaseTask } from './lease-story.tsx';
 
-const KeySchema = Schema.fromJsonString(Schema.Array(Schema.String));
+const KeySchema = Schema.String.pipe(Schema.Array, Schema.fromJsonString);
 const keyOf = (parts: readonly string[]) => Result.getOrThrow(Schema.encodeResult(KeySchema)(parts));
 interface ResourceRef {
   readonly moduleId: string;

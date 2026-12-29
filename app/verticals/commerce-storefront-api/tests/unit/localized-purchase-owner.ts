@@ -118,7 +118,10 @@ export const preparedQuantity = (productId: string, variant: string) => {
   };
 };
 /** Owner answers for one visible Variant, one unit and one display context. */
-export const purchaseOwner = (productId: string): Owners => {
+export const purchaseOwner = (
+  productId: string,
+  shortageAuthority?: 'CURRENT_EXACT_USE' | 'INFORMATIONAL_ONLY',
+): Owners => {
   const productRef = catalogRef('product', productId);
   const selection = { productRef, variantRef };
   // The issued context's interval, which the stock answer's purchasing-context evidence must repeat exactly.
@@ -128,7 +131,7 @@ export const purchaseOwner = (productId: string): Owners => {
     return json(200, {
       bundleDisposition: 'NOT_REPRESENTED',
       currentDecision: {
-        authority: 'INFORMATIONAL_ONLY',
+        authority: shortageAuthority ?? 'INFORMATIONAL_ONLY',
         currentness: 'OWNER_VERIFIED_CURRENT',
         deliveryBoundary: {
           carrierAndMethod: 'NOT_ASSESSED',
@@ -163,7 +166,7 @@ export const purchaseOwner = (productId: string): Owners => {
                 validUntil: issued.validUntil,
               },
         ),
-        outcome: 'AVAILABLE',
+        outcome: shortageAuthority === undefined ? 'AVAILABLE' : 'UNAVAILABLE',
         purchasingContext: {
           contextRef: 'context',
           contextRevision: '1',

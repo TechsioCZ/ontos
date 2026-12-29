@@ -1,11 +1,12 @@
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { originalDecisionInput } from './tax-correction-fixtures.ts';
 import { TaxRuleMissingSchema } from '../../src/domain/tax-non-success-outcome.ts';
 import {
   TaxOutcomeSchema as PublishedTaxOutcomeSchema,
   TaxOutcomeSuccessSchema as PublishedTaxOutcomeSuccessSchema,
-} from '../../shared/domain/tax-kernel/tax-outcome.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-outcome';
 import { TaxOutcomeSchema, TaxOutcomeSuccessSchema } from '../../src/domain/tax-outcome.ts';
 import { TaxResultSchema } from '../../src/domain/tax-result.ts';
 import {
@@ -132,4 +133,29 @@ describe('Tax Outcome', () => {
     expect(Schema.is(TaxRuleMissingSchema)(decodePublishedOutcome({ _tag: 'TAX_RULE_MISSING' }))).toBe(true);
     expect(() => decodePublishedOutcome({ _tag: 'TAX_DETERMINED', result: zeroResultInput })).toThrow();
   });
+});
+
+it('rejects a balanced purchase that overstates shipping VAT by one heller', () => {
+  const decision = decodeTaxDecision(
+    originalDecisionInput([{ lineValue: '100', occurrenceId: 'o-1', quantity: '1', shipping: '121' }]),
+  );
+  const result = encodeResult(composeResult(decision));
+  const [unit] = result.units;
+  const amount = { amount: '42.01', currency: 'CZK' };
+  const altered = {
+    ...result,
+    purchaseTaxTotal: amount,
+    units: [
+      {
+        ...unit,
+        publishedTaxAmount: amount,
+        shippingTax: { exact: exactDecimal('21'), published: { amount: '21.01', currency: 'CZK' } },
+        taxRoundingAdjustment: exactDecimal('0.01'),
+      },
+    ],
+  };
+  expect(() => decodeResult(altered)).not.toThrow();
+  expect(() =>
+    decodePublishedSuccess({ _tag: 'TAX_DETERMINED', decision: encodeTaxDecision(decision), result: altered }),
+  ).toThrow();
 });

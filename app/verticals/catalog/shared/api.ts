@@ -113,6 +113,7 @@ import { GovernVariantAxesRecoveryApi } from './apis/govern-variant-axes-recover
 import { GtinCurrentApi } from './apis/gtin-current.ts';
 import { GtinHistoryApi } from './apis/gtin-history.ts';
 import { GuestProductClassificationApi } from '@app/catalog-selection-contracts/guest-product-classification';
+import { HistoricalSelectionEquivalenceApi } from './apis/historical-selection-equivalence.ts';
 import { ImportSourceAssertionActionApi } from './apis/import-source-assertion-action.ts';
 import { ImportSourceAssertionRecoveryApi } from './apis/import-source-assertion-recovery.ts';
 import { ListingGroupsApi } from './apis/listing-groups.ts';
@@ -399,6 +400,7 @@ type CatalogApiGroups = GroupsOf<
   | typeof GtinHistoryApi
   | typeof CounterpartyClassificationFenceApi
   | typeof GuestProductClassificationApi
+  | typeof HistoricalSelectionEquivalenceApi
   | typeof ImportSourceAssertionActionApi
   | typeof ImportSourceAssertionRecoveryApi
   | typeof ListProductCategoriesApi
@@ -658,6 +660,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(GtinCurrentApi)
   .addHttpApi(GtinHistoryApi)
   .addHttpApi(GuestProductClassificationApi)
+  .addHttpApi(HistoricalSelectionEquivalenceApi)
   .addHttpApi(ImportSourceAssertionActionApi)
   .addHttpApi(ImportSourceAssertionRecoveryApi)
   .addHttpApi(ListingGroupsApi)
@@ -1444,6 +1447,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: 'product',
     permission: 'commerce.catalog.read.guest-product-classification',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.historical-selection-equivalence': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.historical-selection-equivalence',
     scope: 'tenant',
     version: '1',
   },
@@ -3065,6 +3076,7 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.gtin-history',
     'commerce.catalog.read.counterparty-classification-fence',
     'commerce.catalog.read.guest-product-classification',
+    'commerce.catalog.read.historical-selection-equivalence',
     'commerce.catalog.read.media',
     'commerce.catalog.read.manufacturer-relation-current',
     'commerce.catalog.read.manufacturer-relation-history',

@@ -8,7 +8,8 @@ Effect.match({ [key]: () => 'not a failure callback', onFailure: (error: unknown
 const overrides = {catch: (error: unknown) => error};
 Effect.try({catch: () => 'overwritten', try: () => 1, ...overrides});
 declare const computed: string;
-Effect.try({catch: () => 'possibly overwritten', try: () => 1, [computed]: overrides.catch});
+const computedOptions = {catch: () => 'possibly overwritten', try: () => 1, [computed]: overrides.catch};
+Effect.try(computedOptions);
 Effect.try({try: () => 1, get catch() { return overrides.catch; }});
 const mutableOptions = { try: () => 1, catch: () => 'initial' };
 mutableOptions.catch = ((error: unknown) => error) as () => string;

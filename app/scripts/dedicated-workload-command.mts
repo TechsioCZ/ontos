@@ -15,7 +15,7 @@ import { ApplicationCompositionAuthorityAdminDatabaseLive } from './application-
 import { StorefrontClientCore, StorefrontClientCoreLive } from './storefront-client-core.mts';
 import { StorefrontClientCommandError } from './storefront-client-error.mts';
 import { RevokeArgumentsSchema } from './storefront-client.mts';
-import { listed, operatorRegistryContext, sayWhy } from './storefront-operator.mts';
+import { listed, operatorGatewayContext, sayWhy } from './storefront-operator.mts';
 
 /*
  * The `register` and `revoke` of an operator command that gives one machine Principal its one dedicated workload. The
@@ -69,10 +69,14 @@ export const decodeDedicatedArguments = (flags: DedicatedFlags) =>
 export const changeDedicatedWorkload = Effect.fn('DedicatedWorkloadCommand.change')(function* change(
   input: typeof DedicatedArgumentsSchema.Type,
   action: { readonly action: 'register'; readonly rebindRevoked: boolean } | { readonly action: 'revoke' },
+  operatorAudience?: 'shell-super-app',
 ) {
   const core = yield* DedicatedWorkloadCore;
   const { activeCompositionRevision } = yield* StorefrontClientCore;
-  const { operatorPrincipalId } = yield* operatorRegistryContext({ ...input, activeCompositionRevision });
+  const { operatorPrincipalId } = yield* operatorGatewayContext(
+    { ...input, activeCompositionRevision },
+    operatorAudience,
+  );
   const receipt = yield* core.change({
     ...action,
     operator: operatorPrincipalId,
@@ -90,6 +94,7 @@ export const changeDedicatedWorkload = Effect.fn('DedicatedWorkloadCommand.chang
 interface DedicatedWorkloadCommand {
   readonly change: ChangeEnrollment;
   readonly name: string;
+  readonly operatorAudience?: 'shell-super-app';
   readonly registerDescription: string;
   readonly revokeDescription: string;
 }
@@ -97,6 +102,7 @@ interface DedicatedWorkloadCommand {
 export const dedicatedWorkloadCommand = ({
   change,
   name,
+  operatorAudience,
   registerDescription,
   revokeDescription,
 }: DedicatedWorkloadCommand) => {
@@ -128,13 +134,15 @@ export const dedicatedWorkloadCommand = ({
     },
     ({ rebindRevoked, ...identity }) =>
       decodeDedicatedArguments(identity).pipe(
-        Effect.flatMap((input) => changeDedicatedWorkload(input, { action: 'register', rebindRevoked })),
+        Effect.flatMap((input) =>
+          changeDedicatedWorkload(input, { action: 'register', rebindRevoked }, operatorAudience),
+        ),
         sayWhy,
       ),
   ).pipe(Command.withDescription(registerDescription), Command.provide(commandServices));
   const revokeCommand = Command.make('revoke', flags, (identity) =>
     decodeDedicatedArguments(identity).pipe(
-      Effect.flatMap((input) => changeDedicatedWorkload(input, { action: 'revoke' })),
+      Effect.flatMap((input) => changeDedicatedWorkload(input, { action: 'revoke' }, operatorAudience)),
       sayWhy,
     ),
   ).pipe(Command.withDescription(revokeDescription), Command.provide(commandServices));

@@ -505,7 +505,7 @@ const failureTagOf = <Failure>(exit: Exit.Exit<unknown, Failure>): string | unde
   if (!Exit.isFailure(exit)) {
     return undefined;
   }
-  const failure = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
+  const failure = exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined);
   return Predicate.hasProperty(failure, '_tag') && Predicate.isString(failure._tag) ? failure._tag : undefined;
 };
 
@@ -678,7 +678,7 @@ it.layer(Layer.merge(NodeCrypto.layer, Layer.succeed(MediaRestoreHold, releasedM
       /** The constraint that refused the delete; a delete that succeeds fails the test here. */
       const refusedBy = deleteAsset.pipe(
         Effect.flip,
-        Effect.map((failure) => Option.getOrUndefined(findPostgresFailure(failure))?.constraint),
+        Effect.map((failure) => failure.pipe(findPostgresFailure, Option.getOrUndefined)?.constraint),
       );
 
       expect(yield* refusedBy).toBe('core_media_links_tenant_asset_fk');
@@ -925,7 +925,7 @@ it.layer(Layer.merge(NodeCrypto.layer, Layer.succeed(MediaRestoreHold, releasedM
     "keeps one ref's provider outage its own answer: not available, not absent, and no other ref is changed",
     () =>
       Effect.gen(function* oneOutage() {
-        const harness = yield* openHarness();
+        const harness = yield* openHarness({ versionRefs: true });
         const world = yield* makeWorld(harness.admin, harness.database.executor);
         const outage = yield* uploadFlow(harness, world, world.human, bytesOf('first of two'), { key: 'cur-a' });
         const healthy = yield* uploadFlow(harness, world, world.human, bytesOf('second of two'), { key: 'cur-b' });

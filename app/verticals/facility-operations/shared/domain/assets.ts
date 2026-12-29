@@ -176,9 +176,9 @@ export const AssetSchema = Schema.Struct({
   /** Last confirmed current value (S02-02); history in `events` (value_change). */
   currentValueDate: Schema.optionalKey(IsoDateSchema),
   currentValueMinor: Schema.optionalKey(MinorAmountSchema),
-  depreciationPlans: Schema.optionalKey(Schema.Array(DepreciationPlanSchema)),
+  depreciationPlans: DepreciationPlanSchema.pipe(Schema.Array, Schema.optionalKey),
   disposal: Schema.optionalKey(DisposalSchema),
-  events: Schema.optionalKey(Schema.Array(AssetEventSchema)),
+  events: AssetEventSchema.pipe(Schema.Array, Schema.optionalKey),
   id: AssetIdSchema,
   inventoryNumber: TextSchema(64),
   kind: Schema.optionalKey(AssetKindSchema),
@@ -190,7 +190,7 @@ export const AssetSchema = Schema.Struct({
   propertyId: Schema.optionalKey(TextSchema(300)),
   responsible: Schema.optionalKey(TextSchema(200)),
   serialNumber: Schema.optionalKey(TextSchema(120)),
-  services: Schema.optionalKey(Schema.Array(ServiceRecordSchema)),
+  services: ServiceRecordSchema.pipe(Schema.Array, Schema.optionalKey),
   status: Schema.optionalKey(AssetStatusSchema),
 });
 export type Asset = typeof AssetSchema.Type;
@@ -292,9 +292,9 @@ export const investmentDifference = (investment: Investment): number | undefined
 
 export const AssetsStateSchema = Schema.Struct({
   assets: Schema.Array(AssetSchema),
-  inventories: Schema.optionalKey(Schema.Array(InventorySchema)),
-  investments: Schema.optionalKey(Schema.Array(InvestmentSchema)),
-  templates: Schema.optionalKey(Schema.Array(DepreciationTemplateSchema)),
+  inventories: InventorySchema.pipe(Schema.Array, Schema.optionalKey),
+  investments: InvestmentSchema.pipe(Schema.Array, Schema.optionalKey),
+  templates: DepreciationTemplateSchema.pipe(Schema.Array, Schema.optionalKey),
 });
 export type AssetsState = typeof AssetsStateSchema.Type;
 export type AssetsStateEncoded = typeof AssetsStateSchema.Encoded;

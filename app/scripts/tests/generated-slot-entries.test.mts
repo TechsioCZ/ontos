@@ -19,7 +19,7 @@ it('fluent slots split only outer calls, retaining nested multiline fluent chain
 
 it('slot delimiters inside strings and comments do not terminate entries', () => {
   const first = "first: { value: 'a,;.[({', /* ; } ] ) */ nested: [1, 2] },";
-  const second = 'second: call(`comma, semicolon;`, "escaped\\\";"),';
+  const second = 'second: call(`comma, semicolon;`, "escaped\\";"),';
   expect(readEntries(`${first}\n${second}`)).toEqual([first, second]);
 });
 

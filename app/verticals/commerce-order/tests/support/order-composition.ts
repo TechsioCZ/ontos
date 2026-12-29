@@ -1,12 +1,21 @@
 import { HttpApi } from 'effect/http-api';
 import { Hex } from 'effect/encoding';
 import { commerceOrderManifest } from '../../vertical.manifest.ts';
-import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+import {
+  DirectSubmissionApi,
+  directSubmissionOperation,
+} from '@app/commerce-cart-finalization-contracts/direct-submission';
+import {
+  makeApplicationCompositionSnapshotFixture,
+  makeModuleContractFixture,
+} from '@app/core-runtime/testing/module-contract';
 import { Digest } from 'effect/crypto';
 import { commerceOrderRegistration } from '../../vertical.registration.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import {
-  canonicalizeApplicationComposition,
+  applicationCompositionContentRevision,
+  defineTenantModuleEntrypoint,
+  ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
   canonicalOntosPublicApiKey,
   extractVerticalRuntimeSafeDescriptors,
   OntosModuleDeploymentContractSchema,
@@ -35,10 +44,37 @@ const compareOperationKeys = (left: string, right: string): -1 | 0 | 1 => {
   return 0;
 };
 
+const cartAppId = 'commerce-cart';
+const cartContract = () => {
+  const { entrypointKey, moduleId, schemaVersion } = directSubmissionOperation.provider;
+  const base = makeModuleContractFixture({ appId: cartAppId, buildMarker: ultramodernApiMarker.buildMarker, moduleId });
+  const apiKey = canonicalOntosPublicApiKey(moduleId, 'direct-submission');
+  const group = DirectSubmissionApi.groups.directSubmission;
+  const operationKey = `${group.identifier}.${group.endpoints.execute.identifier}`;
+  const entrypoint = defineTenantModuleEntrypoint({
+    access: directSubmissionOperation.kind,
+    authorization: { kind: 'protected' },
+    entrypointKey,
+    moduleKey: moduleId,
+    role: 'api',
+  });
+  return Schema.decodeUnknownEffect(OntosModuleDeploymentContractSchema)({
+    ...base,
+    manifest: {
+      ...base.manifest,
+      publicSurface: {
+        ...base.manifest.publicSurface,
+        api: [{ key: apiKey, operationKeys: [operationKey] }],
+        operationContracts: [{ apiKey, entrypoint, operationKey, schemaVersion }],
+      },
+    },
+  });
+};
+
 /** Full controlled SOURCE owner metadata, independent of any packaged receiver claim. */
 export const makeOrderSnapshot = Effect.fn('OrderFinalizationDrainTests.sourceSnapshot')(function* sourceSnapshot() {
   const snapshot = yield* makeApplicationCompositionSnapshotFixture(
-    [ultramodernApiMarker.appId],
+    [cartAppId, ultramodernApiMarker.appId],
     ultramodernApiMarker.buildMarker,
   );
   const owner = yield* Effect.try({
@@ -82,6 +118,7 @@ export const makeOrderSnapshot = Effect.fn('OrderFinalizationDrainTests.sourceSn
   const authoredManifest = {
     activation: manifest.activation,
     module: manifest.module,
+    originatorActions: manifest.originatorActions,
     publicSurface: {
       actions: owner.actions,
       api: apis,
@@ -98,7 +135,7 @@ export const makeOrderSnapshot = Effect.fn('OrderFinalizationDrainTests.sourceSn
   if (owner.requirements !== undefined) {
     Object.assign(authoredManifest, { requirements: owner.requirements });
   }
-  const contract = yield* Schema.decodeUnknownEffect(OntosModuleDeploymentContractSchema, {
+  const order = yield* Schema.decodeUnknownEffect(OntosModuleDeploymentContractSchema, {
     onExcessProperty: 'error',
   })({
     deployment: { appId: ultramodernApiMarker.appId, buildMarker: ultramodernApiMarker.buildMarker },
@@ -106,31 +143,45 @@ export const makeOrderSnapshot = Effect.fn('OrderFinalizationDrainTests.sourceSn
     runtime: { outboxSubscriptions: owner.outboxSubscriptions },
     schemaVersion: '2',
   });
-  const contractDocument = yield* Schema.encodeEffect(Schema.fromJsonString(OntosModuleDeploymentContractSchema))(
-    contract,
-  );
-  const sha256 = yield* metadataDigest(contractDocument);
-  const composition = {
-    ...snapshot.composition,
-    modules: snapshot.composition.modules.map((module) => ({
+  const cart = yield* cartContract();
+  const project = Effect.fnUntraced(function* project(module: (typeof snapshot.composition.modules)[number]) {
+    const contract = module.deployment.appId === cartAppId ? cart : order;
+    const {
+      module: { id },
+      publicSurface,
+      requirements,
+    } = contract.manifest;
+    const contractDocument = yield* Schema.encodeEffect(Schema.fromJsonString(OntosModuleDeploymentContractSchema))(
+      contract,
+    );
+    const sha256 = yield* metadataDigest(contractDocument);
+    return {
       ...module,
-      allowedContributions: Object.values(owner.shellContributions).flatMap((items) =>
+      allowedContributions: Object.values(publicSurface.shellContributions).flatMap((items) =>
         items.map(({ contributionKey }) => contributionKey),
       ),
       contract: { ...module.contract, sha256 },
       contractDocument,
       dependencies: EffectArray.sort(
-        (owner.requirements?.intrinsic ?? []).map(({ moduleId }) => moduleId),
+        (requirements?.intrinsic ?? []).map(({ moduleId }) => moduleId),
         compareOperationKeys,
       ),
       deployment: contract.deployment,
-      moduleId: contract.manifest.module.id,
-      publicContract: { id: contract.manifest.module.id, sha256, version: contract.schemaVersion },
-      requiredCoreCapabilities: owner.requirements?.coreCapabilities ?? [],
-    })),
-    revision: '0'.repeat(64),
+      moduleId: id,
+      publicContract: { id, sha256, version: contract.schemaVersion },
+      requiredCoreCapabilities: requirements?.coreCapabilities ?? [],
+    };
+  });
+  const modules = yield* Effect.all(snapshot.composition.modules.map((module) => project(module)));
+  const composition = {
+    ...snapshot.composition,
+    modules,
+    shell: {
+      ...snapshot.composition.shell,
+      coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
+    },
   };
-  const revision = yield* metadataDigest(canonicalizeApplicationComposition(composition));
+  const revision = yield* applicationCompositionContentRevision(composition);
   return yield* validateActiveApplicationCompositionSnapshot({
     ...snapshot,
     composition: { ...composition, revision },

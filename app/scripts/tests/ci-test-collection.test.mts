@@ -17,11 +17,12 @@ import { isDeepStrictEqual } from 'node:util';
 import { Match, Predicate, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { parseSync, Visitor } from 'oxc-parser';
-import type { Expression, ObjectExpression } from 'oxc-parser';
+import type { Expression, Node, ObjectExpression } from 'oxc-parser';
 import { parse, stringify } from 'yaml';
 
 import { parseCiMatrices } from '../ci/ci-matrices.mts';
 import { isNativeScriptTest } from '../../tools/oxlint/effect-native/shared/native-script-test-filenames.ts';
+import { demoRelayExceptions, recordIntegrationLaunches } from './support/integration-launches.mts';
 
 /**
  * What this guard is for: a test file that no CI job collects, the accident that once left 84 files unrun. It reads the
@@ -35,6 +36,16 @@ const read = (file: string) => readFileSync(path.join(app, file), 'utf-8');
 const packageManifest = 'package.json';
 const matrixFile = 'scripts/ci-matrices.json';
 const shellShardPrefix = './apps/shell-super-app#';
+const cartWorlds = [
+  'cart-price-confirmation-guest',
+  'cart-pricing-journeys-guest',
+  'cart-pricing-journeys-lines',
+  'cart-resilience-owner-faults',
+  'commerce-storefront-cart-browser',
+  'commerce-storefront-cart-permissions-browser',
+  'commerce-storefront-cart-recovery-browser',
+  'commerce-storefront-cart-signin-browser',
+].map((name) => ({ file: `tests/integration/${name}.test.ts`, task: `whole:shell-${name}` }));
 const integrationExecutorFile = 'scripts/ci/run-integration-suites.sh';
 const poolMaxWorkersOption = '--pool.maxWorkers';
 const workflowFile = '../.github/workflows/ultramodern-workspace-gates.yml';
@@ -199,7 +210,7 @@ const gateConfig = '$PWD/scripts/ci/gate.mts';
 const absoluteWeightedShardScript = `$PWD/${weightedShardScript}`;
 
 const contractGenerators = new Set(
-  ['pricing', 'promotion', 'communications', 'privacy', 'content', 'channel-publication'].map(
+  ['pricing', 'promotion', 'communications', 'privacy', 'content', 'channel-publication', 'commerce-cart'].map(
     (vertical) => `../../scripts/generate-ontos-module-contract.mts --vertical ${vertical} --target dist`,
   ),
 );
@@ -293,7 +304,7 @@ const manual = new Map([
   ]),
   [
     'scripts/integration/support/channel-publication-deployment.spec.mts',
-    'Support world of channel-publication-owner-admission.test.mts; it declares no test of its own, but its default node:path import keeps the census from crediting it as a supporting module.',
+    'Support world of channel-publication-owner-admission.test.mts; it declares no test of its own and its host is not collected on demo trunk.',
   ],
   [
     'apps/shell-super-app/tests/integration/commerce-storefront-price.test.ts',
@@ -311,14 +322,8 @@ const manual = new Map([
     'scripts/integration/commerce-search-discovery.test.mts',
     'demo trunk only: H1–H6 is no hang, every scenario completes, but the journey needs more than its 600 s on this trunk (run 50575512579: owners up in 35 s, H1–H2 4 m 15 s, H3 to G2 2 m 11 s, G2 to I1 1 m 39 s, timed out inside G5 with E3 and G4 still ahead); put back by the repair "D26 trunk repair R" (#1599)',
   ],
-  ...[
-    'commerce-storefront-invitations',
-    'commerce-storefront-invitation-chain',
-    'commerce-storefront-invitation-claim-recovery',
-    'commerce-storefront-payment-terms',
-    'commerce-storefront-consent',
-  ].map((name): [string, string] => [
-    `apps/shell-super-app/tests/integration/${name}.test.ts`,
+  ...demoRelayExceptions.map((file): [string, string] => [
+    `apps/shell-super-app/${file}`,
     'demo trunk only: the Shell refuses to relay a signed-in storefront customer between modules (subject_authentication_unavailable); put back by the repair "D26 trunk repair R" (#1599)',
   ]),
   ...['first-html-js-off', 'own-bff-js-on', 'untrusted-text-js-on', 'variant-states-js-on'].map(
@@ -327,10 +332,6 @@ const manual = new Map([
       'Composed browser row the D25 storefront acceptance (whole:storefront-acceptance) starts itself through playwright-storefront-composed.config.mts over the deployments it built; not a suite of its own.',
     ],
   ),
-  ...['product-page', 'real-server'].map((name): [string, string] => [
-    `apps/storefront-reference/tests/served/${name}.test.ts`,
-    "Run by @app/storefront-reference's own build (test:served against the packaged server) in the build shard that lists it under storefronts; the census does not model build shards.",
-  ]),
   [
     'apps/shell-super-app/tests/integration/person-invitation-runtime.test.ts',
     'Operator acceptance requires a people_model_scratch database, Mailpit, and local SpiceDB.',
@@ -538,57 +539,27 @@ printf '%s\\0' "$2" >> launches`,
   }
 };
 
-// Let Bash select the runner and expand its arguments. Only the launchers are available on PATH;
-// a missing launch, a second launch or a swallowed runner failure must not earn collection credit.
-const integrationCommands = (executor: string, tasks: readonly string[]) => {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'ontos-executor-'));
-  try {
-    const script = path.join(root, 'executor.sh');
-    const output = path.join(root, 'argv');
-    writeFileSync(script, executor);
-    symlinkSync('/bin/bash', path.join(root, 'bash'));
-    const stub = (name: string, body: string) =>
-      writeFileSync(path.join(root, name), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o755 });
-    stub('mise', `printf '%s\\0' "$@" >> "$OUTPUT"\nexit 17`);
-    stub('setsid', 'exec "$@"');
-    stub(
-      'timeout',
-      `while [[ "$1" == --foreground || "$1" =~ ^--kill-after=[0-9]+s$ ]]; do shift; done
-[[ "$1" =~ ^[0-9]+[sm]$ ]] || exit 2
-printf '%s' "$1" > "$OUTPUT.duration"
-shift
-exec "$@"`,
-    );
-    return tasks.map((task) => {
-      writeFileSync(output, '');
-      writeFileSync(`${output}.duration`, '');
-      const result = spawnSync('/bin/bash', [script, '--task', task], {
-        cwd: root,
-        env: { ONTOS_CI_WORKER_SLOT: '0', OUTPUT: output, PATH: root },
-        timeout: 5000,
-      });
-      const tokens = readFileSync(output, 'utf-8').split('\0').slice(0, -1);
-      const launches = tokens.filter((token) => token === 'pnpm').length;
-      if (launches !== 1) {
-        rejectCollection(runnerCount, { launches, status: result.status, task });
-      }
-      expect(tokens.slice(0, 3), task).toEqual(['exec', '--', 'pnpm']);
-      if (result.status !== 17) {
-        rejectCollection('runner-status', { status: result.status, stderr: String(result.stderr), task });
-      }
-      if (
-        task.startsWith(shellShardPrefix) ||
-        task === 'whole:shell-agent-entities-replay' ||
-        task === 'whole:reviewed-people-apply'
-      ) {
-        expect(readFileSync(`${output}.duration`, 'utf-8'), task).toBe('12m');
-      }
-      return tokens.slice(2);
-    });
-  } finally {
-    rmSync(root, { force: true, recursive: true });
-  }
-};
+// A missing launch, a second launch or a swallowed runner failure must not earn collection credit.
+const integrationCommands = (executor: string, tasks: readonly string[]) =>
+  recordIntegrationLaunches(executor, tasks).map(({ duration, status, stderr, task, tokens }) => {
+    const launches = tokens.filter((token) => token === 'pnpm').length;
+    if (launches !== 1) {
+      rejectCollection(runnerCount, { launches, status, task });
+    }
+    expect(tokens.slice(0, 3), task).toEqual(['exec', '--', 'pnpm']);
+    if (status !== 17) {
+      rejectCollection('runner-status', { status, stderr, task });
+    }
+    if (
+      task.startsWith(shellShardPrefix) ||
+      cartWorlds.some((world) => world.task === task) ||
+      task === 'whole:shell-agent-entities-replay' ||
+      task === 'whole:reviewed-people-apply'
+    ) {
+      expect(duration, task).toBe('12m');
+    }
+    return tokens.slice(2);
+  });
 
 const dependencies = Schema.optionalKey(Schema.Record(Schema.String, Schema.String));
 const PackageSchema = Schema.Struct({
@@ -685,7 +656,9 @@ const stepEnabled = (step: WorkflowStep, allowed: readonly string[] = []) => {
 const ciPlanReady = "!cancelled() && needs.ci-plan.result == 'success'";
 const nodeBuildReady = " && needs.node-artifact-build.result == 'success'";
 const expectedGate = (job: string) => ` && fromJSON(needs.ci-plan.outputs.expected)['${job}'] == 'success'`;
+const artifactBuild = 'node-artifact-build';
 const jobConditions = new Map([
+  [artifactBuild, ciPlanReady + expectedGate(artifactBuild)],
   [sourceJob, ciPlanReady + expectedGate(sourceJob)],
   [unitJob, ciPlanReady + expectedGate(unitJob)],
   [artifactUnitJob, ciPlanReady + nodeBuildReady + expectedGate(artifactUnitJob)],
@@ -742,6 +715,7 @@ const unwrapCommand = (input: readonly string[]) => {
 // These exact package scripts are the only AND lists in the credited call graph today. They have a known
 // generator/typecheck prerequisite and a required-success RHS; a successful CI job therefore executed both.
 const understoodAndLists = new Set([
+  'node ../../scripts/generate-ontos-module-contract.mts --vertical commerce-cart --target dist && rstest --project integration',
   'node ../../scripts/generate-ontos-module-contract.mts --vertical communications --target dist && node ../../scripts/generate-ontos-module-contract.mts --vertical privacy --target dist && rstest --project integration',
   'node ../../scripts/generate-ontos-module-contract.mts --vertical promotion --target dist && node ../../scripts/generate-ontos-module-contract.mts --vertical pricing --target dist && rstest --project integration',
   'node ../../scripts/generate-ontos-module-contract.mts --vertical content --target dist && rstest --project integration',
@@ -1251,11 +1225,12 @@ const browserInvocation = (input: readonly string[], directory: string, packages
     ? { root, ...playwrightArguments(tokens.slice(2)) }
     : null;
 };
-const collectPlaywright = (invocation: NonNullable<ReturnType<typeof browserInvocation>>, inputs: BrowserInputs) => {
+type BrowserInvocation = NonNullable<ReturnType<typeof browserInvocation>>;
+const playwrightFiles = (
+  invocation: Omit<BrowserInvocation, 'nameFiltered'>,
+  inputs: Pick<BrowserInputs, 'read' | 'tests' | 'appRoot'>,
+) => {
   const { config, filters, names, root } = invocation;
-  if (invocation.nameFiltered) {
-    return [];
-  }
   const configFile = path.posix.join(root, config);
   const projects = playwrightProjects(configFile, inputs.read(configFile));
   for (const name of names) {
@@ -1281,6 +1256,274 @@ const collectPlaywright = (invocation: NonNullable<ReturnType<typeof browserInvo
       });
     });
 };
+const collectPlaywright = (invocation: BrowserInvocation, inputs: BrowserInputs) =>
+  invocation.nameFiltered ? [] : playwrightFiles(invocation, inputs);
+
+// This is a file census. A nested, title-filtered run needs a concrete test registration in that
+// file and a matching journey call, not merely a config whose testDir contains the file.
+const cartRoot = 'apps/shell-super-app';
+const cartConfig = 'playwright-cart-browser.config.mts';
+const cartHost = (suffix: string) => `${cartRoot}/tests/integration/commerce-storefront-cart-${suffix}.test.ts`;
+const cartSupport = (name: string) => `${cartRoot}/tests/support/storefront-acceptance/cart/browser-${name}.ts`;
+const cartSpec = (name: string) => `${cartRoot}/tests/cart-browser/cart-${name}.spec.ts`;
+const sourceCall = (text: string, node: Node | null | undefined, target: string) =>
+  node?.type === 'CallExpression' && !node.optional && text.slice(node.callee.start, node.callee.end) === target
+    ? node
+    : undefined;
+const yieldedCalls = (generator: Node | undefined) => {
+  if (generator?.type !== 'FunctionExpression' || !generator.generator || generator.body === null) {
+    return [];
+  }
+  return generator.body.body
+    .flatMap((step) => (step.type === 'VariableDeclaration' && step.kind === 'const' ? step.declarations : []))
+    .flatMap(({ init }) =>
+      init?.type === 'YieldExpression' && init.delegate && init.argument?.type === 'CallExpression'
+        ? [init.argument]
+        : [],
+    );
+};
+// runCommand is cold. Count only the command bound to the execution passed to the yielded receipt.
+const cartCommand = (text: string, init: Node | null | undefined) => {
+  // The sign-in launcher records its budget in a finalizer around the same command.
+  const command =
+    init?.type === 'CallExpression' &&
+    !init.optional &&
+    init.callee.type === 'MemberExpression' &&
+    !init.callee.computed &&
+    init.callee.property.name === 'pipe' &&
+    init.arguments.length === 1 &&
+    sourceCall(text, init.arguments[0], 'Effect.ensuring') !== undefined
+      ? init.callee.object
+      : init;
+  return sourceCall(text, command, 'runCommand');
+};
+const cartSource = (file: string, readInput: typeof read) => {
+  const text = readInput(file);
+  const source = parseSync(file, text);
+  expect(source.errors, file).toEqual([]);
+  const calls = new Set<string>();
+  const launches = new Map<string, string>();
+  let runsExecution = false;
+  new Visitor({
+    BlockStatement({ body }) {
+      const binding = body.at(-2);
+      const result = body.at(-1);
+      if (
+        binding?.type !== 'VariableDeclaration' ||
+        binding.kind !== 'const' ||
+        binding.declarations.length !== 1 ||
+        result?.type !== 'ReturnStatement' ||
+        result.argument?.type !== 'YieldExpression' ||
+        !result.argument.delegate
+      ) {
+        return;
+      }
+      const [declaration] = binding.declarations;
+      const receipt = sourceCall(text, result.argument.argument, 'factsOfRun');
+      if (declaration?.id.type !== 'Identifier' || declaration.id.name !== 'execution' || !receipt) {
+        return;
+      }
+      const command = cartCommand(text, declaration.init);
+      if (command) {
+        launches.set(text.slice(receipt.start, receipt.end), text.slice(command.start, command.end));
+      }
+    },
+    CallExpression(node) {
+      calls.add(text.slice(node.start, node.end));
+    },
+    FunctionExpression(node) {
+      if (node.id?.name === 'factsOfRun') {
+        const execution = node.params.at(2);
+        runsExecution =
+          execution?.type === 'Identifier' &&
+          execution.name === 'execution' &&
+          yieldedCalls(node).some((call) => sourceCall(text, call, 'execution.pipe') !== undefined);
+      }
+    },
+  }).visit(source.program);
+  let code = text;
+  for (const comment of source.comments.toReversed()) {
+    code = code.slice(0, comment.start) + code.slice(comment.end);
+  }
+  return { calls, code, launches, runsExecution };
+};
+const marketJourneys = 'journeys-market';
+const buyerJourneys = 'journeys-buyer';
+const promotionJourneys = 'journeys-i3';
+const cartRunner = (name: string, readInput: typeof read) => {
+  const runner = cartSource(cartSupport(name), readInput);
+  const { code, launches } = runner;
+  const market = name === marketJourneys;
+  const buyer = name === buyerJourneys;
+  const args = market
+    ? "['test', '--config', 'playwright-cart-browser.config.mts', '--grep', String.raw`(^|\\s)market\\.choice$`]"
+    : `['test', '--config', CONFIG, '--grep', pattern${buyer ? ", 'cart-journeys-buyer.spec.ts'" : ''}]`;
+  const directory = market ? `'${cartRoot}'` : 'SHELL_DIRECTORY';
+  const receipt = `factsOfRun(directory, ${market ? "'market.choice'" : 'id'}, execution)`;
+  const call = launches.get(receipt);
+  return (
+    (name === 'spec' ? runner : cartSource(cartSupport('spec'), readInput)).runsExecution &&
+    call !== undefined &&
+    (market ||
+      (code.includes(`const CONFIG = '${cartConfig}';`) &&
+        code.includes(`const SHELL_DIRECTORY = '${cartRoot}';`) &&
+        code.includes(
+          "const pattern = [String.raw`(^|\\s)`, id.replaceAll(/[.-]/gu, String.raw`\\$&`), '$'].join('');",
+        ))) &&
+    call.includes(`args: ${args},`) &&
+    call.includes(`directory: path.join(appDirectory, ${directory}),`) &&
+    call.includes("executable: './node_modules/.bin/playwright',")
+  );
+};
+const usesSharedCartRunner = ({ calls, code }: ReturnType<typeof cartSource>) =>
+  code.includes("import { runBrowserSpec } from './browser-spec.ts';") &&
+  code.includes('const run = (id: string) => runBrowserSpec(bw, directory, id);') &&
+  calls.has('runBrowserSpec(bw, directory, id)');
+const collectSharedCartJourneys = (
+  host: (suffix: string, module: string, call: string) => boolean,
+  support: (name: string) => ReturnType<typeof cartSource>,
+  dispatch: (name: string, runner: string, title: string) => void,
+) => {
+  const promotion = host('w68-browser', 'journeys', "runJourneys(browserWorld, session, 'w68')");
+  const buyer = host('buyer-browser', 'journeys', "runJourneys(withBuyer, yield* signIn(world), 'buyer')");
+  if (!promotion && !buyer) {
+    return;
+  }
+  const journeys = support('journeys');
+  if (
+    buyer &&
+    journeys.calls.has('buyerJourneys({ bw, directory, journey })') &&
+    journeys.code.includes("from './browser-journeys-buyer.ts'")
+  ) {
+    const b2b = support(buyerJourneys);
+    if (
+      b2b.calls.has("run('buyer.path')") &&
+      b2b.code.includes('const run = (id: string) => buyerSpec(bw, directory, id);')
+    ) {
+      dispatch(buyerJourneys, buyerJourneys, 'buyer.path');
+    }
+  }
+  if (
+    promotion &&
+    usesSharedCartRunner(journeys) &&
+    journeys.code.includes("from './browser-journeys-i3.ts'") &&
+    journeys.code.includes('const guestI3 = { bw, directory, journey, run };') &&
+    journeys.calls.has('guestVoucherJourney(guestI3)') &&
+    support(promotionJourneys).calls.has("context.run('voucher.code')")
+  ) {
+    dispatch(promotionJourneys, 'spec', 'voucher.code');
+  }
+};
+const cartDeploymentRuns = (setup: ReturnType<typeof cartSource>, driver: string, module: string) =>
+  setup.code.includes(`from './storefront-acceptance/cart/browser-${module}.ts'`) &&
+  setup.calls.has(driver) &&
+  setup.code.includes(`yield* ${driver}`) &&
+  [...setup.calls].some((call) => call.startsWith('it.layer(accessAdminTemplateLayer,')) &&
+  [...setup.calls].some((call) => call.startsWith('suite.effect(') && call.includes('() => journeyRun'));
+
+// Two pairs of deployments share setup, not the journeys they drive. Trace each collected entry through
+// the suite registration and its world to a concrete Playwright title in that lane.
+const collectCartLanes = (
+  collected: ReadonlySet<string>,
+  readInput: typeof read,
+  dispatch: (name: string, runner: string, title: string) => void,
+) => {
+  for (const [suffix, lane, title, id] of [
+    ['browser', 'base', 'i1.browse', 'i1.browse'],
+    ['recovery-browser', 'recovery', 'lost-reply', 'i4.lost-reply'],
+    ['signin-browser', 'sessions', 'signin.lifecycle', 'i2.signin.lifecycle'],
+    ['permissions-browser', 'permissions', 'retail.lost-reply-revoked', 'i2.signin.revoked-write-reply'],
+  ] as const) {
+    const file = cartHost(suffix);
+    if (!collected.has(file)) {
+      continue;
+    }
+    const signin = lane === 'sessions' || lane === 'permissions';
+    const module = signin ? 'signin' : 'journeys';
+    const register = signin ? 'cartSignInSuite' : 'cartBrowserSuite';
+    const suite = `commerce-storefront-cart-${signin ? 'signin' : 'browser'}-suite.ts`;
+    const driver = signin ? 'runSignInJourneys(bw, kit, lane)' : 'runJourneys(browserWorld, session, lane)';
+    const entry = cartSource(file, readInput);
+    const setup = cartSource(`${cartRoot}/tests/support/${suite}`, readInput);
+    const runner = cartSource(cartSupport(module), readInput);
+    if (
+      entry.code.includes(`from '../support/${suite}'`) &&
+      [...entry.calls].some(
+        (call) => call.replaceAll(/\s+/gu, '').startsWith(`${register}('${lane}',`) && call.includes(`'${id}'`),
+      ) &&
+      cartDeploymentRuns(setup, driver, module) &&
+      (signin ? runner.code.includes('const ctx: Context = { bw, kit, run };') : usesSharedCartRunner(runner)) &&
+      runner.calls.has(`${signin ? 'ctx.' : ''}run('${title}')`) &&
+      (lane === 'sessions'
+        ? runner.calls.has("journey('i2.signin.lifecycle', lifecycleJourney(ctx))")
+        : [...runner.calls].some((call) => call.startsWith('journey(') && call.includes(`'${id}'`)))
+    ) {
+      dispatch(module, signin ? module : 'spec', title);
+    }
+  }
+};
+const cartCollection = (inputs: Pick<BrowserInputs, 'appRoot' | 'tests' | 'read'>, collected: ReadonlySet<string>) => {
+  const files = playwrightFiles(
+    { config: cartConfig, filters: [], names: ['cart-javascript'], root: cartRoot },
+    inputs,
+  );
+  const result = new Set<string>();
+  const support = (name: string) => cartSource(cartSupport(name), inputs.read);
+  const host = (suffix: string, module: string, call: string) => {
+    const file = cartHost(suffix);
+    if (!collected.has(file)) {
+      return false;
+    }
+    const { calls, code } = cartSource(file, inputs.read);
+    return (
+      code.includes(`from '../support/storefront-acceptance/cart/browser-${module}.ts'`) &&
+      calls.has(call) &&
+      code.includes(`yield* ${call}`)
+    );
+  };
+  const dispatch = (name: string, runner: string, title: string) => {
+    const file = cartSpec(name);
+    if (
+      files.includes(file) &&
+      cartRunner(runner, inputs.read) &&
+      [...cartSource(file, inputs.read).calls].some((call) => call.startsWith(`test('${title}',`))
+    ) {
+      result.add(file);
+    }
+  };
+  if (
+    host('browser-market', marketJourneys, 'marketChoiceJourney(browserWorld)') &&
+    support(marketJourneys).code.includes('yield* runSpec(bw, deployment.port,')
+  ) {
+    dispatch('journey-market', marketJourneys, 'market.choice');
+  }
+  for (const [name, entry, title] of [
+    ['a11y', 'cartPagesAreAccessible(browserWorld)', 'a11y.states'],
+    ['concurrency', 'twoPagesChangeTheSameLine(browserWorld)', 'concurrent.pages'],
+    ['guest', 'run(browserWorld)', 'guest.same-key'],
+  ] as const) {
+    const module = `journeys-${name}`;
+    if (!host(`${name}-browser`, module, entry)) {
+      continue;
+    }
+    const journey = support(module);
+    const selected =
+      name !== 'guest' ||
+      (inputs.read(cartHost('guest-browser')).includes('of GUEST_JOURNEYS)') &&
+        journey.code.includes('run: sameKeyVisits'));
+    if (
+      selected &&
+      journey.code.includes("from './browser-spec.ts'") &&
+      journey.calls.has(`runBrowserSpec(bw, directory, '${title}')`)
+    ) {
+      dispatch(module, 'spec', title);
+    }
+  }
+  collectCartLanes(collected, inputs.read, dispatch);
+  collectSharedCartJourneys(host, support, dispatch);
+  return result;
+};
+
 const hasRunnerToken = (step: WorkflowInputStep, token: string) =>
   Schema.is(Schema.String)(step['run']) && step['run'].split(/\s+/u).includes(token);
 const browserRunners = new Set(['test:e2e', 'test:e2e:storefront', 'test:browser']);
@@ -1335,8 +1578,86 @@ const declaresTests = (text: string, file: string) => {
     statement.entries.some(
       (entry) =>
         !entry.isType &&
-        (entry.importName.name === null || ['it', 'test', 'describe'].includes(entry.importName.name ?? '')),
+        statement.moduleRequest.value !== 'node:path' &&
+        (entry.importName.name === null || ['it', 'test', 'describe'].includes(entry.importName.name)),
     ),
+  );
+};
+
+// The handoff test deliberately kills this worker, so it must run as a separate Node process.
+// A URL reference alone, an unexecuted command or a worker declaring a suite is not collection.
+const handoffHost = 'verticals/communications/tests/integration/provider-callback-handoff.test.ts';
+const handoffWorker = 'verticals/communications/tests/support/provider-handoff-worker.spec.ts';
+const importsBinding = (source: ReturnType<typeof parseSync>, provider: string, name: string) =>
+  source.module.staticImports.some(
+    (statement) =>
+      statement.moduleRequest.value === provider &&
+      statement.entries.some(
+        (entry) => !entry.isType && entry.importName.name === name && entry.localName.value === name,
+      ),
+  );
+const runsHandoffRestart = (host: string, statement: Node) => {
+  if (statement.type !== 'ExpressionStatement') {
+    return false;
+  }
+  const suite = sourceCall(host, statement.expression, 'describe')?.arguments[1];
+  if (suite?.type !== 'ArrowFunctionExpression' || suite.body.type !== 'BlockStatement') {
+    return false;
+  }
+  return suite.body.body.some((test) => {
+    if (test.type !== 'ExpressionStatement') {
+      return false;
+    }
+    const run = sourceCall(host, test.expression, 'it.live')?.arguments[1];
+    if (run?.type !== 'ArrowFunctionExpression') {
+      return false;
+    }
+    const scenario = sourceCall(host, run.body, 'scenario');
+    const program = sourceCall(host, scenario?.arguments[0], 'Effect.gen');
+    return (
+      yieldedCalls(program?.arguments[0]).filter(
+        (call) => host.slice(call.start, call.end) === 'workerStep(tenantId, intentId)',
+      ).length === 2
+    );
+  });
+};
+const spawnsHandoffWorker = (host: string, statement: Node) => {
+  if (statement.type !== 'VariableDeclaration' || statement.kind !== 'const') {
+    return false;
+  }
+  const step = statement.declarations.find(({ id }) => id.type === 'Identifier' && id.name === 'workerStep');
+  const helper = sourceCall(host, step?.init, 'Effect.fnUntraced');
+  const relative = path.posix.relative(path.posix.dirname(handoffHost), handoffWorker);
+  const invocation = `[fileURLToPath(new URL('${relative}', import.meta.url))]`;
+  return yieldedCalls(helper?.arguments[0]).some((call) => {
+    const [executable, args] = call.arguments;
+    return (
+      executable !== undefined &&
+      args !== undefined &&
+      sourceCall(host, call, 'ChildProcess.make') !== undefined &&
+      host.slice(executable.start, executable.end) === 'process.execPath' &&
+      host.slice(args.start, args.end) === invocation
+    );
+  });
+};
+const launchesHandoffWorker = (host: string, worker: string) => {
+  const source = parseSync(handoffHost, host);
+  const child = parseSync(handoffWorker, worker);
+  return (
+    source.errors.length === 0 &&
+    !declaresTests(worker, handoffWorker) &&
+    importsBinding(source, 'effect-rstest', 'describe') &&
+    importsBinding(source, 'effect-rstest', 'it') &&
+    importsBinding(source, 'effect', 'Effect') &&
+    importsBinding(source, 'effect/process', 'ChildProcess') &&
+    importsBinding(source, 'node:url', 'fileURLToPath') &&
+    importsBinding(child, '@effect/platform-node', 'NodeRuntime') &&
+    child.program.body.some(
+      (node) =>
+        node.type === 'ExpressionStatement' && sourceCall(worker, node.expression, 'NodeRuntime.runMain') !== undefined,
+    ) &&
+    source.program.body.some((statement) => runsHandoffRestart(host, statement)) &&
+    source.program.body.some((statement) => spawnsHandoffWorker(host, statement))
   );
 };
 
@@ -1347,6 +1668,13 @@ const missingExecutableTests = (
 ) => {
   // Supporting assertion modules are imports, not suites. A URL literal never grants an executable file credit.
   const supporting = new Set<string>();
+  if (
+    collected.has(handoffHost) &&
+    tests.includes(handoffWorker) &&
+    launchesHandoffWorker(readInput(handoffHost), readInput(handoffWorker))
+  ) {
+    supporting.add(handoffWorker);
+  }
   for (const file of collected) {
     const source = parseSync(file, readInput(file));
     for (const dependency of source.module.staticImports) {
@@ -1364,6 +1692,45 @@ const missingExecutableTests = (
     }
   }
   return tests.filter((file) => !collected.has(file) && !supporting.has(file));
+};
+
+const storefront = 'apps/storefront-reference';
+const servesReferenceStorefront = (workflow: Workflow, packages: BrowserInputs['packages']) => {
+  const build = workflow.jobs[artifactBuild];
+  const rows = build?.strategy?.matrix.include;
+  if (
+    build === undefined ||
+    !jobEnabled(build, artifactBuild) ||
+    rows === undefined ||
+    Schema.is(Schema.String)(rows) ||
+    !rows.some((row) => Predicate.isObject(row) && row['storefronts'] === storefront)
+  ) {
+    return false;
+  }
+  const input = build.steps?.find(
+    (candidate) =>
+      Predicate.isObject(candidate['env']) && candidate['env']['SHARD_STOREFRONTS'] === `\${{ matrix.storefronts }}`,
+  );
+  if (input === undefined) {
+    return false;
+  }
+  const step = modelStep(workflow, build, input);
+  if (step.directory !== '' || !stepEnabled(step, ["matrix.storefronts != ''"])) {
+    return false;
+  }
+  expect(step.run?.trim()).toBe(`read -ra storefronts <<<"$SHARD_STOREFRONTS"
+for storefront in "\${storefronts[@]}"; do
+  mise exec -- pnpm --filter "./$storefront" run build
+done`);
+  const script = packages.get(storefront)?.scripts?.['build'];
+  expect(script?.split(' && ')).toEqual([
+    `export ONTOS_STOREFRONT_CLIENT_ID="\${ONTOS_STOREFRONT_CLIENT_ID:-build-canary-client-id}" ONTOS_STOREFRONT_CLIENT_SECRET="\${ONTOS_STOREFRONT_CLIENT_SECRET:-build-canary-client-secret}"`,
+    'modern build --deploy-target node',
+    'modern deploy --skip-build --deploy-target node',
+    'pnpm scan:client-bundle',
+    'pnpm test:served',
+  ]);
+  return true;
 };
 
 const testFilename = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
@@ -1759,6 +2126,17 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
   })) {
     collected.add(file);
   }
+  if (tests.some((file) => file.startsWith(`${cartRoot}/tests/cart-browser/`))) {
+    for (const file of cartCollection({ appRoot: root, read: readInput, tests }, collected)) {
+      collected.add(file);
+    }
+  }
+  if (
+    tests.some((file) => file.startsWith(`${storefront}/tests/served/`)) &&
+    servesReferenceStorefront(workflow, packages)
+  ) {
+    commands.runScript(storefront, 'test:served', [], []);
+  }
   for (const [file, reason] of manualSuites) {
     expect(tests, `Stale manual census entry: ${file}`).toContain(file);
     expect(reason.length).toBeGreaterThan(0);
@@ -1769,6 +2147,112 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
     rejectCollection(uncollectedCensus, { censusScope, missing });
   }
 };
+
+it('recognizes path utilities in support files but not potential test registrations', () => {
+  const file = 'support.spec.mts';
+  const utility = "import path from 'node:path';";
+  expect(declaresTests(utility, file)).toBe(false);
+  for (const registration of [
+    "import test from 'node:test';",
+    "import suite from 'unknown-runner';",
+    "import * as suite from 'unknown-runner';",
+    "import { it as register } from 'effect-rstest';",
+  ]) {
+    expect(declaresTests(utility + registration, file)).toBe(true);
+  }
+});
+
+it('credits the handoff worker only through the collected process launch', () => {
+  const host = read(handoffHost);
+  const child = read(handoffWorker);
+  const missing = (parent: string, worker: string, collected = [handoffHost]) =>
+    missingExecutableTests([handoffWorker], new Set(collected), (file) => (file === handoffHost ? parent : worker));
+  expect(missing(host, child)).toEqual([]);
+  expect(missing(host, child, [])).toEqual([handoffWorker]);
+  const disabled = host.replace(/it\.live\((?=\s*'after a worker dies mid-call)/u, 'it.skip(');
+  expect(disabled).not.toBe(host);
+  expect(missing(disabled, child)).toEqual([handoffWorker]);
+  expect(missing(host.replace('describe(', 'describe.skip('), child)).toEqual([handoffWorker]);
+  const disconnected = host.replace('const workerStep =', 'const unused =');
+  expect(missing(disconnected, child)).toEqual([handoffWorker]);
+  expect(
+    missing(host.replace('const redelivery = yield* workerStep(', 'const redelivery = yield* other('), child),
+  ).toEqual([handoffWorker]);
+  expect(missing(host.replace('yield* ChildProcess.make(', 'ChildProcess.make('), child)).toEqual([handoffWorker]);
+  expect(missing(host.replace('process.execPath', 'anotherExecutable'), child)).toEqual([handoffWorker]);
+  expect(missing(host, child.replace('NodeRuntime.runMain(', 'other('))).toEqual([handoffWorker]);
+  expect(missing(host, `import { test } from 'node:test';\n${child}`)).toEqual([handoffWorker]);
+});
+
+it('requires a collected Cart host, the actual Playwright selection and a dispatched title', () => {
+  const file = cartSpec('journeys-a11y');
+  const host = cartHost('a11y-browser');
+  const collect = (hosts: string[], changed = '', before = '', after = '') =>
+    cartCollection(
+      {
+        appRoot: app,
+        read: (name) => (name === changed ? read(name).replace(before, after) : read(name)),
+        tests: [file],
+      },
+      new Set(hosts),
+    ).has(file);
+  expect(collect([host])).toBe(true);
+  expect(collect([])).toBe(false);
+  expect(collect([host], host, 'cartPagesAreAccessible(browserWorld)', 'other(browserWorld)')).toBe(false);
+  expect(collect([host], cartSupport('spec'), cartConfig, 'other.config.mts')).toBe(false);
+  expect(collect([host], `${cartRoot}/${cartConfig}`, './tests/cart-browser', './tests/other')).toBe(false);
+  expect(collect([host], cartSupport('journeys-a11y'), "'a11y.states'", "'a11y.other'")).toBe(false);
+  expect(collect([host], file, "test('a11y.states'", "test('a11y.other'")).toBe(false);
+});
+
+it('credits each Cart browser spec only to the deployment that drives it', () => {
+  const deployments = [
+    ['browser', 'journeys', 'i1.browse', 'browser'],
+    ['recovery-browser', 'journeys', 'lost-reply', 'browser'],
+    ['signin-browser', 'signin', 'signin.lifecycle', 'signin'],
+    ['permissions-browser', 'signin', 'retail.lost-reply-revoked', 'signin'],
+    ['w68-browser', promotionJourneys, 'voucher.code'],
+    ['buyer-browser', buyerJourneys, 'buyer.path'],
+  ] as const;
+  const tests = deployments.map(([, spec]) => cartSpec(spec));
+  for (const [host, spec, title, suite] of deployments) {
+    const hosts = new Set([cartHost(host)]);
+    const collect = (changed = '', before: string | RegExp = '', after = '') =>
+      cartCollection(
+        { appRoot: app, read: (name) => (name === changed ? read(name).replace(before, after) : read(name)), tests },
+        hosts,
+      );
+    expect(collect(), host).toEqual(new Set([cartSpec(spec)]));
+    const launcher = suite === 'browser' || spec === promotionJourneys ? 'spec' : spec;
+    expect(
+      collect(cartSupport(launcher), 'const execution = runCommand(', 'const execution = other; runCommand('),
+      host,
+    ).toEqual(new Set());
+    expect(collect(cartSupport('spec'), 'yield* execution.pipe(', 'yield* other.pipe('), host).toEqual(new Set());
+    expect(
+      collect(
+        cartSupport('spec'),
+        /execution: Effect\.Effect<[^\n]+\n\) \{/u,
+        '_$&\n  const execution = Effect.succeed({ code: 0, output: other });',
+      ),
+      host,
+    ).toEqual(new Set());
+    if (suite === 'browser' || spec === promotionJourneys) {
+      expect(collect(cartSupport('journeys'), '=> runBrowserSpec(', '=> other('), host).toEqual(new Set());
+      expect(collect(cartSupport('spec'), cartConfig, 'other.config.mts'), host).toEqual(new Set());
+      expect(collect(cartSupport('spec'), 'return yield* factsOfRun(', 'return yield* other('), host).toEqual(
+        new Set(),
+      );
+    }
+    expect(collect(cartSpec(spec), `test('${title}'`, "test('another.title'"), host).toEqual(new Set());
+    if (suite !== undefined) {
+      expect(
+        collect(`${cartRoot}/tests/support/commerce-storefront-cart-${suite}-suite.ts`, 'yield* run', 'yield* other'),
+        host,
+      ).toEqual(new Set());
+    }
+  }
+});
 
 it('separates the Shell replay files into one bounded whole task, outside every ordinary shard', () => {
   const task = 'whole:shell-agent-entities-replay';
@@ -1812,23 +2296,42 @@ it('separates the Shell replay files into one bounded whole task, outside every 
   }
 });
 
-it('selects the reviewed role file exactly once outside all numbered Shell shards', () => {
-  const task = 'whole:reviewed-people-apply';
-  const file = 'tests/integration/reviewed-people-apply.test.ts';
-  const matrices = Result.getOrThrow(parseCiMatrices(read(matrixFile)));
+it('runs each long Cart world and the reviewed role file exactly once outside the numbered Shell shards', () => {
+  const workflow = Schema.decodeUnknownSync(WorkflowSchema)(parse(read(workflowFile)));
+  const matrices = Result.getOrThrow(parseCiMatrices(read(matrixFile), read(workflow.env.CI_MATRICES_OVERLAY)));
   const tasks = matrices.integration.flatMap((row) => row.tasks ?? []);
-  expect(tasks.filter((candidate) => candidate === task)).toEqual([task]);
+  const separate = [
+    { file: 'tests/integration/reviewed-people-apply.test.ts', task: 'whole:reviewed-people-apply' },
+    ...cartWorlds,
+  ];
   const shards = tasks.filter((candidate) => candidate.startsWith(shellShardPrefix));
   expect(shards.length).toBeGreaterThan(0);
   expect(shards.toSorted()).toEqual(
     Array.from({ length: shards.length }, (_, index) => `${shellShardPrefix}${index + 1}/${shards.length}`).toSorted(),
   );
-  const [whole, ...ordinary] = integrationCommands(read(integrationExecutorFile), [task, ...shards]);
-  expect(whole).toContain('test:integration');
-  expect(whole).toContain(file);
-  expect(whole).not.toContain('--shard');
-  for (const runner of ordinary) {
-    expect(runner.some((token, index) => token === '--exclude' && runner[index + 1] === file)).toBe(true);
+  const ordinary = integrationCommands(read(integrationExecutorFile), shards);
+  for (const { file, task } of separate) {
+    expect(
+      tasks.filter((candidate) => candidate === task),
+      task,
+    ).toEqual([task]);
+    const [whole] = integrationCommands(read(integrationExecutorFile), [task]);
+    expect(whole).toEqual([
+      'pnpm',
+      '--filter',
+      `./${cartRoot}`,
+      'run',
+      'test:integration',
+      file,
+      poolMaxWorkersOption,
+      '1',
+    ]);
+    for (const runner of ordinary) {
+      expect(
+        runner.some((token, index) => token === '--exclude' && runner[index + 1] === file),
+        file,
+      ).toBe(true);
+    }
   }
 });
 

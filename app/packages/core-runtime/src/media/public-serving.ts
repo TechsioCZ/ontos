@@ -15,8 +15,8 @@ import { openVerifiedMediaStream, statRecordedObject } from './verified-read.ts'
  * The anonymous delivery of a published Media Asset (D27, #1722, #1730). The only input is a public id; the Tenant and
  * the asset follow from a current grant of a ready image of an active Tenant, so a revoked grant, an unknown id, a
  * failed, unsealed or disposed asset and a suspended or archived Tenant are one answer: not found. A Tenant under a
- * media restore hold is temporarily unavailable. Every request reads the grant again and verifies the stored object;
- * nothing is cached that a revocation could not take back. An anonymous request records no integrity verdict.
+ * media restore hold is temporarily unavailable. Every request checks the grant. HEAD checks the size and GET verifies the bytes.
+ * Nothing is cached that a revocation could not take back. An anonymous request records no integrity verdict.
  */
 
 const decodePublicId = Schema.decodeUnknownEffect(PublicMediaIdSchema);

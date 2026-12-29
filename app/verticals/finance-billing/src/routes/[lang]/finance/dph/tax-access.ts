@@ -12,8 +12,8 @@ import {
   executeTaxRuleHistory,
 } from '@app/tax/api/client';
 import { executeVatChangeRights } from '@app/tax/apis/vat-change-rights/client';
-import type { TaxRuleRevisionRef } from '@app/tax/resources/tax-rule-revision';
-import type { TaxRuleRef } from '@app/tax/resources/tax-rule';
+import type { TaxRuleRevisionRef } from '@app/tax-contracts/resources/tax-rule-revision';
+import type { TaxRuleRef } from '@app/tax-contracts/resources/tax-rule';
 import { Effect, Match } from 'effect';
 import type { DateTime } from 'effect';
 import type { VatChangeOutcome } from './vat-settings-model.ts';

@@ -16,7 +16,7 @@ import {
   DeclareSellerVatRegimePayloadSchema,
   DeclareSellerVatRegimeResultSchema,
 } from '../../shared/actions/seller-vat-regime-declaration.ts';
-import type { SellerVatRegimeAtInstantSelection } from '../../shared/domain/seller-vat-regime-contracts.ts';
+import type { SellerVatRegimeAtInstantSelection } from '@app/tax-contracts/domain/seller-vat-regime-contracts';
 import { taxRelations, taxSellerVatRegimeDeclarations } from '../../src/database/schema.ts';
 import { taxMeaningFingerprint } from '../../src/services/tax-governance-fingerprint.ts';
 import { sellerVatRegimeDeclarationsForScope } from '../../src/services/seller-vat-regime-declaration.service.ts';

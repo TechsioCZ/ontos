@@ -110,9 +110,9 @@ const sessionScopeRows = Effect.fn('ReadTestHarness.sessionScopeRows')(function*
   role: string,
 ) {
   if (text === SESSION_INSTALL_AND_READ_SCOPE_SQL || text === SESSION_INSTALL_SCOPE_SQL) {
-    [scope.tenantId, scope.legalEntityId] = yield* Schema.decodeUnknownEffect(scopeValuesSchema)(params).pipe(
-      Effect.orDie,
-    );
+    const [tenantId, legalEntityId] = yield* Schema.decodeUnknownEffect(scopeValuesSchema)(params).pipe(Effect.orDie);
+    scope.tenantId = tenantId;
+    scope.legalEntityId = legalEntityId;
   }
   if (text === SESSION_INSTALL_SCOPE_SQL) {
     return Option.some<readonly object[]>([]);
@@ -329,9 +329,11 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
         text ===
         "select set_config('ontos.tenant_id', $1, true) as tenant_id, set_config('ontos.legal_entity_id', $2, true) as legal_entity_id, transaction_timestamp() as operation_at"
       ) {
-        [scope.tenantId, scope.legalEntityId] = yield* Schema.decodeUnknownEffect(scopeValuesSchema)(params).pipe(
+        const [tenantId, legalEntityId] = yield* Schema.decodeUnknownEffect(scopeValuesSchema)(params).pipe(
           Effect.orDie,
         );
+        scope.tenantId = tenantId;
+        scope.legalEntityId = legalEntityId;
         return [
           { legal_entity_id: scope.legalEntityId, operation_at: options.operationTime, tenant_id: scope.tenantId },
         ];
@@ -341,9 +343,11 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
       // Match the complete infrastructure statement, never owner SQL that merely uses transaction time.
       const fencedScope = text === installFencedReadScopeSql;
       if (text === installReadScopeSql || fencedScope) {
-        [scope.tenantId, scope.legalEntityId] = yield* fencedScope
+        const [tenantId, legalEntityId] = yield* fencedScope
           ? Schema.decodeUnknownEffect(fencedScopeValuesSchema)(params).pipe(Effect.orDie)
           : Schema.decodeUnknownEffect(scopeValuesSchema)(params).pipe(Effect.orDie);
+        scope.tenantId = tenantId;
+        scope.legalEntityId = legalEntityId;
         return installedReadScopeRows(fencedScope);
       }
       // The lock statement installs/verifies scope but cannot serve the authority read: admission
@@ -390,9 +394,8 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
       executeValuesUnprepared: values,
     } satisfies Connection;
   });
-  const clientContext = yield* Layer.build(
-    scriptedPgClientLayer(acquireConnection).pipe(Layer.provide(Reactivity.layer)),
-  );
+  const clientLayer = scriptedPgClientLayer(acquireConnection);
+  const clientContext = yield* clientLayer.pipe(Layer.provide(Reactivity.layer), Layer.build);
   const executor = yield* makeWithDefaults({ relations: coreRelations }).pipe(
     Effect.provideService(PgClient.PgClient, guardPoolAcquisition(Context.get(clientContext, PgClient.PgClient))),
   );
@@ -556,15 +559,15 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
       ? runtimeOptions
       : { ...runtimeOptions, ownerRegistration: options.ownerRegistration },
   );
+  const gate = Effect.serviceOption(AccessDecisionGate).pipe(
+    Effect.map(Option.getOrElse(() => scriptedGate.accessDecision)),
+  );
   return {
     layer: Layer.mergeAll(
       Layer.succeed(ReadRuntime, runtime),
       Layer.succeed(ContextAccess, contextAccess),
       // A default only: a gate the test supplies around this layer wins, so a test's own gate is never shadowed.
-      Layer.effect(
-        AccessDecisionGate,
-        Effect.serviceOption(AccessDecisionGate).pipe(Effect.map(Option.getOrElse(() => scriptedGate.accessDecision))),
-      ),
+      Layer.effect(AccessDecisionGate, gate),
     ),
     ownerServices: Layer.mergeAll(
       Layer.succeed(CoreDatabase, database),

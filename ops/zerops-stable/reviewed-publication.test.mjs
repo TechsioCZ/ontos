@@ -64,6 +64,7 @@ test('STABLE records history then sends only its own evidence; publisher refusal
       }
       ${script}`));
       if (env.STABLE_REVIEWED_TRANSITION) throw new Error('publisher refused');
+      return undefined;
     },
   };
   const run = () => stageAccessRelease({ argv: ['--catalogs', directory], deps, env, log() {} });

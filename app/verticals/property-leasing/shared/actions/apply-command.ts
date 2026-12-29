@@ -66,7 +66,7 @@ export const OccupancyCommandSchema = Schema.Union([
   Schema.TaggedStruct('SetRentTerms', { occupancyRef: OccupancyRefSchema, rentTerms: RentTermsSchema }),
   Schema.TaggedStruct('Confirm', { occupancyRef: OccupancyRefSchema }),
   Schema.TaggedStruct('Activate', {
-    contractRef: Schema.toEncoded(Schema.OptionFromNullOr(ContractRefSchema)),
+    contractRef: ContractRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
     occupancyRef: OccupancyRefSchema,
   }),
   Schema.TaggedStruct('Complete', { occupancyRef: OccupancyRefSchema }),
@@ -79,7 +79,7 @@ export const ApplyCommandPayloadSchema = Schema.Struct({
 });
 export type ApplyCommandPayload = typeof ApplyCommandPayloadSchema.Type;
 export const ApplyCommandResultSchema = Schema.Struct({
-  resourceRef: Schema.toEncoded(Schema.OptionFromNullOr(OccupancyRefSchema)),
+  resourceRef: OccupancyRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
 

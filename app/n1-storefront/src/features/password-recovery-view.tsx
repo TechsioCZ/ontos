@@ -22,6 +22,8 @@ import {
 } from "@/ontos/password-recovery-client";
 import { portalRuntime } from "@/ontos/portal-client";
 
+const emailPattern = String.raw`[^\s@]+@[^\s@]+\.[^\s@]+`;
+
 type RecoveryMode = "request" | "reset";
 const terminalStates = new Set<PasswordRecoveryOutcome["state"]>([
   "completed",
@@ -203,7 +205,7 @@ export const PasswordRecoveryView = ({
                       setEmailInvalid(true);
                       event.currentTarget.focus();
                     }}
-                    pattern={String.raw`[^\s@]+@[^\s@]+\.[^\s@]+`}
+                    pattern={emailPattern}
                     required
                     size="md"
                     type="email"

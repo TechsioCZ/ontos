@@ -1,4 +1,5 @@
 import { DateTime, Effect, Record, Schema } from 'effect';
+import { STOREFRONT_ORIGINS } from '../commerce-storefront-customer.ts';
 import { registry } from '../commerce-storefront-world.ts';
 import { DeploymentStartupFailure, childOutputBuffer } from './deployments.ts';
 import { staffRequest, contentUseKeys } from './world.ts';
@@ -219,8 +220,8 @@ const commandSchema = Schema.Struct({
   target: Schema.JsonObject,
 });
 const revisionSchema = Schema.fromJsonString(Schema.Struct({ revision: Schema.Int }));
-const write = (
-  acceptance: AcceptanceWorld,
+export const write = (
+  acceptance: Pick<AcceptanceWorld, 'world'>,
   entry: Pick<DeploymentEntry, 'client'>,
   action: string,
   body: Schema.JsonObject,
@@ -234,7 +235,7 @@ const write = (
 // Each test deployment starts with an empty Registry journal. All writes, including the fixture setup,
 // use the staff credential of that Tenant through the real gateway and the Registry's Action endpoints.
 export const publishCommands = Effect.fn('AcceptanceAddresses.publish')(function* publishCommands(
-  acceptance: AcceptanceWorld,
+  acceptance: Pick<AcceptanceWorld, 'world'>,
   entry: DeploymentEntry,
   revisions: Map<string, number>,
   commands: readonly object[],
@@ -289,7 +290,7 @@ const applicationRef = (client: WorldClient) => ({
 export const provisionedRevision = (fixture: DeploymentFixture) => 2 + 2 * fixture.languages.length;
 
 export const changeLanguage = Effect.fn('AcceptanceAddresses.changeLanguage')(function* changeLanguage(
-  acceptance: AcceptanceWorld,
+  acceptance: Pick<AcceptanceWorld, 'world'>,
   entry: Pick<DeploymentEntry, 'client' | 'fixture'>,
   expectedRevision: number,
   operation: 'CREATE' | 'PREPARE' | 'ENABLE' | 'DISABLE',
@@ -326,8 +327,8 @@ export const changeLanguage = Effect.fn('AcceptanceAddresses.changeLanguage')(fu
   return revision;
 });
 
-const provisionLanguages = Effect.fn('AcceptanceAddresses.provisionLanguages')(function* provisionLanguages(
-  acceptance: AcceptanceWorld,
+export const provisionLanguages = Effect.fn('AcceptanceAddresses.provisionLanguages')(function* provisionLanguages(
+  acceptance: Pick<AcceptanceWorld, 'world'>,
   entry: DeploymentEntry,
 ) {
   const { client, fixture } = entry;
@@ -350,7 +351,7 @@ const provisionLanguages = Effect.fn('AcceptanceAddresses.provisionLanguages')(f
   };
   const revised = yield* write(acceptance, entry, 'revise-storefront-application', {
     allowedChannels: [DEPLOYMENT_CHANNEL],
-    allowedOrigins: [],
+    allowedOrigins: STOREFRONT_ORIGINS,
     effectiveInterval: { effectiveFrom: DateTime.formatIso(yield* DateTime.now) },
     expectedRevision,
     lifecycle: 'ACTIVE',

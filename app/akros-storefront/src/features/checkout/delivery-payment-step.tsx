@@ -5,11 +5,13 @@ import { useRouter } from "next/navigation";
 import { useBrand } from "@/brand/brand-context";
 import { useDictionary, useMoney, useStoreHref } from "@/ontos/market-context";
 import { methodName } from "./method-name";
+import { CheckoutSelect } from "./checkout-select";
 import { PickupLocations } from "./address-fields";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { Icon } from "@techsio/ui-kit/atoms/icon";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { StatusText } from "@techsio/ui-kit/atoms/status-text";
+import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
 import { RadioGroup } from "@techsio/ui-kit/molecules/radio-group";
 import { RadioGroupLabel } from "@/components/form-controls";
 import { useCheckout } from "./checkout-provider";
@@ -17,6 +19,9 @@ import {
   getDelivery,
   getPayment,
   isPickupDelivery,
+  missingPickupBranch,
+  pickupBranchesOf,
+  selectedBranch,
   selectDelivery,
   selectPayment,
   shownPaymentsOf,
@@ -72,6 +77,84 @@ const LiveText = ({ id, text }: { id: string; text: string }) => (
   </p>
 );
 
+const DeliveryDetails = ({ delivery }: { delivery: ReturnType<typeof getDelivery> }) => {
+  const { draft, updateDraft } = useCheckout();
+  const copy = useDictionary().checkout.delivery;
+  const branches = pickupBranchesOf(delivery);
+  return branches === undefined ? (
+    <>
+      <StatusText className="sf-checkout-section-note" size="sm">
+        {copy.carrierNote}
+      </StatusText>
+      <PickupLocationsNote deliveryId={delivery?.id} />
+    </>
+  ) : (
+    <div className="grid gap-3">
+      <CheckoutSelect
+        id="checkout-pickup-branch"
+        items={branches.map(({ code, title }) => ({ label: title, value: code }))}
+        label={copy.pickupBranchLabel}
+        onChange={(value) => {
+          const branch = branches.find(({ code }) => code === value);
+          if (branch) {
+            updateDraft((current) => ({ ...current, pickupBranch: branch.code }));
+          }
+        }}
+        value={selectedBranch(draft, delivery)?.code ?? ""}
+      />
+      <StatusText className="sf-checkout-section-note" size="sm">
+        {copy.pickupBranchNote}
+      </StatusText>
+    </div>
+  );
+};
+
+const ShipmentPreference = () => {
+  const brand = useBrand();
+  const { draft, updateDraft } = useCheckout();
+  const copy = useDictionary().checkout.delivery;
+  if (brand.id !== "akros") {
+    return null;
+  }
+  return (
+    <div className="grid gap-3">
+      <FormCheckbox
+        checked={draft.shipTogether ?? true}
+        id="checkout-ship-together"
+        label={copy.shipTogether}
+        onCheckedChange={(shipTogether) => updateDraft((current) => ({ ...current, shipTogether }))}
+        size="sm"
+      />
+      <StatusText className="sf-checkout-section-note" size="sm">
+        {copy.shipTogetherNote}
+      </StatusText>
+    </div>
+  );
+};
+
+const MethodsFailure = ({ failure }: { failure: string }) => {
+  const { retryMethods } = useCheckout();
+  const copy = useDictionary().checkout.delivery;
+  return (
+    <div aria-live="polite" className="grid gap-3" id="methods-failed">
+      {failure !== "" && (
+        <>
+          <p>{failure}</p>
+          <Button
+            className="mb-(--dimension-24) w-fit"
+            onClick={retryMethods}
+            severity="secondary"
+            size="sm"
+            type="button"
+          >
+            {copy.retry}
+          </Button>
+        </>
+      )}
+    </div>
+  );
+};
+
 export const DeliveryPaymentStep = () => {
   const money = useMoney();
   const { checkout } = useDictionary();
@@ -83,13 +166,13 @@ export const DeliveryPaymentStep = () => {
     methodsLoaded,
     methodsStatus,
     paymentMethods,
-    retryMethods,
     updateDraft,
   } = useCheckout();
   const router = useRouter();
   const storeHref = useStoreHref();
   const quote = useCartQuote();
   const delivery = getDelivery(draft, methods);
+  const needsBranch = missingPickupBranch(draft, delivery);
   const payment = getPayment(draft, paymentMethods);
   // Once a delivery is chosen only the payments that go with it are offered (cash at the store with pickup only).
   const { payments: shownPayments, selectedId: shownPaymentId } = shownPaymentsOf(
@@ -101,12 +184,15 @@ export const DeliveryPaymentStep = () => {
   let blockedReason = "";
   if (methodsLoaded && delivery === undefined && methods.length > 0) {
     blockedReason = checkout.validation.deliveryRequired;
+  } else if (needsBranch) {
+    blockedReason = checkout.validation.pickupBranchRequired;
   } else if (methodsLoaded && payment === undefined && paymentMethods.length > 0) {
     blockedReason = checkout.validation.paymentRequired;
   } else if (quote?.canContinue !== true) {
     blockedReason = quote?.blockedReason ?? "";
   }
-  const blocked = delivery === undefined || payment === undefined || quote?.canContinue !== true;
+  const blocked =
+    needsBranch || delivery === undefined || payment === undefined || quote?.canContinue !== true;
   const failure = methodsStatus === "failed" ? methodsError : "";
   const deliveryState = placeholderOf(methods.length, methodsLoaded, methodsStatus, copy);
   const paymentState = placeholderOf(shownPayments.length, methodsLoaded, methodsStatus, {
@@ -120,8 +206,7 @@ export const DeliveryPaymentStep = () => {
     [paymentState, "payment-methods-state"],
     [blockedReason, "methods-blocked"],
   ]
-    .filter(([text]) => text !== "")
-    .map(([, id]) => id)
+    .flatMap(([text, id]) => (text === "" ? [] : [id]))
     .join(" ");
   return (
     <form
@@ -138,28 +223,13 @@ export const DeliveryPaymentStep = () => {
           <h1 className="sf-checkout-section-heading" id="delivery-title">
             {copy.title}
           </h1>
-          <div aria-live="polite" className="grid gap-3" id="methods-failed">
-            {failure !== "" && (
-              <>
-                <p>{failure}</p>
-                <Button
-                  className="mb-(--dimension-24) w-fit"
-                  onClick={retryMethods}
-                  severity="secondary"
-                  size="sm"
-                  type="button"
-                >
-                  {copy.retry}
-                </Button>
-              </>
-            )}
-          </div>
+          <MethodsFailure failure={failure} />
           <RadioGroup
             id="checkout-delivery"
             name="delivery"
             onValueChange={(id) => {
               if (id !== null && id !== "") {
-                updateDraft((current) => selectDelivery(current, id));
+                updateDraft((current) => selectDelivery(current, id, paymentMethods));
               }
             }}
             required
@@ -199,10 +269,8 @@ export const DeliveryPaymentStep = () => {
             </RadioGroup.ItemGroup>
           </RadioGroup>
           <LiveText id="delivery-methods-state" text={deliveryState} />
-          <StatusText className="sf-checkout-section-note" size="sm">
-            {copy.carrierNote}
-          </StatusText>
-          <PickupLocationsNote deliveryId={delivery?.id} />
+          <DeliveryDetails delivery={delivery} />
+          <ShipmentPreference />
         </section>
         <section aria-labelledby="payment-title">
           <h2 className="sf-checkout-section-heading" id="payment-title">

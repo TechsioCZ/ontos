@@ -92,7 +92,7 @@ describe('Catalog owner-authored dependency contracts', () => {
     expect(operations).toContainEqual({
       callers: [
         {
-          declarationKey: 'commerce.cart.open-selection-population.read',
+          declarationKey: 'commerce.cart.open-selection-population-v2.read',
           kind: 'registered',
           legalEntityScope: 'tenant',
           pinPrincipal: false,
@@ -103,15 +103,15 @@ describe('Catalog owner-authored dependency contracts', () => {
       evidence: ['commerce.catalog.evidence.open-selection-population-complete'],
       key: 'commerce.catalog.requirement.govern-variant-axes-open-selection-population',
       provider: {
-        entrypointKey: 'commerce.cart.api.open-selection-population',
+        entrypointKey: 'commerce.cart.api.open-selection-population-v2',
         moduleId: 'commerce.cart',
         schemaVersion: '1',
       },
     });
     expect(catalogManifest.registeredWorkloadCalls).toContainEqual({
       audience: 'commerce-cart',
-      declarationKey: 'commerce.cart.open-selection-population.read',
-      entrypointKey: 'commerce.cart.api.open-selection-population',
+      declarationKey: 'commerce.cart.open-selection-population-v2.read',
+      entrypointKey: 'commerce.cart.api.open-selection-population-v2',
       jobKey: 'integration.symmy.execute-symmy-job',
       legalEntityScope: 'forbidden',
       schemaVersion: '1',
@@ -232,6 +232,7 @@ describe('Catalog owner-authored dependency contracts', () => {
         'selection-evidence',
         'selection-stock-meaning',
         'quantity-preparation',
+        'historical-selection-equivalence',
         'quantity-basis-compatibility',
         'pricing-purpose-equivalence',
         'product-variant-snapshot',
@@ -267,6 +268,8 @@ describe('Catalog owner-authored dependency contracts', () => {
         'customer-product-detail',
         'customer-product-page',
         'assortment-product-current',
+        'assortment-selection-assessment-v1',
+        'assortment-set-composition-v1',
         'catalog-product-inventory',
         'catalog-publication-source',
         'catalog-search-currentness',

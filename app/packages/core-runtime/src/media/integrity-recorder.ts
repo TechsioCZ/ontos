@@ -11,7 +11,7 @@ import type { MediaIntegrityFinding } from './verified-read.ts';
  * The port through which a reader hands PROVEN corruption to the integrity Action. Reading never changes state:
  * the host composes this recorder with the bound integrity workload, runs `core.media.record-asset-integrity-failure`
  * with the finding as its proof service, and a failure to record never changes what the reader already answered.
- * The next verification of the same asset finds the same corruption and records it again.
+ * Only a fresh authorized read that proves corruption again can retry an unresolved finding.
  */
 export class MediaIntegrityRecorder extends Context.Service<
   MediaIntegrityRecorder,
@@ -20,7 +20,7 @@ export class MediaIntegrityRecorder extends Context.Service<
 
 /**
  * The idempotent request of the integrity Action for one finding. The same finding of the same asset is the same
- * intent, whoever read it, so a replay returns the first answer and records nothing twice.
+ * intent. For the same recorder principal, a committed replay signals ActionAlreadyCommitted without another write.
  */
 export const integrityRecordRequest = (finding: MediaIntegrityFinding, mediaAssetRef: MediaAssetRef) => {
   const idempotencyKey = Hex.encode(

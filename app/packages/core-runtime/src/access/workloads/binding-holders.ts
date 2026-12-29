@@ -138,17 +138,20 @@ export const readActiveWorkloadBindingHolders = Effect.fn('AccessWorkloadBinding
       .orderBy(asc(principals.principalId))
       .pipe(Effect.mapError((cause) => accessDecisionUnavailable('The workload bindings could not be read', cause)));
     const registrations = yield* Schema.decodeUnknownEffect(
-      Schema.Array(Schema.OptionFromNullOr(CompanyRegistrationSchema)),
+      CompanyRegistrationSchema.pipe(Schema.OptionFromNullOr, Schema.Array),
     )(rows.map(({ companyRegistration: registration }) => registration)).pipe(
       Effect.mapError((cause) =>
         accessDecisionUnavailable('The company registration of a workload binding could not be read', cause),
       ),
     );
     return rows.map(({ companyRegistration: _read, ...holder }, index): WorkloadBindingHolder =>
-      Option.match(Option.flatten(Option.fromUndefinedOr(registrations[index])), {
-        onNone: () => holder,
-        onSome: (registration) => ({ ...holder, companyRegistration: registration }),
-      }),
+      Option.fromUndefinedOr(registrations[index]).pipe(
+        Option.flatten,
+        Option.match({
+          onNone: () => holder,
+          onSome: (registration) => ({ ...holder, companyRegistration: registration }),
+        }),
+      ),
     );
   },
 );

@@ -2,6 +2,7 @@ import { ConnectorPartnerWorkloadKeySchema } from '@app/shared-contracts/integra
 import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { ManageSymmyRoutesResultSchema } from '../../shared/actions/manage-symmy-routes.ts';
 import { ManageSymmyRoutesActionIneligibleProblemSchema } from '../../shared/apis/manage-symmy-routes-action.ts';
 import { SymmyCompanyRouteSchema } from '../../shared/apis/symmy-company-routes.ts';
 import {
@@ -130,13 +131,34 @@ const refused = (refusals: readonly { code: string; workloads?: readonly [string
     type: 'https://ontos.dev/problems/action-ineligible',
   });
 
+const customerEnrollment = Schema.decodeUnknownSync(ManageSymmyRoutesResultSchema)({
+  executorWorkloads: [],
+  routes: [
+    {
+      changeToken: 1,
+      outcome: 'enrolled',
+      routeId: '6d1d4cdb-72f9-4485-8c07-5806ec9468fe',
+      routeKey: 'customersBatch',
+      runtimePrerequisites: [
+        {
+          checked: 'not_checked',
+          configuration: 'ONTOS_TAX_BUYER_VAT_STATUS_SOURCES',
+          runtime: 'tax',
+          sourceRouteId: '99b82709-a51c-42d2-bbc1-4412e5ad7513',
+          whenMissing: 'TAX refuses buyer VAT imports',
+        },
+      ],
+    },
+  ],
+});
+
 /** A route change that answers with each of `outcomes` in turn and counts its calls. */
 const routeChange = (...outcomes: (ReturnType<typeof refused> | null)[]) => {
   const calls = { count: 0 };
   const submit = Effect.suspend(() => {
     const outcome = outcomes[calls.count] ?? null;
     calls.count += 1;
-    return outcome === null ? Effect.void : Effect.fail(outcome);
+    return outcome === null ? Effect.succeed(customerEnrollment) : Effect.fail(outcome);
   });
   return { calls, submit };
 };
@@ -159,7 +181,7 @@ it.effect('asks to confirm the refused workloads and the executor and writes not
     expect(change.calls.count).toBe(1);
     const other = refused([{ code: 'route_drift' }]);
     expect(yield* Effect.flip(symmySubmitChange(routeChange(other).submit))).toBe(other);
-    expect(yield* symmySubmitChange(routeChange(null).submit)).toEqual({ kind: 'done' });
+    expect(yield* symmySubmitChange(routeChange(null).submit)).toEqual({ kind: 'done', result: customerEnrollment });
   }),
 );
 
@@ -168,7 +190,8 @@ it.effect('after confirmation writes exactly the confirmed prerequisites, in ord
     const written: SymmyPrerequisite[] = [];
     const fulfil = (prerequisite: SymmyPrerequisite) => Effect.sync(() => written.push(prerequisite));
     const change = routeChange(null);
-    yield* symmyFulfilThenRetry([enrollExecutor, registration], fulfil, change.submit);
+    const result = yield* symmyFulfilThenRetry([enrollExecutor, registration], fulfil, change.submit);
+    expect(result.routes[0]?.runtimePrerequisites?.[0]?.sourceRouteId).toBe('99b82709-a51c-42d2-bbc1-4412e5ad7513');
     expect(written).toEqual([enrollExecutor, registration]);
     expect(change.calls.count).toBe(1);
   }),

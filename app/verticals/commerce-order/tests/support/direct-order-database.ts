@@ -8,7 +8,7 @@ import { moduleActor, verifiedScope } from './verified-gateway-scope.ts';
 export const actor = moduleActor('commerce-order');
 export const uuid = SecureRandom.SecureRandom.pipe(Effect.flatMap((random) => random.uuidV4()));
 export const scopeOf = (tenantId: string, legalEntityId: string) =>
-  verifiedScope({ legalEntityId, principalId: actor.principalId, tenantId }, { actor });
+  verifiedScope({ legalEntityId, tenantId }, { actor });
 export const freshScope = Effect.gen(function* freshScope() {
   return scopeOf(yield* uuid, yield* uuid);
 });

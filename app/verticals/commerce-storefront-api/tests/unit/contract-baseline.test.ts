@@ -51,6 +51,8 @@ describe('Commerce Storefront released contract baseline', () => {
   // search.preview (ADR-0037, amendment of 20 December 2026).
   // On-hand display and catalogue warehouseDisplay (ADR-0037, amendment of 25 December 2026).
   // Demo catalogue owner reads (ADR-0037, amendment of 26 December 2026).
+  // Demo AKROS checkout and payment fields (ADR-0037, amendment of 29 December 2026).
+  // Demo Cart read: optional verified Voucher outcome (ADR-0037, amendment of 29 December 2026).
   it.effect('keeps the complete published interface frozen during ADR-0041 alignment', () =>
     Effect.gen(function* frozenInterface() {
       expect(yield* currentContract).toStrictEqual(yield* releasedBaseline);

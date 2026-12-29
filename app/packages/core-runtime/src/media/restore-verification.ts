@@ -5,7 +5,7 @@ import { ObjectStorage } from './object-storage.ts';
 import { mediaRecoveryRef } from './recovery-log.ts';
 import { deriveMediaDisposalMarkerKey, deriveMediaStorageKey } from './storage-key.ts';
 import type { MediaStorageKey } from './storage-key.ts';
-import { statReadyMediaAsset, verifyReadyMediaAsset } from './verified-read.ts';
+import { statMediaAssetForRestore, verifyReadyMediaAsset } from './verified-read.ts';
 import type { MediaVerifiableAsset } from './verified-read.ts';
 
 /*
@@ -103,7 +103,7 @@ const reportOf = (
 /** The pin as the stat found it: only a recorded pin can match or differ. */
 const pinOf = (
   row: RestoredMediaAssetRow,
-  stat: Effect.Success<ReturnType<typeof statReadyMediaAsset>>,
+  stat: Effect.Success<ReturnType<typeof statMediaAssetForRestore>>,
 ): RestoredMediaPin => {
   if (stat.outcome === 'inconsistent_metadata' && stat.reason === 'object_replaced') {
     return 'changed';
@@ -189,7 +189,7 @@ export const verifyRestoredMediaAsset = Effect.fn('MediaRestoreVerification.veri
   if (Option.isSome(disposal)) {
     return disposal.value;
   }
-  const stat = yield* statReadyMediaAsset(row);
+  const stat = yield* statMediaAssetForRestore(row);
   const pin = pinOf(row, stat);
   if (
     stat.outcome === 'inconsistent_metadata' &&

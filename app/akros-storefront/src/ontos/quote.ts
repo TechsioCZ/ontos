@@ -1,11 +1,16 @@
 import {
+  isQuantityMultipleOf,
+  isStockQuantity,
+} from "@app/merchandise-storefront-contracts/order-quantity";
+import { getBrandId } from "@/brand/market-policy";
+import {
   OrderCutRequestSchema,
   OrderCutSnapshotSchema,
   quantityTierForQuantity,
   ShippingMethodSchema,
 } from "@app/merchandise-storefront-contracts/merchandise-model";
 import type { ShippingMethod } from "@app/merchandise-storefront-contracts/merchandise-model";
-import { cartLineKey } from "@/features/cart/cart-state";
+import { cartLineKey, CartPriceGroupStampSchema } from "@/features/cart/cart-state";
 import { getConfig } from "./config";
 import { Option, Schema } from "effect";
 import { createOperation } from "@ontos/storefront-runtime";
@@ -17,13 +22,13 @@ import { cs } from "@/i18n/cs";
 import { priceUnavailableText } from "@/lib/format";
 import type { MoneyFormat } from "@/lib/format";
 import { RequestError } from "./http";
-import { purchaseConstraints } from "./purchase-constraints";
+import { cartPurchaseTerms } from "./purchase-constraints";
 import type { CartState, CartLine } from "@/features/cart/cart-state";
 import { createCatalog } from "./catalog-model";
 import { readChargedCartProducts } from "./catalog-server";
 import { hasRenderLifetime, renderOperation } from "./render-operation";
 import { storefrontAction } from "./gateway";
-import { ownerIssueText } from "./owner-issues";
+import { isOrderMinimum, ownerIssueText } from "./owner-issues";
 import type { OwnerIssue } from "./owner-issues";
 import { dealerDiscountOf, groupPriceClaimOf } from "./customer-prices";
 import type { ProductPage } from "./catalog-projection";
@@ -50,12 +55,10 @@ const isCartLine = Schema.is(
     cutQuote: Schema.optionalKey(Schema.Unknown),
     /** The net unit price shown (net first): the price an order is checked against. */
     priceExcludingVatMinor: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    priceGroupStamp: Schema.optionalKey(CartPriceGroupStampSchema),
     priceMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
     productId: Schema.String,
-    quantity: Schema.Finite.check(
-      Schema.isGreaterThan(0),
-      Schema.isLessThanOrEqualTo(1_000_000_000),
-    ),
+    quantity: Schema.Finite.check(Schema.isGreaterThan(0), Schema.makeFilter(isStockQuantity)),
     unit: Schema.optional(Schema.String),
     variantId: Schema.optional(Schema.String),
   }),
@@ -163,6 +166,7 @@ interface QuoteTotals {
 }
 
 export interface CartQuote {
+  belowMinimum?: true;
   canCheckout: boolean;
   cart: CartState;
   issues: string[];
@@ -346,6 +350,9 @@ const stockIssues = (
   if (item.availabilityUnknown === true) {
     return [lineIssue(line, "AVAILABILITY_UNKNOWN", messages.availabilityUnknown(label))];
   }
+  if (line.cut === undefined && getBrandId() === "akros") {
+    return [];
+  }
   if (item.stockCount <= 0) {
     const issue = lineIssue(line, "OUT_OF_STOCK", messages.outOfStock(label));
     const { belowPackage } = item;
@@ -392,13 +399,8 @@ const quantityIssues = (
       ),
     );
   }
-  const step =
-    item.orderQuantityMode === "MINIMUM_MULTIPLE" ? item.minimumQuantity : item.packageQuantity;
-  if (
-    step !== undefined &&
-    step !== 0 &&
-    Math.abs(line.quantity / step - Math.round(line.quantity / step)) > 0.000001
-  ) {
+  const step = item.quantityStep;
+  if (step !== undefined && step !== 0 && !isQuantityMultipleOf(line.quantity, step)) {
     issues.push(
       lineIssue(line, "PACKAGE_QUANTITY", messages.packageQuantity(label, step, item.unit)),
     );
@@ -423,6 +425,26 @@ export const quantityBreakOf = (
     : undefined;
 };
 
+const applyCatalogMeasurements = (
+  result: CartLine,
+  product: CatalogProduct,
+  variant: CatalogProductVariant | undefined,
+) => {
+  const item = variant ?? product;
+  if (item.parcelWeightGrams !== undefined) {
+    result.parcelWeightGrams = item.parcelWeightGrams;
+  }
+  const lengthMm = result.cut?.cutLengthMm ?? product.lengthMm;
+  if (lengthMm !== undefined && Number.isFinite(lengthMm) && lengthMm > 0) {
+    result.lengthMm = lengthMm;
+  }
+  // Fresh kg per sales unit from the projection; unknown stays absent.
+  const unitWeightKg = variant ? variant.sourceNetWeight : product.netWeight;
+  if (unitWeightKg !== undefined) {
+    result.unitWeightKg = unitWeightKg;
+  }
+};
+
 const verifiedCartLine = (
   line: CartLine,
   product: CatalogProduct,
@@ -434,6 +456,7 @@ const verifiedCartLine = (
   const item = variant ?? product;
   const {
     dealerDiscount: _clientDiscount,
+    priceGroupStamp: _clientStamp,
     quantityPriceFrom: _clientBreak,
     unitWeightKg: _clientWeight,
     yourPrice: _clientYours,
@@ -446,16 +469,18 @@ const verifiedCartLine = (
     priceMinor: price,
     sku: item.sku,
     slug: product.slug,
-    stockCount: item.stockCount,
     unit: item.unit,
     vatRate: product.vatRate,
-    ...purchaseConstraints(item.minimumQuantity, item.packageQuantity, item.orderQuantityMode),
+    ...cartPurchaseTerms(item, line.cut === undefined && getBrandId() === "akros"),
   };
-  // Fresh kg per sales unit from the projection; unknown stays absent.
-  const unitWeightKg = variant ? variant.sourceNetWeight : product.netWeight;
-  if (unitWeightKg !== undefined) {
-    result.unitWeightKg = unitWeightKg;
+  // Scope the opaque comparison to one linked unit, not to a customer across the catalogue.
+  const variantRef = item.customerPrice?.catalogVariantId ?? item.catalogVariantId;
+  if (variantRef !== undefined) {
+    result.priceGroupStamp = createHash("sha256")
+      .update(JSON.stringify([variantRef, item.customerPrice?.priceGroupId ?? null]))
+      .digest("hex");
   }
+  applyCatalogMeasurements(result, product, variant);
   if (item.customerPrice !== undefined) {
     result.yourPrice = true;
     const bps = item.customerPrice.dealerDiscountBps;
@@ -476,7 +501,7 @@ const productLabel = (
 ): string => (variant ? `${product.name} (${variant.label})` : product.name);
 
 const quoteLine = (
-  line: CartLine,
+  { lengthMm: _clientLength, parcelWeightGrams: _clientParcelWeight, ...line }: CartLine,
   model: ReturnType<typeof createCatalog>,
   t: Dictionary,
   money: MoneyFormat,
@@ -513,23 +538,27 @@ const quoteLine = (
   const tiers = variant?.priceTiers ?? product.detail.priceTiers;
   const tier = quantityTierForQuantity(tiers, line.quantity);
   const price = tier?.priceMinor ?? item.priceMinor;
+  const verified = verifiedCartLine(line, product, variant, price, tier, tiers);
+  const groupChanged =
+    line.priceGroupStamp !== undefined && line.priceGroupStamp !== verified.priceGroupStamp;
   return {
     issues: [
       ...stockIssues(item, line, label, messages),
       ...quantityIssues(item, line, label, messages),
     ],
-    line: verifiedCartLine(line, product, variant, price, tier, tiers),
+    line: verified,
     // Net first: the net unit price is what the order is checked against; the gross shown follows it. A line priced
     // at another break of the same published tiers (its quantity changed in the cart) only moves to the break its
     // quantity reaches: the catalog price did not change, so the shopper has nothing to accept.
     priceChanged:
-      tier === undefined
+      groupChanged ||
+      (tier === undefined
         ? line.priceExcludingVatMinor !== undefined || line.priceMinor !== price
         : !tiers.some(
             (candidate) =>
               candidate.priceExcludingVatMinor === line.priceExcludingVatMinor &&
               candidate.priceMinor === line.priceMinor,
-          ),
+          )),
   };
 };
 
@@ -561,10 +590,7 @@ const ownerLineIssue = (
     {
       label,
       minimumQuantity: item?.minimumQuantity ?? cartLine?.minimumQuantity,
-      packageQuantity:
-        item?.orderQuantityMode === "MINIMUM_MULTIPLE"
-          ? item.minimumQuantity
-          : (item?.packageQuantity ?? cartLine?.quantityStep),
+      packageQuantity: item?.quantityStep ?? cartLine?.quantityStep,
       unit: item?.unit ?? cartLine?.unit,
     },
     t,
@@ -615,11 +641,12 @@ const applyCutOffers = (
 const quoteTotals = (
   order: typeof dryRunVerdict.Type,
   shippingIncluded: boolean,
+  belowMinimum: boolean,
 ): QuoteTotals | null => {
   const { totalMinor, totalVatMinor } = order;
   const paymentMinor = order.paymentMinor ?? 0;
   if (
-    order.outcome !== "VALID" ||
+    (order.outcome !== "VALID" && !belowMinimum) ||
     !isSafeInteger(totalMinor) ||
     !isSafeInteger(totalVatMinor) ||
     !isSafeInteger(paymentMinor)
@@ -632,6 +659,40 @@ const quoteTotals = (
     shippingMinor: shippingIncluded ? (order.shippingPriceMinor ?? 0) : null,
     totalMinor,
     totalVatMinor,
+  };
+};
+
+/** A refusal solely for order value must not prevent adding the next item to a verified basket. */
+const evaluateOrder = (
+  order: typeof dryRunVerdict.Type,
+  shippingIncluded: boolean,
+  model: ReturnType<typeof createCatalog>,
+  cart: CartState,
+  t: Dictionary,
+  money: MoneyFormat,
+) => {
+  const issues = order.issues ?? [];
+  const belowMinimum =
+    order.outcome === "REJECTED" &&
+    issues.length === 1 &&
+    isOrderMinimum(issues[0]) &&
+    getBrandId() === "akros";
+  const lineIssues: QuoteLineIssue[] = [];
+  let priceChanged = false;
+  for (const issue of issues) {
+    if (!belowMinimum && isOwnerIssue(issue)) {
+      lineIssues.push(ownerLineIssue(parseOwnerIssue(issue), model, cart, t, money));
+      priceChanged ||= issue.code === "PRICE_CHANGED";
+    }
+  }
+  if (order.outcome === "VALID" || belowMinimum) {
+    priceChanged = applyCutOffers(cart.lines, order.lines ?? [], lineIssues, t) || priceChanged;
+  }
+  return {
+    belowMinimum,
+    lineIssues,
+    priceChanged,
+    totals: quoteTotals(order, shippingIncluded, belowMinimum),
   };
 };
 
@@ -661,6 +722,7 @@ export const quoteCart = async <DeliveryId>(
     const lines = quoted.map((line) => line.line);
     let priceChanged = quoted.some((line) => line.priceChanged);
     let totals: QuoteTotals | null = null;
+    let belowMinimum = false;
     if (!priceChanged && lineIssues.length === 0) {
       // Same lines the order will send; OntOS has the final word on availability and totals.
       const method = Option.getOrUndefined(decodeShippingMethod(deliveryId));
@@ -674,21 +736,22 @@ export const quoteCart = async <DeliveryId>(
         marketId,
         lifetime,
       );
-      for (const issue of order.issues ?? []) {
-        if (isOwnerIssue(issue)) {
-          lineIssues.push(ownerLineIssue(parseOwnerIssue(issue), model, cart, t, money));
-          if (issue.code === "PRICE_CHANGED") {
-            priceChanged = true;
-          }
-        }
-      }
-      if (order.outcome === "VALID") {
-        priceChanged = applyCutOffers(lines, order.lines ?? [], lineIssues, t) || priceChanged;
-      }
-      totals = quoteTotals(order, shippingIncluded);
+      const verdict = evaluateOrder(
+        order,
+        shippingIncluded,
+        model,
+        { lines, version: 3 },
+        t,
+        money,
+      );
+      lineIssues.push(...verdict.lineIssues);
+      ({ belowMinimum, priceChanged, totals } = verdict);
     }
     const issues = lineIssues.map((issue) => issue.message);
-    return {
+    if (belowMinimum) {
+      issues.push(t.checkout.errors.minimumGoods);
+    }
+    const result: CartQuote = {
       canCheckout: !priceChanged && issues.length === 0 && totals !== null,
       cart: { lines, version: 3 },
       issues,
@@ -696,6 +759,10 @@ export const quoteCart = async <DeliveryId>(
       priceChanged,
       totals,
     };
+    if (belowMinimum && totals !== null && lineIssues.length === 0 && !priceChanged) {
+      result.belowMinimum = true;
+    }
+    return result;
   } finally {
     if (operation !== base) {
       operation.dispose();

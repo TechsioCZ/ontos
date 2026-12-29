@@ -95,7 +95,7 @@ const setup = async () => {
   stubStorefrontClient();
   rstest.stubEnv("STOREFRONT_BRAND", "akros");
   const request = nextRequest(`${network.origin}/cs/blog`, {
-    headers: { host: "shop.test", "x-akros-market-locale": "cs" },
+    headers: { host: "shop.test", "x-akros-market-locale": "cs", "x-forwarded-host": "other.test" },
   });
   const [listPage, articlePage, cart, providers, routerContext, hooksContext, router, adapters] =
     await Promise.all([
@@ -172,6 +172,18 @@ const props = (slug: string) => ({
   searchParams: Promise.resolve({}),
 });
 describe("blog articles from OntOS Content", () => {
+  it("keeps public company page selections and canonical URLs on the requested domain", async () => {
+    rstest.stubEnv("AKROS_B2B_HOSTS", "shop.test");
+    rstest.stubEnv("AKROS_B2B_CLIENT_ID", "company-test-client");
+    rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "company-test-secret");
+    const { generateMetadata } = await import("@/app/[slug]/page");
+    const metadata = await runtime.request.run(async () => await generateMetadata(props("o-nas")));
+    const selection = runtime.network.requests.find((request) =>
+      new URL(request.url).pathname.endsWith("/contents/page-o-nas"),
+    );
+    expect(selection?.headers.get("ontos-channel")).toBe("B2B");
+    expect(metadata.alternates?.canonical).toBe("https://shop.test/cs/o-nas");
+  });
   it("renders only published pages at root and excludes article selections from the page sitemap", async () => {
     const { default: Page } = await import("@/app/[slug]/page");
     const { publishedPages } = await import("@/ontos/articles");

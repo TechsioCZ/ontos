@@ -65,7 +65,7 @@ export const AdoptionPlanSchema = Schema.Struct({
   decisions: Schema.Array(AccessChangeDecisionSchema),
   items: Schema.Array(AccessChangeItemSchema),
   preview: AdoptionPreviewSchema,
-  reconsideredItemIds: Schema.optionalKey(Schema.Array(AccessChangeItemIdSchema)),
+  reconsideredItemIds: AccessChangeItemIdSchema.pipe(Schema.Array, Schema.optionalKey),
   roleEdits: Schema.Array(RoleCellEditSchema),
   selections: Schema.Array(DecisionSelectionSchema),
 });

@@ -243,7 +243,12 @@ const OwnerReadSchema = Schema.Struct({
     storefrontCatalog: Schema.optionalKey(
       Schema.Struct({ marketId: Schema.optionalKey(Schema.String) }),
     ),
-    storefrontPaymentOrder: Schema.optionalKey(Schema.Struct({ orderNumber: Schema.String })),
+    storefrontPaymentOrder: Schema.optionalKey(
+      Schema.Struct({
+        orderNumber: Schema.String,
+        providerRef: Schema.optionalKey(Schema.String),
+      }),
+    ),
   }),
 });
 const decodeOwnerRead = Schema.decodeUnknownOption(OwnerReadSchema);
@@ -395,6 +400,12 @@ beforeEach(async () => {
           });
         }
         if (view?.storefrontPaymentOrder !== undefined) {
+          const historical = recordCommands.find(
+            ({ outcome, providerRef }) =>
+              providerRef === view.storefrontPaymentOrder?.providerRef &&
+              providerRef !== held.payment.providerRef &&
+              (outcome === "FAILED" || outcome === "CANCELLED"),
+          );
           const found =
             view.storefrontPaymentOrder.orderNumber === held.number
               ? {
@@ -403,8 +414,8 @@ beforeEach(async () => {
                   number: held.number,
                   payment: {
                     provider: held.payment.provider,
-                    providerRef: held.payment.providerRef,
-                    status: held.payment.status,
+                    providerRef: historical?.providerRef ?? held.payment.providerRef,
+                    status: historical?.outcome ?? held.payment.status,
                   },
                   totalMinor: held.totalMinor,
                 }
@@ -719,6 +730,57 @@ describe("Comgate online card payment", () => {
       providerRef: "CG-2",
       status: "PAID",
     });
+  });
+
+  it("looks up a delayed Comgate success by the original transaction after retrying", async () => {
+    const first = await start({ clientRequestId, orderId });
+    expect(first.status).toBe(200);
+    comgateStatuses.set("CG-1", statusOf("CG-1", "CANCELLED"));
+    const cancelled = await notify(push("CG-1", "CANCELLED"));
+    expect(cancelled.status).toBe(200);
+    const retried = await start({ clientRequestId, orderId });
+    expect(retried.status).toBe(200);
+    expect(held.payment.providerRef).toBe("CG-2");
+    comgateStatuses.set("CG-unknown", statusOf("CG-unknown", "PAID"));
+    const denied = await notify(push("CG-unknown", "PAID"));
+    expect(denied.status).toBe(409);
+    expect(held.payment.status).toBe("PENDING");
+    comgateStatuses.set("CG-1", statusOf("CG-1", "PAID"));
+    const settled = await notify(push("CG-1", "PAID"));
+    expect(settled.status).toBe(200);
+    expect(held.payment).toMatchObject({ providerRef: "CG-1", status: "PAID" });
+    expect(recordCommands.filter((command) => command.outcome === "PAID")).toHaveLength(1);
+  });
+
+  it("never creates a second payment when the pending reference is missing", async () => {
+    held.payment = { ...held.payment, provider: "COMGATE", status: "PENDING" };
+    const blocked = await start({ clientRequestId, orderId });
+    expect(blocked.status).toBe(409);
+    expect(comgateCreateRequests).toEqual([]);
+    expect(recordCommands).toEqual([]);
+  });
+
+  it("ignores delayed pending results but accepts verified late payment on the same attempt", async () => {
+    const transId = "CG-1";
+    held.payment = {
+      ...held.payment,
+      provider: "COMGATE",
+      providerRef: transId,
+      status: "CANCELLED",
+    };
+    const deliver = async (status: "PAID" | "PENDING") => {
+      comgateStatuses.set(transId, statusOf(transId, status));
+      const response = await notify(push(transId, status));
+      expect(response.status).toBe(200);
+    };
+    await deliver("PENDING");
+    await deliver("PAID");
+    await deliver("PENDING");
+    expect(recordCommands.map((command) => command.outcome)).toEqual(["PAID"]);
+    expect(held.payment.status).toBe("PAID");
+    const blocked = await start({ clientRequestId, orderId });
+    expect(blocked.status).toBe(409);
+    expect(comgateCreateRequests).toEqual([]);
   });
 
   it("resumes a pending Comgate attempt by its stored transId without creating another payment", async () => {

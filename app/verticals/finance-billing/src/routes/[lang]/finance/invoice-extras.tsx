@@ -43,7 +43,7 @@ export const EXPORT_STATUS = {
 >;
 
 /** Stored instants are Effect DateTime values; the shared formatter takes ISO strings. */
-const at = (value: DateTime.Utc) => formatDateTime(DateTime.formatIso(value));
+const at = (value: DateTime.Utc) => value.pipe(DateTime.formatIso, formatDateTime);
 
 const remainingOf = (invoice: Invoice) => Math.max(0, invoice.totalMinor - invoice.paidMinor);
 

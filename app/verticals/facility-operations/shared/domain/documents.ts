@@ -127,7 +127,7 @@ export const CommentSchema = Schema.Struct({
 export type CommentRecord = typeof CommentSchema.Type;
 
 export const DocumentsStateSchema = Schema.Struct({
-  comments: Schema.optionalKey(Schema.Array(CommentSchema)),
+  comments: CommentSchema.pipe(Schema.Array, Schema.optionalKey),
   documents: Schema.Array(DocumentSchema),
 });
 export type DocumentsState = typeof DocumentsStateSchema.Type;

@@ -23,9 +23,16 @@ Tests are named as `file: test name`. Unless a path is given, the file is under
 `verticals/commerce-search/tests/unit/`. Test paths outside `verticals/commerce-search/` are relative to
 `app/verticals/`.
 
-"Journey" means a composed scenario of `scripts/integration/commerce-search-discovery.test.mts`: the real storefront
-edge, owners, worker and indexes on PostgreSQL. A scenario is named by the step of its key
-(`commerce/#1704/H1-01/...` is `H1-01`; `G2/G3`, `G4`, `G5`, `I1/I8` and `I7/I8` are the steps the journey logs).
+"Journey" means a composed scenario using the real storefront edge, owners, worker and indexes on PostgreSQL.
+The files under `scripts/integration/` cover the following steps.
+
+- `commerce-search-discovery.test.mts` covers H1–H6. A scenario takes its name from its key, for example
+  `H1-01` in `commerce/#1704/H1-01/...`. This journey also logs G4 (synonym retirement) and I7/I8
+  (merchandising and rollback).
+- `commerce-search-discovery-links-units.test.mts` covers E1 and F4/F5.
+- `commerce-search-discovery-notices.test.mts` covers E2 and G2–G4.
+- `commerce-search-discovery-layering.test.mts` covers I1/I8, G5 and E3.
+
 "B2B journey" means `scripts/integration/commerce-search-b2b-discovery.test.mts`, named by the scenarios it logs. Both
 run in CI (`scripts/ci-matrices.json`). "none" means no composed scenario covers the fact. This document records no
 DEV run. "unverified" marks a claim that was not checked in code.

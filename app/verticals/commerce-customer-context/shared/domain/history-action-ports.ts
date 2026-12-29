@@ -27,10 +27,14 @@ export const unavailableHistoryActionOwnerPorts = (): HistoryActionOwnerPorts =>
 
 export const repeatCartResult = (
   sourceOrderRef: HistoricalRecordRef,
-  outcome: Exclude<RepeatCartCreationOutcome, { readonly outcome: 'CONFLICT' }>,
-): RepeatOrderActionResult => ({
-  cartRef: outcome.cartRef,
-  lines: outcome.lines,
-  outcome: outcome.outcome === 'CREATED' ? 'CART_CREATED' : 'CART_ALREADY_CREATED',
-  sourceOrderRef,
-});
+  outcome: Exclude<RepeatCartCreationOutcome, { readonly outcome: 'CONFLICT' | 'NOTHING_INSERTED' }>,
+): RepeatOrderActionResult => {
+  const base = {
+    cartRef: outcome.cartRef,
+    cartRevision: outcome.cartRevision,
+    lines: outcome.lines,
+    outcome: outcome.outcome === 'CREATED' ? ('CART_CREATED' as const) : ('CART_ALREADY_CREATED' as const),
+    sourceOrderRef,
+  };
+  return outcome.closedCart === undefined ? base : { ...base, closedCart: outcome.closedCart };
+};

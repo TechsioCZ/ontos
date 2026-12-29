@@ -112,7 +112,7 @@ const fixtures = Effect.gen(function* coverageFixtures() {
           Effect.orDie,
           Effect.flatMap((input) => {
             invocations.push(input);
-            return Schema.decodeUnknownEffect(callOkSchema(Schema.toType(OwnerReadPageSchema)))({
+            return Schema.decodeUnknownEffect(OwnerReadPageSchema.pipe(Schema.toType, callOkSchema))({
               _tag: 'Ok',
               value: answer(input),
             }).pipe(Effect.orDie);

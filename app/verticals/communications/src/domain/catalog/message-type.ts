@@ -116,8 +116,9 @@ export const TransactionalMessageTypeSchema = Schema.Struct({
    * Which closed stop reason a source state OUTSIDE `eligibleSourceStates` means (#1406). Absent or not listed means the generic
    * `SOURCE_STATE_INELIGIBLE`; a state is either eligible or listed here, never both.
    */
-  ineligibleSourceStates: Schema.optionalKey(
-    Schema.Array(Schema.Struct({ reason: DeclaredSourceStopReasonSchema, state: SourceStateKeySchema })),
+  ineligibleSourceStates: Schema.Struct({ reason: DeclaredSourceStopReasonSchema, state: SourceStateKeySchema }).pipe(
+    Schema.Array,
+    Schema.optionalKey,
   ),
   /** Stable plain-language statement of what the type means; documentation, not message copy. */
   meaning: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)),

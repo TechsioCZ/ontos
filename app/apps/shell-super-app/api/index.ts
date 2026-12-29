@@ -32,11 +32,7 @@ import type { GatewayReleaseRefusalHeaders } from './auth/gateway-release-refusa
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { GatewayDelegationExchangeLedgerLive } from './auth/gateway-delegation-exchanges.service.ts';
 import { issueDelegatedGatewayContextAssertion } from './auth/gateway-delegation-issuer.ts';
-import {
-  delegationNamespaceRegistryEffect,
-  delegationNamespaceRegistryOf,
-  privacyDispatchOriginatorNamespaces,
-} from './auth/gateway-delegation-namespaces.ts';
+import { delegationNamespaceRegistryEffect } from './auth/gateway-delegation-namespaces.ts';
 import { isTenantLevelAudience } from './auth/gateway-tenant-level.ts';
 import { admitAssertionSubject } from './auth/gateway-assertion-evidence.ts';
 import {
@@ -140,7 +136,6 @@ import {
   API_KEY_GATEWAY_CONTEXT_HEADER,
   GATEWAY_MODULE_NOT_INSTALLED_TYPE,
   GatewayContextResponseSchema,
-  GatewayPrivacyDispatchSubjectSchema,
 } from '@app/shared-contracts';
 import type { ApiKeyGatewayContextRequest, GatewayContextProblem, GatewayRefusalReason } from '@app/shared-contracts';
 import {
@@ -737,16 +732,19 @@ const forwardSetCookieHeaders = (headers: readonly string[]) =>
       );
 
 const bearerChallenge = HttpEffect.appendPreResponseHandler((_request, response) =>
-  Effect.succeed(
-    HttpServerResponse.setHeader(response, 'www-authenticate', 'Bearer realm="ontos-gateway", error="invalid_token"'),
+  response.pipe(
+    HttpServerResponse.setHeader('www-authenticate', 'Bearer realm="ontos-gateway", error="invalid_token"'),
+    Effect.succeed,
   ),
 );
 const apiKeyChallenge = HttpEffect.appendPreResponseHandler((_request, response) =>
-  Effect.succeed(HttpServerResponse.setHeader(response, 'www-authenticate', 'ApiKey realm="ontos-gateway"')),
+  response.pipe(HttpServerResponse.setHeader('www-authenticate', 'ApiKey realm="ontos-gateway"'), Effect.succeed),
 );
 export const noStoreResponse = (response: Parameters<typeof HttpServerResponse.setHeader>[0]) =>
   HttpServerResponse.setHeader(response, 'cache-control', 'no-store');
-const noStore = HttpEffect.appendPreResponseHandler((_request, response) => Effect.succeed(noStoreResponse(response)));
+const noStore = HttpEffect.appendPreResponseHandler((_request, response) =>
+  response.pipe(noStoreResponse, Effect.succeed),
+);
 
 /** Register on the live HTTP request before API decoding and captured handler services, including problem responses. */
 const shellSearchResponseCacheControl = Effect.fn('Shell.searchResponseCacheControl')(
@@ -2510,12 +2508,12 @@ const callerContextOf = (scope: 'company-agent' | 'tenant-managed') =>
 const keyResponse =
   <ResponseSchema extends Schema.Constraint>(schema: ResponseSchema) =>
   <Value extends object, Requirements>(effect: Effect.Effect<Value, IdentityLifecycleError, Requirements>) =>
-    Effect.matchEffect(
-      Effect.tap(effect, () => noStore),
-      {
+    effect.pipe(
+      Effect.tap(() => noStore),
+      Effect.matchEffect({
         onFailure: (error) => pipe(error, identityProblem, failIdentityProblem),
         onSuccess: (response) => decodeResponse(schema, response, shellInternalProblem),
-      },
+      }),
     );
 const keyIssuanceResponse = keyResponse(ApiKeyIssueResponseSchema);
 /** A managed key's issue or rotation answers a generated key's secret, or no secret for a registered value. */
@@ -3694,7 +3692,9 @@ const authorizePaymentRoute = Effect.fn('ShellGateway.authorizePaymentRoute')(fu
   input: PaymentRouteAuthorizationInput,
   request: HttpServerRequest.HttpServerRequest,
 ) {
-  const { principal, principalKind } = yield* resolveApiKeyGatewayPrincipal(Redacted.value(input.apiKey)).pipe(
+  const { principal, principalKind } = yield* input.apiKey.pipe(
+    Redacted.value,
+    resolveApiKeyGatewayPrincipal,
     Effect.catch((error) => paymentRouteRefused(paymentRouteRefusalOfGatewayProblem(error))),
   );
   if (principalKind !== 'integration') {
@@ -3824,17 +3824,6 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
             }),
           );
           yield* refuseStorefrontClientCaller(verified.providerKeyId);
-          // Only the finite Privacy dispatch resolves the original human at Privacy. The issuer
-          // independently checks the authenticated module binding and the native dispatch evidence.
-          const delegationNamespaceRegistry = yield* (
-            Schema.is(GatewayPrivacyDispatchSubjectSchema)(payload.subject)
-              ? privacyDispatchOriginatorNamespaces
-              : delegationNamespaceRegistryOf(verified.providerKeyId)
-          ).pipe(
-            Effect.catchTag('GatewayDelegationError', (error) =>
-              refuse(gatewayAuthenticationUnavailableProblem(), error.reason),
-            ),
-          );
           const requestCorrelation = correlationFromRequest(request);
           const storefrontSearchRead = storefrontSearchReadOf(request);
           // The issuer writes the warning of its own refusals: it knows the calling module and the subject's tenant.
@@ -3844,7 +3833,6 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
             storefrontSearchRead,
             verifiedProviderKeyId: verified.providerKeyId,
           }).pipe(
-            Effect.provideService(AuthenticationNamespaceRegistry, delegationNamespaceRegistry),
             // The exchanges of one storefront request share its client binding read: one caller, one request the
             // edge generated an identifier for. The correlation is not that key, since a storefront client may choose
             // it; an exchange that names no generated request shares nothing. A read-only storefront search shares
@@ -4487,7 +4475,9 @@ const connectionsAdminDeps = Effect.fn('shell.connectionsAdmin.dependencies')(fu
   transport: OperationalScopeRequest & { readonly idempotencyKey?: string },
 ) {
   const request = { principal: caller.principal, transport };
-  const services = yield* Layer.build(Layer.merge(CompanyDirectoryLive(request), GrantAdminLive(request))).pipe(
+  const services = yield* CompanyDirectoryLive(request).pipe(
+    Layer.merge(GrantAdminLive(request)),
+    Layer.build,
     Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)),
   );
   const directory = Context.get(services, CompanyDirectory);
@@ -4582,7 +4572,10 @@ const oauthConnectionsAdminGroupLive = HttpApiBuilder.group(
 
 // Only static configuration, ready Better Auth instances and imported public keys survive request scopes.
 // Pools, adapters, session callbacks and JWKS reads remain bound to the current request.
-const authenticationIsolateRuntime = ManagedRuntime.make(Layer.merge(BetterAuthRuntimeLive, OAuthAccessTokensLive));
+const authenticationIsolateRuntime = BetterAuthRuntimeLive.pipe(
+  Layer.merge(OAuthAccessTokensLive),
+  ManagedRuntime.make,
+);
 const authenticationIsolateLive = Layer.effectContext(authenticationIsolateRuntime.contextEffect);
 
 const issueStorefrontClientTokenHandler = Effect.fn('ShellStorefrontClientToken.handle')(function* handle({
@@ -5326,10 +5319,9 @@ const deliverCoreMediaBytes = Effect.fn('ShellCoreMedia.deliverBytes')(function*
   if (Option.isNone(offered)) {
     return yield* failIdentityProblem(shellCapabilityUnavailableProblem());
   }
-  // HEAD falls back to this GET route: it is its own decision too. It stats the stored object and reads no byte,
-  // so it never answers success for an object GET would refuse before its first byte.
+  // Session HEAD checks availability and size. Only the document approval must also prove object identity.
   if (input.statOnly === true || input.request.method === 'HEAD') {
-    yield* checkConfirmedBytes(offered.value).pipe(
+    yield* checkConfirmedBytes(offered.value, input.statOnly === true ? 'document' : 'session').pipe(
       Effect.catchTags({
         MediaContentErased: () => failIdentityProblem(shellContentErasedProblem()),
         MediaNotReady: () => failIdentityProblem(shellPolicyConflictProblem()),
@@ -5511,7 +5503,7 @@ const mediaUploadProblem = (error: IdentityRuntimeError | MediaFailure): MediaUp
 
 /** Every answer of the upload edge, the failures too, is private, never cached and never sniffed. */
 const privateUploadResponse = HttpEffect.appendPreResponseHandler((_request, response) =>
-  Effect.succeed(HttpServerResponse.setHeaders(response, uploadResponseHeaders)),
+  response.pipe(HttpServerResponse.setHeaders(uploadResponseHeaders), Effect.succeed),
 );
 
 /**
@@ -5909,7 +5901,9 @@ export const hostedAssetCurrent = Effect.fn('CoreHostedOperation.handle')(functi
       registration: assetCurrentRead,
     });
     // Build a request-local layer from the checked snapshot, never the unbound boot instance.
-    const readRuntime = yield* Layer.build(Layer.fresh(ReadRuntimeLive)).pipe(
+    const readRuntime = yield* ReadRuntimeLive.pipe(
+      Layer.fresh,
+      Layer.build,
       Effect.provideService(CoreReadReceiverBindings, coreHostedReadReceiverBindings(installed)),
     );
     return yield* Effect.provideContext(handler(input), readRuntime);
@@ -5991,8 +5985,8 @@ const coreMediaIntegrityWorkload = registerSystemWorkload({ jobKey: 'core.media.
  * Hands proven corruption to the integrity Action as the tenant's enrolled `core.media.integrity` workload principal:
  * the single active `system` principal the operator bound to that key in the asset's tenant (never the reader, who may
  * hold no write capability). The finding travels as the Action's request-scoped proof service, never as a payload
- * field. A tenant with no (or an ambiguous) enrolment, or a failed recording, changes nothing the client saw and is
- * logged as unrecorded; the next verification finds the same corruption and records it again.
+ * field. Both a prior commit and an unresolved attempt leave the download aborted. Check the invocation and audit
+ * before retrying. Only a fresh authorized read that proves corruption again can retry an unresolved finding.
  */
 const coreMediaIntegrityRecorderLive = Layer.effect(
   MediaIntegrityRecorder,
@@ -6002,6 +5996,7 @@ const coreMediaIntegrityRecorderLive = Layer.effect(
     return {
       record: (finding, mediaAssetRef) => {
         const request = integrityRecordRequest(finding, mediaAssetRef);
+        const ref = mediaRecoveryRef(finding.storageKey);
         return resolver
           .resolveEnrolled({
             registration: coreMediaIntegrityWorkload,
@@ -6013,16 +6008,14 @@ const coreMediaIntegrityRecorderLive = Layer.effect(
               actions.runAction({ ...request, principal, registration: recordAssetIntegrityFailureAction }),
             ),
             Effect.provideService(ProvenMediaIntegrityFinding, finding),
-            Effect.asVoid,
+            Effect.catchTag('ActionAlreadyCommitted', () =>
+              logMediaRecovery({ category: 'already_committed', operation: 'integrity', ref }),
+            ),
             Effect.matchEffect({
               onFailure: (error) =>
-                logMediaRecovery({
-                  category: 'unresolved',
-                  operation: 'integrity',
-                  ref: mediaRecoveryRef(finding.storageKey),
-                }).pipe(
+                logMediaRecovery({ category: 'unresolved', operation: 'integrity', ref }).pipe(
                   Effect.andThen(Effect.logWarning('core.media.integrity.unrecorded')),
-                  Effect.annotateLogs({ failure: error._tag }),
+                  Effect.annotateLogs({ failure: error._tag, ref }),
                 ),
               onSuccess: () => Effect.void,
             }),
@@ -6748,24 +6741,18 @@ export const makeShellAuthenticationApiRuntime = (
   // memoized service instances. A service that cannot be built is logged, and the runtime dies with it.
   // The installed Outbox matcher (or no layer) is built from the same handler dependencies.
   // The live-changes route resolves each connection's scope with the handlers' own session and composition services.
-  const liveScopeResolverLive = Layer.effect(
-    LiveScopeResolver,
-    Effect.map(
-      Effect.context<
-        Exclude<
-          Effect.Services<ReturnType<typeof resolveLiveChangeScopeOrProblem>>,
-          HttpServerRequest.HttpServerRequest
-        >
-      >(),
-      (services) => ({
-        resolve: (request: HttpServerRequest.HttpServerRequest) =>
-          resolveLiveChangeScopeOrProblem({ headers: request.headers }).pipe(
-            Effect.mapError(liveScopeFailure),
-            Effect.flatMap(liveScopeOrRefusal),
-            Effect.provideContext(services),
-          ),
-      }),
-    ),
+  const liveScopeResolverLive = Effect.context<
+    Exclude<Effect.Services<ReturnType<typeof resolveLiveChangeScopeOrProblem>>, HttpServerRequest.HttpServerRequest>
+  >().pipe(
+    Effect.map((services) => ({
+      resolve: (request: HttpServerRequest.HttpServerRequest) =>
+        resolveLiveChangeScopeOrProblem({ headers: request.headers }).pipe(
+          Effect.mapError(liveScopeFailure),
+          Effect.flatMap(liveScopeOrRefusal),
+          Effect.provideContext(services),
+        ),
+    })),
+    Layer.effect(LiveScopeResolver),
   );
   const liveChangesLive = Layer.mergeAll(
     liveScopeResolverLive,

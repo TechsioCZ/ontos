@@ -86,7 +86,7 @@ it.effect('a session under another role runs no statement and fails as a connect
       const client = yield* verifiedClient;
       return yield* Effect.exit(client.unsafe('select 1').values);
     }).pipe(Effect.provide(server.layer));
-    const error = Option.getOrUndefined(Exit.findErrorOption(exit));
+    const error = exit.pipe(Exit.findErrorOption, Option.getOrUndefined);
     expect(Schema.is(SqlError)(error)).toBe(true);
     expect(Schema.is(ConnectionError)(error?.reason)).toBe(true);
     expect(server.statements).toEqual(['select session_user::text as role']);
@@ -109,7 +109,7 @@ it.effect('every way of running a statement confirms the session role first', ()
       const exit = yield* Effect.gen(function* useForeignSession() {
         return yield* Effect.exit(execute(yield* verifiedClient));
       }).pipe(Effect.provide(server.layer));
-      const error = Option.getOrUndefined(Exit.findErrorOption(exit));
+      const error = exit.pipe(Exit.findErrorOption, Option.getOrUndefined);
       expect(Schema.is(SqlError)(error), name).toBe(true);
       expect(Schema.is(ConnectionError)(error?.reason), name).toBe(true);
       expect(Schema.is(Schema.instanceOf(DatabaseConnectionError))(error?.reason.cause), name).toBe(true);

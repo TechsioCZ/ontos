@@ -4,13 +4,13 @@ import { DateTime, Effect, Match, Option, Order, Schema } from 'effect';
 
 import type { FinalizeOrderTaxPayload, FinalizeOrderTaxResult } from '../../shared/actions/order-tax-finalization.ts';
 import type { FinalOrderTaxRequest, FinalOrderTaxResponse } from '../../shared/apis/final-order-tax.ts';
-import { TaxEvaluationEvidenceSchema } from '../../shared/domain/tax-evaluation-contracts.ts';
+import { TaxEvaluationEvidenceSchema } from '@app/tax-contracts/domain/tax-evaluation-contracts';
 import { taxOrderTaxFinalizations, taxRuleCorrections, taxRuleRevisions } from '../database/schema.ts';
 import type { GoverningTaxRuleRevision } from '../database/schema.ts';
-import { CustomerSafeTaxDecompositionNeedSchema } from '../../shared/domain/tax-kernel/customer-safe-tax-projection.ts';
-import { TaxRuleIdSchema } from '../../shared/domain/tax-kernel/tax-decision.ts';
-import type { TaxableDecisionUnit } from '../../shared/domain/tax-kernel/tax-decision.ts';
-import { OrderCommitmentTimeSchema } from '../../shared/domain/tax-kernel/tax-time.ts';
+import { CustomerSafeTaxDecompositionNeedSchema } from '@app/tax-contracts/domain/tax-kernel/customer-safe-tax-projection';
+import { TaxRuleIdSchema } from '@app/tax-contracts/domain/tax-kernel/tax-decision';
+import type { TaxableDecisionUnit } from '@app/tax-contracts/domain/tax-kernel/tax-decision';
+import { OrderCommitmentTimeSchema } from '@app/tax-contracts/domain/tax-kernel/tax-time';
 import { projectCustomerSafeTax } from '../domain/customer-safe-tax-projection.ts';
 import {
   OrderSubmissionRefSchema,

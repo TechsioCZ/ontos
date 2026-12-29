@@ -1,12 +1,13 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { codeHolderTargets, writeSellableStaffEntries } from '../services/catalog-sellable-staff-index.service.ts';
-import { and, desc, eq, isNull, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, or } from 'drizzle-orm';
 import { DateTime, Effect, Match, Schema } from 'effect';
 
 import { normalizeSku } from '../../shared/domain/commercial-code.ts';
 import type { SkuTarget } from '../../shared/domain/commercial-code.ts';
 import type { CatalogSourceCorrelation } from '../../shared/domain/catalog-source-correlation.ts';
 import { SkuTargetSchema } from '../../shared/actions/assign-sku.ts';
+import type { CorrectSkuPayload } from '../../shared/actions/correct-sku.ts';
 import { resolveEffectiveRevision } from './package-persistence.ts';
 import { lockProductOfVariant } from './variant-product-lock.ts';
 import {
@@ -33,6 +34,7 @@ type ResolvedTarget = typeof ResolvedTargetSchema.Type;
 
 const SkuTargetResolutionSchema = Schema.Union([
   Schema.TaggedStruct('RESOLVED', { target: ResolvedTargetSchema }),
+  Schema.TaggedStruct('SUPERSEDED_SOURCE', {}),
   Schema.TaggedStruct('NOT_FOUND', { reason: Schema.Literals(['PACKAGE_OPTION_NOT_FOUND', 'VARIANT_NOT_FOUND']) }),
   Schema.TaggedStruct('INVALID_CURRENT', {
     reason: Schema.Literals([
@@ -201,6 +203,7 @@ export interface SkuChangeInput {
 export interface SkuCorrectionInput extends SkuChangeInput {
   /** The original mistaken target is preserved in the preceding revision. */
   readonly previousTarget: SkuTarget;
+  readonly sourceContinuation?: NonNullable<CorrectSkuPayload['sourceContinuation']>;
 }
 
 export interface SkuRenameInput extends SkuChangeInput {
@@ -345,6 +348,165 @@ const sameTarget = (row: typeof commercialSkuReservations.$inferSelect, target: 
 
 const unchangedCorrection = (row: typeof commercialSkuReservations.$inferSelect, input: SkuCorrectionInput) =>
   sameTarget(row, input.target) && row.displayCode === input.code;
+
+type SourceBinding = typeof catalogSourceCorrelations.$inferSelect;
+const sameSourceRoute = (left: SourceBinding, right: SourceBinding) =>
+  left.issuerId === right.issuerId &&
+  left.routeScope === right.routeScope &&
+  left.recordNamespace === right.recordNamespace &&
+  left.actingPrincipalId === right.actingPrincipalId;
+
+const soleSource = (rows: readonly SourceBinding[], variantId: string, recordId: string) => {
+  const product = rows.find((row) => row.variantId === variantId && row.entityKind === 'PRODUCT');
+  const variant = rows.find((row) => row.variantId === variantId && row.entityKind === 'VARIANT');
+  return product !== undefined && variant?.recordId === recordId && sameSourceRoute(product, variant)
+    ? variant
+    : undefined;
+};
+
+/** A staff correction is not a merger by SKU: prove both exact, single-item source bindings under the same owner. */
+const sourcePair = Effect.fn('SkuPersistence.sourcePair')(function* sourcePair(
+  transaction: ScopedTransaction,
+  tenantId: string,
+  input: SkuCorrectionInput,
+) {
+  const { previousTarget, sourceContinuation, target } = input;
+  if (sourceContinuation === undefined || previousTarget.kind !== 'VARIANT' || target.kind !== 'VARIANT') {
+    return null;
+  }
+  const variantIds = [previousTarget.variantId, target.variantId];
+  // Serialize rekeys in either direction and exclude a concurrent new Variant before assessing cardinality.
+  const parents = yield* transaction
+    .select({ id: products.productId })
+    .from(products)
+    .where(
+      and(
+        eq(products.tenantId, tenantId),
+        inArray(
+          products.productId,
+          transaction
+            .select({ id: productVariants.productId })
+            .from(productVariants)
+            .where(and(eq(productVariants.tenantId, tenantId), inArray(productVariants.variantId, variantIds))),
+        ),
+      ),
+    )
+    .orderBy(asc(products.productId))
+    .for('update')
+    .pipe(Effect.mapError(unavailable));
+  if (parents.length !== 2) {
+    return null;
+  }
+  const productIds = parents.map(({ id }) => id);
+  const variants = yield* transaction
+    .select({ id: productVariants.variantId })
+    .from(productVariants)
+    .where(and(eq(productVariants.tenantId, tenantId), inArray(productVariants.productId, productIds)))
+    .orderBy(asc(productVariants.variantId))
+    .for('update')
+    .limit(3)
+    .pipe(Effect.mapError(unavailable));
+  if (variants.length !== 2) {
+    return null;
+  }
+  const rows = yield* transaction
+    .select()
+    .from(catalogSourceCorrelations)
+    .where(
+      and(eq(catalogSourceCorrelations.tenantId, tenantId), inArray(catalogSourceCorrelations.productId, productIds)),
+    )
+    .limit(5)
+    .pipe(Effect.mapError(unavailable));
+  const previous = soleSource(rows, previousTarget.variantId, sourceContinuation.previousRecordId);
+  const next = soleSource(rows, target.variantId, sourceContinuation.recordId);
+  return rows.length === 4 && previous !== undefined && next !== undefined && sameSourceRoute(previous, next)
+    ? { next, previous }
+    : null;
+});
+
+type SourcePair = NonNullable<Effect.Success<ReturnType<typeof sourcePair>>>;
+const continuationOf = Effect.fn('SkuPersistence.continuation')(function* continuationOf(
+  transaction: ScopedTransaction,
+  pair: SourcePair,
+) {
+  const { next, previous } = pair;
+  const history = commercialSkuAssignmentRevisions;
+  const ids = [previous.variantId, next.variantId];
+  const links = yield* transaction
+    .select({ root: history.sourceRootProductId, variantId: history.variantId })
+    .from(history)
+    .where(
+      and(
+        eq(history.tenantId, previous.tenantId),
+        isNotNull(history.previousSourceVariantId),
+        or(inArray(history.variantId, ids), inArray(history.previousSourceVariantId, ids)),
+      ),
+    )
+    .pipe(Effect.mapError(unavailable));
+  // Only a terminal record may be continued, and only to a new one. Never fork, join or reverse a chain.
+  if (links.some((link) => link.variantId !== previous.variantId)) {
+    return null;
+  }
+  return {
+    previousSourceProductId: previous.productId,
+    previousSourceVariantId: previous.variantId,
+    sourceRootProductId: links[0]?.root ?? previous.productId,
+  };
+});
+
+const retainedSkuMatches = (
+  input: SkuCorrectionInput,
+  current: Pick<SkuReservation, 'displayCode' | 'currentRevision'> | undefined,
+) => {
+  const keep = input.sourceContinuation?.keepTargetSku;
+  return keep === undefined
+    ? current === undefined
+    : current?.displayCode === keep.code && current.currentRevision === keep.expectedRevision;
+};
+
+const replayCorrection = (
+  priorInvocation: typeof commercialSkuAssignmentRevisions.$inferSelect,
+  input: SkuCorrectionInput,
+  pair: SourcePair | undefined,
+  target: ResolvedTarget,
+) =>
+  priorInvocation.changeKind === 'CORRECT' &&
+  priorInvocation.normalizedCode === normalizeSku(input.code) &&
+  priorInvocation.displayCode === input.code &&
+  priorInvocation.revision === input.expectedRevision + 1 &&
+  priorInvocation.previousSourceVariantId === (pair?.previous.variantId ?? null) &&
+  priorInvocation.state === (input.sourceContinuation?.keepTargetSku === undefined ? 'CURRENT' : 'HISTORICAL') &&
+  priorInvocation.variantId === target.variantId &&
+  priorInvocation.packageDefinitionId === target.packageDefinitionId &&
+  priorInvocation.actingPrincipalId === input.principalId &&
+  sameEvidence(priorInvocation, input)
+    ? ({ _tag: 'applied', revision: priorInvocation.revision } as const)
+    : ({ _tag: 'conflict' } as const);
+
+const checkedPrevious = (
+  existing: typeof commercialSkuReservations.$inferSelect | undefined,
+  input: SkuCorrectionInput,
+) => {
+  if (existing === undefined) {
+    return { outcome: { _tag: 'not_found' } as const };
+  }
+  if (existing.currentRevision !== input.expectedRevision) {
+    return { outcome: { _tag: 'stale', actualRevision: existing.currentRevision } as const };
+  }
+  if (
+    !sameTarget(existing, input.previousTarget) ||
+    existing.state !== 'CURRENT' ||
+    (input.sourceContinuation !== undefined && existing.displayCode !== input.code)
+  ) {
+    return { outcome: { _tag: 'conflict' } as const };
+  }
+  if (unchangedCorrection(existing, input)) {
+    return {
+      outcome: { _tag: 'invalid', reason: 'Correction requires a changed exact target or display code' } as const,
+    };
+  }
+  return { reservation: existing };
+};
 
 /** Core owns the transaction and permissions. This owner service cannot open or commit one. */
 export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: OperationalScope) => {
@@ -560,14 +722,25 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
     if (variant === undefined) {
       return { _tag: 'NOT_FOUND', reason: 'VARIANT_NOT_FOUND' } as const;
     }
+    // After taking the Variant lock, even a racing import sees the handover and cannot revive its old source.
     const [product] = yield* transaction
-      .select()
+      .select({ lifecycleState: products.lifecycleState, successor: commercialSkuAssignmentRevisions.variantId })
       .from(products)
+      .leftJoin(
+        commercialSkuAssignmentRevisions,
+        and(
+          eq(commercialSkuAssignmentRevisions.tenantId, products.tenantId),
+          eq(commercialSkuAssignmentRevisions.previousSourceVariantId, variant.variantId),
+        ),
+      )
       .where(and(eq(products.tenantId, tenantId), eq(products.productId, variant.productId)))
       .limit(1)
       .pipe(Effect.mapError(unavailable));
     if (product === undefined) {
       return { _tag: 'INDETERMINATE', reason: 'PRODUCT_PROOF_INCOMPLETE' } as const;
+    }
+    if (admission === 'SOURCE_ROUTE' && product.successor !== null) {
+      return { _tag: 'SUPERSEDED_SOURCE' } as const;
     }
     const refusal = variantSkuLifecycleRefusal(admission, product.lifecycleState, variant.lifecycleState);
     if (refusal !== undefined) {
@@ -585,6 +758,9 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
       Effect.flatMap((resolution) =>
         Match.value(resolution).pipe(
           Match.tag('RESOLVED', ({ target: resolvedValue }) => Effect.succeed({ target: resolvedValue })),
+          Match.tag('SUPERSEDED_SOURCE', () =>
+            Effect.succeed({ outcome: { _tag: 'conflict' as const }, target: null }),
+          ),
           Match.tag('NOT_FOUND', () => Effect.succeed({ outcome: { _tag: 'not_found' as const }, target: null })),
           Match.tag('INVALID_CURRENT', (invalid) =>
             Effect.succeed({
@@ -605,8 +781,10 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
     now: Date,
     code = input.code,
     state = 'CURRENT',
+    continuation?: NonNullable<Effect.Success<ReturnType<typeof continuationOf>>>,
   ) =>
     transaction.insert(commercialSkuAssignmentRevisions).values({
+      ...continuation,
       actingPrincipalId: input.principalId,
       actionInvocationId: input.actionInvocationId,
       changeKind,
@@ -683,6 +861,10 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
     ) {
       return { _tag: 'invalid', reason: 'Invalid documented SKU correction' } as const;
     }
+    const pair = input.sourceContinuation === undefined ? undefined : yield* sourcePair(transaction, tenantId, input);
+    if (pair === null) {
+      return { _tag: 'conflict' } as const;
+    }
     const targetDecision = yield* resolveChangeTarget(input.target);
     const { target } = targetDecision;
     if (target === null) {
@@ -690,37 +872,26 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
     }
     const [priorInvocation] = yield* readAnyInvocation(input.actionInvocationId);
     if (priorInvocation !== undefined) {
-      return priorInvocation.changeKind === 'CORRECT' &&
-        priorInvocation.normalizedCode === normalizeSku(input.code) &&
-        priorInvocation.variantId === target.variantId &&
-        priorInvocation.packageDefinitionId === target.packageDefinitionId &&
-        priorInvocation.actingPrincipalId === input.principalId &&
-        sameEvidence(priorInvocation, input)
-        ? ({ _tag: 'applied', revision: priorInvocation.revision } as const)
-        : ({ _tag: 'conflict' } as const);
+      return replayCorrection(priorInvocation, input, pair, target);
     }
-    const [existing] = yield* transaction
+    const [reservation] = yield* transaction
       .select()
       .from(commercialSkuReservations)
       .where(reservationWhere(normalizeSku(input.code)))
       .for('update')
       .limit(1)
       .pipe(Effect.mapError(unavailable));
-    if (existing === undefined) {
-      return { _tag: 'not_found' } as const;
+    const previous = checkedPrevious(reservation, input);
+    if (previous.reservation === undefined) {
+      return previous.outcome;
     }
-    if (existing.currentRevision !== input.expectedRevision) {
-      return { _tag: 'stale', actualRevision: existing.currentRevision } as const;
-    }
-    if (!sameTarget(existing, input.previousTarget) || existing.state !== 'CURRENT') {
-      return { _tag: 'conflict' } as const;
-    }
-    if (unchangedCorrection(existing, input)) {
-      return { _tag: 'invalid', reason: 'Correction requires a changed exact target or display code' } as const;
-    }
+    const existing = previous.reservation;
     // The reservation being corrected is the expected Current row for a display-only correction.
     const [targetCurrent] = yield* transaction
-      .select({ normalizedCode: commercialSkuReservations.normalizedCode })
+      .select({
+        currentRevision: commercialSkuReservations.currentRevision,
+        displayCode: commercialSkuReservations.displayCode,
+      })
       .from(commercialSkuReservations)
       .where(
         and(
@@ -735,11 +906,17 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
           eq(commercialSkuReservations.state, 'CURRENT'),
         ),
       )
+      .for('update')
       .limit(1)
       .pipe(Effect.mapError(unavailable));
-    if (targetCurrent !== undefined) {
+    if (!retainedSkuMatches(input, targetCurrent)) {
       return { _tag: 'conflict' } as const;
     }
+    const continuation = pair === undefined ? undefined : yield* continuationOf(transaction, pair);
+    if (continuation === null) {
+      return { _tag: 'conflict' } as const;
+    }
+    const state = targetCurrent === undefined ? 'CURRENT' : 'HISTORICAL';
     const now = DateTime.toDateUtc(yield* DateTime.now);
     const [updated] = yield* transaction
       .update(commercialSkuReservations)
@@ -748,6 +925,7 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
         displayCode: input.code,
         packageDefinitionId: target.packageDefinitionId,
         productId: target.productId,
+        state,
         updatedAt: now,
         variantId: target.variantId,
       })
@@ -762,7 +940,9 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
     if (updated === undefined) {
       return { _tag: 'stale', actualRevision: existing.currentRevision } as const;
     }
-    yield* appendRevision(input, target, updated.currentRevision, 'CORRECT', now).pipe(Effect.mapError(unavailable));
+    yield* appendRevision(input, target, updated.currentRevision, 'CORRECT', now, input.code, state, continuation).pipe(
+      Effect.mapError(unavailable),
+    );
     // The records the SKU named before and names now change their staff search entries in this same transaction.
     yield* writeSellableStaffEntries(transaction, scope, codeHolderTargets([existing, target]), unavailable);
     return { _tag: 'applied', revision: updated.currentRevision } as const;
@@ -920,6 +1100,8 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
     if (record?.variantId !== target.variantId || record.actingPrincipalId !== input.principalId) {
       return { _tag: 'invalid', reason: 'The source record does not name this Variant for this principal' } as const;
     }
+    // This read only chooses the operation. Taking the reservation here would invert the handover's lock order.
+    // An actual rename locks the Variant first, then rechecks the reservation's target, state and revision under lock.
     const [current] = yield* transaction
       .select({
         currentRevision: commercialSkuReservations.currentRevision,
@@ -935,7 +1117,6 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
           eq(commercialSkuReservations.state, 'CURRENT'),
         ),
       )
-      .for('update')
       .limit(1)
       .pipe(Effect.mapError(unavailable));
     if (current === undefined) {

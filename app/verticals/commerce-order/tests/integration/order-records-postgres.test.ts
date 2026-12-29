@@ -19,7 +19,7 @@ import { RecordKeySchema } from '@app/core-runtime/access/ids';
 import { orderDetailRows } from '../../src/services/order-staff-records.ts';
 import { orderCancellations } from '../../src/db/order-cancellations.ts';
 import { directOrderPersistence } from '../../src/services/direct-order-persistence.ts';
-import { directOrderInput } from '../support/direct-order.ts';
+import { directOrderInput, submissionFor } from '../support/direct-order.ts';
 import { moduleActor, verifiedScope } from '../support/verified-gateway-scope.ts';
 import { readAcceptedOrderPage, readAcceptedOrders } from '../../src/services/accepted-order-export.ts';
 import { makeOrderInvoiceImport, readBuyerInvoices } from '../../src/services/order-invoice-persistence.ts';
@@ -132,9 +132,11 @@ it.layer(databaseLayer, { excludeTestServices: true, timeout: 120_000 })((suite)
       const { admin } = yield* OrderRecordsDatabase;
       const legalEntityId = yield* freshLegalEntity;
       const actor = moduleActor('commerce-order');
-      const scope = verifiedScope({ legalEntityId, principalId: actor.principalId, tenantId }, { actor });
+      const scope = verifiedScope({ legalEntityId, tenantId }, { actor });
       const { commit, prepare } = yield* directOrderInput(scope);
       const operationId = yield* freshLegalEntity;
+      const submission = yield* submissionFor(prepare.bundle);
+      yield* inScope(scope, (tx) => directOrderPersistence(tx, { operationId, scope }).receive(submission));
       yield* inScope(scope, (transaction) =>
         directOrderPersistence(transaction, { operationId, scope })
           .prepare(prepare)

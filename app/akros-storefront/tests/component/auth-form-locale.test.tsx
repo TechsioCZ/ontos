@@ -184,7 +184,13 @@ describe.each(locales)("authentication in the %s market", (locale: (typeof local
       fill(id, value);
     }
     // The UI-kit checkbox toggles on a real pointer or keyboard activation, not on a bare synthetic click.
-    await userEvent.click(screen.getByRole("checkbox"));
+    const consent = screen
+      .getAllByRole("checkbox")
+      .find((candidate) => candidate.getAttribute("name") === "privacyConsent");
+    if (!consent) {
+      throw new Error("Missing privacy consent checkbox");
+    }
+    await userEvent.click(consent);
     submit("register-password");
 
     await screen.findByRole("alert");

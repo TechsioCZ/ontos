@@ -66,15 +66,16 @@ const main = Effect.scoped(
 );
 export const databaseVerification = Layer.effectDiscard(main).pipe(Layer.provide(Reactivity.layer));
 if (import.meta.main) {
-  const result = await Effect.runPromiseExit(
-    Effect.scoped(Layer.build(databaseVerification)).pipe(
-      Effect.tapCause((cause) =>
-        Console.error(
-          'Owner database verification failed',
-          cause.reasons.map((reason) => reason._tag),
-        ),
+  const result = await databaseVerification.pipe(
+    Layer.build,
+    Effect.scoped,
+    Effect.tapCause((cause) =>
+      Console.error(
+        'Owner database verification failed',
+        cause.reasons.map((reason) => reason._tag),
       ),
     ),
+    Effect.runPromiseExit,
   );
   if (Exit.isFailure(result)) {
     process.exitCode = 1;

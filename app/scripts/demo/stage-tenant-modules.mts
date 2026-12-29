@@ -44,8 +44,8 @@ export type StageMarketModuleKey = (typeof stageMarketModuleKeys)[number];
  * Symmy C14 on the AKROS playground: `integration.symmy` and the native owners the agreed routes call. The seven POST
  * routes and job polling call the owner operations the Symmy manifest requires (`requirements.operations` providers);
  * the four GET routes call the owner reads the Shell ingress requires (`apps/shell-super-app/api/symmy`), which add
- * `commerce.market-catalog` for the regions read. Tax and Assortment imports (`commerce.tax`, `commerce.assortment`)
- * are never part of it. None of these modules declares an intrinsic dependency, so Core activates each on its own; the
+ * `commerce.market-catalog` for the regions read. Buyer VAT needs Tax, already installed under the selling prerequisite;
+ * this plan never activates Tax independently or enables the Assortment fixture. The
  * owners come first so Symmy never runs without them. The test derives this list from the manifest and the Shell.
  */
 export const symmyModuleKey = 'integration.symmy';

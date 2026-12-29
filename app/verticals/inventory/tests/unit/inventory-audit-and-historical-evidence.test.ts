@@ -347,7 +347,6 @@ describe('Inventory audit and historical evidence', () => {
           }),
           Match.tag('INDETERMINATE', () => {
             expect.fail('expected determinate historical shortage evidence');
-            return false;
           }),
           Match.exhaustive,
         );

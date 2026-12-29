@@ -1,7 +1,8 @@
+import type { ClientMarket } from "@/ontos/market-context";
 import type { Dictionary } from "@/i18n";
-import { describeOfferPrice } from "@/lib/format";
+import { describeOfferPrice, formatPrice } from "@/lib/format";
 import type { MoneyFormat } from "@/lib/format";
-import type { CatalogProductSummary } from "@/ontos/catalog-types";
+import type { CatalogProduct, CatalogProductSummary } from "@/ontos/catalog-types";
 
 type CatalogPriceInput = Pick<CatalogProductSummary, "priceIsFrom" | "priceMinor" | "currency"> & {
   priceUnavailableReason?: string;
@@ -29,3 +30,34 @@ export const getCatalogPriceLabel = (
   dictionary: Dictionary,
   money: MoneyFormat,
 ): string => describeCatalogPrice(product, dictionary, money).label;
+
+/** Both amounts come from the same offer or line. Never reverse VAT on a rounded unit gross. */
+export const displayedAmounts = (
+  gross: number,
+  net: number | undefined,
+  channel: Pick<ClientMarket, "brand" | "business"> | undefined,
+  cs: Dictionary,
+  money: MoneyFormat,
+) => {
+  const grossPrice = formatPrice(gross, money);
+  if (net === undefined) {
+    return {
+      primary: channel?.brand === "akros" ? `${grossPrice} ${cs.product.includingVat}` : grossPrice,
+      secondary: null,
+    };
+  }
+  const netPrice = `${formatPrice(net, money)} ${cs.product.excludingVat}`;
+  if (channel?.brand !== "akros") {
+    return { primary: grossPrice, secondary: netPrice };
+  }
+  const withTax = `${grossPrice} ${cs.product.includingVat}`;
+  return channel.business === true
+    ? { primary: netPrice, secondary: withTax }
+    : { primary: withTax, secondary: netPrice };
+};
+
+/** A group card is priced by the owner's summary, not by an arbitrary preview variant. */
+export const catalogNetMinor = (product: CatalogProduct) =>
+  product.variantSummary.minNetPriceMinor ??
+  product.detail.priceTiers.find((tier) => tier.priceMinor === product.priceMinor)
+    ?.priceExcludingVatMinor;

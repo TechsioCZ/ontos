@@ -50,20 +50,22 @@ const cli = Command.make(
 const resetPg = Config.schema(Schema.RedactedFromValue(Schema.NonEmptyString), 'DATABASE_ADMIN_URL').pipe(
   Effect.flatMap((url) => PgClient.makeClient({ url })),
 );
-const mainLive = Layer.effectDiscard(
-  Command.run(cli.pipe(Command.provideEffect(PgClient.PgClient, resetPg)), { version: '1.0.0' }),
-).pipe(
+const mainLive = cli.pipe(
+  Command.provideEffect(PgClient.PgClient, resetPg),
+  Command.run({ version: '1.0.0' }),
+  Layer.effectDiscard,
   Layer.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer, ConfigProvider.layer(ConfigProvider.fromEnv()))),
 );
-const result = await Effect.runPromiseExit(
-  Effect.scoped(Layer.build(mainLive)).pipe(
-    Effect.tapCause((cause) =>
-      Console.error(
-        'Owner fixture reset failed',
-        cause.reasons.map((reason) => reason._tag),
-      ),
+const result = await mainLive.pipe(
+  Layer.build,
+  Effect.scoped,
+  Effect.tapCause((cause) =>
+    Console.error(
+      'Owner fixture reset failed',
+      cause.reasons.map((reason) => reason._tag),
     ),
   ),
+  Effect.runPromiseExit,
 );
 if (Exit.isFailure(result)) {
   process.exitCode = 1;

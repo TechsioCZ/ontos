@@ -77,7 +77,7 @@
  * Report-only: no fixers, no suggestions.
  */
 import { defineRule } from '@oxlint/plugins';
-import type { Context, ESTree } from '@oxlint/plugins';
+import type { ESTree } from '@oxlint/plugins';
 
 import { optionRecord, stringArray } from '../shared/options.ts';
 import { isTestFile, matchesAny, normalisePath } from '../shared/paths.ts';
@@ -125,9 +125,9 @@ interface Match {
 function readOptions(raw: unknown): RuleOptions {
   const record = optionRecord(raw);
   return {
-    templatePaths: stringArray(record.templatePaths, DEFAULT_TEMPLATE_PATHS),
-    patterns: stringArray(record.patterns, DEFAULT_PATTERNS),
-    ignore: stringArray(record.ignore, []),
+    templatePaths: stringArray(record['templatePaths'], DEFAULT_TEMPLATE_PATHS),
+    patterns: stringArray(record['patterns'], DEFAULT_PATTERNS),
+    ignore: stringArray(record['ignore'], []),
   };
 }
 

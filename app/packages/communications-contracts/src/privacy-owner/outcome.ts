@@ -596,10 +596,10 @@ export const ExternalDisclosureSchema = Schema.Struct({
   /** The sender configuration the attempt was bound to before it could be called; absent without a binding. */
   configurationRef: Schema.optionalKey(Schema.String),
   /** The Personal Data Categories the source declared, as stored; absent means the whole intended use. References only. */
-  dataCategoryRefs: Schema.optionalKey(Schema.Array(Schema.String)),
+  dataCategoryRefs: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   dataKinds: Schema.Array(DisclosedDataKindSchema),
   /** The message's document pins whose links the copy carries: the pin, never the Media Asset or the link itself. */
-  documentPinRefs: Schema.optionalKey(Schema.Array(Schema.String)),
+  documentPinRefs: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   /** The Privacy intended use the message was decided under, as stored; a reference, never a permission. */
   intendedUse: Schema.optionalKey(Schema.Struct({ ref: Schema.String, version: Schema.String })),
   intentRef: Schema.String,

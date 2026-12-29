@@ -214,6 +214,7 @@ import type {
   LoadActionCommittedReplyInput,
 } from './repository.ts';
 import { recordFailedActionRequest } from './request-record.ts';
+import { requestIdentityOf } from './request-identity.ts';
 import {
   ActionRepository,
   logActionInvocationPersistenceFailureCause,
@@ -594,7 +595,7 @@ export const logInvocationPersistenceFailure = (
 
 const isCommitAcknowledgementFailure = (failure: SqlError): boolean =>
   isDatabaseCommitAcknowledgementAmbiguous(failure) ||
-  (Option.isNone(findPostgresFailure(failure)) &&
+  (failure.pipe(findPostgresFailure, Option.isNone) &&
     (Schema.is(ConnectionError)(failure.reason) || Schema.is(UnknownError)(failure.reason)));
 
 const transactionFailure = () =>
@@ -1098,7 +1099,7 @@ const verifyInvocation = (
     return Effect.void;
   }
   if (invocation.status === 'rejected') {
-    return recordedRejection.pipe(Effect.flatMap((rejection) => Effect.fail(recordedRejectionFailure(rejection))));
+    return recordedRejection.pipe(Effect.flatMap((rejection) => rejection.pipe(recordedRejectionFailure, Effect.fail)));
   }
   return Effect.fail(terminalInvocation());
 };
@@ -1507,8 +1508,8 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       .pipe(
         recoverSqlTransactionError,
         Effect.catchTags({
-          OperationContextUnavailable: (failure) => Effect.fail(recordedRejectionPersistenceFailure(failure)),
-          SqlError: (failure) => Effect.fail(recordedRejectionPersistenceFailure(failure)),
+          OperationContextUnavailable: (failure) => failure.pipe(recordedRejectionPersistenceFailure, Effect.fail),
+          SqlError: (failure) => failure.pipe(recordedRejectionPersistenceFailure, Effect.fail),
         }),
       );
   /**
@@ -1524,7 +1525,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       Effect.flatMap((now) =>
         repository.loadCommittedReply(reader, {
           ...replyInput,
-          committedSince: DateTime.toDateUtc(DateTime.subtractDuration(now, ACTION_SAVED_REPLY_RECOVERY_WINDOW)),
+          committedSince: now.pipe(DateTime.subtractDuration(ACTION_SAVED_REPLY_RECOVERY_WINDOW), DateTime.toDateUtc),
         }),
       ),
     );
@@ -1537,8 +1538,8 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       .pipe(
         recoverSqlTransactionError,
         Effect.catchTags({
-          OperationContextUnavailable: (failure) => Effect.fail(committedReplyPersistenceFailure(failure)),
-          SqlError: (failure) => Effect.fail(committedReplyPersistenceFailure(failure)),
+          OperationContextUnavailable: (failure) => failure.pipe(committedReplyPersistenceFailure, Effect.fail),
+          SqlError: (failure) => failure.pipe(committedReplyPersistenceFailure, Effect.fail),
         }),
       );
   const resolveCompositionRevision =
@@ -2225,7 +2226,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
             computeActionRequestHash({
               actionKey: input.registration.descriptor.actionKey,
               normalizedPayload: actionReplayPayload(
-                normalizedPayload,
+                requestIdentityOf(input.registration.descriptor.payloadSchema, normalizedPayload),
                 input.registration.descriptor.responseConstraintKey,
               ),
               owningModuleKey: input.registration.descriptor.owningModuleKey,
@@ -2416,7 +2417,9 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         },
       );
       const rejectPermission = (refused: ActionPermissionDenied) =>
-        Effect.succeed(withReportedReasons(refused)).pipe(
+        refused.pipe(
+          withReportedReasons,
+          Effect.succeed,
           Effect.flatMap((failure) =>
             repository
               .rejectPermissionDenied(
@@ -3940,13 +3943,9 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                     cause,
                   ),
                 try: () =>
-                  computeCanonicalValueHash(
-                    Result.getOrThrow(
-                      Schema.encodeUnknownResult(
-                        Schema.make<Schema.ConstraintEncoder<unknown>>(input.registration.descriptor.resultSchema.ast),
-                      )(result),
-                    ),
-                  ),
+                  Schema.encodeUnknownResult(
+                    Schema.make<Schema.ConstraintEncoder<unknown>>(input.registration.descriptor.resultSchema.ast),
+                  )(result).pipe(Result.getOrThrow, computeCanonicalValueHash),
               });
               committedReply = yield* replyToSave('result', input.registration.descriptor.resultSchema, result);
               const onDecodedSuccess = getActionDecodedSuccessHook(input.registration);
@@ -3974,7 +3973,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                       return yield* Effect.fail(decodedDomainError.value);
                     }
                     if (Schema.is(ActionCoreErrorSchema)(failureReason.error)) {
-                      return yield* Effect.failCause(Cause.fail(failureReason.error));
+                      return yield* failureReason.error.pipe(Cause.fail, Effect.failCause);
                     }
                   }
                   yield* Effect.logError('Unexpected Action decoded-success hook defect', hookExit.cause);

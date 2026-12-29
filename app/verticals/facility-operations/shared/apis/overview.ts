@@ -32,9 +32,9 @@ export const OverviewResponseSchema = Schema.Struct({
   /** Deadlines of all readable agendas (calendar events and dates found in the agenda records), done ones too. */
   deadlines: Schema.Array(DeadlineSchema),
   /** Open incidents; present only when the security agenda is readable. */
-  incidents: Schema.optionalKey(Schema.Array(OpsIncidentSchema)),
+  incidents: OpsIncidentSchema.pipe(Schema.Array, Schema.optionalKey),
   /** Present when `includeSearch` was requested. */
-  searchRows: Schema.optionalKey(Schema.Array(OpsSearchRowSchema)),
+  searchRows: OpsSearchRowSchema.pipe(Schema.Array, Schema.optionalKey),
 });
 export type OverviewResponse = typeof OverviewResponseSchema.Type;
 

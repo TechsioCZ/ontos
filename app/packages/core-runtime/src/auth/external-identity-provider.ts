@@ -62,7 +62,10 @@ export const ExternalIdentityVerificationRequestSchema = Schema.Struct({
   operationRef: boundedReference,
   providerSubjectId: ProviderSubjectIdSchema,
   /** The customer's own session credential, relayed to be proven against `sessionRef`; printable ASCII only. */
-  sessionCredential: Schema.optionalKey(Schema.Redacted(Schema.String.check(Schema.isPattern(/^[ -~]{1,4096}$/u)))),
+  sessionCredential: Schema.String.check(Schema.isPattern(/^[ -~]{1,4096}$/u)).pipe(
+    Schema.Redacted,
+    Schema.optionalKey,
+  ),
   sessionRef: boundedReference,
   subjectType: Schema.Literal('user'),
   tenantId: TenantIdSchema,

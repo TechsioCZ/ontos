@@ -1,4 +1,5 @@
-import { admitAssertionSubject } from './gateway-assertion-evidence.ts';
+import { admitAssertionSubject, readVerifiedGatewayAssertion } from './gateway-assertion-evidence.ts';
+import type { VerifiedGatewayAssertion } from './gateway-assertion-evidence.ts';
 import { admitRegisteredGatewayRecovery } from './gateway-recovery-evidence.ts';
 import {
   RegisteredGatewayWorkloadSchema,
@@ -45,7 +46,7 @@ import {
   STOREFRONT_SEARCH_READ_AUDIENCE,
   STOREFRONT_SEARCH_READ_TTL_SECONDS,
 } from '@app/shared-contracts';
-import { DateTime, Effect, Match, Option, Predicate, Ref, Schema, Struct } from 'effect';
+import { DateTime, Effect, Match, Predicate, Ref, Schema, Struct } from 'effect';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 
@@ -59,6 +60,7 @@ import {
   issueOrganizationGovernanceReadGatewayContextAssertion,
   issueOrganizationProcessingReadGatewayContextAssertion,
   issueNativeRouteReadGatewayContextAssertion,
+  issueMembershipAdmissionAssertion,
   issueStorefrontSearchReadGatewayContextAssertion,
 } from './gateway-issuer.ts';
 import { admitNativeRouteRead, readAdmittedNativeRouteRead } from './gateway-native-route-read.ts';
@@ -71,12 +73,12 @@ import { GatewayDelegationExchangeLedger } from './gateway-delegation-exchanges.
 import type { GatewayDelegationExchangeInput } from './gateway-delegation-exchanges.service.ts';
 import { admitExternalSessionDelegation } from './gateway-delegation-external-session.ts';
 import type { RevalidatedSubjectContext } from './external-identity/delegated-session.ts';
-import { gatewayPublishedOperationAccess, loadGatewayModuleBindingOf } from './gateway-delegation-policy.ts';
+import { loadDelegationCaller } from './gateway-delegation-namespaces.ts';
+import { gatewayPublishedOperationAccess } from './gateway-delegation-policy.ts';
 import type { GatewayModuleBinding } from './gateway-delegation-policy.ts';
 import { GatewayOriginatorEvidence } from './gateway-originator-evidence.ts';
 import {
   GatewayDelegationError,
-  bindingsUnavailable,
   delegationForbidden,
   delegationUnavailable,
   logDelegationRefusal,
@@ -158,6 +160,7 @@ interface AdmittedSubject {
   readonly sourceKey: string;
   /** The signed-in requester's own token window (kept exactly), or undefined for a fresh window. */
   readonly sourceValidity?: { readonly expiresAt: number; readonly issuedAt: number } | undefined;
+  readonly verifiedAssertion?: VerifiedGatewayAssertion;
 }
 
 /**
@@ -239,7 +242,9 @@ const nativeRouteReadFingerprintFields = Struct.assign(
     audience: Schema.String,
     compositionRevision: Schema.String,
     principal: GatewayTrustedPrincipalContextSchema,
-    routeScope: RegisteredGatewayRouteScopeSchema.check(Schema.makeFilter(Schema.is(SymmyGatewayRouteScopeSchema))),
+    routeScope: SymmyGatewayRouteScopeSchema.pipe(Schema.is, Schema.makeFilter, (input) =>
+      RegisteredGatewayRouteScopeSchema.check(input),
+    ),
   },
   { requirementKey: Schema.String },
 );
@@ -358,6 +363,19 @@ const isStorefrontSearchRead = (
   principal.legalEntityId !== undefined &&
   principal.trustedStorefrontId !== undefined;
 
+const selectedMembershipPrerequisite = (
+  actor: GatewayActorClaim,
+  payload: GatewayDelegationRequestPayload,
+  subject: AdmittedSubject,
+): VerifiedGatewayAssertion | undefined =>
+  payload.legalEntityScope === 'subject' &&
+  actor.appId === 'symmy-integration' &&
+  payload.audience === 'privacy' &&
+  subject.verifiedAssertion !== undefined &&
+  readVerifiedGatewayAssertion(subject.verifiedAssertion)?.routeScope?.membershipWriteEnrolled === true
+    ? subject.verifiedAssertion
+    : undefined;
+
 /** The steps after the subject is admitted: scope, module states, replay ledger and issuance. */
 const issueForSubject = Effect.fn('GatewayDelegation.issueForSubject')(function* issueForSubject(
   input: {
@@ -461,6 +479,10 @@ const issueForSubject = Effect.fn('GatewayDelegation.issueForSubject')(function*
     sourceJti: subject.sourceKey,
   });
 
+  const membership = selectedMembershipPrerequisite(actor, payload, subject);
+  if (membership !== undefined) {
+    return yield* issueMembershipAdmissionAssertion(actor, membership);
+  }
   const issuer = yield* GatewayIssuer;
   return yield* issuer.issue({
     actor,
@@ -934,15 +956,12 @@ const issueWithin = Effect.fn('GatewayDelegation.issueWithin')(function* issueWi
   input: GatewayDelegationIssueInput,
   learned: Ref.Ref<RefusalContext>,
 ) {
-  const bound = yield* loadGatewayModuleBindingOf(input.verifiedProviderKeyId).pipe(
-    Effect.mapError(bindingsUnavailable),
+  const { binding, namespaceContext } = yield* loadDelegationCaller(
+    input.verifiedProviderKeyId,
+    Schema.is(GatewayPrivacyDispatchSubjectSchema)(input.payload.subject) ? 'privacy-originator' : 'caller',
   );
-  if (Option.isNone(bound)) {
-    return yield* delegationForbidden('module_credential_unbound')();
-  }
-  const binding = bound.value;
   yield* Ref.set(learned, { callerAppId: binding.sourceAppId });
-  return yield* issueForBinding(input, binding, learned);
+  return yield* issueForBinding(input, binding, learned).pipe(Effect.provideContext(namespaceContext));
 });
 
 /**

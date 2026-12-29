@@ -492,7 +492,13 @@ const liveOwnersOf = (tenant: Tenant) =>
 
 /** The refusal code of a failed people command, or nothing for one that committed. */
 const refusalCodeOf = <Value>(outcome: Exit.Exit<Value, { readonly code: string }>): readonly string[] =>
-  Exit.isFailure(outcome) ? Option.toArray(Option.map(Exit.findErrorOption(outcome), ({ code }) => code)) : [];
+  Exit.isFailure(outcome)
+    ? outcome.pipe(
+        Exit.findErrorOption,
+        Option.map(({ code }) => code),
+        Option.toArray,
+      )
+    : [];
 
 /** The capability keys of a release, in one order. */
 const keysOf = (entries: readonly CatalogSnapshotEntry[]) => entries.map(({ key }) => key).toSorted();
@@ -948,7 +954,10 @@ tenantSuite('people commands on the real stores', (suite) => {
         const assigning = yield* tenant.peopleStore
           .applyPeopleChange(tenant.owner, { writes: [{ _tag: 'RecordAssignment', assignment }] })
           .pipe(Effect.forkChild);
-        yield* eventually(Effect.map(blockedBackends(tenant), (blocked) => blocked === 1));
+        yield* blockedBackends(tenant).pipe(
+          Effect.map((blocked) => blocked === 1),
+          eventually,
+        );
 
         // The edit queues behind the assignment's role lock; without that lock it would commit right away.
         const edited = yield* Deferred.make<null>();
@@ -967,8 +976,9 @@ tenantSuite('people commands on the real stores', (suite) => {
             scope: tenant.owner,
           })
           .pipe(Effect.ensuring(Deferred.succeed(edited, null)), Effect.forkChild);
-        yield* eventually(
-          Effect.zipWith(blockedBackends(tenant), Deferred.isDone(edited), (blocked, done) => blocked === 2 || done),
+        yield* blockedBackends(tenant).pipe(
+          Effect.zipWith(Deferred.isDone(edited), (blocked, done) => blocked === 2 || done),
+          eventually,
         );
         yield* Deferred.succeed(released, null);
         yield* Fiber.join(claim);
@@ -1116,18 +1126,15 @@ tenantSuite('people commands on the real stores', (suite) => {
         const granting = yield* tenant.peopleStore
           .applyPeopleChange(manager, { writes: [{ _tag: 'RecordAssignment', assignment }] })
           .pipe(Effect.ensuring(Deferred.succeed(done, null)), Effect.forkChild);
-        yield* eventually(
-          Effect.zipWith(
-            blockedBackends(tenant),
-            Deferred.isDone(done),
-            (blocked, completed) => blocked === 1 || completed,
-          ),
+        yield* blockedBackends(tenant).pipe(
+          Effect.zipWith(Deferred.isDone(done), (blocked, completed) => blocked === 1 || completed),
+          eventually,
         );
         const completedBeforePublication = yield* Deferred.isDone(done);
         yield* Deferred.succeed(release, null);
         yield* Fiber.join(publisher);
         expect(completedBeforePublication).toBe(false);
-        const refused = yield* Effect.flip(Fiber.join(granting));
+        const refused = yield* granting.pipe(Fiber.join, Effect.flip);
         expect(refused.code).toBe('access_intent_record_conflict');
         expect(yield* incarnationsOf(tenant, role.roleId)).toEqual([]);
         const people = yield* tenant.peopleStore.loadTenantPeople(tenant.owner);
@@ -1408,7 +1415,10 @@ tenantSuite('people commands on the real stores', (suite) => {
             scopeId: tenantScope,
           })
           .pipe(Effect.exit, Effect.forkChild);
-        yield* eventually(Effect.map(blockedBackends(tenant), (blocked) => blocked === 2));
+        yield* blockedBackends(tenant).pipe(
+          Effect.map((blocked) => blocked === 2),
+          eventually,
+        );
         yield* Deferred.succeed(released, null);
         yield* Fiber.join(holder);
         const outcomes = [yield* Fiber.join(endingColleague), yield* Fiber.join(endingOwner)];

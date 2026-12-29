@@ -89,9 +89,9 @@ export const AssignDialog = ({
   // The values the dialog opens with; the form reads them once, when it starts.
   const opened: AssignDraft = { reason: '', target: current };
   const [ready, setReady] = useState(false);
-  const draft = Option.getOrElse(
-    Option.filter(useAtomValue(assignForm.values), () => ready),
-    () => opened,
+  const draft = useAtomValue(assignForm.values).pipe(
+    Option.filter(() => ready),
+    Option.getOrElse(() => opened),
   );
   const reassign = client.ownerSalespersonId !== undefined;
   const form = useCrmFormSave<AssignDraft>({

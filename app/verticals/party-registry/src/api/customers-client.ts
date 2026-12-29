@@ -95,17 +95,19 @@ const nonEmpty = (value: string | undefined): Option.Option<string> =>
   Option.fromNullishOr(value?.trim()).pipe(Option.filter((trimmed) => trimmed.length > 0));
 
 const officialIdentifiers = (input: CreateCustomerInput) => [
-  ...Option.toArray(
-    Option.map(nonEmpty(input.companyId), (value) => ({
+  ...nonEmpty(input.companyId).pipe(
+    Option.map((value) => ({
       identifierType: 'ICO' as const,
       value,
     })),
+    Option.toArray,
   ),
-  ...Option.toArray(
-    Option.map(nonEmpty(input.vatId), (value) => ({
+  ...nonEmpty(input.vatId).pipe(
+    Option.map((value) => ({
       identifierType: 'CZ_DIC' as const,
       value: value.toUpperCase(),
     })),
+    Option.toArray,
   ),
 ];
 
@@ -150,8 +152,11 @@ const phoneInput = (phone: string) =>
     : { countryCode: 'CZ', preferred: true, type: 'PHONE' as const, value: phone };
 
 const contactPointInputs = (input: CreateCustomerInput) => [
-  ...Option.toArray(Option.map(nonEmpty(input.email), (value) => ({ preferred: true, type: 'EMAIL' as const, value }))),
-  ...Option.toArray(Option.map(nonEmpty(input.phone), phoneInput)),
+  ...nonEmpty(input.email).pipe(
+    Option.map((value) => ({ preferred: true, type: 'EMAIL' as const, value })),
+    Option.toArray,
+  ),
+  ...nonEmpty(input.phone).pipe(Option.map(phoneInput), Option.toArray),
   ...addressInputs(input.address),
 ];
 

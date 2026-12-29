@@ -115,9 +115,9 @@ const FormReady = ({ onReady }: { readonly onReady: (ready: boolean) => void }) 
  */
 export const useOpenedValues = <Values,>(values: Atom.Atom<Option.Option<Values>>, opened: Values) => {
   const [ready, setReady] = useState(false);
-  const shown = Option.getOrElse(
-    Option.filter(useAtomValue(values), () => ready),
-    () => opened,
+  const shown = useAtomValue(values).pipe(
+    Option.filter(() => ready),
+    Option.getOrElse(() => opened),
   );
   return { ready: <FormReady onReady={setReady} />, values: shown };
 };

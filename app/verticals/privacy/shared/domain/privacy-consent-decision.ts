@@ -23,7 +23,7 @@ export type { ConsentDecisionKind } from '@app/consent-authority-contracts';
 
 /** An immutable decision fact. Scope and evidence are retained on every revision. */
 export const ConsentDecisionSchema = Schema.Struct({
-  actorEvidence: Schema.toEncoded(Schema.OptionFromNullOr(PrincipalAttributionSchema)),
+  actorEvidence: PrincipalAttributionSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   decision: ConsentDecisionKindSchema,
   decisionId: Schema.toEncoded(Ref.pipe(Schema.brand('PrivacyDecisionId'))),
   effectiveAt: PrivacyIsoTimestampSchema,
@@ -34,7 +34,7 @@ export const ConsentDecisionSchema = Schema.Struct({
   recordedAt: PrivacyIsoTimestampSchema,
   scope: ConsentScopeSchema,
   /** Public Action retries carry the same key; it is not business ordering. */
-  idempotencyKey: Schema.toEncoded(Schema.optional(Ref).pipe(Schema.brand('PrivacyIdempotencyKey'))),
+  idempotencyKey: Ref.pipe(Schema.optional, Schema.brand('PrivacyIdempotencyKey'), Schema.toEncoded),
 });
 export type ConsentDecision = typeof ConsentDecisionSchema.Type;
 

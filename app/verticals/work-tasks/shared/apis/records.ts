@@ -57,7 +57,7 @@ export const ProjectSchema = Schema.Struct({
   /** Historical work assigned to an employee who had no linked login. Never an assignment target. */
   assignmentWithoutLogin: Schema.optionalKey(Schema.Boolean),
   createdAt: Schema.DateTimeUtcFromString,
-  history: Schema.optionalKey(Schema.Array(HistoryEntrySchema)),
+  history: HistoryEntrySchema.pipe(Schema.Array, Schema.optionalKey),
   id: ProjectIdSchema,
   milestones: Schema.Array(
     Schema.Struct({
@@ -102,12 +102,12 @@ export const TaskSchema = Schema.Struct({
   /** Hidden from task lists (still opened by a direct link); only a completed or cancelled task can be hidden. */
   archivedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   collectionRef: TaskCollectionRefSchema,
-  comments: Schema.optionalKey(Schema.Array(TaskCommentSchema)),
+  comments: TaskCommentSchema.pipe(Schema.Array, Schema.optionalKey),
   contextRefs: Schema.Array(ContextRefSchema).check(Schema.isMaxLength(12)),
   createdAt: Schema.DateTimeUtcFromString,
   description: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(2000))),
   dueDate: Schema.optionalKey(CalendarDateSchema),
-  history: Schema.optionalKey(Schema.Array(HistoryEntrySchema)),
+  history: HistoryEntrySchema.pipe(Schema.Array, Schema.optionalKey),
   opportunityId: Schema.optionalKey(OpportunityIdSchema),
   ownerPrincipalRef: Schema.optionalKey(PrincipalRefSchema),
   partyId: Schema.optionalKey(PartyIdSchema),
@@ -136,7 +136,7 @@ export const TaskCollectionSchema = Schema.Struct({
 });
 export const WorkStateSchema = Schema.Struct({
   collection: TaskCollectionSchema,
-  projects: Schema.optionalKey(Schema.Array(ProjectSchema)),
+  projects: ProjectSchema.pipe(Schema.Array, Schema.optionalKey),
   tasks: Schema.Array(TaskSchema),
 });
 export type WorkState = typeof WorkStateSchema.Type;
@@ -188,7 +188,7 @@ export const RecordsResponseSchema = Schema.Struct({
   items: Schema.Array(TaskSchema),
   lookupAccess: Schema.optionalKey(LookupAccessSchema),
   principalNames: Schema.Array(AssignmentPrincipalSchema),
-  projects: Schema.optionalKey(Schema.Array(ProjectSchema)),
+  projects: ProjectSchema.pipe(Schema.Array, Schema.optionalKey),
   referenceDate: CalendarDateSchema,
   /** Only with `totalsOnly`: how many tasks the totals cover. `items` is then empty. */
   recordCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),

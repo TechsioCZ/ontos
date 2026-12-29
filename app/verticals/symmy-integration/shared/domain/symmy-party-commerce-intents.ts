@@ -1,3 +1,4 @@
+import { ImportBuyerVatStatusPayloadSchema } from '@app/tax/actions/import-buyer-vat-status';
 import { ChangeOrganizationCustomerProfileIcoPayloadSchema } from '@app/commerce-customer-context/domain/organization-profile-ico';
 import {
   OrganizationBusinessSourceReferenceSchema,
@@ -97,7 +98,21 @@ const savedAddressFromProfilePayload = Schema.Struct({
 });
 
 /** Internal normalized inputs retain the complete native owner contract, including evidence and meaning. */
+const buyerVat = ImportBuyerVatStatusPayloadSchema.fields;
 export const SymmyPartyCommerceIntentSchema = Schema.Union([
+  Schema.TaggedStruct('ImportBuyerVatStatusFromCounterparty', {
+    fromCounterpartyEffect: partyDependency,
+    payload: Schema.Struct({
+      issuerId: buyerVat.issuerId,
+      observedAt: Schema.toEncoded(buyerVat.observedAt),
+      routeId: buyerVat.routeId,
+      sourceNamespace: buyerVat.sourceNamespace,
+      sourceRecordId: buyerVat.sourceRecordId,
+      sourceRevision: buyerVat.sourceRevision,
+      vatPayer: buyerVat.vatPayer,
+    }),
+  }),
+  Schema.TaggedStruct('ImportBuyerVatStatus', { payload: Schema.toEncoded(ImportBuyerVatStatusPayloadSchema) }),
   Schema.TaggedStruct('AddSavedAddress', { payload: Schema.toEncoded(AddSavedAddressPayloadSchema) }),
   Schema.TaggedStruct('UpdateSavedAddress', { payload: Schema.toEncoded(UpdateSavedAddressPayloadSchema) }),
   Schema.TaggedStruct('RemoveSavedAddress', { payload: Schema.toEncoded(RemoveSavedAddressPayloadSchema) }),
@@ -297,6 +312,8 @@ export const materializeSymmyPartyCommerceIntent = (
         value.payload.source === undefined
           ? value
           : { ...value, payload: { ...value.payload, source: { ...value.payload.source, effectId: ref.effectId } } },
+      ImportBuyerVatStatus: (value) => value,
+      ImportBuyerVatStatusFromCounterparty: (value) => value,
       OnboardCounterpartyCustomer: (value) => value,
       OnboardCounterpartyCustomerFromParty: (value) => value,
       OrganizationCustomerProfileIco: (value) => ({ ...value, payload: { ...value.payload, effectId: ref.effectId } }),

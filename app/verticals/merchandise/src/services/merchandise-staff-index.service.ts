@@ -161,7 +161,7 @@ const refused = (
 ) =>
   Effect.logWarning('A Merchandise staff search write failed').pipe(
     Effect.annotateLogs({ staffSearchFailure: failure._tag }),
-    Effect.andThen(Effect.fail(unavailable(failure))),
+    Effect.andThen(failure.pipe(unavailable, Effect.fail)),
   );
 
 const writeOrder = Effect.fn('MerchandiseStaffIndex.writeOrder')(function* writeOrder(

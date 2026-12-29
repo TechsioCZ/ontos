@@ -164,11 +164,11 @@ export const changeOwnPassword = Effect.fn('CustomerPasswordChange.change')(func
   if (Option.isNone(verdict)) {
     yield* row('commerce.portal-auth.password-change-outcome-unknown.v1', 'outcome_unknown');
     // The provider's eventual verdict, recorded when it arrives under the same invocation; nobody waits for it.
-    yield* Effect.forkDetach(
-      Fiber.join(provider).pipe(
-        Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: settle })),
-        Effect.ignore,
-      ),
+    yield* provider.pipe(
+      Fiber.join,
+      Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: settle })),
+      Effect.ignore,
+      Effect.forkDetach,
     );
     return yield* Effect.fail(passwordChangeOutcomeUnknown(outcomeUnknownLanguageOf(change.requestHeaders)));
   }

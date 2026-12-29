@@ -211,15 +211,15 @@ const Outcome = Schema.Literals([
 
 /** Proof emitted by the trusted owner of the concrete delivery channel. */
 export const PrivacyNoticeChannelProofSchema = Schema.Struct({
-  anonymousContextRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  anonymousContextRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   authorityRef: Ref,
-  businessInteractionRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  businessInteractionRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   channel: Ref,
   controllerRef: Ref,
   evidenceRef: Ref,
   noticeVersionRef: Ref,
   observedAt: Timestamp,
-  privacySubjectRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  privacySubjectRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   processingPurposeRef: Ref,
   processingScopeRef: Ref,
   proofKind: Schema.Literals(['DELIVERY_CONFIRMED', 'INTERACTIVE_ACKNOWLEDGEMENT', 'IN_PERSON_ACKNOWLEDGEMENT']),
@@ -229,23 +229,23 @@ export type PrivacyNoticeChannelProof = typeof PrivacyNoticeChannelProofSchema.T
 
 /** A minimal, immutable fact about one notice information step. Raw page or transport payloads are deliberately absent. */
 const privacyNoticeProvisionDraftFields = {
-  actionRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
-  anonymousContextRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
-  businessInteractionRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
-  channel: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
-  channelProof: Schema.optional(Schema.toEncoded(Schema.OptionFromNullOr(PrivacyNoticeChannelProofSchema))),
+  actionRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  anonymousContextRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  businessInteractionRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  channel: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  channelProof: PrivacyNoticeChannelProofSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optional),
   controllerRef: Ref,
-  evidenceRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
-  failureReason: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  evidenceRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  failureReason: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   noticeVersionRef: Ref,
   outcome: Outcome,
-  privacySubjectRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  privacySubjectRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   processingPurposeRef: Ref,
   processingScopeRef: Ref,
   providedLanguage: Ref,
   provisionedAt: Timestamp,
   provisionId: Schema.toEncoded(Ref.pipe(Schema.brand('PrivacyProvisionId'))),
-  supersedesProvisionRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  supersedesProvisionRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 } as const;
 
 const privacyNoticeProvisionFields = { ...privacyNoticeProvisionDraftFields, recordedAt: Timestamp } as const;
@@ -266,9 +266,9 @@ export const PrivacyNoticeAuthorityFactSchema = Schema.Struct({
 export type PrivacyNoticeAuthorityFact = typeof PrivacyNoticeAuthorityFactSchema.Type;
 
 export const RecordNoticeProvisionPayloadSchema = Schema.Struct({
-  actionRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
-  anonymousContextRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
-  businessInteractionRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  actionRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  anonymousContextRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  businessInteractionRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   channel: Ref,
   channelProof: Schema.optional(Schema.Never),
   claimRef: Ref,
@@ -277,7 +277,7 @@ export const RecordNoticeProvisionPayloadSchema = Schema.Struct({
   failureReason: Schema.optional(Schema.Never),
   noticeVersionRef: Ref,
   outcome: Schema.optional(Schema.Never),
-  privacySubjectRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  privacySubjectRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   processingPurposeRef: Ref,
   processingScopeRef: Ref,
   providedLanguage: Ref,

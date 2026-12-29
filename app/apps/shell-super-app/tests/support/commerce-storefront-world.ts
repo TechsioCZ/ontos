@@ -76,6 +76,7 @@ import { parseGatewayIssuerConfig } from '../../api/auth/gateway-issuer-config.t
 import type { makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
 import { AuthenticationService } from '../../api/auth/service.ts';
 import { SHELL_DATABASE_IDENTITY_ENROLLMENT } from '../../api/database-identity-enrollment.ts';
+import type { makeAuthenticationService } from '../../api/auth/service.ts';
 import type { makeShellAuthenticationApiRuntime } from '../../api/index.ts';
 import { ShellInstalledModuleCatalog } from '../../api/modules/installed-module-catalog.ts';
 import type { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
@@ -92,16 +93,28 @@ import {
   grantCustomerRuntimePrivileges,
   portalRealmEnvironment,
   seedPortalCustomer,
+  seedPortalIdentity,
   seedRetailProfile,
   sqlOf,
 } from '../support/commerce-storefront-customer.ts';
+import { activateRetailBinding, ensureAccessInstallation } from '../support/commerce-storefront-real-roles.ts';
 import { openPgPool, replacedDatabase } from '../support/access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
+import { withAdditionalStorefrontClients } from './commerce-storefront-additional-clients.ts';
+import {
+  enrollmentEnvironment,
+  provisionCoreIdentityClient,
+  verificationWorkloadsOf,
+  withCoreIdentityGrants,
+} from './commerce-storefront-enrollment-world.ts';
+import type { EnrollmentOption } from './commerce-storefront-enrollment-world.ts';
 import { scopeGrantRegistrarLayer } from '../support/gateway-issuer-layer.ts';
 import { startNativeHttpServer } from '../support/native-http-server.ts';
 import { provisionPlatformModuleCredentials } from '../support/platform-module-credentials.ts';
 import type { PlatformModuleCredential } from '../support/platform-module-credentials.ts';
 import { applyMigrationDirectory } from './sql-migration-directory.ts';
+import { worldFactsOf } from './owner-seeds.ts';
+import { worldAuthentication } from './owner-staff-session.ts';
 
 /*
  * The composed world of the Commerce Storefront API proofs: the production Shell API, the real edge and owner
@@ -112,6 +125,8 @@ import { applyMigrationDirectory } from './sql-migration-directory.ts';
 /** What a suite, as the composition root of its world, supplies: the constructors only a test file may import. */
 export interface WorldComposition {
   readonly makeAuthDatabase: typeof makeAuthDatabase;
+  /** Only a suite whose world seeds by the owners' Actions supplies it: the staff signs in through the real service. */
+  readonly makeAuthenticationService?: typeof makeAuthenticationService;
   readonly makeAuthenticationServiceDouble: typeof makeAuthenticationServiceDouble;
   readonly makeCompositionSnapshot: typeof makeCompositionSnapshot;
   readonly makeExternalIdentityProviderDeployment: typeof makeExternalIdentityProviderDeployment;
@@ -129,23 +144,30 @@ export const assortment = 'assortment';
 export const paymentTermCatalog = 'payment-term-catalog';
 export const inventory = 'inventory';
 export const availability = 'availability';
+export const promotion = 'promotion';
 export const pricing = 'pricing';
 export const content = 'content';
 export const partyRegistry = 'party-registry';
 export const privacy = 'privacy';
+export const cart = 'commerce-cart';
+export const tax = 'tax';
 export const owners = [registry, customerContext, marketCatalog, catalog, assortment, edge] as const;
 export type Unit =
   | (typeof owners)[number]
   | typeof availability
+  | typeof cart
   | typeof inventory
   | typeof content
   | typeof partyRegistry
   | typeof paymentTermCatalog
   | typeof pricing
-  | typeof privacy;
+  | typeof privacy
+  | typeof promotion
+  | typeof tax;
 const prefixes = {
   [assortment]: '/assortment-api',
   [availability]: '/availability-api',
+  [cart]: '/commerce-cart-api',
   [catalog]: '/catalog-api',
   [content]: '/content-api',
   [customerContext]: '/commerce-customer-context-api',
@@ -156,7 +178,9 @@ const prefixes = {
   [paymentTermCatalog]: '/payment-term-catalog-api',
   [pricing]: '/pricing-api',
   [privacy]: '/privacy-api',
+  [promotion]: '/promotion-api',
   [registry]: '/storefront-registry-api',
+  [tax]: '/tax-api',
 } as const;
 const moduleKeys = [
   'commerce.assortment',
@@ -172,6 +196,8 @@ export const storefrontCorrelationId = 'd24-composed';
 const authSecret = 'commerce-storefront-api-context-integration-secret';
 const { apiPrefix } = shellAuthenticationApiContract;
 const storefrontAppId = 'shop-cz';
+/** The Cart states a Storefront by a UUID, so a Cart world registers its Storefront application under one. */
+const cartStorefrontAppId = '0b9d7a40-5d1c-4e56-8a3f-2c7e91f6b1d4';
 const foreignAppId = 'shop-sk';
 const storefrontBase = '/commerce-storefront-api-api/storefront/v1';
 const contextPath = `${storefrontBase}/context`;
@@ -204,13 +230,18 @@ export class ComposedFixtureFailure extends Schema.TaggedError<ComposedFixtureFa
  */
 const retiredMigrationDirectories: ReadonlySet<string> = new Set(MIGRATION_EQUIVALENCES.map((pair) => pair.demo));
 
-const applyMigrations = (accessCase: AccessAdminCase, directory: string, retired: ReadonlySet<string> = new Set()) =>
-  applyMigrationDirectory(accessCase.databases.admin.connectionString, directory, retired).pipe(
-    Effect.mapError(({ reason }) => new ComposedFixtureFailure({ reason: `An owner migration failed: ${reason}` })),
-  );
+const ownerMigrations = (accessCase: AccessAdminCase) => ({
+  accessCase,
+  applyMigrations: (directory: string) =>
+    applyMigrationDirectory(accessCase.databases.admin.connectionString, directory, retiredMigrationDirectories).pipe(
+      Effect.mapError(({ reason }) => new ComposedFixtureFailure({ reason: `An owner migration failed: ${reason}` })),
+    ),
+});
+
+type OwnerMigrations = ReturnType<typeof ownerMigrations>;
 
 /** The committed owner migrations, applied to the isolated case database only, with the runtime role's grants. */
-const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminCase) {
+const migrateOwners = Effect.fn(function* migrateOwners({ accessCase, applyMigrations }: OwnerMigrations) {
   const sql = sqlOf(accessCase);
   for (const [vertical, schema] of [
     [registry, 'storefront_registry'],
@@ -220,8 +251,7 @@ const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminC
     [assortment, 'assortment'],
     [paymentTermCatalog, 'payment_term_catalog'],
   ] as const) {
-    const directory = `${c14AppRoot}/verticals/${vertical}/drizzle`;
-    yield* applyMigrations(accessCase, directory, retiredMigrationDirectories);
+    yield* applyMigrations(`${c14AppRoot}/verticals/${vertical}/drizzle`);
     // Assortment keeps exactly the grants of its own migrations: its anonymous reads must work without any privilege
     // on its policy tables.
     if (vertical !== assortment) {
@@ -231,8 +261,7 @@ const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminC
       yield* sql(`grant execute on all functions in schema ${schema} to ontos_runtime`);
     }
   }
-  const portal = `${c14AppRoot}/verticals/${customerContext}/drizzle-portal-auth`;
-  yield* applyMigrations(accessCase, portal, retiredMigrationDirectories);
+  yield* applyMigrations(`${c14AppRoot}/verticals/${customerContext}/drizzle-portal-auth`);
   yield* grantCustomerRuntimePrivileges(accessCase);
 });
 
@@ -269,6 +298,7 @@ export interface AvailabilityOption {
 
 /** Pricing as a real process, with the operator's setup for the display price (ADR-0036). */
 export interface PricingOption {
+  readonly promotion?: boolean;
   /** Customer Context's purchasing context key: 32 bytes in base64. */
   readonly purchasingContextKey: string;
   /**
@@ -278,6 +308,15 @@ export interface PricingOption {
   readonly relay: boolean;
 }
 
+/**
+ * Commerce Cart as a real process, with every owner its verification Read declares (E29, ADR-0041): a Cart deployment
+ * is meant to refuse to start without them, so the world installs them with it or fails the fixture. `tax: false` leaves
+ * TAX out: the proof run found that the Cart process still starts then (see the Cart world suite).
+ */
+export interface CartOption {
+  readonly tax: boolean;
+}
+
 export interface WorldOptions {
   /**
    * Further storefront Principals of Tenant A the Shell is configured for, with the application each is bound to and
@@ -285,8 +324,17 @@ export interface WorldOptions {
    */
   readonly additionalStorefronts?: readonly ConfiguredStorefront[];
   readonly availability?: AvailabilityOption;
+  /** Requires `availability`, `pricing` and `paymentTerms`: the owners the Cart verifies a candidate with. */
+  readonly cart?: CartOption;
   /** Content as a real process, which the edge asks as the storefront workload for the Tenant context. */
   readonly content?: boolean;
+  /**
+   * The Retail customer's account is made by the owners' own public enrollment (`POST /customer-enrollments`), E29 #1998:
+   * Customer Context reaches Core's identity API with a service credential of its own (`COMMERCE_CORE_IDENTITY_*`) and its
+   * realm's mail goes to the suite's capture of the mail transport (SMTP test sink). Requires `invitations`, which
+   * installs Party Registry.
+   */
+  readonly enrollment?: EnrollmentOption;
   /**
    * Party Registry as a real process, and the operator's opt-in that lets the Shell relay a signed-in customer from
    * Customer Context to it (ADR-0035, amendment of 8 December 2026): the contact check of an invitation.
@@ -303,8 +351,19 @@ export interface WorldOptions {
    * relay that customer from Privacy to Customer Context by name.
    */
   readonly privacy?: boolean;
+  /**
+   * The signed-in customer holds its portal roles as production assigns them: Customer Context's own binding of its
+   * Retail profile runs over Core's real portal writes, and no role access is granted to the customer by the test (E29,
+   * #1906). Without it the customer holds the Retail route capabilities by the test role access and a SQL-written binding.
+   */
+  readonly realPortalRoles?: boolean;
   /** The deadline of every route, for a suite whose proof is not about time and must hold on a loaded machine. */
   readonly routeDeadlineMillis?: number;
+  /**
+   * The world's own storefront application, its client binding and its Market are written by the owners' own Actions
+   * (`owner-actions.ts`) as the Tenant's staff, once the owners run, instead of by SQL before they start (E29, #1906).
+   */
+  readonly seedByActions?: boolean;
   /** A suite's own fault or limit setting of one process, applied over the environment the world gives it. */
   readonly unitEnvironment?: (
     unit: Unit,
@@ -328,6 +387,9 @@ interface ShellTraffic {
 }
 
 const storefrontContext = 'gateway-context';
+
+/** The Cart's own candidate receipt key of the world: 32 bytes in base64. */
+const cartCandidateReceiptKey = 'ZTI5LWNvbXBvc2VkLWNhcnQtcmVjZWlwdC1rZXktMzI=';
 
 /** What one process is given: the world's environment, with the suite's own settings applied over it. */
 const processEnvironment = (options: WorldOptions, unit: Unit, environment: Readonly<Record<string, string>>) =>
@@ -406,12 +468,15 @@ const withContent = (
     : setup;
 
 /** Content's own migrations and the runtime role's grants, when a suite runs Content. */
-const prepareContent = Effect.fn(function* prepareContent(accessCase: AccessAdminCase, options: WorldOptions) {
+const prepareContent = Effect.fn(function* prepareContent(
+  { accessCase, applyMigrations }: OwnerMigrations,
+  options: WorldOptions,
+) {
   if (options.content !== true) {
     return yield* Effect.void;
   }
   const sql = sqlOf(accessCase);
-  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${content}/drizzle`);
+  yield* applyMigrations(`${c14AppRoot}/verticals/${content}/drizzle`);
   yield* sql('grant usage on schema content to ontos_runtime');
   yield* sql('grant select, insert, update, delete on all tables in schema content to ontos_runtime');
   yield* sql('grant usage, select on all sequences in schema content to ontos_runtime');
@@ -435,6 +500,92 @@ const provisionedModule = (credentials: ReadonlyMap<string, PlatformModuleCreden
     ? Effect.fail(new ComposedFixtureFailure({ reason: `No ${unit} module key` }))
     : Effect.succeed({ ...credential.key, principalId: credential.principalId });
 };
+const adding = <Entry extends string>(list: readonly Entry[], ...entries: readonly Entry[]): readonly Entry[] => [
+  ...list,
+  ...entries.filter((entry) => !list.includes(entry)),
+];
+
+const taxUnits = (withTax: boolean): readonly Unit[] => (withTax ? [tax] : []);
+
+const cartCalls = (cartOption: CartOption): readonly Unit[] => [
+  customerContext,
+  catalog,
+  assortment,
+  availability,
+  pricing,
+  ...taxUnits(cartOption.tax),
+];
+
+/**
+ * Cart (and TAX, which the Cart requires) installed with their module keys, the storefront's customer context for each,
+ * and the customer relays of the Cart to every owner it calls and of TAX to Pricing, each naming its source module.
+ */
+const withCart = (
+  setup: ReturnType<typeof withPaymentTerms>,
+  options: WorldOptions,
+  input: {
+    readonly revalidator: { readonly principalId: string; readonly tenantId: string };
+    readonly storefrontPrincipalId: string;
+  },
+): ReturnType<typeof withPaymentTerms> => {
+  if (options.cart === undefined) {
+    return setup;
+  }
+  const { principalId, tenantId } = input.revalidator;
+  const withTax = options.cart.tax;
+  const relay = (source: Unit, destination: Unit) => ({
+    ...externalIdentityGrant(revalidation, principalId, tenantId, destination),
+    sourceAudience: source,
+  });
+  return {
+    ...setup,
+    grants: [
+      ...setup.grants,
+      // The storefront's own credential for the Cart and TAX, and the customer's first hop (E29 Q2) at each owner that
+      // admits a candidate: Assortment, Availability, Pricing and TAX. No `delegation-revalidate` grant belongs to it.
+      ...[cart, assortment, availability, pricing, ...(withTax ? [tax] : [])]
+        .filter(
+          (audience) =>
+            !setup.grants.some(
+              (grant) =>
+                grant.operation === storefrontContext && 'targetAudience' in grant && grant.targetAudience === audience,
+            ),
+        )
+        .map((audience) => externalIdentityGrant(storefrontContext, input.storefrontPrincipalId, tenantId, audience)),
+      ...cartCalls(options.cart).map((destination) => relay(cart, destination)),
+      // Customer Context asks Pricing which currencies are supported when it issues a purchasing context.
+      relay(customerContext, pricing),
+      ...(withTax ? [relay(tax, pricing), relay(tax, catalog)] : []),
+    ],
+    installedApps: adding(setup.installedApps, cart, ...taxUnits(withTax)),
+    moduleKeys: adding(setup.moduleKeys, 'commerce.cart', ...(withTax ? ['commerce.tax'] : [])),
+    relayingModules: [...setup.relayingModules, cart, ...taxUnits(withTax)],
+    units: [...setup.units, cart, ...taxUnits(withTax)],
+    verifiers: [...setup.verifiers.filter((verifier) => verifier.principalId !== principalId), input.revalidator],
+  };
+};
+
+/** Cart's and TAX's own migrations and the runtime role's grants on both schemas. */
+const prepareCart = Effect.fn(function* prepareCart(
+  { accessCase, applyMigrations }: OwnerMigrations,
+  options: WorldOptions,
+) {
+  if (options.cart === undefined) {
+    return yield* Effect.void;
+  }
+  const sql = sqlOf(accessCase);
+  for (const [vertical, schema] of [
+    [cart, 'commerce_cart'],
+    ...(options.cart.tax ? [[tax, 'tax'] as const] : []),
+  ] as const) {
+    yield* applyMigrations(`${c14AppRoot}/verticals/${vertical}/drizzle`);
+    yield* sql(`grant usage on schema ${schema} to ontos_runtime`);
+    yield* sql(`grant select, insert, update, delete on all tables in schema ${schema} to ontos_runtime`);
+    yield* sql(`grant usage, select on all sequences in schema ${schema} to ontos_runtime`);
+    yield* sql(`grant execute on all functions in schema ${schema} to ontos_runtime`);
+  }
+  return yield* Effect.void;
+});
 
 const purchasingContextKeyOf = ({ availability: stock, pricing: prices }: WorldOptions) =>
   prices?.purchasingContextKey ?? stock?.purchasingContextKey ?? '';
@@ -447,35 +598,41 @@ const withPricing = (
     readonly revalidator: { readonly principalId: string; readonly tenantId: string };
     readonly storefrontPrincipalId: string;
   },
-) => {
+): ReturnType<typeof withPaymentTerms> => {
   if (options.pricing === undefined) {
     return setup;
   }
   const { principalId, tenantId } = input.revalidator;
   const named = options.pricing.relay ? { sourceAudience: pricing } : {};
-  const units: readonly Unit[] = [...setup.units, pricing];
+  const promoted = options.pricing.promotion === true;
+  const promotionUnits: readonly Unit[] = promoted ? [promotion] : [];
+  const units: readonly Unit[] = [...setup.units, pricing, ...promotionUnits];
   return {
     ...setup,
     grants: [
       ...setup.grants,
       externalIdentityGrant(storefrontContext, input.storefrontPrincipalId, tenantId, pricing),
-      ...[customerContext, catalog, marketCatalog].map((destination) => ({
+      ...[customerContext, catalog, marketCatalog, ...promotionUnits].map((destination) => ({
         ...externalIdentityGrant(revalidation, principalId, tenantId, destination),
         ...named,
       })),
+      // The edge asks Promotion itself, as the storefront workload, which Voucher a typed code identifies (#1957), and
+      // Promotion verifies the purchase-purpose context with Customer Context acting for that client: both are grants
+      // an operator makes; without them a Guest's code is answered 403 by the Shell before Promotion is asked.
+      ...promotionUnits.flatMap(() => [
+        externalIdentityGrant(storefrontContext, input.storefrontPrincipalId, tenantId, promotion),
+        { ...externalIdentityGrant(revalidation, principalId, tenantId, customerContext), sourceAudience: promotion },
+      ]),
     ],
-    installedApps: [...setup.installedApps, pricing],
-    moduleKeys: [...setup.moduleKeys, 'commerce.pricing'],
+    installedApps: [...setup.installedApps, pricing, ...(promoted ? [promotion] : [])],
+    moduleKeys: [...setup.moduleKeys, 'commerce.pricing', ...(promoted ? ['commerce.promotion'] : [])],
+    relayingModules: [...setup.relayingModules, ...promotionUnits],
     units,
     verifiers: [input.revalidator],
   };
 };
 
 /** A list with the given entries appended once, so that worlds which each install a module may be combined. */
-const adding = (list: readonly string[], ...entries: readonly string[]): readonly string[] => [
-  ...list,
-  ...entries.filter((entry) => !list.includes(entry)),
-];
 
 /**
  * Party Registry installed, with the opt-in for the one pair that reaches it: Customer Context asks it, as the inviting
@@ -509,15 +666,15 @@ const withInvitations = (
  * request identity as the production bootstrap gives them. Its process connects as that identity, to the case database.
  */
 const preparePartyRegistry = Effect.fn(function* preparePartyRegistry(
-  accessCase: AccessAdminCase,
+  { accessCase, applyMigrations }: OwnerMigrations,
   options: WorldOptions,
 ) {
   if (options.invitations !== true) {
     return {};
   }
   const sql = sqlOf(accessCase);
-  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${partyRegistry}/drizzle-contacts`);
-  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${partyRegistry}/drizzle`);
+  yield* applyMigrations(`${c14AppRoot}/verticals/${partyRegistry}/drizzle-contacts`);
+  yield* applyMigrations(`${c14AppRoot}/verticals/${partyRegistry}/drizzle`);
   const request = explicitEntries.find(({ identity }) => identity.id === PARTY_REGISTRY_REQUEST_IDENTITY.id);
   if (request === undefined) {
     return yield* new ComposedFixtureFailure({ reason: 'No grants of the Party Registry request identity' });
@@ -572,12 +729,15 @@ const withPrivacy = (
 };
 
 /** Privacy's own migrations and the runtime role's grants, when a suite runs Privacy. */
-const preparePrivacy = Effect.fn(function* preparePrivacy(accessCase: AccessAdminCase, options: WorldOptions) {
+const preparePrivacy = Effect.fn(function* preparePrivacy(
+  { accessCase, applyMigrations }: OwnerMigrations,
+  options: WorldOptions,
+) {
   if (options.privacy !== true) {
     return yield* Effect.void;
   }
   const sql = sqlOf(accessCase);
-  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${privacy}/drizzle`);
+  yield* applyMigrations(`${c14AppRoot}/verticals/${privacy}/drizzle`);
   yield* sql('grant usage on schema privacy to ontos_runtime');
   yield* sql('grant select, insert, update, delete on all tables in schema privacy to ontos_runtime');
   yield* sql('grant usage, select on all sequences in schema privacy to ontos_runtime');
@@ -585,12 +745,15 @@ const preparePrivacy = Effect.fn(function* preparePrivacy(accessCase: AccessAdmi
   return yield* Effect.void;
 });
 
-const preparePricing = Effect.fn(function* preparePricing(accessCase: AccessAdminCase, options: WorldOptions) {
+const preparePricing = Effect.fn(function* preparePricing(
+  { accessCase, applyMigrations }: OwnerMigrations,
+  options: WorldOptions,
+) {
   if (options.pricing === undefined) {
     return yield* Effect.void;
   }
   const sql = sqlOf(accessCase);
-  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${pricing}/drizzle`);
+  yield* applyMigrations(`${c14AppRoot}/verticals/${pricing}/drizzle`);
   yield* sql('grant usage on schema pricing to ontos_runtime');
   yield* sql('grant select, insert, update, delete on all tables in schema pricing to ontos_runtime');
   yield* sql('grant usage, select on all sequences in schema pricing to ontos_runtime');
@@ -598,15 +761,29 @@ const preparePricing = Effect.fn(function* preparePricing(accessCase: AccessAdmi
   return yield* Effect.void;
 });
 
+/** Promotion's own migrations, which grant the runtime role what its owner needs. */
+const preparePromotion = Effect.fn(function* preparePromotion(
+  { applyMigrations }: OwnerMigrations,
+  options: WorldOptions,
+) {
+  if (options.pricing?.promotion !== true) {
+    return yield* Effect.void;
+  }
+  return yield* applyMigrations(`${c14AppRoot}/verticals/${promotion}/drizzle`);
+});
+
 /** Inventory's and Availability's own migrations and what the release adds when a suite serves Availability. */
-const prepareStockOwners = Effect.fn(function* prepareStockOwners(accessCase: AccessAdminCase, options: WorldOptions) {
+const prepareStockOwners = Effect.fn(function* prepareStockOwners(
+  { accessCase, applyMigrations }: OwnerMigrations,
+  options: WorldOptions,
+) {
   const none = { installedApps: [], moduleKeys: [], relayingModules: [], units: [] };
   if (options.availability === undefined) {
     return none satisfies StockOwners;
   }
   const sql = sqlOf(accessCase);
-  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${inventory}/drizzle`);
-  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${availability}/drizzle`);
+  yield* applyMigrations(`${c14AppRoot}/verticals/${inventory}/drizzle`);
+  yield* applyMigrations(`${c14AppRoot}/verticals/${availability}/drizzle`);
   yield* sql('grant usage on schema inventory to ontos_runtime');
   yield* sql('grant select, insert, update, delete on all tables in schema inventory to ontos_runtime');
   yield* sql('grant usage, select on all sequences in schema inventory to ontos_runtime');
@@ -1031,13 +1208,91 @@ export const withRouteDeadline = (limits: string, routeKeys: readonly string[], 
   return Schema.encodeSync(RouteLimitsSchema)(replaced);
 };
 
+const storefrontAppIdOf = (options: WorldOptions) =>
+  options.cart === undefined ? storefrontAppId : cartStorefrontAppId;
+
+/** The world fails the fixture when it hosts the Cart without the owners the Cart's verification Read declares. */
+const requireCartOwners = Effect.fn(function* requireCartOwners(options: WorldOptions) {
+  if (
+    options.cart !== undefined &&
+    (options.pricing === undefined || options.availability === undefined || options.paymentTerms !== true)
+  ) {
+    return yield* new ComposedFixtureFailure({
+      reason: 'A world with the Cart also needs Pricing, Availability and Payment Term Catalog: its owners',
+    });
+  }
+  return yield* Effect.void;
+});
+
+/** The world's signed-in customer: by the test role access, or (`realPortalRoles`) with the roles Core assigns at the binding. */
+const seedWorldCustomer = Effect.fn(function* seedWorldCustomer(
+  accessCase: AccessAdminCase,
+  worldOptions: WorldOptions,
+  scope: { readonly legalEntityId: string; readonly tenantId: string },
+) {
+  if (worldOptions.realPortalRoles !== true) {
+    return yield* seedPortalCustomer(accessCase, scope);
+  }
+  const account = yield* seedPortalIdentity(accessCase, scope);
+  const [first = scope.legalEntityId, ...others] = accessCase.companies;
+  yield* ensureAccessInstallation(accessCase, {
+    companies: [first, ...others],
+    principalId: (yield* accessCase.scopeFor('member')).principalId,
+    tenantId: scope.tenantId,
+  });
+  const profile = yield* seedRetailProfile(accessCase, scope, account.principalId);
+  const bound = yield* activateRetailBinding(accessCase, scope, profile.profileId, account);
+  return { ...account, bindingId: bound.bindingRef.resourceId, partyId: profile.partyId, profileId: profile.profileId };
+});
+
+/** SUBSTITUTED unless the world seeds by Actions: the world's Storefront application and client binding, written by SQL. */
+const seedWorldStorefrontBySql = (
+  accessCase: AccessAdminCase,
+  options: WorldOptions,
+  input: {
+    readonly appId: string;
+    readonly clientPrincipalId: string;
+    readonly companyA: string;
+    readonly tenantA: string;
+  },
+) =>
+  options.seedByActions === true
+    ? Effect.succeed('')
+    : seedStorefront(accessCase, {
+        allowedChannels: '["B2C"]',
+        appId: input.appId,
+        client: { principalId: input.clientPrincipalId, sellingLegalEntityIds: [input.companyA] },
+        tenantId: input.tenantA,
+      });
+
+/** SUBSTITUTED unless the world seeds by Actions: the world's Market and its Storefront association, written by SQL. */
+const seedWorldMarketBySql = (
+  accessCase: AccessAdminCase,
+  options: WorldOptions,
+  input: { readonly appId: string; readonly companyA: string; readonly tenantA: string },
+) =>
+  options.seedByActions === true
+    ? Effect.succeed('')
+    : seedMarket(accessCase, {
+        appId: input.appId,
+        sellingLegalEntityId: input.companyA,
+        tenantId: input.tenantA,
+      });
+
+/**
+ * The Market Catalog's Actions act for the requester toward Registry, and Catalog reads the Cart's open-selection
+ * population for the Actions that change a Product Type, so a world that seeds by Actions gives each a module credential
+ * of its own.
+ */
 export const makeWorld = Effect.fn(function* makeWorld(
   accessCase: AccessAdminCase,
   composed: WorldComposition,
   worldOptions: WorldOptions = {},
 ) {
   const sql = sqlOf(accessCase);
-  yield* migrateOwners(accessCase);
+  yield* requireCartOwners(worldOptions);
+  const migrations = ownerMigrations(accessCase);
+  yield* migrateOwners(migrations);
   yield* grantDedicatedIdentities(accessCase);
   const tenantA = accessCase.tenantId;
   const [foreign] = yield* accessCase.admin
@@ -1059,10 +1314,25 @@ export const makeWorld = Effect.fn(function* makeWorld(
   );
   // A service Principal that exists only so the Shell can ask Commerce about a customer session.
   const revalidator = yield* principal(tenantA, 'module');
-  const delegation = withInvitations(
-    withPricing(
-      withPrivacy(
-        withContent(withPaymentTerms(delegationSetupOf(), worldOptions, revalidator), worldOptions),
+  const coreIdentityClient =
+    worldOptions.enrollment === undefined
+      ? undefined
+      : yield* provisionCoreIdentityClient(
+          accessCase,
+          (tenantId, workload) => principal(tenantId, workload).pipe(Effect.orDie),
+          tenantA,
+        );
+  const cartDelegation = withCart(
+    withInvitations(
+      withPricing(
+        withPrivacy(
+          withContent(withPaymentTerms(delegationSetupOf(), worldOptions, revalidator), worldOptions),
+          worldOptions,
+          {
+            revalidator,
+            storefrontPrincipalId: storefront.principalId,
+          },
+        ),
         worldOptions,
         {
           revalidator,
@@ -1070,19 +1340,24 @@ export const makeWorld = Effect.fn(function* makeWorld(
         },
       ),
       worldOptions,
-      {
-        revalidator,
-        storefrontPrincipalId: storefront.principalId,
-      },
+      revalidator,
     ),
     worldOptions,
-    revalidator,
+    { revalidator, storefrontPrincipalId: storefront.principalId },
   );
-  yield* preparePricing(accessCase, worldOptions);
-  const partyDatabase = yield* preparePartyRegistry(accessCase, worldOptions);
-  yield* preparePrivacy(accessCase, worldOptions);
-  yield* prepareContent(accessCase, worldOptions);
-  const stock = yield* prepareStockOwners(accessCase, worldOptions);
+  const clientsDelegation = withAdditionalStorefrontClients(
+    cartDelegation,
+    storefront.principalId,
+    additionalStorefronts,
+  );
+  const delegation = withCoreIdentityGrants(clientsDelegation, coreIdentityClient);
+  yield* preparePricing(migrations, worldOptions);
+  yield* prepareCart(migrations, worldOptions);
+  yield* preparePromotion(migrations, worldOptions);
+  const partyDatabase = yield* preparePartyRegistry(migrations, worldOptions);
+  yield* preparePrivacy(migrations, worldOptions);
+  yield* prepareContent(migrations, worldOptions);
+  const stock = yield* prepareStockOwners(migrations, worldOptions);
   for (const tenant of [tenantA, tenantB]) {
     for (const moduleKey of [...delegation.moduleKeys, ...stock.moduleKeys]) {
       yield* sql(
@@ -1093,11 +1368,13 @@ export const makeWorld = Effect.fn(function* makeWorld(
     }
   }
 
-  const applicationId = yield* seedStorefront(accessCase, {
-    allowedChannels: '["B2C"]',
-    appId: storefrontAppId,
-    client: { principalId: storefront.principalId, sellingLegalEntityIds: [companyA] },
-    tenantId: tenantA,
+  const worldStorefrontAppId = storefrontAppIdOf(worldOptions);
+  // SUBSTITUTED unless `seedByActions`: the world's application, client binding and Market written by SQL.
+  const sqlApplicationId = yield* seedWorldStorefrontBySql(accessCase, worldOptions, {
+    appId: worldStorefrontAppId,
+    clientPrincipalId: storefront.principalId,
+    companyA,
+    tenantA,
   });
   // Registry binds a client only to an application it holds, so these two are held but never Current: a Draft.
   yield* seedStorefront(accessCase, {
@@ -1109,12 +1386,16 @@ export const makeWorld = Effect.fn(function* makeWorld(
   });
   yield* seedStorefront(accessCase, {
     allowedChannels: '["B2C"]',
-    appId: storefrontAppId,
+    appId: worldStorefrontAppId,
     client: { principalId: foreignStorefront.principalId, sellingLegalEntityIds: [companyB] },
     lifecycle: 'DRAFT',
     tenantId: tenantB,
   });
-  const marketId = yield* seedMarket(accessCase, { sellingLegalEntityId: companyA, tenantId: tenantA });
+  const sqlMarketId = yield* seedWorldMarketBySql(accessCase, worldOptions, {
+    appId: worldStorefrontAppId,
+    companyA,
+    tenantA,
+  });
   // A second Tenant with its own Current storefront: the customer of Tenant A has no Principal there.
   const foreignShop = yield* principal(tenantB, { sellingLegalEntityId: companyB });
   yield* seedStorefront(accessCase, {
@@ -1123,7 +1404,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
     client: { principalId: foreignShop.principalId, sellingLegalEntityIds: [companyB] },
     tenantId: tenantB,
   });
-  const customer = yield* seedPortalCustomer(accessCase, { legalEntityId: companyA, tenantId: tenantA });
+  const customer = yield* seedWorldCustomer(accessCase, worldOptions, { legalEntityId: companyA, tenantId: tenantA });
   const otherProfile = yield* seedRetailProfile(
     accessCase,
     { legalEntityId: companyA, tenantId: tenantA },
@@ -1160,7 +1441,10 @@ export const makeWorld = Effect.fn(function* makeWorld(
     ...delegation.installedApps,
     ...stock.installedApps,
   ]);
-  const verificationWorkloads = [...customerWorkloads, ...delegation.verifiers];
+  const verificationWorkloads = verificationWorkloadsOf(
+    [...customerWorkloads, ...delegation.verifiers],
+    coreIdentityClient,
+  );
   yield* publish(accessCase, snapshot);
   yield* provisionStaffSearch(accessCase, snapshot, [storefront, foreignStorefront]);
   const { revision } = snapshot.composition;
@@ -1173,6 +1457,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
       edge,
       customerContext,
       assortment,
+      ...(worldOptions.seedByActions === true ? [marketCatalog, catalog] : []),
       ...stock.relayingModules,
       ...pricingCallers(worldOptions),
       ...delegation.relayingModules,
@@ -1190,6 +1475,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
     const key = worldOptions.withheldModuleKeys?.includes(unit) === true ? undefined : moduleKeyOf(unit);
     return key === undefined ? undefined : Redacted.make(key.secret);
   };
+  const assortmentModule = yield* provisionedModule(moduleCredentials, assortment);
   const edgeModule = yield* provisionedModule(moduleCredentials, edge);
   const customerModule = yield* provisionedModule(moduleCredentials, customerContext);
 
@@ -1266,8 +1552,13 @@ export const makeWorld = Effect.fn(function* makeWorld(
     }),
   );
   const installedCatalogLayer = Layer.succeed(ShellInstalledModuleCatalog, { load: installedCatalog });
+  const staffAuthentication = yield* worldAuthentication(accessCase, composed, {
+    baseUrl: gatewayIssuer,
+    secret: authSecret,
+    seedByActions: worldOptions.seedByActions === true,
+  });
   const runtime = composed.makeShellAuthenticationApiRuntime(
-    Layer.succeed(AuthenticationService, composed.makeAuthenticationServiceDouble()),
+    Layer.succeed(AuthenticationService, staffAuthentication.authentication),
     issuerLayer,
     undefined,
     Effect.succeed(installed),
@@ -1401,6 +1692,9 @@ export const makeWorld = Effect.fn(function* makeWorld(
         ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits,
       };
     }
+    if (unit === cart) {
+      return { ...ownerEnvironment, ONTOS_CART_CANDIDATE_RECEIPT_KEY: cartCandidateReceiptKey };
+    }
     if (unit === partyRegistry) {
       return { ...ownerEnvironment, ...partyDatabase };
     }
@@ -1412,6 +1706,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
             origin: customerContextOrigin,
             workloads: verificationWorkloads,
           }),
+          ...enrollmentEnvironment(worldOptions.enrollment, coreIdentityClient, `${shell.origin}${apiPrefix}`),
           ONTOS_GUEST_SESSION_LIFETIME: '24 hours',
           ONTOS_PURCHASING_CONTEXT_KEY: purchasingContextKeyOf(worldOptions),
           ...invitationSealOf(worldOptions),
@@ -1428,31 +1723,60 @@ export const makeWorld = Effect.fn(function* makeWorld(
   const originOf = (unit: Unit) => processes.get(unit)?.origin ?? '';
   const startedEnvironmentOf = (unit: Unit) =>
     processEnvironment(worldOptions, unit, unit === availability ? stockEnvironment() : environmentOf(unit));
-  const startedOwners = yield* Effect.forEach(
-    [...delegation.units, ...stock.units],
-    (unit) =>
-      Effect.gen(function* startOwner() {
-        const contract = contracts.find(({ deployment }) => deployment.appId === unit);
-        const port = ports.get(unit);
-        if (contract === undefined || port === undefined) {
-          return yield* new ComposedFixtureFailure({ reason: `No release contract of ${unit}` });
-        }
-        const owner = yield* startProductOwner({
-          artifacts: yield* buildProductOwner(contract),
-          contract,
-          environment: startedEnvironmentOf(unit),
-          moduleKey: handedKeyOf(unit),
-          port,
-          portalAuthRealm: unit === customerContext,
-          prefix: prefixes[unit],
-        });
-        return [unit, owner] as const;
-      }),
-    { concurrency: 4, discard: false },
+  // Shut down independent owners together, before the enclosing case closes their shared infrastructure.
+  const ownerScope = yield* Scope.fork(yield* Effect.scope, 'parallel');
+  /** Starts the real process of one owner on the port the composition places it at. */
+  const startOwner = Effect.fn(function* startOwner(unit: Unit) {
+    const contract = contracts.find(({ deployment }) => deployment.appId === unit);
+    const port = ports.get(unit);
+    if (contract === undefined || port === undefined) {
+      return yield* new ComposedFixtureFailure({ reason: `No release contract of ${unit}` });
+    }
+    // Inside one owner, keep its process, output collectors and build resources in release order.
+    const processScope = yield* Scope.fork(ownerScope);
+    const artifacts = yield* buildProductOwner(contract).pipe(Scope.provide(processScope));
+    const started = yield* startProductOwner({
+      artifacts,
+      contract,
+      environment: startedEnvironmentOf(unit),
+      moduleKey: handedKeyOf(unit),
+      port,
+      portalAuthRealm: unit === customerContext,
+      prefix: prefixes[unit],
+    }).pipe(Scope.provide(processScope));
+    processes.set(unit, started);
+    return yield* Effect.void;
+  });
+  yield* Effect.forEach([...delegation.units, ...stock.units], startOwner, { concurrency: 4, discard: true });
+  /**
+   * A real fault of an owner: its process is killed (SIGKILL) and has exited when this returns, so the placement's front
+   * meets a refused connection exactly as it would with a crashed release. Nothing is answered for it by the Shell.
+   */
+  const killOwner = Effect.fn(function* killOwner(unit: Unit) {
+    const started = processes.get(unit);
+    if (started !== undefined) {
+      yield* started.child.kill({ killSignal: 'SIGKILL' }).pipe(Effect.ignore);
+      yield* started.child.exitCode.pipe(Effect.ignore);
+    }
+  });
+  /** The owner's process started again on its own port, ready when this returns; the world's scope ends it. */
+  const restartOwner = (unit: Unit) => startOwner(unit).pipe(Effect.orDie);
+
+  const { applicationId, marketId, staff } = yield* worldFactsOf(
+    accessCase,
+    (principalId, tenantId) => bindKey(principalId, tenantId).pipe(Effect.orDie),
+    {
+      appId: worldStorefrontAppId,
+      clientPrincipalId: storefront.principalId,
+      companies: [companyA, siblingCompany],
+      compositionRevision: revision,
+      seedByActions: worldOptions.seedByActions === true,
+      session: staffAuthentication.session,
+      shellOrigin: shell.origin,
+      sql: { applicationId: sqlApplicationId, marketId: sqlMarketId },
+      tenantId: tenantA,
+    },
   );
-  for (const [unit, owner] of startedOwners) {
-    processes.set(unit, owner);
-  }
 
   /** `legalEntityId` names the company of a client that is configured for more than one. */
   const accessToken = Effect.fn(function* accessToken(
@@ -1522,6 +1846,8 @@ export const makeWorld = Effect.fn(function* makeWorld(
     /** The revision a change of a versioned resource applies to: the `ETag` of the storefront's last read of it. */
     readonly ifMatch?: string | undefined;
     readonly method?: string;
+    /** The Origin of a shopper's browser, which a change made from one (the enrollment start) must present. */
+    readonly origin?: string;
     readonly path: string;
     readonly traceparent?: string;
   }) => {
@@ -1532,6 +1858,9 @@ export const makeWorld = Effect.fn(function* makeWorld(
     });
     if (call.traceparent !== undefined) {
       headers.set('traceparent', call.traceparent);
+    }
+    if (call.origin !== undefined) {
+      headers.set('origin', call.origin);
     }
     if (call.cookie !== undefined) {
       headers.set('ontos-customer-session', call.cookie);
@@ -1570,6 +1899,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
     accessToken,
     additionalStorefronts,
     applicationId,
+    assortmentModule,
     availabilityOrigin: originOf(availability),
     bindKey,
     companyA,
@@ -1583,6 +1913,8 @@ export const makeWorld = Effect.fn(function* makeWorld(
     foreignShop,
     foreignStorefront,
     intercept,
+    issuerLayer,
+    killOwner,
     markerOf,
     marketId,
     /** Every module key the host hands over to an owner process, which no log of the world may repeat. */
@@ -1590,17 +1922,22 @@ export const makeWorld = Effect.fn(function* makeWorld(
     otherCompanyProfile,
     otherProfile,
     portal,
+    /** The Commerce Portal Auth base of Customer Context, as a storefront backend reaches it. */
+    portalAuthBase: `http://localhost:${ports.get(customerContext) ?? 0}${prefixes[customerContext]}/api/portal-auth`,
     processes,
+    restartOwner,
     revalidator,
     shellOrigin: shell.origin,
     shellOutage,
     siblingCompany,
     signed,
+    /** The Tenant's staff credential and the Shell it calls, for the owners' own Actions (`owner-actions.ts`). */
+    staff,
     /** The approved Application Composition the world runs in, for a suite that asks an owner in process. */
     snapshot,
     sql,
     storefront,
-    storefrontAppId,
+    storefrontAppId: worldStorefrontAppId,
     storefrontCall,
     tenantA,
     unregistered,

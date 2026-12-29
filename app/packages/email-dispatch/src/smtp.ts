@@ -179,7 +179,7 @@ const mimeMessage = (config: SmtpConfiguration, message: EmailDeliveryMessage, i
     'Content-Type: text/plain; charset=utf-8',
     'Content-Transfer-Encoding: base64',
     '',
-    encoded(Redacted.value(message.text)),
+    message.text.pipe(Redacted.value, encoded),
     ...(message.html === undefined
       ? []
       : [
@@ -187,7 +187,7 @@ const mimeMessage = (config: SmtpConfiguration, message: EmailDeliveryMessage, i
           'Content-Type: text/html; charset=utf-8',
           'Content-Transfer-Encoding: base64',
           '',
-          encoded(Redacted.value(message.html)),
+          message.html.pipe(Redacted.value, encoded),
         ]),
     `--${boundary}--`,
     '',
@@ -276,7 +276,7 @@ export const SmtpEmailDeliveryLive = (config: SmtpConfiguration) =>
 export const SmtpEnvironmentSchema = Schema.Struct({
   SMTP_FROM: Schema.optionalKey(Schema.String),
   SMTP_HOST: Schema.optionalKey(Schema.String),
-  SMTP_PASSWORD: Schema.optionalKey(Schema.RedactedFromValue(Schema.String)),
+  SMTP_PASSWORD: Schema.String.pipe(Schema.RedactedFromValue, Schema.optionalKey),
   SMTP_PORT: Schema.optionalKey(Schema.String),
   SMTP_SECURE: Schema.optionalKey(Schema.String),
   SMTP_TIMEOUT_MS: Schema.optionalKey(Schema.String),

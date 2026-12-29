@@ -74,7 +74,7 @@ export const RuntimeSummarySchema = Schema.Struct({
   heapTotalBytes: Counter,
   heapUsedBytes: Counter,
   rssBytes: PositiveCounter,
-  stealMs: Schema.optionalKey(Schema.OptionFromNullOr(Measurement)),
+  stealMs: Measurement.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   windowMs: Measurement.check(Schema.isGreaterThan(0)),
 });
 export const RuntimeTelemetrySchema = Schema.Union([RuntimeBootSchema, RuntimeSummarySchema]);

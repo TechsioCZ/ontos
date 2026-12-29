@@ -115,7 +115,7 @@ const servicesWithVies =
         actionInvocationId: string,
       ) {
         const now = yield* DateTime.nowAsDate;
-        if (DateTime.toDateUtc(DateTime.makeUnsafe(payload.validFrom)) > now) {
+        if (payload.validFrom.pipe(DateTime.makeUnsafe, DateTime.toDateUtc) > now) {
           return yield* new OfficialIdentifierInvalid({
             code: 'party_official_identifier_invalid',
             reason: 'Future identifier acceptance requires a scheduled lifecycle operation',
@@ -164,7 +164,7 @@ const servicesWithVies =
             principalId: scope.principalId,
             provenanceMethod: payload.provenanceMethod,
             provenanceSource: payload.provenanceSource,
-            validFrom: DateTime.formatIso(DateTime.makeUnsafe(payload.validFrom)),
+            validFrom: payload.validFrom.pipe(DateTime.makeUnsafe, DateTime.formatIso),
           },
         );
         return {

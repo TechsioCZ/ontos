@@ -13,7 +13,7 @@ import {
   RETAIL_PORTAL_PROFILE_BINDING,
 } from './endpoint-facts.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
-import { StorefrontCounterpartyPermissionSchema } from './counterparty-access-grant.ts';
+import { StorefrontHeldCounterpartyPermissionSchema } from './counterparty-access-grant.ts';
 import { storefrontProblemSchemas } from './problems.ts';
 import { StorefrontSelectorSchema } from './retail-address.ts';
 
@@ -38,7 +38,7 @@ export const StorefrontMeReadResponseSchema = Schema.Union([
     counterparties: Schema.Array(
       Schema.Struct({
         counterpartyId: StorefrontSelectorSchema,
-        permissions: Schema.Array(StorefrontCounterpartyPermissionSchema),
+        permissions: Schema.Array(StorefrontHeldCounterpartyPermissionSchema),
         profileId: StorefrontSelectorSchema,
         /** Stated only to a customer holding `counterparty.profile.read`. */
         state: Schema.optionalKey(profileState),

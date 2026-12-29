@@ -5,13 +5,14 @@ import {
 import type { PrivacyMeasureHandoff } from '@app/privacy-contracts/domain/privacy-measure-handoff';
 import type { OperationalScope } from '@app/core-runtime';
 import { getTableName } from 'drizzle-orm';
-import { Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Array as EffectArray, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import type { RecordOwnerExecutionEvidencePayload } from '../../shared/owner-execution-evidence.ts';
 import { PrivacyOwnerCoverageRequestSchema } from '@app/communications-contracts/privacy-owner-coverage';
-import { scopePartRefs } from '../../shared/privacy-owner/inventory.ts';
-import { COMMUNICATIONS_TABLES } from '../../src/database/schema.ts';
+import { categoryOfScopeRef, scopePartRefs } from '../../shared/privacy-owner/inventory.ts';
+import type { SuppliedPrivacyReferences } from '../../shared/privacy-owner/inventory.ts';
+import { COMMUNICATIONS_TABLES, communicationRequests } from '../../src/database/schema.ts';
 import { ownerExecutionEvidenceFor } from '../../src/services/owner-execution-evidence.service.ts';
 import { recordPrivacyMeasureHandoff } from '../../src/services/privacy-measure-handoff-record.ts';
 import {
@@ -23,6 +24,7 @@ import {
   defaultPrivacyOwnerCoverageOptions,
   privacyOwnerCoverageForScope,
 } from '../../src/services/privacy-owner-coverage.service.ts';
+import type { PrivacyOwnerCoverageOptions } from '../../src/services/privacy-owner-coverage.service.ts';
 import { decideOne, step } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
@@ -90,13 +92,8 @@ const receiptServiceOf = (
   transaction: Parameters<typeof privacyOwnerExecutionReceiptForScope>[0],
   tenantId: string,
   facts: OwnerExecutionFacts = factsOf(),
-) =>
-  privacyOwnerExecutionReceiptForScope(
-    transaction,
-    operationalScope(tenantId),
-    defaultPrivacyOwnerCoverageOptions,
-    facts,
-  );
+  options: PrivacyOwnerCoverageOptions = defaultPrivacyOwnerCoverageOptions,
+) => privacyOwnerExecutionReceiptForScope(transaction, operationalScope(tenantId), options, facts);
 const restriction = {
   dispositionDecision: 'RESTRICT',
   kind: 'RESTRICT',
@@ -157,15 +154,17 @@ const evidenceOf = (
   ...overrides,
 });
 
-/** A world with real own data of customer-1, the refs the owner itself found for it and the measure over those refs. */
-const measureWorld = Effect.gen(function* measureWorld() {
-  const world = yield* setup();
-  const { intentId, requestId } = yield* decideOne(world);
-  yield* step(world, handoffDouble(), intentId);
-  const found = yield* world.database.inTenant(world.tenantId, (transaction) =>
-    privacyOwnerCoverageForScope(transaction, operationalScope(world.tenantId))
+/** The owner's coverage of customer-1, under the Privacy references the caller supplies (the production default is none). */
+const coverageOf = (
+  world: World,
+  options: PrivacyOwnerCoverageOptions = defaultPrivacyOwnerCoverageOptions,
+  request: Pick<typeof PrivacyOwnerCoverageRequestSchema.Encoded, 'retentionEvaluation'> = {},
+) =>
+  world.database.inTenant(world.tenantId, (transaction) =>
+    privacyOwnerCoverageForScope(transaction, operationalScope(world.tenantId), options)
       .coverage(
         decodeCoverageRequest({
+          ...request,
           scope: {
             ...baseScope,
             ownerCapability: 'communications.core',
@@ -178,6 +177,13 @@ const measureWorld = Effect.gen(function* measureWorld() {
       )
       .pipe(Effect.map(Option.getOrThrow)),
   );
+
+/** A world with real own data of customer-1, the refs the owner itself found for it and the measure over those refs. */
+const measureWorld = Effect.gen(function* measureWorld() {
+  const world = yield* setup();
+  const { intentId, requestId } = yield* decideOne(world);
+  yield* step(world, handoffDouble(), intentId);
+  const found = yield* coverageOf(world);
   const refs = found.coverage.coverageParts.flatMap(({ foundContentRefs }) => foundContentRefs);
   const targets = [`communications.core.request:${requestId}`, `communications.core.intent:${intentId}`];
   expect(refs).toEqual(expect.arrayContaining(targets));
@@ -193,10 +199,14 @@ const recordedMeasure = (overrides: Partial<typeof PrivacyMeasureHandoffSchema.E
     const recorded = yield* world.database.inTenant(world.tenantId, (transaction) =>
       recordPrivacyMeasureHandoff(transaction, handoff, invocation),
     );
-    const receipt = (attempt = 1, facts: OwnerExecutionFacts = factsOf()) =>
+    const receipt = (
+      attempt = 1,
+      facts: OwnerExecutionFacts = factsOf(),
+      options: PrivacyOwnerCoverageOptions = defaultPrivacyOwnerCoverageOptions,
+    ) =>
       world.database
         .inTenant(world.tenantId, (transaction) =>
-          receiptServiceOf(transaction, world.tenantId, facts).receipt({
+          receiptServiceOf(transaction, world.tenantId, facts, options).receipt({
             attempt,
             handoff,
           }),
@@ -614,6 +624,140 @@ describe('Communications owner receipt of a Privacy Measure on native PostgreSQL
         expect(second).toMatchObject({ attempt: 2, status: 'SUCCEEDED' });
         expect(second.outcomeId).not.toBe(first.outcomeId);
         expect((yield* receipt(2)).outcome.outcomeId).toBe(second.outcomeId);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  // [#2351] Service snapshots over the same records. The receipt does not evaluate retention, and the production
+  // input source used by both HTTP Reads supplies no rule.
+  it.live(
+    '[FICTIONAL inputs] matches the due instant by rule version and checks alternative measure receipts for the same records',
+    () =>
+      Effect.gen(function* ruleToResult() {
+        const { confirm, handoff, invocation, receipt, targets, world } = yield* recordedMeasure(restriction);
+        const [first, second] = targets;
+        const category = 'REQUEST_DECISION_INTENT';
+        const rule = { applicabilityDecisionRef: 'FICTIONAL-applicability', ruleRef: 'FICTIONAL-rule', ruleVersion: 3 };
+        // no reference below is an approved Privacy value
+        const supplied = {
+          [category]: {
+            businessStartConfirmationRef: 'FICTIONAL-start-confirmation',
+            controllerRef: 'FICTIONAL-controller',
+            controllerRole: 'CONTROLLER',
+            dataCategoryRefs: ['FICTIONAL-data-category'],
+            humanDispositionOwnerRef: 'FICTIONAL-disposition-owner',
+            legalHoldApplicabilityRef: 'FICTIONAL-hold-applicability',
+            processingScopeRef: 'FICTIONAL-processing-scope',
+            purposeRef: 'FICTIONAL-purpose',
+            purposeVersion: 1,
+            retentionRules: [rule],
+          },
+        } as const satisfies SuppliedPrivacyReferences;
+        const withRule: PrivacyOwnerCoverageOptions = { ...defaultPrivacyOwnerCoverageOptions, supplied };
+        const dataBefore = yield* ownerDataHash(world);
+        // Retention takes the earliest start across the Tenant. This Tenant has just the targeted request.
+        const requests = yield* world.read((tx) =>
+          tx
+            .select({ id: communicationRequests.requestId, receivedAt: communicationRequests.receivedAt })
+            .from(communicationRequests),
+        );
+        expect(requests.map(({ id }) => `communications.core.request:${id}`)).toEqual([first]);
+        const earliestBusinessStartAt = DateTime.fromDateUnsafe(
+          Option.getOrThrow(EffectArray.head(requests)).receivedAt,
+        );
+        const dueAt = yield* DateTime.now;
+        const evaluationFor = (ruleVersion: number) => ({
+          retentionEvaluation: {
+            privacyEvaluatedDue: [
+              {
+                dueAt: DateTime.formatIso(dueAt),
+                evaluationRef: 'FICTIONAL-evaluation',
+                ruleRef: rule.ruleRef,
+                ruleVersion,
+              },
+            ],
+          },
+        });
+
+        const unsupplied = yield* coverageOf(world, defaultPrivacyOwnerCoverageOptions, evaluationFor(3));
+        expect(unsupplied.retention?.findings.find((finding) => finding.category === category)).toMatchObject({
+          kind: 'CONFIGURATION_GAP',
+          nextStep: 'SUPPLY_MISSING_PRIVACY_INPUTS',
+        });
+
+        // Only the due entry changes. The same rule's v2 decision cannot settle v3.
+        const mismatched = yield* coverageOf(world, withRule, evaluationFor(2));
+        expect(mismatched.retention?.findings.filter((finding) => finding.category === category)).toMatchObject([
+          { earliestBusinessStartAt, kind: 'HANDED_TO_PRIVACY_EVALUATION', rule },
+        ]);
+        const covered = yield* coverageOf(world, withRule, evaluationFor(3));
+        expect(covered.retention?.findings.filter((finding) => finding.category === category)).toMatchObject([
+          { dueAt, earliestBusinessStartAt, kind: 'OBLIGATION_OPEN', rule },
+        ]);
+        expect(covered.configuration.filter(({ state }) => state === 'CONFIGURED')).toMatchObject([{ category }]);
+        const part = covered.coverage.coverageParts.find(({ scopeRef }) => categoryOfScopeRef(scopeRef) === category);
+        expect(part?.foundContentRefs).toEqual(expect.arrayContaining(targets));
+        // backups were not evaluated and a provider may hold a copy: the overview is incomplete and claims no absence
+        expect(covered.coverage.coverageStatus).not.toBe('COMPLETE');
+        expect(covered.coverage.contentStatus).toBe('FOUND');
+        expect(covered.externalCopies).toHaveLength(1);
+
+        // taken over: open, and answered for by the supplied human owner instead of an escalation
+        const received = yield* receipt(1, factsOf({ enforcement: noEnforcement }), withRule);
+        expect(received.outcome).toMatchObject({ remainingResourceRefs: targets, status: 'RECEIVED' });
+        expect(received.openObligation).toMatchObject({
+          nextStep: 'CONFIRM_EXACT_OWNER_ACTION_BY_AUTHORIZED_HUMAN',
+          responsibleOwner: { kind: 'ASSIGNED_HUMAN_OWNER', ownerRef: 'FICTIONAL-disposition-owner' },
+        });
+
+        const confirmation = yield* confirm({ results: [{ contentRef: first ?? '', result: 'RESTRICTED' }] });
+        expect(confirmation).toMatchObject({
+          continuation: Option.some({
+            attempt: 2,
+            dispatchInvocationId: invocation,
+            measureId: handoff.measureId,
+            taskId: handoff.taskId,
+          }),
+          result: { outcome: 'RECORDED' },
+        });
+        // Alternative observations of this continuation, never two reports persisted for the same attempt.
+        const receiptWith = (enforcement: OwnerExecutionFacts['enforcement']) =>
+          receipt(2, factsOf({ enforcement }), withRule);
+        const confirmed = yield* receiptWith(noEnforcement);
+        expect(confirmed.outcome).toMatchObject({
+          attempt: 2,
+          includedResourceRefs: [],
+          remainingResourceRefs: targets,
+          status: 'INDETERMINATE',
+        });
+        expect(confirmed.openObligation).toMatchObject({ remainingContentRefs: targets });
+
+        // the effect is shown for exactly that target: its part closes and the other one stays open
+        const partial = yield* receiptWith(() =>
+          Effect.succeed(
+            Option.some({ enforcedContentRefs: [first ?? ''], signalRef: 'FICTIONAL-enforcement-signal-first-target' }),
+          ),
+        );
+        expect(partial.outcome).toMatchObject({
+          attempt: 2,
+          includedResourceRefs: [first],
+          remainingResourceRefs: [second],
+          status: 'PARTIAL',
+        });
+        expect(partial.openObligation).toMatchObject({
+          nextStep: 'COMPLETE_REMAINING_TARGETS',
+          remainingContentRefs: [second],
+        });
+
+        // the provider's copy is another holder: a result on the owner's records says nothing about it
+        const after = yield* coverageOf(world, withRule);
+        expect(after.externalCopies).toEqual(covered.externalCopies);
+        expect(after.externalCopies).toMatchObject([
+          {
+            providerSideDispositionEvidence: 'NOT_HELD_BY_COMMUNICATIONS',
+            providerSideObligation: { statusAuthority: 'PRIVACY_EXTERNAL_OBLIGATION_LEDGER' },
+          },
+        ]);
+        expect(yield* ownerDataHash(world)).toBe(dataBefore);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });

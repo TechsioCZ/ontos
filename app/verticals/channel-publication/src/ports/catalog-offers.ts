@@ -51,8 +51,9 @@ export type OfferDescription = typeof OfferDescriptionSchema.Type;
  * says nothing about whether it ended: the lifecycle issues no file that would drop a published offer of it.
  */
 const notEstablished = {
-  notEstablished: Schema.optionalKey(
-    Schema.Array(Schema.Struct({ productId: shortText(200), variantId: shortText(200) })),
+  notEstablished: Schema.Struct({ productId: shortText(200), variantId: shortText(200) }).pipe(
+    Schema.Array,
+    Schema.optionalKey,
   ),
 };
 

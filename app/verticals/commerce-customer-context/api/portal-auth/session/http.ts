@@ -388,8 +388,9 @@ const expiredSessionCookies = (configuration: CommercePortalAuthConfigValue): re
   });
   const sessionTokenExpired = expireCookieUnsafe(emptyCookies, providerCookies.sessionToken.name, cookieOptions);
   const sessionDataExpired = expireCookieUnsafe(sessionTokenExpired, providerCookies.sessionData.name, cookieOptions);
-  return toSetCookieHeaders(
-    expireCookieUnsafe(sessionDataExpired, providerCookies.dontRememberToken.name, cookieOptions),
+  return sessionDataExpired.pipe(
+    (input) => expireCookieUnsafe(input, providerCookies.dontRememberToken.name, cookieOptions),
+    toSetCookieHeaders,
   );
 };
 

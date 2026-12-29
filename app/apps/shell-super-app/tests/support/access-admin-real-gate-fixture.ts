@@ -1555,7 +1555,7 @@ const seedScenarioRoles = (input: {
  * personas and the real gate — asked here, and by nothing in this fixture, with a scripted answer. Everything it
  * opened is released when that scope closes.
  */
-const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
+export const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
   Effect.gen(function* accessAdminCase() {
     const crypto = yield* SecureRandom.SecureRandom;
     const catalog = yield* loadCatalog;

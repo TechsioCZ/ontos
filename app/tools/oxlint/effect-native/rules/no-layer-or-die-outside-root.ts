@@ -95,13 +95,13 @@ interface RuleOptions {
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    exclude: stringArray(record.exclude, DEFAULT_EXCLUDE),
-    rootFiles: stringArray(record.rootFiles, DEFAULT_ROOT_FILES),
-    maxPerRoot: positiveInteger(record.maxPerRoot, 1, 0),
-    members: stringArray(record.members, DEFAULT_MEMBERS),
-    reexportModules: stringArray(record.reexportModules, DEFAULT_REEXPORT_MODULES),
-    allowTestFiles: record.allowTestFiles === true,
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    exclude: stringArray(record['exclude'], DEFAULT_EXCLUDE),
+    rootFiles: stringArray(record['rootFiles'], DEFAULT_ROOT_FILES),
+    maxPerRoot: positiveInteger(record['maxPerRoot'], 1, 0),
+    members: stringArray(record['members'], DEFAULT_MEMBERS),
+    reexportModules: stringArray(record['reexportModules'], DEFAULT_REEXPORT_MODULES),
+    allowTestFiles: record['allowTestFiles'] === true,
   };
 }
 
@@ -162,7 +162,7 @@ function collectDeclaratorChildren(current: object, stack: unknown[], found: EST
     return;
   }
   const record = current as Record<string, unknown>;
-  if (record.type === 'VariableDeclarator') found.push(current as ESTree.VariableDeclarator);
+  if (record['type'] === 'VariableDeclarator') found.push(current as ESTree.VariableDeclarator);
   for (const key of Object.keys(record)) {
     if (['parent', 'comments', 'tokens'].includes(key)) continue;
     const value = record[key];
@@ -313,6 +313,10 @@ export const rule = defineRule({
       member: memberBindings,
     });
 
+    if (layerBindings.size === 0 && barrelBindings.size === 0 && memberBindings.size === 0) {
+      return {};
+    }
+
     const declarators = collectDeclarators(program);
 
     /**
@@ -343,10 +347,6 @@ export const rule = defineRule({
       const init = unwrapValue(declarator.init);
       if (init === null) continue;
       if (init.type === 'Identifier' || init.type === 'MemberExpression') noteBindingNames(declarator.id);
-    }
-
-    if (layerBindings.size === 0 && barrelBindings.size === 0 && memberBindings.size === 0) {
-      return {};
     }
 
     /**

@@ -59,8 +59,6 @@ export interface VariantDetailDraft {
   readonly description: string;
   readonly flags: VariantFlagsDraft;
   readonly imageSrc: string;
-  /** The ERP owns the order rule (`sourceOrderMultiple`): the minimum is shown, never edited. */
-  readonly minimumFromErp?: boolean;
   readonly minimumQuantityText: string;
   readonly orderQuantityMode?: OrderQuantityMode;
   readonly originalPriceText: string;
@@ -68,6 +66,8 @@ export interface VariantDetailDraft {
   readonly packageFromErp?: boolean;
   readonly packageQuantityText: string;
   readonly parameters: readonly VariantParameterDraft[];
+  /** The ERP owns the order rule (`sourceOrderMultiple`): the minimum is shown, never edited. */
+  readonly sourceOrderMultiple?: number | undefined;
   readonly sourceUnit: string;
   readonly tiers: readonly TierDraft[];
   readonly tiersEdited: boolean;
@@ -117,7 +117,6 @@ const VariantRowSchema = Schema.Struct({
   isRecommended: Schema.Boolean,
   isSale: Schema.Boolean,
   key: Schema.String,
-  minimumFromErp: Schema.Boolean,
   minimumQuantityText: Schema.String,
   name: Schema.String,
   orderQuantityMode: Schema.String,
@@ -127,6 +126,7 @@ const VariantRowSchema = Schema.Struct({
   parameters: VariantParametersSchema,
   price: NumberTextSchema,
   sku: Schema.String,
+  sourceOrderMultiple: Schema.OptionFromUndefinedOr(Schema.Number),
   sourceUnit: Schema.String,
   tiers: VariantTiersSchema,
   tiersFromErp: Schema.Boolean,
@@ -153,7 +153,6 @@ const variantsForm = FormReact.make(
         isRecommended: SwitchField,
         isSale: SwitchField,
         key: unrenderedField<string>(),
-        minimumFromErp: unrenderedField<boolean>(),
         minimumQuantityText: TextField,
         name: TextField,
         orderQuantityMode: RadioField,
@@ -163,6 +162,7 @@ const variantsForm = FormReact.make(
         parameters: TextLensField<VariantParameters>,
         price: NumericField,
         sku: TextField,
+        sourceOrderMultiple: unrenderedField<number | undefined>(),
         sourceUnit: TextField,
         tiers: TextLensField<VariantTiers>,
         tiersFromErp: unrenderedField<boolean>(),
@@ -189,7 +189,6 @@ export const variantRowOf = (draft: VariantDraft): VariantRow => ({
   isRecommended: draft.flags.isRecommended,
   isSale: draft.flags.isSale,
   key: draft.key,
-  minimumFromErp: draft.minimumFromErp === true,
   minimumQuantityText: draft.minimumQuantityText,
   name: draft.name,
   orderQuantityMode: orderModeOf(draft.orderQuantityMode),
@@ -199,6 +198,7 @@ export const variantRowOf = (draft: VariantDraft): VariantRow => ({
   parameters: draft.parameters,
   price: { number: (parseCzkText(draft.priceText) ?? Number.NaN) / 100, text: draft.priceText },
   sku: draft.sku,
+  sourceOrderMultiple: draft.sourceOrderMultiple,
   sourceUnit: draft.sourceUnit,
   tiers: { edited: draft.tiersEdited, minimumText: draft.tiersMinimumText, rows: draft.tiers },
   tiersFromErp: draft.tiersFromErp === true,
@@ -216,7 +216,6 @@ export const variantDraftOf = (row: VariantRow): VariantDraft => {
     flags: { isAction: row.isAction, isNew: row.isNew, isRecommended: row.isRecommended, isSale: row.isSale },
     imageSrc: row.imageSrc,
     key: row.key,
-    minimumFromErp: row.minimumFromErp,
     minimumQuantityText: row.minimumQuantityText,
     name: row.name,
     orderQuantityMode: orderModeOf(row.orderQuantityMode),
@@ -226,6 +225,7 @@ export const variantDraftOf = (row: VariantRow): VariantDraft => {
     parameters: row.parameters,
     priceText: row.price.text,
     sku: row.sku,
+    sourceOrderMultiple: row.sourceOrderMultiple,
     sourceUnit: row.sourceUnit,
     tiers: row.tiers.rows,
     tiersEdited: row.tiers.edited,

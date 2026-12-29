@@ -2,12 +2,15 @@ import { Result } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
+  communicationsHandoffRelayDecisions,
   coreMediaIngestDecisions,
   coreMediaOwnUploadMetadataDecisions,
   decidePublicationIntegrationRegistration,
   decidePublicationIntegrationRevocation,
   decideStorefrontClientRegistration,
   decideStorefrontClientRevocation,
+  invitationRelayDecisions,
+  portalAuthRelayDecisions,
   PUBLICATION_INTEGRATION_ADDRESS_WORKLOAD,
   PUBLICATION_INTEGRATION_RETENTION_WORKLOAD,
   PUBLICATION_INTEGRATION_WORKLOAD,
@@ -388,5 +391,106 @@ describe.each(coreMedia)('$workload enrollment', ({ decisions, other, workload }
     expect(decideRegistration(request, facts({ bindings: [held(other, 'revoked')] }))).toEqual(
       Result.succeed([workload]),
     );
+  });
+});
+
+const holding = (keys: readonly string[], status: 'active' | 'revoked' = 'active') =>
+  keys.map((workloadKey) => held(workloadKey, status));
+const HANDOFF = communicationsHandoffRelayDecisions;
+const PORTAL_AUTH = portalAuthRelayDecisions;
+const INVITATION = invitationRelayDecisions;
+const relays = [
+  { another: PORTAL_AUTH, primary: 'communications.core.handoff-relay', relay: HANDOFF },
+  { another: INVITATION, primary: 'commerce.customer-context.portal-auth-communication-relay', relay: PORTAL_AUTH },
+  {
+    another: PORTAL_AUTH,
+    primary: 'commerce.customer-context.counterparty-invitation-communication-relay',
+    relay: INVITATION,
+  },
+];
+
+describe.each(relays)('$primary enrollment', ({ another, primary, relay }) => {
+  const request = { rebindRevoked: false };
+
+  it('binds exactly its own set to an integration Principal that has its API key, and only what is missing', () => {
+    expect(relay.workloadKeys[0]).toBe(primary);
+    expect(relay.register(request, integration({ hasApiKey: true }))).toEqual(Result.succeed(relay.workloadKeys));
+    expect(relay.register(request, integration({ bindings: holding(relay.workloadKeys.slice(0, 2)) }))).toEqual(
+      Result.succeed(relay.workloadKeys.slice(2)),
+    );
+    expect(relay.register(request, integration({ bindings: holding(relay.workloadKeys) }))).toEqual(Result.succeed([]));
+  });
+
+  it.each(['human', 'service', 'agent', 'system'] as const)('neither binds nor ends it for a %s Principal', (kind) => {
+    const other = facts({ bindings: holding(relay.workloadKeys), principal: { kind, status: 'active' } });
+    expect(codesOf(relay.register(request, other))).toEqual(['principal_not_integration']);
+    expect(codesOf(relay.revoke(other))).toEqual(['principal_not_integration']);
+  });
+
+  it('refuses an integration that holds the provider receipt or any other workload', () => {
+    for (const key of ['communications.core.messaging-adapter', 'payment.source-ingress']) {
+      expect(codesOf(relay.register(request, integration({ bindings: holding([key]) })))).toEqual([
+        'conflicting_workload',
+      ]);
+    }
+  });
+
+  it('never makes one Principal two relays, not even after the first one was revoked', () => {
+    expect(codesOf(relay.register(request, integration({ bindings: holding(another.workloadKeys) })))).toContain(
+      'principal_is_another_relay',
+    );
+    expect(
+      codesOf(
+        relay.register({ rebindRevoked: true }, integration({ bindings: holding(another.workloadKeys, 'revoked') })),
+      ),
+    ).toEqual(['principal_is_another_relay']);
+  });
+
+  it('ends nothing under the wrong profile, although the two sets share keys', () => {
+    expect(another.workloadKeys.some((key) => relay.workloadKeys.includes(key))).toBe(true);
+    expect(codesOf(relay.revoke(integration({ bindings: holding(another.workloadKeys) })))).toEqual([
+      'not_a_communications_relay',
+    ]);
+  });
+
+  it('refuses stale, ambiguous and companion-only revocations across every pair of relays', () => {
+    for (const other of relays.filter((entry) => entry.primary !== primary)) {
+      for (const status of ['active', 'revoked'] as const) {
+        const bindings = [...holding(other.relay.workloadKeys), held(primary, status)];
+        expect(codesOf(relay.revoke(integration({ bindings })))).toContain('principal_is_another_relay');
+      }
+    }
+    const companions = holding(relay.workloadKeys.slice(1));
+    for (const bindings of [companions, [...companions, held(primary, 'revoked')]]) {
+      expect(codesOf(relay.revoke(integration({ bindings })))).toEqual(['not_a_communications_relay']);
+    }
+  });
+
+  it('ends the active part of its own set even for a disabled Principal', () => {
+    const remaining = holding(relay.workloadKeys.slice(0, 2));
+    expect(
+      relay.revoke(
+        integration({
+          bindings: [...remaining, held('payment.source-ingress', 'active')],
+          principal: { kind: 'integration', status: 'disabled' },
+          tenantStatus: 'disabled',
+        }),
+      ),
+    ).toEqual(Result.succeed(remaining));
+    expect(relay.revoke(integration({ bindings: holding(relay.workloadKeys, 'revoked') }))).toEqual(Result.succeed([]));
+  });
+
+  it('requires confirmation even for a single revoked companion', () => {
+    const bindings = holding(relay.workloadKeys.slice(0, 1));
+    const missing = relay.workloadKeys.slice(1);
+    const partial = integration({ bindings: [...bindings, ...holding(missing.slice(0, 1), 'revoked')] });
+    expect(codesOf(relay.register(request, partial))).toEqual(['revoked_binding_not_confirmed']);
+    expect(relay.register({ rebindRevoked: true }, partial)).toEqual(Result.succeed(missing));
+  });
+
+  it('binds a revoked relay again only when told to', () => {
+    const revoked = integration({ bindings: holding(relay.workloadKeys, 'revoked') });
+    expect(codesOf(relay.register(request, revoked))).toEqual(['revoked_binding_not_confirmed']);
+    expect(relay.register({ rebindRevoked: true }, revoked)).toEqual(Result.succeed(relay.workloadKeys));
   });
 });

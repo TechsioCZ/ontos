@@ -487,16 +487,11 @@ const withObservedClient = <A, E>(
   body: (client: PgClient.PgClient) => Effect.Effect<A, E>,
   options: ObservedClientOptions = {},
 ) =>
-  Effect.scoped(
-    Effect.flatMap(
-      searchCostClient(
-        BACKEND_OPTIONS,
-        options.connect ?? backend.connect,
-        options.dispatches ?? searchCostDispatches(),
-      ),
-      body,
-    ),
-  ).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
+  searchCostClient(
+    BACKEND_OPTIONS,
+    options.connect ?? backend.connect,
+    options.dispatches ?? searchCostDispatches(),
+  ).pipe(Effect.flatMap(body), Effect.scoped, Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
 
 /** One transaction of three statements (and `inside`) against `backend`. */
 const transactionExecution = (backend: SearchCostScriptedBackend, inside: Effect.Effect<void> = Effect.void) =>
@@ -619,8 +614,9 @@ it.effect('spans that only name a database operation count nothing', () =>
       discard: true,
     });
     const transaction = transactionExecution(yield* searchCostScriptedBackend(), local);
-    const { exit, ledger } = yield* recordSearchCost(
-      Effect.andThen(transaction, Effect.all([localSpan('COMMIT', 'COMMIT'), localSpan('BEGIN', 'BEGIN')])),
+    const { exit, ledger } = yield* transaction.pipe(
+      Effect.andThen(Effect.all([localSpan('COMMIT', 'COMMIT'), localSpan('BEGIN', 'BEGIN')])),
+      recordSearchCost,
     );
     expect(Exit.isSuccess(exit)).toBe(true);
     expect([ledger.transactions, ledger.commits, ledger.rollbacks, ledger.roundTrips, ledger.statements]).toEqual([
@@ -660,8 +656,10 @@ it.effect('real asynchronous work is awaited and the execution deadline does not
   Effect.gen(function* recordAsyncThenCalls() {
     /* A real promise, resolved from outside the recorded execution after 5 ms of live time. */
     const { promise, resolve } = Promise.withResolvers<string>();
-    yield* Effect.forkChild(
-      TestClock.withLive(Effect.sleep('5 millis')).pipe(Effect.andThen(Effect.sync(() => resolve('resolved')))),
+    yield* Effect.sleep('5 millis').pipe(
+      TestClock.withLive,
+      Effect.andThen(Effect.sync(() => resolve('resolved'))),
+      Effect.forkChild,
     );
     const execution = Effect.gen(function* asyncThenCalls() {
       const recorder = yield* SearchCostRecorder;
@@ -683,7 +681,7 @@ it.effect('recordings on one TestClock cannot overlap, so one cannot expire the 
     const waiting = Effect.andThen(Deferred.succeed(started, true), Deferred.await(released)).pipe(
       Effect.timeout('2 millis'),
     );
-    const first = yield* Effect.forkChild(recordSearchCost(waiting));
+    const first = yield* waiting.pipe(recordSearchCost, Effect.forkChild);
     yield* Deferred.await(started);
     const calls = Effect.gen(function* threeCalls() {
       const recorder = yield* SearchCostRecorder;
@@ -691,7 +689,7 @@ it.effect('recordings on one TestClock cannot overlap, so one cannot expire the 
       yield* recorder.ownerCall(ASSORTMENT)(Effect.void);
       yield* recorder.ownerCall(CATALOG)(Effect.void);
     });
-    const second = yield* Effect.exit(recordSearchCost(calls));
+    const second = yield* calls.pipe(recordSearchCost, Effect.exit);
     expect(Exit.hasDies(second)).toBe(true);
     yield* Deferred.succeed(released, 'released');
     const { exit } = yield* Fiber.join(first);
@@ -707,7 +705,7 @@ it.effect('the execution own sleeps move only when the caller adjusts the TestCl
     const sleeping = Effect.andThen(Deferred.succeed(started, true), Effect.sleep('10 millis')).pipe(
       Effect.as('slept'),
     );
-    const recording = yield* Effect.forkChild(recordSearchCost(sleeping));
+    const recording = yield* sleeping.pipe(recordSearchCost, Effect.forkChild);
     yield* Deferred.await(started);
     yield* TestClock.adjust('10 millis');
     const { exit, ledger } = yield* Fiber.join(recording);
@@ -750,8 +748,8 @@ it.effect('owner calls deepen the chain on a private axis and never move the exe
 it.effect('the execution deadline fires when the caller moves the TestClock', () =>
   Effect.gen(function* recordCallerDeadline() {
     const started = yield* Deferred.make<boolean>();
-    const waiting = Effect.andThen(Deferred.succeed(started, true), Effect.never).pipe(Effect.timeout('2 millis'));
-    const recording = yield* Effect.forkChild(recordSearchCost(waiting));
+    const waiting = started.pipe(Deferred.succeed(true), Effect.andThen(Effect.never), Effect.timeout('2 millis'));
+    const recording = yield* waiting.pipe(recordSearchCost, Effect.forkChild);
     yield* Deferred.await(started);
     yield* TestClock.adjust('2 millis');
     const { exit } = yield* Fiber.join(recording);
@@ -843,7 +841,7 @@ it.effect('a stale prepared statement the driver parses again is a second dispat
 
 /** The defect a recording died with; nothing when it did not die. */
 const defectOf = <A, E>(exit: Exit.Exit<A, E>): string | undefined => {
-  const defect = Exit.isFailure(exit) ? Result.getOrUndefined(Cause.findDefect(exit.cause)) : undefined;
+  const defect = Exit.isFailure(exit) ? exit.cause.pipe(Cause.findDefect, Result.getOrUndefined) : undefined;
   return Result.getOrUndefined(Schema.decodeUnknownResult(Schema.String)(defect));
 };
 
@@ -878,8 +876,10 @@ const besideIdleRecording = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     const released = yield* Deferred.make<string>();
     const idle = Effect.andThen(Deferred.succeed(started, true), Deferred.await(released));
     const ownClock = yield* TestClock.make();
-    const recording = yield* Effect.forkChild(
-      recordSearchCost(idle).pipe(Effect.provideService(Clock.Clock, ownClock)),
+    const recording = yield* idle.pipe(
+      recordSearchCost,
+      Effect.provideService(Clock.Clock, ownClock),
+      Effect.forkChild,
     );
     yield* Deferred.await(started);
     const outcome = yield* Effect.exit(effect);
@@ -1080,7 +1080,9 @@ const withPlainClient = <A, E>(
   backend: SearchCostScriptedBackend,
   body: (client: PgClient.PgClient) => Effect.Effect<A, E>,
 ) =>
-  Effect.scoped(Effect.flatMap(PgClient.makeClient({ ...BACKEND_OPTIONS, stream: backend.connect }), body)).pipe(
+  PgClient.makeClient({ ...BACKEND_OPTIONS, stream: backend.connect }).pipe(
+    Effect.flatMap(body),
+    Effect.scoped,
     Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
   );
 
@@ -1089,7 +1091,7 @@ const UNOBSERVED_DEFECT = 'without observed dispatch';
 it.effect('SQL on a client without observed dispatch makes the recording die instead of reading as idle', () =>
   Effect.gen(function* recordUnobserved() {
     const backend = yield* searchCostScriptedBackend();
-    const unobserved = yield* Effect.exit(recordSearchCost(withPlainClient(backend, probe)));
+    const unobserved = yield* withPlainClient(backend, probe).pipe(recordSearchCost, Effect.exit);
     expect(defectOf(unobserved)).toEqual(expect.stringContaining(UNOBSERVED_DEFECT));
     expect(backend.cycles).toHaveLength(1);
     const idle = yield* recordSearchCost(Effect.void);
@@ -1104,14 +1106,12 @@ it.effect('transaction controls and raw SQL on an unobserved client also make th
       Effect.gen(function* bypassStatementConstructors() {
         /* The client connected outside every recording; only BEGIN and COMMIT run inside one. */
         yield* client`select 1`;
-        const transaction = yield* Effect.exit(recordSearchCost(client.withTransaction(Effect.void)));
-        const raw = yield* Effect.exit(
-          recordSearchCost(
-            client.reserve.pipe(
-              Effect.flatMap((connection) => connection.executeRaw('select 1', [])),
-              Effect.scoped,
-            ),
-          ),
+        const transaction = yield* client.withTransaction(Effect.void).pipe(recordSearchCost, Effect.exit);
+        const raw = yield* client.reserve.pipe(
+          Effect.flatMap((connection) => connection.executeRaw('select 1', [])),
+          Effect.scoped,
+          recordSearchCost,
+          Effect.exit,
         );
         return [transaction, raw];
       }),
@@ -1131,8 +1131,10 @@ it.effect('an unobserved session writing outside every recording makes the runni
         yield* client`select 1`;
         const started = yield* Deferred.make<boolean>();
         const released = yield* Deferred.make<string>();
-        const recording = yield* Effect.forkChild(
-          recordOnOwnClock(Effect.andThen(Deferred.succeed(started, true), Deferred.await(released))),
+        const recording = yield* Deferred.succeed(started, true).pipe(
+          Effect.andThen(Deferred.await(released)),
+          recordOnOwnClock,
+          Effect.forkChild,
         );
         yield* Deferred.await(started);
         /* This statement may carry one the execution queued on a multiplexed session. */

@@ -52,8 +52,8 @@ const serverError = (): Response =>
 const GuardBody = Schema.Struct({
   accept: Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.String])),
   grant_type: Schema.optionalKey(Schema.String),
-  refresh_token: Schema.optionalKey(Schema.RedactedFromValue(Schema.String)),
-  token: Schema.optionalKey(Schema.RedactedFromValue(Schema.String)),
+  refresh_token: Schema.String.pipe(Schema.RedactedFromValue, Schema.optionalKey),
+  token: Schema.String.pipe(Schema.RedactedFromValue, Schema.optionalKey),
 });
 const decodeGuardJson = Schema.decodeEffect(Schema.fromJsonString(GuardBody));
 const decodeGuardForm = Schema.decodeUnknownEffect(GuardBody);

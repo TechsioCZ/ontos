@@ -311,9 +311,9 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           Layer.succeed(ActionRuntime, actionRuntime),
           Layer.succeed(PartyItemSavepoints, { attemptEach: () => Effect.die('Unexpected bulk Party item') }),
           assertionConfigurationLive,
-          Layer.succeed(
-            ActiveApplicationCompositionSource,
-            Context.get(compositionSourceContext, ActiveApplicationCompositionSource),
+          compositionSourceContext.pipe(
+            Context.get(ActiveApplicationCompositionSource),
+            Layer.succeed(ActiveApplicationCompositionSource),
           ),
         );
         const aresSubjectLayer = Layer.effect(

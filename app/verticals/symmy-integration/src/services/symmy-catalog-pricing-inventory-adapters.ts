@@ -53,6 +53,7 @@ import {
   prepareDefinePriceOriginalRequestIdentity,
   prepareRevisePriceOriginalRequestIdentity,
 } from '@app/pricing/source-request-identity';
+import { AssignSkuActionConflictProblemSchema } from '@app/catalog/api/assign-sku-action';
 import { executeAssignSkuWithAuthorization } from '@app/catalog/api/assign-sku-action-client';
 import { executeAssignSkuRecoveryWithAuthorization } from '@app/catalog/api/assign-sku-recovery-client';
 import { executeBindInitialVariantSourceWithAuthorization } from '@app/catalog/api/bind-initial-variant-source-action-client';
@@ -1081,9 +1082,12 @@ const requireCreatedProductParent = Effect.fn('SymmyOwnerAdapters.requireCreated
   ) {
     return yield* symmyJobWorkerInvalid();
   }
-  const receipt = yield* Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema.members[0])(
-    Option.getOrUndefined(Option.flatten(Option.fromUndefinedOr(parent.ownerReceipt))),
-  ).pipe(Effect.mapError(symmyJobWorkerInvalid));
+  const receipt = yield* Option.fromUndefinedOr(parent.ownerReceipt).pipe(
+    Option.flatten,
+    Option.getOrUndefined,
+    Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema.members[0]),
+    Effect.mapError(symmyJobWorkerInvalid),
+  );
   if (receipt.productRef.tenantId !== input.effect.ref.occurrence.record.route.tenantId) {
     return yield* symmyJobWorkerInvalid();
   }
@@ -1125,9 +1129,12 @@ const readinessReceipt = Effect.fn('SymmyOwnerAdapters.readinessReceipt')(functi
   ) {
     return yield* symmyJobWorkerInvalid();
   }
-  return yield* Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema)(
-    Option.getOrUndefined(Option.flatten(Option.fromUndefinedOr(candidate.ownerReceipt))),
-  ).pipe(Effect.mapError(symmyJobWorkerInvalid));
+  return yield* Option.fromUndefinedOr(candidate.ownerReceipt).pipe(
+    Option.flatten,
+    Option.getOrUndefined,
+    Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema),
+    Effect.mapError(symmyJobWorkerInvalid),
+  );
 });
 
 /**
@@ -1160,9 +1167,12 @@ const requireCreatedVariant = Effect.fn('SymmyOwnerAdapters.requireCreatedVarian
   ) {
     return yield* symmyJobWorkerInvalid();
   }
-  const receipt = yield* Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema.members[1])(
-    Option.getOrUndefined(Option.flatten(Option.fromUndefinedOr(parent.ownerReceipt))),
-  ).pipe(Effect.mapError(symmyJobWorkerInvalid));
+  const receipt = yield* Option.fromUndefinedOr(parent.ownerReceipt).pipe(
+    Option.flatten,
+    Option.getOrUndefined,
+    Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema.members[1]),
+    Effect.mapError(symmyJobWorkerInvalid),
+  );
   if (!sameRef(receipt.productRef, product.productRef) || receipt.variantRef.tenantId !== product.productRef.tenantId) {
     return yield* symmyJobWorkerInvalid();
   }
@@ -3255,11 +3265,15 @@ const requireCreatedGroupDependency = Effect.fn('SymmyOwnerAdapters.requireCreat
         SymmyCatalogPricingInventoryIntentSchema.members[14],
       ]),
     )(parent.effect.intent).pipe(Effect.mapError(symmyJobWorkerInvalid));
-    const receipt = yield* Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema.members[2])(
-      Option.getOrUndefined(Option.flatten(Option.fromUndefinedOr(parent.ownerReceipt))),
-    ).pipe(Effect.mapError(symmyJobWorkerInvalid));
-    const originalInvocationId = Option.getOrUndefined(
-      Option.flatten(Option.fromUndefinedOr(parent.ownerInvocationId)),
+    const receipt = yield* Option.fromUndefinedOr(parent.ownerReceipt).pipe(
+      Option.flatten,
+      Option.getOrUndefined,
+      Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema.members[2]),
+      Effect.mapError(symmyJobWorkerInvalid),
+    );
+    const originalInvocationId = Option.fromUndefinedOr(parent.ownerInvocationId).pipe(
+      Option.flatten,
+      Option.getOrUndefined,
     );
     if (
       receipt.actionInvocationId !== originalInvocationId ||
@@ -3597,8 +3611,9 @@ const recoverCommandFailure = Effect.fn('SymmyOwnerAdapters.commandFailure')(fun
   }
   if (Schema.is(problemStatus)(error) && error.status === 409) {
     if (
-      Schema.is(SymmyCatalogPricingInventoryIntentSchema.members[16])(intent) &&
-      Schema.is(GovernVariantAxesActionConflictProblemSchema)(error)
+      (Schema.is(SymmyCatalogPricingInventoryIntentSchema.members[16])(intent) &&
+        Schema.is(GovernVariantAxesActionConflictProblemSchema)(error)) ||
+      (isVariantSku(intent) && Schema.is(AssignSkuActionConflictProblemSchema)(error))
     ) {
       yield* Effect.logInfo('Symmy native owner refusal', {
         code: error.code,

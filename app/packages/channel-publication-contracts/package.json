@@ -6,23 +6,30 @@
   "type": "module",
   "exports": {
     "./public-document": "./src/public-document.ts",
-    "./storefront-relay": "./src/storefront-relay.ts"
+    "./storefront-relay": "./src/storefront-relay.ts",
+    "./current-sitemap-targets": "./src/apis/current-sitemap-targets.ts",
+    "./current-sitemap-targets/client": "./src/api/current-sitemap-targets-client.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
-    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
+    "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json"
   },
   "dependencies": {
-    "effect": "4.2.2"
+    "effect": "4.2.2",
+    "@app/core-runtime": "workspace:*",
+    "@app/shared-contracts": "workspace:*",
+    "@app/storefront-url-contracts": "workspace:*"
   },
   "devDependencies": {
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
-    "@types/node": "^26.6.6",
+    "@types/node": "26.6.12",
     "effect-rstest": "1.0.0"
   },
   "ontosContractOwner": {
     "appId": "channel-publication",
-    "moduleApis": [],
+    "moduleApis": [
+      "current-sitemap-targets"
+    ],
     "moduleId": "commerce.channel-publication",
     "packageName": "@app/channel-publication"
   },

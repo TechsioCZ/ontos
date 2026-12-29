@@ -41,8 +41,11 @@ export const rememberSession = (ledger: Ledger, cookie: string) => {
   for (const pair of cookie.split('; ')) {
     const value = pair.slice(pair.indexOf('=') + 1);
     remember(ledger, 'session value', value);
-    remember(ledger, 'session value', decodeURIComponent(value));
-    remember(ledger, 'session token', decodeURIComponent(value).split('.')[0] ?? '');
+    const decoded = decodeURIComponent(value);
+    const [token, signature] = decoded.split('.');
+    remember(ledger, 'session value', decoded);
+    remember(ledger, 'session token', token ?? '');
+    remember(ledger, 'session signature', signature ?? '');
   }
 };
 

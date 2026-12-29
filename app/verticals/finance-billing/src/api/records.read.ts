@@ -132,7 +132,7 @@ export const recordsRead = defineRead(
       function* recordsFinish(input: RecordsRequest, context: ReadFinishContext<boolean, LoadedRecords>) {
         const canWrite = context.prepared;
         const { revision, state } = yield* decodeFinanceState(context.loaded.row, context.scope);
-        const businessDate = pragueCalendarDate(DateTime.toEpochMillis(yield* DateTime.now));
+        const businessDate = (yield* DateTime.now).pipe(DateTime.toEpochMillis, pragueCalendarDate);
         const result = projectFinanceRecords(state, revision, input, businessDate);
         const evidence = { resultCount: result.state.invoices.length + result.state.financialPlanEntries.length };
         if (input.totalsOnly === true) {

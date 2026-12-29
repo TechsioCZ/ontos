@@ -777,6 +777,8 @@ it('proves the callbacks a module-level schema pipe calls during initialisation'
   expectDataFactoryProofs(
     [
       initialisedFactory('const Tag = Schema.String.pipe(Schema.brand("Tag"));'),
+      initialisedFactory('const Tags = Schema.String.pipe(Schema.Array, Schema.optionalKey);'),
+      initialisedFactory('const Scope = Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded);'),
       initialisedFactory(
         'const Icon = Schema.TemplateLiteral(["icon-[", Schema.String, "]"]).pipe((schema) => schema);',
       ),
@@ -790,6 +792,9 @@ it('proves the callbacks a module-level schema pipe calls during initialisation'
         'const Icon = Schema.TemplateLiteral(["icon"]).pipe((schema) => { fetch("icon"); return schema; });',
       ),
       initialisedFactory('const Query = Schema.Json.pipe((schema) => { fetch("query"); return schema; });'),
+      initialisedFactory(
+        'const Tags = Schema.String.pipe(Schema.Array, (schema) => { fetch("tags"); return schema; }, Schema.optionalKey);',
+      ),
       initialisedFactory(
         'const stage = <S,>(schema: S): S => { fetch("stage"); return schema; }; const Name = Schema.String.pipe(stage);',
       ),

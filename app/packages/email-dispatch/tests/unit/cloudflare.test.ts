@@ -252,16 +252,14 @@ const brandedSubmission = rs.fn<(request: BindingRequest) => Promise<BindingRece
   messageId: 'cf-najempark',
 });
 it.layer(
-  Layer.unwrap(
-    Effect.map(
-      senderFor(
-        { legalEntityId: SIAMPARK_LEGAL_ENTITY_ID },
-        'Nájempark',
-        { ONTOS_EMAIL_FROM: 'noreply@ontos.example' },
-        'cloudflare',
-      ),
-      (sender) => CloudflareEmailDeliveryLive({ send: brandedSubmission }, sender),
-    ),
+  senderFor(
+    { legalEntityId: SIAMPARK_LEGAL_ENTITY_ID },
+    'Nájempark',
+    { ONTOS_EMAIL_FROM: 'noreply@ontos.example' },
+    'cloudflare',
+  ).pipe(
+    Effect.map((sender) => CloudflareEmailDeliveryLive({ send: brandedSubmission }, sender)),
+    Layer.unwrap,
   ),
 )((test) => {
   test.effect('submits the Nájempark sender name to the mocked Cloudflare binding', () =>

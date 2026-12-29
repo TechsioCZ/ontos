@@ -177,12 +177,12 @@ function readOptions(raw: unknown): RuleOptions {
   const record: Record<string, unknown> =
     typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   return {
-    templatePaths: stringArray(record.templatePaths, DEFAULT_TEMPLATE_PATHS),
-    promiseFirstPatterns: stringArray(record.promiseFirstPatterns, DEFAULT_PROMISE_FIRST),
-    perCallClientPatterns: stringArray(record.perCallClientPatterns, DEFAULT_PER_CALL_CLIENT),
-    routeParamPatterns: stringArray(record.routeParamPatterns, DEFAULT_ROUTE_PARAMS),
-    strictPerCallClient: booleanOption(record.strictPerCallClient, false),
-    exclude: stringArray(record.exclude, DEFAULT_EXCLUDE),
+    templatePaths: stringArray(record['templatePaths'], DEFAULT_TEMPLATE_PATHS),
+    promiseFirstPatterns: stringArray(record['promiseFirstPatterns'], DEFAULT_PROMISE_FIRST),
+    perCallClientPatterns: stringArray(record['perCallClientPatterns'], DEFAULT_PER_CALL_CLIENT),
+    routeParamPatterns: stringArray(record['routeParamPatterns'], DEFAULT_ROUTE_PARAMS),
+    strictPerCallClient: booleanOption(record['strictPerCallClient'], false),
+    exclude: stringArray(record['exclude'], DEFAULT_EXCLUDE),
   };
 }
 

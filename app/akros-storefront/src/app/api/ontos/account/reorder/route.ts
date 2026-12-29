@@ -1,3 +1,4 @@
+import { getBrandId } from "@/brand/market-policy";
 import { Option, Schema } from "effect";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
@@ -64,7 +65,11 @@ export const POST = async (request: Request) => {
     }
     const lines = order.lines.filter((line) => hasProductId(line.productId));
     const resolution = lines.length
-      ? resolveReorder({ lines }, await readCartProducts(lines, { operation: lifetime }))
+      ? resolveReorder(
+          { lines },
+          await readCartProducts(lines, { operation: lifetime }),
+          getBrandId() === "akros",
+        )
       : { items: [], skipped: [] };
     return Response.json(resolution, { headers: responseHeaders });
   } catch (error) {

@@ -123,16 +123,15 @@ edge admits a request itself before anything of it is decoded (`StorefrontChanne
 the headers would answer a request the edge accepts today as another problem. The OpenAPI document states them
 instead, generated from the header schemas of `request-headers.ts` and attached to the documented copy of the API only
 (`src/openapi-request-headers.ts`). It declares `Ontos-Channel` (required), `traceparent` and `X-Correlation-Id`
-(optional) on all 58 operations, `Ontos-Customer-Session` on the 38 customer routes (optional on the enrollment start),
-`Ontos-Guest-Session` (optional) on localized product purchases, anonymous Variant price and availability, `Idempotency-Key` on the 24 changes
-and `If-Match` on the 17 versioned changes, all in lower case, and one Bearer scheme, `components.securitySchemes.bearer`,
-on every operation. These counts are the main line's 54 operations; the demo trunk's document also holds the 26
-operations the AKROS and N1 shops call (80 in all), listed in
-[the ADR-0041 audit](./COMMERCE_STOREFRONT_ADR0041_AUDIT.md#demo-trunk-operations). The two documentation routes are
-tokenless and not operations of the document. Seven changes read an `If-Match` they never use (a malformed one is `400`) without declaring it: `counterparty-access-change.grant` and
+(optional) on all 111 operations across 94 paths. It declares `Ontos-Customer-Session` on 80 routes (39 required,
+41 optional), `Ontos-Guest-Session` (optional) on 17 routes including Cart and Checkout, `Idempotency-Key` on the
+50 changes and `If-Match` on the 24 versioned changes. Header names are lower case. Every operation declares one
+Bearer scheme, `components.securitySchemes.bearer`. The counts include the AKROS and N1 demo operations (see the
+[ADR-0041 audit](./COMMERCE_STOREFRONT_ADR0041_AUDIT.md#demo-trunk-operations)). The two documentation routes are
+tokenless and not operations of the document. Ten changes read an undeclared `If-Match` without comparing it as a
+resource revision (a malformed one is `400`): `cart-changes.add`, `.repeat-order`, `.transfer`, `counterparty-access-change.grant` and
 `.revoke`, `counterparty-address-book.add`, `retail-address-book.add`, `counterparty-invitation.create`, `invitation-acceptance.accept`,
-`customer-enrollments.start`; `storefront-rest-conventions.test.ts` lists them, so an eighth
-fails there. What the
+`customer-enrollments.start`. `storefront-rest-conventions.test.ts` pins this list. What the
 document still leaves out (the headers an error answer carries, the statuses a route can really answer, which
 `Location` is readable, which change answers `Idempotent-Replayed`) is in the consumer page, [What the OpenAPI document
 does not tell you](./COMMERCE_STOREFRONT_API_CONSUMER.md#what-the-openapi-document-does-not-tell-you).
@@ -979,13 +978,59 @@ stay unpublished.
 The original public issuance route was retired in #2280. The remaining handling of existing references is described
 below. [ADR-0037's 19 December amendment](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#amendment-19-december-2026-guest-continuity-and-purchase-operations)
 records the target: the first Cart operation obtains or verifies Customer Context continuity internally (#1931/#1974),
-without a public preparatory call. That Cart adoption is not implemented here.
+without a public preparatory call. The Cart routes below adopt it.
 
-- Customer Context owns session issuance. The Storefront API only accepts existing references.
+#### The Cart routes and the Guest-or-customer form
+
+The product owner ordered the Cart routes on 21 December 2026 (E29 #1906, #1974): `GET /carts/current`,
+`POST /carts/current/lines`, `PATCH` and `DELETE /carts/current/lines/{lineId}` and
+`POST /carts/current/price-confirmation`, each with the Market in the `marketId` query. Each is one request (ADR-0041): the edge composes the holder, Customer Context's purchase-purpose
+context for exactly that candidate (`READ` for the Cart read, `PREPARE` for the change, each bound to the digest of the
+canonical candidate text), the Cart's current revision, and the Cart operation. The browser never holds a context or a
+Cart reference.
+
+These routes are handled in the Guest-or-customer form (`guestOrCustomerRead`, `guestOrCustomerAction` in
+`api/ingress/channel-gateway.ts`; actors `guest`, `retail`, `b2b`). A presented `Ontos-Customer-Session` is proven as for
+every customer route and a session that is not usable is refused, never served as a Guest. A request without one is the
+visitor's: a read without `Ontos-Guest-Session` holds no Cart (`NO_OPEN_CART`, nothing is issued or created); a change
+issues or verifies the Guest continuity through Customer Context's `issue-guest-session` Action inside the request and
+answers it as `guest` (`ISSUED`, `VERIFIED` or `REPLACED_NOT_CURRENT`). A Guest holds only `B2C`. A signed-in customer
+is held under the one active Retail profile or Counterparty their person may use; a person with several is refused until
+the owner decides how a subject is chosen.
+
+A change answers `200` (`204` for the removal) with the new revision as `ETag`; a change of a held line, the removal and
+the price confirmation need the revision in `If-Match` (`428` without it, `412` when it is stale). The answers state no
+`Idempotent-Replayed`: the Cart Action answers a repeat itself. A Cart or Customer Context that cannot answer is
+`CUSTOMER_DATA_UNAVAILABLE` (read) or `ACTION_SERVICE_UNAVAILABLE` (change, nothing committed), never an empty Cart or a
+success; a rejected change is `ACTION_INVALID_INPUT` (`422`), which is also the caller's answer for a context that
+cannot take a held voucher choice. The routes are `blocked-on-owner` in the route table until Customer Context's Market
+eligibility and the Cart's checks with Assortment, Availability, Pricing and Tax are wired in production.
+
+For a held whole-Cart Voucher, `GET /carts/current` can return `amounts.voucher` separately from the choice
+identity. `APPLIED` states the exact positive discount and whether it includes Tax; `NOT_APPLIED` carries no
+amount. The priced lines, net total and Tax already include its effect. Neither the edge nor the storefront
+subtracts it a second time. Without a verified outcome, no saving is stated.
+
+#### Checkout of the current Cart
+
+A single public request represents one customer intent. `GET /checkouts/current` rechecks the held choices.
+`PUT /checkouts/current/choices` replaces them. `POST /checkouts/current/price-consent` records consent to the
+exact review shown and returns a fresh review. Only `POST /checkouts/current/submissions` can submit it. All three
+changes require the Cart revision in `If-Match` and an `Idempotency-Key`. A changed price returns a review for
+explicit consent, including when a component decreased or the total stayed the same.
+
+`GET /checkouts/{cartId}/submissions/{submissionId}` recovers the named submission under fresh authority for its
+original holder. A later Cart is irrelevant. The public submission reference is the review identifier. A
+`SUBMITTED` result confirms local storage and closure. An order number requires the acceptance owner's result.
+The [E33 verification record](../evidence/2091/README.md) lists the owner dependencies that block a live purchase.
+
+#### Guest session continuity
+
+- Customer Context owns session issuance. Checkout only accepts existing references.
 - Variant price and availability are anonymous `B2C` routes under registered access (ADR-0039): a request with `Origin` is admitted only from a
   listed origin, the answer carries the CORS headers, and a preflight allows `Ontos-Guest-Session`.
 - The storefront may send an existing reference in `Ontos-Guest-Session` when asking for Variant price,
-  availability or both on a localized product detail. No other route reads it. The purchasing
+  availability or both on a localized product detail. Cart and Checkout also accept the reference. The purchasing
   context then seals the session, lasts no longer than it, and Customer Context reads it again at every verification:
   Pricing's proof names the session and its evidence (`ccc:guest-session:…`, `ccc:guest-evidence:…`) with the record's
   revision. The price is still a display price.
@@ -1241,11 +1286,21 @@ context is the `AVAILABILITY_INDETERMINATE` notice.
 }
 ```
 
-| Situation                                                                                                     | Answer                                                   |
-| ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| Availability's owner-verified Current decision about exactly the asked subject: supported                     | 200 `AVAILABLE`                                          |
-| The same, with a proven shortage                                                                              | 200 `UNAVAILABLE`, notice `PRODUCT_NOT_AVAILABLE`        |
-| Availability answered `INDETERMINATE`, did not answer in time, refused or failed, or answered another subject | 200 `INDETERMINATE`, notice `AVAILABILITY_INDETERMINATE` |
+| Situation                                                                                                     | Answer                                                                                                          |
+| ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Availability's owner-verified Current decision about exactly the asked subject: supported                     | 200 `AVAILABLE`                                                                                                 |
+| The same, with a Current shortage that is informational only                                                  | 200 `INDETERMINATE`, notice `AVAILABILITY_INDETERMINATE`, and `informationalOutcome` `UNAVAILABLE` (_Proposed_) |
+| Availability answered `INDETERMINATE`, did not answer in time, refused or failed, or answered another subject | 200 `INDETERMINATE`, notice `AVAILABILITY_INDETERMINATE`                                                        |
+
+This GET accepts only `INFORMATIONAL_ONLY`. An unexpected authority, including `CURRENT_EXACT_USE`, gives
+`INDETERMINATE` without a shortage hint. The general mapping reserves `UNAVAILABLE` and
+`PRODUCT_NOT_AVAILABLE` for a Current negative proven for the exact use. A purchase needs its own such decision.
+
+An informational shortage and an outage both give `INDETERMINATE`. The edge sets `informationalOutcome` only
+when Availability confirms a Current informational shortage for the exact subject. An outage gives neither
+that hint nor an evaluation time. The field is **Proposed**. The Product Owner with D24 and D27 still needs
+to decide whether an anonymous page may show it ([gap register](CHANNEL_PUBLICATION_GAPS.md)).
+If it is refused, the field is removed.
 
 Availability gets three quarters of the route deadline and its failure never fails the Product.
 `evaluatedAt` is present only for an Availability decision. The value reserves nothing, promises no
@@ -1314,6 +1369,10 @@ the optional `contentScope` (ADR-0037, [amendment of 11 December 2026](../../../
   A scope reads its exact target only: a Channel never inherits the Tenant's selection nor a Storefront the
   Channel's, and nothing is answered with another scope's text when the asked one has none. The routes stay `B2C`:
   a `B2B` request of any scope is `403` `STOREFRONT_CHANNEL_FORBIDDEN` before an owner (Q4/B opens no `B2B` browse).
+
+  On a point read the edge verifies the returned use, both subject references, Tenant, language, exact selection
+  target and any requested Content id before checking embedded Products. Content written for a broader scope can be
+  selected explicitly at this target. An inconsistent publication gives `503 CONTENT_UNAVAILABLE`.
 
 - **Positions and cursors of a scope.** A `CHANNEL` or `STOREFRONT` list cursor is sealed with the scope and the
   Channel as well, so a cursor of another scope, Channel or Storefront is `400` `REQUEST_INVALID`; a Tenant cursor sealed
@@ -1391,7 +1450,18 @@ The caller never needs to retrieve that reference from a discovery service.
 The response carries the admitted host revision, indexing policy, market context and resource. It omits application identities and the host and language inventories. For a resolved market, a visible
 product or article includes the localized representation. A homepage carries its canonical identity and up to 14 required scoped texts.
 A product can include up to eight optional scoped notes. The product operation reuses the visible
-product and its variants to verify those notes and omits any it cannot verify.
+product and its variants to verify those notes. A note that is not published, not in the language, or about something
+the storefront does not show is left out and nothing is said about it. A note Content refuses with a configuration
+conflict or a `422`, for example because the text is too large to answer, reaches the edge as `CONTENT_NOT_FOUND` and is
+also left out without a notice, so a missing note alone does not prove that no text exists. When reading or verifying a
+note fails in any other way, for example because Content is down, the note is left out and the product carries the
+`OPTIONAL_CONTENT_UNAVAILABLE` notice once. The API answers `200` with the product. A [refusal by Shell or Content](CONTENT_HANDOFF.md#channel-and-storefront-reads-by-the-storefront-client)
+applies across the page, including alternate and homepage checks. The edge drops all affected notes and any
+homepage link that depends on a refused context. It withholds the page if required text is affected.
+An ordinary `503` affects only its own read. Reads and optional destinations share the first three quarters of the route deadline. Completed notes keep
+their order and text even if the links time out. The reference storefront omits missing notes without displaying the
+API warning.
+
 With an exact `variantId` and `quantity`, a canonical product with a known sales unit also includes
 `purchase`. Pricing and Availability share one purchasing context and run concurrently.
 Either can return its own unverified outcome. A missing unit leaves purchase information absent.
@@ -1599,7 +1669,8 @@ states a finite validity ([Catalog's validity lease](#catalogs-validity-lease)).
 
 ### Catalog's validity lease
 
-_Implemented_ (`verticals/catalog/src/api/pricing-purpose-equivalence.read.ts`, `finiteCurrentInterval`).
+_Implemented_ (`pricingLeaseEnd` in `packages/catalog-selection-contracts/src/domain/catalog-quantity-handoff.ts`, which
+Catalog's `pricing-purpose-equivalence` and quantity handoff reads share).
 This is a rule of Catalog's owner contract, recorded here because Catalog has no document of its own for
 it; the contract schema is `@app/catalog-selection-contracts/pricing-purpose-equivalence`. Pricing asks
 Catalog's pricing-purpose equivalence for every priced line and needs a finite validity window for it.
@@ -1685,11 +1756,11 @@ or time, never zero, an estimate or another subject's price.
 | `PRICING_STALE`                                                                                                                        | `STALE`               | `PRICE_STALE`                   |
 | `PRICING_INDETERMINATE`, no context, no answer, refusal or outage, or Catalog cannot verify the quantity now (`UNVERIFIABLE`, `STALE`) | `INDETERMINATE`       | `PRICE_TEMPORARILY_UNAVAILABLE` |
 
-The price gets three quarters of the route deadline and its failure never fails the answer. The
-signed-in route refuses, instead of answering without an amount: a profile that is not the customer's
-own (403 `PROFILE_ACCESS_DENIED`), a profile under reconciliation (409
-`PROFILE_RECONCILIATION_REQUIRED`) and every session failure. A relay Shell refuses reads as
-`INDETERMINATE`, and the edge log has `The price was not answered`.
+The optional price call gets three quarters of the route deadline. A failed relay there leaves the price
+`INDETERMINATE`, and the edge logs `The price was not answered`. The standalone signed-in route refuses
+another customer's profile (403 `PROFILE_ACCESS_DENIED`), a profile under reconciliation (409
+`PROFILE_RECONCILIATION_REQUIRED`) and session failures. A Pricing outage encountered through Customer Context gives
+503 `AUTHORIZATION_UNAVAILABLE`. A disabled signed-in Pricing relay gives 503 `CUSTOMER_DATA_UNAVAILABLE`.
 
 **Not published.**
 
@@ -1761,8 +1832,8 @@ refusal: the repeat of a change the owner recorded as refused keeps the owner's 
 (`owner-outcome-mapping.ts`, `restChangeCause`; `change-semantics.test.ts`), so the first send of one stale change
 answers `412` and its repeat `409`.
 
-**Which routes ask the owner first, and which can say "repeat".** Of the 24 change routes the lookup covers 16, and
-replay marking differs for the other eight:
+**Which routes ask the owner first, and which can say "repeat".** Of the 24 change routes listed below, the lookup covers 16.
+Replay marking differs for the other eight. This table excludes Cart, Checkout and demo changes.
 
 | Change routes                                                                          | Lookup | `Idempotent-Replayed: true`                                                                |
 | -------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------ |

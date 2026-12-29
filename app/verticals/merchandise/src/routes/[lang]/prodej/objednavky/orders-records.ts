@@ -164,7 +164,7 @@ export interface OrdersPageInput {
 }
 
 // Scalar effect dependencies retain array order and distinguish no tag filter from an empty match.
-const QueryIdsJson = Schema.fromJsonString(Schema.Array(Schema.String));
+const QueryIdsJson = Schema.String.pipe(Schema.Array, Schema.fromJsonString);
 const encodeQueryIds = Schema.encodeResult(QueryIdsJson);
 const decodeQueryIds = Schema.decodeResult(QueryIdsJson);
 

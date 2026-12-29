@@ -1,3 +1,5 @@
+import { defaultAkrosParcelSettings } from "@app/merchandise-storefront-contracts/akros-shipping";
+import { shippingForCart } from "@/features/checkout/shipping-for-cart";
 import { describe, expect, it } from "@rstest/core";
 import type { CartState } from "@/features/cart/cart-state";
 import {
@@ -105,10 +107,14 @@ describe("checkout state with owner-supplied methods", () => {
     expect(
       validateMethods({ ...validDraft(), deliveryId: "zasilkovna" }, methods, paymentMethods),
     ).toHaveProperty("deliveryId");
-    expect(selectDelivery(validDraft(), "CESKA_POSTA").deliveryId).toBe("CESKA_POSTA");
+    expect(selectDelivery(validDraft(), "CESKA_POSTA", paymentMethods).deliveryId).toBe(
+      "CESKA_POSTA",
+    );
     const withDelivery = { ...validDraft(), differentDeliveryAddress: true };
-    expect(selectDelivery(withDelivery, "OSOBNI_ODBER").differentDeliveryAddress).toBe(false);
-    expect(selectDelivery(withDelivery, "PPL").differentDeliveryAddress).toBe(true);
+    expect(
+      selectDelivery(withDelivery, "OSOBNI_ODBER", paymentMethods).differentDeliveryAddress,
+    ).toBe(false);
+    expect(selectDelivery(withDelivery, "PPL", paymentMethods).differentDeliveryAddress).toBe(true);
   });
   it("keeps a payment valid only with the deliveries the owner pairs it with", () => {
     const online = [
@@ -233,5 +239,83 @@ describe("checkout state with owner-supplied methods", () => {
     expect(
       parseCheckoutDraft(JSON.stringify({ draft: { ...draft, billing: null }, version: 1 })),
     ).toEqual(draft);
+  });
+});
+
+describe("delivery changes", () => {
+  const pickup = { id: "OSOBNI_ODBER", priceMinor: 0, title: "Pickup" };
+  const offers = [{ ...pickup, pickupBranches: [{ code: "011", title: "Ostrava" }] }] as const;
+  const cash = [
+    { id: "CASH_AT_STORE", priceMinor: 0, shippingMethodIds: [pickup.id], title: "Cash" },
+  ];
+  const draft = { ...validDraft(), deliveryId: pickup.id, paymentMethodId: "CASH_AT_STORE" };
+
+  it("requires a currently offered branch only for configured pickup", () => {
+    expect(validateMethods(draft, [pickup], cash)).toEqual({});
+    expect(getReachableStep(3, cart, draft, offers, cash, czech)).toBe(1);
+    expect(getReachableStep(3, cart, { ...draft, pickupBranch: "001" }, offers, cash, czech)).toBe(
+      1,
+    );
+    const chosen = { ...draft, pickupBranch: "011" } as const;
+    expect(getReachableStep(3, cart, chosen, offers, cash, czech)).toBe(3);
+    expect(validateMethods(chosen, [{ ...pickup, pickupBranches: [] }], cash)).toHaveProperty(
+      "pickupBranch",
+    );
+    expect(parseCheckoutDraft(JSON.stringify({ draft: chosen, version: 1 }))).toEqual(chosen);
+    expect(selectDelivery(chosen, "PPL", cash)).not.toHaveProperty("pickupBranch");
+  });
+
+  it("does not revive a gateway payment after switching through TOPTRANS", () => {
+    const gateway = { ...validDraft(), paymentMethodId: "ONLINE_GATEWAY" };
+    expect(selectDelivery(gateway, "PPL", feePaymentMethods).paymentMethodId).toBe(
+      "ONLINE_GATEWAY",
+    );
+    const freight = selectDelivery(gateway, "TOPTRANS", feePaymentMethods);
+    expect(freight.paymentMethodId).toBe("");
+    expect(selectDelivery(freight, "PPL", feePaymentMethods).paymentMethodId).toBe("");
+  });
+});
+
+describe("shipping offers for the priced cart", () => {
+  const offer = {
+    methods,
+    parcelTariffs: {
+      ...defaultAkrosParcelSettings,
+      PPL: { ...defaultAkrosParcelSettings.PPL, maxWeightGrams: 20_000 },
+    },
+    paymentMethods,
+  };
+  const price = (net: number, lengthMm: number, parcelWeightGrams?: number) =>
+    shippingForCart(
+      offer,
+      {
+        ...cart,
+        lines: cart.lines.map((line) => ({
+          ...line,
+          lengthMm,
+          parcelWeightGrams,
+          priceExcludingVatMinor: net,
+          quantity: 1,
+        })),
+      },
+      "PPL",
+    );
+  it("uses VAT-inclusive goods only and waives both fees at the exact threshold", () => {
+    // 2479.33 × 1.21 = 2999.99 Kč after VAT rounding; one more haléř reaches 3000.00.
+    expect(price(247_933, 1200, 20_000)).toMatchObject({
+      methods: [{ priceMinor: 13_000 }],
+      paymentMethods: [{ priceMinor: 4000 }],
+    });
+    expect(price(247_934, 1200, 20_000)).toMatchObject({
+      methods: [{ priceMinor: 0 }],
+      paymentMethods: [{ priceMinor: 0 }],
+    });
+  });
+  it("allows an unknown weight but respects every known limit and leaves other market offers unchanged", () => {
+    expect(price(100, 1200)?.methods).toHaveLength(1);
+    expect(price(100, 1201)?.methods).toEqual([]);
+    expect(price(100, 1200, 20_001)?.methods).toEqual([]);
+    const ordinary = { methods, paymentMethods };
+    expect(shippingForCart(ordinary, cart, "PPL")).toBe(ordinary);
   });
 });

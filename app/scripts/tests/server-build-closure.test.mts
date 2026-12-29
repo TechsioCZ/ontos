@@ -34,25 +34,30 @@ const compileFixture = `
   import { nativeServerCompiler } from '@modern-js/app-tools-extensions/native-server-compiler';
   import path from 'node:path';
   import { pathToFileURL } from 'node:url';
-  const [directory, compiler, expectedValue] = process.argv.slice(2);
+  const [directory, compiler, expectedValue, moduleType] = process.argv.slice(2);
   const { compile } = await import(pathToFileURL(compiler).href);
   await compile(directory, { disableTsChecker: true, sourceMap: { js: false } }, {
     compiler: nativeServerCompiler,
     sourceDirs: ['api', 'shared', 'server'].map(name => path.join(directory, name)),
     distDir: path.join(directory, 'dist'),
     tsconfigPath: path.join(directory, 'tsconfig.json'),
-    moduleType: 'commonjs',
+    moduleType,
     throwErrorInsteadOfExit: true,
   });
   const { value } = await import(pathToFileURL(path.join(directory, 'dist/api/index.js')).href);
   if (value !== Number(expectedValue)) throw new Error('The emitted transitive closure does not execute');
   const { schemaVersion } = await import(pathToFileURL(path.join(directory, 'dist/server/modern.server.js')).href);
   if (schemaVersion !== 1) throw new Error('The emitted server root does not execute');
+  for (const root of ['backend-federation', 'effect-api']) {
+    const { api } = await import(pathToFileURL(path.join(directory, 'dist/api', root + '.js')).href);
+    if (api !== root) throw new Error('Discovery merged independent API exports: ' + root);
+  }
 `;
 
-for (const [format, extension] of [
-  ['cjs', 'js'],
-  ['esm-node', 'mjs'],
+for (const [format, extension, moduleType] of [
+  ['cjs', 'js', 'commonjs'],
+  ['esm-node', 'mjs', 'commonjs'],
+  ['esm-node', 'mjs', 'module'],
 ] as const) {
   const proveClosure = Effect.fn(function* closureProof() {
     // The compiler resolves imports to physical paths; compare like roots on macOS (/var -> /private/var) and Linux.
@@ -64,7 +69,7 @@ for (const [format, extension] of [
         writeFileSync(file, content);
       };
       symlinkSync(path.join(workspace, 'node_modules'), path.join(directory, 'node_modules'), 'dir');
-      write('package.json', JSON.stringify({ name: 'server-closure-proof', private: true, type: 'commonjs' }));
+      write('package.json', JSON.stringify({ name: 'server-closure-proof', private: true, type: moduleType }));
       write(
         projectConfig,
         JSON.stringify({
@@ -84,6 +89,9 @@ for (const [format, extension] of [
       );
       write('dependency/tsconfig.json', JSON.stringify({ compilerOptions: { composite: true }, files: ['index.ts'] }));
       write('dependency/index.ts', 'export const dependency = 1;');
+      // Both federation entries publish the same name, each on its own module.
+      write('api/backend-federation.ts', "export const api = 'backend-federation';");
+      write('api/effect-api.ts', "export const api = 'effect-api';");
       write('api/index.ts', "export { value } from '../src/level-0.js';");
       for (let depth = 0; depth < 6; depth += 1) {
         write(
@@ -106,6 +114,7 @@ for (const [format, extension] of [
           directory,
           path.join(serverUtils, `dist/${format}/index.${extension}`),
           '42',
+          moduleType,
         ],
         {
           cwd: workspace,
@@ -133,6 +142,7 @@ for (const [format, extension] of [
           directory,
           path.join(serverUtils, `dist/${format}/index.${extension}`),
           '43',
+          moduleType,
         ],
         {
           cwd: workspace,
@@ -172,7 +182,7 @@ for (const [format, extension] of [
     }
   });
   it.live(
-    `emits and rebuilds an executable six-deep server closure with declarations and no maps (${format}), while the independent checker rejects bad types`,
+    `emits and rebuilds an executable six-deep server closure with declarations and no maps (${format}, ${moduleType}), while the independent checker rejects bad types`,
     proveClosure,
   );
 }

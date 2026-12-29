@@ -3,6 +3,7 @@ import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import "server-only";
 import { createHash } from "node:crypto";
+import { getBrandId } from "@/brand/market-policy";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { onlinePaymentRedirectUrl } from "@/ontos/mock-payment";
 import { isConfirmedOrder } from "@/ontos/order-answer";
@@ -22,7 +23,7 @@ import { portalCookie, readAccount } from "@/ontos/account";
 import { readCustomerOrders } from "@/ontos/customer-orders";
 import { readCheckoutOptions } from "@/ontos/checkout-options";
 import { getActiveMarket, marketReadsFor } from "@/ontos/active-market";
-import { ownerIssueText } from "@/ontos/owner-issues";
+import { isOrderMinimum, ownerIssueText } from "@/ontos/owner-issues";
 import type { OwnerIssue } from "@/ontos/owner-issues";
 import { dealerDiscountOf, groupPriceClaimOf } from "@/ontos/customer-prices";
 import { storefrontRuntime } from "@/ontos/runtime";
@@ -81,7 +82,12 @@ const parseOrderBody = async (
     throw new RequestError(400, t.server.orders.invalidDelivery);
   }
   const delivery = options.shippingMethods.find((method) => method.id === draft.deliveryId);
-  if (delivery === undefined) {
+  if (
+    delivery === undefined ||
+    (delivery.pickupBranches !== undefined &&
+      !delivery.pickupBranches.some(({ code }) => code === draft.pickupBranch)) ||
+    (delivery.pickupBranches === undefined && draft.pickupBranch !== undefined)
+  ) {
     throw new RequestError(400, t.server.orders.invalidDelivery);
   }
   // Only a payment that goes with the chosen delivery (OntOS refuses any other pairing too).
@@ -101,6 +107,8 @@ const parseOrderBody = async (
 };
 
 const isOwnerIssue = Schema.is(Schema.JsonObject);
+const isInvalidVatId = (issue: Schema.JsonObject) =>
+  issue.code === "NOT_FOUND" && issue.field === "billingCompany.dic";
 const ownerText = Schema.decodeUnknownOption(Schema.String);
 const ownerNumber = Schema.decodeUnknownOption(Schema.Number);
 // Optional owner context must not hide a rejection when malformed; keep its raw fields in the response.
@@ -205,6 +213,7 @@ export const POST = async (request: Request) => {
         lastName: address.lastName,
         phone: address.phone,
       },
+      pickupBranch: draft.pickupBranch,
       shippingMethod: delivery.id,
       // Shipping method precedes the expected price in the idempotency payload. The price is the one the shopper was
       // shown: only the owner decides, after it looked up a replay of this request, and refuses another price
@@ -239,6 +248,8 @@ export const POST = async (request: Request) => {
       billingCompany: billingCompanyOf(draft),
       // The total the recap showed (the owner's quote, net first); the owner refuses another one (TOTAL_CHANGED).
       expectedTotalMinor: terms.totalMinor,
+      // Omitted on older submissions; keep the exact replay digest and let the owner default new orders.
+      shipTogether: getBrandId() === "akros" ? draft.shipTogether : undefined,
     };
     const payload = { command, expectedRevision: snapshot.revision };
     const digest = createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 24);
@@ -266,14 +277,19 @@ export const POST = async (request: Request) => {
       const ownerIssues = (order.issues ?? []).filter(isOwnerIssue);
       // The browser's cart line has no package: a quantity rule is named from a fresh read of the owner's units.
       const fresh = ownerIssues.some(
-        (issue) => issue.code === "MINIMUM_QUANTITY" || issue.code === "PACKAGE_QUANTITY",
+        (issue) =>
+          (issue.code === "MINIMUM_QUANTITY" && issue.productId !== undefined) ||
+          issue.code === "PACKAGE_QUANTITY",
       )
         ? createCatalog(await readCartProducts(cart.lines, reads), {
             categories: [],
           })
         : undefined;
       const issues = ownerIssues.map((issue) => {
-        if (issue.code === "NOT_FOUND" && issue.field === "billingCompany.dic") {
+        if (isOrderMinimum(issue)) {
+          return { code: "MINIMUM_ORDER_VALUE", message: t.checkout.errors.minimumGoods };
+        }
+        if (isInvalidVatId(issue)) {
           return { code: "INVALID_VAT_ID", message: t.checkout.errors.invalidVatId };
         }
         const context = parseOwnerIssue(issue);
@@ -300,7 +316,7 @@ export const POST = async (request: Request) => {
             line && {
               label,
               minimumQuantity: item?.minimumQuantity,
-              packageQuantity: item?.packageQuantity,
+              packageQuantity: item?.quantityStep,
               unit: item?.unit ?? line.unit,
             },
             t,

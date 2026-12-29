@@ -83,13 +83,17 @@ export const commerceTenantWorkloadCredentials: Config.Config<CommerceTenantWork
   COMMERCE_TENANT_CREDENTIALS_KEY,
 ).pipe(
   Config.mapEffect((json) =>
-    Option.match(Schema.decodeUnknownOption(TenantCredentialsSchema)(Redacted.value(json)), {
-      onNone: () => Effect.fail(malformed),
-      onSome: (decoded) =>
-        Object.keys(decoded).length === 0
-          ? Effect.fail(malformed)
-          : Effect.succeed(makeCommerceTenantWorkloadCredentials(decoded)),
-    }),
+    json.pipe(
+      Redacted.value,
+      Schema.decodeUnknownOption(TenantCredentialsSchema),
+      Option.match({
+        onNone: () => Effect.fail(malformed),
+        onSome: (decoded) =>
+          Object.keys(decoded).length === 0
+            ? Effect.fail(malformed)
+            : Effect.succeed(makeCommerceTenantWorkloadCredentials(decoded)),
+      }),
+    ),
   ),
 );
 

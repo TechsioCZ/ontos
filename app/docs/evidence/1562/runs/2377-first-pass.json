@@ -1,0 +1,1062 @@
+{
+  "issue": 2377,
+  "assessed": "2026-12-26",
+  "kind": "acceptance assessment",
+  "fullPasses": 0,
+  "currentE1": {
+    "productRevision": "99656a3056089eeb4ac2149cd2a8b54662481864",
+    "harnessRevision": "09e5464ba58ce2407375e0b65b4ac6429bd17d61",
+    "status": "NOT_RUN",
+    "reason": "The integrator is holding the Chromium run until the machine is quiet after memory pressure.",
+    "owner": "D25 integrator",
+    "plannedComposition": "See archive composition and limitations. No four-service environment or report identified.",
+    "artifacts": [],
+    "rerun": "../2244-verification.md#reproduction"
+  },
+  "archive": {
+    "file": "e1-e0a42e1b3c.tar.gz",
+    "sha256": "b6ed7a82dbe96acad517cc4fdef6271cffc0de5d366bcebf5c441d03391d0db2",
+    "revision": "e0a42e1b3c505abfc15ea98bcc09d899917f1eef",
+    "main": "b7e307f959d8818ecaa8da7ba55f727c8488e0f2",
+    "build": "d7e141be0b4b6fbb91407b4a328ccf6b61cf19f35037c51b6409d24a256cf293",
+    "compositionRevision": "b6f02704a25993c901a02f7d60f2b9af7ea5eff200ac8461597bb53d708af3a3",
+    "real": [
+      "Shell",
+      "D24",
+      "Registry",
+      "Catalog",
+      "Assortment",
+      "Market Catalog",
+      "Customer Context",
+      "Pricing",
+      "Content",
+      "PostgreSQL",
+      "SpiceDB",
+      "D25 reference Storefront (three B2C processes, two tenants)",
+      "Chromium"
+    ],
+    "substituted": [
+      "owner SQL and fixture writes",
+      "authentication double and test identities",
+      "fixture composition",
+      "loopback host transport",
+      "injected faults where declared"
+    ],
+    "absent": [
+      "D26 Search",
+      "D27 Channel Publication",
+      "Availability",
+      "Inventory"
+    ],
+    "evidence": "e1-e0a42e1b3c/report.json by exact rows[].id. See outcome.checks, outcome.artifacts, outcome.substitutions and metadata.substitutions.",
+    "files": {
+      "exchanges": 532,
+      "traces": 8,
+      "citedExchanges": 526,
+      "citedTraces": 8,
+      "uncitedExchanges": {
+        "E1-11": 1,
+        "E1-24": 5
+      }
+    },
+    "rawResults": {
+      "PASS": 47,
+      "FAIL": 0,
+      "NOT_RUN": 3,
+      "BLOCKED_UPSTREAM": 7,
+      "TOTAL": 57
+    },
+    "credit": {
+      "PARTIAL": 47,
+      "BLOCKED_UPSTREAM": 7,
+      "NOT_RUN": 3
+    }
+  },
+  "focusedChecks": {
+    "scope": "Section 6.3 only. Real Shell, Registry, Core audit, PostgreSQL and SpiceDB. Fixture composition, SQL setup and authentication double. No served D25 or browser.",
+    "localizedResources": {
+      "revision": "99656a3056089eeb4ac2149cd2a8b54662481864",
+      "result": "PARTIAL",
+      "observed": "One passing integration test including authorized and denied address, language and reader changes."
+    },
+    "hostClaims": {
+      "revision": "042e7d13fc898f184d13e72474e2d4a9918d297a",
+      "result": "PARTIAL",
+      "observed": "One passing isolated QD1 diagnostic via a temporary test entry point. 403 action.rejected denied and 200 action.executed succeeded, one per invocation."
+    }
+  },
+  "rows1577": {
+    "E1-01": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25, Registry",
+      "resume": "#2371 minimal profile and #2372 selection. Verify 100 CZK and INDETERMINATE for one unit in D24 and first HTML, then language cache and revision.",
+      "sectionI": [
+        1
+      ]
+    },
+    "E1-02.bundle": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25",
+      "resume": "Fetch the new build on all deployments and repeat the scan.",
+      "sectionI": []
+    },
+    "E1-02": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25",
+      "resume": "Repeat browser, storage and server-call correlation on #2372. Inspect any configured exporter separately.",
+      "sectionI": [
+        2
+      ]
+    },
+    "E1-03.refusal": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25",
+      "resume": "#2371 repeat against Registry without local host lists and compare masked bodies.",
+      "sectionI": []
+    },
+    "E1-03": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25, Registry",
+      "resume": "#2371 recheck both tenants and both applications after refusal and restart.",
+      "sectionI": [
+        5
+      ]
+    },
+    "E1-03.revoked": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "Registry, D25",
+      "resume": "#2371 repeat binding and permission changes before expiry, including cache and recovery.",
+      "sectionI": [
+        3
+      ]
+    },
+    "E1-04": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25, D24",
+      "resume": "#2371 repeat with explicit Market and seller, ambiguous selection and a cold crawler.",
+      "sectionI": [
+        8
+      ]
+    },
+    "E1-04.paths": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25",
+      "resume": "#2371 check exact paths, canonical, language and missing translation after restart.",
+      "sectionI": []
+    },
+    "E1-05": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25, Catalog",
+      "resume": "#2372 invalid versus absent Variant and #2373 two disclosed Categories.",
+      "sectionI": [
+        6
+      ]
+    },
+    "E1-06.category": {
+      "status": "NOT_RUN",
+      "archiveCredit": "BLOCKED_UPSTREAM",
+      "owner": "Catalog, Assortment, D24, D25",
+      "resume": "#2373 prove localized Category HTML, disclosure, hidden versus absent 404 and owner failure.",
+      "sectionI": [
+        13,
+        41
+      ]
+    },
+    "E1-06.content": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "Content, D25",
+      "resume": "Repeat exact selection, continued pages and incomplete-list refusal with #2357.",
+      "sectionI": []
+    },
+    "E1-06.listing": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "Assortment, D24",
+      "resume": "#2373 repeat disclosure independently of detail. Also show omission with a still-visible detail.",
+      "sectionI": [
+        34
+      ]
+    },
+    "E1-06.listing-page": {
+      "status": "NOT_RUN",
+      "archiveCredit": "NOT_RUN",
+      "owner": "D25",
+      "resume": "#2373 serve the separate listing and reject incomplete data without a false empty or complete page.",
+      "sectionI": []
+    },
+    "E1-07": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "Content, D25",
+      "resume": "#2357 repeat Product and Variant uses, exact published text and withholding. See media separately.",
+      "sectionI": [
+        7,
+        38
+      ]
+    },
+    "E1-07.media": {
+      "status": "NOT_RUN",
+      "archiveCredit": "BLOCKED_UPSTREAM",
+      "owner": "Core Media, Content, D25",
+      "resume": "#2357 and #2369 repeat grant, rendered image, anonymous PNG digest, revoke and 404. Use #2363 for provider evidence if required.",
+      "sectionI": []
+    },
+    "E1-08": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25",
+      "resume": "#2371 repeat with real owner facts and inspect headings, body, table and links.",
+      "sectionI": []
+    },
+    "E1-09": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25, Content",
+      "resume": "#2371 and #2373 compare localized titles and fallback with current owners for each page type.",
+      "sectionI": [
+        9
+      ]
+    },
+    "E1-10": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25",
+      "resume": "#2371 repeat after language changes. #2372 check selection and #2373 check Category separately.",
+      "sectionI": [
+        10
+      ]
+    },
+    "E1-10.facts": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25, Content",
+      "resume": "Repeat first HTML against current facts. #2375 separately verify exact offers.",
+      "sectionI": []
+    },
+    "E1-10.media": {
+      "status": "NOT_RUN",
+      "archiveCredit": "BLOCKED_UPSTREAM",
+      "owner": "D25, Content, Core Media",
+      "resume": "#2369 and #2357 compare og:image and JSON-LD to an authorized public id, including after withdrawal.",
+      "sectionI": []
+    },
+    "E1-11": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25, Search, D27",
+      "resume": "#2367 and #2374 compare one real hit, canonical and issued URL for the same target and language before and after a move.",
+      "sectionI": []
+    },
+    "E1-12": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "Registry, D25",
+      "resume": "#2371 recheck hidden and cross-host destinations. #2370 decide same-target alias return.",
+      "sectionI": [
+        16
+      ]
+    },
+    "E1-12.alias": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "Registry, D25",
+      "resume": "#2371 repeat after refusal and restart. Preserve #2370 reservation pending decision.",
+      "sectionI": [
+        17
+      ]
+    },
+    "E1-13": {
+      "status": "NOT_RUN",
+      "archiveCredit": "NOT_RUN",
+      "owner": "PO, Identity",
+      "resume": "Specify a permitted refusal within scope or record an explicit scope decision. Keep #869 deferred and hidden targets masked.",
+      "sectionI": []
+    },
+    "E1-13.guest": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25, D24",
+      "resume": "#2371 repeat status, body and Location checks. A Guest response cannot cover the signed-in row.",
+      "sectionI": [
+        19,
+        36
+      ]
+    },
+    "E1-14": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D24, Assortment, D25",
+      "resume": "#2371 compare typed failures, conflict, unavailable and masked absence without disclosing a target.",
+      "sectionI": [
+        20,
+        21
+      ]
+    },
+    "E1-15": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25, Identity, Pricing",
+      "resume": "Repeat with current permissions and inspect HTML, hydration, cache and telemetry. Separate public and protected amounts.",
+      "sectionI": [
+        14,
+        33
+      ]
+    },
+    "E1-15.positive": {
+      "status": "NOT_RUN",
+      "archiveCredit": "BLOCKED_UPSTREAM",
+      "owner": "D25, D24, Identity",
+      "resume": "Run a Registry application for public B2B, then separately prove any protected buyer path under its own grants.",
+      "sectionI": []
+    },
+    "E1-15.guest-purchase": {
+      "status": "NOT_RUN",
+      "archiveCredit": "BLOCKED_UPSTREAM",
+      "owner": "Customer Context, Cart",
+      "resume": "#2354 link a current purchase decision and Guest continuity from #1930/#1931. Keep Checkout outside E1.",
+      "sectionI": [
+        35
+      ]
+    },
+    "E1-16": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D24, D25, Pricing",
+      "resume": "#2354 repeat unpriced and optional failures against the same selection and preserve 200 only with required facts.",
+      "sectionI": [
+        15
+      ]
+    },
+    "E1-16.availability": {
+      "status": "NOT_RUN",
+      "archiveCredit": "BLOCKED_UPSTREAM",
+      "owner": "Availability, Inventory, D24",
+      "resume": "#2354 compose the real quantity and unit decision, distinguish shortage from outage and verify first HTML.",
+      "sectionI": []
+    },
+    "E1-17": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25, Content, Assortment",
+      "resume": "#2371 repeat warm and cold reads, including protected aliases and metadata. #2374 covers issued output.",
+      "sectionI": [
+        18,
+        22
+      ]
+    },
+    "E1-18": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25",
+      "resume": "Retain sanitized request, fault point, deployment, build and owner evidence for each repeat.",
+      "sectionI": [
+        24
+      ]
+    },
+    "E1-19": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25",
+      "resume": "Repeat no-store, validators, bytes and status across changes. Check any deployed cache separately.",
+      "sectionI": [
+        26
+      ]
+    },
+    "E1-19.guest": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25",
+      "resume": "#2371 repeat after a host change and check no stale 304 or Location.",
+      "sectionI": []
+    },
+    "E1-20": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25, D24",
+      "resume": "Repeat on a quiet host, compare required-owner completion with release and preserve deadlines.",
+      "sectionI": [
+        27
+      ]
+    },
+    "E1-21": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25, Content",
+      "resume": "Repeat no-store and recovery. #2374 must prove independent publication invalidation.",
+      "sectionI": [
+        23,
+        28,
+        37
+      ]
+    },
+    "E1-22": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "Registry",
+      "resume": "Repeat concurrent reads and retries, check one identity and retained history through #2376.",
+      "sectionI": [
+        40
+      ]
+    },
+    "E1-23": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25, Content",
+      "resume": "Recheck initial HTML, JSON-LD, hydration, links and browser execution.",
+      "sectionI": [
+        29
+      ]
+    },
+    "E1-24": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "Content, D25",
+      "resume": "#2365 and #2357 repeat scoped page and alternate checks after re-registration, also in browser.",
+      "sectionI": [
+        11,
+        12
+      ]
+    },
+    "E1-25": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "Registry, D27",
+      "resume": "#2374 reconcile unknown ids after a lost signal, distinguish reservations from eligible URLs and prove repair.",
+      "sectionI": [
+        30,
+        31,
+        32
+      ]
+    },
+    "QD1": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "Registry, D25",
+      "resume": "#2371 repeat audit, host, aliases and masking after refusal and restart for all deployments. #2374 confirm distinct Search and Publication callers. #2376 verify durable reservations.",
+      "sectionI": [
+        4
+      ]
+    },
+    "QD2": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25",
+      "resume": "#2371 repeat with independent minimal profiles, distinct interfaces and isolated clients.",
+      "sectionI": []
+    },
+    "QD3": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "Registry, D25, D27",
+      "resume": "#2371 repeat hidden target and aliases after restart. #2374 check the issued site scope.",
+      "sectionI": []
+    },
+    "QD4": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "Content, Security",
+      "resume": "#2365 and #2357 prove current registration UUID, item, list and changes through upgrade, with no scope fallback. #2375 check feed recovery.",
+      "sectionI": []
+    },
+    "QD5": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25",
+      "resume": "#2372 compare absent, malformed and unresolved selections in first HTML. #2375 verify exact offer separately.",
+      "sectionI": []
+    },
+    "DS-1646": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25",
+      "resume": "#2372 rerun exact versus optional hint and verify one canonical.",
+      "sectionI": []
+    },
+    "DS-1647-STATES": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25",
+      "resume": "#2372 repeat ordering and failure states for the current page and BFF.",
+      "sectionI": []
+    },
+    "DS-1647": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25, Catalog",
+      "resume": "#2372 supply a real eligible empty list or retain the substitution and verify no fallback.",
+      "sectionI": []
+    },
+    "DS-1689": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25",
+      "resume": "#2372 rerun in-place selection and invalid-link behavior.",
+      "sectionI": []
+    },
+    "DS-1695": {
+      "status": "NOT_RUN",
+      "archiveCredit": "NOT_RUN",
+      "owner": "Search, D25, D27",
+      "resume": "#2367, #2372 and #2374 follow a real hit, distinguish hint from exact, compare first HTML and issued sitemap.",
+      "sectionI": []
+    },
+    "H-01": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D24, Catalog",
+      "resume": "Repeat tenant controls. Keep the #2373 Category fixture separate.",
+      "sectionI": []
+    },
+    "H-01.categories": {
+      "status": "NOT_RUN",
+      "archiveCredit": "BLOCKED_UPSTREAM",
+      "owner": "Catalog, Assortment, D24",
+      "resume": "#2373 obtain both identities and their permitted Products through the public operation.",
+      "sectionI": [
+        25
+      ]
+    },
+    "H-02": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25, Registry",
+      "resume": "#2371 repeat with Registry-only configuration, including after restart.",
+      "sectionI": []
+    },
+    "H-03": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D24",
+      "resume": "Recheck the recorded fault point, timing and recovery.",
+      "sectionI": []
+    },
+    "H-05": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D24, D25",
+      "resume": "#2371 rerun the barrier, separately exercise ambiguous Market and seller choices.",
+      "sectionI": []
+    },
+    "H-04": {
+      "status": "NOT_RUN",
+      "archiveCredit": "PARTIAL",
+      "owner": "D25, Security",
+      "resume": "Repeat and inspect nested browser traces, reports and logs for secrets and personal data before retention.",
+      "sectionI": [
+        39
+      ]
+    }
+  },
+  "requirements1577": {
+    "E1-06": [
+      "E1-06.category",
+      "E1-06.listing",
+      "E1-06.listing-page",
+      "E1-06.content",
+      "H-01.categories"
+    ],
+    "§D.1.1": [
+      "E1-01",
+      "E1-02",
+      "E1-03",
+      "E1-03.revoked",
+      "E1-04",
+      "E1-15",
+      "H-05"
+    ],
+    "§D.1.2": [
+      "E1-05",
+      "E1-06",
+      "E1-13",
+      "E1-13.guest",
+      "E1-14",
+      "QD5"
+    ],
+    "§D.1.3": [
+      "E1-07",
+      "E1-07.media",
+      "E1-08",
+      "E1-09",
+      "E1-10",
+      "E1-10.media",
+      "E1-17",
+      "E1-23",
+      "E1-24"
+    ],
+    "§D.1.4": [
+      "E1-10.facts",
+      "E1-15",
+      "E1-15.positive",
+      "E1-16",
+      "E1-16.availability"
+    ],
+    "§D.1.5": [
+      "E1-11",
+      "E1-12",
+      "E1-19",
+      "E1-20",
+      "E1-21",
+      "E1-22"
+    ],
+    "§D.1.6": [
+      "E1-02",
+      "E1-15",
+      "E1-18",
+      "H-04"
+    ],
+    "§D.1.7": [
+      "E1-17",
+      "E1-21",
+      "E1-25"
+    ],
+    "F01": [
+      "E1-01",
+      "E1-02",
+      "E1-06.listing-page",
+      "QD2"
+    ],
+    "F02": [
+      "E1-18",
+      "H-04"
+    ],
+    "F03": [
+      "E1-18",
+      "E1-06.category",
+      "E1-13"
+    ],
+    "F04": [
+      "E1-14",
+      "E1-18",
+      "E1-20",
+      "H-03"
+    ],
+    "F05": [
+      "E1-01",
+      "E1-13.guest"
+    ],
+    "F06": [
+      "E1-02",
+      "E1-02.bundle",
+      "QD2",
+      "H-04"
+    ],
+    "F07": [
+      "E1-03",
+      "E1-03.refusal",
+      "E1-03.revoked",
+      "QD1",
+      "H-02"
+    ],
+    "F08": [
+      "E1-04",
+      "E1-04.paths",
+      "H-05"
+    ],
+    "F09": [
+      "E1-05",
+      "QD5",
+      "DS-1646",
+      "DS-1647"
+    ],
+    "F10": [
+      "E1-06.category",
+      "E1-06.listing",
+      "E1-06.listing-page",
+      "E1-17"
+    ],
+    "F11": [
+      "E1-07",
+      "E1-24",
+      "QD4"
+    ],
+    "F12": [
+      "E1-08",
+      "E1-09",
+      "E1-10"
+    ],
+    "F13": [
+      "E1-10",
+      "E1-10.facts",
+      "E1-10.media",
+      "E1-16"
+    ],
+    "F14": [
+      "E1-11",
+      "E1-10"
+    ],
+    "F15": [
+      "E1-12",
+      "E1-12.alias",
+      "E1-22",
+      "QD3"
+    ],
+    "F16": [
+      "E1-13",
+      "E1-13.guest",
+      "E1-14"
+    ],
+    "F17": [
+      "E1-03.revoked",
+      "E1-17",
+      "E1-19",
+      "E1-21"
+    ],
+    "F18": [
+      "E1-14",
+      "E1-16",
+      "E1-20"
+    ],
+    "F19": [
+      "H-01",
+      "H-04"
+    ],
+    "F20": [
+      "E1-13",
+      "E1-15.guest-purchase",
+      "DS-1695"
+    ],
+    "F21": [
+      "E1-18",
+      "H-04"
+    ],
+    "F22": [
+      "E1-08",
+      "E1-09",
+      "E1-10.facts"
+    ],
+    "F23": [
+      "E1-19",
+      "E1-19.guest"
+    ],
+    "F24": [
+      "E1-20"
+    ],
+    "F25": [
+      "E1-22"
+    ],
+    "F26": [
+      "E1-23"
+    ],
+    "F27": [
+      "E1-24",
+      "QD4"
+    ],
+    "F28": [
+      "E1-25"
+    ],
+    "F29": [
+      "E1-15"
+    ],
+    "F30": [
+      "E1-06.content",
+      "E1-06.listing",
+      "E1-06.listing-page"
+    ],
+    "F31": [
+      "E1-15.positive",
+      "E1-15.guest-purchase",
+      "E1-16.availability",
+      "H-04"
+    ],
+    "§H.1": [
+      "E1-06",
+      "E1-13",
+      "DS-1695"
+    ],
+    "§H.2": [
+      "E1-18",
+      "H-04"
+    ],
+    "§H.3": [
+      "E1-01",
+      "E1-02",
+      "E1-02.bundle"
+    ],
+    "§H.4": [
+      "E1-03",
+      "E1-03.refusal",
+      "E1-03.revoked",
+      "QD1",
+      "QD2"
+    ],
+    "§H.5": [
+      "E1-05",
+      "E1-06.category",
+      "E1-07",
+      "E1-08",
+      "E1-09",
+      "E1-10",
+      "E1-12",
+      "QD5"
+    ],
+    "§H.6": [
+      "E1-14",
+      "E1-17",
+      "E1-19",
+      "E1-21"
+    ],
+    "§H.7": [
+      "E1-14",
+      "E1-16",
+      "E1-16.availability",
+      "E1-20"
+    ],
+    "§H.8": [
+      "E1-12",
+      "E1-12.alias",
+      "E1-13",
+      "E1-13.guest"
+    ],
+    "§H.9": [
+      "E1-17",
+      "E1-21",
+      "E1-25"
+    ],
+    "§H.10": [
+      "DS-1695",
+      "E1-25"
+    ],
+    "§H.11": [
+      "E1-13",
+      "E1-15",
+      "E1-15.guest-purchase"
+    ],
+    "§H.12": [
+      "E1-18",
+      "H-04"
+    ],
+    "§H.13": [
+      "E1-19",
+      "E1-19.guest",
+      "E1-20"
+    ],
+    "§H.14": [
+      "E1-21"
+    ],
+    "§H.15": [
+      "E1-22"
+    ],
+    "§H.16": [
+      "E1-23"
+    ],
+    "§H.17": [
+      "E1-24"
+    ],
+    "§H.18": [
+      "E1-25",
+      "QD1"
+    ]
+  },
+  "criteria2244Section6": {
+    "1": {
+      "credit": "PARTIAL",
+      "archiveRows": [
+        "E1-01"
+      ],
+      "scope": "Only dep-paths restarted with its address and aliases. No fresh deployment observed.",
+      "owner": "D25, Operations",
+      "resume": "#2371 and #2376 restart and redeploy each app without local data, migrations or recovery files. Compare served addresses and history."
+    },
+    "2": {
+      "credit": "PARTIAL",
+      "archiveRows": [
+        "E1-01",
+        "E1-12",
+        "QD3"
+      ],
+      "scope": "Registry writes reached running processes. Deployment profiles still supplied routing facts.",
+      "owner": "Registry, D25",
+      "resume": "#2371 add an alternative and enable a language via authorized Actions without changing the app or configuration. Check both in first HTML."
+    },
+    "3": {
+      "credit": "PARTIAL",
+      "archiveRows": [
+        "QD1"
+      ],
+      "scope": "Two focused checks cover granted and denied changes. No full post-refusal traversal.",
+      "owner": "Registry, Security, D25",
+      "resume": "#2371 repeat per caller with replay, verify unchanged state after denial, audit correlation and unaffected host and page responses."
+    },
+    "4": {
+      "credit": "PARTIAL",
+      "archiveRows": [
+        "E1-01",
+        "E1-04",
+        "E1-10"
+      ],
+      "scope": "Translation absent and alternates checked locally. No issued sitemap.",
+      "owner": "D25, Content, D27",
+      "resume": "#2371 and #2374 enable a language without text. Check no public URL, redirect, hreflang, fallback or sitemap entry."
+    },
+    "5": {
+      "credit": "PARTIAL",
+      "archiveRows": [
+        "E1-12",
+        "E1-12.alias",
+        "E1-22",
+        "QD3"
+      ],
+      "scope": "One-hop aliases, collisions and concurrent moves observed. Same-target return undecided.",
+      "owner": "Registry, PO, D25",
+      "resume": "#2370 record alias policy. #2371 repeat A to B to C and alternative after restart, with no cycle or reassignment."
+    },
+    "6": {
+      "credit": "PARTIAL",
+      "archiveRows": [
+        "E1-12",
+        "E1-13",
+        "E1-13.guest",
+        "E1-14"
+      ],
+      "scope": "307, 308, masked 404, explicit 410 and injected 503. No approved customer 403.",
+      "owner": "PO, Identity, D25",
+      "resume": "Decide E1-13 within scope. #2371 and #2372 recheck first HTML, Location, hidden targets, invalid selection and unavailable owners."
+    },
+    "7": {
+      "credit": "BLOCKED",
+      "archiveRows": [
+        "E1-11",
+        "DS-1695"
+      ],
+      "scope": "A Registry read cannot establish agreement with a deployed hit and sitemap.",
+      "owner": "Search, D25, D27",
+      "resume": "#2367, #2371, #2372 and #2374 compare the same target, language and scope before and after a move in Search, served canonical and issued sitemap."
+    },
+    "8": {
+      "credit": "BLOCKED",
+      "archiveRows": [
+        "E1-25",
+        "E1-21"
+      ],
+      "scope": "Only the Registry inventory and a lost Content signal on D25 were exercised. No D27 publication proof.",
+      "owner": "D27, Registry",
+      "resume": "#2374 reconcile unknown ids after lost signals, restart on conflicting pages, invalidate immediately and repair all issued parts. Verify eligibility and completeness separately."
+    },
+    "9": {
+      "credit": "PARTIAL",
+      "archiveRows": [
+        "QD1",
+        "QD2",
+        "QD3",
+        "E1-03",
+        "E1-03.revoked"
+      ],
+      "scope": "Two apps in A and one in B, races and separate clients. No restart of all three after refusal.",
+      "owner": "Registry, D25",
+      "resume": "#2371 repeat concurrent claims with one winner, no holder disclosure, then recheck hosts, aliases and masked targets for both tenants after refusal and restart."
+    },
+    "10": {
+      "credit": "NOT_RUN",
+      "archiveRows": [
+        "E1-01",
+        "E1-02.bundle",
+        "E1-02",
+        "E1-03.refusal",
+        "E1-03",
+        "E1-03.revoked",
+        "E1-04",
+        "E1-04.paths",
+        "E1-05",
+        "E1-06.category",
+        "E1-06.content",
+        "E1-06.listing",
+        "E1-06.listing-page",
+        "E1-07",
+        "E1-07.media",
+        "E1-08",
+        "E1-09",
+        "E1-10",
+        "E1-10.facts",
+        "E1-10.media",
+        "E1-11",
+        "E1-12",
+        "E1-12.alias",
+        "E1-13",
+        "E1-13.guest",
+        "E1-14",
+        "E1-15",
+        "E1-15.positive",
+        "E1-15.guest-purchase",
+        "E1-16",
+        "E1-16.availability",
+        "E1-17",
+        "E1-18",
+        "E1-19",
+        "E1-19.guest",
+        "E1-20",
+        "E1-21",
+        "E1-22",
+        "E1-23",
+        "E1-24",
+        "E1-25",
+        "QD1",
+        "QD2",
+        "QD3",
+        "QD4",
+        "QD5",
+        "DS-1646",
+        "DS-1647-STATES",
+        "DS-1647",
+        "DS-1689",
+        "DS-1695",
+        "H-01",
+        "H-01.categories",
+        "H-02",
+        "H-03",
+        "H-05",
+        "H-04"
+      ],
+      "scope": "Current E1 held for memory pressure. Previous setup used substitutes for all 47 successful rows.",
+      "owner": "D25, Integrator",
+      "resume": "Run Chromium on a quiet worker, inspect every row and retain sanitized evidence. Resolve #2371, #2372, #2373 and the other gaps in the row matrix before acceptance."
+    },
+    "11": {
+      "credit": "PARTIAL",
+      "archiveRows": [
+        "E1-01",
+        "E1-04.paths",
+        "E1-10"
+      ],
+      "scope": "One language cycle with unchanged original URL. No active versus withdrawn feed comparison.",
+      "owner": "Registry, D25, D27",
+      "resume": "#2371, #2374 and #2375 add a second language without moving the default. Require 404 for disabled pages and aliases, remove their alternates and sitemap entries, reject stale cache hits and check both feed states below."
+    },
+    "12": {
+      "credit": "BLOCKED",
+      "archiveRows": [
+        "QD5",
+        "DS-1646"
+      ],
+      "scope": "No issued XML or evidence of offer agreement. A selected Variant alone omits Market, packaging and terms.",
+      "owner": "D27, D25, Pricing, Tax, Availability",
+      "resume": "#2374 and #2375 issue, change and withdraw on HTTP. Follow exact links directly and through redirects without a session. Suppress every unconfirmed offer."
+    },
+    "13": {
+      "credit": "BLOCKED",
+      "archiveRows": [],
+      "scope": "Neither restore was attempted. No independent publication block or later intent replay observed.",
+      "owner": "D27, Operations, Controller",
+      "resume": "#2376 restore each older backup separately, verify the external block, late completion and URL reservations, then a fresh authorized revision."
+    },
+    "14": {
+      "credit": "BLOCKED",
+      "archiveRows": [
+        "QD1",
+        "E1-01"
+      ],
+      "scope": "One restart and scope refusal only. No clean installation without anchorstorage or local recovery dependencies.",
+      "owner": "Operations, Registry, D25, D27",
+      "resume": "#2371 and #2376 install clean and restart with existing permissions, no local URL DB, D25 recovery files, storefront consumer registration or anchorstorage. Deny foreign scope."
+    }
+  }
+}

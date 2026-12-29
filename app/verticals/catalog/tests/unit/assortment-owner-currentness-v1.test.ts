@@ -12,6 +12,7 @@ import {
 } from '../../shared/apis/assortment-set-composition-v1.ts';
 import { AssortmentSelectionAssessmentV1RequestSchema } from '../../shared/apis/assortment-selection-assessment-v1.ts';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
+import { AssortmentSetCompositionViewResponseSchema } from '@app/catalog-selection-contracts/assortment-set-composition-view';
 import { SetCompositionRevisionSchema } from '../../shared/domain/set-composition.ts';
 import { CategoryPersistenceUnavailable } from '../../src/persistence/category-persistence.ts';
 import type { AssortmentProductClassificationV1Source } from '../../src/persistence/assortment-product-classification-v1.ts';
@@ -126,6 +127,16 @@ it.effect('proves an exact Set component revision and returns STALE after compos
       operation: 'OBSERVE',
     });
     expect(() => Schema.encodeSync(AssortmentSetCompositionV1ResponseSchema)(observed)).not.toThrow();
+    // The view the Storefront API edge decodes (E29 D2) states the same wire answer the Read does.
+    const view = Schema.decodeUnknownSync(AssortmentSetCompositionViewResponseSchema)(
+      Schema.encodeSync(AssortmentSetCompositionV1ResponseSchema)(observed),
+    );
+    expect(view.observation.composition.components.map(({ componentId }) => componentId)).toStrictEqual(
+      observed.operation === 'OBSERVE'
+        ? observed.observation.composition.components.map(({ componentId }) => componentId)
+        : [],
+    );
+    expect(view.observation.composition.reference.revision).toBe(1);
 
     if (observed.operation !== 'OBSERVE') {
       throw new Error('Expected initial Set observation');

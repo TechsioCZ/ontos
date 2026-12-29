@@ -57,7 +57,6 @@ export * from './ensure-retail-customer-profiles-bulk-action-client.ts';
 export * from './execute-privacy-measure-action-client.ts';
 export * from './grant-counterparty-commerce-access-action-client.ts';
 export * from './grant-retail-portal-permission-action-client.ts';
-export * from './issue-guest-session-action-client.ts';
 export * from './migrate-counterparty-price-group-action-client.ts';
 export * from './migrate-customer-price-group-action-client.ts';
 export * from './migrate-customer-profile-ico-action-client.ts';
@@ -101,6 +100,11 @@ export * from './terminate-portal-enrollment-action-client.ts';
 export * from './trigger-purchase-approval-action-client.ts';
 export * from './update-customer-group-action-client.ts';
 export * from './update-saved-address-action-client.ts';
+export {
+  executeAdministerCommerceQuantityRule,
+  executeAdministerCommerceQuantityRuleWithAuthorization,
+} from './administer-commerce-quantity-rule-action-client.ts';
+export type { AdministerCommerceQuantityRuleActionClientOptions } from './administer-commerce-quantity-rule-action-client.ts';
 // </generated-action-http-client-exports>
 export * from './commerce-quantity-resolution-client.ts';
 export * from './effective-customer-group-membership-set-v1-client.ts';

@@ -29,7 +29,7 @@ const listEmployees = () =>
   );
 
 const keyOf = (parts: readonly string[]) =>
-  Result.getOrThrow(Schema.encodeResult(Schema.fromJsonString(Schema.Array(Schema.String)))(parts));
+  Result.getOrThrow(Schema.encodeResult(Schema.String.pipe(Schema.Array, Schema.fromJsonString))(parts));
 const moduleId = 'property.portfolio';
 const ownApp = 'property-portfolio';
 

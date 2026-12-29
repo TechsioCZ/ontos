@@ -3,11 +3,11 @@ import { Schema } from 'effect';
 import { AcceptedTaxTermsSchema } from '../../src/domain/accepted-tax-terms.ts';
 import type { AcceptedTaxTerms } from '../../src/domain/accepted-tax-terms.ts';
 import type { AuthoritativeOriginalAcceptedRecordSchema } from '../../shared/domain/tax-kernel/accepted-tax-terms.ts';
-import type { TaxDecisionSchema } from '../../shared/domain/tax-kernel/tax-decision.ts';
-import { TaxExactRationalSchema, sumTaxExactRationals } from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
-import type { TaxExactRational } from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
+import type { TaxDecisionSchema } from '@app/tax-contracts/domain/tax-kernel/tax-decision';
+import { TaxExactRationalSchema, sumTaxExactRationals } from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
+import type { TaxExactRational } from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
 import { TaxResultSchema } from '../../src/domain/tax-result.ts';
-import { TaxableSupplyUnitIdSchema } from '../../shared/domain/tax-kernel/taxable-supply-unit.ts';
+import { TaxableSupplyUnitIdSchema } from '@app/tax-contracts/domain/tax-kernel/taxable-supply-unit';
 import type { TaxableSupplyUnitId } from '../../src/domain/taxable-supply-unit.ts';
 import {
   catalogSelectionInput,

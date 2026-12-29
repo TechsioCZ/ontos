@@ -180,7 +180,7 @@ export const FinanceFilesList = ({
             {[
               formatBytes(file.sizeBytes),
               file.actorLabel ?? 'Finance',
-              formatDateTime(DateTime.formatIso(file.uploadedAt)),
+              file.uploadedAt.pipe(DateTime.formatIso, formatDateTime),
             ].join(' · ')}
           </span>
         </div>

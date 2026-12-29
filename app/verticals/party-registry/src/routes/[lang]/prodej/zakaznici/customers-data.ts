@@ -280,7 +280,7 @@ interface CustomerDetailInput {
   readonly customer: CustomerListItem;
   readonly scope: string;
 }
-const DetailKeySchema = Schema.fromJsonString(Schema.Array(Schema.String));
+const DetailKeySchema = Schema.String.pipe(Schema.Array, Schema.fromJsonString);
 const customerDetailKey = ({ customer, scope }: CustomerDetailInput): string =>
   Result.getOrThrow(
     Schema.encodeResult(DetailKeySchema)([

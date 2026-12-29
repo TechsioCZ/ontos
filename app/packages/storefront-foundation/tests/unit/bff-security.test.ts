@@ -12,6 +12,7 @@ import {
   CSRF_HEADER,
   guardStateChange,
   headerPairs,
+  marketChoiceToken,
   readCookies,
   redactHeaders,
   redactSecrets,
@@ -320,6 +321,96 @@ describe('safe headers', () => {
 });
 
 describe('redaction', () => {
+  const SESSION = 'ccc:guest-session:0b9f1c2e-5d4a-4e8b-9a37-1f2e3d4c5b6a';
+  const EVIDENCE = 'ccc:guest-evidence:0b9f1c2e-5d4a-4e8b-9a37-1f2e3d4c5b6a';
+  const UUID = '0b9f1c2e-5d4a-4e8b-9a37-1f2e3d4c5b6a';
+
+  test('the Guest session header is withheld by name', () => {
+    expect(redactHeaders(new Headers({ 'if-match': '"7"', 'ontos-guest-session': SESSION }))).toEqual({
+      'if-match': '"7"',
+      'ontos-guest-session': '[REDACTED]',
+    });
+  });
+
+  test('a query withholds the real Guest and voucher names and keeps the rest', () => {
+    expect(
+      redactUrl(
+        `/carts/current?voucherCode=SPRING-2026&guestSessionRef=${SESSION}&guestEvidenceRef=${EVIDENCE}&market=cz`,
+      ),
+    ).toBe('/carts/current?voucherCode=[REDACTED]&guestSessionRef=[REDACTED]&guestEvidenceRef=[REDACTED]&market=cz');
+    expect(redactText('retry /carts?voucher_code=SPRING-2026&x=1', [])).not.toContain('SPRING-2026');
+  });
+
+  test('the typed voucher code of the choice request is withheld, plain and quoted in a log line, and its target stays', () => {
+    const body = JSON.stringify({
+      kind: 'ENTER_VOUCHER_CODE',
+      target: { kind: 'CART' },
+      voucherCode: 'JARO-2027-TAJNY',
+    });
+    for (const text of [
+      body,
+      JSON.stringify({ message: `relay failed: ${body}` }),
+      JSON.stringify({ message: JSON.stringify({ message: body }) }),
+    ]) {
+      const shown = redactText(text, []);
+      expect(shown).not.toContain('JARO-2027-TAJNY');
+      expect(shown).toContain('ENTER_VOUCHER_CODE');
+    }
+  });
+
+  test('a Cart body withholds guestEvidenceRef, guestSessionRef, guestSessionId, voucherRef, voucherCodes and a nested voucher code', () => {
+    const body = redactText(
+      JSON.stringify({
+        guestEvidenceRef: EVIDENCE,
+        guestSessionId: UUID,
+        guestSessionRef: SESSION,
+        quantity: 2,
+        voucher: { code: 'SPRING-2026' },
+        voucherCodes: ['SPRING-2026', 'WELCOME-5'],
+        voucherRef: 'vr-secret-1',
+      }),
+      [],
+    );
+    for (const secret of [UUID, 'SPRING-2026', 'WELCOME-5', 'vr-secret-1']) {
+      expect(body).not.toContain(secret);
+    }
+    expect(body).toContain('"quantity":2');
+  });
+
+  test('a value that holds an escaped quote is withheld whole', () => {
+    const body = redactText(JSON.stringify({ quantity: 1, voucherRef: 'a"b-secret' }), []);
+    expect(body).not.toContain('b-secret');
+    expect(body).toContain('"quantity":1');
+  });
+
+  test('a Guest reference is withheld by its shape wherever it stands, in prose, a header line or a quoted log line', () => {
+    expect(redactText(`cart for ${SESSION} failed; evidence ${EVIDENCE}`, [])).toBe(
+      'cart for [REDACTED] failed; evidence [REDACTED]',
+    );
+    expect(redactText(`ontos-guest-session: ${SESSION}`, [])).not.toContain(UUID);
+  });
+
+  test('the leak scenario: a JSON log line that quotes a request, its headers and its Cart body, once or twice escaped', () => {
+    const request = JSON.stringify({
+      body: { guestEvidenceRef: EVIDENCE, voucher: 'APPLIED', voucherCodes: ['SPRING-2026'] },
+      headers: { 'ontos-guest-session': SESSION },
+    });
+    const line = JSON.stringify({ message: request });
+    const twice = JSON.stringify({ message: line });
+    for (const text of [request, line, twice]) {
+      const redacted = redactText(text, []);
+      expect(redacted).not.toContain(UUID);
+      expect(redacted).not.toContain('SPRING-2026');
+    }
+    expect(redactText(request, [])).toContain('"voucher":"APPLIED"');
+  });
+
+  test('a voucher state and an ordinary code are not over-redacted', () => {
+    expect(redactText('{"voucher":"APPLIED","code":"CART_REJECTED","vouchers":2}', [])).toBe(
+      '{"voucher":"APPLIED","code":"CART_REJECTED","vouchers":2}',
+    );
+  });
+
   test('credential headers are withheld and the rest kept', () => {
     expect(
       redactHeaders(
@@ -441,4 +532,39 @@ it('round trips exactly one portal cookie pair, never another cookie or a header
   ]) {
     expect(sessionOfCookie(bad)).toEqual(Option.none());
   }
+});
+
+const tokenFor = (headers: Record<string, string>) =>
+  marketChoiceToken(profile, new Headers({ host: 'shop.example.test', ...headers })).pipe(
+    Effect.map((token) => Option.getOrThrow(token)),
+    Effect.map(Redacted.value),
+  );
+
+describe('the anti-forgery token a page asks for (#2002)', () => {
+  it.effect('a second tab of the same host and session is given the token the first one holds, not a new one', () =>
+    Effect.gen(function* twoTabs() {
+      const first = yield* tokenFor({});
+      const second = yield* tokenFor({ cookie: `${CSRF_COOKIE}=${first}` });
+      expect(second).toBe(first);
+    }).pipe(Effect.provide(tokensLayer)),
+  );
+
+  it.effect('a token minted for another session, another host or no one is not carried over', () =>
+    Effect.gen(function* carried() {
+      const anonymous = yield* tokenFor({});
+      const bound = yield* tokenFor({
+        cookie: `${CSRF_COOKIE}=${anonymous}; ${CUSTOMER_SESSION_COOKIE}=${'s'.repeat(43)}`,
+      });
+      expect(bound).not.toBe(anonymous);
+      expect(yield* tokenFor({ cookie: `${CSRF_COOKIE}=planted.value.1.tag` })).not.toBe('planted.value.1.tag');
+    }).pipe(Effect.provide(tokensLayer)),
+  );
+
+  it.effect('an expired token is replaced', () =>
+    Effect.gen(function* expired() {
+      const old = yield* tokenFor({});
+      yield* TestClock.adjust(Duration.sum(CSRF_TOKEN_LIFETIME, Duration.seconds(1)));
+      expect(yield* tokenFor({ cookie: `${CSRF_COOKIE}=${old}` })).not.toBe(old);
+    }).pipe(Effect.provide(tokensLayer)),
+  );
 });

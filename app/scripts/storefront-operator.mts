@@ -53,48 +53,49 @@ const claimsOf = (token: string) =>
 const unreachable = (what: string) => (error: { readonly _tag: string }) =>
   new StorefrontClientCommandError({ reason: `${what} failed (${error._tag}); nothing was recorded by this step` });
 
-/** The operator's own context for the Registry: its API key, never a flag, so it cannot reach shell history. */
-export const operatorRegistryContext = Effect.fn('StorefrontOperator.registryContext')(
-  function* registryContext(input: {
+/** Ask the Shell for the operator's own context. The caller fixes the audience, never an operator flag. */
+export const operatorGatewayContext = Effect.fn('StorefrontOperator.gatewayContext')(function* gatewayContext(
+  input: {
     readonly activeCompositionRevision: Effect.Effect<string, StorefrontClientCommandError>;
     readonly shellOrigin: URL;
     readonly tenantId: string;
-  }) {
-    const key = yield* Config.Redacted('ONTOS_OPERATOR_API_KEY').pipe(
-      Effect.mapError(
-        () =>
-          new StorefrontClientCommandError({
-            reason: 'Set ONTOS_OPERATOR_API_KEY to the operator’s own managed API key',
-          }),
-      ),
-    );
-    const compositionRevision = yield* input.activeCompositionRevision;
-    const client = HttpClient.filterStatusOk(yield* HttpClient.HttpClient);
-    const request = HttpClientRequest.post(
-      new URL(shellGatewayContextContract.issueApiKeyGatewayContextPath, input.shellOrigin).toString(),
-    ).pipe(
-      HttpClientRequest.setHeader('x-api-key', Redacted.value(key)),
-      HttpClientRequest.bodyJsonUnsafe({ audience: REGISTRY_AUDIENCE, compositionRevision }),
-    );
-    const context = yield* client.execute(request).pipe(
-      Effect.flatMap((response) => response.json),
-      Effect.flatMap(Schema.decodeUnknownEffect(GatewayContextResponseSchema)),
-      Effect.mapError(unreachable('The Shell refused the operator’s API key or')),
-    );
-    const claims = yield* claimsOf(context.token);
-    if (claims.principal.tenantId !== input.tenantId) {
-      return yield* new StorefrontClientCommandError({
-        reason: 'The operator’s API key belongs to another Tenant than --tenant-id; nothing was changed',
-      });
-    }
-    return {
-      authorization: `Bearer ${context.token}`,
-      baseUrl: new URL(context.apiBaseUrl, input.shellOrigin).toString(),
-      compositionRevision: context.compositionRevision,
-      operatorPrincipalId: claims.principal.principalId,
-    };
   },
-);
+  audience: 'shell-super-app' | typeof REGISTRY_AUDIENCE = REGISTRY_AUDIENCE,
+) {
+  const key = yield* Config.Redacted('ONTOS_OPERATOR_API_KEY').pipe(
+    Effect.mapError(
+      () =>
+        new StorefrontClientCommandError({
+          reason: 'Set ONTOS_OPERATOR_API_KEY to the operator’s own managed API key',
+        }),
+    ),
+  );
+  const compositionRevision = yield* input.activeCompositionRevision;
+  const client = HttpClient.filterStatusOk(yield* HttpClient.HttpClient);
+  const request = HttpClientRequest.post(
+    new URL(shellGatewayContextContract.issueApiKeyGatewayContextPath, input.shellOrigin).toString(),
+  ).pipe(
+    HttpClientRequest.setHeader('x-api-key', Redacted.value(key)),
+    HttpClientRequest.bodyJsonUnsafe({ audience, compositionRevision }),
+  );
+  const context = yield* client.execute(request).pipe(
+    Effect.flatMap((response) => response.json),
+    Effect.flatMap(Schema.decodeUnknownEffect(GatewayContextResponseSchema)),
+    Effect.mapError(unreachable('The Shell refused the operator’s API key or')),
+  );
+  const claims = yield* claimsOf(context.token);
+  if (claims.principal.tenantId !== input.tenantId) {
+    return yield* new StorefrontClientCommandError({
+      reason: 'The operator’s API key belongs to another Tenant than --tenant-id; nothing was changed',
+    });
+  }
+  return {
+    authorization: `Bearer ${context.token}`,
+    baseUrl: new URL(context.apiBaseUrl, input.shellOrigin).toString(),
+    compositionRevision: context.compositionRevision,
+    operatorPrincipalId: claims.principal.principalId,
+  };
+});
 
 /** The composition a Shell context must name, read over the administrative connection. */
 export const activeCompositionRevision = (executor: CoreDatabaseExecutor) =>

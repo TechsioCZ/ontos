@@ -84,20 +84,20 @@ const navigate = (router: ShellRouter, to: string) =>
     yield* acted(() => {
       completion = router.navigate({ to });
     });
-    // A blocked navigation completes only after the person saves, discards, or stays.
-    return Effect.promise(() => completion);
+    // Only await a committed navigation. Staying cancels the transition instead of completing it.
+    return { done: Effect.promise(() => completion) };
   });
 const expectCleanNavigation = (router: ShellRouter) =>
   Effect.gen(function* cleanNavigation() {
     const start = router.state.location.pathname;
     const destination = start === '/cs' ? '/cs/people' : '/cs';
     const navigation = yield* navigate(router, destination);
-    yield* navigation;
+    yield* navigation.done;
     yield* waitUntil(() => router.state.location.pathname === destination);
     expect(router.state.location.pathname).toBe(destination);
     expect(screen.queryByRole('alertdialog')).toBeNull();
     const returnNavigation = yield* navigate(router, start);
-    yield* returnNavigation;
+    yield* returnNavigation.done;
     yield* waitUntil(() => router.state.location.pathname === start);
   });
 const expectDirtyNavigation = (router: ShellRouter) =>
@@ -110,6 +110,7 @@ const expectDirtyNavigation = (router: ShellRouter) =>
       fireEvent.click(screen.getByRole('button', { name: labels.stay }));
     });
     yield* waitUntil(() => screen.queryByRole('alertdialog') === null);
+    expect(router.state.location.pathname).toBe('/cs/people');
   });
 
 const decodePerson = Schema.decodeUnknownSync(PrincipalRefSchema);
@@ -231,7 +232,7 @@ it.live('leaving with an unsaved selection asks, and Zahodit změny leaves', () 
       fireEvent.click(screen.getByRole('button', { name: labels.discard }));
     });
     yield* waitUntil(() => view.router.state.location.pathname === '/cs');
-    yield* navigation;
+    yield* navigation.done;
     expect(departures).toHaveLength(1);
     yield* networkIdle;
     expect(fixture.requests).toHaveLength(0);
@@ -263,7 +264,7 @@ it.live('Uložit in the leave question saves once and leaves', () => {
       fireEvent.click(save);
     });
     yield* waitUntil(() => view.router.state.location.pathname === '/cs');
-    yield* navigation;
+    yield* navigation.done;
     expect(departures).toHaveLength(1);
     yield* networkIdle;
     expect(fixture.requests).toHaveLength(1);

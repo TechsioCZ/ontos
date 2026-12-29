@@ -36,7 +36,7 @@ const KEY_INFO = 'commerce.customer-context/counterparty-invitation/proof-seal/v
 /** A local cipher call that does not answer in time is an unavailable sealer, never a hang of the transaction. */
 const CIPHER_TIMEOUT = '5 seconds';
 
-const AssociatedDataSchema = Schema.fromJsonString(Schema.Array(Schema.String));
+const AssociatedDataSchema = Schema.String.pipe(Schema.Array, Schema.fromJsonString);
 const encodeAssociatedData = Schema.encodeEffect(AssociatedDataSchema);
 
 const utf8 = (text: string) => new TextEncoder().encode(text);
@@ -77,7 +77,7 @@ const associatedDataOf = (binding: CounterpartyInvitationProofSealBinding) =>
 const deriveKey = (secret: Redacted.Redacted) => {
   const { subtle } = globalThis.crypto;
   return cipherCall(
-    subtle.importKey.bind(subtle, 'raw', utf8(Redacted.value(secret)), 'HKDF', false, ['deriveKey']),
+    subtle.importKey.bind(subtle, 'raw', secret.pipe(Redacted.value, utf8), 'HKDF', false, ['deriveKey']),
   ).pipe(
     Effect.flatMap((base) =>
       cipherCall(
@@ -136,7 +136,7 @@ const makeCounterpartyInvitationProofSealer = Effect.fn('CounterpartyInvitationP
         subtle,
         { additionalData, iv: new Uint8Array(iv), name: 'AES-GCM' },
         derived,
-        utf8(Redacted.value(rawProof)),
+        rawProof.pipe(Redacted.value, utf8),
       ),
     );
     return `${FORMAT}.${Base64Url.encode(iv)}.${Base64Url.encode(new Uint8Array(body))}`;

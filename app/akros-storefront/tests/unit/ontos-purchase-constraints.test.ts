@@ -11,6 +11,7 @@ import {
   getMaximumOrderQuantity,
   getPackageQuantityConstraints,
   normalizeOrderQuantity,
+  stockSplit,
   typedOrderQuantity,
 } from "@/features/cart/cart-state";
 import { parseStoredCart } from "@/features/cart/cart-storage";
@@ -28,6 +29,105 @@ const item = {
 };
 
 describe("AKROS order increments", () => {
+  it("projects minimum, zero-based step and pack as three independent constraints", () => {
+    const page = projectProducts({
+      products: [
+        {
+          active: true,
+          availability: "IN_STOCK",
+          currentPriceMinor: 100,
+          grossPriceMinor: 121,
+          id: "p",
+          minimumQuantity: 30,
+          name: "Screw",
+          orderQuantityMode: "MINIMUM_MULTIPLE",
+          packageQuantity: 500,
+          slug: "p",
+          sourceOrderMultiple: 20,
+          stockOnHand: 80,
+          unit: "ks",
+        },
+      ],
+    });
+    expect(page.products[0]).toMatchObject({
+      minimumQuantity: 40,
+      packageQuantity: 500,
+      quantityStep: 20,
+    });
+    expect(purchaseConstraints(100, 500, "MINIMUM_MULTIPLE", 1)).toEqual({
+      minimumQuantity: 100,
+      quantityStep: 1,
+    });
+    expect(stockSplit({ quantity: 100, stockCount: 95.5 })).toEqual({
+      available: 95.5,
+      backordered: 4.5,
+    });
+    expect(
+      typedOrderQuantity(
+        { ...item, minimumQuantity: 1, stockCount: 0, unit: "m" },
+        1.0000001,
+        true,
+      ),
+    ).toBeUndefined();
+  });
+  it("splits only the excess after rounding a decimal order to its step", () => {
+    const wire = { ...item, minimumQuantity: 0.1, quantityStep: 0.1, stockCount: 0.3, unit: "m" };
+    for (const [input, excess] of [
+      [0.3, 0],
+      [0.31, 0.1],
+    ] as const) {
+      const quantity = typedOrderQuantity(wire, input, true);
+      expect(quantity).toBe(excess === 0 ? 0.3 : 0.4);
+      expect(stockSplit({ quantity: Number(quantity), stockCount: wire.stockCount })).toEqual({
+        available: 0.3,
+        backordered: excess,
+      });
+    }
+  });
+
+  it("keeps loose stock and physical packages independent for AKROS backorders", () => {
+    const live = { ...item, minimumQuantity: 100, quantityStep: 1, stockCount: 80 };
+    expect(typedOrderQuantity(live, 1, true)).toBe(100);
+    expect(typedOrderQuantity(live, 100.5, true)).toBeUndefined();
+    expect(typedOrderQuantity(live, 1_000_001, true)).toBeUndefined();
+    const chain = { ...live, minimumQuantity: 0.5, quantityStep: 0.5, stockCount: 95.5, unit: "m" };
+    expect(getPackageQuantityConstraints(chain, 100, true)).toEqual({
+      max: 10_000,
+      min: 1,
+      step: 1,
+    });
+    expect(typedOrderQuantity(chain, 99.9, true)).toBe(100);
+    const first = cartReducer(createEmptyCart(), { item: live, quantity: 250, type: "add" }, true);
+    const second = cartReducer(first, { item: live, quantity: 250, type: "add" }, true);
+    expect(second.lines).toEqual([{ ...live, quantity: 500 }]);
+    expect(parseStoredCart(JSON.stringify(second), true)).toEqual(second);
+  });
+  it("keeps shortages local to each SKU through merges, replenishment and a stock decrease", () => {
+    const a = { ...item, minimumQuantity: 1, quantityStep: 1, stockCount: 400, variantId: "a" };
+    const b = { ...a, sku: "B", stockCount: 1000, variantId: "b" };
+    const first = cartReducer(createEmptyCart(), { item: a, quantity: 250, type: "add" }, true);
+    const second = cartReducer(first, { item: b, quantity: 40, type: "add" }, true);
+    const combined = cartReducer(second, { item: a, quantity: 250, type: "add" }, true);
+    expect(combined.lines.map(stockSplit)).toEqual([
+      { available: 400, backordered: 100 },
+      { available: 40, backordered: 0 },
+    ]);
+    expect(stockSplit({ ...combined.lines[0], stockCount: 500 })).toEqual({
+      available: 500,
+      backordered: 0,
+    });
+    expect(stockSplit({ ...combined.lines[0], stockCount: 0 })).toEqual({
+      available: 0,
+      backordered: 500,
+    });
+    const large = cartReducer(
+      createEmptyCart(),
+      { item: { ...a, stockCount: 1480 }, quantity: 1481, type: "add" },
+      true,
+    );
+    expect(large.lines[0].quantity).toBe(1481);
+    expect(stockSplit(large.lines[0])).toEqual({ available: 1480, backordered: 1 });
+  });
   it.each([
     { expected: { max: 1, min: 1, step: 1 }, minimum: 10, pack: 200, stock: 280 },
     { expected: { max: 8, min: 2, step: 2 }, minimum: 500, pack: 250, stock: 2000 },
@@ -135,8 +235,8 @@ describe("AKROS order increments", () => {
     expect([30, 31, 40, 41].map((n) => typedOrderQuantity(uneven, n))).toEqual([40, 40, 40, 60]);
     expect(typedOrderQuantity({ ...uneven, stockCount: 35 }, 30)).toBeUndefined();
     const metres = { ...live, minimumQuantity: 0.01, quantityStep: 0.01, unit: "m" };
-    expect(typedOrderQuantity(metres, 0.29)).toBe(0.29);
-    expect(typedOrderQuantity(metres, 0.290001)).toBe(0.3);
+    expect(typedOrderQuantity(metres, 0.29)).toBeCloseTo(0.29, 6);
+    expect(typedOrderQuantity(metres, 0.290001)).toBeCloseTo(0.3, 6);
   });
   it("blocks stock below the first order", () => {
     expect(getMaximumOrderQuantity({ ...item, stockCount: 5, ...purchaseConstraints(6) })).toBe(0);

@@ -86,6 +86,7 @@ const scope = {
   legalEntityId,
   principalId,
   tenantId,
+  trustedStorefrontId: 'storefront-1',
 };
 
 const makeOrder = (subject: CustomerHistorySubject): HistoricalOrderCandidate => ({
@@ -275,6 +276,7 @@ it.effect('creates a new Cart from only current repeatable intent and preserves 
           ownerInput = input;
           return Effect.succeed({
             cartRef,
+            cartRevision: 1,
             lines: cartLines,
             outcome: 'CREATED',
             repeatPurchaseIntentId: input.repeatPurchaseIntentId,
@@ -299,6 +301,7 @@ it.effect('creates a new Cart from only current repeatable intent and preserves 
     expect(result.outcome).toBe('CART_CREATED');
     expect(result.cartRef.resourceId).toBe('new-cart-1');
     expect(result.lines).toEqual(cartLines);
+    expect(result.cartRevision).toBe(1);
     expect(ownerInput).toEqual({
       actionInvocationId: 'repeat-invocation-1',
       lines: [
@@ -317,6 +320,8 @@ it.effect('creates a new Cart from only current repeatable intent and preserves 
       ],
       repeatPurchaseIntentId: 'repeat-invocation-1',
       sourceOrderRef: orderRef,
+      // The new Cart belongs to the trusted Storefront of the operation, for Retail as for a Buyer (#1976).
+      storefrontId: 'storefront-1',
       subject: { kind: 'RETAIL_PROFILE', profileRef: retailProfileRef },
     });
     expect(ownerInput).not.toHaveProperty('price');
@@ -347,6 +352,7 @@ it.effect('reuses one repeat-purchase intent for retries and separates a later d
                 observedIntentIds.push(input.repeatPurchaseIntentId);
                 return Effect.succeed({
                   cartRef,
+                  cartRevision: 1,
                   lines: cartLines,
                   outcome: 'CREATED',
                   repeatPurchaseIntentId: input.repeatPurchaseIntentId,
@@ -386,6 +392,7 @@ it.effect('rejects a Cart result bound to another repeat-purchase intent', () =>
               createFromHistoricalIntent: () =>
                 Effect.succeed({
                   cartRef,
+                  cartRevision: 1,
                   lines: cartLines,
                   outcome: 'ALREADY_CREATED',
                   repeatPurchaseIntentId: 'another-repeat-intent',
@@ -419,6 +426,7 @@ const runMisboundCartResult = (binding: 'ORDER' | 'SUBJECT') => {
             createFromHistoricalIntent: (input) =>
               Effect.succeed({
                 cartRef,
+                cartRevision: 1,
                 lines: cartLines,
                 outcome: 'CREATED',
                 repeatPurchaseIntentId: input.repeatPurchaseIntentId,
@@ -467,6 +475,7 @@ it.effect('rejects Cart outcomes that add a non-repeatable line or hide a change
               createFromHistoricalIntent: (input) =>
                 Effect.succeed({
                   cartRef,
+                  cartRevision: 1,
                   lines,
                   outcome: 'CREATED',
                   repeatPurchaseIntentId: input.repeatPurchaseIntentId,
@@ -488,6 +497,15 @@ it.effect('rejects Cart outcomes that add a non-repeatable line or hide a change
         cartLineRef: 'new-cart-1:line-1',
         changeReason: 'selection substituted',
         outcome: 'CHANGED',
+        // Not the quantity the customer's Order held: a substitution without Quantity Normalization evidence.
+        requestedQuantity: {
+          amount: '9',
+          unitRef: historicalLine('product-1', '2', 'line-1').requestedQuantity.unitRef,
+        },
+        resultingQuantity: {
+          amount: '10',
+          unitRef: historicalLine('product-1', '2', 'line-1').requestedQuantity.unitRef,
+        },
         sourceLineRef: 'line-1',
       },
       cartLines[1],
@@ -534,6 +552,7 @@ it.effect('fails closed for cross-tenant and wrong-type Cart ResourceRefs', () =
               createFromHistoricalIntent: (input) =>
                 Effect.succeed({
                   cartRef: returnedCartRef,
+                  cartRevision: 1,
                   lines: cartLines,
                   outcome: 'CREATED',
                   repeatPurchaseIntentId: input.repeatPurchaseIntentId,
@@ -597,6 +616,7 @@ it.effect('returns typed repeat failures for conflict, empty intent, and owner o
         createFromHistoricalIntent: (input) =>
           Effect.succeed({
             cartRef,
+            cartRevision: 1,
             lines: cartLines,
             outcome: 'CREATED',
             repeatPurchaseIntentId: input.repeatPurchaseIntentId,
@@ -670,6 +690,7 @@ it.effect('rejects untrusted Storefront and mismatched Counterparty profile befo
               createFromHistoricalIntent: (input) =>
                 Effect.succeed({
                   cartRef,
+                  cartRevision: 1,
                   lines: cartLines,
                   outcome: 'CREATED',
                   repeatPurchaseIntentId: input.repeatPurchaseIntentId,
@@ -687,5 +708,218 @@ it.effect('rejects untrusted Storefront and mismatched Counterparty profile befo
 
     expect(Schema.is(RepeatOrderConflict)(yield* run('storefront-request').pipe(Effect.flip))).toBe(true);
     expect(associationCalls).toBe(1);
+  }),
+);
+
+const isUnavailable = Schema.is(HistoryActionUnavailable);
+const retailPayload: RepeatRetailOrderPayload = { profileRef: retailProfileRef, sourceOrderRef: orderRef };
+const retailContext = (
+  owners: HistoryActionOwnerPorts,
+  history = makePorts({ kind: 'RETAIL_PROFILE', profileRef: retailProfileRef }),
+  repeatScope: Parameters<typeof handleRepeatRetailOrder>[1]['scope'] = scope,
+) => {
+  const collector = collectors(repeatRetailOrderAction);
+  return {
+    actionInvocationId: 'repeat-invocation-2',
+    recordAuditEvidence: collector.recordAuditEvidence,
+    recordDataAccess: collector.recordDataAccess,
+    scope: repeatScope,
+    services: { history, now: Effect.succeed(now), owners },
+  };
+};
+const cartOwner = (
+  lines: readonly RepeatOrderCartLineResult[],
+  extra: { closedCart?: { cartRef: typeof cartRef; revision: number } } = {},
+) =>
+  ({
+    carts: {
+      createFromHistoricalIntent: (input) =>
+        Effect.succeed({
+          cartRef,
+          cartRevision: 4,
+          ...extra,
+          lines,
+          outcome: 'CREATED',
+          repeatPurchaseIntentId: input.repeatPurchaseIntentId,
+          sourceOrderRef: input.sourceOrderRef,
+          subject: input.subject,
+        }),
+    },
+  }) satisfies HistoryActionOwnerPorts;
+
+const { unitRef: pieceUnitRef } = historicalLine('product-1', '2', 'line-1').requestedQuantity;
+const changed = (requestedAmount: string, resultingAmount: string): RepeatOrderCartLineResult => ({
+  cartLineRef: 'new-cart-1:line-1',
+  changeReason: 'rounded to the physical multiple',
+  outcome: 'CHANGED',
+  requestedQuantity: { amount: requestedAmount, unitRef: pieceUnitRef },
+  resultingQuantity: { amount: resultingAmount, unitRef: pieceUnitRef },
+  sourceLineRef: 'line-1',
+});
+const runWithLine = (line: RepeatOrderCartLineResult) =>
+  handleRepeatRetailOrder(retailPayload, retailContext(cartOwner([line, cartLines[1]])));
+
+it.effect(
+  'admits a changed line only with the Catalog Quantity Normalization of the historical quantity, both quantities shown',
+  () =>
+    Effect.gen(function* evidencedChange() {
+      const accepted = yield* runWithLine(changed('2', '2.5'));
+      expect(accepted.lines[0]).toMatchObject({
+        outcome: 'CHANGED',
+        requestedQuantity: { amount: '2' },
+        resultingQuantity: { amount: '2.5' },
+      });
+      // Another requested quantity than the Order held, or no actual change, is not Quantity Normalization.
+      expect(Schema.is(HistoryActionUnavailable)(yield* runWithLine(changed('9', '10')).pipe(Effect.flip))).toBe(true);
+      expect(Schema.is(HistoryActionUnavailable)(yield* runWithLine(changed('2', '2')).pipe(Effect.flip))).toBe(true);
+    }),
+);
+
+const skipped = (reason: 'CURRENT_RULE_UNAVAILABLE' | 'PRODUCT_NOT_SELLABLE'): CustomerHistoryPorts => ({
+  ...makePorts({ kind: 'RETAIL_PROFILE', profileRef: retailProfileRef }),
+  cart: {
+    prepareLine: (_subject, line) =>
+      Effect.succeed({
+        reason,
+        requestedQuantity: line.requestedQuantity,
+        sourceLineRef: line.sourceLineRef,
+        status: 'SKIPPED' as const,
+      }),
+  },
+});
+
+it.effect('tells a rule outage from nothing to repeat, and a Cart owner that inserted nothing from a success', () =>
+  Effect.gen(function* noRepeatable() {
+    const never = cartOwner([]);
+    const outage = yield* handleRepeatRetailOrder(
+      retailPayload,
+      retailContext(never, skipped('CURRENT_RULE_UNAVAILABLE')),
+    ).pipe(Effect.flip);
+    expect(Schema.is(HistoryActionUnavailable)(outage)).toBe(true);
+    const nothing = yield* handleRepeatRetailOrder(
+      retailPayload,
+      retailContext(never, skipped('PRODUCT_NOT_SELLABLE')),
+    ).pipe(Effect.flip);
+    expect(Schema.is(RepeatOrderNoRepeatableLines)(nothing)).toBe(true);
+    // The owner dropped the last candidate after the last check: the explicit outcome says nothing was written.
+    const dropped = yield* handleRepeatRetailOrder(
+      retailPayload,
+      retailContext({ carts: { createFromHistoricalIntent: () => Effect.succeed({ outcome: 'NOTHING_INSERTED' }) } }),
+    ).pipe(Effect.flip);
+    expect(Schema.is(RepeatOrderNoRepeatableLines)(dropped)).toBe(true);
+    expect(dropped.reason).not.toContain('unchanged');
+    // A Cart reported as made with no inserted line contradicts itself: it is not believed.
+    const contradiction = yield* handleRepeatRetailOrder(
+      retailPayload,
+      retailContext(
+        cartOwner([
+          { outcome: 'SKIPPED', reason: 'PRODUCT_NOT_SELLABLE', sourceLineRef: 'line-1' },
+          { outcome: 'SKIPPED', reason: 'PRODUCT_NOT_SELLABLE', sourceLineRef: 'line-2' },
+        ]),
+      ),
+    ).pipe(Effect.flip);
+    expect(Schema.is(HistoryActionUnavailable)(contradiction)).toBe(true);
+  }),
+);
+
+it.effect(
+  'passes the confirmed replacement of the exact OPEN Cart and returns the new Cart revision and the closed Cart',
+  () =>
+    Effect.gen(function* replacement() {
+      let ownerInput: Parameters<HistoryActionOwnerPorts['carts']['createFromHistoricalIntent']>[0] | undefined;
+      const replace = { cartRef: { ...cartRef, resourceId: 'old-cart' }, revision: 7 };
+      const base = cartOwner(cartLines, { closedCart: replace });
+      const result = yield* handleRepeatRetailOrder(
+        { ...retailPayload, replaceOpenCart: replace },
+        retailContext({
+          carts: {
+            createFromHistoricalIntent: (input) => {
+              ownerInput = input;
+              return base.carts.createFromHistoricalIntent(input);
+            },
+          },
+        }),
+      );
+      expect(ownerInput?.replaceOpenCart).toStrictEqual(replace);
+      expect(result.closedCart).toStrictEqual(replace);
+      expect(result.cartRevision).toBe(4);
+      // Without a confirmed replacement none is asked for.
+      const plain = cartOwner(cartLines);
+      yield* handleRepeatRetailOrder(
+        retailPayload,
+        retailContext({
+          carts: {
+            createFromHistoricalIntent: (input) => {
+              ownerInput = input;
+              return plain.carts.createFromHistoricalIntent(input);
+            },
+          },
+        }),
+      );
+      expect(ownerInput).not.toHaveProperty('replaceOpenCart');
+    }),
+);
+
+it.effect('refuses a replacement that is not a Cart of the trusted Tenant and of the Cart owner', () =>
+  Effect.gen(function* untrustedReplacement() {
+    const owner = cartOwner(cartLines);
+    for (const cartRefOfReplacement of [
+      { ...cartRef, tenantId: '44444444-4444-4444-8444-444444444444' },
+      { ...cartRef, moduleId: 'commerce.catalog' },
+      { ...cartRef, resourceType: 'commerce.cart.cart-line' },
+    ]) {
+      const failure = yield* handleRepeatRetailOrder(
+        { ...retailPayload, replaceOpenCart: { cartRef: cartRefOfReplacement, revision: 1 } },
+        retailContext(owner),
+      ).pipe(Effect.flip);
+      expect(Schema.is(RepeatOrderConflict)(failure)).toBe(true);
+    }
+  }),
+);
+
+it.effect('fails when the Cart owner closed another Cart or revision than the one the customer confirmed', () =>
+  Effect.gen(function* closedOther() {
+    const confirmed = { cartRef: { ...cartRef, resourceId: 'old-cart' }, revision: 7 };
+    const runWith = (closed: { cartRef: typeof cartRef; revision: number } | 'NONE', asked = true) =>
+      handleRepeatRetailOrder(
+        asked ? { ...retailPayload, replaceOpenCart: confirmed } : retailPayload,
+        retailContext(cartOwner(cartLines, closed === 'NONE' ? {} : { closedCart: closed })),
+      ).pipe(Effect.flip);
+    expect(isUnavailable(yield* runWith({ cartRef: { ...cartRef, resourceId: 'another-cart' }, revision: 7 }))).toBe(
+      true,
+    );
+    expect(isUnavailable(yield* runWith({ ...confirmed, revision: 8 }))).toBe(true);
+    // A confirmed replacement the owner did not close, and a close nobody confirmed.
+    expect(isUnavailable(yield* runWith('NONE'))).toBe(true);
+    expect(isUnavailable(yield* runWith(confirmed, false))).toBe(true);
+  }),
+);
+
+it.effect('compares the requested quantity of a changed line as an exact decimal and checks the resulting Unit', () =>
+  Effect.gen(function* decimalEvidence() {
+    // '2.0' is the historical '2'; a text comparison would refuse it.
+    expect((yield* runWithLine(changed('2.00', '2.5'))).lines[0]).toMatchObject({ outcome: 'CHANGED' });
+    expect(isUnavailable(yield* runWithLine(changed('2', '2.0')).pipe(Effect.flip))).toBe(true);
+    expect(isUnavailable(yield* runWithLine(changed('2', 'many')).pipe(Effect.flip))).toBe(true);
+    const otherUnit = {
+      ...changed('2', '2.5'),
+      resultingQuantity: { amount: '2.5', unitRef: { ...pieceUnitRef, moduleId: 'commerce.cart' } },
+    };
+    expect(isUnavailable(yield* runWithLine(otherUnit).pipe(Effect.flip))).toBe(true);
+  }),
+);
+
+it.effect('prepares no Cart for Retail without the trusted Storefront', () =>
+  Effect.gen(function* noStorefront() {
+    const { trustedStorefrontId: _omitted, ...withoutStorefront } = scope;
+    const failure = yield* handleRepeatRetailOrder(
+      retailPayload,
+      retailContext(
+        cartOwner(cartLines),
+        makePorts({ kind: 'RETAIL_PROFILE', profileRef: retailProfileRef }),
+        withoutStorefront,
+      ),
+    ).pipe(Effect.flip);
+    expect(Schema.is(RepeatOrderConflict)(failure)).toBe(true);
   }),
 );

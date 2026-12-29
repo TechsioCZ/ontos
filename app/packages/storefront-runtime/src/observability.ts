@@ -240,7 +240,9 @@ export const startStorefrontObservability = Effect.fn('Storefront.observeProcess
         ),
         event: 'storefront.runtime.summary',
         eventLoopMaxMs:
-          histogram.count === 0 ? Option.none() : Option.some(Duration.toMillis(Duration.nanos(BigInt(histogram.max)))),
+          histogram.count === 0
+            ? Option.none()
+            : Duration.nanos(BigInt(histogram.max)).pipe(Duration.toMillis, Option.some),
         externalBytes: memory.external,
         gcMaxMs: gc.pauses.maxMs,
         gcTotalMs: gc.pauses.totalMs,

@@ -19,9 +19,19 @@ import { maskNonCode } from './scaffolding/shared.mts';
 const GATEWAY_ADAPTER = 'api/ingress/channel-gateway.ts';
 const RUNTIME_ENTRY = 'api/index.ts';
 const SHARED_API = 'shared/api.ts';
-const HANDLER_FORMS = new Set(['customerAction', 'customerRead', 'publicAction', 'publicRead']);
-/** The forms that change something: a customer's change, or a visitor's made with the storefront's credential. */
-const CHANGE_FORMS = new Set(['customerAction', 'publicAction']);
+const HANDLER_FORMS = new Set([
+  'customerAction',
+  'customerRead',
+  'guestOrCustomerAction',
+  'guestOrCustomerRead',
+  'publicAction',
+  'publicRead',
+]);
+/**
+ * The forms that change something: a customer's change, a visitor's made with the storefront's credential, or the change
+ * of a caller who is either (ADR-0037, amendment of 19 December 2026).
+ */
+const CHANGE_FORMS = new Set(['customerAction', 'guestOrCustomerAction', 'publicAction']);
 const ingressFile = /^api\/ingress\/(?<group>[a-z0-9]+(?:-[a-z0-9]+)*)-ingress\.ts$/u;
 const productionFile = /^(?:api|shared|src)\/.*\.tsx?$|^vertical\.[a-z-]+\.ts$/u;
 const importSpecifier = /(?:\bfrom\s*|\b(?:import|require)\s*\(\s*|^[\t ]*import\s+)['"](?<specifier>[^'"]+)['"]/gmu;
@@ -122,7 +132,7 @@ const handlerViolations = (source: string, group: string, moduleId: string): rea
   );
   if (handled.length === 0 || !handlers || occurrences(code, /\.handle(?:Raw)?\s*\(/gu) !== handled.length) {
     violations.push(
-      `api/ingress/${group}-ingress.ts handlers must be publicRead, publicAction, customerRead or customerAction with declared channels`,
+      `api/ingress/${group}-ingress.ts handlers must be publicRead, publicAction, customerRead, customerAction, guestOrCustomerRead or guestOrCustomerAction with declared channels`,
     );
   }
   if (
@@ -140,7 +150,7 @@ const handlerViolations = (source: string, group: string, moduleId: string): rea
   const mixed = changes && forms.some((form) => !CHANGE_FORMS.has(form));
   if (mixed || (declaredAccess !== undefined && declaredAccess !== access)) {
     violations.push(
-      `api/ingress/${group}-ingress.ts must declare one access class: write for customerAction or publicAction, read otherwise`,
+      `api/ingress/${group}-ingress.ts must declare one access class: write for customerAction, guestOrCustomerAction or publicAction, read otherwise`,
     );
   }
   const moduleKey = moduleId.replaceAll('.', String.raw`\.`);
@@ -460,6 +470,8 @@ export const channelIngressViolations = (
   const adapterExports = [
     'customerAction',
     'customerRead',
+    'guestOrCustomerAction',
+    'guestOrCustomerRead',
     'publicAction',
     'publicRead',
     'storefrontChannelBoundaryLive',

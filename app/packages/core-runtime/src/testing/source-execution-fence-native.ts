@@ -29,7 +29,7 @@ export interface OwnedSyncAdmissionFenceFaultInput {
 
 export class SourceExecutionFenceNativeFaultError extends Schema.TaggedError<SourceExecutionFenceNativeFaultError>()(
   'SourceExecutionFenceNativeFaultError',
-  { cause: Schema.optionalKey(Schema.Redacted(Schema.Defect())), reason: Schema.String },
+  { cause: Schema.Defect().pipe(Schema.Redacted, Schema.optionalKey), reason: Schema.String },
 ) {}
 
 const unavailable = (reason: string, cause?: unknown) =>

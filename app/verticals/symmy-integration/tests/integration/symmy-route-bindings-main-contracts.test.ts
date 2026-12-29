@@ -6,9 +6,18 @@ import { expect, it } from 'effect-rstest';
 
 import type { deriveOntosModuleReadScopes } from '../../../../scripts/generate-ontos-module-contract.mts';
 import { SymmyRouteContextRequestSchema } from '../../shared/apis/symmy-route-context.ts';
-import { deriveSymmyRouteBindings } from '../../src/ops/symmy-route-bindings.ts';
+import {
+  checkSymmyCustomerReadReceivers,
+  deriveSymmyRouteBindings,
+  symmyBindingWorkloads,
+} from '../../src/ops/symmy-route-bindings.ts';
 import type { SymmyRouteContract } from '../../src/ops/symmy-route-bindings.ts';
-import { symmyOperationName, symmyRouteInventoryOf } from '../../src/ops/symmy-route-enrollment.ts';
+import {
+  SymmyRouteEnrollmentRequestSchema,
+  symmyOperationName,
+  symmyRouteInventoryOf,
+  symmyRouteRequestRefusals,
+} from '../../src/ops/symmy-route-enrollment.ts';
 import type {
   SymmyEnrollmentRouteKey,
   SymmyRouteAdmissionRead,
@@ -100,10 +109,36 @@ const requiredOnlyPlan = (
     throw new Error(`expected the ${routeKey} inventory`);
   }
   const inventory = found.value;
+  const enrolled = inventory.operations.filter((operation) => operation.required || enrolls(operation));
+  if (routeKey === 'customersBatch') {
+    const request = Schema.decodeUnknownSync(SymmyRouteEnrollmentRequestSchema)({
+      configuration: {
+        items: [
+          {
+            effects: enrolled.map(({ entrypointKey, moduleId, schemaVersion }, index) => ({
+              effectKey: `operation-${index}`,
+              operation: { entrypointKey, moduleId, schemaVersion },
+            })),
+            itemKey: 'customer',
+            source: { entityKind: 'CUSTOMER', issuerId: 'issuer', sourceNamespace: 'customers', sourceRecordId: 'any' },
+          },
+        ],
+      },
+      legalEntityId: '10000000-0000-4000-8000-000000000001',
+      lifecyclePolicy: { policyId: 'test', revision: '1' },
+      mappingVersion: '1',
+      principalId: '10000000-0000-4000-8000-000000000002',
+      routeId: '10000000-0000-4000-8000-000000000003',
+      routeKey,
+      routeRevision: '1',
+      tenantId: '10000000-0000-4000-8000-000000000004',
+    });
+    expect(symmyRouteRequestRefusals(request, inventory)).toEqual([]);
+  }
   return deriveSymmyRouteBindings({
     companyScoped,
     contracts,
-    enrolled: inventory.operations.filter((operation) => operation.required || enrolls(operation)),
+    enrolled,
     inventory,
   });
 };
@@ -119,9 +154,14 @@ const enrolling =
   ({ entrypointKey }: SymmyRouteInventoryOperation) =>
     entrypointKeys.includes(entrypointKey);
 /** A PERSON customer: the Party create and the Retail profile. */
-const personPlan = ['party.registry.create-party', 'commerce.customer-context.ensure-retail-customer-profile'];
+const personPlan = [
+  'party.registry.create-party',
+  'party.registry.counterparty-customer-onboard',
+  'commerce.customer-context.ensure-retail-customer-profile',
+];
 /** An ORGANIZATION customer: the Party create, the Counterparty onboarding and the purchasing profile. */
 const organizationPlan = [
+  'party.registry.update-party',
   'party.registry.create-party',
   'party.registry.counterparty-customer-onboard',
   'commerce.customer-context.create-counterparty-purchasing-profile',
@@ -131,7 +171,7 @@ const address = 'commerce.customer-context.add-saved-address';
 const companyIco = 'commerce.customer-context.change-organization-customer-profile-ico';
 
 it.effect(
-  "enrolls the customers route for a PERSON and an ORGANIZATION with contacts, addresses and the company ICO, and the membership route, on main's contracts, and the customer groups route with its definition read",
+  "enrolls the customers route for a PERSON and an ORGANIZATION with contacts, addresses and the company ICO, and the membership route, on main's contracts, and the customer groups route with its definition read, and the customers read with its export",
   () =>
     Effect.gen(function* enrolledOnMain() {
       const contracts = yield* mainContracts;
@@ -152,7 +192,7 @@ it.effect(
           ),
         ).toBe(true);
       }
-      expect(requiredOnly('customersBatch', contracts)).toEqual([]);
+
       // Every owner a customer plan reaches registers each call its requirements name, live and on recovery.
       const person = requiredOnlyPlan('customersBatch', contracts, true, enrolling(...personPlan));
       expect(person.refusals).toEqual([]);
@@ -167,7 +207,25 @@ it.effect(
         workloads: ['integration.symmy-admit'],
       });
       expect(requiredOnly('customersBatch', contracts, enrolling(...personPlan, contact, address))).toEqual([]);
-      expect(requiredOnly('customersBatch', contracts, enrolling(...organizationPlan))).toEqual([]);
+      const organization = requiredOnlyPlan('customersBatch', contracts, true, enrolling(...organizationPlan));
+      expect(organization.refusals).toEqual([]);
+      const vatWorkload = 'commerce.tax.symmy-buyer-vat-status';
+      expect(organization.bindings.some(({ workloads }) => workloads.includes(vatWorkload))).toBe(false);
+      const withVat = requiredOnlyPlan(
+        'customersBatch',
+        contracts,
+        true,
+        enrolling(...organizationPlan, 'commerce.tax.import-buyer-vat-status'),
+      );
+      expect(withVat.refusals).toEqual([]);
+      expect(withVat.bindings.filter(({ workloads }) => workloads.includes(vatWorkload))).toEqual([
+        expect.objectContaining({ companyScoped: true, identity: 'executor' }),
+      ]);
+      expect(
+        organization.bindings.filter(({ workloads }) =>
+          workloads.includes('integration.symmy.source-organization-facts.read'),
+        ),
+      ).toEqual([expect.objectContaining({ identity: 'executor' })]);
       expect(
         requiredOnly('customersBatch', contracts, enrolling(...organizationPlan, companyIco, contact, address)),
       ).toEqual([]);
@@ -183,6 +241,114 @@ it.effect(
         purpose: 'commerce.customer-context.api.customer-group-definition-source@1',
         workloads: ['commerce.customer-context.source-read'],
       });
+      // Customer reads use native recipients, not external aliases of their workloads.
+      const page = requiredOnlyPlan('adminCustomers', contracts);
+      const exported = requiredOnlyPlan('adminCustomers', contracts, true, () => true);
+      for (const plan of [page, exported]) {
+        expect(plan.refusals).toEqual([]);
+        expect(plan.bindings.filter(({ identity }) => identity === 'executor')).toEqual([]);
+        const check = 'privacy.core.source-processing-check';
+        const expected = [
+          'commerce.customer-context.source-read',
+          'commerce.customer-context.source-profile-proof',
+          'commerce.customer-context.organization-ico-facts.read',
+          'party.registry.source-read',
+          check,
+          'privacy.core.organization-business-check',
+          ...(plan === exported ? ['privacy.core.organization-profile-ico-check'] : []),
+        ];
+        expect(plan.customerReadWorkloads?.toSorted()).toEqual(expected.toSorted());
+        expect(symmyBindingWorkloads(plan.bindings)).toEqual(['integration.symmy-admit', 'integration.symmy-poll']);
+        const holder = { apiKey: false, kind: 'system' as const, principalId: 'system', systemWorkloadKey: null };
+        const holders = new Map(expected.map((key) => [key, [holder]]));
+        const verify = () =>
+          checkSymmyCustomerReadReceivers(plan.customerReadWorkloads ?? [], holders, { tenantId: 'tenant' });
+        expect(verify()).toEqual([]);
+        holders.delete(check);
+        holders.set('privacy.core.communications-source-processing-check', [holder]);
+        expect(verify()).toEqual([
+          { code: 'native_read_receiver_not_enrolled', detail: expect.stringContaining(check), workloads: [check] },
+        ]);
+      }
+      const eligibility = 'privacy.core.api.source-processing-eligibility';
+      const admission = 'privacy.core.admit-source-processing-subjects';
+      const communications = 'privacy.core.communications-source-processing-check';
+      const subject = 'privacy.core.source-processing-check';
+      // Leave the Action publication intact while changing only the exact operation contract.
+      const installed: readonly SymmyRouteContract[] = contracts;
+      const published = (entrypointKey: string, workloads?: readonly string[], schemaVersion = '2') =>
+        installed.map((contract) => {
+          const { manifest } = contract;
+          if (manifest.module.id !== 'privacy.core') {
+            return contract;
+          }
+          const { publicSurface } = manifest;
+          const operationContracts = (publicSurface.operationContracts ?? []).flatMap((op) => {
+            if (op.entrypoint.entrypointKey !== entrypointKey || op.workloadCarrier === undefined) {
+              return [op];
+            }
+            return workloads === undefined
+              ? []
+              : [{ ...op, schemaVersion, workloadCarrier: { ...op.workloadCarrier, workloads } }];
+          });
+          return { ...contract, manifest: { ...manifest, publicSurface: { ...publicSurface, operationContracts } } };
+        });
+      for (const changed of [published(eligibility, [communications]), published(eligibility, [subject], '1')]) {
+        expect(requiredOnlyPlan('adminCustomers', changed).refusals).toContainEqual({
+          code: 'operation_not_published',
+          detail: expect.stringContaining(`${eligibility}@2`),
+        });
+      }
+      expect(
+        requiredOnlyPlan('adminCustomers', published(eligibility, [communications, subject])).customerReadWorkloads,
+      ).toEqual(page.customerReadWorkloads);
+      expect(
+        requiredOnlyPlan('customersBatch', published(admission), true, enrolling(...personPlan)).refusals,
+      ).toContainEqual({
+        code: 'operation_not_published',
+        detail: expect.stringContaining(`${admission}@1`),
+      });
+      // The integration carries intake authority; the native receiver runs the eligibility Read.
+      const customer = symmyRouteInventoryOf('customersBatch');
+      if (!Option.isOption(customer) || Option.isNone(customer)) {
+        return yield* Effect.die('Missing customers inventory');
+      }
+      const relayed = deriveSymmyRouteBindings({
+        companyScoped: true,
+        contracts,
+        enrolled: customer.value.operations.filter(({ caller }) => caller === 'integration'),
+        inventory: customer.value,
+      });
+      expect(relayed.bindings.filter(({ purpose }) => purpose === `${eligibility}@2`)).toEqual([
+        {
+          companyScoped: true,
+          identity: 'integration',
+          purpose: `${eligibility}@2`,
+          workloads: ['privacy.core.source-processing-intake'],
+        },
+        {
+          companyScoped: true,
+          identity: 'executor',
+          purpose: `${eligibility}@2`,
+          workloads: [subject],
+        },
+      ]);
+      const exportedReads = Option.getOrThrow(symmyRouteInventoryOf('adminCustomers')).operations.map(
+        symmyOperationName,
+      );
+      expect(exportedReads).toEqual(
+        expect.arrayContaining([
+          'commerce.customer-context.api.customer-profile-ico@1',
+          'commerce.customer-context.api.organization-customer-profile-ico@1',
+          'commerce.customer-context.api.customer-profile-source-parties@1',
+          'party.registry.api.source-profile-export@1',
+          'party.registry.api.organization-business-name-export@1',
+          'party.registry.api.source-party-search@1',
+        ]),
+      );
+      // Only the export of a company's ICO asks for its own Privacy check.
+      expect(page.customerReadWorkloads).not.toContain('privacy.core.organization-profile-ico-check');
+      expect(exported.customerReadWorkloads).toContain('privacy.core.organization-profile-ico-check');
       // The stock route admits through Symmy's synchronous admission, imports through Inventory and recovers through
       // its receipt read, all without a company; Inventory publishes the import for none, so no binding of either
       // identity needs a company registration.
@@ -229,6 +395,7 @@ it.effect(
       ]);
       // import-source-assertion takes an optional company since 392ade5d25, so the company-scoped stock route is admissible.
       expect(requiredOnly('inventoryStockBatch', contracts)).toEqual([]);
+      return yield* Effect.void;
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   60_000,
 );

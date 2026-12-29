@@ -54,10 +54,12 @@ export const ManageDemoAccountPayloadSchema = Schema.Union([
   }),
   Schema.Struct({
     operation: Schema.Literal('change-role'),
-    previousRoleKey: Schema.toEncoded(Schema.OptionFromNullOr(RoleKeySchema)).pipe(
-      Schema.decodeTo(Schema.toEncoded(Schema.OptionFromNullOr(roleKey))),
+    previousRoleKey: RoleKeySchema.pipe(
+      Schema.OptionFromNullOr,
+      Schema.toEncoded,
+      Schema.decodeTo(roleKey.pipe(Schema.OptionFromNullOr, Schema.toEncoded)),
     ),
-    previousRoleLabel: Schema.toEncoded(Schema.OptionFromNullOr(text(120))),
+    previousRoleLabel: text(120).pipe(Schema.OptionFromNullOr, Schema.toEncoded),
     principalId: PrincipalIdSchema,
     roleKey: RoleKeySchema,
     roleLabel: text(120),
@@ -79,16 +81,16 @@ export const ManageDemoAccountResultSchema = Schema.Struct({
 });
 export type ManageDemoAccountResult = typeof ManageDemoAccountResultSchema.Type;
 
-const nullableText = Schema.toEncoded(Schema.OptionFromNullOr(Schema.String));
+const nullableText = Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded);
 /** Stored in `core.audit_events.evidence_json`; the admin UI renders the audit trail from it. */
 export const ManageDemoAccountAuditEvidenceSchema = Schema.Struct({
   displayName: nullableText,
   email: nullableText,
-  newRoleKey: Schema.toEncoded(Schema.OptionFromNullOr(AuditRoleKeySchema)).pipe(Schema.decodeTo(nullableText)),
+  newRoleKey: AuditRoleKeySchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.decodeTo(nullableText)),
   newRoleLabel: nullableText,
   newStatus: nullableText,
   operation: Schema.String,
-  previousRoleKey: Schema.toEncoded(Schema.OptionFromNullOr(AuditRoleKeySchema)).pipe(Schema.decodeTo(nullableText)),
+  previousRoleKey: AuditRoleKeySchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.decodeTo(nullableText)),
   previousRoleLabel: nullableText,
   previousStatus: nullableText,
   principalKind: nullableText,

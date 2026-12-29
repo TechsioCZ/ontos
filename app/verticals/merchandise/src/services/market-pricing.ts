@@ -17,7 +17,7 @@ import type {
 import { firstOrderableQuantity } from '@app/merchandise-storefront-contracts/order-quantity';
 import type { OrderQuantityUnit } from '@app/merchandise-storefront-contracts/order-quantity';
 import { netOfGrossMinor } from '../../shared/domain/order-totals.ts';
-import { netForQuantity } from '../../shared/domain/unit-price.ts';
+import { netForQuantity, priceTierForQuantity } from '../../shared/domain/unit-price.ts';
 
 type PriceTiers = NonNullable<ProductRecord['priceTiers']>;
 
@@ -96,6 +96,10 @@ const displayNetOf = (variant: SellableVariantRecord) => {
   if (variant.grossPriceMinor <= 0 || variant.priceMinor <= 0) {
     return Option.none<number>();
   }
+  const reached = priceTierForQuantity(variant.priceTiers, firstOrderableQuantity(variant));
+  if (reached?.priceMinor === variant.grossPriceMinor) {
+    return Option.some(reached.priceExcludingVatMinor);
+  }
   const tiers = [
     {
       minimumQuantity: variant.minimumQuantity ?? 1,
@@ -146,7 +150,13 @@ export const searchVariantOffer = (
     offer = { ...offer, localized: variant.localized };
   }
   if (variant.minimumQuantity !== undefined) {
-    offer = { ...offer, minimumQuantity: variant.minimumQuantity };
+    // A compact search hit links to the detail for purchasing. Its displayed minimum is the first
+    // quantity the independent ERP step actually permits, not the unrounded lower bound.
+    offer = {
+      ...offer,
+      minimumQuantity:
+        variant.sourceOrderMultiple === undefined ? variant.minimumQuantity : firstOrderableQuantity(variant),
+    };
   }
   if (variant.orderQuantityMode !== undefined) {
     offer = { ...offer, orderQuantityMode: variant.orderQuantityMode };
@@ -277,7 +287,10 @@ export const productShownGross = (record: ProductRecord): Option.Option<number> 
   for (const variant of record.variantRecords ?? []) {
     const price = variant.grossPriceMinor;
     if (variant.active && price !== undefined) {
-      lowest = Option.some(Option.match(lowest, { onNone: () => price, onSome: (other) => Math.min(other, price) }));
+      lowest = lowest.pipe(
+        Option.match({ onNone: () => price, onSome: (other) => Math.min(other, price) }),
+        Option.some,
+      );
     }
   }
   return lowest;

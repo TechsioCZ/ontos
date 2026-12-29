@@ -1,7 +1,7 @@
 import { DateTime, Option } from 'effect';
 
-import { TaxRuleRevisionRefSchema, TaxRuleIdSchema } from '../../shared/domain/tax-kernel/tax-decision.ts';
-import { taxExactFractionOfPercent } from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
+import { TaxRuleRevisionRefSchema, TaxRuleIdSchema } from '@app/tax-contracts/domain/tax-kernel/tax-decision';
+import { taxExactFractionOfPercent } from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
 import {
   TaxRuleConflictSchema,
   TaxRuleMissingSchema,
@@ -15,7 +15,7 @@ import type {
   TaxStateIndeterminate,
 } from './tax-non-success-outcome.ts';
 import { isWithinEffectivePeriod } from './tax-time.ts';
-import type { TaxRelevantTime } from '../../shared/domain/tax-kernel/tax-time.ts';
+import type { TaxRelevantTime } from '@app/tax-contracts/domain/tax-kernel/tax-time';
 
 type TaxRuleRevisionRef = typeof TaxRuleRevisionRefSchema.Type;
 
@@ -68,7 +68,10 @@ const effectiveEnd = (revision: TaxRuleRevisionState): Option.Option<DateTime.Ut
   Option.match(revision.endedEffectiveTo, {
     onNone: () => revision.effectiveTo,
     onSome: (ended) =>
-      Option.some(Option.match(revision.effectiveTo, { onNone: () => ended, onSome: (to) => DateTime.min(to, ended) })),
+      revision.effectiveTo.pipe(
+        Option.match({ onNone: () => ended, onSome: (to) => DateTime.min(to, ended) }),
+        Option.some,
+      ),
   });
 
 /** Half-open membership `[effective_from, effective_to)` with the end fact applied (#929 F4-F10). */

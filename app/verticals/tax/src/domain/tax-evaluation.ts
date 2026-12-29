@@ -7,10 +7,10 @@ import {
   requireLaunchCurrency,
 } from './launch-coverage.ts';
 import type { LaunchTaxCoverageFailure } from './launch-coverage.ts';
-import type { PurchaseDemandOccurrence } from '../../shared/domain/tax-kernel/purchase-binding.ts';
+import type { PurchaseDemandOccurrence } from '@app/tax-contracts/domain/tax-kernel/purchase-binding';
 import { SELLER_NOT_VAT_PAYER_LEGAL_BASIS, SellerVatRegimeDeclaredSchema } from './seller-vat-regime-timeline.ts';
 import type { SellerVatRegimeDeclarationRevisionRef } from './seller-vat-regime-timeline.ts';
-import type { SellerVatRegimeSelection } from '../../shared/domain/tax-kernel/seller-vat-regime.ts';
+import type { SellerVatRegimeSelection } from '@app/tax-contracts/domain/tax-kernel/seller-vat-regime';
 import {
   allocateShippingTaxableBasis,
   grossLineValueWeight,
@@ -23,13 +23,13 @@ import {
   TaxDecisionIdSchema,
   TaxDecisionSchema,
   TaxRuleIdSchema,
-} from '../../shared/domain/tax-kernel/tax-decision.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-decision';
 import type {
   SellerNotVatPayerDecisionUnit,
   TaxDecision,
   TaxDecisionUnit,
   TaxableDecisionUnit,
-} from '../../shared/domain/tax-kernel/tax-decision.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-decision';
 import type { TaxEvaluationRequest } from './tax-evaluation-request.ts';
 import { establishSupportedTaxCase } from './tax-evaluation-request.ts';
 import { determineTaxJurisdiction } from './tax-jurisdiction.ts';
@@ -40,9 +40,9 @@ import { TaxOutcomeSuccessSchema } from './tax-outcome.ts';
 import type { TaxOutcome, TaxOutcomeSuccess } from './tax-outcome.ts';
 import { composeTaxResult } from './tax-result.ts';
 import { LAUNCH_CZK_TAX_ROUNDING_POLICY } from './tax-rounding.ts';
-import type { TaxEvaluationTime } from '../../shared/domain/tax-kernel/tax-time.ts';
+import type { TaxEvaluationTime } from '@app/tax-contracts/domain/tax-kernel/tax-time';
 import { lineTaxableBasisForOccurrence, requireConsistentLineAmountBasis } from './taxable-basis.ts';
-import type { LineCommercialValueBasis } from '../../shared/domain/tax-kernel/taxable-basis.ts';
+import type { LineCommercialValueBasis } from '@app/tax-contracts/domain/tax-kernel/taxable-basis';
 import { mapTaxableSupplyUnits } from './taxable-supply-unit.ts';
 import type { OccurrenceSupplyMeaning, TaxableSupplyUnit } from './taxable-supply-unit.ts';
 

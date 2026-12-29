@@ -20,12 +20,12 @@ import { questionAnswerFields } from './blocks/question-answer.ts';
 import { testResultFields } from './blocks/test-result.ts';
 import { ContentLinkSchema, ContentLinkTargetSchema, SpansSchema, sourceFields } from './inline.ts';
 
-export const SourceSchema = Schema.Struct(sourceFields(ContentLinkSchema));
+export const SourceSchema = ContentLinkSchema.pipe(sourceFields, Schema.Struct);
 export type ContentSource = typeof SourceSchema.Type;
 
 export const ComparisonColumnSchema = Schema.Struct(comparisonColumnFields);
 export type ComparisonColumn = typeof ComparisonColumnSchema.Type;
-export const ComparisonRowSchema = Schema.Struct(comparisonRowFields(SpansSchema));
+export const ComparisonRowSchema = SpansSchema.pipe(comparisonRowFields, Schema.Struct);
 export type ComparisonRow = typeof ComparisonRowSchema.Type;
 
 const block = <const Fields extends Schema.Struct.Fields>(fields: Fields) =>

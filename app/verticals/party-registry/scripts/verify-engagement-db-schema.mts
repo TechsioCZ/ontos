@@ -208,5 +208,5 @@ const runtime = PartyDatabaseLive.pipe(
   Layer.provide(Layer.effect(DatabaseConfig, loadDatabaseConfig({ identity: PARTY_REGISTRY_REQUEST_IDENTITY }))),
   Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
 );
-const result = await Effect.runPromise(Effect.provide(verification, runtime));
+const result = await verification.pipe(Effect.provide(runtime), Effect.runPromise);
 console.log(`Verified ${result.typedTableCount} typed tables in PostgreSQL schema ${CONTACTS_SCHEMA_NAME}`);

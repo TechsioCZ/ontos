@@ -175,13 +175,18 @@ const sourceSyncAnswers = Effect.fn('SourceCounterpartyBulkItems.sourceSync')(fu
   }
   const roles = EffectArray.zip(items, yield* admittedRoles(owners.sourceProof.value, { ...asked, items }));
   const eligible = roles.flatMap(([item, answer]) =>
-    Option.match(eligibleRole(answer), {
-      onNone: () => [],
-      onSome: (role) => [{ item, request: sourceCounterpartyPrivacyRequest(item.source, role.partyResourceId), role }],
-    }),
+    answer.pipe(
+      eligibleRole,
+      Option.match({
+        onNone: () => [],
+        onSome: (role) => [
+          { item, request: sourceCounterpartyPrivacyRequest(item.source, role.partyResourceId), role },
+        ],
+      }),
+    ),
   );
   const refused = roles.flatMap(([item, answer]) =>
-    Option.isNone(eligibleRole(answer))
+    answer.pipe(eligibleRole, Option.isNone)
       ? [[item.revision, { ...unprepared, role: Effect.fromResult(answer) }] as const]
       : [],
   );

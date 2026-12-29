@@ -107,7 +107,7 @@ const claimLost = (): OutboxClaimLostError =>
     reason: 'The Outbox delivery claim is no longer owned by this runtime',
   });
 const addMilliseconds = (date: Date, milliseconds: number): Date =>
-  DateTime.toDateUtc(DateTime.addDuration(DateTime.makeUnsafe(date), milliseconds));
+  DateTime.makeUnsafe(date).pipe(DateTime.addDuration(milliseconds), DateTime.toDateUtc);
 const loadClaimInvocationEvidence = Effect.fnUntraced(function* loadClaimInvocationEvidence(
   transaction: CoreTransaction,
   actionInvocationId: string | null,

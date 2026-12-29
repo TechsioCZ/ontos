@@ -1,3 +1,7 @@
+import {
+  AkrosOnlinePaymentSchema,
+  AkrosParcelSettingsSchema,
+} from '@app/merchandise-storefront-contracts/akros-shipping';
 import { ImportImageUrlSchema } from '../domain/import-image-url.ts';
 import { NativeNewVariantsSchema, UpdateNativeProductCommandSchema } from '../domain/native-product.ts';
 import {
@@ -140,7 +144,7 @@ export const CategoryPatchSchema = Schema.Struct({
   localized: Schema.optionalKey(LocalizedNamesSchema),
   longDescription: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(50_000))),
   name: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
-  parentId: Schema.optionalKey(Schema.OptionFromNullOr(CatalogCategoryIdSchema)),
+  parentId: CatalogCategoryIdSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   position: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   published: Schema.optionalKey(Schema.Boolean),
   slug: Schema.optionalKey(
@@ -575,6 +579,8 @@ const ConfigureFeedCommandSchema = Schema.TaggedStruct('ConfigureFeed', {
 
 const ApplyConfigureStorefrontCatalogCommandSchema = Schema.TaggedStruct('ConfigureStorefrontCatalog', {
   mainSourceProductsOnly: Schema.Boolean,
+  onlinePaymentByShipping: Schema.optionalKey(AkrosOnlinePaymentSchema),
+  parcelTariffs: Schema.optionalKey(AkrosParcelSettingsSchema),
   storefrontAppId: StorefrontAppIdSchema,
   warehouseDisplay: Schema.optionalKey(WarehouseDisplaySchema),
 });
@@ -607,7 +613,7 @@ const SourceOrderQuantitySchema = Schema.Finite.check(
 
 /**
  * Mirrors one product of the ERP connector Symmy (main Catalog/Pricing/Inventory) as an ordinary product row with
- * server-owned provenance. Idempotent: the product id derives from catalogProductId, a replay changes nothing, and a
+ * server-owned provenance. The first Catalog product determines shop identity, a replay changes nothing, and a
  * code or SKU held by a product not imported through Symmy is refused (result `sourceUpsert.outcome` REFUSED).
  * Reachable only through the source-catalog import Action.
  */
@@ -626,6 +632,15 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
    */
   localized: Schema.optionalKey(SourceLocalizedNamesSchema),
   name: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  /** Catalog's explicit same-item decision, not a field accepted from the ERP or inferred from a matching SKU. */
+  sourceContinuation: Schema.optionalKey(
+    Schema.Struct({
+      previousProductId: SourceIdTextSchema.pipe(Schema.decodeTo(CatalogProductIdReferenceSchema)),
+      previousSku: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+      previousVariantId: SourceIdTextSchema.pipe(Schema.decodeTo(CatalogVariantIdReferenceSchema)),
+      rootProductId: SourceIdTextSchema.pipe(Schema.decodeTo(CatalogProductIdReferenceSchema)),
+    }),
+  ),
   sourceRecordId: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200)).pipe(
     Schema.brand('SourceRecordId'),
   ),
@@ -641,45 +656,41 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
       localized: Schema.optionalKey(SourceLocalizedVariantNamesSchema),
       name: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(100))),
       /**
-       * The ERP's order multiple (Abra's indivisible quantity): a line must be a multiple of it and it is the minimum.
+       * The ERP's order multiple (Abra's indivisible quantity) is a step from zero, independent of the minimum.
        * The ERP then owns the variant's order rule (`sourceOrderMultiple`). `null`: the ERP holds none, so no step is
        * forced; a rule the ERP set goes and one staff set stays. Left out, the stored rule stays.
        */
       discountsExcluded: Schema.optionalKey(Schema.Boolean),
-      orderMultiple: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SourceOrderQuantitySchema))),
+      minimumQuantity: SourceOrderQuantitySchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
+      orderMultiple: SourceOrderQuantitySchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
       /**
        * The ERP's pieces per pack, sold as whole packs beside loose pieces (in whole steps, of the multiple or of 1); the
        * ERP then owns the pack (`sourcePackaging`). `null`: the ERP holds none; a pack it set goes, one staff set stays.
        * Left out, the stored pack stays.
        */
-      packageQuantity: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SourceOrderQuantitySchema))),
+      packageQuantity: SourceOrderQuantitySchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
       /**
        * The ERP's quantity breaks of the shop's base price table: each a minimum quantity and a net unit price in exact
        * haléře. The ERP then owns the variant's (or plain product's) tiers (`sourcePriceTiers`). An empty list states
        * the ERP has no breaks (what it set goes); a list replaces them; left out, the stored tiers stay.
        */
-      priceNetMinor: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(MinorAmountSchema))),
-      priceTiers: Schema.optionalKey(
-        Schema.Array(Schema.Struct({ minimumQuantity: SourceOrderQuantitySchema, priceNetMinor: MinorAmountSchema })),
+      priceNetMinor: MinorAmountSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
+      priceTiers: Schema.Struct({ minimumQuantity: SourceOrderQuantitySchema, priceNetMinor: MinorAmountSchema }).pipe(
+        Schema.Array,
+        Schema.optionalKey,
       ),
       sku: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
       stockObservations: Schema.optionalKey(StockObservationsSchema),
-      stockOnHand: Schema.optionalKey(
-        Schema.toEncoded(
-          Schema.OptionFromNullOr(
-            Schema.Finite.check(
-              Schema.isGreaterThanOrEqualTo(0),
-              Schema.makeFilter(
-                (quantity) =>
-                  Option.exists(
-                    BigDecimal.fromNumber(quantity),
-                    (amount) => BigDecimal.normalize(amount).scale <= QUANTITY_DECIMAL_PLACES,
-                  ) || 'Source stock must have at most six decimal places',
-              ),
-            ),
-          ),
+      stockOnHand: Schema.Finite.check(
+        Schema.isGreaterThanOrEqualTo(0),
+        Schema.makeFilter(
+          (quantity) =>
+            Option.exists(
+              BigDecimal.fromNumber(quantity),
+              (amount) => BigDecimal.normalize(amount).scale <= QUANTITY_DECIMAL_PLACES,
+            ) || 'Source stock must have at most six decimal places',
         ),
-      ),
+      ).pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
       unit: Schema.optionalKey(Schema.String),
     }),
   ).check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
@@ -688,7 +699,13 @@ export const SourceUpsertResultSchema = Schema.Struct({
   outcome: Schema.Literals(['CREATED', 'UPDATED', 'UNCHANGED', 'REFUSED']),
   productId: ProductIdReferenceSchema,
   reason: Schema.optionalKey(
-    Schema.Literals(['CODE_HELD_BY_NATIVE_PRODUCT', 'SKU_HELD_BY_NATIVE_PRODUCT', 'UNLINKED_BY_STAFF']),
+    Schema.Literals([
+      'CODE_HELD_BY_NATIVE_PRODUCT',
+      'SKU_HELD_BY_NATIVE_PRODUCT',
+      'SOURCE_IDENTITY_CONFLICT',
+      'SOURCE_FIGURES_INCOMPLETE',
+      'UNLINKED_BY_STAFF',
+    ]),
   ),
 });
 export type SourceUpsertResult = typeof SourceUpsertResultSchema.Type;

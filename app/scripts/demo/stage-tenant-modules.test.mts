@@ -71,11 +71,11 @@ const marketCatalog = 'commerce.market-catalog';
 const scopeOf = (tenantId: string) =>
   stageActivationScopes.filter((scope) => scope.tenantId === tenantId).flatMap(({ moduleKeys }) => moduleKeys);
 
-it('the AKROS playground activates exactly Symmy and the native owners its agreed routes call, never Tax or Assortment imports', () => {
+it('the AKROS Symmy plan leaves Tax to the selling prerequisite and excludes Assortment', () => {
   const symmy = 'integration.symmy';
   const notActivated = [assortment, tax];
   const writeOwners = symmyIntegrationManifest.requirements?.operations.map(({ provider }) => provider.moduleId) ?? [];
-  // The Tax and Assortment imports are declared by the manifest, and are exactly what this list leaves out.
+  // Buyer VAT uses the separately activated Tax module; Assortment is fixture-only.
   expect(notActivated.every((moduleId) => writeOwners.includes(moduleId))).toBe(true);
   const derived = new Set([symmy, ...writeOwners, marketCatalog].filter((key) => !notActivated.includes(key)));
   expect([...symmyAkrosModuleKeys].toSorted()).toEqual([...derived].toSorted());

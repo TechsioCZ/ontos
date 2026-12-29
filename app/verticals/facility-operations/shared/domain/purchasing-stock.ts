@@ -156,7 +156,7 @@ export const stockLevelOf = (item: Pick<StockItem, 'minimum' | 'maximum'>, onHan
 
 /** Adds whole days to a `YYYY-MM-DD` business date. */
 export const addDays = (isoDate: string, days: number): string =>
-  DateTime.formatIsoDate(DateTime.add(DateTime.makeUnsafe(`${isoDate}T12:00:00Z`), { days }));
+  DateTime.makeUnsafe(`${isoDate}T12:00:00Z`).pipe(DateTime.add({ days }), DateTime.formatIsoDate);
 
 export interface MaterialPlan {
   /**

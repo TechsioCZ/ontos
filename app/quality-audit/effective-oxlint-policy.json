@@ -248,6 +248,7 @@
           "verticals/**/tests/**",
           "packages/**/tests/**",
           "scripts/**/*.{test,spec}.{mts,mjs}",
+          "e2e/akros/acceptance/*.test.mjs",
           "tools/**/tests/*.test.mts"
         ],
         "globals": null,
@@ -3300,6 +3301,7 @@
       "typescript/no-unsafe-argument": "deny",
       "typescript/no-unsafe-assignment": "deny",
       "typescript/no-unsafe-call": "deny",
+      "typescript/no-unsafe-class-instance-assignment": "deny",
       "typescript/no-unsafe-declaration-merging": "deny",
       "typescript/no-unsafe-enum-assignment": "deny",
       "typescript/no-unsafe-enum-comparison": "deny",
@@ -6464,7 +6466,6 @@
     "sonarjs/function-name": "error",
     "sonarjs/max-union-size": "error",
     "sonarjs/no-debug-commands-in-ui-tests": "error",
-    "sonarjs/no-empty-test-file": "error",
     "sonarjs/no-fixed-wait-in-tests": "error",
     "sonarjs/no-inconsistent-returns": "error",
     "sonarjs/no-redundant-jump": "error",
@@ -6473,15 +6474,15 @@
     "sonarjs/shorthand-property-grouping": "error"
   },
   "versions": {
-    "@effect/tsgo": "0.73.2",
+    "@effect/tsgo": "0.80.0",
     "@nkzw/eslint-plugin": "2.0.0",
-    "@oxlint/plugins": "1.94.0",
+    "@oxlint/plugins": "1.99.0",
     "eslint-plugin-github": "6.1.2",
     "eslint-plugin-perfectionist": "5.12.1",
     "eslint-plugin-sonarjs": "4.2.3",
-    "oxlint": "1.94.0",
+    "oxlint": "1.99.0",
     "oxlint-plugin-react-doctor": "0.9.23",
-    "tsrs": "7.1.0-beta.tsrs3",
-    "ultracite": "8.3.1"
+    "tsrs": "7.1.0",
+    "ultracite": "8.3.2"
   }
 }

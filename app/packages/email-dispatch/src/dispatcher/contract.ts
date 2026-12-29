@@ -23,6 +23,8 @@ export const emailDeliverySources = EmailDeliverySourceSchema.literals;
 
 export const EmailDeliveryEventSchema = Schema.Literals([
   'ORDER_CREATED',
+  'PAYMENT_PENDING',
+  'PAYMENT_CONFIRMED',
   'CONFIRMED',
   'SHIPPED',
   'DELIVERED',
@@ -145,6 +147,8 @@ export const emailEventLabels = {
   ERP_DOCUMENT: 'Doklad z ERP',
   INQUIRY_RECEIVED: 'Nový dotaz z e-shopu',
   ORDER_CREATED: 'Přijetí objednávky',
+  PAYMENT_CONFIRMED: 'Potvrzení úhrady',
+  PAYMENT_PENDING: 'Čekáme na platbu',
   PAYMENT_REMINDER: 'Upomínka k úhradě',
   PERSON_INVITED: 'Pozvánka do OntOS',
   SHIPPED: 'Předáno dopravci',
@@ -228,21 +232,17 @@ export const AkrosOrderInputSchema = Schema.Struct({
   /** What the ERP reported: its documents, each e-mailed once when its PDF arrives. */
   erpState: Schema.optionalKey(
     Schema.Struct({
-      documents: Schema.optionalKey(Schema.Array(AkrosOrderDocumentSchema)),
+      documents: AkrosOrderDocumentSchema.pipe(Schema.Array, Schema.optionalKey),
       observedAt: Schema.DateTimeUtcFromString,
     }),
   ),
-  history: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        after: Schema.optionalKey(Schema.String),
-        at: Schema.DateTimeUtcFromString,
-        before: Schema.optionalKey(Schema.String),
-        kind: Schema.String,
-        reason: Schema.optionalKey(Schema.String),
-      }),
-    ),
-  ),
+  history: Schema.Struct({
+    after: Schema.optionalKey(Schema.String),
+    at: Schema.DateTimeUtcFromString,
+    before: Schema.optionalKey(Schema.String),
+    kind: Schema.String,
+    reason: Schema.optionalKey(Schema.String),
+  }).pipe(Schema.Array, Schema.optionalKey),
   id: Schema.String.pipe(Schema.brand('EmailOrderId')),
   lines: Schema.Array(
     Schema.Struct({
@@ -274,12 +274,22 @@ export const AkrosOrderInputSchema = Schema.Struct({
   ),
   number: Schema.String,
   /** The storefront payment selection; its stored label is Czech (staff, ERP), so e-mails name it by `method`. */
-  payment: Schema.optionalKey(Schema.Struct({ method: AkrosOrderPaymentMethodSchema })),
+  payment: Schema.optionalKey(
+    Schema.Struct({
+      method: AkrosOrderPaymentMethodSchema,
+      priceMinor: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+      provider: Schema.optionalKey(Schema.String),
+      providerRef: Schema.optionalKey(Schema.String),
+      status: Schema.optionalKey(Schema.Literals(['UNPAID', 'PENDING', 'PAID', 'FAILED', 'CANCELLED'])),
+    }),
+  ),
   pricesIncludeVat: Schema.optionalKey(Schema.Boolean),
   /** The storefront shipping selection; its stored label is Czech (staff, ERP), so e-mails name it by `method`. */
   shipping: Schema.optionalKey(
     Schema.Struct({
+      label: Schema.optionalKey(Schema.String),
       method: AkrosOrderShippingMethodSchema,
+      pickupBranch: Schema.optionalKey(Schema.NonEmptyString),
       priceMinor: Schema.Finite,
       vatRate: Schema.Finite,
     }),
@@ -334,7 +344,7 @@ export type AgendaNotificationInput = typeof AgendaNotificationInputSchema.Encod
 
 /** Optional keys preserve older persisted preference snapshots. */
 export const AgendaPreferenceInputSchema = Schema.Struct({
-  emailCategories: Schema.optionalKey(Schema.Array(AgendaNotificationCategorySchema)),
+  emailCategories: AgendaNotificationCategorySchema.pipe(Schema.Array, Schema.optionalKey),
   emailOptIn: Schema.Boolean,
   emailSince: Schema.optionalKey(Schema.DateTimeUtcFromString),
   updatedAt: Schema.DateTimeUtcFromString,
@@ -342,7 +352,7 @@ export const AgendaPreferenceInputSchema = Schema.Struct({
 export type AgendaPreferenceInput = typeof AgendaPreferenceInputSchema.Encoded;
 
 export const AgendaRecipientInputSchema = Schema.Struct({
-  email: Schema.OptionFromNullOr(Schema.RedactedFromValue(Schema.String)),
+  email: Schema.String.pipe(Schema.RedactedFromValue, Schema.OptionFromNullOr),
   legalEntityId: LegalEntityIdSchema,
   legalName: Schema.OptionFromNullOr(Schema.String),
   notifications: Schema.Array(AgendaNotificationInputSchema),

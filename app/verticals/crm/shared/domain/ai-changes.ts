@@ -98,7 +98,7 @@ export const AiChangeSchema = Schema.Struct({
   appliedAt: Schema.optionalKey(IsoTimeSchema),
   applySequence: Schema.optionalKey(Schema.Int),
   /** Entity snapshots from the dry run; approval refuses stale proposals. */
-  proposedSnapshots: Schema.optionalKey(Schema.Array(AiSnapshotSchema)),
+  proposedSnapshots: AiSnapshotSchema.pipe(Schema.Array, Schema.optionalKey),
   /** Applied immediately because the change is low risk (additive, revertible). */
   autoApplied: Schema.optionalKey(Schema.Boolean),
   batchId: EntityIdSchema,
@@ -115,7 +115,7 @@ export const AiChangeSchema = Schema.Struct({
   revertedAt: Schema.optionalKey(IsoTimeSchema),
   revertedBy: Schema.optionalKey(PrincipalIdSchema),
   risk: AiRiskSchema,
-  snapshots: Schema.optionalKey(Schema.Array(AiSnapshotSchema)),
+  snapshots: AiSnapshotSchema.pipe(Schema.Array, Schema.optionalKey),
   status: AiChangeStatusSchema,
   /** Short Czech summary, e.g. "Úprava údajů klienta". */
   summary: ShortTextSchema,

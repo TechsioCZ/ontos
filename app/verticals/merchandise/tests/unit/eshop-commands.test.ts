@@ -1,3 +1,4 @@
+import { defaultAkrosParcelSettings } from '@app/merchandise-storefront-contracts/akros-shipping';
 import { Array as EffectArray, DateTime, Effect, Match, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
@@ -1728,13 +1729,56 @@ const stateReport = (observedAt: string, fields: Partial<StateReportInput> = {})
   ...fields,
 });
 
+it.effect('an online order cannot receive any ERP import decision before real gateway confirmation', () =>
+  Effect.gen(function* awaitingGateway() {
+    const placed = yield* apply(yield* seeded, guestOrder({ paymentMethod: 'ONLINE_GATEWAY' }), 'await-gateway');
+    const orderId = EffectArray.getUnsafe(placed.state.orders, 0).id;
+    const simulated = yield* apply(
+      placed.state,
+      {
+        _tag: 'RecordStorefrontPayment',
+        orderId,
+        outcome: 'PAID',
+        provider: 'MOCK_HOSTED',
+        providerRef: 'mock-00000000-0000-0000-0000-000000000001',
+      },
+      'simulated',
+    );
+    for (const state of [placed.state, simulated.state]) {
+      for (const result of [document(ERP_DOCUMENT.number), refusal('Cannot import')]) {
+        const error = yield* apply(state, { _tag: 'RecordOrderErpImport', orderId, result }, 'gated').pipe(Effect.flip);
+        expectErpRefusal(
+          error,
+          'order_erp_payment_unconfirmed',
+          'The card payment has not been confirmed by Comgate; the order is not available for ERP import.',
+        );
+        expect(EffectArray.getUnsafe(state.orders, 0).erpImport).toBeUndefined();
+      }
+    }
+  }),
+);
+
 /** A storefront order the ERP imported as OPP-47/2025. */
 const importedOrder = (paymentMethod: PlaceStorefrontOrderInput['paymentMethod'] = 'BANK_TRANSFER_ADVANCE') =>
   Effect.gen(function* imported() {
     const placed = yield* apply(yield* seeded, guestOrder({ clientRequestId: 'erp-state-0001', paymentMethod }), 'erp');
     const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    const eligible =
+      paymentMethod === 'ONLINE_GATEWAY'
+        ? yield* apply(
+            placed.state,
+            {
+              _tag: 'RecordStorefrontPayment',
+              orderId: order.id,
+              outcome: 'PAID',
+              provider: 'COMGATE',
+              providerRef: 'CG-1',
+            },
+            'verified-comgate',
+          )
+        : placed;
     const reported = yield* apply(
-      placed.state,
+      eligible.state,
       { _tag: 'RecordOrderErpImport', orderId: order.id, result: document(ERP_DOCUMENT.number) },
       'erp-import',
     );
@@ -2072,6 +2116,239 @@ it.effect('cash at the store goes only with personal pickup and cash on delivery
       }),
     );
     expect(paid.erpState).toEqual({ outcome: 'applied', paymentStatus: 'PAID', status: 'NEW' });
+  }),
+);
+
+it.effect('AKROS derives parcel and COD fees from the same discounted basket on preview and submission', () =>
+  Effect.gen(function* akrosParcels() {
+    const state = yield* seeded;
+    const place = (overrides: Partial<PlaceStorefrontOrderInput>, products = state.products) =>
+      evolveMerchandiseState(
+        { ...state, products },
+        decodeCommand(guestOrder({ paymentMethod: 'CASH_ON_DELIVERY', ...overrides })),
+        {
+          actor,
+          akrosStorefront: true,
+          now: t0,
+          resourceId: 'parcel',
+          storefrontBrand: 'AKROS',
+          tax: TEST_TAX,
+        },
+      );
+    const preview = yield* place({ dryRun: true });
+    expect(preview.storefrontOrder).toMatchObject({ outcome: 'VALID', paymentMinor: 4000, shippingPriceMinor: 13_000 });
+    const placed = yield* place({ expectedPaymentPriceMinor: 4000, expectedShippingPriceMinor: 13_000 });
+    expect(placed.storefrontOrder).toMatchObject({
+      outcome: 'PLACED',
+      totalMinor: preview.storefrontOrder?.totalMinor,
+    });
+    expect(placed.state.orders[0]).toMatchObject({
+      payment: { priceMinor: 4000 },
+      shipping: { priceMinor: 13_000, requiresReview: true },
+    });
+    const bank = yield* place({ paymentMethod: 'BANK_TRANSFER_ADVANCE' });
+    expect(bank.storefrontOrder?.paymentMinor).toBe(0);
+    expect(
+      EffectArray.getUnsafe(placed.state.orders, 0).totalMinor - EffectArray.getUnsafe(bank.state.orders, 0).totalMinor,
+    ).toBe(4000);
+    const dpd = yield* place({ shippingMethod: 'DPD' });
+    expect(dpd.storefrontOrder).toMatchObject({ outcome: 'PLACED', paymentMinor: 5000, shippingPriceMinor: 15_000 });
+    const stale = yield* place({ expectedPaymentPriceMinor: 0, expectedShippingPriceMinor: 12_900 });
+    expect(stale.storefrontOrder?.issues.map(({ code }) => code)).toEqual([
+      'SHIPPING_PRICE_CHANGED',
+      'PAYMENT_PRICE_CHANGED',
+    ]);
+    expect(stale.state.orders).toHaveLength(0);
+    const free = yield* place({
+      lines: [{ expectedUnitPriceMinor: 25_804, productId: 'p1', quantity: 11, variantId: 'u1-v1' }],
+    });
+    expect(free.storefrontOrder).toMatchObject({ outcome: 'PLACED', paymentMinor: 0, shippingPriceMinor: 0 });
+    const long = state.products.map((product) => ({ ...product, lengthMm: Option.some(1201) }));
+    const refused = yield* place({}, long);
+    expect(refused.storefrontOrder).toMatchObject({ issues: [{ code: 'SHIPPING_UNAVAILABLE' }], outcome: 'REJECTED' });
+    expect(refused.state.orders).toHaveLength(0);
+    const longerCarrier = yield* place({ shippingMethod: 'DPD' }, long);
+    expect(longerCarrier.storefrontOrder?.outcome).toBe('PLACED');
+  }),
+);
+
+it.effect(
+  'AKROS keeps the selected pickup branch, not stale carrier metadata, and does not require a branch for a goods-only quote',
+  () =>
+    Effect.gen(function* akrosPickup() {
+      const state = yield* seeded;
+      const place = (overrides: Partial<PlaceStorefrontOrderInput>) =>
+        evolveMerchandiseState(state, decodeCommand(guestOrder({ shippingMethod: 'OSOBNI_ODBER', ...overrides })), {
+          actor,
+          akrosStorefront: true,
+          now: t0,
+          resourceId: 'pickup',
+          tax: TEST_TAX,
+        });
+      const preview = yield* place({ dryRun: true });
+      expect(preview.storefrontOrder?.outcome).toBe('VALID');
+      for (const invalid of [{}, { pickupBranch: '011', shippingMethod: 'DPD' }] as const) {
+        const refused = yield* place(invalid);
+        expect(refused.storefrontOrder).toMatchObject({
+          issues: [{ code: 'SHIPPING_UNAVAILABLE' }],
+          outcome: 'REJECTED',
+        });
+        expect(refused.state.orders).toHaveLength(0);
+      }
+      for (const [pickupBranch, title] of [
+        ['001', 'Praha 8 – Ďáblice'],
+        ['011', 'Ostrava – Vítkovice'],
+        ['006', 'Údlice'],
+      ] as const) {
+        const placed = yield* place({ paymentMethod: 'CASH_AT_STORE', pickupBranch });
+        expect(placed.state.orders[0]?.shipping).toMatchObject({
+          label: `Osobní odběr – ${title}`,
+          method: 'OSOBNI_ODBER',
+          pickupBranch,
+          priceMinor: 0,
+        });
+        const edited = yield* apply(
+          placed.state,
+          {
+            _tag: 'EditOrder',
+            id: EffectArray.getUnsafe(placed.state.orders, 0).id,
+            shipping: { method: 'OSOBNI_ODBER', priceMinor: 1000 },
+          },
+          'pickup-edit',
+        );
+        const order = EffectArray.getUnsafe(edited.state.orders, 0);
+        expect(order.shipping).toMatchObject({ label: `Osobní odběr – ${title}`, pickupBranch, priceMinor: 1000 });
+        expect(order.history?.at(-1)?.after).toContain(title);
+      }
+    }),
+);
+
+const configureParcelLimit = (maxWeightGrams: number): CommandInput => ({
+  _tag: 'ConfigureStorefrontCatalog',
+  mainSourceProductsOnly: true,
+  parcelTariffs: {
+    ...defaultAkrosParcelSettings,
+    PPL: { ...defaultAkrosParcelSettings.PPL, grossPriceMinor: 14_000, maxLengthCm: 130, maxWeightGrams },
+  },
+  storefrontAppId: 'akros-storefront',
+});
+const applyParcelCommand = (store: MerchandiseState, command: CommandInput) =>
+  evolveMerchandiseState(store, decodeCommand(command), {
+    actor,
+    akrosStorefront: true,
+    now: t0,
+    resourceId: 'tariff',
+    tax: TEST_TAX,
+  });
+
+it.effect('AKROS requires a complete delivery by default and stores the split permission without a second charge', () =>
+  Effect.gen(function* shipmentPreference() {
+    const state = yield* seeded;
+    const note = 'Přibalit šrouby Ø 10 mm';
+    const together = yield* applyParcelCommand(state, guestOrder({ note }));
+    const first = EffectArray.getUnsafe(together.state.orders, 0);
+    expect(first).toMatchObject({ note, shipTogether: true });
+    const split = guestOrder({ note, shipTogether: false });
+    const partial = yield* applyParcelCommand(state, split);
+    expect(partial.state.orders[0]).toMatchObject({
+      note,
+      shipping: first.shipping,
+      shipTogether: false,
+      totalMinor: first.totalMinor,
+    });
+    const replay = yield* applyParcelCommand(partial.state, split);
+    expect(replay.storefrontOrder?.outcome).toBe('REPLAYED');
+    const changed = yield* applyParcelCommand(partial.state, guestOrder({ note, shipTogether: true })).pipe(
+      Effect.flip,
+    );
+    expect(isConflict(changed)).toBe(true);
+    const other = yield* apply(state, guestOrder(), 'other-store');
+    expect(other.state.orders[0]?.shipTogether).toBeUndefined();
+  }),
+);
+
+it.effect('edited AKROS parcel limits change the next quote and cannot be configured in another shop', () =>
+  Effect.gen(function* configuredParcels() {
+    const state = yield* seeded;
+    const current = {
+      ...state,
+      products: state.products.map((product) => ({
+        ...product,
+        lengthMm: Option.some(1210),
+        variants: product.variants?.map((variant) => ({ ...variant, weightGrams: 10_050 })) ?? [],
+        weightGrams: Option.some(10_050),
+      })),
+    };
+    const denied = yield* apply(current, configureParcelLimit(21_000), 'wrong-shop').pipe(Effect.flip);
+    expect(isConflict(denied)).toBe(true);
+    const quote = guestOrder({ dryRun: true });
+    const tooLong = yield* applyParcelCommand(current, quote);
+    expect(tooLong.storefrontOrder?.issues[0]?.code).toBe('SHIPPING_UNAVAILABLE');
+    const low = yield* applyParcelCommand(current, configureParcelLimit(20_000));
+    const heavy = yield* applyParcelCommand(low.state, quote);
+    expect(heavy.storefrontOrder?.issues[0]?.code).toBe('SHIPPING_UNAVAILABLE');
+    const high = yield* applyParcelCommand(low.state, configureParcelLimit(21_000));
+    const valid = yield* applyParcelCommand(high.state, quote);
+    expect(valid.storefrontOrder).toMatchObject({ outcome: 'VALID', shippingPriceMinor: 14_000 });
+    const placed = yield* applyParcelCommand(high.state, guestOrder({ expectedShippingPriceMinor: 14_000 }));
+    expect(placed.storefrontOrder?.outcome).toBe('PLACED');
+    expect(placed.state.orders[0]?.shipping?.requiresReview).toBeUndefined();
+  }),
+);
+
+const configureCardServices = (enabled: boolean): CommandInput => ({
+  _tag: 'ConfigureStorefrontCatalog',
+  mainSourceProductsOnly: true,
+  onlinePaymentByShipping: { DPD: true, OSOBNI_ODBER: enabled, PPL: enabled },
+  storefrontAppId: 'akros-storefront',
+});
+
+it.effect('AKROS shipping policy blocks stale card submissions and starts without losing an existing settlement', () =>
+  Effect.gen(function* cardShippingPolicy() {
+    const state = yield* seeded;
+    const clientRequestId = 'card-policy-ppl-001';
+    const card = guestOrder({ clientRequestId, paymentMethod: 'ONLINE_GATEWAY' });
+    const placed = yield* applyParcelCommand(state, card);
+    expect(placed.storefrontOrder?.outcome).toBe('PLACED');
+    const orderId = EffectArray.getUnsafe(placed.state.orders, 0).id;
+    const denied = yield* apply(state, configureCardServices(false), 'not-akros').pipe(Effect.flip);
+    expect(isConflict(denied)).toBe(true);
+    const disabled = yield* applyParcelCommand(placed.state, configureCardServices(false));
+    const start = { _tag: 'StartStorefrontPayment', clientRequestId, orderId } as const;
+    const blocked = yield* applyParcelCommand(disabled.state, start);
+    expect(blocked.storefrontOrder?.issues[0]?.code).toBe('ORDER_NOT_PAYABLE');
+    for (const selection of [
+      { shippingMethod: 'PPL' },
+      { pickupBranch: '011', shippingMethod: 'OSOBNI_ODBER' },
+      { shippingMethod: 'TOPTRANS' },
+    ] as const) {
+      const attempt = yield* applyParcelCommand(
+        disabled.state,
+        guestOrder({
+          clientRequestId: `disabled-${selection.shippingMethod}`,
+          paymentMethod: 'ONLINE_GATEWAY',
+          ...selection,
+        }),
+      );
+      expect(attempt.storefrontOrder?.issues[0]?.code).toBe('PAYMENT_SHIPPING_MISMATCH');
+      expect(attempt.state.orders).toHaveLength(1);
+    }
+    const dpd = yield* applyParcelCommand(
+      disabled.state,
+      guestOrder({ dryRun: true, paymentMethod: 'ONLINE_GATEWAY', shippingMethod: 'DPD' }),
+    );
+    expect(dpd.storefrontOrder?.outcome).toBe('VALID');
+    const enabled = yield* applyParcelCommand(disabled.state, configureCardServices(true));
+    const allowed = yield* applyParcelCommand(enabled.state, start);
+    expect(allowed.storefrontOrder?.outcome).toBe('PAYMENT_STARTED');
+    const paid = yield* applyParcelCommand(disabled.state, {
+      _tag: 'RecordStorefrontPayment',
+      orderId,
+      outcome: 'PAID',
+      provider: 'COMGATE',
+      providerRef: 'CG-policy-1',
+    });
+    expect(paid.storefrontOrder?.paymentStatus).toBe('PAID');
   }),
 );
 

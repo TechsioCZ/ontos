@@ -197,9 +197,9 @@ export const ProjectEditor = ({
   };
   const opened = initial(project);
   const [ready, setReady] = useState(false);
-  const draft = Option.getOrElse(
-    Option.filter(useAtomValue(projectForm.values), () => ready),
-    () => opened,
+  const draft = useAtomValue(projectForm.values).pipe(
+    Option.filter(() => ready),
+    Option.getOrElse(() => opened),
   );
   const setValues = useAtomSet(projectForm.setValues);
   const [failure, setFailure] = useState<string>();

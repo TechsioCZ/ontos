@@ -121,6 +121,7 @@ const DeliveryTestLive = Layer.effectContext(
     const activationMigration = yield* migration('20261217090000_email-storefront-order-activation');
     const documentMigration = yield* migration('20261218040000_email-erp-document-pdf');
     const reminderMigration = yield* migration('20261226010520_email-reminder-rows');
+    const paymentMigration = yield* migration('20261229012441_akros-order-payment-discovery');
     // Minimal owner tables with the same RLS shape as finance-billing's migration.
     yield* Effect.forEach(
       [
@@ -152,7 +153,10 @@ const DeliveryTestLive = Layer.effectContext(
     yield* admin`insert into demo_email.deliveries(tenant_id,legal_entity_id,dedupe_key,source,event,subject_id,recipient,email_subject,status,event_at)
       values (${tenantA},${entityA1},'rent-reminder:sent-before','rent-reminder','REMINDER','sent-before',${sentBefore.recipient},'Before','SENT',${sentBefore.createdAt})`;
     expect(yield* pending).toEqual([{ delivery_id: 'rent-reminder:a1' }]);
-    yield* Effect.forEach(reminderMigration, (statement) => admin.unsafe(statement), { discard: true });
+    // Apply the new defaulted signature only after exercising the historical reminder cutover.
+    yield* Effect.forEach([...reminderMigration, ...paymentMigration], (statement) => admin.unsafe(statement), {
+      discard: true,
+    });
     expect(yield* pending).toEqual([]);
     yield* Effect.forEach(
       [
@@ -514,8 +518,14 @@ it.layer(DeliveryTestLive, { excludeTestServices: true })(
           const since = activation?.value ?? '';
           const served = DateTime.makeUnsafe(since);
           expect(DateTime.isGreaterThan(served, DateTime.makeUnsafe('2026-10-22T06:00:00.000Z'))).toBe(true);
-          const later = DateTime.formatIso(DateTime.add(served, { seconds: 1 }));
-          yield* insertOrder(storefrontOrder('later', 'OBJ-LATER', later));
+          const later = served.pipe(DateTime.add({ seconds: 1 }), DateTime.formatIso);
+          const payment = {
+            method: 'ONLINE_GATEWAY',
+            provider: 'COMGATE',
+            providerRef: 'CG-1',
+            status: 'PAID',
+          } as const;
+          yield* insertOrder({ ...storefrontOrder('later', 'OBJ-LATER', later), payment });
           yield* dispatchEmailBatchWith(transport, environment);
           // A later tick never moves the instant the company was first served.
           yield* dispatchEmailBatchWith(transport, environment);
@@ -572,6 +582,20 @@ it.layer(DeliveryTestLive, { excludeTestServices: true })(
             subjectNumbers: [],
           });
           expect(unserved).toEqual({ deliveries: [], orderEmailsSince: null });
+
+          const paymentsSince = served.pipe(DateTime.add({ seconds: 2 }), DateTime.formatIso);
+          const paymentsKey = `akros_payments_since:${scopeB.legalEntityId}`;
+          yield* admin`insert into demo_email.settings (key, value) values (${paymentsKey}, ${paymentsSince})`;
+          yield* insertOrder({ ...storefrontOrder('before', 'OBJ-BEFORE', later), payment });
+          yield* insertOrder({ ...storefrontOrder('after', 'OBJ-AFTER', paymentsSince), payment });
+          yield* insertOrder({
+            ...storefrontOrder('mock', 'OBJ-MOCK', paymentsSince),
+            payment: { ...payment, provider: 'MOCK_HOSTED' },
+          });
+          yield* dispatchEmailBatchWith(transport, environment);
+          expect(yield* admin`select dedupe_key from demo_email.deliveries where event = 'PAYMENT_CONFIRMED'`).toEqual([
+            { dedupe_key: 'akros-order:after:PAYMENT_CONFIRMED' },
+          ]);
         }),
     );
   },

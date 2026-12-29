@@ -151,9 +151,11 @@ const admitIntakeNativeRead = Effect.fn('GatewayDelegation.admitIntakeNativeRead
   ) {
     return yield* delegationForbidden('symmy_route_not_admitted')();
   }
-  const receiver = yield* selectSymmyIntakePrivacyReceiver(proof);
+  const receiver = yield* selectSymmyIntakePrivacyReceiver(proof, decision.membershipProfile);
   if (
     receiver.originalWorkloadKey !== decision.originalWorkloadKey ||
+    receiver.principalId === source.principal.principalId ||
+    receiver.principalId === source.sourceActor?.principalId ||
     receiver.principalId === input.actor.principalId
   ) {
     return yield* delegationForbidden('workload_binding_not_active')();
@@ -184,6 +186,7 @@ const admitIntakeNativeRead = Effect.fn('GatewayDelegation.admitIntakeNativeRead
     audience: input.audience,
     compositionRevision: source.compositionRevision,
     moduleAccess: [
+      ...(decision.membershipProfile === true ? [{ access: 'write' as const, moduleKey: 'integration.symmy' }] : []),
       { access: 'write', moduleKey: decision.sourceModuleId },
       { access: 'read', moduleKey: decision.destinationModuleId },
     ],

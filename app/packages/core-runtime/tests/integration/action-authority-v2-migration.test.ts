@@ -285,7 +285,7 @@ const expectRefusal = Effect.fn('AuthorityMigration.expectRefusal')(function* ex
   code: '23514' | '55000',
 ) {
   const failure = yield* Effect.flip(operation);
-  expect(Option.getOrThrow(findPostgresFailure(failure)).code).toBe(code);
+  expect(failure.pipe(findPostgresFailure, Option.getOrThrow).code).toBe(code);
 });
 
 const historicalSnapshot = (admin: PgClient.PgClient) =>

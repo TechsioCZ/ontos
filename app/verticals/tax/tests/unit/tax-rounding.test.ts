@@ -4,8 +4,8 @@ import { describe, expect, it } from 'effect-rstest';
 import {
   NonNegativeTaxExactRationalSchema,
   sumTaxExactRationals,
-} from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
-import { sumTaxMonetaryAmounts } from '../../shared/domain/tax-kernel/tax-monetary-amount.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
+import { sumTaxMonetaryAmounts } from '@app/tax-contracts/domain/tax-kernel/tax-monetary-amount';
 import {
   TaxRoundingPolicySchema,
   TaxUnitRoundingEvidenceSchema,
@@ -16,6 +16,7 @@ import {
   finalizeTaxableSupplyUnitTax,
 } from '../../src/domain/tax-rounding.ts';
 import type { TaxUnitRoundingEvidence } from '../../src/domain/tax-rounding.ts';
+import { originalDecisionInput } from './tax-correction-fixtures.ts';
 import {
   decisionUnitInput,
   decodeTaxDecision,
@@ -163,7 +164,7 @@ describe('Tax Rounding', () => {
   it('#935 F56-F58 the rounding policy is versioned, retained on evidence and closed to CZK', () => {
     const decodePolicy = Schema.decodeUnknownSync(TaxRoundingPolicySchema);
 
-    expect(publish('u-1', '1').taxRoundingPolicy.revision).toBe(1);
+    expect(publish('u-1', '1').taxRoundingPolicy.revision).toBe(2);
     expect(() => decodePolicy({ ...policy, currency: 'EUR' })).toThrow();
     expect(() => decodePolicy({ ...policy, mode: 'ROUND_HALF_EVEN' })).toThrow();
     expect(() => decodePolicy({ ...policy, revision: 0 })).toThrow();
@@ -226,5 +227,60 @@ describe('Tax Rounding', () => {
     expect(amountInBasis(exactDecimal('50'), 'GROSS', 'NET', { _tag: 'SELLER_NOT_VAT_PAYER' })).toEqual(
       exactDecimal('50'),
     );
+  });
+});
+
+describe('separate shipping VAT (ADR-0029 revision 2)', () => {
+  const first = { lineValue: '100.02', occurrenceId: 'o-1', quantity: '1', shipping: '0.03' };
+  const second = { ...first, occurrenceId: 'o-2' };
+
+  it('uses 17.18 rather than 189/11 in the sum and reproduces historical joint rounding', () => {
+    const decision = decodeTaxDecision(originalDecisionInput([{ ...first, shipping: '99' }]));
+    const [current] = finalizeTaxDecisionUnits(decision, policy);
+    const [previous] = finalizeTaxDecisionUnits(decision, { ...policy, revision: 1 });
+    expect(current.shippingTax?.exact).toEqual({ denominator: '11', numerator: '189' });
+    expect(current.shippingTax?.published.amount).toBe('17.18');
+    expect(current.publishedTaxAmount.amount).toBe('38.18');
+    expect(previous.shippingTax).toBeUndefined();
+    expect(previous.publishedTaxAmount.amount).toBe('38.19');
+    expect(current.exactTaxContribution).toEqual(previous.exactTaxContribution);
+    expect(() => decodeEvidence({ ...current, shippingTax: previous.shippingTax })).toThrow();
+  });
+
+  it('rounds a half heller up on NET delivery and handles free delivery', () => {
+    for (const [shipping, vat] of [
+      ['0.50', '0.11'],
+      ['0', '0.00'],
+    ] as const) {
+      const decision = decodeTaxDecision(originalDecisionInput([{ ...first, shipping, shippingAmountBasis: 'NET' }]));
+      const [unit] = finalizeTaxDecisionUnits(decision, policy);
+      expect(unit.shippingTax?.published.amount).toBe(vat);
+    }
+  });
+
+  it('rounds one rate once, even when both shares would round up, with stable tie breaking', () => {
+    for (const inputs of [
+      [first, second],
+      [second, first],
+    ] as const) {
+      const decision = decodeTaxDecision(originalDecisionInput(inputs));
+      const units = finalizeTaxDecisionUnits(decision, policy);
+      expect(publishedTotal(units).amount).toBe('42.01');
+      expect(
+        Object.fromEntries(units.map((unit) => [unit.taxableSupplyUnitId, unit.shippingTax?.published.amount])),
+      ).toEqual({
+        'taxable-supply-unit:o-1': '0.01',
+        'taxable-supply-unit:o-2': '0.00',
+      });
+    }
+  });
+
+  it('rounds 21% and 12% shares independently even if their joint VAT would be only one heller', () => {
+    const decision = decodeTaxDecision(
+      originalDecisionInput([first, { ...second, ratePercent: '12', shipping: '0.05' }]),
+    );
+    const units = finalizeTaxDecisionUnits(decision, policy);
+    expect(units.map((unit) => unit.shippingTax?.published.amount)).toEqual(['0.01', '0.01']);
+    expect(publishedTotal(units).amount).toBe('33.02');
   });
 });

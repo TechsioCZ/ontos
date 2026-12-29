@@ -20,6 +20,7 @@
  * A parent host must hand these environment additions to the owner processes; setting this child's environment
  * cannot reconfigure an already running owner. This script does not claim an end-to-end owner smoke passed.
  */
+import { buyerVatImportAuthority } from '../../verticals/tax/src/services/buyer-vat-status-source-authority.ts';
 import { CoreDatabasePool, DATABASE_POOLS } from '../../packages/core-runtime/src/db/pool-configuration.ts';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -30,6 +31,7 @@ import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { and, eq } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
+import type { ConfigProvider } from 'effect';
 import { Config, Console, DateTime, Effect, FileSystem, Layer, Match, Option, Redacted, Result, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { Reactivity } from 'effect/reactivity';
@@ -50,6 +52,7 @@ import {
   AccessWorkloadBindingIdSchema,
   AccessWorkloadBindingStore,
 } from '../../packages/core-runtime/src/access/workloads/store.ts';
+import { selectWorkloadExecutors } from '../../packages/core-runtime/src/access/workloads/workload-executors.ts';
 import { WorkloadKeySchema } from '../../packages/core-runtime/src/authorization/access-declaration.ts';
 import { CoreDatabaseLive, CoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
 import {
@@ -108,6 +111,17 @@ export const SYMMY_DEMO_GROUPS_SOURCE_ROUTE = '5a6fb39a-c26e-4186-9dc2-5e410210d
 export const SYMMY_DEMO_MEMBERSHIP_POLICY_ID = 'akros-symmy-memberships';
 const issuer = 'symmy-akros';
 const namespace = 'akros-erp';
+
+/** Report only the decision. Never emit the configuration, change source or infer a handover from enrollment. */
+export const symmyDemoBuyerVatAuthority = (now: DateTime.Utc, provider: ConfigProvider.ConfigProvider) =>
+  buyerVatImportAuthority(
+    SYMMY_DEMO_CUSTOMER_TENANT,
+    { issuerId: issuer, routeId: SYMMY_DEMO_CUSTOMERS_ROUTE, sourceNamespace: namespace },
+    now,
+  )
+    .parse(provider)
+    .pipe(Effect.match({ onFailure: () => 'unavailable' as const, onSuccess: ({ state }) => state }));
+
 /**
  * The source of the AKROS group memberships: the namespace reserved for ERP memberships (`erp-membership-v1:`), whose
  * orders the Symmy ledger issues, for the customers of `akros-erp`. Symmy's public membership body names a customer by
@@ -119,6 +133,8 @@ const erpMembershipDecisionScope = 'commerce.customer-context.erp-membership-dec
 const membershipRouteAttribution = 'symmy-demo-source-binding';
 const revision = 'v1';
 const recordType = 'CUSTOMER';
+const symmyWorker = 'integration.symmy.execute-symmy-job';
+const buyerVatWorkload = 'commerce.tax.symmy-buyer-vat-status';
 const sourceReader = 'commerce.customer-context.source-read';
 const sourceWriter = 'commerce.customer-context.source-write';
 const partyWriter = 'party.registry.source-write';
@@ -574,6 +590,7 @@ export const symmyDemoCustomerOperations = [
   // An organization's plan updates its business name after the Party create (`buildSymmyCustomerPlan`); without it the
   // route plans no organization row and every company customer is refused as `symmy_job_route_denied`.
   operation(partyModule, 'party.registry.update-party'),
+  operation('commerce.tax', 'commerce.tax.import-buyer-vat-status'),
 ];
 const customerReadOperations = [
   operation(commerceModule, 'commerce.customer-context.api.customer-profile-source-page'),
@@ -1230,91 +1247,93 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
       { key: sourceWriter, principalId: commerce.principalId },
       ...receiverIdentities.receivers,
     ];
-    const enrollCustomerWorkloadBindings = Effect.gen(function* enrollCustomerBindings() {
-      for (const { key, principalId } of grants) {
-        const workloadKey = yield* Schema.decodeUnknownEffect(WorkloadKeySchema)(key);
-        const [live] = yield* executor
-          .select()
-          .from(accessWorkloadBindings)
-          .where(
-            and(
-              eq(accessWorkloadBindings.tenantId, tenantId),
-              eq(accessWorkloadBindings.principalId, principalId),
-              eq(accessWorkloadBindings.workloadKey, workloadKey),
-              eq(accessWorkloadBindings.status, 'active'),
-            ),
-          );
-        const ids = stageWorkloadBindingIds(tenantId, principalId, key);
-        const bindingId = AccessWorkloadBindingIdSchema.make(live?.bindingId ?? ids.bindingId);
-        const bindingIncarnation = AccessWorkloadBindingIdSchema.make(ids.bindingIncarnation);
-        const companyIds = stageWorkloadCompanyIds(tenantId, bindingId, legalEntityId);
-        const activeCompanies = yield* executor
-          .select({ legalEntityId: accessWorkloadCompanyBindings.legalEntityId })
-          .from(accessWorkloadCompanyBindings)
-          .where(
-            and(
-              eq(accessWorkloadCompanyBindings.tenantId, tenantId),
-              eq(accessWorkloadCompanyBindings.workloadBindingId, bindingId),
-              eq(accessWorkloadCompanyBindings.status, 'active'),
-            ),
-          );
-        const createCompanyBinding = yield* symmyDemoCompanyBindingNeedsCreate(activeCompanies);
-        if (mode === 'apply') {
-          if (live === undefined) {
-            yield* writeWorkloadBindings(database, scope, {
-              bindings: [
-                {
-                  bindingId,
-                  createdAt: yield* DateTime.nowAsDate,
-                  incarnation: bindingIncarnation,
-                  principalId: yield* Schema.decodeUnknownEffect(PrincipalIdSchema)(principalId),
-                  tenantId,
-                  workloadKey,
-                },
-              ],
-            });
+    const enrollCustomerWorkloadBindings = Effect.fn('SymmyDemo.enrollCustomerBindings')(
+      function* enrollCustomerBindings(bindingsToEnroll: readonly (typeof grants)[number][]) {
+        for (const { key, principalId } of bindingsToEnroll) {
+          const workloadKey = yield* Schema.decodeUnknownEffect(WorkloadKeySchema)(key);
+          const [live] = yield* executor
+            .select()
+            .from(accessWorkloadBindings)
+            .where(
+              and(
+                eq(accessWorkloadBindings.tenantId, tenantId),
+                eq(accessWorkloadBindings.principalId, principalId),
+                eq(accessWorkloadBindings.workloadKey, workloadKey),
+                eq(accessWorkloadBindings.status, 'active'),
+              ),
+            );
+          const ids = stageWorkloadBindingIds(tenantId, principalId, key);
+          const bindingId = AccessWorkloadBindingIdSchema.make(live?.bindingId ?? ids.bindingId);
+          const bindingIncarnation = AccessWorkloadBindingIdSchema.make(ids.bindingIncarnation);
+          const companyIds = stageWorkloadCompanyIds(tenantId, bindingId, legalEntityId);
+          const activeCompanies = yield* executor
+            .select({ legalEntityId: accessWorkloadCompanyBindings.legalEntityId })
+            .from(accessWorkloadCompanyBindings)
+            .where(
+              and(
+                eq(accessWorkloadCompanyBindings.tenantId, tenantId),
+                eq(accessWorkloadCompanyBindings.workloadBindingId, bindingId),
+                eq(accessWorkloadCompanyBindings.status, 'active'),
+              ),
+            );
+          const createCompanyBinding = yield* symmyDemoCompanyBindingNeedsCreate(activeCompanies);
+          if (mode === 'apply') {
+            if (live === undefined) {
+              yield* writeWorkloadBindings(database, scope, {
+                bindings: [
+                  {
+                    bindingId,
+                    createdAt: yield* DateTime.nowAsDate,
+                    incarnation: bindingIncarnation,
+                    principalId: yield* Schema.decodeUnknownEffect(PrincipalIdSchema)(principalId),
+                    tenantId,
+                    workloadKey,
+                  },
+                ],
+              });
+            }
+            if (createCompanyBinding) {
+              yield* writeWorkloadCompanyBindings(database, scope, {
+                bindings: [
+                  {
+                    companyBindingId: AccessWorkloadCompanyBindingIdSchema.make(companyIds.companyBindingId),
+                    createdAt: yield* DateTime.nowAsDate,
+                    incarnation: AccessWorkloadCompanyBindingIdSchema.make(companyIds.companyIncarnation),
+                    legalEntityId,
+                    tenantId,
+                    workloadBindingId: bindingId,
+                  },
+                ],
+              });
+            }
           }
-          if (createCompanyBinding) {
-            yield* writeWorkloadCompanyBindings(database, scope, {
-              bindings: [
-                {
-                  companyBindingId: AccessWorkloadCompanyBindingIdSchema.make(companyIds.companyBindingId),
-                  createdAt: yield* DateTime.nowAsDate,
-                  incarnation: AccessWorkloadCompanyBindingIdSchema.make(companyIds.companyIncarnation),
-                  legalEntityId,
-                  tenantId,
-                  workloadBindingId: bindingId,
-                },
-              ],
-            });
+          const bindings = yield* executor
+            .select()
+            .from(accessWorkloadCompanyBindings)
+            .innerJoin(
+              accessWorkloadBindings,
+              and(
+                eq(accessWorkloadBindings.tenantId, accessWorkloadCompanyBindings.tenantId),
+                eq(accessWorkloadBindings.bindingId, accessWorkloadCompanyBindings.workloadBindingId),
+                eq(accessWorkloadBindings.status, 'active'),
+              ),
+            )
+            .where(
+              and(
+                eq(accessWorkloadCompanyBindings.tenantId, tenantId),
+                eq(accessWorkloadCompanyBindings.workloadBindingId, bindingId),
+                eq(accessWorkloadCompanyBindings.legalEntityId, legalEntityId),
+                eq(accessWorkloadCompanyBindings.status, 'active'),
+              ),
+            );
+          if (bindings.length !== 1) {
+            return yield* fail(`No active AKROS company registration for ${key}; revoked policy is never revived`);
           }
         }
-        const bindings = yield* executor
-          .select()
-          .from(accessWorkloadCompanyBindings)
-          .innerJoin(
-            accessWorkloadBindings,
-            and(
-              eq(accessWorkloadBindings.tenantId, accessWorkloadCompanyBindings.tenantId),
-              eq(accessWorkloadBindings.bindingId, accessWorkloadCompanyBindings.workloadBindingId),
-              eq(accessWorkloadBindings.status, 'active'),
-            ),
-          )
-          .where(
-            and(
-              eq(accessWorkloadCompanyBindings.tenantId, tenantId),
-              eq(accessWorkloadCompanyBindings.workloadBindingId, bindingId),
-              eq(accessWorkloadCompanyBindings.legalEntityId, legalEntityId),
-              eq(accessWorkloadCompanyBindings.status, 'active'),
-            ),
-          );
-        if (bindings.length !== 1) {
-          return yield* fail(`No active AKROS company registration for ${key}; revoked policy is never revived`);
-        }
-      }
-      return yield* Effect.void;
-    });
-    yield* enrollCustomerWorkloadBindings;
+        return yield* Effect.void;
+      },
+    );
+    yield* enrollCustomerWorkloadBindings(grants);
     const sourceSyncPolicyLock = `${tenantId}:${legalEntityId}:source-sync-processing-policy`;
     const ownerSourcesLock = `${tenantId}:symmy-demo-customer-authority`;
     const sourceSyncPolicy = yield* buildSymmySourceSyncProcessingPolicy(identities);
@@ -1556,6 +1575,10 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
           : undefined;
       yield* sql.withTransaction(
         Effect.gen(function* initializeRoute() {
+          if (request.routeKey === 'customersBatch') {
+            const lock = `integration.symmy.executor-workloads:${tenantId}`;
+            yield* sql`select pg_advisory_xact_lock(hashtextextended(${lock},0))`;
+          }
           yield* sql`select pg_advisory_xact_lock(hashtextextended(
           ${symmyRouteEnrollmentLockKey(request)},0))`;
           const peers = yield* sql`select route_id from symmy_integration.job_routes
@@ -1657,6 +1680,30 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
               fail(`Existing ${request.routeKey} enrollment differs; no route or epoch was replaced`),
             ),
           );
+          if (request.routeKey === 'customersBatch') {
+            const workers = yield* executor.transaction((transaction) =>
+              selectWorkloadExecutors(transaction, {
+                enrollmentMode: 'system',
+                executorJobKey: symmyWorker,
+                legalEntityId,
+                tenantId,
+                workloadKey: symmyWorker,
+              }),
+            );
+            const [worker] = workers;
+            if (worker === undefined || workers.length !== 1) {
+              return yield* fail('Buyer VAT requires exactly one active Symmy job executor');
+            }
+            const revoked = yield* sql`select 1 from core.access_workload_bindings b
+              left join core.access_workload_company_bindings c
+                on c.tenant_id=b.tenant_id and c.workload_binding_id=b.binding_id and c.legal_entity_id=${legalEntityId}
+              where b.tenant_id=${tenantId} and b.principal_id=${worker.principalId} and b.workload_key=${buyerVatWorkload}
+                and (b.status<>'active' or c.status<>'active') limit 1`;
+            if (revoked.length > 0) {
+              return yield* fail('Buyer VAT executor enrollment was revoked; bootstrap cannot restore it');
+            }
+            yield* enrollCustomerWorkloadBindings([{ key: buyerVatWorkload, principalId: worker.principalId }]);
+          }
           return yield* Effect.void;
         }),
       );

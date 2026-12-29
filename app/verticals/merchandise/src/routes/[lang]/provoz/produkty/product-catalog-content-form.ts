@@ -56,7 +56,7 @@ const contentForm = FormReact.make(
     .addField('additionalCategories', Schema.Array(CategoryTrailSchema))
     .addField('brand', Schema.String)
     // No value keeps the product's own category; null is no category picked.
-    .addField('category', Schema.OptionFromUndefinedOr(Schema.OptionFromNullOr(CategoryTrailSchema)))
+    .addField('category', CategoryTrailSchema.pipe(Schema.OptionFromNullOr, Schema.OptionFromUndefinedOr))
     .addField(
       Field.makeArrayField(
         'documents',

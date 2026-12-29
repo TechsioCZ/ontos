@@ -27,7 +27,7 @@ import {
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { RegisteredGatewayRouteScope } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
-import { Config, Data, DateTime, Effect, Option, Schema } from 'effect';
+import { Config, ConfigProvider, Context, Data, DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import {
   sourceProcessingEligibilityOperation,
@@ -117,10 +117,20 @@ import type { SourceProcessingAuthorizationRepositoryService } from '../persiste
 import type { ProfileTarget } from '../services/source-profile-subject.ts';
 import { isProfileTarget, readProfileSubject } from '../services/source-profile-subject.ts';
 
-const configuredContexts = Config.schema(
+const decodeContexts = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Array(SourceProcessingContextSchema).check(Schema.isMaxLength(4096))),
-  'ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS',
-).pipe(Config.withDefault([]));
+);
+// Only a missing key or a whole unresolved deployment variable names no contexts. Decode all supplied JSON as-is.
+const UNRESOLVED_REFERENCE = /^\$\{[a-zA-Z_]\w*\}$/u;
+const contextDocument = Config.String('ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS').pipe(Config.withDefault('[]'));
+const configuredContexts = Effect.gen(function* readContextDocument() {
+  // Effect's default environment provider drops literal empty strings. Preserve them for this Read alone.
+  const provider =
+    Context.getOrUndefined(yield* Effect.context(), ConfigProvider.ConfigProvider) ??
+    ConfigProvider.fromEnv({ preserveEmptyStrings: true });
+  const value = yield* contextDocument.parse(provider);
+  return yield* decodeContexts(UNRESOLVED_REFERENCE.test(value.trim()) ? '[]' : value);
+});
 
 const commerceCustomerContextAppId = 'commerce-customer-context';
 
@@ -1015,7 +1025,7 @@ const resolveStandingUse = Effect.fn('Privacy.resolveStandingUse')(function* sta
     receiptRef: authorization.applicability.receiptRef,
     scope: sourceProcessingApplicabilityScope(template),
     status: 'CURRENT' as const,
-    validUntil: DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(evaluatedAt), applicabilityReceiptLifetime)),
+    validUntil: DateTime.makeUnsafe(evaluatedAt).pipe(DateTime.add(applicabilityReceiptLifetime), DateTime.formatIso),
   };
   return {
     admittedAs,
@@ -1702,7 +1712,7 @@ const readStandingProof = Effect.fn('Privacy.readStandingProof')(function* readP
     .pipe(
       Effect.as(true),
       Effect.catchTag('PrivacyOperationPersistenceError', (cause) =>
-        cause.code === 'privacy_operation_conflict' ? Effect.succeed(false) : Effect.fail(unavailable(cause)),
+        cause.code === 'privacy_operation_conflict' ? Effect.succeed(false) : cause.pipe(unavailable, Effect.fail),
       ),
     );
   return { person: { answer, hash } };
@@ -1780,7 +1790,7 @@ const verifySourcePersonTarget = Effect.fn('Privacy.verifySourcePersonTarget')(f
       privacyEvidenceCall.sourcePersonPartyOwner,
       Effect.map(() => true),
       Effect.catchTag('PrivacyOperationPersistenceError', (cause) =>
-        cause.code === 'privacy_operation_conflict' ? Effect.succeed(false) : Effect.fail(unavailable(cause)),
+        cause.code === 'privacy_operation_conflict' ? Effect.succeed(false) : cause.pipe(unavailable, Effect.fail),
       ),
     );
   }
@@ -1812,7 +1822,7 @@ const verifySourcePersonTarget = Effect.fn('Privacy.verifySourcePersonTarget')(f
         privacyEvidenceCall.sourcePersonPartyOwner,
         Effect.as(true),
         Effect.catchTag('PrivacyOperationPersistenceError', (cause) =>
-          cause.code === 'privacy_operation_conflict' ? Effect.succeed(false) : Effect.fail(unavailable(cause)),
+          cause.code === 'privacy_operation_conflict' ? Effect.succeed(false) : cause.pipe(unavailable, Effect.fail),
         ),
       );
   }

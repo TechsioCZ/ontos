@@ -43,11 +43,12 @@ describe('Commerce Storefront API definition', () => {
       expect(annotations.audience).toStrictEqual({ actors: ['guest', 'portal'], channels: ['B2C'] });
       return;
     }
-    expect(annotations.audience.actors).toStrictEqual(
-      route.form === 'publicRead' || route.form === 'publicAction'
-        ? [isPortalRoute(operationId) ? 'portal' : 'guest']
-        : route.channels.map((channel) => (channel === 'B2C' ? 'retail' : 'b2b')),
-    );
+    const customers = route.channels.map((channel) => (channel === 'B2C' ? 'retail' : 'b2b'));
+    const guestBesideCustomers = route.form === 'guestOrCustomerRead' || route.form === 'guestOrCustomerAction';
+    const visitorAlone = route.form === 'publicRead' || route.form === 'publicAction';
+    const expected = guestBesideCustomers ? ['guest', ...customers] : customers;
+    const visitor = isPortalRoute(operationId) ? 'portal' : 'guest';
+    expect(annotations.audience.actors).toStrictEqual(visitorAlone ? [visitor] : expected);
   });
 
   // Demo divergence: the demo groups' Merchandise routes prove a named customer at the portal realm themselves
@@ -60,6 +61,7 @@ describe('Commerce Storefront API definition', () => {
       // Only a signed-in search (a Retail shopper's or a business buyer's question) asks Customer Context for a
       // discovery proof on an otherwise public read.
       const readsCustomer = form === 'customerRead' || discoveryQuestions.has(operationId);
+      const guestOrCustomer = form === 'guestOrCustomerRead' || form === 'guestOrCustomerAction';
       const sessionFailures = ['CUSTOMER_SESSION_EXPIRED', 'CUSTOMER_SESSION_INVALID'];
       const expectedSessions = () => {
         if (readsCustomer) {
@@ -70,18 +72,25 @@ describe('Commerce Storefront API definition', () => {
         }
         return operationId === 'customer-enrollments.start' ? ['CUSTOMER_SESSION_INVALID'] : [];
       };
-      if (!isPortalRoute(operationId)) {
-        expect(codes.filter((code) => code.startsWith('CUSTOMER_SESSION'))).toStrictEqual(expectedSessions());
-      }
-      expect(codes.includes('PROFILE_RECONCILIATION_REQUIRED')).toBe(readsCustomer);
-      if (form === 'customerAction' || form === 'publicAction') {
-        expect(codes.includes('ACTION_AUTHENTICATION_REQUIRED')).toBe(form === 'customerAction');
-        expect(
-          codes.filter((code) => code === 'OWNER_SERVICE_TIMEOUT' || code === 'CUSTOMER_DATA_UNAVAILABLE'),
-        ).toStrictEqual([]);
+      if (guestOrCustomer) {
+        // The Guest-or-customer form answers both: the customer's refusals and a visitor's, with a change's own codes.
+        expect(codes.some((code) => code.startsWith('ACTION_'))).toBe(form === 'guestOrCustomerAction');
+        expect(codes.includes('CUSTOMER_SESSION_REQUIRED')).toBe(false);
       } else {
-        expect(codes.filter((code) => code.startsWith('ACTION_'))).toStrictEqual([]);
+        if (!isPortalRoute(operationId)) {
+          expect(codes.filter((code) => code.startsWith('CUSTOMER_SESSION'))).toStrictEqual(expectedSessions());
+        }
+        if (form === 'customerAction' || form === 'publicAction') {
+          expect(codes.includes('ACTION_AUTHENTICATION_REQUIRED')).toBe(form === 'customerAction');
+          expect(
+            codes.filter((code) => code === 'OWNER_SERVICE_TIMEOUT' || code === 'CUSTOMER_DATA_UNAVAILABLE'),
+          ).toStrictEqual([]);
+        } else {
+          expect(codes.filter((code) => code.startsWith('ACTION_'))).toStrictEqual([]);
+        }
       }
+      // Every customer read passes an owner's policy refusal on, which is the profile needing reconciliation.
+      expect(codes.includes('PROFILE_RECONCILIATION_REQUIRED')).toBe(readsCustomer || guestOrCustomer);
     },
   );
 });

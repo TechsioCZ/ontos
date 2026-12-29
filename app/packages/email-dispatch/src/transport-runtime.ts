@@ -23,7 +23,7 @@ export const EmailEnvironmentSchema = Schema.Struct({
   OBCHODNI_FIRMA_EMAIL_FROM: Schema.optional(Schema.String),
   /** The company the AKROS storefront sells for; with AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL its orders get e-mails. */
   ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID: Schema.optional(legalEntityId),
-  ONTOS_EMAIL_DISPATCH_SECRET: Schema.optional(Schema.RedactedFromValue(Schema.String)),
+  ONTOS_EMAIL_DISPATCH_SECRET: Schema.String.pipe(Schema.RedactedFromValue, Schema.optional),
   ONTOS_EMAIL_FROM: Schema.optional(Schema.String),
   ONTOS_PUBLIC_URL: Schema.optional(Schema.String),
   SIAMPARK_AGENDA_EMAIL_FROM: Schema.optional(Schema.String),

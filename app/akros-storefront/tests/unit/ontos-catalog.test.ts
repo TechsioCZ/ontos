@@ -466,6 +466,68 @@ describe("OntOS source-of-truth boundary", () => {
     );
     expect(projected.categories.categories[0].imageSrc).toBe(`/obrazky/${p.id}/${asset}`);
   });
+  it("uses the reached tier, not a synthetic base at the ERP minimum, for the first valid order", () => {
+    const p = live();
+    const row = {
+      ...p.variantRecords[0],
+      grossPriceMinor: 110,
+      minimumQuantity: 30,
+      orderQuantityMode: "MINIMUM_MULTIPLE",
+      sourceOrderMultiple: 20,
+    };
+    const [item] = project({
+      products: [
+        {
+          ...p,
+          variantRecords: [row],
+          variantSummary: { ...p.variantSummary, minGrossPriceMinor: 110, minNetPriceMinor: 91 },
+        },
+      ],
+    }).catalog.products;
+    expect(item.detail.variants[0]).toMatchObject({
+      minimumQuantity: 40,
+      priceTiers: [{ minimumQuantity: 20, priceExcludingVatMinor: 91, priceMinor: 110 }],
+      quantityStep: 20,
+    });
+    expect(summary(item).priceExcludingVatMinor).toBe(91);
+  });
+  it("shows the AKROS buyer's actual unit in suggestions and no price for a wholly backordered listing", () => {
+    const p = { ...card(), variantSummary: { ...card().variantSummary, minNetPriceMinor: 100 } };
+    const [available, unavailable] = project({
+      products: [
+        p,
+        {
+          ...p,
+          availability: "OUT_OF_STOCK",
+          id: "other",
+          slug: "other",
+          variantSummary: { ...p.variantSummary, stockOnHand: 0 },
+        },
+      ],
+    }).catalog.products;
+    expect(toRemoteSuggestion(available, "term", cs, undefined, "B2B")).toMatchObject({
+      priceExcludesVat: true,
+      priceIsFrom: true,
+      priceMinor: 100,
+    });
+    expect(toRemoteSuggestion(available, "term", cs, undefined, "B2C")).toMatchObject({
+      priceIsFrom: true,
+      priceMinor: 121,
+    });
+    expect(toRemoteSuggestion(unavailable, "term", cs, undefined, "B2C")).toMatchObject({
+      onOrder: true,
+      priceMinor: 0,
+      stockLabel: "Na objednání",
+    });
+    const [single] = project({
+      products: [{ ...p, searchMatch: { kind: "single", variant: offer() } }],
+    }).catalog.products;
+    expect(toRemoteSuggestion(single, "x", cs, single.searchMatch, "B2B")).toMatchObject({
+      priceExcludesVat: true,
+      priceIsFrom: false,
+      priceMinor: 207,
+    });
+  });
   it("keeps tier net/gross values and filters inactive variants", () => {
     const p = live();
     expect(

@@ -99,7 +99,7 @@ cockroachRole('invalid', { createRole: 1 });
         );
         const result = spawnSync(
           path.join(workspaceRoot, compilerRelativePath),
-          ['tsrs@7.1.0-beta.tsrs3', '-p', path.join(fixture, configFilename), '--pretty', 'false'],
+          ['tsrs@7.1.0', '-p', path.join(fixture, configFilename), '--pretty', 'false'],
           { encoding: 'utf-8' },
         );
         expect(result.error).toBeUndefined();

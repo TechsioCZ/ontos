@@ -61,7 +61,7 @@ const membershipSourceProfileRoutine = defineScopedRoutine({
   ],
   resultSchema: Schema.Struct({
     outcome: Schema.String,
-    payload: Schema.toEncoded(Schema.OptionFromNullOr(ReactivationProfileFactsSchema)),
+    payload: ReactivationProfileFactsSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   }),
   routineKey: 'customer-group.source-profile',
   schema: 'commerce_customer_context',
@@ -77,7 +77,7 @@ const MembershipSourceRoutineRowSchema = Schema.Struct({
     'TARGET_INELIGIBLE',
     'TARGET_NOT_FOUND',
   ]),
-  result: Schema.toEncoded(Schema.OptionFromNullOr(Schema.Record(Schema.String, Schema.Unknown))),
+  result: Schema.Record(Schema.String, Schema.Unknown).pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 });
 
 const applyMembershipSourceRoutine = defineScopedRoutine({
@@ -128,7 +128,7 @@ const readMembershipSourceReceiptRoutine = defineScopedRoutine({
   ],
   resultSchema: Schema.Struct({
     outcome: Schema.Literals(['FOUND', 'SOURCE_AUTHORITY_DENIED', 'TARGET_NOT_FOUND']),
-    result: Schema.toEncoded(Schema.OptionFromNullOr(Schema.Record(Schema.String, Schema.Unknown))),
+    result: Schema.Record(Schema.String, Schema.Unknown).pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   }),
   routineKey: 'customer-group.read-membership-source-receipt',
   schema: 'commerce_customer_context',
@@ -419,7 +419,7 @@ export const customerGroupMembershipSourceServiceFactory: ReadServiceFactory<
             Effect.as(Option.none<CustomerGroupMembershipSourceRejected>()),
             Effect.catchIf(
               (error) => error.code === 'SOURCE_AUTHORITY_DENIED' || error.code === 'TARGET_INELIGIBLE',
-              (error) => Effect.succeed(Option.some(error)),
+              (error) => error.pipe(Option.some, Effect.succeed),
             ),
           );
           if (Option.isSome(refusal)) {
@@ -440,7 +440,7 @@ export const customerGroupMembershipSourceServiceFactory: ReadServiceFactory<
           ].join('|');
           nativePayload = {
             ...payload,
-            _eligibilityProof: Hex.encode(hmac(sha256, utf8ToBytes(Redacted.value(key)), utf8ToBytes(decision))),
+            _eligibilityProof: Hex.encode(hmac(sha256, key.pipe(Redacted.value, utf8ToBytes), utf8ToBytes(decision))),
             _sourceAdmission: admittedBy,
           };
         } else {

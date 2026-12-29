@@ -12,7 +12,7 @@ import { ASIDE, proveAppRuntime } from './prove-app-runtime.mts';
 const RUNTIME_PATHS = path.join(import.meta.dirname, 'app-runtime-paths.txt');
 const EXCLUDED_PACKAGES = path.join(import.meta.dirname, 'app-runtime-excluded-packages.txt');
 const LEFT_OUT = [
-  'oxlint@1.94.0',
+  'oxlint@1.99.0',
   'workerd@1.20261113.1',
   '@bleedingdev+modern-js-code-tools@3.11.3-ultramodern.17_patch_hash=abc',
 ];
@@ -21,10 +21,10 @@ const MANIFEST = 'package.json';
 const STORE = 'app/node_modules/.pnpm';
 const KEPT = [
   // UltraModern's app-tools extensions and renderer depend on the type checkers (2519f53a10), so they ship.
-  '@effect+tsgo@0.73.2',
-  '@effect+tsgo-linux-x64@0.73.2',
-  'tsrs@7.1.0-beta.tsrs3',
-  '@tsrs+linux-x64@7.1.0-beta.tsrs3',
+  '@effect+tsgo@0.80.0',
+  '@effect+tsgo-linux-x64@0.80.0',
+  'tsrs@7.1.0',
+  '@tsrs+linux-x64@7.1.0',
   '@effect+platform-node@4.1.4_effect@4.1.4',
   'oxc-resolver@11.24.2',
   'typescript@7.0.2',
@@ -582,7 +582,7 @@ it.live('packs while the tools are absent, but publishes only after all unit imp
     const failed = yield* proveAppRuntime(root, true).pipe(Effect.flip);
     expect(failed.message).toContain('runtime tree is not complete');
     expect(yield* fs.exists(path.join(build, RELEASE))).toBe(false);
-    expect(yield* fs.exists(path.join(build, STORE, 'oxlint@1.94.0'))).toBe(true);
+    expect(yield* fs.exists(path.join(build, STORE, 'oxlint@1.99.0'))).toBe(true);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

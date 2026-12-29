@@ -13,7 +13,7 @@ const compositionRevision = 'c'.repeat(64);
 /** One local server answering every request with `answer`; returns its origin. */
 const localServer = (answer: (request: HttpServerRequest.HttpServerRequest) => HttpServerResponse.HttpServerResponse) =>
   Effect.gen(function* startLocalServer() {
-    const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('http').createServer(), {
+    const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('node:http').createServer(), {
       host: '127.0.0.1',
       port: 0,
     });

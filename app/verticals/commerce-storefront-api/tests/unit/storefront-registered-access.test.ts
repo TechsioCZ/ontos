@@ -267,6 +267,26 @@ describe('Storefront access allowlisted by registration (ADR-0039)', () => {
     }),
   );
 
+  it.live('forwards declared B2B company details to the realm', () =>
+    Effect.gen(function* companyEnrollment() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+      const answer = yield* wire.send({
+        ...enrollment,
+        body: {
+          ...enrollment.body,
+          company: { dic: 'CZ12345678', ico: '12345678', name: 'AKROS Test s.r.o.' },
+        },
+        headers: { 'idempotency-key': 'register-b2b-1', origin: STOREFRONT_ORIGIN },
+      });
+      expect(answer.status).toBe(201);
+      const sent = ownerCalled(wire.calls, '/api/portal-auth/enrollment/start');
+      expect(sent[0]?.body).toMatchObject({
+        company: { dic: 'CZ12345678', ico: '12345678', name: 'AKROS Test s.r.o.' },
+        journey: 'RETAIL_SELF_ENROLLMENT',
+      });
+    }),
+  );
+
   it.live('answers an expired portal session of an existing account as CUSTOMER_SESSION_INVALID, not an outage', () =>
     Effect.gen(function* expiredSession() {
       const wire = yield* makeWire(
@@ -389,10 +409,39 @@ describe('Storefront access allowlisted by registration (ADR-0039)', () => {
             })
           : owners(request);
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, reading);
-      const answer = yield* wire.send({ channel: 'B2C', method: 'GET', path: `/customer-enrollments/${attemptId}` });
+      const answer = yield* wire.send({
+        channel: 'B2C',
+        headers: { 'ontos-customer-session': 'commerce-portal.session_token=signed; storefront-cart=c-1' },
+        method: 'GET',
+        path: `/customer-enrollments/${attemptId}`,
+      });
       expect([answer.status, answer.headers['cache-control']]).toStrictEqual([200, 'no-store']);
       expect(decodeJson(answer.text)).toStrictEqual({ attemptId, revision: 3, state: 'COMPLETE' });
-      expect(ownerCalled(wire.calls, `/api/portal-auth/enrollment/${attemptId}`)).toHaveLength(1);
+      const sent = ownerCalled(wire.calls, `/api/portal-auth/enrollment/${attemptId}`);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.headers?.['cookie']).toBe('commerce-portal.session_token=signed');
+    }),
+  );
+
+  it.live('keeps enrollment ownership private when the shopper has no portal session', () =>
+    Effect.gen(function* anonymousEnrollment() {
+      const path = `/api/portal-auth/enrollment/${attemptId}`;
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, (request) =>
+        request.pathname.endsWith(path)
+          ? realmProblem('CommercePortalAuthEnrollmentNotFoundProblem', 404, 'attempt_not_found')
+          : owners(request),
+      );
+      const answer = yield* wire.send({
+        channel: 'B2C',
+        headers: { 'ontos-customer-session': 'storefront-cart=c-1' },
+        method: 'GET',
+        path: `/customer-enrollments/${attemptId}`,
+      });
+      expect(answer.status).toBe(404);
+      expect(decodeJson(answer.text)).toMatchObject({ code: 'CUSTOMER_ENROLLMENT_NOT_FOUND' });
+      const sent = ownerCalled(wire.calls, path);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.headers?.['cookie']).toBeUndefined();
     }),
   );
 

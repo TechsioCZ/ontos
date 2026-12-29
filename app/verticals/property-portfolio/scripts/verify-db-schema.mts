@@ -66,6 +66,6 @@ const main = Effect.scoped(
 );
 export const databaseVerification = Layer.effectDiscard(main).pipe(Layer.provide(Reactivity.layer));
 if (import.meta.main) {
-  const result = await Effect.runPromiseExit(Effect.scoped(Layer.build(databaseVerification)));
+  const result = await databaseVerification.pipe(Layer.build, Effect.scoped, Effect.runPromiseExit);
   process.exitCode = Exit.isFailure(result) ? 1 : process.exitCode;
 }

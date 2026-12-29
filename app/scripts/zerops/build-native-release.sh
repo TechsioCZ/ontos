@@ -5,7 +5,7 @@ set -eu
 test "$(node -p 'process.platform + "/" + process.arch')" = linux/x64
 test -f /etc/alpine-release
 apk add --no-cache git bash curl tar unzip zstd
-npm install --global pnpm@12.21.0
+npm install --global pnpm@12.31.0
 # UltraModern deliberately clears GIT_* before checking release identity. Give every child the
 # same real index, without sharing the runner's index, hooks, config or credentials.
 git init --quiet --template= --object-format=sha1 .

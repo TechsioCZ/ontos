@@ -10,10 +10,24 @@ export const normalizeCatalogSearchTerm = (value: string) =>
 const formatCatalogParametersForSearch = (parameters: CatalogParameter[]) =>
   parameters.map(({ label, unit, value }) => `${label} ${value} ${unit}`).join(" ");
 
+const technicalText = (value: string) =>
+  normalizeCatalogSearchTerm(value)
+    .replaceAll(/(?<digit>\d)\s*[x×]\s*(?=\d)/gu, "$<digit>x")
+    .replaceAll(/\b(?<standard>din|iso|csn)\s+(?=\d)/gu, "$<standard>");
+
 export const matchesProductVariantSearch = (
-  variant: Pick<CatalogProductVariant, "sku" | "label" | "parameters">,
+  variant: Pick<CatalogProductVariant, "sku" | "label" | "parameters" | "description">,
   normalizedQuery: string,
-) =>
-  normalizeCatalogSearchTerm(
-    `${variant.sku} ${variant.label} ${formatCatalogParametersForSearch(variant.parameters)}`,
-  ).includes(normalizedQuery);
+) => {
+  const text = [
+    variant.sku,
+    variant.label,
+    variant.description ?? "",
+    formatCatalogParametersForSearch(variant.parameters),
+  ]
+    .map(technicalText)
+    .join(" ");
+  return technicalText(normalizedQuery)
+    .split(/\s+/u)
+    .every((word) => text.includes(word));
+};

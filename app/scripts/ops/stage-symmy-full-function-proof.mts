@@ -503,16 +503,14 @@ export interface EffectExpectation {
 }
 export const assertAcceptedEffects = <Input,>(body: Input, expected: EffectExpectation, boundary: ProofBoundary) =>
   Result.gen(function* assertAcceptedEffectsProgram() {
-    if (
-      !(
-        Number.isInteger(expected.itemsAtLeast) &&
-        expected.itemsAtLeast > 0 &&
-        Number.isInteger(expected.effectsAtLeast) &&
-        expected.effectsAtLeast > 0 &&
-        Object.keys(expected.owners).length > 0 &&
-        Object.values(expected.owners).every((count) => Number.isInteger(count) && count > 0)
-      )
-    ) {
+    if (!(
+      Number.isInteger(expected.itemsAtLeast) &&
+      expected.itemsAtLeast > 0 &&
+      Number.isInteger(expected.effectsAtLeast) &&
+      expected.effectsAtLeast > 0 &&
+      Object.keys(expected.owners).length > 0 &&
+      Object.values(expected.owners).every((count) => Number.isInteger(count) && count > 0)
+    )) {
       return yield* Result.fail(new SymmyProofFailure(boundary, failureCodes.inputContract, undefined, undefined));
     }
     const result = yield* decode(ItemsSchema, body, boundary);
@@ -528,13 +526,11 @@ export const assertAcceptedEffects = <Input,>(body: Input, expected: EffectExpec
       return yield* Result.fail(new SymmyProofFailure(boundary, failureCodes.effectCount, undefined, diagnostic));
     }
     for (const effect of effects) {
-      if (
-        !(
-          effect.status === 'accepted_change' ||
-          effect.status === 'accepted_no_change' ||
-          effect.status === 'duplicate'
-        )
-      ) {
+      if (!(
+        effect.status === 'accepted_change' ||
+        effect.status === 'accepted_no_change' ||
+        effect.status === 'duplicate'
+      )) {
         return yield* Result.fail(new SymmyProofFailure(boundary, failureCodes.effectOutcome, undefined, diagnostic));
       }
     }
@@ -651,19 +647,17 @@ export const assertCurrentListPrice = <Input,>(
   Result.gen(function* assertCurrentListPriceProgram() {
     const stored = yield* decode(CurrentPriceSchema, value, proofBoundaries.listPriceReadback);
     const identity = stored.definition.identityKey;
-    if (
-      !(
-        isDeepStrictEqual(identity.catalogSelection, { productRef: proof.productRef, variantRef: proof.variantRef }) &&
-        identity.priceGroupSelector.priceGroupRef.resourceId === priceGroupRef.resourceId &&
-        identity.commercialScope.channelId === input.commercialScope.channelId &&
-        identity.commercialScope.marketId === input.commercialScope.marketId &&
-        decimalEqual(identity.unitBasis.quantity, '1') &&
-        isDeepStrictEqual(identity.unitBasis.unitRef, input.unitRef) &&
-        decimalEqual(stored.definition.revision.monetaryAmount.amount, proof.listAmount) &&
-        stored.definition.revision.monetaryAmount.currencyCode === input.currencyCode &&
-        stored.definition.revision.effectiveFrom === startsAt
-      )
-    ) {
+    if (!(
+      isDeepStrictEqual(identity.catalogSelection, { productRef: proof.productRef, variantRef: proof.variantRef }) &&
+      identity.priceGroupSelector.priceGroupRef.resourceId === priceGroupRef.resourceId &&
+      identity.commercialScope.channelId === input.commercialScope.channelId &&
+      identity.commercialScope.marketId === input.commercialScope.marketId &&
+      decimalEqual(identity.unitBasis.quantity, '1') &&
+      isDeepStrictEqual(identity.unitBasis.unitRef, input.unitRef) &&
+      decimalEqual(stored.definition.revision.monetaryAmount.amount, proof.listAmount) &&
+      stored.definition.revision.monetaryAmount.currencyCode === input.currencyCode &&
+      stored.definition.revision.effectiveFrom === startsAt
+    )) {
       return yield* Result.fail(
         new SymmyProofFailure(proofBoundaries.listPriceReadback, failureCodes.readback, undefined, undefined),
       );
@@ -678,17 +672,15 @@ const PRICE_EFFECTS = {
 const checkedOrigin = (origin: string) =>
   Result.gen(function* checkedOriginProgram() {
     const url = URL.parse(origin);
-    if (
-      !(
-        url !== null &&
-        url.protocol === 'https:' &&
-        url.username === '' &&
-        url.password === '' &&
-        url.pathname === '/' &&
-        url.search === '' &&
-        url.hash === ''
-      )
-    ) {
+    if (!(
+      url !== null &&
+      url.protocol === 'https:' &&
+      url.username === '' &&
+      url.password === '' &&
+      url.pathname === '/' &&
+      url.search === '' &&
+      url.hash === ''
+    )) {
       return yield* Result.fail(
         new SymmyProofFailure(proofBoundaries.configuration, failureCodes.inputContract, undefined, undefined),
       );
@@ -698,16 +690,14 @@ const checkedOrigin = (origin: string) =>
 const checkedPath = (path: string, origin: URL, boundary: ProofBoundary) =>
   Result.gen(function* checkedPathProgram() {
     const url = URL.parse(path, origin);
-    if (
-      !(
-        url !== null &&
-        path.startsWith(`${PREFIX}/`) &&
-        url.origin === origin.origin &&
-        url.hash === '' &&
-        url.pathname.startsWith(`${PREFIX}/`) &&
-        !url.pathname.includes('//')
-      )
-    ) {
+    if (!(
+      url !== null &&
+      path.startsWith(`${PREFIX}/`) &&
+      url.origin === origin.origin &&
+      url.hash === '' &&
+      url.pathname.startsWith(`${PREFIX}/`) &&
+      !url.pathname.includes('//')
+    )) {
       return yield* Result.fail(new SymmyProofFailure(boundary, failureCodes.unsafePath, undefined, undefined));
     }
     return url;
@@ -788,17 +778,15 @@ const proofRequestUrl = (
         return yield* Result.fail(new SymmyProofFailure(boundary, failureCodes.unsafePath, undefined, undefined));
       }
       if (authenticationKind === 'operator') {
-        if (
-          !(
-            (method === 'GET' && [OPERATOR_SESSION_PATH, OPERATOR_COMPOSITION_PATH].includes(path)) ||
-            (method === 'POST' && path === OPERATOR_GATEWAY_PATH)
-          )
-        ) {
+        if (!(
+          (method === 'GET' && [OPERATOR_SESSION_PATH, OPERATOR_COMPOSITION_PATH].includes(path)) ||
+          (method === 'POST' && path === OPERATOR_GATEWAY_PATH)
+        )) {
           return yield* Result.fail(new SymmyProofFailure(boundary, failureCodes.unsafePath, undefined, undefined));
         }
-      } else if (
-        !(method === 'POST' && /^\/shell-super-app-api\/module-api\/[^?#]+\/reads\/[A-Za-z0-9._-]+$/u.test(path))
-      ) {
+      } else if (!(
+        method === 'POST' && /^\/shell-super-app-api\/module-api\/[^?#]+\/reads\/[A-Za-z0-9._-]+$/u.test(path)
+      )) {
         return yield* Result.fail(new SymmyProofFailure(boundary, failureCodes.unsafePath, undefined, undefined));
       }
     }
@@ -889,18 +877,16 @@ export const createSymmyProofClient = Effect.fn('SymmyProofClient')(function* cr
   const origin = yield* Effect.fromResult(checkedOrigin(config.origin));
   const budget = config.timeoutMs ?? 600_000;
   const pollMs = config.pollMs ?? 1000;
-  if (
-    !(
-      Number.isInteger(budget) &&
-      budget >= 1000 &&
-      budget <= 900_000 &&
-      Number.isInteger(pollMs) &&
-      pollMs >= 10 &&
-      pollMs <= 10_000 &&
-      Redacted.isRedacted(config.apiKey) &&
-      Redacted.value(config.apiKey).trim().length > 0
-    )
-  ) {
+  if (!(
+    Number.isInteger(budget) &&
+    budget >= 1000 &&
+    budget <= 900_000 &&
+    Number.isInteger(pollMs) &&
+    pollMs >= 10 &&
+    pollMs <= 10_000 &&
+    Redacted.isRedacted(config.apiKey) &&
+    Redacted.value(config.apiKey).trim().length > 0
+  )) {
     return yield* new SymmyProofFailure(proofBoundaries.configuration, failureCodes.inputContract);
   }
   const deadline = (yield* Clock.currentTimeMillis) + budget;
@@ -1014,12 +1000,10 @@ export const createSymmyProofClient = Effect.fn('SymmyProofClient')(function* cr
         boundary,
       ),
     );
-    if (
-      !(
-        session.identity.tenantId === config.input.unitRef.tenantId &&
-        session.identity.legalEntityId === (config.legalEntityId ?? STAGE_LEGAL_ENTITY)
-      )
-    ) {
+    if (!(
+      session.identity.tenantId === config.input.unitRef.tenantId &&
+      session.identity.legalEntityId === (config.legalEntityId ?? STAGE_LEGAL_ENTITY)
+    )) {
       return yield* new SymmyProofFailure(boundary, failureCodes.readAuthScope);
     }
     const compositionResponse = yield* request(OPERATOR_COMPOSITION_PATH, 'GET', undefined, undefined, boundary, {
@@ -1064,13 +1048,11 @@ export const createSymmyProofClient = Effect.fn('SymmyProofClient')(function* cr
           boundary,
         ),
       );
-      if (
-        !(
-          gateway.compositionRevision === compositionRevision &&
-          gateway.apiBaseUrl.startsWith('/shell-super-app-api/module-api/') &&
-          !/[?#\\]|\/\.\.?\/|%/u.test(gateway.apiBaseUrl)
-        )
-      ) {
+      if (!(
+        gateway.compositionRevision === compositionRevision &&
+        gateway.apiBaseUrl.startsWith('/shell-super-app-api/module-api/') &&
+        !/[?#\\]|\/\.\.?\/|%/u.test(gateway.apiBaseUrl)
+      )) {
         return yield* new SymmyProofFailure(boundary, failureCodes.readAuthScope);
       }
       const result = yield* request(
@@ -1289,13 +1271,11 @@ export const proveSymmyProductStockList = Effect.fn('proveSymmyProductStockList'
         proofBoundaries.stockImport,
       ),
     );
-    if (
-      !(
-        stockKeys.items.length === 1 &&
-        stockKeys.items[0]?.itemKey === proof.names.variant &&
-        stockKeys.items[0]?.locationKey === input.locationKey
-      )
-    ) {
+    if (!(
+      stockKeys.items.length === 1 &&
+      stockKeys.items[0]?.itemKey === proof.names.variant &&
+      stockKeys.items[0]?.locationKey === input.locationKey
+    )) {
       return yield* new SymmyProofFailure(proofBoundaries.stockImport, failureCodes.readback, undefined, undefined);
     }
     // The Price Group owner requires creation in the future; do not reuse the product timestamp after a slow job.
@@ -1403,20 +1383,18 @@ export const proveSymmyProductStockList = Effect.fn('proveSymmyProductStockList'
     );
     yield* Effect.fromResult(assertReplayIdentity(original, replay, proofBoundaries.listPriceImport));
     const after = yield* findList(proofBoundaries.listPriceReadback);
-    if (
-      !(
-        after.prices !== undefined &&
-        after.prices.count === 1 &&
-        after.prices.prices.length === 1 &&
-        isDeepStrictEqual(after.priceGroupRef, readback.priceGroupRef) &&
-        isDeepStrictEqual(
-          yield* Effect.fromResult(
-            decode(CurrentPriceSchema, after.prices.prices[0]?.price, proofBoundaries.listPriceReadback),
-          ),
-          stored,
-        )
+    if (!(
+      after.prices !== undefined &&
+      after.prices.count === 1 &&
+      after.prices.prices.length === 1 &&
+      isDeepStrictEqual(after.priceGroupRef, readback.priceGroupRef) &&
+      isDeepStrictEqual(
+        yield* Effect.fromResult(
+          decode(CurrentPriceSchema, after.prices.prices[0]?.price, proofBoundaries.listPriceReadback),
+        ),
+        stored,
       )
-    ) {
+    )) {
       return yield* new SymmyProofFailure(
         proofBoundaries.listPriceReadback,
         failureCodes.readback,
@@ -1640,17 +1618,15 @@ export const proveCustomers = Effect.fn('proveCustomers')(function* proveCustome
           new SymmyProofFailure(proofBoundaries.customerReadback, failureCodes.readback, undefined, undefined),
         );
       }
-      if (
-        !(
-          item.party.partyType === kind &&
-          item.partyRef.tenantId === config.input.unitRef.tenantId &&
-          item.profile.profileRef.kind === (kind === 'PERSON' ? 'RETAIL' : 'COUNTERPARTY') &&
-          (kind === 'ORGANIZATION'
-            ? Option.contains(item.party.businessName, proof.names.organization)
-            : Option.contains(item.party.firstName, proof.names.prefix) &&
-              Option.contains(item.party.lastName, 'Acceptance'))
-        )
-      ) {
+      if (!(
+        item.party.partyType === kind &&
+        item.partyRef.tenantId === config.input.unitRef.tenantId &&
+        item.profile.profileRef.kind === (kind === 'PERSON' ? 'RETAIL' : 'COUNTERPARTY') &&
+        (kind === 'ORGANIZATION'
+          ? Option.contains(item.party.businessName, proof.names.organization)
+          : Option.contains(item.party.firstName, proof.names.prefix) &&
+            Option.contains(item.party.lastName, 'Acceptance'))
+      )) {
         return yield* Result.fail(
           new SymmyProofFailure(proofBoundaries.customerReadback, failureCodes.readback, undefined, undefined),
         );
@@ -1870,19 +1846,17 @@ export const assertNativeApplied = <Input,>(
   Result.gen(function* assertNativeAppliedProgram() {
     const result = yield* decode(SymmyDemoCatalogBatchResponseSchema, body, boundary);
     const [item] = result.items;
-    if (
-      !(
-        result.ownerModuleId === 'demo.merchandise' &&
-        result.tenantId === expected.tenantId &&
-        result.legalEntityId === expected.legalEntityId &&
-        result.items.length === 1 &&
-        item !== undefined &&
-        item.index === 0 &&
-        item.outcome === 'APPLIED' &&
-        item.revision === result.revision &&
-        result.revision > expected.previousRevision
-      )
-    ) {
+    if (!(
+      result.ownerModuleId === 'demo.merchandise' &&
+      result.tenantId === expected.tenantId &&
+      result.legalEntityId === expected.legalEntityId &&
+      result.items.length === 1 &&
+      item !== undefined &&
+      item.index === 0 &&
+      item.outcome === 'APPLIED' &&
+      item.revision === result.revision &&
+      result.revision > expected.previousRevision
+    )) {
       return yield* Result.fail(new SymmyProofFailure(boundary, failureCodes.readback, undefined, undefined));
     }
     return { item, revision: result.revision };
@@ -1919,18 +1893,16 @@ const assertNativeCatalogProjection = (
         new SymmyProofFailure(proofBoundaries.productReadback, failureCodes.readback, undefined, undefined),
       );
     }
-    if (
-      !(
-        stored.id === productId &&
-        stored.name === names.product &&
-        stored.sku === names.variant &&
-        stored.currentPriceMinor === 12_345 &&
-        stored.active &&
-        stored.published &&
-        stored.categoryId === categoryId &&
-        state.revision >= mediaRevision
-      )
-    ) {
+    if (!(
+      stored.id === productId &&
+      stored.name === names.product &&
+      stored.sku === names.variant &&
+      stored.currentPriceMinor === 12_345 &&
+      stored.active &&
+      stored.published &&
+      stored.categoryId === categoryId &&
+      state.revision >= mediaRevision
+    )) {
       return yield* Result.fail(
         new SymmyProofFailure(proofBoundaries.productReadback, failureCodes.readback, undefined, undefined),
       );
@@ -2045,13 +2017,11 @@ export const proveNativeCatalog = Effect.fn('proveNativeCatalog')(function* prov
       proofBoundaries.imageImport,
     ),
   );
-  if (
-    !(
-      media.item.entityId === product.item.entityId &&
-      media.item.image !== undefined &&
-      /^media:[0-9a-f-]{36}$/u.test(media.item.image)
-    )
-  ) {
+  if (!(
+    media.item.entityId === product.item.entityId &&
+    media.item.image !== undefined &&
+    /^media:[0-9a-f-]{36}$/u.test(media.item.image)
+  )) {
     return yield* new SymmyProofFailure(proofBoundaries.imageImport, failureCodes.readback, undefined, undefined);
   }
   const state = yield* Effect.fromResult(
@@ -2098,19 +2068,17 @@ export const proveOwnerStock = Effect.fn('proveOwnerStock')(function* proveOwner
     ),
   );
   const [item] = page.items;
-  if (
-    !(
-      page.items.length === 1 &&
-      item !== undefined &&
-      item.outcome === 'ON_HAND' &&
-      isDeepStrictEqual(item.variantRef, context.variantRef) &&
-      page.backend.backendId === source.issuer.backendId &&
-      page.backend.kind === source.issuer.backendKind &&
-      item.positions.length === 1 &&
-      decimalEqual(item.total.amount, context.stockAmount) &&
-      isDeepStrictEqual(item.stockItem.unitRef, config.input.unitRef)
-    )
-  ) {
+  if (!(
+    page.items.length === 1 &&
+    item !== undefined &&
+    item.outcome === 'ON_HAND' &&
+    isDeepStrictEqual(item.variantRef, context.variantRef) &&
+    page.backend.backendId === source.issuer.backendId &&
+    page.backend.kind === source.issuer.backendKind &&
+    item.positions.length === 1 &&
+    decimalEqual(item.total.amount, context.stockAmount) &&
+    isDeepStrictEqual(item.stockItem.unitRef, config.input.unitRef)
+  )) {
     return yield* new SymmyProofFailure(proofBoundaries.stockReadback, failureCodes.readback, undefined, undefined);
   }
   const [position] = item.positions;
@@ -2134,18 +2102,16 @@ export const proveOwnerStock = Effect.fn('proveOwnerStock')(function* proveOwner
   }
   const { evidence } = answer;
   const { sourceEvidence } = evidence;
-  if (
-    !(
-      evidence.position.lifecycle === 'CURRENT' &&
-      isDeepStrictEqual(evidence.position.ref, position.positionRef) &&
-      isDeepStrictEqual(evidence.binding.catalogSelection, {
-        productRef: context.productRef,
-        variantRef: context.variantRef,
-      }) &&
-      isDeepStrictEqual(evidence.position.scope.stockLocationRef, position.stockLocation.ref) &&
-      isDeepStrictEqual(evidence.position.scope.stockItemRef, item.stockItem.stockItemRef)
-    )
-  ) {
+  if (!(
+    evidence.position.lifecycle === 'CURRENT' &&
+    isDeepStrictEqual(evidence.position.ref, position.positionRef) &&
+    isDeepStrictEqual(evidence.binding.catalogSelection, {
+      productRef: context.productRef,
+      variantRef: context.variantRef,
+    }) &&
+    isDeepStrictEqual(evidence.position.scope.stockLocationRef, position.stockLocation.ref) &&
+    isDeepStrictEqual(evidence.position.scope.stockItemRef, item.stockItem.stockItemRef)
+  )) {
     return yield* new SymmyProofFailure(proofBoundaries.stockReadback, failureCodes.readback, undefined, undefined);
   }
   if (
@@ -2217,18 +2183,16 @@ export const proveOwnerAddresses = Effect.fn('proveOwnerAddresses')(function* pr
     }
     const { addresses } = current;
     const [address] = addresses;
-    if (
-      !(
-        addresses.length === 1 &&
-        address !== undefined &&
-        address.label === context.address.label &&
-        address.lifecycle === 'ACTIVE' &&
-        address.origin.kind === 'COMMERCE_ONLY' &&
-        isDeepStrictEqual(address.origin.postalAddress, context.address.postalAddress) &&
-        isDeepStrictEqual(address.purposes.toSorted(), [...context.address.purposes].toSorted()) &&
-        isDeepStrictEqual(address.profile.profileRef, customer.profileRef)
-      )
-    ) {
+    if (!(
+      addresses.length === 1 &&
+      address !== undefined &&
+      address.label === context.address.label &&
+      address.lifecycle === 'ACTIVE' &&
+      address.origin.kind === 'COMMERCE_ONLY' &&
+      isDeepStrictEqual(address.origin.postalAddress, context.address.postalAddress) &&
+      isDeepStrictEqual(address.purposes.toSorted(), [...context.address.purposes].toSorted()) &&
+      isDeepStrictEqual(address.profile.profileRef, customer.profileRef)
+    )) {
       return yield* new SymmyProofFailure(proofBoundaries.addressReadback, failureCodes.readback, undefined, undefined);
     }
   }
@@ -2300,14 +2264,12 @@ const proveOwnerGroups = Effect.fn('proveOwnerGroups')(function* proveOwnerGroup
         ),
       );
       const [membership] = response.items;
-      if (
-        !(
-          response.items.length === 1 &&
-          membership !== undefined &&
-          membership.state === 'VALID' &&
-          isDeepStrictEqual(membership.profile.profileRef, customer.profileRef)
-        )
-      ) {
+      if (!(
+        response.items.length === 1 &&
+        membership !== undefined &&
+        membership.state === 'VALID' &&
+        isDeepStrictEqual(membership.profile.profileRef, customer.profileRef)
+      )) {
         return yield* new SymmyProofFailure(proofBoundaries.groupReadback, failureCodes.readback, undefined, undefined);
       }
       const { group: stored } = yield* Effect.fromResult(
@@ -2321,13 +2283,11 @@ const proveOwnerGroups = Effect.fn('proveOwnerGroups')(function* proveOwnerGroup
           proofBoundaries.groupReadback,
         ),
       );
-      if (
-        !(
-          stored.businessCode === context.names.group &&
-          stored.currentDefinition.name === context.names.group &&
-          stored.currentState === 'ACTIVE'
-        )
-      ) {
+      if (!(
+        stored.businessCode === context.names.group &&
+        stored.currentDefinition.name === context.names.group &&
+        stored.currentState === 'ACTIVE'
+      )) {
         return yield* new SymmyProofFailure(proofBoundaries.groupReadback, failureCodes.readback, undefined, undefined);
       }
       identities.push({
@@ -2611,12 +2571,10 @@ export const proveSymmyFullFunction = Effect.fn('proveSymmyFullFunction')(functi
         run: Effect.fn('run')(function* runProgram() {
           const result = yield* proveNativeCatalog(config, client, makeSymmyProofNames());
           const line = yield* Effect.fromResult(symmyNativeResultLine(result));
-          if (
-            !(
-              !line.includes(Redacted.value(config.apiKey)) &&
-              (config.operatorCookie === undefined || !line.includes(Redacted.value(config.operatorCookie)))
-            )
-          ) {
+          if (!(
+            !line.includes(Redacted.value(config.apiKey)) &&
+            (config.operatorCookie === undefined || !line.includes(Redacted.value(config.operatorCookie)))
+          )) {
             return yield* new SymmyProofFailure(
               proofBoundaries.imageReadback,
               failureCodes.readback,
@@ -2792,15 +2750,13 @@ export const parseSymmyOperatorCookieJar = (
       ) {
         continue;
       }
-      if (
-        !(
-          (secure === 'TRUE' || secure === 'FALSE') &&
-          /^[!#$%&'*+.^_`|~\dA-Za-z-]+$/u.test(name) &&
-          value.length > 0 &&
-          !value.includes(';') &&
-          value.split('').every((character) => character > ' ' && character !== '\u007F')
-        )
-      ) {
+      if (!(
+        (secure === 'TRUE' || secure === 'FALSE') &&
+        /^[!#$%&'*+.^_`|~\dA-Za-z-]+$/u.test(name) &&
+        value.length > 0 &&
+        !value.includes(';') &&
+        value.split('').every((character) => character > ' ' && character !== '\u007F')
+      )) {
         return yield* Result.fail(
           new SymmyProofFailure(proofBoundaries.configuration, failureCodes.inputContract, undefined, undefined),
         );

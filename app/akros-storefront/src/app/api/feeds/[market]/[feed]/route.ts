@@ -2,6 +2,8 @@ import "server-only";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { Schema } from "effect";
 import { FeedAccessSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
+import { inChannel } from "@/ontos/channel";
+import { getBrandId } from "@/brand/market-policy";
 import { getConfig } from "@/ontos/config";
 import { storefrontRead } from "@/ontos/gateway";
 import type { FeedName, FeedBody } from "@/feeds/feed-cache";
@@ -89,34 +91,35 @@ const contextOf = (origin: string, market: FeedMarket): FeedContext => {
 export const GET = async (
   request: Request,
   { params }: { params: Promise<{ feed: string; market: string }> },
-) => {
-  const { feed, market: segment } = await params;
-  const t = localeDictionary(isLocaleSegment(segment) ? segment : undefined);
-  try {
-    if (!isLocaleSegment(segment) || !isFeedName(feed)) {
-      throw new RequestError(404, t.server.market.unknown);
+) =>
+  await inChannel("B2C", async () => {
+    const { feed, market: segment } = await params;
+    const t = localeDictionary(isLocaleSegment(segment) ? segment : undefined);
+    try {
+      if (!isLocaleSegment(segment) || !isFeedName(feed)) {
+        throw new RequestError(404, t.server.market.unknown);
+      }
+      const resolution = await resolveActiveStorefrontMarket(segment);
+      if (resolution.kind === "unknown") {
+        throw new RequestError(404, t.server.market.unknown);
+      }
+      if (resolution.kind !== "live") {
+        throw new RequestError(409, t.server.market.unavailable);
+      }
+      const { currency, locale, marketId } = resolution.market;
+      if (!(await allowed(request, feed, marketId))) {
+        throw new RequestError(404, t.server.market.unknown);
+      }
+      const market: FeedMarket =
+        marketId === undefined ? { currency, locale } : { currency, locale, marketId };
+      const origin = getBrandId() === "akros" ? "https://akros.cz" : requestOrigin(request);
+      const feeds = marketFeeds(`${origin} ${locale} ${marketId ?? ""} ${currency}`, () =>
+        buildMarketFeeds(market, contextOf(origin, market)),
+      );
+      return respond(request, feeds.bodies[feed]);
+    } catch (error) {
+      return problem(error, t.server.outage.catalog);
     }
-    const resolution = await resolveActiveStorefrontMarket(segment);
-    if (resolution.kind === "unknown") {
-      throw new RequestError(404, t.server.market.unknown);
-    }
-    if (resolution.kind !== "live") {
-      throw new RequestError(409, t.server.market.unavailable);
-    }
-    const { currency, locale, marketId } = resolution.market;
-    if (!(await allowed(request, feed, marketId))) {
-      throw new RequestError(404, t.server.market.unknown);
-    }
-    const market: FeedMarket =
-      marketId === undefined ? { currency, locale } : { currency, locale, marketId };
-    const origin = requestOrigin(request);
-    const feeds = marketFeeds(`${origin} ${locale} ${marketId ?? ""} ${currency}`, () =>
-      buildMarketFeeds(market, contextOf(origin, market)),
-    );
-    return respond(request, feeds.bodies[feed]);
-  } catch (error) {
-    return problem(error, t.server.outage.catalog);
-  }
-};
+  });
 
 export const HEAD = GET;

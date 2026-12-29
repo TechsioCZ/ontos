@@ -1,6 +1,14 @@
+import {
+  isStockQuantity,
+  MAX_QUANTITY,
+} from "@app/merchandise-storefront-contracts/order-quantity";
 import { Schema } from "effect";
 import type { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
-import { goodsGrossMinor, lineGrossMinor } from "@app/merchandise/domain/order-totals";
+import {
+  goodsGrossMinor,
+  lineGrossMinor,
+  orderLineNetMinor,
+} from "@app/merchandise/domain/order-totals";
 
 /** Requested cut, pending Catalog, Pricing and Inventory confirmation. */
 export const CartCutRequestSchema = Schema.Struct({
@@ -13,13 +21,20 @@ export const CartDealerDiscountSchema = Schema.Struct({
   bps: Schema.Int.check(Schema.isBetween({ maximum: 9999, minimum: 1 })),
 });
 
+export const CartPriceGroupStampSchema = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
+
 export interface CartItemSnapshot {
   dealerDiscount?: typeof CartDealerDiscountSchema.Type;
   imageAlt: string;
   imageSrc: string;
+  lengthMm?: number;
   minimumQuantity: number;
   name: string;
+  /** Current Merchandise measurement only, not the legacy display weight index. */
+  parcelWeightGrams?: number;
   priceExcludingVatMinor?: number;
+  /** Prior quote comparison only; never a source of pricing or discount authority. */
+  priceGroupStamp?: string;
   priceMinor: number;
   productId: string;
   /** The quantity break the server quote charges the line at, when it is cheaper than the base price. */
@@ -80,12 +95,20 @@ const getQuantityScale = (item: CartItemSnapshot) =>
     getDecimalPlaces(item.stockCount),
   );
 
-export const getMaximumOrderQuantity = (item: CartItemSnapshot): number => {
+/** Physical stock is an availability split, not an order ceiling, for ERP-fulfilled goods. */
+export const stockSplit = ({ quantity, stockCount }: Pick<CartLine, "quantity" | "stockCount">) => {
+  const available = Math.min(quantity, Math.max(stockCount, 0));
+  return { available, backordered: Math.round((quantity - available) * 1_000_000) / 1_000_000 };
+};
+
+export const getMaximumOrderQuantity = (item: CartItemSnapshot, backorders = false): number => {
   const scale = getQuantityScale(item);
   const step = Math.round((item.quantityStep ?? item.minimumQuantity) * scale);
   // Quantities have at most six decimal places. Remove binary multiplication noise
   // before counting complete steps (e.g. 0.29 * 100 is just below 29).
-  const stock = Math.round(item.stockCount * scale);
+  const stock = Math.round(
+    (backorders ? MAX_QUANTITY : Math.min(MAX_QUANTITY, item.stockCount)) * scale,
+  );
   const minimum = Math.round(item.minimumQuantity * scale);
 
   if (step <= 0 || stock < minimum) {
@@ -105,13 +128,20 @@ const roundUpToStep = (item: CartItemSnapshot, quantity: number) => {
 };
 
 /** Only explicit loose-unit edits round up. Reorders must never add more than requested. */
-export const typedOrderQuantity = (item: CartItemSnapshot, requested: number) => {
+export const typedOrderQuantity = (
+  item: CartItemSnapshot,
+  requested: number,
+  backorders = false,
+) => {
   const wholePieces =
     item.unit.trim().toLowerCase() === "ks" &&
     Number.isInteger(item.quantityStep ?? item.minimumQuantity);
-  const maximum = getMaximumOrderQuantity(item);
+  const maximum = getMaximumOrderQuantity(item, backorders);
   const valid =
-    Number.isFinite(requested) && requested > 0 && (!wholePieces || Number.isInteger(requested));
+    isStockQuantity(requested) &&
+    requested > 0 &&
+    (!backorders || requested <= maximum) &&
+    (!wholePieces || Number.isInteger(requested));
   return valid && maximum > 0
     ? Math.min(maximum, roundUpToStep(item, Math.max(item.minimumQuantity, requested)))
     : undefined;
@@ -122,7 +152,11 @@ export const getPackagePurchaseQuantity = (item: CartItemSnapshot, packageQuanti
   packageQuantity <= item.minimumQuantity ? packageQuantity : roundUpToStep(item, packageQuantity);
 
 /** Whole boxes must also satisfy the sales-unit increment, including fractional units. */
-export const getPackageQuantityConstraints = (item: CartItemSnapshot, packageQuantity: number) => {
+export const getPackageQuantityConstraints = (
+  item: CartItemSnapshot,
+  packageQuantity: number,
+  backorders = false,
+) => {
   const scale = Math.max(getQuantityScale(item), 10 ** getDecimalPlaces(packageQuantity));
   const increment = Math.round((item.quantityStep ?? item.minimumQuantity) * scale);
   const pack = Math.round(packageQuantity * scale);
@@ -136,7 +170,7 @@ export const getPackageQuantityConstraints = (item: CartItemSnapshot, packageQua
   }
   const step = increment / divisor;
   const minimumUnits = Math.round(item.minimumQuantity * scale);
-  const maximumUnits = Math.round(getMaximumOrderQuantity(item) * scale);
+  const maximumUnits = Math.round(getMaximumOrderQuantity(item, backorders) * scale);
   return {
     max: Math.floor(maximumUnits / pack / step) * step,
     min: Math.max(1, Math.ceil(minimumUnits / pack / step)) * step,
@@ -144,7 +178,11 @@ export const getPackageQuantityConstraints = (item: CartItemSnapshot, packageQua
   };
 };
 
-export const normalizeOrderQuantity = (item: CartItemSnapshot, quantity: number): number => {
+export const normalizeOrderQuantity = (
+  item: CartItemSnapshot,
+  quantity: number,
+  backorders = false,
+): number => {
   if (!Number.isFinite(quantity) || quantity <= 0) {
     return 0;
   }
@@ -152,7 +190,7 @@ export const normalizeOrderQuantity = (item: CartItemSnapshot, quantity: number)
   const scale = getQuantityScale(item);
   const step = Math.round((item.quantityStep ?? item.minimumQuantity) * scale);
   const requested = Math.round(quantity * scale);
-  const maximum = Math.round(getMaximumOrderQuantity(item) * scale);
+  const maximum = Math.round(getMaximumOrderQuantity(item, backorders) * scale);
   if (step <= 0 || maximum <= 0) {
     return 0;
   }
@@ -187,7 +225,7 @@ interface CartBatchNotice {
 }
 
 // Batch additions use current catalog snapshots and never reduce existing contents.
-export const addCartItems = (state: CartState, items: CartLine[]) => {
+export const addCartItems = (state: CartState, items: CartLine[], backorders = false) => {
   const lines = [...state.lines];
   const added = new Set<string>();
   const notices: CartBatchNotice[] = [];
@@ -210,7 +248,7 @@ export const addCartItems = (state: CartState, items: CartLine[]) => {
       continue;
     }
     const target = Math.round((previous + item.quantity) * 1_000_000) / 1_000_000;
-    const normalized = normalizeOrderQuantity(item, target);
+    const normalized = normalizeOrderQuantity(item, target, backorders);
     const quantity = normalized <= target ? Math.max(previous, normalized) : previous;
     const increment = Math.round((quantity - previous) * 1_000_000) / 1_000_000;
     if (increment > 0) {
@@ -235,7 +273,11 @@ export const addCartItems = (state: CartState, items: CartLine[]) => {
   return { addedLines: added.size, cart: { ...state, lines }, notices };
 };
 
-export const cartReducer = (state: CartState, action: CartAction): CartState => {
+export const cartReducer = (
+  state: CartState,
+  action: CartAction,
+  backorders = false,
+): CartState => {
   if (action.type === "revalidate") {
     return action.cart;
   }
@@ -243,7 +285,7 @@ export const cartReducer = (state: CartState, action: CartAction): CartState => 
     return createEmptyCart();
   }
   if (action.type === "reorder") {
-    return addCartItems(state, action.items).cart;
+    return addCartItems(state, action.items, backorders).cart;
   }
 
   if (action.type === "remove") {
@@ -262,10 +304,6 @@ export const cartReducer = (state: CartState, action: CartAction): CartState => 
   if (currentLine?.cut !== undefined) {
     return state;
   }
-  if (!currentLine && action.type !== "add") {
-    return state;
-  }
-
   const item = action.type === "add" ? (currentLine ?? action.item) : currentLine;
   if (!item) {
     return state;
@@ -273,6 +311,7 @@ export const cartReducer = (state: CartState, action: CartAction): CartState => 
   const nextQuantity = normalizeOrderQuantity(
     item,
     action.type === "add" ? (currentLine?.quantity ?? 0) + action.quantity : action.quantity,
+    backorders,
   );
 
   if (nextQuantity === 0) {
@@ -326,6 +365,12 @@ const pricedLine = (line: CartLine) =>
 export const getLineTotal = (line: CartLine): number | null => {
   const priced = pricedLine(line);
   return priced === null ? null : lineGrossMinor(priced, "NET_FIRST");
+};
+
+/** Same net (including quantity-level discount rounding) as the owner's order. */
+export const getLineNet = (line: CartLine): number | null => {
+  const priced = pricedLine(line);
+  return priced === null ? null : orderLineNetMinor(priced);
 };
 
 /** The goods' gross: the lines' nets plus VAT once per rate, as the owner computes the order. */

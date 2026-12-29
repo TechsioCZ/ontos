@@ -1,6 +1,7 @@
 import { Effect, Layer } from 'effect';
 
 import { paymentDeferredOwnerPortsLive } from '../../api/payment-production-layers.ts';
+import { CommitmentOutcomePort, unavailableCommitmentOutcome } from '../../src/ports/commitment-outcome-port.ts';
 import { GatewayBindingPort } from '../../src/ports/gateway-binding-port.ts';
 import type { PaymentGatewayBindingEvidence } from '../../src/ports/gateway-binding-port.ts';
 import { ownerEvidenceUnavailable } from '../../src/ports/owner-evidence-unavailable.ts';
@@ -27,4 +28,5 @@ export const paymentUnavailableOwnerPortsLive = Layer.mergeAll(
   paymentDeferredOwnerPortsLive,
   Layer.succeed(GatewayBindingPort, unavailableGatewayBindingForTransaction),
   Layer.succeed(PaymentTermEvidencePort, unavailablePaymentTermEvidence),
+  Layer.succeed(CommitmentOutcomePort, unavailableCommitmentOutcome),
 );

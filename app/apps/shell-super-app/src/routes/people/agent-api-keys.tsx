@@ -377,11 +377,11 @@ const ManagedKeyRow = ({
         {item.start !== null && <code className="text-fg-secondary text-xs">{item.start}…</code>}
       </div>
       <p className="text-fg-secondary text-xs">
-        {t(`${copyKey}.created`, { date: formatDateTime(DateTime.formatIso(item.createdAt)) })}
+        {t(`${copyKey}.created`, { date: item.createdAt.pipe(DateTime.formatIso, formatDateTime) })}
         {' · '}
         {item.expiresAt === null
           ? t(`${copyKey}.noExpiry`)
-          : t(`${copyKey}.expires`, { date: formatDateTime(DateTime.formatIso(item.expiresAt)) })}
+          : t(`${copyKey}.expires`, { date: item.expiresAt.pipe(DateTime.formatIso, formatDateTime) })}
       </p>
       <div className="flex flex-wrap gap-100">
         {item.bindingStatus === 'active' && (

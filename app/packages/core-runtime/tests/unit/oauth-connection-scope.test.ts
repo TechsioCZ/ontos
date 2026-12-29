@@ -118,7 +118,7 @@ it.effect('connection scope policy denies writes with connection_scope reason', 
     );
     expect(Exit.isFailure(exit)).toBe(true);
     if (Exit.isFailure(exit)) {
-      const error = Option.getOrUndefined(Exit.findErrorOption(exit));
+      const error = exit.pipe(Exit.findErrorOption, Option.getOrUndefined);
       expect(error?.reasonCode).toBe(CONNECTION_SCOPE_REASON_CODE);
     }
   }),

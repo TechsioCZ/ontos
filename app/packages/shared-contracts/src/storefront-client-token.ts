@@ -13,7 +13,7 @@ import { problemDetailsContentType, problemDetailsFields } from './problem-detai
 export const StorefrontClientTokenRequestSchema = Schema.Struct({
   client_id: Schema.optionalKey(Schema.String),
   /** Declared only to refuse it: the secret travels in the `Authorization` header. */
-  client_secret: Schema.optionalKey(Schema.Redacted(Schema.String)),
+  client_secret: Schema.String.pipe(Schema.Redacted, Schema.optionalKey),
   grant_type: Schema.optionalKey(Schema.String),
   legal_entity_id: Schema.optionalKey(Schema.String),
   scope: Schema.optionalKey(Schema.String),
@@ -65,7 +65,7 @@ export const storefrontClientTokenProblems = [
 export const StorefrontClientTokenApiGroup = HttpApiGroup.make('storefrontClientToken').add(
   HttpApiEndpoint.post('issueStorefrontClientToken', '/auth/oauth2/token', {
     error: storefrontClientTokenProblems,
-    headers: Schema.Struct({ authorization: Schema.optionalKey(Schema.Redacted(Schema.String)) }),
+    headers: Schema.Struct({ authorization: Schema.String.pipe(Schema.Redacted, Schema.optionalKey) }),
     payload: StorefrontClientTokenRequestSchema,
     success: StorefrontClientTokenResponseSchema,
   }),

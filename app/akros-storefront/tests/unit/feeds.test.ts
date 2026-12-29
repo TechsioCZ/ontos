@@ -195,10 +195,11 @@ const variantRecords = [
   { availability: "IN_STOCK", id: "v2", name: "M8 x 20", sku: "933A2M8", stockOnHand: 5 },
   {
     availability: "OUT_OF_STOCK",
-    grossPriceMinor: 254,
+    grossPriceMinor: 100,
     id: "v3",
+    minimumQuantity: 100,
     name: "M10 x 20",
-    priceMinor: 210,
+    priceMinor: 83,
     sku: "933A2M10",
     stockOnHand: 0,
   },
@@ -297,7 +298,14 @@ const merchandiseRecords = (catalog: CatalogRead) => {
   if (catalog.fields === "full") {
     // The owner answers two products per page here; a real page is cut by the variant budget instead.
     const all = [
-      { ...grouped, variantRecords },
+      {
+        ...grouped,
+        variantRecords: [
+          ...variantRecords,
+          { ...variantRecords[0], active: false, id: "removed" },
+          { ...variantRecords[0], id: "hidden", published: false },
+        ],
+      },
       standalone,
       ...Array.from({ length: extraGroups }, (_, index) => extraProduct(index)),
     ];
@@ -433,14 +441,14 @@ describe("feed route", () => {
     const items = records(streamed, "SHOPITEM");
     expect(items.map((item) => item.ITEM_ID).toSorted()).toEqual(offers);
     expect(items.find((item) => item.ITEM_ID === "v1")).toMatchObject({
-      IMGURL: "https://shop.test/akros/products/product-02.jpg",
+      IMGURL: "https://akros.cz/akros/products/product-02.jpg",
       PRICE_VAT: "1.21",
-      URL: "https://shop.test/cs/produkt/sroub-din-933-a2?variantDetail=v1",
+      URL: "https://akros.cz/cs/produkt/sroub-din-933-a2?variantDetail=v1",
     });
     const washer = items.find((item) => item.ITEM_ID === "p2");
     expect(washer).toMatchObject({
       PRICE_VAT: "12.10",
-      URL: "https://shop.test/cs/produkt/podlozka-m8",
+      URL: "https://akros.cz/cs/produkt/podlozka-m8",
     });
     expect(washer).not.toHaveProperty("IMGURL");
     const reads = catalogReads.filter((read) => read.feed === undefined).length;
@@ -464,6 +472,33 @@ describe("feed route", () => {
     // Every feed of the market came from the one walk.
     expect(catalogReads.filter((read) => read.feed === undefined)).toHaveLength(reads);
   });
+
+  it.each(["google.xml", "heureka.xml", "zbozi.xml"])(
+    "exports the anonymous minimum purchase and direct selection in %s",
+    async (feed) => {
+      const { inChannel } = await import("@/ontos/channel");
+      const google = feed === "google.xml";
+      const response = await inChannel("B2B", () => get("cs", feed));
+      const rows = records(await response.text(), google ? "item" : "SHOPITEM");
+      const id = google ? "G:ID" : "ITEM_ID";
+      expect(rows.map((row) => row[id]).toSorted()).toEqual(["p2", "v1", "v3"]);
+      const item = rows.find((row) => row[id] === "v3");
+      expect(item?.[google ? "G:LINK" : "URL"]).toBe(
+        "https://akros.cz/cs/produkt/sroub-din-933-a2?variantDetail=v3",
+      );
+      expect(item?.[google ? "G:PRICE" : "PRICE_VAT"]).toBe(google ? "100.00 CZK" : "100.00");
+      const delivery = feed === "heureka.xml" ? "" : "-1";
+      expect(item?.[google ? "G:AVAILABILITY" : "DELIVERY_DATE"]).toBe(
+        google ? "out_of_stock" : delivery,
+      );
+      const description = item?.[google ? "G:DESCRIPTION" : "DESCRIPTION"];
+      expect(description).toContain("933A2M10");
+      expect(description).toContain("1.00 CZK/ks");
+      expect(description).toContain("Minimální odběr: 100 ks");
+      expect(description).toContain("Na objednání");
+      expect(description).toContain("Nerezový & odolný");
+    },
+  );
 
   it("walks the catalogue page by page, reading on from each next offset, and lists every offer once", async () => {
     extraGroups = 7;

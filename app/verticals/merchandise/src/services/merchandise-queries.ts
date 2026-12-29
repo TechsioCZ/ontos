@@ -6,7 +6,8 @@ import { alias } from 'drizzle-orm/pg-core';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { flow } from 'effect/Function';
-import { MOVEMENT_PAGE_LIMIT } from '../../shared/apis/records.ts';
+import { MOVEMENT_PAGE_LIMIT, StoredOrderSchema } from '../../shared/apis/records.ts';
+import { notificationPayment, staffOrderOf } from './comgate-attempts.ts';
 import type {
   CategoryTrail,
   LedgerMovement,
@@ -22,6 +23,7 @@ import type {
   StorefrontCatalogQuerySchema,
   StorefrontOrderStatus,
   StorefrontPaymentOrder,
+  StorefrontPaymentOrderLookup,
 } from '@app/merchandise-storefront-contracts/storefront-records';
 import {
   CATEGORY_RESULT_LIMIT,
@@ -77,16 +79,21 @@ import {
   FormerSlugsSchema,
   formerSlugsOf,
   LocalizedNamesSchema,
+  LocalizedVariantNamesSchema,
   slugsOf,
 } from '@app/merchandise-storefront-contracts/localized-names';
 import { marketOfferPredicate, NO_CATALOG_MARKET } from './market-store.ts';
 import { categoryForestIssue } from '../../shared/domain/category-forest.ts';
+import { paymentAllowsErpExportSql } from './erp-export-payment.ts';
 import { ERP_IMPORT_OVERDUE_AFTER } from '../../shared/domain/erp-import-overdue.ts';
 import type { CatalogMarketScope, StoredMarket } from './market-store.ts';
+import { storefrontKindOf } from './product-storefront.ts';
 import { productInMarketCurrency, searchVariantOffer } from './market-pricing.ts';
 import {
+  attributeStorefrontSearch,
   DEFAULT_STOREFRONT_PAGE_SIZE,
   normalizeSearchText,
+  storefrontSearchWords,
   storefrontStatusOf,
   toStorefrontProduct,
 } from './storefront-catalog.ts';
@@ -157,30 +164,38 @@ type VariantSummaryEncoded = typeof VariantSummarySchema.Encoded;
  * order, `availabilityOf`, so partial packages of two variants never add up to one). `firstOrderableQuantity` is the
  * smallest first order among them, which the storefront names below one package („Skladem 6 ks, prodej po 10 ks“).
  */
-// firstOrderableQuantity in SQL: the variant's own minimum (1 when not stated) rounded up to its own package, as
-// checkout reads them (never the product's).
+// Keep the decimal calculation identical to firstOrderableQuantity, including independent ERP steps.
 const variantMinimumSql = sql`coalesce((v.document->>'minimumQuantity')::numeric, 1)`;
-const variantPackageSql = sql`(v.document->>'packageQuantity')::numeric`;
-const variantFirstOrderSql = sql`case when v.document->>'orderQuantityMode' = 'MINIMUM_MULTIPLE' then ${variantMinimumSql}
-  when ${variantPackageSql} > 0
-  then ceil(${variantMinimumSql} / ${variantPackageSql} - 0.000001) * ${variantPackageSql}
-  else ${variantMinimumSql} end`;
+const variantStepSql = sql`case when (v.document->>'sourceOrderMultiple')::numeric > 0
+  then (v.document->>'sourceOrderMultiple')::numeric
+  when v.document->>'orderQuantityMode' = 'MINIMUM_MULTIPLE' then ${variantMinimumSql}
+  else (v.document->>'packageQuantity')::numeric end`;
+const variantFirstOrderSql = sql`case when (${variantStepSql}) > 0
+  then ceil(${variantMinimumSql} / (${variantStepSql})) * (${variantStepSql}) else ${variantMinimumSql} end`;
 // The net the variant's first orderable quantity is charged (`netForQuantity`): the highest break it reaches, else its net.
 const variantFirstOrderNetSql = sql`coalesce((select t.price_excluding_vat_minor from ${priceTiers} t
     where t.tenant_id = v.tenant_id and t.legal_entity_id = v.legal_entity_id and t.product_id = v.product_id
       and t.variant_position = v.position and t.minimum_quantity <= ${variantFirstOrderSql}
     order by t.minimum_quantity desc limit 1), v.price_minor)`;
-const variantSummarySql = (scope: StoreScope) => sql<VariantSummaryEncoded>`(select json_build_object(
+// AKROS advertises the cheapest in-stock first order. Keep the actual offer for a wholly backordered
+// group (its card shows only the availability, but its detail and checkout still need the price).
+const variantSummarySql = (scope: StoreScope, preferStock: boolean) => {
+  const lowest = (amount: SQL) =>
+    preferStock
+      ? sql`coalesce(min(${amount}) filter (where v.stock_on_hand >= ${variantFirstOrderSql} and v.gross_price_minor > 0), min(${amount}))`
+      : sql`min(${amount})`;
+  return sql<VariantSummaryEncoded>`(select json_build_object(
     'count', count(*)::int,
     'firstOrderableQuantity', min(${variantFirstOrderSql}),
-    'minGrossPriceMinor', min(v.gross_price_minor),
-    'minNetPriceMinor', min(case when v.gross_price_minor > 0 then ${variantFirstOrderNetSql} end),
+    'minGrossPriceMinor', ${lowest(sql`v.gross_price_minor`)},
+    'minNetPriceMinor', ${lowest(sql`case when v.gross_price_minor > 0 then ${variantFirstOrderNetSql} end`)},
     'stockOnHand', coalesce(sum(v.stock_on_hand::text::numeric), 0),
     'units', coalesce(array_agg(distinct v.unit order by v.unit), '{}'::text[]))
   from ${productVariants} v
   where v.tenant_id = ${scope.tenantId}::uuid and v.legal_entity_id = ${scope.legalEntityId}::uuid
     and v.product_id = ${outerProductId} and v.variant_id is not null and v.price_minor is not null
     and v.active)`;
+};
 
 const StorefrontHeadSchema = Schema.Struct({
   homepageFeaturedProductIds: Schema.Array(ProductIdReferenceSchema),
@@ -257,7 +272,7 @@ export const withStaffVat = (record: ProductRecord, rates: SellableVatRates, hel
  */
 const decodePageTaxRates = (scope: StoreScope, stored: (typeof catalogHeads.$inferSelect)['taxRates']) =>
   stored === null
-    ? Effect.succeed(Option.getOrUndefined(Option.none<CompanyTaxRates>()))
+    ? Option.none<CompanyTaxRates>().pipe(Option.getOrUndefined, Effect.succeed)
     : Schema.decodeUnknownEffect(CompanyTaxRatesSchema)(stored).pipe(
         Effect.tapError(storedDocumentUndecodable(scope, 'catalog_heads.tax_rates')),
         Effect.mapError(storedRowsFailure),
@@ -279,12 +294,14 @@ const searchRowsSql = (scope: StoreScope) => sql<unknown>`case when exists (
 ) then (
   select coalesce(json_agg(json_build_object(
     'id', v.variant_id, 'name', v.name, 'sku', v.sku, 'stockOnHand', v.stock_on_hand,
+    'attributes', coalesce(v.document->>'attributes', ''), 'description', coalesce(v.document->>'description', ''),
+    'localized', coalesce(v.document->'localized', '{}'::jsonb),
     'parameters', coalesce(v.document->'parameters', '[]'::jsonb),
     'offer', jsonb_strip_nulls(jsonb_build_object(
       'priceMinor', v.price_minor, 'unit', v.document->'unit', 'sourceUnit', v.document->'sourceUnit',
       'imageSrc', v.document->'imageSrc', 'minimumQuantity', v.document->'minimumQuantity',
       'orderQuantityMode', v.document->'orderQuantityMode', 'originalPriceMinor', v.document->'originalPriceMinor',
-      'packageQuantity', v.document->'packageQuantity',
+      'packageQuantity', v.document->'packageQuantity', 'sourceOrderMultiple', v.document->'sourceOrderMultiple',
       'priceTiers', (select json_agg(json_build_object(
         'minimumQuantity', t.minimum_quantity, 'priceExcludingVatMinor', t.price_excluding_vat_minor,
         'priceMinor', t.price_minor) order by t.position) from ${priceTiers} t
@@ -299,12 +316,15 @@ const searchRowsSql = (scope: StoreScope) => sql<unknown>`case when exists (
 ) else (
   select coalesce(json_agg(json_build_object(
     'id', legacy.value->'id', 'name', legacy.value->'name', 'sku', legacy.value->'sku', 'stockOnHand', null,
+    'attributes', coalesce(legacy.value->>'attributes', ''), 'description', coalesce(legacy.value->>'description', ''),
+    'localized', coalesce(legacy.value->'localized', '{}'::jsonb),
     'parameters', case when jsonb_typeof(legacy.value->'parameters') = 'array'
       then legacy.value->'parameters' else '[]'::jsonb end,
     'offer', jsonb_strip_nulls(jsonb_build_object(
       'grossPriceMinor', legacy.value->'grossPriceMinor', 'imageSrc', legacy.value->'imageSrc',
       'minimumQuantity', legacy.value->'minimumQuantity', 'orderQuantityMode', legacy.value->'orderQuantityMode',
       'originalPriceMinor', legacy.value->'originalPriceMinor', 'packageQuantity', legacy.value->'packageQuantity',
+      'sourceOrderMultiple', legacy.value->'sourceOrderMultiple',
       'priceMinor', legacy.value->'priceMinor', 'sourceUnit', legacy.value->'sourceUnit', 'unit', legacy.value->'unit',
       'priceTiers', case when jsonb_typeof(legacy.value->'priceTiers') = 'array' then (
         select coalesce(jsonb_agg(jsonb_build_object('minimumQuantity', tier.value->'minimumQuantity',
@@ -327,6 +347,7 @@ const productPage = Effect.fn('MerchandiseQueries.productPage')(function* produc
     readonly limit: number;
     readonly offset: number;
     readonly orderBy: readonly SQL[];
+    readonly preferStock?: boolean;
     readonly search?: boolean;
     readonly variantCount?: boolean;
     readonly variantPreview?: boolean;
@@ -408,7 +429,7 @@ const productPage = Effect.fn('MerchandiseQueries.productPage')(function* produc
         : sql<Parameters<typeof hydrateProducts>[1]>`'[]'::json`.as('variant_rows'),
       variantSummary:
         input.variantSummary === true
-          ? variantSummarySql(scope).as('variant_summary')
+          ? variantSummarySql(scope, input.preferStock === true).as('variant_summary')
           : sql<VariantSummaryEncoded | null>`null::json`.as('variant_summary'),
     })
     .from(products)
@@ -841,8 +862,47 @@ const catalogInCzk = (catalog: StorefrontCatalogQuery, pricing: Option.Option<St
     onSome: (market) => ({ ...catalog, ...czkBoundsForMarket(catalog, market) }),
   });
 
+/** Mirror storefrontSearchWords. Separate fields so a trailing DIN or digit cannot consume the next field. */
+const technicalSearchSql = (doc: SQL | AnyPgColumn, sku: SQL | AnyPgColumn, extra: SQL) => sql`regexp_replace(
+  regexp_replace(lower(regexp_replace(normalize(concat_ws(chr(31),
+    ${doc}->>'name', ${doc}#>>'{localized,en,name}', ${doc}#>>'{localized,sk,name}', ${sku},
+    ${doc}->>'description', ${extra}, (select string_agg(concat_ws(' ', p->>'label', p->>'value', p->>'unit'), chr(31))
+      from jsonb_array_elements(${doc}->'parameters') p)), NFD), '[\u0300-\u036F]', '', 'g')),
+    '([0-9])\\s*[x×]\\s*(?=[0-9])', '\\1x', 'g'), '\\m(din|iso|csn)\\s+(?=[0-9])', '\\1', 'g')`;
+
+/** Fold the parent once per candidate, then stop at the first qualifying leaf. Never expand offers for the count. */
+const storefrontSearchFilter = (scope: StoreScope, words: readonly string[]) => {
+  if (words.length === 0) {
+    return sql`true`;
+  }
+  const patterns = textArray(words.map((word) => `%${likeEscape(word)}%`));
+  const parent = technicalSearchSql(products.document, products.sku, sql`${products.document}->>'shortDescription'`);
+  const leaf = technicalSearchSql(
+    sql`leaf.doc`,
+    sql`coalesce(leaf.doc->>'sku', ${products.sku} || '-' || (leaf.doc->>'id'))`,
+    sql`leaf.doc->>'attributes'`,
+  );
+  const owned = sql`v.tenant_id = ${scope.tenantId}::uuid and v.legal_entity_id = ${scope.legalEntityId}::uuid
+    and v.product_id = ${outerProductId}`;
+  return sql`exists (select 1 from (select ${parent} as body offset 0) parent
+    where parent.body like all (${patterns}) or exists (
+      select 1 from (
+        select v.document as doc from ${productVariants} v
+        where ${owned} and v.active and v.variant_id is not null and v.price_minor is not null
+        union all
+        select legacy.value from jsonb_array_elements(${products.document}->'variants') legacy
+        where jsonb_typeof(legacy.value->'id') = 'string' and jsonb_typeof(legacy.value->'priceMinor') = 'number'
+          and coalesce((legacy.value->>'active')::boolean, true)
+          and not exists (select 1 from ${productVariants} v where ${owned})
+      ) leaf where (parent.body || ' ' || ${leaf}) like all (${patterns})
+    ))`;
+};
+
 const SearchVariantRowSchema = Schema.Struct({
+  attributes: Schema.String,
+  description: Schema.String,
   id: VariantIdSchema,
+  localized: LocalizedVariantNamesSchema,
   name: Schema.String,
   offer: Schema.Record(Schema.String, Schema.Unknown),
   parameters: Schema.Array(CatalogParameterSchema),
@@ -852,35 +912,8 @@ const SearchVariantRowSchema = Schema.Struct({
 });
 type SearchVariantRow = typeof SearchVariantRowSchema.Type;
 
-const parametersText = (parameters: ProductRecord['parameters']) =>
-  (parameters ?? []).map(({ label, unit, value }) => `${label} ${value} ${unit}`).join(' ');
-
-/** Preserve existing storefront substring attribution, independently of catalog all-word inclusion. */
 const searchPlanOf = (product: ProductRecord, rows: readonly SearchVariantRow[], needle: string) => {
-  const exact: SearchVariantRow[] = [];
-  const matching: SearchVariantRow[] = [];
-  for (const row of rows) {
-    const sku = Option.getOrElse(row.sku, () => `${product.sku}-${row.id}`);
-    if (normalizeSearchText(sku) === needle) {
-      exact.push(row);
-    }
-    if (normalizeSearchText(`${sku} ${row.name} ${parametersText(row.parameters)}`).includes(needle)) {
-      matching.push(row);
-    }
-  }
-  const description = (product.description ?? '')
-    .split(/\n\s*\n/u)
-    .find((paragraph) => paragraph.trim() !== '')
-    ?.trim();
-  const productMatches = normalizeSearchText(
-    `${product.name} ${product.sku} ${description ?? product.shortDescription ?? ''} ${parametersText(product.parameters)}`,
-  ).includes(needle);
-  let attributed = matching;
-  if (exact.length > 0) {
-    attributed = exact;
-  } else if (productMatches) {
-    attributed = [];
-  }
+  const { attributed, productMatches } = attributeStorefrontSearch(product, rows, needle);
   let kind: SearchMatch['kind'] = 'unattributed';
   let selected: SearchVariantRow | undefined;
   if (attributed.length === 1) {
@@ -1013,12 +1046,14 @@ const storefrontPage = Effect.fn('MerchandiseQueries.storefrontPage')(function* 
     readonly search: boolean;
   },
 ) {
+  const preferStock = (yield* storefrontKindOf(scope.legalEntityId)) === 'akros';
   const listed = yield* productPage(db, scope, {
     catalogHead: true,
     filters: input.filters,
     limit: input.pageSize,
     offset: input.offset,
     orderBy: input.orderBy,
+    preferStock,
     search: input.search && !input.detail,
     variantCount: input.detail,
     variantPreview: input.fields === 'card',
@@ -1035,6 +1070,7 @@ const storefrontPage = Effect.fn('MerchandiseQueries.storefrontPage')(function* 
     limit: count,
     offset: input.offset,
     orderBy: input.orderBy,
+    preferStock,
     search: input.search,
     variants: true,
     variantSummary: true,
@@ -1050,15 +1086,15 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
   const catalog = catalogInCzk(input.query, pricing);
   const featuredIds = sql`${featuredProductIdsOf(scope)}::text[]`;
   const categoryId = catalog.categorySlug === undefined ? undefined : categoryIdBySlug(db, scope, catalog.categorySlug);
-  const words = wordsOf(catalog.q);
   const needle = normalizeSearchText(catalog.q ?? '');
+  const words = storefrontSearchWords(needle);
   const baseFilters = [
     ...storefrontFilters(catalog, featuredIds, categoryId),
     mainSourceListingFilter(scope, catalog),
     sellableClassificationFilter(scope),
     Option.getOrUndefined(offer),
   ];
-  const filters = [...baseFilters, ...containsAll(products.searchText, words)];
+  const filters = [...baseFilters, storefrontSearchFilter(scope, words)];
   const nameSku = sql`${products.nameKey} || ' ' || ${products.skuKey}`;
   const relevance =
     words.length === 0
@@ -1501,8 +1537,14 @@ const orderSearchFilter = (view: RecordsView): SQL | undefined => {
   return partyIds.length === 0 ? ownText : or(ownText, inArray(orders.partyId, [...partyIds]));
 };
 
-/** Nothing reported by the ERP integrator and not cancelled: the order waits (same rule as the staff badge). */
-const waitingForErp = () => and(sql`${orders.document}->'erpImport' is null`, ne(orders.status, 'CANCELLED'));
+const eligiblePayment = paymentAllowsErpExportSql(sql`${orders.document}`);
+const erpReadyAt = sql<Date>`case when ${orders.document} #>> '{payment,method}' = 'ONLINE_GATEWAY'
+  then coalesce((${orders.document} #>> '{payment,updatedAt}')::timestamptz, ${orders.createdAt})
+  else ${orders.createdAt} end`;
+
+/** A pending gateway transaction waits on the customer, not the ERP. */
+const waitingForErp = () =>
+  and(sql`${orders.document}->'erpImport' is null`, ne(orders.status, 'CANCELLED'), eligiblePayment);
 
 const orderErpImportFilter = (view: RecordsView, now: DateTime.Utc): SQL | undefined =>
   view.orderErpImport === undefined
@@ -1512,7 +1554,10 @@ const orderErpImportFilter = (view: RecordsView, now: DateTime.Utc): SQL | undef
         Match.when('OVERDUE', () =>
           and(
             waitingForErp(),
-            lt(orders.createdAt, DateTime.toDate(DateTime.subtractDuration(now, ERP_IMPORT_OVERDUE_AFTER))),
+            lt(
+              erpReadyAt,
+              sql`${now.pipe(DateTime.subtractDuration(ERP_IMPORT_OVERDUE_AFTER), DateTime.formatIso)}::timestamptz`,
+            ),
           ),
         ),
         Match.when('REJECTED', () => sql`${orders.document}->'erpImport'->>'_tag' = 'Rejected'`),
@@ -1526,7 +1571,9 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
   view: RecordsView,
 ) {
   // Orders waiting on the ERP list the longest-waiting first; every other list, the newest first.
-  const direction = view.orderErpImport === 'WAITING' || view.orderErpImport === 'OVERDUE' ? asc : desc;
+  const byWait = view.orderErpImport === 'WAITING' || view.orderErpImport === 'OVERDUE';
+  const direction = byWait ? asc : desc;
+  const sortTime = byWait ? erpReadyAt : sql<Date>`${orders.createdAt}`;
   const where = and(
     whereScope(orders, scope),
     eq(orders.removed, false),
@@ -1552,10 +1599,10 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
     .where(where)
     .as('order_total');
   const selected = db
-    .select({ createdAt: orders.createdAt, document: orders.document, id: orders.id, ordinal: orders.ordinal })
+    .select({ document: orders.document, id: orders.id, ordinal: orders.ordinal, sortTime: sortTime.as('sort_time') })
     .from(orders)
     .where(where)
-    .orderBy(direction(orders.createdAt), direction(orders.ordinal))
+    .orderBy(direction(sortTime), direction(orders.ordinal))
     .limit(limit)
     .offset(view.ordersOffset ?? 0)
     .as('order_page');
@@ -1564,14 +1611,18 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
       .select({ order: { document: selected.document, id: selected.id }, total: counted.total })
       .from(counted)
       .leftJoin(selected, sql`true`)
-      .orderBy(direction(selected.createdAt), direction(selected.ordinal)),
+      .orderBy(direction(selected.sortTime), direction(selected.ordinal)),
     'Orders could not be read',
   );
   const total = asked ? (result[0]?.total ?? 0) : undefined;
   const rows = result.flatMap(({ order }) => (order === null ? [] : [order]));
-  const decoded = yield* Effect.forEach(rows, (row) => decodeOrderDocument(row.document), {
-    concurrency: 1,
-  }).pipe(Effect.tapError(storedDocumentUndecodable(scope, ORDER_DOCUMENTS)), Effect.mapError(storedRowsFailure));
+  const decoded = yield* Effect.forEach(
+    rows,
+    (row) => Schema.decodeUnknownEffect(StoredOrderSchema)(row.document).pipe(Effect.map(staffOrderOf)),
+    {
+      concurrency: 1,
+    },
+  ).pipe(Effect.tapError(storedDocumentUndecodable(scope, ORDER_DOCUMENTS)), Effect.mapError(storedRowsFailure));
   const answer: StaffOrderPage = { orders: decoded, total };
   return answer;
 });
@@ -1605,6 +1656,8 @@ export const orderExportPage = Effect.fn('MerchandiseQueries.orderExportPage')(f
   const where = and(
     whereScope(orders, scope),
     eq(orders.removed, false),
+    // Already-imported history remains readable for reconciliation, never for a new handoff.
+    or(eligiblePayment, sql`${orders.document}->'erpImport'->>'_tag' = 'Imported'`),
     input.orderId === undefined ? undefined : eq(orders.id, input.orderId),
     input.status === undefined ? undefined : inArray(orders.status, [...input.status]),
     input.excludeStatus === undefined ? undefined : ne(orders.status, input.excludeStatus),
@@ -1710,7 +1763,7 @@ const storefrontPaymentOrderPayment = (payment: OrderPayment): StorefrontPayment
  * contact, address or lines.
  */
 export const storefrontPaymentOrder = Effect.fn('MerchandiseQueries.storefrontPaymentOrder')(
-  function* storefrontPaymentOrder(db: MerchandiseDb, scope: StoreScope, lookup: { readonly orderNumber: string }) {
+  function* storefrontPaymentOrder(db: MerchandiseDb, scope: StoreScope, lookup: StorefrontPaymentOrderLookup) {
     const rows = yield* query(
       db
         .select({ document: orders.document })
@@ -1729,12 +1782,12 @@ export const storefrontPaymentOrder = Effect.fn('MerchandiseQueries.storefrontPa
     if (row === undefined) {
       return null;
     }
-    const order = yield* decodeOrderDocument(row.document).pipe(
+    const order = yield* Schema.decodeUnknownEffect(StoredOrderSchema)(row.document).pipe(
       Effect.tapError(storedDocumentUndecodable(scope, ORDER_DOCUMENTS)),
       Effect.mapError(storedRowsFailure),
     );
-    const paymentAttempt = order.payment;
-    if (paymentAttempt?.method !== 'ONLINE_GATEWAY') {
+    const paymentAttempt = notificationPayment(order, lookup.providerRef);
+    if (paymentAttempt === null) {
       return null;
     }
     return {

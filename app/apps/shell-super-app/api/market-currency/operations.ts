@@ -13,7 +13,7 @@ import { RecordsRequestSchema } from '@app/merchandise/apis/records';
 import { executeRecordsWithAuthorization } from '@app/merchandise/apis/records/client';
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import { commerceCustomerContextApi } from '@app/commerce-customer-context/api';
-import { PurchaseCurrencyPolicyAdministrationPayloadSchema } from '@app/commerce-customer-context/api/administer-purchase-currency-policy-action';
+import { AdministerPurchaseCurrencyPolicyPayloadSchema } from '@app/commerce-customer-context/api/administer-purchase-currency-policy-action';
 import { choices } from './choices.ts';
 import { EligibleCurrencies } from '@app/commerce-market-catalog/currency-save';
 import type { EligibilityRequest } from '@app/commerce-market-catalog/currency-save';
@@ -229,7 +229,7 @@ const reconcile = Effect.fn('Operations.reconcile')(function* reconcile(
       const expectedGeneration = policy.generation;
       const idempotencyKey = yield* digest([tenantId, currencyActions.seller, expectedGeneration, write]);
       const revisionId = yield* uuid;
-      const payload = yield* Schema.decodeUnknownEffect(PurchaseCurrencyPolicyAdministrationPayloadSchema)({
+      const payload = yield* Schema.decodeUnknownEffect(AdministerPurchaseCurrencyPolicyPayloadSchema)({
         _tag: 'CREATE_REVISION',
         expectedGeneration,
         revision: {
@@ -255,7 +255,7 @@ const reconcile = Effect.fn('Operations.reconcile')(function* reconcile(
         grant.options,
       );
       const receipt = yield* client.administerPurchaseCurrencyPolicyAction.execute({
-        payload: yield* Schema.encodeUnknownEffect(PurchaseCurrencyPolicyAdministrationPayloadSchema)(payload),
+        payload: yield* Schema.encodeUnknownEffect(AdministerPurchaseCurrencyPolicyPayloadSchema)(payload),
       });
       if (
         !receipt.changed ||

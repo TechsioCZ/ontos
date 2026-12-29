@@ -28,6 +28,7 @@ type NotificationCheck =
       readonly outcome: ComgateOutcome;
       readonly transId: string;
     }
+  | { readonly ignored: true; readonly ok: true }
   | { readonly message: string; readonly ok: false; readonly status: number };
 
 const refuse = (status: number, message: string): NotificationCheck => ({
@@ -55,10 +56,10 @@ const checkNotification = async (
   if (status === null) {
     return refuse(404, "Transaction not found");
   }
-  if (status.transId !== push.transId) {
+  if (status.transId !== push.transId || status.refId !== push.refId) {
     return refuse(409, "Transaction mismatch");
   }
-  const order = await readPaymentOrderByNumber(push.refId, { operation: lifetime });
+  const order = await readPaymentOrderByNumber(push.refId, push.transId, { operation: lifetime });
   if (order === null) {
     return refuse(404, "Order not found");
   }
@@ -89,6 +90,14 @@ const checkNotification = async (
   // A push claiming PAID is never trusted over a lookup that says otherwise (e.g. a forged or stale notification).
   if (push.status === "PAID" && outcome !== "PAID") {
     return refuse(409, "Notification status refused");
+  }
+  // A delayed non-payment must not reopen a finished attempt. A later verified PAID still wins.
+  const previous = order.payment.status;
+  if (
+    previous === "PAID" ||
+    (outcome !== "PAID" && (previous === "FAILED" || previous === "CANCELLED"))
+  ) {
+    return { ignored: true, ok: true };
   }
   return { ok: true, orderId: order.id, outcome, transId: push.transId };
 };
@@ -127,18 +136,20 @@ export const handleComgateNotification = async (
     if (!check.ok) {
       return textResponse(check.message, check.status);
     }
-    const recorded = await recordStorefrontPayment(
-      {
-        orderId: check.orderId,
-        outcome: check.outcome,
-        provider: "COMGATE",
-        providerRef: check.transId,
-      },
-      `sf-comgate-notify-${check.transId}-${check.outcome}`,
-      { operation: lifetime },
-    );
-    if ("refused" in recorded) {
-      return textResponse("Payment not recorded", recorded.refused === "unavailable" ? 503 : 409);
+    if (!("ignored" in check)) {
+      const recorded = await recordStorefrontPayment(
+        {
+          orderId: check.orderId,
+          outcome: check.outcome,
+          provider: "COMGATE",
+          providerRef: check.transId,
+        },
+        `sf-comgate-notify-${check.transId}-${check.outcome}`,
+        { operation: lifetime },
+      );
+      if ("refused" in recorded) {
+        return textResponse("Payment not recorded", recorded.refused === "unavailable" ? 503 : 409);
+      }
     }
     return new Response(COMGATE_NOTIFY_ACKNOWLEDGED, {
       headers: {

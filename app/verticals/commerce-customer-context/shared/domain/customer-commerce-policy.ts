@@ -281,9 +281,9 @@ export const QuantityEnvelopeSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('NO_COMMERCIAL_QUANTITY_RESTRICTION') }),
   Schema.Struct({
     kind: Schema.Literal('BOUNDED'),
-    maximum: Schema.toEncoded(Schema.OptionFromNullOr(ExactPositiveCommerceQuantitySchema)),
-    minimum: Schema.toEncoded(Schema.OptionFromNullOr(ExactPositiveCommerceQuantitySchema)),
-    multiple: Schema.toEncoded(Schema.OptionFromNullOr(ExactPositiveCommerceQuantitySchema)),
+    maximum: ExactPositiveCommerceQuantitySchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+    minimum: ExactPositiveCommerceQuantitySchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+    multiple: ExactPositiveCommerceQuantitySchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   }).check(
     Schema.makeFilter(({ maximum, minimum, multiple }) =>
       maximum !== null || minimum !== null || multiple !== null
@@ -314,7 +314,7 @@ const commonRevisionFields = {
   actionInvocationId: CustomerCommercePolicyActionInvocationIdSchema,
   actorPrincipalId: CustomerCommercePolicyActorPrincipalIdSchema,
   effectiveFrom: CustomerCommercePolicyInstantSchema,
-  effectiveTo: Schema.toEncoded(Schema.OptionFromNullOr(CustomerCommercePolicyInstantSchema)),
+  effectiveTo: CustomerCommercePolicyInstantSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   idempotencyKey: CustomerCommercePolicyIdempotencyKeySchema,
   lifecycle: Schema.Literals(['SCHEDULED', 'ACTIVE', 'RETIRED']),
   reason,

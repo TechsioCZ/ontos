@@ -94,7 +94,7 @@ const evidenceOwnerConfigurationRef = (evidence: StockPositionOnHandEvidence) =>
 
 export const StockPositionSchema = Schema.Struct({
   createdAt: stockPositionInstant,
-  endedAt: Schema.toEncoded(Schema.OptionFromNullOr(stockPositionInstant)),
+  endedAt: stockPositionInstant.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   lifecycle: Schema.Literals(['CURRENT', 'HISTORICAL']),
   onHand: StockPositionOnHandEvidenceSchema,
   ref: StockPositionRefSchema,

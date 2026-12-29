@@ -2060,7 +2060,7 @@ interface PolledRequest {
 const RequestCursorSchema = Schema.fromJsonString(
   Schema.Tuple([Schema.Int, SymmyJobExecutionProjectionSchema.fields.phase, Schema.String]),
 );
-const CursorSealSchema = Schema.fromJsonString(Schema.Array(Schema.String));
+const CursorSealSchema = Schema.String.pipe(Schema.Array, Schema.fromJsonString);
 /** Binds a page to one handle of one principal, by facts of its row that no answer carries. */
 const sealPage = (scope: OperationalScope, { handle, intentDigest }: PolledRequest, from: number, phase: string) =>
   Schema.encodeEffect(CursorSealSchema)([

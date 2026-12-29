@@ -121,9 +121,9 @@ const DEFAULTS: RuleOptions = {
 function readOptions(raw: unknown): RuleOptions {
   const given = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   return {
-    allowPaths: stringList(given.allowPaths, DEFAULTS.allowPaths),
-    modules: stringList(given.modules, DEFAULTS.modules),
-    reportCalls: booleanOption(given.reportCalls, DEFAULTS.reportCalls),
+    allowPaths: stringList(given['allowPaths'], DEFAULTS.allowPaths),
+    modules: stringList(given['modules'], DEFAULTS.modules),
+    reportCalls: booleanOption(given['reportCalls'], DEFAULTS.reportCalls),
   };
 }
 

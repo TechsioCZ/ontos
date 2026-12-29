@@ -28,6 +28,7 @@ const rejectionCodes = new Set([
   "INSUFFICIENT_STOCK",
   "AVAILABILITY_UNKNOWN",
   "MINIMUM_QUANTITY",
+  "MINIMUM_ORDER_VALUE",
   "PACKAGE_QUANTITY",
   "PRICE_CHANGED",
   "PRICE_UNAVAILABLE",
@@ -115,6 +116,9 @@ const json = async <A>(
       )
     ) {
       const { issues } = rejection.value;
+      if (issues.some((issue) => issue.code === "MINIMUM_ORDER_VALUE")) {
+        throw new CheckoutRejectionError(errors.minimumGoods);
+      }
       if (issues.some((issue) => issue.code === "INVALID_VAT_ID")) {
         throw new CheckoutRejectionError(errors.invalidVatId, "vatId");
       }

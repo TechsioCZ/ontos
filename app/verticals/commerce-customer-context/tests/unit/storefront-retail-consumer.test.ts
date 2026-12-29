@@ -247,6 +247,7 @@ it.effect(
       const viewJson = Schema.toCodecJson(PortalEnrollmentStartViewRequestSchema);
       const sent = yield* Schema.decodeUnknownEffect(viewJson)(
         {
+          company: { dic: 'CZ12345678', ico: '12345678', name: 'AKROS Test s.r.o.' },
           displayName: 'Jana Nováková',
           email: 'jana@example.cz',
           journey: 'RETAIL_SELF_ENROLLMENT',

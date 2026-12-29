@@ -4,6 +4,7 @@
  * receipt or status, and a signed-in customer's own orders. Merchandise answers them in its records read; the
  * Storefront API edge's demo records route admits only these views and answers only the storefront fields below.
  */
+import { AkrosParcelSettingsSchema, AkrosPickupLocationsSchema } from './domain/akros-shipping.ts';
 import { CartLookupSchema, CartSnapshotSchema } from './storefront-order.ts';
 import { Schema, Struct } from 'effect';
 
@@ -97,7 +98,7 @@ export const StorefrontOrderStatusDocumentSchema = Schema.Struct({
 
 export const StorefrontOrderStatusSchema = Schema.Struct({
   /** The ERP documents of the order with a PDF to download; absent while there is none. */
-  documents: Schema.optionalKey(Schema.Array(StorefrontOrderStatusDocumentSchema)),
+  documents: StorefrontOrderStatusDocumentSchema.pipe(Schema.Array, Schema.optionalKey),
   id: OrderIdReferenceSchema,
   number: Schema.String,
   payment: Schema.optionalKey(
@@ -122,10 +123,12 @@ export const StorefrontOrderStatusLookupSchema = Schema.Struct({
 /** The payment lookup of one storefront order by its order number, for the verified gateway notify. */
 export const StorefrontPaymentOrderLookupSchema = Schema.Struct({
   orderNumber: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+  /** Select the registered transaction behind this notification, not a more recent retry. */
+  providerRef: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9._~-]{1,64}$/u))),
 });
 export type StorefrontPaymentOrderLookup = typeof StorefrontPaymentOrderLookupSchema.Type;
 
-/** What a verified gateway notify needs of one order: its amount, currency and current payment attempt. */
+/** What a verified gateway notify needs of one order: its amount, currency and requested payment attempt. */
 export const StorefrontPaymentOrderSchema = Schema.Struct({
   currency: MarketCurrencySchema,
   id: OrderIdReferenceSchema,
@@ -203,10 +206,16 @@ export const StorefrontPaymentMethodOptionSchema = Schema.Struct({
 /** The checkout options of the storefront's company: shipping methods and prices, payment and tracking. */
 export const StorefrontCheckoutOptionsSchema = Schema.Struct({
   carrierTrackingAvailable: Schema.Boolean,
+  parcelTariffs: Schema.optionalKey(AkrosParcelSettingsSchema),
   paymentAvailable: Schema.Boolean,
-  paymentMethods: Schema.optionalKey(Schema.Array(StorefrontPaymentMethodOptionSchema)),
+  paymentMethods: StorefrontPaymentMethodOptionSchema.pipe(Schema.Array, Schema.optionalKey),
   shippingMethods: Schema.Array(
-    Schema.Struct({ id: ShippingMethodSchema, priceMinor: MinorAmountSchema, title: Schema.String }),
+    Schema.Struct({
+      id: ShippingMethodSchema,
+      pickupBranches: Schema.optionalKey(AkrosPickupLocationsSchema),
+      priceMinor: MinorAmountSchema,
+      title: Schema.String,
+    }),
   ),
 });
 
@@ -219,7 +228,7 @@ const StorefrontOrderErpDocumentSchema = Schema.Struct({
 /** What the customer sees of the ERP's report: shipments and document numbers, never the ERP's ids or raw state. */
 const StorefrontOrderErpStateSchema = Schema.Struct({
   ...Struct.omit(OrderErpStateSchema.fields, ['abraStatus', 'documents', 'erpDocumentId', 'status']),
-  documents: Schema.optionalKey(Schema.Array(StorefrontOrderErpDocumentSchema)),
+  documents: StorefrontOrderErpDocumentSchema.pipe(Schema.Array, Schema.optionalKey),
 });
 
 /**
@@ -233,18 +242,18 @@ const StorefrontOrderSchema = Schema.Struct({
 
 /** What a storefront view answers: the storefront fields of the records read, never a staff field. */
 export const StorefrontRecordsAnswerSchema = Schema.Struct({
-  categories: Schema.optionalKey(Schema.Array(CategoryNodeSchema)),
+  categories: CategoryNodeSchema.pipe(Schema.Array, Schema.optionalKey),
   checkout: Schema.optionalKey(StorefrontCheckoutOptionsSchema),
   hasCategoryTree: Schema.optionalKey(Schema.Boolean),
-  homepageFeaturedProductIds: Schema.optionalKey(Schema.Array(ProductIdReferenceSchema)),
+  homepageFeaturedProductIds: ProductIdReferenceSchema.pipe(Schema.Array, Schema.optionalKey),
   /** Only an explicit public decision permits anonymous access. An absent decision must never authorize a feed request. */
   feedAccess: Schema.optionalKey(FeedAccessSchema),
   market: Schema.optionalKey(StorefrontMarketSchema),
   orders: Schema.Array(StorefrontOrderSchema),
-  orderStatus: Schema.optionalKey(Schema.OptionFromNullOr(StorefrontOrderStatusSchema)),
+  orderStatus: StorefrontOrderStatusSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   page: Schema.optionalKey(Schema.Int),
   pageSize: Schema.optionalKey(Schema.Int),
-  paymentOrder: Schema.optionalKey(Schema.OptionFromNullOr(StorefrontPaymentOrderSchema)),
+  paymentOrder: StorefrontPaymentOrderSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   products: Schema.Array(ProductRecordSchema),
   productsNextOffset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),

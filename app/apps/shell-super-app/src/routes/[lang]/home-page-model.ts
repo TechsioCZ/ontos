@@ -315,7 +315,7 @@ export const primeBrowserReads = Effect.fn('HomePageModel.primeBrowserReads')(fu
   reads: ServerBrowserReads,
   documentUrl: string = globalThis.location.href,
 ) {
-  if (!('document' in globalThis) || Option.getOrUndefined(MutableRef.get(primedReads)) === reads) {
+  if (!('document' in globalThis) || primedReads.pipe(MutableRef.get, Option.getOrUndefined) === reads) {
     return;
   }
   MutableRef.set(primedReads, Option.some(reads));

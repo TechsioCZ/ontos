@@ -162,16 +162,13 @@ const staffIndexCodes = (
 const inventorySourceConflictStaffIndexUpsert = (entry: InventorySourceConflictStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
   return Effect.map(
-    Effect.map(
-      Effect.all(
-        [
-          staffIndexCodes('backend-id', fields.backendId, entry.resourceId, version),
-          staffIndexCodes('customer-configuration-id', fields.customerConfigurationId, entry.resourceId, version),
-          staffIndexCodes('external-value', fields.externalValue, entry.resourceId, version),
-        ],
-        { concurrency: 1 },
-      ),
-      (kinds) => kinds.flat(),
+    Effect.all(
+      [
+        staffIndexCodes('backend-id', fields.backendId, entry.resourceId, version),
+        staffIndexCodes('customer-configuration-id', fields.customerConfigurationId, entry.resourceId, version),
+        staffIndexCodes('external-value', fields.externalValue, entry.resourceId, version),
+      ],
+      { concurrency: 1 },
     ),
     (codes): StaffIndexUpsert => {
       const upsert: StaffIndexUpsert = {
@@ -185,7 +182,7 @@ const inventorySourceConflictStaffIndexUpsert = (entry: InventorySourceConflictS
         kind: 'upsert',
         resourceId: entry.resourceId,
         structured: {
-          codes,
+          codes: codes.flat(),
           facets: [],
           fields: [
             ...staffIndexTexts('title', [['conflict-type', staffIndexField(fields, 'conflictType')]], version),

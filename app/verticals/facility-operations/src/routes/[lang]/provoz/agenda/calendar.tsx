@@ -48,7 +48,7 @@ const addMonths = (date: string, months: number) => {
   // Date.UTC maps years 0–99 to 1900–1999; retain that existing calendar-construction behavior.
   const calendarYear = year >= 0 && year <= 99 ? year + 1900 : year;
   const base = DateTime.makeUnsafe({ day: 1, month: 1, year: calendarYear });
-  return DateTime.formatIso(DateTime.add(base, { months: month })).slice(0, 10);
+  return base.pipe(DateTime.add({ months: month }), DateTime.formatIso).slice(0, 10);
 };
 /** Monday of the week containing `date`. */
 const mondayWeekday = (date: string) => (DateTime.toPartsUtc(DateTime.makeUnsafe(`${date}T00:00:00Z`)).weekDay + 6) % 7;

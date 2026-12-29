@@ -272,6 +272,11 @@ export const finalCartCandidateService = (transaction: ScopedTransactionExecutor
     const cart = yield* Schema.decodeUnknownEffect(CartDraftSchema)(revision.encodedCart).pipe(
       Effect.mapError(unavailable),
     );
+    // Approval-specific finalization is a Principal path: a Guest-held Cart has no buyer Principal to bind.
+    const buyerPrincipalId = cart.preparationPrincipalId;
+    if (buyerPrincipalId === undefined) {
+      return yield* failure('cart_permission_denied', 'Finalization requires a Principal-held Cart');
+    }
     if (
       cart.status !== 'OPEN' ||
       cart.revisionRef.revision !== payload.expectedRevision ||
@@ -359,7 +364,7 @@ export const finalCartCandidateService = (transaction: ScopedTransactionExecutor
         proposalRevisionRef: approved.proposalRevisionRef,
         requestRef: approved.requestRef,
       },
-      buyerPrincipalId: cart.preparationPrincipalId,
+      buyerPrincipalId,
       legalEntityId: cart.legalEntityId,
       orderCommitmentTime,
       pricing,

@@ -290,5 +290,5 @@ export const databaseVerification = Layer.effectDiscard(
   ),
 ).pipe(Layer.provide(runtime));
 if (import.meta.main) {
-  await Effect.runPromise(Effect.scoped(Layer.build(databaseVerification)));
+  await databaseVerification.pipe(Layer.build, Effect.scoped, Effect.runPromise);
 }

@@ -1,3 +1,4 @@
+import { PurchasePurposeVoucherOutcomeSchema } from '@app/pricing-contracts/domain/purchase-purpose-pricing';
 import { Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -71,6 +72,22 @@ describe('Promotion application set consumed by Pricing', () => {
     // Dropping the first application leaves the line reduced by more than the set explains.
     expect(decodes({ ...set, applications: [cart] })).toBe(false);
     expect(decodes({ ...set, applications: [product, { ...cart, appliedBenefit: '0.05' }] })).toBe(false);
+    expect(decodes({ ...set, applications: [product, { ...cart, eligibleBasis: '0.044' }] })).toBe(false);
+    expect(
+      decodes({
+        ...set,
+        applications: [
+          product,
+          {
+            ...cart,
+            allocations: [
+              { amount: '0.04', eligibleBasis: '0.945', occurrenceId: 'a' },
+              { amount: '0.005', eligibleBasis: '0.945', occurrenceId: 'a' },
+            ],
+          },
+        ],
+      }),
+    ).toBe(false);
     expect(decodes({ ...set, applications: [product, cart, { ...cart, applicationId: voucherRef.resourceId }] })).toBe(
       false,
     );
@@ -81,6 +98,29 @@ describe('Promotion application set consumed by Pricing', () => {
     expect(decodes({ ...set, applications: [{ ...product, occurrenceId: 'b' }, cart] })).toBe(false);
     expect(decodes({ ...set, tenantId: voucherRef.resourceId })).toBe(false);
     expect(decodes({ ...set, outcome: 'PROVEN_NONE' })).toBe(false);
+  });
+
+  it('does not turn a zero benefit into an application or a foreign refusal into this tenant’s evidence', () => {
+    const zero = {
+      ...cart,
+      allocations: [{ amount: '0', eligibleBasis: '0.945', occurrenceId: 'a' }],
+      appliedBenefit: '0',
+    };
+    expect(
+      decodes({
+        ...set,
+        applications: [product, zero],
+        lines: [{ exactRemainingAmount: '0.945', inputAmount: '1.05', occurrenceId: 'a' }],
+      }),
+    ).toBe(false);
+    const refusal = { layer: 'CART', promotionRef, reason: 'LOST_ON_PRIORITY', voucherRef };
+    expect(decodes({ ...set, notApplicable: [refusal] })).toBe(true);
+    expect(
+      decodes({
+        ...set,
+        notApplicable: [{ ...refusal, voucherRef: { ...voucherRef, tenantId: promotionRef.resourceId } }],
+      }),
+    ).toBe(false);
   });
 
   it('requires the basis source and a ranking that explains the cart winner', () => {
@@ -98,7 +138,7 @@ describe('Promotion application set consumed by Pricing', () => {
     expect(decodes({ ...set, basisSource: { kind: 'B2C_LAUNCH', reference: 'basis:1' } })).toBe(true);
   });
 
-  it('cannot express a GROSS Pricing basis or repeat an occurrence', () => {
+  it('never relabels NET as GROSS and repeats no occurrence', () => {
     const basis = {
       amountBasis: 'NET_TAX_EXCLUSIVE',
       currencyCode: 'CZK',
@@ -114,5 +154,68 @@ describe('Promotion application set consumed by Pricing', () => {
     expect(reads({ ...basis, currencyCode: 'EUR' })).toBe(false);
     expect(reads({ ...basis, lines: [...basis.lines, ...basis.lines] })).toBe(false);
     expect(reads({ ...basis, validUntil: basis.observedAt })).toBe(false);
+  });
+
+  it('expresses a GROSS basis only as TAX evidence beside the NET basis, never as a relabelled NET (H4)', () => {
+    const gross = {
+      amountBasis: 'GROSS',
+      currencyCode: 'CZK',
+      grossEvidence: {
+        candidateDigest: 'a'.repeat(64),
+        evidenceRef: `tax:gross-basis:${'b'.repeat(64)}`,
+        validUntil: '2026-12-01T10:05:00.000Z',
+      },
+      lines: [{ amount: '1.27', occurrenceId: 'a' }],
+      observedAt: '2026-12-01T10:00:00.000Z',
+      pricingCompositionRef: 'composition:1',
+      pricingCompositionRevision: '1',
+      purchaseRef: 'purchase:1',
+      validUntil: '2026-12-01T11:00:00.000Z',
+    };
+    expect(reads(gross)).toBe(true);
+    // without TAX's reference, or with a reference that is not TAX's, there is no GROSS basis
+    expect(reads(Object.fromEntries(Object.entries(gross).filter(([key]) => key !== 'grossEvidence')))).toBe(false);
+    expect(reads({ ...gross, grossEvidence: { ...gross.grossEvidence, evidenceRef: 'tax:merchandise:x' } })).toBe(
+      false,
+    );
+    expect(reads({ ...gross, grossEvidence: { ...gross.grossEvidence, candidateDigest: 'short' } })).toBe(false);
+    // the old GROSS literal of the resolved mode is not a basis literal, and a NET basis stays NET whatever it carries
+    expect(reads({ ...gross, amountBasis: 'GROSS_TAX_INCLUSIVE' })).toBe(false);
+    expect(
+      Option.map(
+        Schema.decodeUnknownOption(PricingPromotionSourceBasisSchema)({ ...gross, amountBasis: 'NET_TAX_EXCLUSIVE' }),
+        (basis) => basis.amountBasis,
+      ),
+    ).toStrictEqual(Option.some('NET_TAX_EXCLUSIVE'));
+  });
+});
+
+const accepts = (value: Schema.Json) =>
+  Option.isSome(Schema.decodeUnknownOption(PurchasePurposeVoucherOutcomeSchema, { onExcessProperty: 'error' })(value));
+
+describe('Purchase-purpose Voucher evidence', () => {
+  const applied = { outcome: 'APPLIED', slot: 'CART', voucherId: voucherRef.resourceId };
+  const discount = { amount: '0.100000000000000001', amountBasis: 'GROSS', currencyCode: 'CZK' };
+  it('requires a positive exact monetary benefit only on the applied CART slot', () => {
+    expect(accepts({ ...applied, discount })).toBe(true);
+    expect(accepts({ ...applied, discount: { ...discount, amountBasis: 'NET_TAX_EXCLUSIVE' } })).toBe(true);
+    expect(accepts(applied)).toBe(false);
+    for (const amount of ['0', '-1', '1.00', '1e2', '1.0000000000000000001', 'NaN']) {
+      expect(accepts({ ...applied, discount: { ...discount, amount } }), amount).toBe(false);
+    }
+    expect(accepts({ ...applied, discount: { ...discount, currencyCode: 'czk' } })).toBe(false);
+    expect(accepts({ ...applied, discount: { ...discount, amountBasis: 'GROSS_TAX_INCLUSIVE' } })).toBe(false);
+    expect(accepts({ ...applied, discount, occurrenceId: 'a' })).toBe(false);
+    expect(accepts({ ...applied, discount, voucherId: 'raw-code' })).toBe(false);
+    for (const other of [
+      { ...applied, occurrenceId: 'a', slot: 'PRODUCT' },
+      { ...applied, outcome: 'LOST_ON_PRIORITY' },
+      { ...applied, outcome: 'ZERO_BENEFIT' },
+      { ...applied, outcome: 'NO_POSITIVE_ELIGIBLE_BASIS' },
+      { ...applied, outcome: 'SHIPPING_NOT_EVALUATED', slot: 'SHIPPING' },
+    ]) {
+      expect(accepts(other)).toBe(true);
+      expect(accepts({ ...other, discount })).toBe(false);
+    }
   });
 });

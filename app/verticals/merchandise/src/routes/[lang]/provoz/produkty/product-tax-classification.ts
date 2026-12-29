@@ -227,7 +227,7 @@ export const taxLabelsOf = (t: Translate) => {
     }
     return !payer ||
       vat.confirmedAt === undefined ||
-      Duration.isLessThan(DateTime.distance(vat.confirmedAt, now), CONFIRMATION_SHOWN_AFTER)
+      vat.confirmedAt.pipe(DateTime.distance(now), Duration.isLessThan(CONFIRMATION_SHOWN_AFTER))
       ? undefined
       : t(`${KEY_PREFIX}.confirmedAt`, { at: dateTime.format(DateTime.toEpochMillis(vat.confirmedAt)) });
   };

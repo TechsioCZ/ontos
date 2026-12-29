@@ -2163,7 +2163,7 @@ export const ensureUniqueMutationPaths = (mutations: readonly Mutation[]): void 
   const paths = new Set<string>();
   for (const mutation of mutations) {
     if (paths.has(mutation.path)) {
-      return raiseScaffoldFailure(`scaffold planned the same path more than once: ${mutation.path}`);
+      raiseScaffoldFailure(`scaffold planned the same path more than once: ${mutation.path}`);
     }
     paths.add(mutation.path);
   }

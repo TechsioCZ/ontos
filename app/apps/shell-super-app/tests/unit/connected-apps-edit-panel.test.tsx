@@ -13,7 +13,7 @@ import { HttpApi, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { cleanup, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Effect, Schema } from 'effect';
+import { Effect, Fiber, Schema } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 import type { ComponentProps } from 'react';
 
@@ -203,11 +203,11 @@ it.live('a route change with unsaved changes asks first, and discarding lets it 
       navigations.push(location.href);
     });
     yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
-    const navigation = yield* Effect.sync(() => router.navigate({ to: '/cs' }));
+    const navigation = yield* Effect.promise(() => router.navigate({ to: '/cs' })).pipe(Effect.forkScoped);
     yield* waitUntil(() => screen.queryByRole('button', { name: labels.discard }) !== null);
     expect(router.state.location.href).toBe('/cs/profile?clean=1');
     yield* click(screen.getByRole('button', { name: labels.discard }));
-    yield* Effect.promise(() => navigation);
+    yield* Fiber.join(navigation);
     expect(router.state.location.pathname).toBe('/cs');
     expect(navigations).toEqual(['/cs']);
     yield* networkIdle;

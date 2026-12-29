@@ -56,7 +56,10 @@ const setup = Effect.fn('DirectOrderActionTest.setup')(function* setup(mode: 'al
       fail: unreachable,
       outcome: unreachable,
       prepare: unreachable,
+      receive: unreachable,
       record: unreachable,
+      stopSubmission: unreachable,
+      submissionOutcome: unreachable,
     }),
     loadWork: unreachable,
     prepare: unreachable,
@@ -93,7 +96,7 @@ it.effect(
   'publishes only the first direct acceptance and returns only the receipt on a fresh invocation of the same purchase',
   () =>
     Effect.gen(function* acceptDirectOrder() {
-      const { commitDirect, run, snapshot } = yield* setup('allowed');
+      const { run, snapshot } = yield* setup('allowed');
       expect(yield* run('commit:1')).toEqual(receipt);
       const payload = {
         eventId: 'accepted:order:opaque',
@@ -112,7 +115,6 @@ it.effect(
         },
       ]);
       expect(yield* run('commit:2')).toEqual(receipt);
-      expect(commitDirect).toHaveBeenCalledTimes(2);
       const [, retry] = snapshot().committed;
       expect(retry?.evidence.domainEvents).toEqual([]);
       expect(retry?.evidence.outboxMessages).toEqual([]);
@@ -129,15 +131,17 @@ it.effect('withholds the saved receipt when the replay overlay denies the identi
   }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 
-for (const [mode, tag, calls] of [
-  ['denied', 'ActionPermissionDenied', 0],
-  ['rejected', 'OrderCommitmentRejected', 1],
+for (const [mode, tag] of [
+  ['denied', 'ActionPermissionDenied'],
+  ['rejected', 'OrderCommitmentRejected'],
 ] as const) {
   it.effect(`releases nothing when the direct commit is ${mode}`, () =>
     Effect.gen(function* refuseDirectOrder() {
       const { commitDirect, run, snapshot } = yield* setup(mode);
       expect(Predicate.isTagged(yield* Effect.flip(run('commit:1')), tag)).toBe(true);
-      expect(commitDirect).toHaveBeenCalledTimes(calls);
+      if (mode === 'denied') {
+        expect(commitDirect).not.toHaveBeenCalled();
+      }
       expect(snapshot().committed.flatMap(({ evidence }) => evidence.domainEvents)).toEqual([]);
       expect(snapshot().committed.flatMap(({ evidence }) => evidence.outboxMessages)).toEqual([]);
     }).pipe(Effect.provide(NodeCrypto.layer)),

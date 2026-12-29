@@ -1,22 +1,19 @@
-import { Effect, Layer, Option, Order, Predicate, Schema } from 'effect';
-import type { DateTime } from 'effect';
+import { Effect, Option, Order, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { ConfigurationVersionSchema, PublicationTargetIdSchema } from '../../../src/domain/identifiers.ts';
-import { OutputBuilders } from '../../../src/ports/output-builder.ts';
-import type { BuildOutcome } from '../../../src/ports/output-builder.ts';
 import {
   acceptanceServices,
   act,
   activate,
-  activeFeed,
+  boundedUntil,
   buildersOver,
   documentPath,
+  expireRunningLease,
   feedPayloadOf,
   heldBuild,
   lastFailureReason,
   makeAcceptanceWorld,
-  newApplication,
   OPERATOR,
   ownerInputs,
   refresh,
@@ -24,10 +21,11 @@ import {
   scheduledRefresh,
   serve,
   setExclusion,
+  shop,
   stateOf,
   workerRun,
 } from '../../support/acceptance-world.fixture.ts';
-import type { FeedSpec, OwnerFacts } from '../../support/acceptance-world.fixture.ts';
+import type { OwnerFacts } from '../../support/acceptance-world.fixture.ts';
 import { configurationOf, offer, selectionOf, uuid as selectionId } from '../../support/feed-world.fixture.ts';
 import type { LifecycleWorld } from '../../support/lifecycle-world.fixture.ts';
 import { instantIn, pastInstant } from '../../support/real-time.fixture.ts';
@@ -55,19 +53,6 @@ const named = (name: string, selection: typeof red, price = '120.00') =>
 
 const priced = (price: string): OwnerFacts => ({ offers: [named('red', red, price)] });
 
-/** One application of its own selling company, with one active Heureka feed. */
-const shop = Effect.fnUntraced(function* shop(world: LifecycleWorld, tenantId: string, patch: Partial<FeedSpec> = {}) {
-  const spec = {
-    account: yield* uuid,
-    application: yield* newApplication,
-    output: 'HEUREKA',
-    sellingLegalEntityId: yield* uuid,
-    tenantId,
-    ...patch,
-  } satisfies FeedSpec;
-  return { spec, target: yield* activeFeed(world, spec) };
-});
-
 const Intent = Schema.Struct({
   attempt: Schema.OptionFromNullOr(Schema.String),
   kind: Schema.String,
@@ -90,33 +75,10 @@ const issuances = (world: LifecycleWorld, target: SeededTarget) =>
     ])
     .pipe(Effect.map((rows) => rows[0]?.n));
 
-const expireRunningLease = (world: LifecycleWorld, target: SeededTarget) =>
-  world.run(
-    `UPDATE "channel_publication".generation_attempt SET lease_expires_at = now() - interval '1 second'
-     WHERE target_id = $1 AND state = 'RUNNING'`,
-    [target.targetId],
-  );
-
 const buildersOf = (world: LifecycleWorld, facts: OwnerFacts) => buildersOver(world, ownerInputs(facts));
 
 /** The prices a served Heureka feed states. */
 const pricesIn = (text: string) => feedItemsOf(text).map((item) => textOf(item, 'PRICE_VAT'));
-
-/** Every evidence statement of a build bounded by one instant, as an owner that states how long it holds would. */
-const boundedUntil = (builders: Layer.Layer<OutputBuilders>, validUntil: DateTime.Utc) => {
-  const bounded = (outcome: BuildOutcome): BuildOutcome =>
-    Predicate.isTagged(outcome, 'Built')
-      ? { ...outcome, evidence: outcome.evidence.map((stated) => ({ ...stated, validUntil })) }
-      : outcome;
-  return Layer.effect(
-    OutputBuilders,
-    OutputBuilders.pipe(
-      Effect.map(({ build }) => ({
-        build: (request: Parameters<typeof build>[0]) => build(request).pipe(Effect.map(bounded)),
-      })),
-    ),
-  ).pipe(Layer.provide(builders));
-};
 
 it.layer(acceptanceServices, { excludeTestServices: true })(
   'acceptance #1741 and #1746: overlapping work, new key conflicts and expiring evidence',

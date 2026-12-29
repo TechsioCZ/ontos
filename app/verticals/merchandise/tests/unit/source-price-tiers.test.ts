@@ -280,3 +280,131 @@ it.effect('each variant of a product with several keeps its own ERP tiers throug
     expect(keptSecond?.sourcePriceTiers).toBeUndefined();
   }),
 );
+
+const akrosTiered = {
+  ...sourceVariant,
+  discountsExcluded: false,
+  minimumQuantity: 1,
+  orderMultiple: 1,
+  priceNetMinor: 200,
+  priceTiers: [
+    { minimumQuantity: 100, priceNetMinor: 150 },
+    { minimumQuantity: 500, priceNetMinor: 110 },
+  ],
+  stockOnHand: 500,
+};
+
+it.effect(
+  'prices every piece across both AKROS breaks, including the backorder, with VAT rounded on the whole line',
+  () =>
+    Effect.gen(function* akrosBoundaries() {
+      const imported = yield* apply(empty, { ...source, variants: [akrosTiered] }, 'import');
+      for (const [quantity, unitNet, gross] of [
+        [99, 200, 23_958],
+        [100, 150, 18_150],
+        [101, 150, 18_332],
+        [450, 150, 81_675],
+        [499, 150, 90_569],
+        [500, 110, 66_550],
+        [501, 110, 66_683],
+      ] as const) {
+        const command = {
+          ...order(quantity, unitNet, `akros-qty-${String(quantity)}`),
+          pickupBranch: '011',
+          shippingMethod: 'OSOBNI_ODBER',
+        };
+        const result = yield* evolveMerchandiseState(
+          imported.state,
+          Schema.decodeUnknownSync(MerchandiseCommandSchema)(command),
+          { actor, akrosStorefront: true, now, resourceId: 'akros-quantity-order', tax: TEST_TAX },
+        );
+        expect(result.storefrontOrder).toMatchObject({ outcome: 'PLACED', totalMinor: gross });
+        expect(result.state.orders[0]?.lines).toMatchObject([{ quantity, unitPriceMinor: unitNet }]);
+        expect(result.state.movements).toEqual(imported.state.movements);
+      }
+    }),
+);
+
+it.effect('applies one eligible percentage after an AKROS break or an explicitly assigned best price', () =>
+  Effect.gen(function* akrosCustomerDiscount() {
+    const imported = yield* apply(empty, { ...source, variants: [akrosTiered] }, 'import');
+    const assigned = {
+      catalogVariantId: sourceVariant.catalogVariantId,
+      netMinor: 110,
+      priceGroupId: 'erp-best-price',
+    };
+    for (const [quantity, gross] of [
+      [500, 59_895],
+      [100, 11_979],
+    ] as const) {
+      const line = { dealerDiscountBps: 1000, expectedUnitPriceMinor: 99, productId, quantity };
+      const request = {
+        ...order(quantity, 99, `customer-${String(quantity)}`),
+        customerAccountId: 'test-customer',
+        lines: [quantity === 100 ? { ...line, customerGroupPrice: assigned } : line],
+        pickupBranch: '011',
+        shippingMethod: 'OSOBNI_ODBER',
+      };
+      const result = yield* evolveMerchandiseState(
+        imported.state,
+        Schema.decodeUnknownSync(MerchandiseCommandSchema)(request),
+        { actor, akrosStorefront: true, now, resourceId: 'akros-customer-price', tax: TEST_TAX },
+      );
+      expect(result.storefrontOrder).toMatchObject({ outcome: 'PLACED', totalMinor: gross });
+      expect(result.state.orders[0]?.lines).toMatchObject([
+        { dealerDiscount: { baseNetMinor: 110, bps: 1000 }, quantity, unitPriceMinor: 99 },
+      ]);
+    }
+  }),
+);
+
+it.effect(
+  'AKROS enforces the discounted goods minimum before and after the recap, independently of VAT, freight and COD',
+  () =>
+    Effect.gen(function* akrosMinimum() {
+      for (const [price, discount, accepted] of [
+        [4999, 0, false],
+        [5000, 0, true],
+        [5001, 0, true],
+        [5000, 1000, false],
+      ] as const) {
+        const imported = yield* apply(
+          empty,
+          { ...source, variants: [{ ...sourceVariant, discountsExcluded: false, priceNetMinor: price }] },
+          'import',
+        );
+        const line = { expectedUnitPriceMinor: discount === 0 ? price : 4500, productId, quantity: 1 };
+        for (const dryRun of [true, false]) {
+          const request = {
+            ...order(1, price, 'akros-minimum-test'),
+            _tag: 'PlaceStorefrontOrder',
+            dryRun,
+            lines: [discount === 0 ? line : { ...line, dealerDiscountBps: discount }],
+            paymentMethod: 'CASH_ON_DELIVERY',
+            shippingMethod: 'PPL',
+          };
+          const result = yield* evolveMerchandiseState(
+            imported.state,
+            Schema.decodeUnknownSync(MerchandiseCommandSchema)(request),
+            {
+              actor,
+              akrosStorefront: true,
+              now,
+              resourceId: 'akros-minimum-order',
+              tax: TEST_TAX,
+            },
+          );
+          if (accepted) {
+            expect(result.storefrontOrder?.outcome).toBe(dryRun ? 'VALID' : 'PLACED');
+          } else {
+            expect(result.storefrontOrder?.outcome).toBe('REJECTED');
+            expect(result.storefrontOrder?.issues).toMatchObject([
+              { code: 'MINIMUM_QUANTITY', message: expect.stringContaining('50') },
+            ]);
+            expect(result.storefrontOrder?.issues[0]?.productId).toBeUndefined();
+            expect(result.state).toBe(imported.state);
+          }
+        }
+      }
+    }),
+);

@@ -78,24 +78,20 @@ export const readSymmyCustomerGroupDefinitionFacts = Effect.fn('SymmyCustomerGro
     /** What Commerce answered for one code, judged exactly as a read of that code alone is. */
     const settleCode = (code: string, answer: GroupAnswer) =>
       Match.value(answer).pipe(
-        Match.tag('ABSENT', () => Effect.succeed(Result.succeed(Option.none()))),
+        Match.tag('ABSENT', () => Option.none().pipe(Result.succeed, Effect.succeed)),
         Match.tag('CURRENT', ({ group, source }) =>
           source.issuer === authority.issuer &&
           source.namespace === authority.namespace &&
           source.recordId === code &&
           group.groupRef.tenantId === routeScope.tenantId
-            ? Effect.succeed(
-                Result.succeed(
-                  Option.some({
-                    businessCode: group.businessCode,
-                    code,
-                    groupRef: group.groupRef,
-                    meaningKey: group.meaningKey,
-                    revision: group.revision,
-                    sourceOrder: source.order,
-                  }),
-                ),
-              )
+            ? Option.some({
+                businessCode: group.businessCode,
+                code,
+                groupRef: group.groupRef,
+                meaningKey: group.meaningKey,
+                revision: group.revision,
+                sourceOrder: source.order,
+              }).pipe(Result.succeed, Effect.succeed)
             : unavailable(),
         ),
         Match.tag('DENIED', () => Effect.succeed(Result.fail(groupOfAnotherRoute))),

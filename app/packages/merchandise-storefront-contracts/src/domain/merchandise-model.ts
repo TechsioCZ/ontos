@@ -1,6 +1,14 @@
 // Merchandise catalog, pricing, inventory and order domain model.
 // Money is integer CZK minor units. Order lines snapshot name, sku, price and VAT at creation and never
 // re-read the current product afterwards (brief requirement 7d).
+import {
+  AkrosOnlinePaymentSchema,
+  AkrosParcelSettingsSchema,
+  AkrosPickupBranchSchema,
+  defaultAkrosOnlinePayment,
+  defaultAkrosParcelSettings,
+} from './akros-shipping.ts';
+import type { AkrosOnlinePayment } from './akros-shipping.ts';
 import { DealerDiscountSchema } from '@app/shared-contracts/order-line-amounts';
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import { CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
@@ -15,6 +23,12 @@ import { currencyOf, MarketCurrencySchema, MarketIdSchema, OrderMarketSchema } f
 import type { MarketCurrency } from './market-offers.ts';
 import { PRODUCT_PHOTO_LIBRARY_LIMIT } from './product-images.ts';
 import { StorefrontVisibilitySchema } from './storefront-visibility.ts';
+
+/** A dealer discount needs a positive ERP opt-in. AKROS metal stock is never discountable, even on a misflagged card. */
+export const dealerDiscountAllowed = (
+  card: { readonly discountsExcluded?: boolean | undefined; readonly sku?: string | undefined },
+  akros: boolean,
+): boolean => card.discountsExcluded === false && !(akros && card.sku?.trim().startsWith('3') === true);
 
 const identifierLengthChecks = [Schema.isMinLength(1), Schema.isMaxLength(300)] as const;
 
@@ -130,8 +144,8 @@ export const CatalogFieldsSchema = Schema.Struct({
   /** Strike-through gross price (VAT included). A patch cannot delete a key, so 0 means none. */
   originalPriceMinor: Schema.optionalKey(MinorAmountSchema),
   packageQuantity: Schema.optionalKey(Schema.Finite),
-  parameters: Schema.optionalKey(Schema.Array(CatalogParameterSchema)),
-  priceTiers: Schema.optionalKey(Schema.Array(PriceTierSchema)),
+  parameters: CatalogParameterSchema.pipe(Schema.Array, Schema.optionalKey),
+  priceTiers: PriceTierSchema.pipe(Schema.Array, Schema.optionalKey),
   sourceId: Schema.optionalKey(CatalogSourceIdSchema),
   sourceUnit: Schema.optionalKey(Schema.String),
 });
@@ -184,7 +198,7 @@ export const ProductVariantSchema = Schema.Struct({
   /** The label in the other shop languages, where the source has one; `name` is the Czech label. */
   localized: Schema.optionalKey(LocalizedVariantNamesSchema),
   name: TextSchema(100),
-  priceHistory: Schema.optionalKey(Schema.Array(PriceHistoryEntrySchema)),
+  priceHistory: PriceHistoryEntrySchema.pipe(Schema.Array, Schema.optionalKey),
   priceMinor: Schema.optionalKey(MinorAmountSchema),
   sku: Schema.optionalKey(TextSchema(64)),
   unit: Schema.optionalKey(Schema.String),
@@ -192,8 +206,7 @@ export const ProductVariantSchema = Schema.Struct({
   catalogVariantId: Schema.optionalKey(CatalogVariantIdReferenceSchema),
   /**
    * Server-owned: the order multiple the ERP sets through Symmy (Abra's indivisible quantity; absent when it holds
-   * none). While present the ERP owns the order rule: `minimumQuantity` equals it and is the step (`MINIMUM_MULTIPLE`),
-   * and a staff edit keeps both. A value a client sends is ignored.
+   * none). The ERP owns this zero-based step and the separate minimum. Staff edits keep both; client values are ignored.
    */
   sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
   /** ABRA storecards.discountsexcluded. Only an explicit false allows dealer discounts. */
@@ -242,7 +255,7 @@ export const CatalogCategorySchema = Schema.Struct({
   description: Schema.String,
   hasChildren: Schema.Boolean,
   heading: Schema.String,
-  history: Schema.optionalKey(Schema.Array(CatalogChangeSchema)),
+  history: CatalogChangeSchema.pipe(Schema.Array, Schema.optionalKey),
   id: CatalogCategoryIdSchema,
   imageAlt: Schema.String,
   imageSrc: Schema.String,
@@ -267,7 +280,7 @@ export const CategoryNodeSchema = Schema.Struct({
   description: Schema.optionalKey(Schema.String),
   hasChildren: Schema.Boolean,
   heading: Schema.optionalKey(Schema.String),
-  history: Schema.optionalKey(Schema.Array(CatalogChangeSchema)),
+  history: CatalogChangeSchema.pipe(Schema.Array, Schema.optionalKey),
   id: CatalogCategoryIdSchema,
   imageAlt: Schema.optionalKey(Schema.String),
   imageSrc: Schema.optionalKey(Schema.String),
@@ -304,12 +317,20 @@ export const WarehouseDisplayReadSchema = WarehouseDisplaySchema.pipe(
 export const StorefrontCatalogSettingsSchema = Schema.Record(
   StorefrontAppIdSchema,
   Schema.Struct({
-    feedLocks: Schema.optionalKey(Schema.Array(FeedLockSchema)),
+    feedLocks: FeedLockSchema.pipe(Schema.Array, Schema.optionalKey),
     mainSourceProductsOnly: Schema.Boolean,
+    onlinePaymentByShipping: Schema.optionalKey(AkrosOnlinePaymentSchema),
+    parcelTariffs: Schema.optionalKey(AkrosParcelSettingsSchema),
     warehouseDisplay: Schema.optionalKey(WarehouseDisplayReadSchema),
   }),
 );
 export type StorefrontCatalogSettings = typeof StorefrontCatalogSettingsSchema.Type;
+const akrosShopId = StorefrontAppIdSchema.make('akros-storefront');
+export const akrosOnlinePaymentOf = (settings: StorefrontCatalogSettings) =>
+  settings[akrosShopId]?.onlinePaymentByShipping ?? defaultAkrosOnlinePayment;
+/** Both AKROS channels use the company's current CZK parcel settings. */
+export const akrosParcelSettingsOf = (settings: StorefrontCatalogSettings) =>
+  settings[akrosShopId]?.parcelTariffs ?? defaultAkrosParcelSettings;
 /** Both stage shops sell the imported AKROS source catalogue, so they list only its main products by default. */
 const MAIN_SOURCE_PRODUCTS_ONLY_STOREFRONTS: ReadonlySet<string> = new Set([
   'akros-storefront',
@@ -348,9 +369,9 @@ export const ProductMetadataSchema = Schema.Struct({
   /** Hand-picked related products in display order; [] means none. */
   relatedProductIds: Schema.optionalKey(Schema.Array(ProductIdReferenceSchema).check(Schema.isMaxLength(12))),
   /** Owner-derived membership closure: primary leaf-to-root first, then additional paths without duplicates. */
-  categoryPathIds: Schema.optionalKey(Schema.Array(CatalogCategoryIdSchema)),
+  categoryPathIds: CatalogCategoryIdSchema.pipe(Schema.Array, Schema.optionalKey),
   description: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(20_000))),
-  featuredPosition: Schema.optionalKey(Schema.OptionFromNullOr(Schema.Finite)),
+  featuredPosition: Schema.Finite.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   heightMm: Schema.optionalKey(MeasurementSchema),
   /** Alt text of the main image (storefront `imageAlt`). The gallery is `images`; paragraphs derive from `description`. */
   imageAlt: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(300))),
@@ -392,7 +413,7 @@ export const ProductSchema = Schema.Struct({
     }),
   ),
   /** Catalog-content audit (name, descriptions, images, category, parameters, labels…), oldest first, max 50. */
-  contentHistory: Schema.optionalKey(Schema.Array(CatalogChangeSchema)),
+  contentHistory: CatalogChangeSchema.pipe(Schema.Array, Schema.optionalKey),
   /**
    * Server-kept: every photo the gallery, the main image or a variant has shown (`photoLibraryAfter`), so staff can
    * give a variant an earlier photo again. Never part of a patch; storefront reads drop it.
@@ -411,15 +432,14 @@ export const ProductSchema = Schema.Struct({
    * Server-owned: the shop languages whose product name the ERP owns (UpsertSourceProduct named them). Staff edit the
    * name only in the other languages; an ERP payload without a language leaves its stored name as it is.
    */
-  sourceLocales: Schema.optionalKey(Schema.Array(TranslatedLocaleSchema)),
+  sourceLocales: TranslatedLocaleSchema.pipe(Schema.Array, Schema.optionalKey),
   /** Server-kept: the other-language slugs the product answered to before (an old URL moves to the current one). */
   formerSlugs: Schema.optionalKey(FormerSlugsSchema),
   /** The main Catalog variant of a product imported with exactly one variant (no merchandise variants). */
   catalogVariantId: Schema.optionalKey(CatalogVariantIdReferenceSchema),
   /**
    * Server-owned: the order multiple the ERP sets through Symmy for a product sold without variants (Abra's indivisible
-   * quantity; absent when it holds none). While present the ERP owns the order rule: `minimumQuantity` equals it and is
-   * the step (`MINIMUM_MULTIPLE`), and a staff edit keeps both. Only UpsertSourceProduct writes it.
+   * quantity). The ERP owns this zero-based step and the separate minimum. Only UpsertSourceProduct writes them.
    */
   sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
   /** ABRA storecards.discountsexcluded. Only an explicit false allows dealer discounts. */
@@ -439,16 +459,12 @@ export const ProductSchema = Schema.Struct({
    */
   symmyLinkRefusedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   /** Last accepted Inventory balance per native stock target, independent of subsequent shop movements. */
-  symmyStock: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        catalogVariantId: CatalogVariantIdReferenceSchema,
-        observations: Schema.optionalKey(StockObservationsSchema),
-        onHand: Schema.Finite,
-        variantId: Schema.optionalKey(VariantIdSchema),
-      }),
-    ),
-  ),
+  symmyStock: Schema.Struct({
+    catalogVariantId: CatalogVariantIdReferenceSchema,
+    observations: Schema.optionalKey(StockObservationsSchema),
+    onHand: Schema.Finite,
+    variantId: Schema.optionalKey(VariantIdSchema),
+  }).pipe(Schema.Array, Schema.optionalKey),
   ...ProductMetadataSchema.fields,
   active: Schema.Boolean,
   category: TextSchema(120),
@@ -523,7 +539,7 @@ export const VariantSummarySchema = Schema.Struct({
    * The lowest CZK net of the orderable variants at their first orderable quantity (the net of the quantity break it
    * reaches, else the variant's net): a market's „from“ price is this net in the market plus VAT (`marketGrossMinor`).
    */
-  minNetPriceMinor: Schema.optionalKey(Schema.OptionFromNullOr(MinorAmountSchema)),
+  minNetPriceMinor: MinorAmountSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   stockOnHand: Schema.Finite,
   units: Schema.Array(Schema.String),
 });
@@ -589,7 +605,7 @@ export const ProductRecordSchema = Schema.Struct({
   vatRate: Schema.optionalKey(VatPercentSchema),
   /** Nonblank storefront search only; verified on current owner rows within the governed read. */
   searchMatch: Schema.optionalKey(SearchMatchSchema),
-  variantRecords: Schema.optionalKey(Schema.Array(VariantRecordSchema)),
+  variantRecords: VariantRecordSchema.pipe(Schema.Array, Schema.optionalKey),
   /**
    * Storefront reads: the product's active sellable variants in aggregate (count, lowest gross price, summed stock,
    * distinct units). Listing cards read only this; detail reads `variantRecords`.
@@ -600,8 +616,8 @@ export const ProductRecordSchema = Schema.Struct({
   /** Storefront cards: first three active sellable names in owner order and the total number of those variants. */
   storefrontVariantPreview: Schema.optionalKey(StorefrontVariantPreviewSchema),
   /** Storefront-only derived fields: `description` split on blank lines, and `images` (or `[imageSrc]`). */
-  descriptionParagraphs: Schema.optionalKey(Schema.Array(Schema.String)),
-  gallery: Schema.optionalKey(Schema.Array(Schema.String)),
+  descriptionParagraphs: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+  gallery: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   /** Staff reads of a company with an e-shop: the facts the storefront read filters the product on. */
   storefrontVisibility: Schema.optionalKey(StorefrontVisibilitySchema),
 });
@@ -738,7 +754,11 @@ export const storefrontPaymentMethods = {
  * carrier (the carrier collects it), and online card payment never with Toptrans (AKROS restricts that pairing);
  * online payment otherwise goes with every shipping, as does a bank-transfer invoice.
  */
-export const paymentFitsShipping = (payment: StorefrontPaymentMethod, shipping: ShippingMethod): boolean => {
+export const paymentFitsShipping = (
+  payment: StorefrontPaymentMethod,
+  shipping: ShippingMethod,
+  online?: AkrosOnlinePayment,
+): boolean => {
   if (payment === 'CASH_AT_STORE') {
     return shipping === 'OSOBNI_ODBER';
   }
@@ -746,6 +766,9 @@ export const paymentFitsShipping = (payment: StorefrontPaymentMethod, shipping: 
     return shipping !== 'OSOBNI_ODBER';
   }
   if (payment === 'ONLINE_GATEWAY') {
+    if (shipping === 'PPL' || shipping === 'DPD' || shipping === 'OSOBNI_ODBER') {
+      return online?.[shipping] ?? true;
+    }
     return shipping !== 'TOPTRANS';
   }
   return true;
@@ -801,8 +824,11 @@ export const shippingMethodFor = (method: ShippingMethod, brand?: string) =>
 export const OrderShippingSchema = Schema.Struct({
   label: Schema.String,
   method: ShippingMethodSchema,
+  pickupBranch: Schema.optionalKey(AkrosPickupBranchSchema),
   /** Gross shipping price (incl. VAT). */
   priceMinor: MinorAmountSchema,
+  /** Not all physical measurements were available: check this parcel before dispatch. */
+  requiresReview: Schema.optionalKey(Schema.Literal(true)),
   /** The standard rate in force when the order was placed (0 for a non-payer). */
   vatRate: VatPercentSchema,
 });
@@ -1045,7 +1071,7 @@ export const OrderSchema = Schema.Struct({
   erpImport: Schema.optionalKey(OrderErpImportSchema),
   /** Reported by the ERP integrator through `POST /api/symmy/v1/orders/{id}/erp-state` once the order is imported. */
   erpState: Schema.optionalKey(OrderErpStateSchema),
-  history: Schema.optionalKey(Schema.Array(OrderHistoryEntrySchema)),
+  history: OrderHistoryEntrySchema.pipe(Schema.Array, Schema.optionalKey),
   id: OrderIdSchema,
   lines: Schema.Array(OrderLineSchema).check(Schema.isMinLength(1), Schema.isMaxLength(200)),
   /** Storefront market of the order: every amount of the order is in its currency. Absent = CZK. */
@@ -1064,7 +1090,9 @@ export const OrderSchema = Schema.Struct({
    * are shown as stored; only `false` orders carry amounts this rule reproduces.
    */
   pricesIncludeVat: Schema.optionalKey(Schema.Boolean),
+  /** AKROS complete delivery instruction, independent of any later change of carrier. */
   shipping: Schema.optionalKey(OrderShippingSchema),
+  shipTogether: Schema.optionalKey(Schema.Boolean),
   status: OrderStatusSchema,
   totalMinor: MinorAmountSchema,
   totalVatMinor: MinorAmountSchema,

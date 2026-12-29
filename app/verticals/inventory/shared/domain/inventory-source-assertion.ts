@@ -157,7 +157,7 @@ export type InventorySourceAssertion = typeof InventorySourceAssertionSchema.Typ
 
 const evaluationCommon = {
   assertion: InventorySourceAssertionSchema,
-  postEffectOnHand: Schema.toEncoded(Schema.OptionFromNullOr(StockQuantitySchema)),
+  postEffectOnHand: StockQuantitySchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   reconciliationRequired: Schema.Boolean,
 } as const;
 

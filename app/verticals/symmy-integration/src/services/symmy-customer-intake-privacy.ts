@@ -32,7 +32,10 @@ import {
   symmyMembershipCustomerSource,
 } from '../../shared/domain/symmy-party-commerce-intents.ts';
 import type { SymmyPartyCommerceIntent } from '../../shared/domain/symmy-party-commerce-intents.ts';
-import { projectSymmyOrganizationAcceptedEffect } from '../../shared/domain/symmy-source-organization-projections.ts';
+import {
+  projectSymmyOrganizationAcceptedEffect,
+  repeatsSymmyOrganizationName,
+} from '../../shared/domain/symmy-source-organization-projections.ts';
 import { SymmyJobStoreError } from '../persistence/symmy-job-store.ts';
 import type { SymmyAdmissionRefusal } from '@app/shared-contracts/symmy';
 import { symmyPartyCommerceIntentMatchesEffect } from './symmy-party-commerce-adapters.ts';
@@ -77,6 +80,8 @@ const processingTarget = (intent: SymmyPartyCommerceIntent): Target | null =>
       EndPartyContactPoint: ({ payload }) => contactTarget(payload.contactPointRef.resourceId),
       EnsureRetailProfile: ({ payload }) => partyTarget(payload.subject.partyRef.resourceId),
       EnsureRetailProfileFromParty: () => null,
+      ImportBuyerVatStatus: ({ payload }) => target('COUNTERPARTY', payload.counterpartyRef),
+      ImportBuyerVatStatusFromCounterparty: () => null,
       OnboardCounterpartyCustomer: ({ payload }) => partyTarget(payload.partyRef.resourceId),
       OnboardCounterpartyCustomerFromParty: () => null,
       OrganizationCustomerProfileIco: ({ payload }) => profileTarget(payload.profileRef),
@@ -130,7 +135,7 @@ const flattenProfileSource = (
         routeRef: source.route.id,
       };
 
-const deferredSource = (intent: SymmyPartyCommerceIntent): Source | null | 'DIRECT' =>
+const deferredSource = (intent: SymmyPartyCommerceIntent, occurrenceId: string): Source | null | 'DIRECT' =>
   Match.value(intent).pipe(
     Match.tags({
       AddPartyContactPointFromParty: ({ payload }) => flattenSourceReference(payload.sourceReference),
@@ -140,6 +145,14 @@ const deferredSource = (intent: SymmyPartyCommerceIntent): Source | null | 'DIRE
       AddSavedRetailAddressFromProfileEffect: ({ payload }) => payload.source?.identity ?? null,
       CreateCounterpartyProfileFromCounterparty: ({ payload }) => flattenProfileSource(payload.source),
       EnsureRetailProfileFromParty: ({ payload }) => flattenProfileSource(payload.source),
+      ImportBuyerVatStatusFromCounterparty: ({ payload }) => ({
+        issuer: payload.issuerId,
+        namespace: payload.sourceNamespace,
+        occurrenceId,
+        recordId: payload.sourceRecordId,
+        recordType: 'CUSTOMER',
+        routeRef: payload.routeId,
+      }),
       OnboardCounterpartyCustomerFromParty: ({ payload }) => flattenSourceReference(payload.sourceReference),
       OrganizationCustomerProfileIcoFromProfileEffect: ({ sourceReference }) => flattenSourceReference(sourceReference),
     }),
@@ -191,6 +204,9 @@ const customerIntakeRequest = Effect.fn('SymmyCustomerIntakePrivacy.request')(fu
     return Option.none<SourceProcessingEligibilityRequest>();
   }
   if (Option.isSome(yield* projectSymmyOrganizationAcceptedEffect(plan, effect))) {
+    if (isPendingName(effect.intent) && !(yield* repeatsSymmyOrganizationName(plan, effect))) {
+      return yield* denied('intake_plan_not_classifiable');
+    }
     return Option.none<SourceProcessingEligibilityRequest>();
   }
   // A pending company name has no native target yet. Only its exact accepted organization DAG classifies it;
@@ -210,7 +226,7 @@ const customerIntakeRequest = Effect.fn('SymmyCustomerIntakePrivacy.request')(fu
     recordType: record.entityKind,
     routeRef: record.route.integrationRouteId,
   };
-  const deferred = deferredSource(effect.intent);
+  const deferred = deferredSource(effect.intent, occurrenceId);
   const matches =
     deferred === 'DIRECT'
       ? symmyPartyCommerceIntentMatchesEffect({ effect, legalEntityId: scope.legalEntityId }, effect.intent)

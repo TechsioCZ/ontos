@@ -2,6 +2,8 @@ import type { Context, ESTree } from '@oxlint/plugins';
 
 const EFFECT_MODULE = /^effect(?:\/.*)?$/u;
 
+const programBindings = new WeakMap<ESTree.Program, EffectBindings>();
+
 export interface EffectBindings {
   /** local identifier → exported namespace name, e.g. `Effect`, `Schema`, `Layer`, `Config`. */
   readonly namespaces: ReadonlyMap<string, string>;
@@ -15,6 +17,10 @@ export interface EffectBindings {
  * named exports (e.g. `HttpApiClient`) exactly like root imports.
  */
 export function collectEffectBindings(program: ESTree.Program): EffectBindings {
+  const cached = programBindings.get(program);
+  if (cached !== undefined) {
+    return cached;
+  }
   const namespaces = new Map<string, string>();
   let importsEffect = false;
   for (const statement of program.body) {
@@ -24,7 +30,9 @@ export function collectEffectBindings(program: ESTree.Program): EffectBindings {
     const submodule = statement.source.value.split('/').at(-1);
     addEffectSpecifiers(namespaces, statement.specifiers, submodule);
   }
-  return { namespaces, importsEffect };
+  const bindings = { importsEffect, namespaces };
+  programBindings.set(program, bindings);
+  return bindings;
 }
 
 function addEffectSpecifiers(

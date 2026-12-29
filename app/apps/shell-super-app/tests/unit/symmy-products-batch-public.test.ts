@@ -284,8 +284,8 @@ describe('Symmy products batch public mapping', () => {
     Effect.gen(function* salesTerms() {
       const rows = yield* map([
         product({}, [
-          { packaging: { orderMultiple: '10', packageQuantity: '100' } },
-          { packaging: { orderMultiple: null, packageQuantity: null } },
+          { packaging: { minimumQuantity: '30', orderMultiple: '10', packageQuantity: '100' } },
+          { packaging: { minimumQuantity: null, orderMultiple: null, packageQuantity: null } },
           {},
         ]),
       ]);
@@ -299,8 +299,8 @@ describe('Symmy products batch public mapping', () => {
         yield* Schema.encodeEffect(AdmitSymmyJobPayloadSchema)(admitted),
       );
       expect(roundtrip.products?.[0]?.variants.map((variant) => variant.salesTerms)).toEqual([
-        { orderMultiple: '10', packageQuantity: '100' },
-        { orderMultiple: null, packageQuantity: null },
+        { minimumQuantity: '30', orderMultiple: '10', packageQuantity: '100' },
+        { minimumQuantity: null, orderMultiple: null, packageQuantity: null },
         undefined,
       ]);
       expect(roundtrip.products?.[0]?.unsupported).toEqual([]);
@@ -314,6 +314,7 @@ describe('Symmy products batch public mapping', () => {
     }
     for (const orderMultiple of ['0', '-10', '1.0000001', '1000001', '1e3', ' 10', 10]) {
       expect(Result.isFailure(decode(packagedBody({ orderMultiple })))).toBe(true);
+      expect(Result.isFailure(decode(packagedBody({ minimumQuantity: orderMultiple })))).toBe(true);
     }
     expect(Result.isFailure(decode(packagedBody({ orderMultiple: '10', unknown: 1 })))).toBe(true);
   });

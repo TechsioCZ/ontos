@@ -10,10 +10,13 @@ const portalSenderSettings = Config.all({
   smtpSender: Config.schema(Schema.Trim, 'SMTP_FROM').pipe(Config.option),
 }).pipe(
   Config.map(({ sender, smtpSender }) =>
-    Option.match(Option.filter(EffectString.isNonEmpty)(sender), {
-      onNone: () => Option.getOrElse(smtpSender, () => 'OntOS <oznameni@ontos.demo>'),
-      onSome: (address) => `OntOS Commerce <${address}>`,
-    }),
+    sender.pipe(
+      Option.filter(EffectString.isNonEmpty),
+      Option.match({
+        onNone: () => Option.getOrElse(smtpSender, () => 'OntOS <oznameni@ontos.demo>'),
+        onSome: (address) => `OntOS Commerce <${address}>`,
+      }),
+    ),
   ),
 );
 

@@ -3,12 +3,16 @@
 // @ontos-module-id commerce.availability
 import { defineOntosModuleManifest, ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY } from '@app/core-runtime';
 // <generated-module-manifest-imports>
+import { AdmitPurchaseCandidateApi } from '@app/availability-contracts/admit-purchase-candidate';
+import { admitPurchaseCandidateRead } from './src/api/admit-purchase-candidate.read.ts';
 import { CurrentAvailabilityApi } from '@app/availability-contracts/current-availability';
 import { CurrentAvailabilitySetApi } from '@app/availability-contracts/current-availability-set';
 import { currentAvailabilityRead } from './src/api/current-availability.read.ts';
 import { PublicationAvailabilityApi } from '@app/availability-contracts/publication-availability';
 import { publicationAvailabilityRead } from './src/api/publication-availability.read.ts';
 import { currentAvailabilitySetRead } from './src/api/current-availability-set.read.ts';
+import { VerifyCartAvailabilityEvidenceApi } from '@app/availability-contracts/verify-cart-availability-evidence';
+import { verifyCartAvailabilityEvidenceRead } from './src/api/verify-cart-availability-evidence.read.ts';
 // </generated-module-manifest-imports>
 import { availabilityRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 import { availabilityMcpContribution } from './shared/mcp/contribution.ts';
@@ -24,6 +28,8 @@ interface AvailabilityRead {
   /** The Channel Publication builder asks too, so its registered workload is relayed to the owner. */
   readonly relaysBuilder: boolean;
 }
+
+const assortmentModuleId = 'commerce.assortment';
 
 const requirement = (
   read: AvailabilityRead,
@@ -67,6 +73,13 @@ const publicationRead: AvailabilityRead = {
   relaysBuilder: true,
 };
 
+const verifyRead: AvailabilityRead = {
+  condition: 'commerce.availability.condition.verify-cart-availability-evidence-decision',
+  entrypointKey: verifyCartAvailabilityEvidenceRead.descriptor.entrypoint.entrypointKey,
+  name: 'verify-cart-availability-evidence',
+  relaysBuilder: false,
+};
+
 const inventoryRequirements = (read: AvailabilityRead) =>
   (
     [
@@ -100,7 +113,7 @@ const publicOfferRequirements = (read: AvailabilityRead) => [
   requirement(
     read,
     'public-purchase',
-    { api: 'publication-disclosure', moduleId: 'commerce.assortment' },
+    { api: 'publication-disclosure', moduleId: assortmentModuleId },
     'tenant',
     'commerce.assortment.publication-disclosure.read',
   ),
@@ -125,6 +138,52 @@ const assortmentPurchaseRequirement = (read: AvailabilityRead) =>
     'subject',
     'commerce.assortment.storefront-purchase-eligibility.read',
   );
+
+/**
+ * A Cart preparation rests on the PURCHASE evidence Assortment issued for the candidate; its later verification does not
+ * ask Assortment again, the Cart verifies that owner's reference itself. Availability asks Assortment to verify that reference as itself acting for the storefront client of
+ * the request, never as a customer and never as a registered workload (ADR-0041).
+ */
+const assortmentEvidenceRequirement = (read: AvailabilityRead) => ({
+  callers: [{ kind: 'person' as const, legalEntityScope: 'subject' as const }],
+  condition: read.condition,
+  entrypointKey: read.entrypointKey,
+  evidence: ['commerce.assortment.verify-purchase-evidence.read'],
+  key: `commerce.availability.requirement.${read.name}-assortment-evidence`,
+  provider: {
+    entrypointKey: 'commerce.assortment.api.verify-purchase-evidence',
+    moduleId: assortmentModuleId,
+    schemaVersion: '1',
+  },
+});
+
+/**
+ * The purchase-purpose context of a Cart candidate is verified by Customer Context from its own facts, under the same
+ * company: the holder it names, not a display context, is the purchasing subject.
+ */
+const customerContextModuleId = 'commerce.customer-context';
+
+const purchaseContextVerifyRequirement = (read: AvailabilityRead) =>
+  requirement(
+    read,
+    'purchase-context-verify',
+    { api: 'verify-purchase-purpose-context', moduleId: customerContextModuleId },
+    'subject',
+    'commerce.customer-context.verify-purchase-purpose-context.read',
+  );
+
+/**
+ * A Cart preparation takes its purchasing context from the owner of the holder's facts: Customer Context states the
+ * Channel, Market and Profile (or Guest continuity) of the holder of the purchase-purpose context, which Availability,
+ * acting for the storefront client, hands it. Availability's later verification does not ask it again.
+ */
+const purchaseContextFactsRequirement = requirement(
+  currentRead,
+  'purchase-context-facts',
+  { api: 'purchase-purpose-purchasing-context', moduleId: customerContextModuleId },
+  'subject',
+  'commerce.customer-context.purchase-purpose-purchasing-context.read',
+);
 
 /** The reference a storefront or buyer was issued is resolved by Customer Context, under the same company. */
 const purchasingContextRequirement = (read: AvailabilityRead) =>
@@ -185,9 +244,11 @@ export const availabilityManifest = defineOntosModuleManifest({
     ],
     api: {
       // <generated-module-manifest-apis>
+      'admit-purchase-candidate': AdmitPurchaseCandidateApi,
       'current-availability': CurrentAvailabilityApi,
       'current-availability-set': CurrentAvailabilitySetApi,
       'publication-availability': PublicationAvailabilityApi,
+      'verify-cart-availability-evidence': VerifyCartAvailabilityEvidenceApi,
       // </generated-module-manifest-apis>
     },
     businessPermissions: [
@@ -203,6 +264,11 @@ export const availabilityManifest = defineOntosModuleManifest({
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
       {
+        apiKey: 'admit-purchase-candidate',
+        operationKey: 'admitPurchaseCandidate.execute',
+        registration: admitPurchaseCandidateRead,
+      },
+      {
         apiKey: 'current-availability',
         operationKey: 'currentAvailability.execute',
         registration: currentAvailabilityRead,
@@ -216,6 +282,11 @@ export const availabilityManifest = defineOntosModuleManifest({
         apiKey: 'publication-availability',
         operationKey: 'publicationAvailability.execute',
         registration: publicationAvailabilityRead,
+      },
+      {
+        apiKey: 'verify-cart-availability-evidence',
+        operationKey: 'verifyCartAvailabilityEvidence.execute',
+        registration: verifyCartAvailabilityEvidenceRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -266,11 +337,16 @@ export const availabilityManifest = defineOntosModuleManifest({
     intrinsic: [],
     operations: [
       assortmentPurchaseRequirement(currentRead),
+      assortmentEvidenceRequirement(currentRead),
+      purchaseContextVerifyRequirement(currentRead),
+      purchaseContextFactsRequirement,
       purchasingContextRequirement(currentRead),
       selectionMeaningRequirement(currentRead),
       storefrontApplicationRequirement,
       ...publicOfferRequirements(currentRead),
       ...inventoryRequirements(currentRead),
+      selectionMeaningRequirement(verifyRead),
+      ...inventoryRequirements(verifyRead),
       marketRequirement,
       publicationStorefrontApplicationRequirement,
       ...publicOfferRequirements(publicationRead),

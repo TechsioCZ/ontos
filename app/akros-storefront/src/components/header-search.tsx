@@ -17,10 +17,12 @@ import type {
   SearchSuggestionsProps,
 } from "@techsio/ui-kit/templates/search-suggestions";
 
+import { useCheckoutAccount, useHeaderSession } from "@/features/account/header-session";
 import type { StoreCurrency } from "@/lib/format";
 import { describeCatalogPrice } from "@/lib/product-price";
 import { useDictionary, useMoney, useStoreHref } from "@/ontos/market-context";
 import { marketRequestHeaders } from "@/ontos/market-locale";
+import { SEARCH_QUERY_MAX_LENGTH, SEARCH_QUERY_MIN_LENGTH } from "@/ontos/search-query";
 import { searchHitPath } from "@/ontos/search-suggestions";
 import type { RemoteCategorySuggestion, RemoteSearchResponse } from "@/ontos/search-suggestions";
 import { startNavigationProgress } from "@/components/navigation-start";
@@ -39,12 +41,22 @@ const responseSchema = Schema.Struct({
       }),
     ),
   ),
+  content: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        kind: Schema.Literals(["article", "page"]),
+        name: Schema.String,
+        path: Schema.String,
+      }),
+    ),
+  ),
   items: Schema.Array(
     Schema.Struct({
       currency: MarketCurrencySchema,
       hasVariants: Schema.Boolean,
       imageSrc: Schema.String,
       name: Schema.String,
+      onOrder: Schema.optionalKey(Schema.Literal(true)),
       path: Schema.optionalKey(Schema.String),
       priceExcludesVat: Schema.optionalKey(Schema.Literal(true)),
       priceIsFrom: Schema.Boolean,
@@ -64,11 +76,12 @@ const responseSchema = Schema.Struct({
 const failureSchema = Schema.Struct({ message: Schema.String });
 
 type SuggestionData =
-  | { kind: "category"; trail: string }
+  | { kind: "category" | "article" | "page" | "recent"; trail: string }
   | {
       currency: StoreCurrency;
       imageSrc: string;
       kind: "product";
+      onOrder?: boolean;
       priceExcludesVat?: boolean;
       priceIsFrom: boolean;
       priceMinor: number;
@@ -80,6 +93,9 @@ type SuggestionData =
 const SuggestionPrice = (data: Extract<SuggestionData, { kind: "product" }>) => {
   const dictionary = useDictionary();
   const price = describeCatalogPrice(data, dictionary, useMoney());
+  if (data.onOrder === true) {
+    return null;
+  }
   return price.kind === "unavailable" ? (
     <span
       aria-label={price.reason}
@@ -91,12 +107,19 @@ const SuggestionPrice = (data: Extract<SuggestionData, { kind: "product" }>) => 
     </span>
   ) : (
     <strong className="shrink-0 whitespace-nowrap text-sm">
-      {data.priceExcludesVat === true && price.kind === "exact"
+      {data.priceExcludesVat === true
         ? `${price.label} ${dictionary.product.excludingVat}`
         : price.label}
     </strong>
   );
 };
+
+const suggestionIcons = {
+  article: "icon-[mdi--file-document-outline]",
+  category: "icon-[mdi--folder-outline]",
+  page: "icon-[mdi--file-document-outline]",
+  recent: "icon-[mdi--history]",
+} as const;
 
 const renderSuggestion: NonNullable<SearchSuggestionsProps<SuggestionData>["resultSlot"]> = (
   item,
@@ -106,11 +129,7 @@ const renderSuggestion: NonNullable<SearchSuggestionsProps<SuggestionData>["resu
       className="flex w-full min-w-0 items-center gap-(--dimension-12)"
       data-sf-search-result=""
     >
-      {item.data.kind === "category" ? (
-        <span className="flex size-(--dimension-32) shrink-0 items-center justify-center rounded-sm bg-(--color-fill-surface)">
-          <Icon icon="icon-[mdi--folder-outline]" size="lg" />
-        </span>
-      ) : (
+      {item.data.kind === "product" ? (
         <Image
           alt=""
           className="size-(--dimension-48) shrink-0 rounded-sm bg-base object-contain"
@@ -118,6 +137,10 @@ const renderSuggestion: NonNullable<SearchSuggestionsProps<SuggestionData>["resu
           src={item.data.imageSrc}
           width={48}
         />
+      ) : (
+        <span className="flex size-(--dimension-32) shrink-0 items-center justify-center rounded-sm bg-(--color-fill-surface)">
+          <Icon icon={suggestionIcons[item.data.kind]} size="lg" />
+        </span>
       )}
       <span className="grid min-w-0 flex-1 gap-(--dimension-4)" data-sf-search-result-label="">
         <span className="line-clamp-2 whitespace-normal text-sm leading-tight">{item.label}</span>
@@ -142,40 +165,44 @@ const renderSuggestion: NonNullable<SearchSuggestionsProps<SuggestionData>["resu
     </span>
   );
 
+const emptySuggestions = (results: typeof responseSchema.Type) =>
+  results.items.length === 0 &&
+  (results.categories?.length ?? 0) === 0 &&
+  (results.content?.length ?? 0) === 0;
+
 const useRemoteSuggestions = (request: { attempt: number; query: string }, idle: boolean) => {
   const cs = useDictionary();
+  const admission = useCheckoutAccount();
   // The browser only holds featured products and navigation, so all suggestions come from the BFF.
   const [remote, setRemote] = useState<
-    Omit<typeof responseSchema.Type, "categories" | "partial" | "total"> & {
+    Omit<typeof responseSchema.Type, "categories" | "content" | "partial" | "total"> & {
+      admission: typeof admission;
       categories: RemoteCategorySuggestion[];
+      content: NonNullable<typeof responseSchema.Type.content>;
       /** Set when the OntOS search failed: shown as an error with „Zkusit znovu“, never as 0 results. */
       error?: string;
       partial?: true;
       query: string;
+      request: typeof request;
       total: number;
     }
   >({
+    admission,
     categories: [],
+    content: [],
     items: [],
     query: "",
+    request,
     total: 0,
   });
-  const seen = useRef(new Map<string, typeof remote>());
-  const askedAgain = useRef(new Map<string, number>());
-  const [partialRequest, setPartialRequest] = useState({ attempt: 0 });
   useEffect((): (() => void) | undefined => {
     const trimmedQuery = request.query.trim();
     if (trimmedQuery.length < 2 || idle) {
       return undefined;
     }
-    const held = seen.current.get(trimmedQuery);
-    if (held !== undefined) {
-      setRemote(held);
-      return undefined;
-    }
     const controller = new AbortController();
     let again: number | undefined;
-    const search = async () => {
+    const search = async (asked: number) => {
       try {
         const response = await fetch("/api/ontos/search", {
           body: JSON.stringify({ q: trimmedQuery }),
@@ -189,13 +216,16 @@ const useRemoteSuggestions = (request: { attempt: number; query: string }, idle:
           const failure = Schema.decodeUnknownResult(failureSchema)(body);
           if (!controller.signal.aborted) {
             setRemote({
+              admission,
               categories: [],
+              content: [],
               error:
                 Result.isSuccess(failure) && failure.success.message.length > 0
                   ? failure.success.message
                   : cs.search.unavailable,
               items: [],
               query: trimmedQuery,
+              request,
               total: 0,
             });
           }
@@ -205,11 +235,13 @@ const useRemoteSuggestions = (request: { attempt: number; query: string }, idle:
         if (controller.signal.aborted) {
           return;
         }
-        const asked = askedAgain.current.get(trimmedQuery) ?? 0;
         const next: typeof remote = {
+          admission,
           categories: answer.categories === undefined ? [] : [...answer.categories],
+          content: answer.content ?? [],
           items: [...answer.items],
           query: trimmedQuery,
+          request,
           total: answer.total ?? 0,
         };
         if (answer.partial === true) {
@@ -217,19 +249,15 @@ const useRemoteSuggestions = (request: { attempt: number; query: string }, idle:
           // „all results“ total) while the header asks again, and an answer still partial after the last ask is
           // an outage with „Zkusit znovu“, not „nothing found“.
           if (asked < 8) {
-            askedAgain.current.set(trimmedQuery, asked + 1);
-            again = window.setTimeout(
-              () => setPartialRequest({ attempt: partialRequest.attempt + 1 }),
-              0,
-            );
+            again = window.setTimeout(() => {
+              void search(asked + 1);
+            }, 300);
           }
-          if (asked >= 8 && next.items.length === 0 && next.categories.length === 0) {
+          if (asked >= 8 && emptySuggestions(next)) {
             next.error = cs.search.unavailable;
           } else {
             next.partial = true;
           }
-        } else {
-          seen.current.set(trimmedQuery, next);
         }
         setRemote(next);
       } catch (error) {
@@ -237,33 +265,67 @@ const useRemoteSuggestions = (request: { attempt: number; query: string }, idle:
           return;
         }
         setRemote({
+          admission,
           categories: [],
+          content: [],
           error:
             Predicate.isError(error) && error.name === "Error" && error.message.length > 0
               ? error.message
               : cs.search.unavailable,
           items: [],
           query: trimmedQuery,
+          request,
           total: 0,
         });
       }
     };
     const timer = window.setTimeout(() => {
-      void search();
+      void search(0);
     }, 300);
     return () => {
       window.clearTimeout(timer);
       window.clearTimeout(again);
       controller.abort();
     };
-  }, [request, idle, cs, partialRequest]);
+  }, [request, idle, cs, admission]);
+  const current =
+    remote.admission === admission &&
+    remote.request === request &&
+    remote.query === request.query.trim();
+  const pending = current && remote.partial === true;
   return {
-    remote,
-    retry: () => {
-      askedAgain.current.clear();
-      setRemote((current) => ({ ...current, error: "", query: "" }));
-    },
+    categories: current ? remote.categories : [],
+    content: current ? remote.content : [],
+    error: current ? remote.error : undefined,
+    items: current ? remote.items : [],
+    loading: !current || (pending && emptySuggestions(remote)),
+    pending,
+    total: current ? remote.total : 0,
   };
+};
+
+// An admission is replaced on every session publication, including authenticated → authenticated.
+// Keep only submitted text in this document, never prices, account identifiers or browser storage.
+const recentTerms = new WeakMap<object, string[]>();
+
+const useRecentSearches = (query: string) => {
+  const admission = useCheckoutAccount();
+  const session = useHeaderSession();
+  const scope = session === "anonymous" || session === "authenticated" ? admission : null;
+  const [recent, setRecent] = useState<{ scope: typeof scope; terms: string[] }>();
+  const remember = (term: string) => {
+    if (scope && term.length >= SEARCH_QUERY_MIN_LENGTH && term.length <= SEARCH_QUERY_MAX_LENGTH) {
+      const previous = recentTerms.get(scope) ?? [];
+      recentTerms.set(scope, [term, ...previous.filter((entry) => entry !== term)].slice(0, 5));
+    }
+  };
+  const history = query === "" && recent?.scope === scope ? recent.terms : [];
+  const recall = () => {
+    const terms = scope ? (recentTerms.get(scope) ?? []) : [];
+    setRecent({ scope, terms });
+    return terms.length > 0 && query === "";
+  };
+  return { history, recall, remember };
 };
 
 /** `initialQuery` is the results page's own q: the server renders it into the box before any script runs. */
@@ -304,20 +366,27 @@ export const HeaderSearch = ({ initialQuery = "" }: { initialQuery?: string }) =
   const trimmedQuery = query.trim();
   const ready = trimmedQuery.length >= 2;
   // The results page's own query is already answered by the page: suggestions load once the shopper edits it.
-  const idle = !open && trimmedQuery === initialQuery.trim();
-  const { remote, retry } = useRemoteSuggestions(request, idle);
-  const remoteCurrent = remote.query === trimmedQuery;
-  const searchError = remoteCurrent ? remote.error : undefined;
-  // A partial answer with nothing to show yet still reads as loading, never as „nothing found“.
-  const remotePending = remoteCurrent && remote.partial === true;
-  const searchLoading =
-    ready &&
-    (!remoteCurrent ||
-      (remotePending && remote.items.length === 0 && remote.categories.length === 0));
-  const remoteItems = remoteCurrent ? remote.items : [];
-  const remoteTotal = remoteCurrent ? remote.total : 0;
-  const remoteCategories = remoteCurrent ? remote.categories : [];
+  const {
+    categories: remoteCategories,
+    content,
+    error: searchError,
+    items: remoteItems,
+    loading,
+    pending: remotePending,
+    total: remoteTotal,
+  } = useRemoteSuggestions(request, !open);
+  const searchLoading = ready && loading;
+  const { history, recall, remember } = useRecentSearches(trimmedQuery);
   const groups: SearchSuggestionGroup<SuggestionData>[] = [
+    {
+      id: "recent",
+      items: history.map((term) => ({
+        data: { kind: "recent" as const, trail: "" },
+        href: href(`/vyhledavani?q=${encodeURIComponent(term)}`),
+        label: term,
+        value: `recent:${term}`,
+      })),
+    },
     {
       id: "categories",
       items: remoteCategories.map((category) => ({
@@ -338,6 +407,7 @@ export const HeaderSearch = ({ initialQuery = "" }: { initialQuery?: string }) =
             currency: item.currency,
             imageSrc: item.imageSrc,
             kind: "product",
+            onOrder: item.onOrder,
             priceExcludesVat: item.priceExcludesVat,
             priceIsFrom: item.priceIsFrom,
             priceMinor: item.priceMinor,
@@ -346,16 +416,31 @@ export const HeaderSearch = ({ initialQuery = "" }: { initialQuery?: string }) =
             stockTone: item.stockTone,
           },
           href: href(path),
-          label:
-            (item.variantLabel ?? "").length > 0
-              ? `${item.name} – ${item.variantLabel}`
-              : item.name,
+          label: [item.name, item.variantLabel, item.variantSku].filter(Boolean).join(" – "),
           value: `product:${item.productId}`,
         };
       }),
       label: cs.search.suggestions,
     },
   ];
+  for (const kind of ["article", "page"] as const) {
+    groups.push({
+      id: kind,
+      items: content.flatMap((entry) =>
+        entry.kind === kind
+          ? [
+              {
+                data: { kind, trail: "" },
+                href: href(entry.path),
+                label: entry.name,
+                value: `${kind}:${entry.path}`,
+              },
+            ]
+          : [],
+      ),
+      label: kind === "article" ? cs.header.blog : cs.header.information,
+    });
+  }
   const resultsHref = href(`/vyhledavani?q=${encodeURIComponent(trimmedQuery)}`);
 
   const submit = () => {
@@ -366,7 +451,18 @@ export const HeaderSearch = ({ initialQuery = "" }: { initialQuery?: string }) =
       return;
     }
     setOpen(false);
-    const target = href(`/vyhledavani?q=${encodeURIComponent(term ?? "")}`);
+    remember(term ?? "");
+    const [hit] = remoteItems;
+    const exact =
+      !remotePending &&
+      remoteTotal === 1 &&
+      remoteItems.length === 1 &&
+      hit.variantSku?.trim() === term &&
+      hit.path?.includes("?variantIds=") === true;
+    const target =
+      exact && hit.path !== undefined
+        ? href(hit.path)
+        : href(`/vyhledavani?q=${encodeURIComponent(term ?? "")}`);
     startNavigationProgress(target);
     startTransition(() => router.push(target));
   };
@@ -405,11 +501,17 @@ export const HeaderSearch = ({ initialQuery = "" }: { initialQuery?: string }) =
           <div className="min-w-0 flex-1 [&_[data-part=trigger]]:hidden [&_[data-part=content]]:max-h-[min(70vh,var(--dimension-container-xl),var(--available-height))]">
             <SearchSuggestions
               allResultsLink={
-                (searchError ?? "").length > 0 || searchLoading || remotePending ? null : (
+                !ready ||
+                (searchError ?? "").length > 0 ||
+                searchLoading ||
+                remotePending ? null : (
                   <Link
                     as={StoreLink}
                     href={resultsHref}
-                    onClick={() => setOpen(false)}
+                    onClick={() => {
+                      remember(trimmedQuery);
+                      setOpen(false);
+                    }}
                     size="current"
                   >
                     {cs.search.allResults(remoteTotal)}
@@ -426,10 +528,18 @@ export const HeaderSearch = ({ initialQuery = "" }: { initialQuery?: string }) =
               }
               groups={groups}
               id={id}
+              inputProps={{
+                onFocus: () => {
+                  if (recall()) {
+                    setOpen(true);
+                  }
+                },
+              }}
               inputValue={query}
               loading={searchLoading}
               loadingMessage={cs.search.loading}
               navigate={({ href: destinationHref }) => {
+                remember(trimmedQuery);
                 setOpen(false);
                 const destination = new URL(destinationHref, window.location.origin);
                 const target = `${destination.pathname}${destination.search}${destination.hash}`;
@@ -443,10 +553,10 @@ export const HeaderSearch = ({ initialQuery = "" }: { initialQuery?: string }) =
               }}
               onOpenChange={setOpen}
               onRetry={() => {
-                retry();
                 setRequest((current) => ({ ...current, attempt: current.attempt + 1 }));
               }}
-              open={open && ready}
+              open={open && (ready || history.length > 0)}
+              openOnClick={history.length > 0}
               placeholder={cs.search.placeholder}
               resultSlot={renderSuggestion}
               retryLabel={cs.search.retry}

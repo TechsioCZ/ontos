@@ -9,6 +9,7 @@ import {
   createSitemap,
   deactivate,
   documentPath,
+  expireRunningLease,
   heldRun,
   lastFailureReason,
   locationsOf,
@@ -90,6 +91,18 @@ const issuances = (world: LifecycleWorld, target: SeededTarget) =>
       target.targetId,
     ])
     .pipe(Effect.map((rows) => rows[0]?.n));
+
+const switchState = Effect.fnUntraced(function* switchState(world: LifecycleWorld, target: SeededTarget) {
+  const [state] = yield* world.select(
+    Schema.Struct({ issuance: Schema.String, latest: Schema.String, published: Schema.String }),
+    `SELECT p.issuance_id::text AS issuance, p.revision_id::text AS published, r.id::text AS latest
+       FROM "channel_publication".published_revision p
+       JOIN "channel_publication".publication_revision r ON r.tenant_id = p.tenant_id AND r.target_id = p.target_id
+      WHERE p.tenant_id = $1 AND p.target_id = $2 ORDER BY r.generation_sequence DESC LIMIT 1`,
+    [target.tenantId, target.targetId],
+  );
+  return state ?? (yield* Effect.die('Expected an issued feed'));
+});
 
 it.layer(acceptanceServices, { excludeTestServices: true })(
   'acceptance #1747: served formats and interrupted work',
@@ -229,11 +242,7 @@ it.layer(acceptanceServices, { excludeTestServices: true })(
             const lost = yield* heldRun(world, first, priced('120.00'));
             yield* Fiber.interrupt(lost.fiber);
             expect((yield* download(documentPath(first))).status).toBe(503);
-            yield* world.run(
-              `UPDATE "channel_publication".generation_attempt SET lease_expires_at = now() - interval '1 second'
-               WHERE target_id = $1 AND state = 'RUNNING'`,
-              [first.targetId],
-            );
+            yield* expireRunningLease(world, first);
             const again = yield* workerRun(world, first, buildersOver(world, ownerInputs(priced('120.00'))));
             expect(again.outcome).toBe('ISSUED');
             expect(yield* issuances(world, first)).toBe(1);
@@ -243,7 +252,14 @@ it.layer(acceptanceServices, { excludeTestServices: true })(
             yield* refresh(world, second, priced('120.00'));
             yield* requestRefresh(world, second);
             const builders = buildersOver(world, ownerInputs(priced('130.00')));
-            yield* workerRun(world, second, builders, { actions: { unanswered: 'ISSUE_NOT_TAKEN' } }).pipe(Effect.exit);
+            const original = yield* switchState(world, second);
+            const missed = yield* workerRun(world, second, builders, {
+              actions: { unanswered: 'ISSUE_NOT_TAKEN' },
+            }).pipe(Effect.flip);
+            expect(missed).toMatchObject({ failure: 'TimeoutError', refused: false });
+            const staged = yield* switchState(world, second);
+            expect(staged.latest).not.toBe(original.latest);
+            expect(staged).toMatchObject({ issuance: original.issuance, published: original.published });
             expect(pricesIn(yield* download(documentPath(second)))).toEqual(['120.00']);
             yield* workerRun(world, second, builders);
             expect(pricesIn(yield* download(documentPath(second)))).toEqual(['130.00']);
@@ -257,7 +273,10 @@ it.layer(acceptanceServices, { excludeTestServices: true })(
             }).pipe(Effect.exit);
             expect(Exit.isFailure(unheard)).toBe(true);
             expect(pricesIn(yield* download(documentPath(second)))).toEqual(['140.00']);
+            const committed = yield* switchState(world, second);
+            expect(committed.published).toBe(committed.latest);
             const redelivered = yield* workerRun(world, second, newer);
+            expect(yield* switchState(world, second)).toEqual(committed);
             expect(redelivered.outcome).toBe('NOTHING_REQUESTED');
             expect(yield* issuances(world, second)).toBe(3);
 

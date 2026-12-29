@@ -61,7 +61,7 @@ export const personInvitationManagementFromTransaction = (
     );
     const instant = yield* DateTime.now;
     const now = DateTime.toDateUtc(instant);
-    const expiresAt = DateTime.toDateUtc(DateTime.add(instant, { hours: 24 }));
+    const expiresAt = instant.pipe(DateTime.add({ hours: 24 }), DateTime.toDateUtc);
     const principalRef = { principalId: identities.principalId, tenantId };
     yield* transaction
       .insert(principals)

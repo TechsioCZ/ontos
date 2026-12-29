@@ -7,7 +7,7 @@ import { UnitRefSchema } from '@app/property-portfolio/resources/unit';
 import { TaskRefSchema } from '@app/work-tasks/resources/task';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
-import { TaxRuleRevisionRefSchema } from '@app/tax/resources/tax-rule-revision';
+import { TaxRuleRevisionRefSchema } from '@app/tax-contracts/resources/tax-rule-revision';
 import { Schema } from 'effect';
 import { CalendarDateWireSchema } from '@app/shared-contracts';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';

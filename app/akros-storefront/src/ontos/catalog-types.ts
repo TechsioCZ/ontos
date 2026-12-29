@@ -120,6 +120,7 @@ export const CatalogProductVariantSchema = Schema.Struct({
   sku: Schema.String,
   sourceId: Schema.String,
   /** kg per sales unit (kg/ks or kg/m) from the AKROS source feed index (`src/ontos/variant-weights.ts`); absent = unknown. */
+  parcelWeightGrams: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
   sourceNetWeight: Schema.optional(Schema.Number),
   stockCount: Schema.Number,
   stockLocations: Schema.optional(Schema.mutable(Schema.Array(catalogStockLocation))),
@@ -192,6 +193,7 @@ export interface CatalogVariantSummary {
   /** The smallest first orderable quantity of the variants (minimum rounded up to whole packages). */
   firstOrderableQuantity?: number;
   minGrossPriceMinor: number | null;
+  minNetPriceMinor?: number;
   stockOnHand: number;
   units: string[];
 }
@@ -230,6 +232,7 @@ export interface CatalogProduct extends PendingStock {
   isNew: boolean;
   isRecommended: boolean;
   isSale: boolean;
+  lengthMm?: number;
   minimumQuantity: number;
   name: string;
   /** kg per sales unit of a product without variants (source feed index); absent = unknown. */
@@ -237,6 +240,7 @@ export interface CatalogProduct extends PendingStock {
   orderQuantityMode?: OrderQuantityMode;
   originalPriceMinor?: number;
   packageQuantity?: number;
+  parcelWeightGrams?: number;
   priceMinor: number;
   /** Set when the OntOS price is missing, zero or in an unsupported currency: „cena není dostupná“ + reason. */
   priceUnavailableReason?: string;
@@ -329,9 +333,11 @@ export const CatalogProductSummarySchema = Schema.Struct({
   id: Schema.String,
   imageAlt: Schema.String,
   imageSrc: Schema.String,
+  lengthMm: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
   name: Schema.String,
   netWeight: Schema.optional(Schema.Number),
   orderQuantityMode: Schema.optional(orderQuantityMode),
+  parcelWeightGrams: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
   priceExcludingVatMinor: Schema.optional(Schema.Number),
   priceIsFrom: Schema.Boolean,
   quantityStep: Schema.optional(Schema.Number),

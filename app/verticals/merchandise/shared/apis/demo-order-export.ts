@@ -49,6 +49,7 @@ export const DemoOrderExportOrderSchema = Schema.Struct({
   payment: OrderSchema.fields.payment,
   pricesIncludeVat: OrderSchema.fields.pricesIncludeVat,
   shipping: OrderSchema.fields.shipping,
+  shipTogether: OrderSchema.fields.shipTogether,
   status: OrderSchema.fields.status,
   totalMinor: OrderSchema.fields.totalMinor,
   totalVatMinor: OrderSchema.fields.totalVatMinor,

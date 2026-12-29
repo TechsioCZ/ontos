@@ -7,6 +7,7 @@ import type { CartLine } from "./cart-state";
 const statuses = [
   "ok",
   "adjusted",
+  "invalid",
   "unknown",
   "out-of-stock",
   "price-unavailable",

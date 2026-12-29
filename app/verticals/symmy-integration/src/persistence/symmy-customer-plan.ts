@@ -41,6 +41,7 @@ const operation = (moduleId: string, entrypointKey: string) =>
 export const createPartyOperation = operation(party, 'party.registry.create-party');
 export const updateOrganizationNameOperation = operation(party, 'party.registry.update-party');
 export const addContactOperation = operation(party, 'party.registry.add-contact-point');
+export const buyerVatOperation = operation('commerce.tax', 'commerce.tax.import-buyer-vat-status');
 export const onboardOperation = operation(party, 'party.registry.counterparty-customer-onboard');
 export const retailProfileOperation = operation(commerce, 'commerce.customer-context.ensure-retail-customer-profile');
 export const counterpartyProfileOperation = operation(
@@ -269,12 +270,33 @@ const profileEffects = (facts: ItemFacts, row: SymmyCustomerRow, itemKey: string
           partySourceReference: sourceReference(facts),
           source: profileSource(facts),
           subject: profileSubject(facts, 'COUNTERPARTY'),
-          ...present('vatPayer', row.vatPayer),
           trigger: 'AUTHORIZED_ONBOARDING',
         },
       },
       operation: counterpartyProfileOperation,
     },
+    ...(row.vatPayer === undefined
+      ? []
+      : [
+          {
+            dependsOn: [onboardKey, counterpartyProfileKey],
+            effectKey: 'buyer-vat-status',
+            intent: {
+              _tag: 'ImportBuyerVatStatusFromCounterparty',
+              fromCounterpartyEffect: { effectKey: onboardKey, itemKey },
+              payload: {
+                issuerId: facts.context.source.issuerId,
+                observedAt: observedAt(facts),
+                routeId: facts.context.routeId,
+                sourceNamespace: facts.context.source.sourceNamespace,
+                sourceRecordId: facts.recordId,
+                sourceRevision: facts.context.revision,
+                vatPayer: row.vatPayer,
+              },
+            },
+            operation: buyerVatOperation,
+          },
+        ]),
   ];
 };
 
@@ -527,6 +549,7 @@ export const symmyCustomerPlannedOperations = (rows: SymmyCustomerRows) => [
   ...(rows.some(({ kind }) => kind === 'ORGANIZATION')
     ? [updateOrganizationNameOperation, counterpartyProfileOperation]
     : []),
+  ...(rows.some(({ vatPayer }) => vatPayer !== undefined) ? [buyerVatOperation] : []),
   ...(rows.some(({ contacts }) => contacts.length > 0) ? [addContactOperation] : []),
   ...(rows.some(({ addresses }) => addresses.length > 0) ? [addAddressOperation] : []),
 ];

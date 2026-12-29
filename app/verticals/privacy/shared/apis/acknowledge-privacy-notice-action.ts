@@ -31,7 +31,7 @@ export const AcknowledgePrivacyNoticeActionForbiddenProblemSchema = makeProblemD
       'operation_context_invalid',
       'privacy_notice_acknowledgement_denied',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const AcknowledgePrivacyNoticeActionNotFoundProblemSchema = makeProblemDetailsSchema(

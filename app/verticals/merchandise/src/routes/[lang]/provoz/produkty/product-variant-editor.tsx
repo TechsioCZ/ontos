@@ -18,6 +18,7 @@ import { useImageSource } from './product-image-source.ts';
 import { PriceTierRows } from './product-sales-terms.tsx';
 import {
   erpOrderMultipleHelp,
+  erpStepLabel,
   erpPackageHelp,
   erpTiersHelp,
   erpUnitHelp,
@@ -481,11 +482,12 @@ export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
   const { t } = useModernI18n();
   const { disabled, draft, idPrefix } = props;
   // The ERP's multiple or pack fixes the mode; the preview shows the rule the shopper meets as typed.
-  const modeHelp = draft.minimumFromErp === true ? erpOrderMultipleHelp : erpPackageHelp;
+  const modeHelp = draft.sourceOrderMultiple === undefined ? erpPackageHelp : erpOrderMultipleHelp;
   const preview = orderRulePreview({
     minimum: variantMinimumOf(draft.minimumQuantityText),
     mode: orderModeOf(draft.orderQuantityMode),
     packageQuantity: parseQuantityText(draft.packageQuantityText),
+    sourceOrderMultiple: draft.sourceOrderMultiple,
     unit: draft.unit,
   });
   return (
@@ -501,15 +503,15 @@ export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
           ))}
         </div>
         <variantsFields.rows.minimumQuantityText
-          disabled={disabled || draft.minimumFromErp === true}
+          disabled={disabled || draft.sourceOrderMultiple !== undefined}
           helpText={
-            draft.minimumFromErp === true
-              ? erpOrderMultipleHelp
-              : t(
+            draft.sourceOrderMultiple === undefined
+              ? t(
                   draft.orderQuantityMode === 'MINIMUM_MULTIPLE'
                     ? 'merchandise.quantity.minimumMultipleHelp'
                     : 'merchandise.quantity.legacyMinimumHelp',
                 )
+              : erpOrderMultipleHelp
           }
           id={`${idPrefix}-minimum`}
           inputMode="decimal"
@@ -523,7 +525,13 @@ export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
             {...(variantOrderModeLockedOf(draft) ? { helpText: modeHelp } : {})}
             items={[
               { label: t('merchandise.quantity.modeAny'), value: 'LEGACY_PACKAGES' },
-              { label: t('merchandise.quantity.modeMultiples'), value: 'MINIMUM_MULTIPLE' },
+              {
+                label:
+                  draft.sourceOrderMultiple === undefined
+                    ? t('merchandise.quantity.modeMultiples')
+                    : erpStepLabel(draft.sourceOrderMultiple, draft.unit),
+                value: 'MINIMUM_MULTIPLE',
+              },
             ]}
             label={t('merchandise.quantity.modeLabel')}
           />

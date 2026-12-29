@@ -76,9 +76,9 @@ export const agendaCommandSchemas = [
     kind: Schema.optionalKey(CalendarEventKindSchema),
     title: Schema.optionalKey(TextSchema(300)),
     /** `null` removes the link. */
-    related: Schema.optionalKey(Schema.OptionFromNullOr(PropertyRefSchema)),
+    related: PropertyRefSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
     /** `null` removes the assignee. */
-    assignee: Schema.optionalKey(Schema.OptionFromNullOr(PrincipalRefSchema)),
+    assignee: PrincipalRefSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
     assigneeLabel: Schema.optionalKey(TextSchema(200)),
     note: Schema.optionalKey(NoteSchema),
     status: Schema.optionalKey(CalendarEventStatusSchema),

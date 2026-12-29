@@ -238,10 +238,9 @@ export const draftTotals = (
  * Returns `undefined` for a date that does not parse, such as a half-typed year from a date input.
  */
 export const addCalendarDays = (isoDate: string, days: number): string | undefined =>
-  Option.getOrUndefined(
-    Option.map(DateTime.make(`${isoDate}T00:00:00.000Z`), (date) =>
-      DateTime.formatIsoDateUtc(DateTime.add(date, { days })),
-    ),
+  DateTime.make(`${isoDate}T00:00:00.000Z`).pipe(
+    Option.map((date) => date.pipe(DateTime.add({ days }), DateTime.formatIsoDateUtc)),
+    Option.getOrUndefined,
   );
 
 /** Years an issue date may fall in; a mistyped year such as 0001 is rejected instead of producing a 1900s due date. */

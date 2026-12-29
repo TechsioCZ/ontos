@@ -404,11 +404,11 @@ export const purchaseProposalBasisService = Effect.fn('PurchaseProposalBasis.pur
       const services = yield* Effect.context<
         Effect.Services<ReturnType<typeof resolvePurchasePricingContextFromSnapshot>> | SecureRandom.SecureRandom
       >();
-      // The Pricing issuer is the only module that completes a basis; it acts for the basis buyer (DESIGN D6).
+      // Only the buyer may complete its own basis; Pricing still verifies the issuance.
       const issuerAdmission =
-        readVerifiedGatewayActor(scope)?.appId === 'pricing' && scope.impersonatedByPrincipalId === undefined
+        readVerifiedGatewayActor(scope) === undefined && scope.impersonatedByPrincipalId === undefined
           ? Effect.void
-          : Effect.fail(rejection('PERMISSION_DENIED', 'The Pricing issuer must act for the basis buyer'));
+          : Effect.fail(rejection('PERMISSION_DENIED', 'The basis buyer completes its own basis'));
       const state = (payload: Readonly<Record<string, Schema.Json>>) =>
         transaction.invoke(basisRoutine, [payload]).pipe(
           Effect.mapError(unavailable),
@@ -868,7 +868,10 @@ const observeBasisPreparation = Effect.fn('PurchaseProposalBasis.observePreparat
     ...proposed,
     createdAt: now,
     expiresAt: DateTime.makeUnsafe(
-      Math.min(DateTime.toEpochMillis(proposed.expiresAt), DateTime.toEpochMillis(DateTime.add(now, { minutes: 30 }))),
+      Math.min(
+        DateTime.toEpochMillis(proposed.expiresAt),
+        now.pipe(DateTime.add({ minutes: 30 }), DateTime.toEpochMillis),
+      ),
     ),
     proposalRevisionRef: revisionRef,
     proposalSequence: 1,
