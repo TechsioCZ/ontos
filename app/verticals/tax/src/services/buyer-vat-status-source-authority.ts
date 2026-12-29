@@ -51,6 +51,11 @@ const configuredSources = Config.schema(
   BUYER_VAT_STATUS_SOURCES_CONFIG_KEY,
 ).pipe(Config.withDefault([]));
 
+const configuredHandovers = (tenantId: string) =>
+  configuredSources.pipe(
+    Config.map((entries) => entries.find((entry) => entry.tenantId === tenantId)?.handovers ?? []),
+  );
+
 /**
  * The configured handovers of the tenant in scope; none keeps manual administration. A configuration that
  * cannot be read or decoded is an unavailable answer, never a fallback to another source (#2395: an outage does not
@@ -59,7 +64,27 @@ const configuredSources = Config.schema(
 export const buyerVatStatusSourceHandovers = (
   tenantId: string,
 ): Effect.Effect<readonly (typeof HandoverSchema.Type)[], PersistenceUnavailable> =>
-  configuredSources.pipe(
-    Effect.map((entries) => entries.find((entry) => entry.tenantId === tenantId)?.handovers ?? []),
-    Effect.mapError(unavailable),
+  configuredHandovers(tenantId).pipe(Effect.mapError(unavailable));
+
+/** A route binding is necessary, but it does not switch the tenant away from manual administration. */
+export const buyerVatImportAuthority = (
+  tenantId: string,
+  source: { readonly issuerId: string; readonly routeId: string; readonly sourceNamespace: string },
+  now: DateTime.Utc,
+) =>
+  configuredHandovers(tenantId).pipe(
+    Config.map((handovers) => {
+      const active = handovers.findLast(({ since }) => DateTime.isLessThanOrEqualTo(since, now));
+      if (active?.source !== 'ERP_VIA_SYMMY') {
+        return { state: 'manual' } as const;
+      }
+      if (
+        active.issuerId !== source.issuerId ||
+        active.sourceNamespace !== source.sourceNamespace ||
+        active.routeId !== source.routeId
+      ) {
+        return { state: 'source_mismatch' } as const;
+      }
+      return { since: active.since, state: 'ready' } as const;
+    }),
   );

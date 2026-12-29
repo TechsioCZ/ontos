@@ -35,6 +35,7 @@ import {
   SYMMY_DEMO_CUSTOMER_TENANT,
   SYMMY_DEMO_GROUPS_ROUTE,
   SYMMY_DEMO_GROUPS_SOURCE_ROUTE,
+  symmyDemoBuyerVatAuthority,
   symmyDemoCustomerEnvironment,
   symmyDemoNativeReaderNeedsEnrollment,
   symmyDemoCustomerRetentionRefs,
@@ -746,5 +747,51 @@ it.effect('discovers the AKROS customer writers before migrations by reading the
       partyWriterId: identities.partyWriterId,
     });
     expect(statements.filter((statement) => !/^\s*select\b/iu.test(statement))).toEqual([]);
+  }),
+);
+
+it.effect('checks the effective AKROS TAX authority, independently of successful customer route enrollment', () =>
+  Effect.gen(function* checkBuyerVatAuthority() {
+    const since = '2026-12-29T04:30:00.000Z';
+    const now = DateTime.makeUnsafe(since);
+    const handover = {
+      issuerId: 'symmy-akros',
+      routeId: SYMMY_DEMO_CUSTOMERS_ROUTE,
+      since,
+      source: 'ERP_VIA_SYMMY',
+      sourceNamespace: 'akros-erp',
+    };
+    const source = (changes: Partial<typeof handover>, tenantId = SYMMY_DEMO_CUSTOMER_TENANT) =>
+      JSON.stringify([{ handovers: [{ ...handover, ...changes }], tenantId }]);
+    const inspect = (setting?: string) =>
+      symmyDemoBuyerVatAuthority(
+        now,
+        ConfigProvider.fromEnvRecord(setting === undefined ? {} : { ONTOS_TAX_BUYER_VAT_STATUS_SOURCES: setting }),
+      );
+    expect(yield* inspect()).toBe('manual');
+    expect(yield* inspect('invalid private configuration')).toBe('unavailable');
+    expect(yield* inspect(source({}, '72000000-0000-4000-8000-000000000099'))).toBe('manual');
+    expect(yield* inspect(source({ since: '2026-12-29T04:30:00.001Z' }))).toBe('manual');
+    for (const change of [
+      { issuerId: 'another' },
+      { sourceNamespace: 'another' },
+      { routeId: SYMMY_DEMO_CUSTOMERS_READ_ROUTE },
+    ]) {
+      expect(yield* inspect(source(change))).toBe('source_mismatch');
+    }
+    expect(yield* inspect(source({}))).toBe('ready');
+    expect(
+      yield* inspect(
+        JSON.stringify([
+          {
+            handovers: [
+              { ...handover, since: '2026-12-28T04:30:00.000Z' },
+              { since, source: 'ONTOS_MANUAL' },
+            ],
+            tenantId: SYMMY_DEMO_CUSTOMER_TENANT,
+          },
+        ]),
+      ),
+    ).toBe('manual');
   }),
 );
