@@ -1,4 +1,6 @@
 import "server-only";
+import { lineGrossMinor } from "@app/merchandise/domain/order-totals";
+import { quantityTierForQuantity } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import { Schema } from "effect";
@@ -123,15 +125,28 @@ const trailsOf = (categories: CatalogCategory[]) => {
   };
 };
 
-/** Whether OntOS sells it now at a known price and a known stock: anything else stays out of every feed. */
-const sellable = (offer: {
-  availabilityUnknown?: boolean;
-  priceMinor: number;
-  priceUnavailableReason?: string;
-}) =>
-  offer.availabilityUnknown !== true &&
-  offer.priceUnavailableReason === undefined &&
-  offer.priceMinor > 0;
+/** The first lot is charged net first, not by multiplying the rounded gross unit shown on the detail. */
+const lotPrice = (offer: CatalogProduct | CatalogProductVariant) => {
+  const { minimumQuantity, vatRate } = offer;
+  if (
+    offer.availabilityUnknown === true ||
+    offer.priceUnavailableReason !== undefined ||
+    offer.priceMinor <= 0 ||
+    vatRate === undefined
+  ) {
+    return null;
+  }
+  const tiers = "priceTiers" in offer ? offer.priceTiers : offer.detail.priceTiers;
+  const tier = quantityTierForQuantity(tiers, minimumQuantity);
+  if (tier === undefined || tier.priceExcludingVatMinor <= 0) {
+    return null;
+  }
+  const total = lineGrossMinor(
+    { quantity: minimumQuantity, unitPriceMinor: tier.priceExcludingVatMinor, vatRate },
+    "NET_FIRST",
+  );
+  return total > 0 ? total : null;
+};
 
 const productPath = (product: CatalogProduct) => `/produkt/${encodeURIComponent(product.slug)}`;
 /** The variant's own detail on its product page (`?variantDetail=<id>`, as the variant table links it). */
@@ -161,7 +176,6 @@ const saleDescription = (locale: string) => {
         .filter(Boolean)
         .join(" "),
       inStock,
-      priceMinor: Math.round(priceMinor * minimumQuantity),
     };
   };
 };
@@ -171,6 +185,7 @@ type DescribeSale = ReturnType<typeof saleDescription>;
 const variantItem = (
   product: CatalogProduct,
   variant: CatalogProductVariant,
+  priceMinor: number,
   shared: SharedFields,
   describe: DescribeSale,
 ): FeedItem => ({
@@ -184,6 +199,7 @@ const variantItem = (
   id: variant.id,
   imageSrc: realImage(variant.imageSrc) ?? realImage(product.imageSrc),
   path: variantPath(product, variant),
+  priceMinor,
   sku: variant.sku,
   stockCount: variant.stockCount,
   title:
@@ -212,24 +228,27 @@ const feedItemsOf = (
     productName: product.name,
   };
   if (product.variantSummary.count === 0) {
-    return sellable(product)
-      ? [
+    const priceMinor = lotPrice(product);
+    return priceMinor === null
+      ? []
+      : [
           {
             ...shared,
             ...describe(product, product.currency, description ?? product.name),
             id: product.id,
             imageSrc: realImage(product.imageSrc),
             path: productPath(product),
+            priceMinor,
             sku: product.sku,
             stockCount: product.stockCount,
             title: product.name,
           },
-        ]
-      : [];
+        ];
   }
-  return product.detail.variants.flatMap((variant) =>
-    sellable(variant) ? [variantItem(product, variant, shared, describe)] : [],
-  );
+  return product.detail.variants.flatMap((variant) => {
+    const priceMinor = lotPrice(variant);
+    return priceMinor === null ? [] : [variantItem(product, variant, priceMinor, shared, describe)];
+  });
 };
 
 /** Work through `tasks` with the feed concurrency; the first failure stops the walk. */
@@ -340,6 +359,13 @@ export const walkCatalog = async (
           ),
       );
     const read = projectProducts(page, locale);
+    if (
+      read.market?.marketId !== marketId ||
+      read.market?.configured === false ||
+      (read.market?.currency ?? "CZK") !== market.currency
+    ) {
+      throw new Error("Feed page does not match the requested market");
+    }
     const hidden = hiddenVariants(page);
     const next = read.nextOffset;
     // A lost cursor must fail the build, not publish and cache a partial catalogue for an hour.

@@ -1,16 +1,14 @@
 import "server-only";
-import { StorefrontMeReadResponseSchema } from "@app/commerce-storefront-api-contracts/me";
-import { Schema } from "effect";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { portalCookie, portalRequest } from "./account";
+import { visibleCompanies } from "./company-account";
 import { isCompanyInfoImage, isCompanyInfoPage } from "./public-company-pages";
 import { requestOrigin } from "./http";
 
 const login = "/cs/prihlaseni";
 const denied = "Váš účet nemá schválený přístup do B2B. Obraťte se prosím na AKROS.";
 const unavailable = "Přístup nyní nelze ověřit. Zkuste to prosím za chvíli.";
-const isMe = Schema.is(StorefrontMeReadResponseSchema);
 
 const companyPath = "/api/ontos/account/company-request";
 const companyForm = `<details><summary>Požádat o firemní přístup</summary>
@@ -18,17 +16,25 @@ const companyForm = `<details><summary>Požádat o firemní přístup</summary>
 <form id="company" method="post" action="${companyPath}">
 <label>Jméno a příjmení<input name="name" autocomplete="name" maxlength="120" required></label>
 <label>Pracovní e-mail<input type="email" name="email" autocomplete="email" maxlength="254" required></label>
-<label>Název firmy<input name="company" autocomplete="organization" maxlength="160" required></label>
 <label>IČO<input name="ico" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required></label>
+<label>Název firmy<input name="company" autocomplete="organization" maxlength="160" required></label>
 <p role="alert"></p><button>Odeslat žádost</button></form><p role="status"></p></details>
 <script>{const application=document.getElementById('company');let requestId;
-application.oninput=()=>{requestId=undefined};
+const error=application.querySelector('[role=alert]');
+application.oninput=event=>{
+ if(event.target.name==='ico')application.elements.namedItem('company').value='';
+ requestId=undefined;error.textContent='';
+};
 application.onsubmit=async event=>{
- event.preventDefault();const button=application.querySelector('button');button.disabled=true;
- try{requestId??=crypto.randomUUID();const response=await fetch(application.action,{method:'POST',referrerPolicy:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({...Object.fromEntries(new FormData(application)),requestId})});
- const result=await response.json();if(response.ok && result.submitted===true){application.hidden=true;application.nextElementSibling.textContent='Žádost jsme přijali k ručnímu schválení. Přístup zatím nebyl udělen.';return}
- application.querySelector('[role=alert]').textContent=result.message;
- }catch{application.querySelector('[role=alert]').textContent='Přijetí žádosti se nepodařilo potvrdit. Zkuste to prosím znovu.'}finally{button.disabled=false}
+ event.preventDefault();const button=application.querySelector('button');if(button.disabled)return;
+ button.disabled=true;let sent;
+ try{
+  requestId??=crypto.randomUUID();sent=requestId;
+  const response=await fetch(application.action,{method:'POST',referrerPolicy:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({...Object.fromEntries(new FormData(application)),requestId})});
+  const result=await response.json();if(requestId!==sent)return;
+  if(response.ok && result.submitted===true){application.hidden=true;application.nextElementSibling.textContent='Žádost jsme přijali k ručnímu schválení. Přístup zatím nebyl udělen.';return}
+  error.textContent=result.message;
+ }catch{if(requestId===sent)error.textContent='Přijetí žádosti se nepodařilo potvrdit. Zkuste to prosím znovu.'}finally{button.disabled=false}
 }}</script>`;
 
 /** This page is deliberately outside the store layout: even the header loads catalog data. */
@@ -78,16 +84,11 @@ const admission = async (request: NextRequest) => {
   if (!response.ok) {
     return "unavailable";
   }
-  const subjects: unknown = await response.json();
-  if (!isMe(subjects) || !("counterparties" in subjects)) {
+  const companies = visibleCompanies(await response.json());
+  if (companies === null) {
     return "unavailable";
   }
-  return subjects.counterparties.some(
-    ({ permissions, state }) =>
-      state === "ACTIVE" && permissions.includes("counterparty.profile.read"),
-  )
-    ? "approved"
-    : "denied";
+  return companies.length > 0 ? "approved" : "denied";
 };
 
 const publicAccountRequest = (method: string, path: string) =>

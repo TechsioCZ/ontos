@@ -4,9 +4,8 @@ const weights: Readonly<Record<string, number | undefined>> = variantWeights;
 const weightUnits = new Set(["ks", "m"]);
 
 /**
- * Kilograms per one sales unit (kg/ks or kg/m) of a SKU. OntOS merchandise carries no variant weight, so this
- * comes from the AKROS source feed index (`scripts/variant-weights.mjs`). Unknown SKU, another unit or a
- * missing/zero source weight stays `undefined`; it is never estimated or inherited from the parent product.
+ * Display-only kilograms per piece or metre when Merchandise supplies no measurement. The legacy
+ * index records a weight by SKU, not a carrier measurement or a conversion between sales units.
  */
 export const sourceUnitWeightKg = (sku: string, unit: string): number | undefined => {
   if (!weightUnits.has(unit.trim().toLowerCase())) {

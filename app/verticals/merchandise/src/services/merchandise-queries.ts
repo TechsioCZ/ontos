@@ -6,6 +6,7 @@ import { alias } from 'drizzle-orm/pg-core';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { flow } from 'effect/Function';
+import { MAX_STOREFRONT_CART_LINES } from '@app/merchandise-storefront-contracts/order-quantity';
 import { MOVEMENT_PAGE_LIMIT, StoredOrderSchema } from '../../shared/apis/records.ts';
 import { notificationPayment, staffOrderOf } from './comgate-attempts.ts';
 import type {
@@ -107,7 +108,7 @@ const storedRowsFailure = (cause: MerchandiseStoreFailure['cause']) =>
   new MerchandiseStoreFailure({ cause, reason: STORED_ROWS_REASON });
 
 export const DEFAULT_PRODUCT_LIMIT = 50;
-const CART_PAGE_LIMIT = 50;
+
 export const DEFAULT_ORDER_LIMIT = 100;
 
 /** Order statuses that count as open order value. DELIVERED and CANCELLED are closed. */
@@ -1077,6 +1078,15 @@ const storefrontPage = Effect.fn('MerchandiseQueries.storefrontPage')(function* 
   });
 });
 
+const storefrontPageSize = (catalog: StorefrontCatalogQuery) => {
+  const requested = catalog.pageSize ?? DEFAULT_STOREFRONT_PAGE_SIZE;
+  if ((catalog.fields ?? 'full') !== 'full' || catalog.variantIds === undefined) {
+    return requested;
+  }
+  // Only an explicit cart selects both dimensions. Keep unscoped full pages bounded separately.
+  return Math.min(requested, catalog.productIds === undefined ? DEFAULT_PRODUCT_LIMIT : MAX_STOREFRONT_CART_LINES);
+};
+
 export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProducts')(function* storefrontProducts(
   db: MerchandiseDb,
   scope: StoreScope,
@@ -1112,9 +1122,7 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
   const ranked = named ? [...relevance, asc(products.nameKey), asc(products.ordinal)] : base;
   const orderBy = storefrontPriceOrder(catalog.sort, ranked);
   const fields = catalog.fields ?? 'full';
-  const requested = catalog.pageSize ?? DEFAULT_STOREFRONT_PAGE_SIZE;
-  const pageSize =
-    fields === 'full' && catalog.variantIds !== undefined ? Math.min(requested, CART_PAGE_LIMIT) : requested;
+  const pageSize = storefrontPageSize(catalog);
   const page = catalog.page ?? 1;
   const offset = catalog.offset ?? (page - 1) * pageSize;
   const variantIds = catalog.variantIds === undefined ? undefined : new Set(catalog.variantIds);

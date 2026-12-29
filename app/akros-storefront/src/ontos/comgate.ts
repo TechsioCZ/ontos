@@ -300,7 +300,7 @@ export const readComgateStatus = async (
   });
   const text = await answerTextOf(response);
   const found = decodeStatusFound(text);
-  if (Option.isSome(found)) {
+  if (response.ok && Option.isSome(found)) {
     return { _tag: "FOUND", payment: found.value };
   }
   const failure = decodeResultError(text);

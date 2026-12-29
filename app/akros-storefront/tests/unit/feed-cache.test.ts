@@ -44,7 +44,7 @@ const failingWalk = async (
 /** Build a feed for `key` with `walk`, as the first request of the key would. */
 const startBuild = async (key: string, walk: typeof goodWalk, now: number) => {
   let started: MarketFeeds | undefined;
-  marketFeeds(
+  await marketFeeds(
     key,
     () => {
       started = buildMarketFeeds(market, context, walk, () => now);
@@ -70,14 +70,18 @@ describe("feed cache", () => {
     // Every request of the key is answered while the walk is still in progress.
     const build = rstest.fn<() => MarketFeeds>(() => buildMarketFeeds(market, context, slowWalk));
 
-    const served = [marketFeeds(key, build), marketFeeds(key, build), marketFeeds(key, build)];
+    const served = await Promise.all([
+      marketFeeds(key, build),
+      marketFeeds(key, build),
+      marketFeeds(key, build),
+    ]);
 
     expect(build).toHaveBeenCalledTimes(1);
     expect(served[1]).toBe(served[0]);
     expect(served[2]).toBe(served[0]);
     release.resolve();
     await served[0]?.settled;
-    expect(marketFeeds(key, build)).toBe(served[0]);
+    expect(await marketFeeds(key, build)).toBe(served[0]);
     expect(build).toHaveBeenCalledTimes(1);
   });
 
@@ -95,19 +99,19 @@ describe("feed cache", () => {
       failing = buildMarketFeeds(market, context, failingWalk, () => now);
       return failing;
     });
-    expect(marketFeeds(key, build, now)).toBe(good);
+    expect(await marketFeeds(key, build, now)).toBe(good);
     await failing?.settled;
     expect(failing?.bodies["heureka.xml"].failure).toBeInstanceOf(Error);
     expect(good.bodies["heureka.xml"].bytes).toBeDefined();
 
     // No new walk while the failed one rests, even though the copy is still stale.
     now += RETRY_AFTER_FAILURE_MS - 1;
-    expect(marketFeeds(key, build, now)).toBe(good);
+    expect(await marketFeeds(key, build, now)).toBe(good);
     expect(build).toHaveBeenCalledTimes(1);
 
     // After the rest, the next request starts a new walk.
     now += 2;
-    expect(marketFeeds(key, build, now)).toBe(good);
+    expect(await marketFeeds(key, build, now)).toBe(good);
     expect(build).toHaveBeenCalledTimes(2);
   });
 
@@ -116,10 +120,10 @@ describe("feed cache", () => {
     const build = rstest.fn<() => MarketFeeds>(() =>
       buildMarketFeeds(market, context, failingWalk, () => 0),
     );
-    const first = marketFeeds(key, build, 0);
+    const first = await marketFeeds(key, build, 0);
     await first.settled;
-    expect(() => marketFeeds(key, build, 1)).toThrow(Error);
-    expect(() => marketFeeds(key, build, RETRY_AFTER_FAILURE_MS - 1)).toThrow(Error);
+    await expect(marketFeeds(key, build, 1)).rejects.toThrow(Error);
+    await expect(marketFeeds(key, build, RETRY_AFTER_FAILURE_MS - 1)).rejects.toThrow(Error);
     expect(build).toHaveBeenCalledTimes(1);
   });
 });

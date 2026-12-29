@@ -310,6 +310,17 @@ describe("Comgate server-to-server calls", () => {
     }
   });
 
+  it("never accepts a PAID body from an unsuccessful status request", async () => {
+    const network = await serveHttp(() => Response.json(statusFound(), { status: 403 }));
+    try {
+      await expect(readComgateStatus(config, transId, network.origin)).rejects.toBeInstanceOf(
+        ComgateUnavailableError,
+      );
+    } finally {
+      await network.close();
+    }
+  });
+
   it("reports a missing transaction as a provider error", async () => {
     const network = await serveHttp(() =>
       Response.json({ code: 1400, message: "Payment not found" }),

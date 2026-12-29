@@ -113,7 +113,7 @@ export const GET = async (
       const market: FeedMarket =
         marketId === undefined ? { currency, locale } : { currency, locale, marketId };
       const origin = getBrandId() === "akros" ? "https://akros.cz" : requestOrigin(request);
-      const feeds = marketFeeds(`${origin} ${locale} ${marketId ?? ""} ${currency}`, () =>
+      const feeds = await marketFeeds(`${origin} ${locale} ${marketId ?? ""} ${currency}`, () =>
         buildMarketFeeds(market, contextOf(origin, market)),
       );
       return respond(request, feeds.bodies[feed]);

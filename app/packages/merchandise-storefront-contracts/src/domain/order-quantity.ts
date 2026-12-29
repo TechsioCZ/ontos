@@ -4,6 +4,8 @@ import type { OrderQuantityMode } from './merchandise-model.ts';
 /** Quantities are stored and compared to six decimal places, independently of money rounding. */
 export const QUANTITY_DECIMAL_PLACES = 6;
 export const MAX_QUANTITY = 1_000_000;
+/** One bounded cart, from an import of distinct SKUs through the saved draft and the order. */
+export const MAX_STOREFRONT_CART_LINES = 200;
 const quantityScale = 10 ** QUANTITY_DECIMAL_PLACES;
 export const MIN_STOCK_QUANTITY = 1 / quantityScale;
 

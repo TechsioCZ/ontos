@@ -11,7 +11,7 @@ import { heurekaItem } from "@/feeds/heureka";
 import { zboziItem } from "@/feeds/zbozi";
 import { xmlText } from "@/feeds/feed-format";
 import { publishedArticle, publishedEntry } from "../support/content-fixture";
-import { STOREFRONT_API_PREFIX } from "../support/storefront-api";
+import { isRouteRequest, STOREFRONT_API_PREFIX } from "../support/storefront-api";
 import { serveHttp } from "../support/http";
 import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
 
@@ -144,6 +144,12 @@ describe("feed serializers", () => {
 const marketId = "71000000-0000-4000-8000-000000000025";
 const legalEntityId = "71000000-0000-4000-8000-000000000024";
 const market = { configured: true, currency: "CZK", marketCode: "CZ", marketId };
+const skMarket = {
+  configured: true,
+  currency: "EUR",
+  marketCode: "SK",
+  marketId: "71000000-0000-4000-8000-000000000099",
+};
 const categories = [
   { id: "c1", name: "Šrouby", parentId: null, position: 1, slug: "srouby" },
   { id: "c2", name: "Šrouby DIN 933", parentId: "c1", position: 1, slug: "din-933" },
@@ -165,6 +171,7 @@ const grouped = {
   sku: "933A2",
   slug: "sroub-din-933-a2",
   variantSummary: { count: 3, minGrossPriceMinor: 121, stockOnHand: 20, units: ["ks"] },
+  vatRate: 0,
 };
 const standalone = {
   active: true,
@@ -180,6 +187,7 @@ const standalone = {
   sku: "PODL8",
   slug: "podlozka-m8",
   stockOnHand: 0,
+  vatRate: 21,
 };
 const variantRecords = [
   {
@@ -187,7 +195,7 @@ const variantRecords = [
     grossPriceMinor: 121,
     id: "v1",
     name: "M6 x 20",
-    priceMinor: 100,
+    priceMinor: 121,
     sku: "933A2M6",
     stockOnHand: 20,
   },
@@ -199,11 +207,11 @@ const variantRecords = [
     id: "v3",
     minimumQuantity: 100,
     name: "M10 x 20",
-    priceMinor: 83,
+    priceMinor: 100,
     sku: "933A2M10",
     stockOnHand: 0,
   },
-];
+] as const;
 
 const parseCatalogRead = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -212,16 +220,20 @@ const parseCatalogRead = Schema.decodeUnknownSync(
         feed: Schema.optionalKey(Schema.String),
         fields: Schema.optionalKey(Schema.String),
         includeCategories: Schema.optionalKey(Schema.Boolean),
+        marketId: Schema.optionalKey(Schema.String),
         mode: Schema.optionalKey(Schema.String),
         offset: Schema.optionalKey(Schema.Number),
         pageSize: Schema.optionalKey(Schema.Number),
         productIds: Schema.optionalKey(Schema.Array(Schema.String)),
+        storefrontAppId: Schema.optionalKey(Schema.String),
       }),
     }),
   }),
 );
 type CatalogRead = ReturnType<typeof parseCatalogRead>["view"]["storefrontCatalog"];
 let catalogReads: CatalogRead[];
+let pageMarket: typeof market | null;
+let pageProducts: readonly Schema.JsonObject[] | null;
 let locked: string;
 // Extra products with variants on the listing page, and how many owner product reads ran at once at most.
 let extraGroups: number;
@@ -230,29 +242,28 @@ let mostReading: number;
 let network: Awaited<ReturnType<typeof serveHttp>>;
 
 const marketCatalog = () => {
-  const marketRef = { resourceId: marketId };
+  const entries = [
+    { ...market, locale: "cs-CZ" },
+    { ...skMarket, locale: "sk-SK" },
+  ];
   const sellingLegalEntityRef = { resourceId: legalEntityId };
   const effectivePeriod = { startsAt: "2020-01-01T00:00:00Z" };
   return {
-    associations: [
-      {
-        channel: "B2C",
-        effectivePeriod,
-        marketRef,
-        sellingLegalEntityRef,
-        storefrontRef: { appId: "akros-storefront", tenantId: "feed-test-tenant" },
-      },
-    ],
-    markets: [
-      {
-        effectivePeriod,
-        lifecycle: "ACTIVE",
-        marketCode: "CZ",
-        marketRef,
-        sellingLegalEntityRef,
-        supportedLocales: ["cs-CZ"],
-      },
-    ],
+    associations: entries.map((entry) => ({
+      channel: "B2C",
+      effectivePeriod,
+      marketRef: { resourceId: entry.marketId },
+      sellingLegalEntityRef,
+      storefrontRef: { appId: "akros-storefront", tenantId: "feed-test-tenant" },
+    })),
+    markets: entries.map((entry) => ({
+      effectivePeriod,
+      lifecycle: "ACTIVE",
+      marketCode: entry.marketCode,
+      marketRef: { resourceId: entry.marketId },
+      sellingLegalEntityRef,
+      supportedLocales: [entry.locale],
+    })),
   };
 };
 
@@ -268,7 +279,7 @@ const extraProduct = (index: number) => {
       grossPriceMinor: 121,
       id: `e${index}-v${position}`,
       name: `M${position}`,
-      priceMinor: 100,
+      priceMinor: 121,
       sku: `E${index}V${position}`,
       stockOnHand: 4,
     })),
@@ -287,17 +298,18 @@ const publicPage = Schema.decodeUnknownSync(
 
 const merchandiseRecords = (catalog: CatalogRead) => {
   catalogReads.push(catalog);
+  const selected = catalog.marketId === skMarket.marketId ? skMarket : market;
   if (catalog.mode === "categories") {
     return {
       categories: catalog.includeCategories === true ? categories : [],
       feedAccess: catalog.feed === "google.xml" ? locked : "public",
-      market,
+      market: selected,
       products: [],
     };
   }
   if (catalog.fields === "full") {
     // The owner answers two products per page here; a real page is cut by the variant budget instead.
-    const all = [
+    const all = pageProducts ?? [
       {
         ...grouped,
         variantRecords: [
@@ -313,7 +325,7 @@ const merchandiseRecords = (catalog: CatalogRead) => {
     const products = all.slice(offset, offset + 2);
     const next = offset + products.length;
     const page = {
-      market,
+      market: pageMarket ?? selected,
       orders: [],
       page: 1,
       pageSize: products.length,
@@ -341,6 +353,8 @@ const merchandiseRecords = (catalog: CatalogRead) => {
 beforeEach(async () => {
   rstest.resetModules();
   catalogReads = [];
+  pageMarket = null;
+  pageProducts = null;
   locked = "public";
   extraGroups = 0;
   reading = 0;
@@ -401,6 +415,12 @@ const get = async (
     new Request(`https://shop.test/api/feeds/${locale}/${feed}${search}`, { headers }),
     { params: Promise.resolve({ feed, market: locale }) },
   );
+};
+
+const readOffers = async (locale: string, feed: string) => {
+  const response = await get(locale, feed);
+  expect(response.status).toBe(200);
+  return records(await response.text(), feed === "google.xml" ? "item" : "SHOPITEM");
 };
 
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -478,7 +498,9 @@ describe("feed route", () => {
     async (feed) => {
       const { inChannel } = await import("@/ontos/channel");
       const google = feed === "google.xml";
-      const response = await inChannel("B2B", () => get("cs", feed));
+      const response = await inChannel("B2B", () =>
+        get("cs", feed, { cookie: "session=synthetic", "ontos-channel": "B2B" }),
+      );
       const rows = records(await response.text(), google ? "item" : "SHOPITEM");
       const id = google ? "G:ID" : "ITEM_ID";
       expect(rows.map((row) => row[id]).toSorted()).toEqual(["p2", "v1", "v3"]);
@@ -497,8 +519,161 @@ describe("feed route", () => {
       expect(description).toContain("Minimální odběr: 100 ks");
       expect(description).toContain("Na objednání");
       expect(description).toContain("Nerezový & odolný");
+      expect(catalogReads.filter((read) => read.fields === "full")).toEqual([
+        expect.objectContaining({ marketId, storefrontAppId: "akros-storefront" }),
+      ]);
+      for (const request of network.requests.filter(isRouteRequest)) {
+        expect(request.headers.get("ontos-channel")).toBe("B2C");
+        expect(request.headers.has("ontos-customer-session")).toBe(false);
+        expect(request.headers.has("cookie")).toBe(false);
+      }
     },
   );
+
+  it("charges VAT once on the tier reached by the first whole lot in all three feeds", async () => {
+    const lot = {
+      ...variantRecords[0],
+      active: true,
+      attributes: "",
+      grossPriceMinor: 24,
+      minimumQuantity: 95,
+      priceHistory: [],
+      priceMinor: 30,
+      priceTiers: [
+        { minimumQuantity: 100, priceExcludingVatMinor: 20, priceMinor: 24 },
+        { minimumQuantity: 200, priceExcludingVatMinor: 15, priceMinor: 18 },
+      ],
+      sourceOrderMultiple: 10,
+      stockOnHand: 99,
+    };
+    const timestamp = new Date().toISOString();
+    pageProducts = [
+      {
+        ...grouped,
+        category: "Šrouby",
+        createdAt: timestamp,
+        currentPriceMinor: 30,
+        grossPriceMinor: 24,
+        lowStock: false,
+        lowStockThreshold: 0,
+        priceHistory: [],
+        stockOnHand: 99,
+        stockValueMinor: 0,
+        unit: "ks",
+        updatedAt: timestamp,
+        variantRecords: [lot],
+        variantSummary: {
+          count: 1,
+          firstOrderableQuantity: 100,
+          minGrossPriceMinor: 24,
+          stockOnHand: 99,
+          units: ["ks"],
+        },
+        vatRate: 21,
+      },
+    ];
+    Schema.decodeUnknownSync(StorefrontRecordsAnswerSchema)({
+      market,
+      orders: [],
+      products: pageProducts,
+      revision: 1,
+    });
+    const google = await readOffers("cs", "google.xml");
+    expect(google).toMatchObject([
+      {
+        "G:AVAILABILITY": "out_of_stock",
+        "G:DESCRIPTION": expect.stringContaining(
+          "0.24 CZK/ks. Minimální odběr: 100 ks. Na objednání",
+        ),
+        "G:PRICE": "24.20 CZK",
+      },
+    ]);
+    const heureka = await readOffers("cs", "heureka.xml");
+    const zbozi = await readOffers("cs", "zbozi.xml");
+    expect(heureka).toMatchObject([{ DELIVERY_DATE: "", PRICE_VAT: "24.20" }]);
+    expect(zbozi).toMatchObject([{ DELIVERY_DATE: "-1", PRICE_VAT: "24.20" }]);
+  });
+
+  it("does not publish another market's offers under the public market's URLs", async () => {
+    pageMarket = { ...market, marketId: skMarket.marketId };
+    const response = await get("cs", "google.xml");
+    await expect(response.text()).rejects.toThrow("Feed page does not match the requested market");
+  });
+
+  it("keeps opaque IDs stable and prices and variant URLs separate in two live markets", async () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
+    const id = "symmy-a3f95890-e43c-4eb3-9580-121456789010 / +&š";
+    const product = {
+      ...grouped,
+      localized: { sk: { name: "Skrutka", slug: "skrutka" } },
+      variantRecords: [{ ...variantRecords[0], id }],
+    };
+    pageProducts = [product];
+    const [cs] = await readOffers("cs", "google.xml");
+    pageProducts = [
+      {
+        ...product,
+        currency: "EUR",
+        variantRecords: [{ ...variantRecords[0], grossPriceMinor: 5, id, priceMinor: 5 }],
+      },
+    ];
+    const [sk] = await readOffers("sk", "google.xml");
+    expect(sk["G:ID"]).toBe(cs["G:ID"]);
+    expect(cs["G:PRICE"]).toBe("1.21 CZK");
+    expect(sk["G:PRICE"]).toBe("0.05 EUR");
+    expect(new URL(cs["G:LINK"]).pathname).toBe("/cs/produkt/sroub-din-933-a2");
+    expect(new URL(sk["G:LINK"]).pathname).toBe("/sk/produkt/skrutka");
+    expect(new URL(sk["G:LINK"]).searchParams.get("variantDetail")).toBe(id);
+    const [czOffer] = await readOffers("cs", "heureka.xml");
+    const [skOffer] = await readOffers("sk", "zbozi.xml");
+    expect(czOffer).toMatchObject({ PRICE_VAT: "1.21", URL: cs["G:LINK"] });
+    expect(skOffer).toMatchObject({ PRICE_VAT: "0.05", URL: sk["G:LINK"] });
+    expect(czOffer.ITEM_ID).toBe(skOffer.ITEM_ID);
+  });
+
+  it("revalidates a daily conditional fetch against the newly built public XML", async () => {
+    rstest.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await readOffers("cs", "google.xml");
+      const first = await get("cs", "google.xml");
+      const etag = first.headers.get("etag");
+      await first.text();
+      expect(etag).toBeTruthy();
+      pageProducts = [
+        {
+          ...grouped,
+          variantRecords: [
+            {
+              ...variantRecords[0],
+              availability: "OUT_OF_STOCK",
+              description: "Žárově zinkovaný & pevný",
+              grossPriceMinor: 200,
+              priceMinor: 200,
+              stockOnHand: 0,
+            },
+          ],
+        },
+      ];
+      rstest.setSystemTime(Date.now() + 24 * 60 * 60_000);
+      const next = await get("cs", "google.xml", { "if-none-match": etag ?? "" });
+      expect(next.status).toBe(200);
+      expect(next.headers.get("etag")).not.toBe(etag);
+      expect(records(await next.text(), "item")).toMatchObject([
+        {
+          "G:AVAILABILITY": "out_of_stock",
+          "G:DESCRIPTION": expect.stringContaining("Žárově zinkovaný & pevný"),
+          "G:ID": "v1",
+          "G:PRICE": "2.00 CZK",
+        },
+      ]);
+      const heureka = await readOffers("cs", "heureka.xml");
+      const zbozi = await readOffers("cs", "zbozi.xml");
+      expect(heureka).toMatchObject([{ DELIVERY_DATE: "", ITEM_ID: "v1", PRICE_VAT: "2.00" }]);
+      expect(zbozi).toMatchObject([{ DELIVERY_DATE: "-1", ITEM_ID: "v1", PRICE_VAT: "2.00" }]);
+    } finally {
+      rstest.useRealTimers();
+    }
+  });
 
   it("walks the catalogue page by page, reading on from each next offset, and lists every offer once", async () => {
     extraGroups = 7;

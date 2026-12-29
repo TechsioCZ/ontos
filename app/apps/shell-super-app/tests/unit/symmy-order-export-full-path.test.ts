@@ -1,0 +1,189 @@
+import { DemoOrderExportOrderSchema } from '@app/merchandise/apis/demo-order-export';
+import { MerchandiseCommandSchema, MerchandiseOrderErpConflict } from '@app/merchandise/contracts/apply-command';
+import {
+  MerchandiseOrderErpConflictProblemSchema,
+  RecordOrderErpImportPayloadSchema,
+} from '@app/merchandise/contracts/record-order-erp-import';
+import type { MerchandiseState, StoredOrder } from '@app/merchandise/contracts/records';
+import { evolveMerchandiseState, TEST_TAX } from '@app/merchandise/testing/state-evolution';
+import { DateTime, Effect, Schema } from 'effect';
+import { assert, expect, it } from 'effect-rstest';
+import {
+  mapSymmyDemoOrder,
+  SymmyDemoOrderErpImportErrors,
+  symmyDemoOrderErpImportCommand,
+  SymmyDemoOrderErpImportRequestSchema,
+  SymmyDemoOrderResponseSchema,
+} from '../../api/symmy/demo-orders-contract.ts';
+
+const input = {
+  actor: { principalId: '20000000-0000-4000-8000-000000000002', tenantId: '20000000-0000-4000-8000-000000000001' },
+  akrosStorefront: true,
+  now: DateTime.makeUnsafe('2026-12-29T06:00:00Z'),
+  storefrontBrand: 'AKROS',
+  tax: TEST_TAX,
+} as const;
+const apply = (state: MerchandiseState, command: typeof MerchandiseCommandSchema.Encoded, resourceId: string) =>
+  evolveMerchandiseState(state, Schema.decodeUnknownSync(MerchandiseCommandSchema)(command), { ...input, resourceId });
+
+const clientRequestId = 'synthetic-order-export';
+const note = 'Šrouby Ø 10 mm\nPřibalit podložky.';
+const place = (options: { paymentMethod: 'ONLINE_GATEWAY' | 'CASH_ON_DELIVERY'; shipTogether?: boolean }) =>
+  Effect.gen(function* placeOrder() {
+    const catalog = yield* apply(
+      { movements: [], orders: [], products: [] },
+      {
+        _tag: 'UpsertSourceProduct',
+        catalogProductId: 'fasteners',
+        erpCode: 'TEST-FASTENERS',
+        lifecycle: 'ACTIVE',
+        name: 'Test fasteners',
+        sourceRecordId: 'product:erpId:TEST-FASTENERS',
+        variants: [
+          {
+            catalogVariantId: 'small',
+            discountsExcluded: false,
+            orderMultiple: 10,
+            priceNetMinor: 308,
+            sku: 'TEST-S',
+            stockOnHand: 4,
+            unit: 'ks',
+          },
+          { catalogVariantId: 'large', priceNetMinor: 2000, sku: 'TEST-L', stockOnHand: 0, unit: 'ks' },
+        ],
+      },
+      'catalog',
+    );
+    const [product] = catalog.state.products;
+    assert.isDefined(product);
+    const [small, large] = product.variants ?? [];
+    assert.isDefined(small);
+    assert.isDefined(large);
+    assert.isDefined(small.id);
+    assert.isDefined(large.id);
+    const placed = yield* apply(
+      catalog.state,
+      {
+        _tag: 'PlaceStorefrontOrder',
+        clientRequestId,
+        contact: { email: 'checkout@example.invalid', name: 'Test' },
+        customerAccountId: 'test-account',
+        deliveryAddress: { city: 'Test', postalCode: '11000', street: 'Test 1' },
+        lines: [
+          {
+            dealerDiscountBps: 1000,
+            expectedUnitPriceMinor: 277,
+            productId: product.id,
+            quantity: 10,
+            variantId: small.id,
+          },
+          { expectedUnitPriceMinor: 2000, productId: product.id, quantity: 3, variantId: large.id },
+        ],
+        note,
+        shippingMethod: 'PPL',
+        ...options,
+      },
+      'order',
+    );
+    expect(placed.storefrontOrder?.outcome).toBe('PLACED');
+    const [order] = placed.state.orders;
+    assert.isDefined(order);
+    return { order, state: placed.state };
+  });
+
+const exportOrder = (order: StoredOrder) => {
+  const projection = Schema.decodeUnknownSync(Schema.toType(DemoOrderExportOrderSchema))(order);
+  return Schema.encodeSync(SymmyDemoOrderResponseSchema)({ order: mapSymmyDemoOrder(projection) }).order;
+};
+
+it.effect('Symmy import reports conflict until the same AKROS order is paid on a Comgate retry', () =>
+  Effect.gen(function* paymentGate() {
+    const { order, state } = yield* place({ paymentMethod: 'ONLINE_GATEWAY' });
+    const orderId = order.id;
+    const request = Schema.decodeUnknownSync(SymmyDemoOrderErpImportRequestSchema)({
+      documentNumber: 'TEST-17/2026',
+      outcome: 'imported',
+    });
+    const { command } = Schema.decodeUnknownSync(RecordOrderErpImportPayloadSchema)(
+      symmyDemoOrderErpImportCommand(orderId, request),
+    );
+    const report = (from: MerchandiseState) =>
+      evolveMerchandiseState(from, command, { ...input, resourceId: 'report' });
+    const record = (from: MerchandiseState, providerRef: string, outcome: 'PENDING' | 'FAILED' | 'PAID') =>
+      apply(
+        from,
+        { _tag: 'RecordStorefrontPayment', orderId, outcome, provider: 'COMGATE', providerRef },
+        `${providerRef}-${outcome}`,
+      );
+    const pending = yield* record(state, 'CG-first', 'PENDING');
+    const failed = yield* record(pending.state, 'CG-first', 'FAILED');
+    const retry = yield* apply(failed.state, { _tag: 'StartStorefrontPayment', clientRequestId, orderId }, 'retry');
+    expect(retry.storefrontOrder?.outcome).toBe('PAYMENT_STARTED');
+    const next = yield* record(retry.state, 'CG-second', 'PENDING');
+
+    // The owner enforces the gate; Symmy declares the owner's specific conflict as 409, not a read error.
+    expect(SymmyDemoOrderErpImportErrors).toContain(MerchandiseOrderErpConflictProblemSchema);
+    expect(Schema.resolveAnnotationsKey(MerchandiseOrderErpConflictProblemSchema)?.httpApiStatus).toBe(409);
+    for (const unpaid of [state, pending.state, failed.state, next.state]) {
+      const failure = yield* report(unpaid).pipe(Effect.flip);
+      assert.instanceOf(failure, MerchandiseOrderErpConflict);
+      expect(failure.code).toBe('order_erp_payment_unconfirmed');
+      expect(Schema.is(MerchandiseOrderErpConflictProblemSchema.fields.code)(failure.code)).toBe(true);
+      expect(unpaid.orders[0]?.erpImport).toBeUndefined();
+    }
+
+    const paid = yield* record(next.state, 'CG-second', 'PAID');
+    const [confirmed] = paid.state.orders;
+    assert.isDefined(confirmed);
+    const exported = exportOrder(confirmed);
+    expect(exported).toMatchObject({
+      currencyCode: 'CZK',
+      id: orderId,
+      note,
+      number: order.number,
+      payment: {
+        method: 'ONLINE_GATEWAY',
+        priceMinor: 0,
+        provider: 'COMGATE',
+        providerRef: 'CG-second',
+        status: 'PAID',
+      },
+      shipping: { method: 'PPL', netMinor: 10_744, priceMinor: 13_000, vatMinor: 2256 },
+      shipTogether: true,
+      totalMinor: 23_614,
+      totalNetMinor: 19_516,
+      totalVatMinor: 4098,
+    });
+    // The 10% discount rounds over all ten pieces, not ten times the displayed 277.
+    expect(exported.lines).toMatchObject([
+      {
+        dealerDiscount: { baseNetMinor: 308, bps: 1000 },
+        quantity: 10,
+        sku: 'TEST-S',
+        totalNetMinor: 2772,
+        unit: 'ks',
+        unitPriceMinor: 277,
+        vatRate: 21,
+      },
+      { quantity: 3, sku: 'TEST-L', totalNetMinor: 6000, unit: 'ks', unitPriceMinor: 2000, vatRate: 21 },
+    ]);
+    const imported = yield* report(paid.state);
+    expect(imported.state.orders).toMatchObject([
+      { erpImport: { _tag: 'Imported', documentNumber: 'TEST-17/2026' }, id: exported.id },
+    ]);
+  }),
+);
+
+it.effect('AKROS split delivery keeps the same PPL tariff and adds the COD fee once in Symmy', () =>
+  Effect.gen(function* splitDelivery() {
+    const { order } = yield* place({ paymentMethod: 'CASH_ON_DELIVERY', shipTogether: false });
+    expect(exportOrder(order)).toMatchObject({
+      note,
+      payment: { method: 'CASH_ON_DELIVERY', priceMinor: 4000, status: 'UNPAID' },
+      shipping: { method: 'PPL', priceMinor: 13_000 },
+      shipTogether: false,
+      totalMinor: 27_614,
+      totalVatMinor: 4098,
+    });
+  }),
+);

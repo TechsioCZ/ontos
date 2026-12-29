@@ -125,6 +125,7 @@ import {
   GatewayRegisteredWorkloadSubjectSchema,
   shellGatewayContextContract,
 } from '@app/shared-contracts';
+import { makeProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { ImportSymmyRulePayloadSchema, ImportSymmyRuleResultSchema } from '@app/assortment/actions/import-symmy-rule';
 import { NodeCrypto } from '@effect/platform-node';
 import { ConfigProvider, Effect, Match, Option, Result, Schema, Struct } from 'effect';
@@ -5327,6 +5328,37 @@ describe('organization buyer VAT import', () => {
         });
         peer.fact = { actionInvocationId: invocationId, sourceEffectOutcome: 'rejected', status: 'succeeded' };
         expect(yield* adapter.recover(pinned)).toMatchObject({ outcome: { status: 'denied' }, status: 'settled' });
+        expect(peer.buyerVat.sent).toHaveLength(1);
+      }
+    }).pipe(asSymmyWorker),
+  );
+  it.effect('does not infer a VAT handover failure from an ambiguous TAX denial or unrelated permission reasons', () =>
+    Effect.gen(function* deniedBuyerVat() {
+      const adapter = yield* vatAdapter;
+      const forbidden = makeProblemDetailsSchema('ImportBuyerVatStatusActionForbiddenProblem', 403, {
+        code: Schema.String,
+        reasons: Schema.Array(Schema.String),
+      });
+      for (const refusal of [
+        { code: 'tax_buyer_vat_import_access_denied', reasons: [] },
+        { code: 'action_permission_denied', reasons: ['SOURCE_NOT_AUTHORITATIVE', 'private-owner-text'] },
+      ]) {
+        reset();
+        peer.buyerVat.fail(
+          forbidden,
+          forbidden.make({
+            ...refusal,
+            detail: 'The principal is not permitted to perform this Action.',
+            status: 403,
+            title: 'Action forbidden',
+            type: 'https://ontos.dev/problems/action-forbidden',
+          }),
+        );
+        expect(yield* adapter.execute(vatInput(vatBuyer, false))).toEqual({
+          effectId,
+          owner: 'commerce.tax',
+          status: 'denied',
+        });
         expect(peer.buyerVat.sent).toHaveLength(1);
       }
     }).pipe(asSymmyWorker),

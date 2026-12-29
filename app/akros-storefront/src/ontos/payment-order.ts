@@ -29,9 +29,8 @@ const decodePaymentOrder = Schema.decodeUnknownOption(
 );
 
 /**
- * Reads the order a verified Comgate notify names by its order reference (the order number): only the amount,
- * currency and requested payment attempt, never contact, address or lines. Null when no such online storefront order
- * exists.
+ * The owner resolves the order number and transaction together. The returned total and currency are for that
+ * registered card attempt, not a later payment method. No customer data or attempt ledger crosses this boundary.
  */
 export const readPaymentOrderByNumber = async (
   orderNumber: string,
@@ -67,7 +66,12 @@ const decodeRejected = Schema.decodeUnknownOption(
   }),
 );
 const decodeRecorded = Schema.decodeUnknownOption(
-  Schema.Struct({ outcome: Schema.Literal("PAYMENT_RECORDED") }),
+  Schema.Struct({
+    orderId: Schema.String,
+    outcome: Schema.Literal("PAYMENT_RECORDED"),
+    payment: Schema.optionalKey(PaymentOrderSchema.fields.payment),
+    paymentStatus: Schema.optionalKey(OrderPaymentStatusSchema),
+  }),
 );
 
 /**
@@ -93,7 +97,16 @@ export const recordStorefrontPayment = async (
     }
     return { refused };
   }
-  if (Option.isNone(decodeRecorded(answer))) {
+  const receipt = Option.getOrUndefined(decodeRecorded(answer));
+  // An accounting-only receipt after cancellation has no sale payment to return.
+  if (
+    receipt?.orderId !== command.orderId ||
+    (receipt.paymentStatus !== undefined && receipt.paymentStatus !== command.outcome) ||
+    (receipt.payment !== undefined &&
+      (receipt.payment.provider !== command.provider ||
+        receipt.payment.providerRef !== command.providerRef ||
+        receipt.payment.status !== command.outcome))
+  ) {
     throw new Error("OntOS did not confirm the recorded payment");
   }
   return { recorded: true };

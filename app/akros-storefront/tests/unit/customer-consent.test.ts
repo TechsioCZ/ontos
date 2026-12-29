@@ -16,7 +16,7 @@ const portalRealm = storefrontApiDouble((call) =>
   call.path === consentPath ? ownerResponse() : new Response("Not found", { status: 404 }),
 );
 
-beforeEach(async () => {
+const openRouteFixture = async () => {
   ownerResponse = () => Response.json({}, { status: 503 });
   network = await serveHttp(async (request) => {
     const path = new URL(request.url).pathname;
@@ -39,14 +39,14 @@ beforeEach(async () => {
   rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
   rstest.stubEnv("STOREFRONT_BRAND", "akros");
-});
-afterEach(async () => {
+};
+const closeRouteFixture = async () => {
   try {
     await network.close();
   } finally {
     rstest.unstubAllEnvs();
   }
-});
+};
 
 const ownerRequests = async () =>
   await routeCalls(network.requests, (call) => call.path === consentPath);
@@ -92,10 +92,13 @@ describe("customer newsletter consent boundary", () => {
       { ...input, noticeAcknowledged: false },
       { ...input, noticeAcknowledged: missingInputFields.noticeAcknowledged },
       { ...input, noticeVersionId: "" },
+      { ...input, noticeVersionId: " " },
       { ...input, expectedRevision: -1 },
       { ...input, expectedRevision: 0.5 },
       { ...input, expectedRevision: missingInputFields.expectedRevision },
       { ...input, requestId: "invalid" },
+      { ...input, requestId: "33333333-3333-0333-8333-333333333333" },
+      { ...input, requestId: "33333333-3333-4333-3333-333333333333" },
     ]) {
       expect(customerConsentInput(malformed)).toBeNull();
     }
@@ -128,6 +131,8 @@ describe("customer newsletter consent boundary", () => {
       { ...projection, revision: 1 },
       { ...projection, notice: { ...projection.notice, wording: " " } },
       { ...projection, notice: { ...projection.notice, noticeVersionId: "" } },
+      { ...projection, notice: { ...projection.notice, noticeVersionId: " " } },
+      { ...projection, notice: { ...projection.notice, language: " " } },
       { ...projection, revision: -1 },
       { ...projection, revision: missingInputFields.expectedRevision },
       { ...projection, notice: { ...projection.notice, language: "" } },
@@ -135,6 +140,12 @@ describe("customer newsletter consent boundary", () => {
       expect(isCustomerNewsletterConsent(malformed)).toBe(false);
     }
   });
+});
+
+describe("customer newsletter consent HTTP route", () => {
+  beforeEach(openRouteFixture);
+  afterEach(closeRouteFixture);
+
   it("rejects cross-origin or malformed input before requesting the owner", async () => {
     await Promise.all(
       [undefined, "https://other.example", network.origin].map(async (origin) => {

@@ -1,3 +1,5 @@
+import { defaultAkrosParcelSettings } from "@app/merchandise-storefront-contracts/akros-shipping";
+import { shippingForCart } from "@/features/checkout/shipping-for-cart";
 import { parseStoredCart } from "@/features/cart/cart-storage";
 import { describe, expect, it } from "@rstest/core";
 
@@ -8,6 +10,7 @@ import {
   getCartItemCount,
   getMaximumOrderQuantity,
   getCartSubtotal,
+  getLineNet,
   getLineTotal,
   normalizeOrderQuantity,
 } from "@/features/cart/cart-state";
@@ -249,4 +252,65 @@ describe("local demo cart", () => {
 
     expect(normalizeOrderQuantity(item, item.minimumQuantity)).toBe(item.minimumQuantity);
   });
+});
+
+describe("discounted cart amounts", () => {
+  it.each([
+    [100, 2000, 2420],
+    [250, 5000, 6050],
+  ])(
+    "calculates VAT on the whole line of %i pieces, not rounded gross units",
+    (quantity, net, gross) => {
+      const line = { ...screw, priceExcludingVatMinor: 20, priceMinor: 24, quantity };
+      expect(getLineNet(line)).toBe(net);
+      expect(getLineTotal(line)).toBe(gross);
+      expect(getCartSubtotal({ lines: [line], version: 3 })).toBe(gross);
+    },
+  );
+
+  it("takes ten percent off the entire quantity tier exactly once, including backorders", () => {
+    const discounted = {
+      ...screw,
+      dealerDiscount: { baseNetMinor: 110, bps: 1000 },
+      priceExcludingVatMinor: 99,
+      priceMinor: 120,
+      quantity: 500,
+      quantityPriceFrom: 500,
+    };
+    expect(getLineNet(discounted)).toBe(49_500);
+    expect(getCartSubtotal({ lines: [discounted], version: 3 })).toBe(59_895);
+  });
+
+  it.each([
+    // 27 × 102.03 × 90% = 2479.329. Multiplying the displayed 91.83 instead would wrongly waive both fees.
+    [299_999, 27, 10_203, 9183, 11_111, 13_000, 4000],
+    [300_000, 1, 275_482, 247_934, 300_000, 0, 0],
+    [300_001, 1, 275_483, 247_935, 300_001, 0, 0],
+  ])(
+    "prices shipping and COD on discounted goods gross of %i minor units",
+    (gross, quantity, baseNetMinor, priceExcludingVatMinor, priceMinor, shipping, cod) => {
+      const line = {
+        ...screw,
+        dealerDiscount: { baseNetMinor, bps: 1000 },
+        priceExcludingVatMinor,
+        priceMinor,
+        quantity,
+      };
+      const cart = { lines: [line], version: 3 as const };
+      expect(getCartSubtotal(cart)).toBe(gross);
+      const offers = shippingForCart(
+        {
+          methods: [{ id: "PPL", priceMinor: 13_000, title: "PPL" }],
+          parcelTariffs: defaultAkrosParcelSettings,
+          paymentMethods: [
+            { id: "CASH_ON_DELIVERY", priceMinor: 4000, shippingMethodIds: ["PPL"], title: "COD" },
+          ],
+        },
+        cart,
+        "PPL",
+      );
+      expect(offers?.methods[0].priceMinor).toBe(shipping);
+      expect(offers?.paymentMethods[0].priceMinor).toBe(cod);
+    },
+  );
 });

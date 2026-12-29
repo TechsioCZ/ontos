@@ -1,8 +1,11 @@
-import { isStockQuantity } from "@app/merchandise-storefront-contracts/order-quantity";
+import {
+  MAX_STOREFRONT_CART_LINES,
+  isStockQuantity,
+} from "@app/merchandise-storefront-contracts/order-quantity";
 import type { CartLine } from "./cart-state";
 
 /** Largest number of data rows one imported file may carry; later rows are reported, not read. */
-export const CART_FILE_MAX_ROWS = 200;
+export const CART_FILE_MAX_ROWS = MAX_STOREFRONT_CART_LINES;
 
 /** Largest XLSX upload in bytes; a bigger file is refused before it is opened. */
 export const XLSX_MAX_BYTES = 2 * 1024 * 1024;

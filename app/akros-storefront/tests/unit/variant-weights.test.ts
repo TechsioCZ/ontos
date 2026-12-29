@@ -73,3 +73,116 @@ describe("source unit weights", () => {
     ]);
   });
 });
+
+const measuredProduct = {
+  currency: "CZK",
+  id: "profile-group",
+  name: "Profile",
+  slug: "profile",
+  unit: "ks",
+  variantRecords: [variantRecord("no-index")],
+  variantSummary: { count: 1, minGrossPriceMinor: 121, stockOnHand: 10, units: ["ks"] },
+  weightGrams: 20_000,
+};
+
+describe("owner parcel measurements", () => {
+  it("inherits only a positive single-variant weight in the same sales unit", () => {
+    const { variantSummary: _summary, ...noSummary } = measuredProduct;
+    const [same, bundle, metre, group, unknown] = projectProducts({
+      products: [
+        measuredProduct,
+        { ...measuredProduct, sourceUnit: "bal" },
+        { ...measuredProduct, variantRecords: [variantRecord("rod", "m")] },
+        { ...measuredProduct, variantSummary: { ...measuredProduct.variantSummary, count: 2 } },
+        noSummary,
+      ],
+    }).products;
+    expect(same.detail.variants[0]).toMatchObject({
+      parcelWeightGrams: 20_000,
+      sourceNetWeight: 20,
+    });
+    for (const product of [bundle, metre, group, unknown]) {
+      expect(product.detail.variants[0]).not.toHaveProperty("parcelWeightGrams");
+      expect(product.detail.variants[0]).not.toHaveProperty("sourceNetWeight");
+    }
+  });
+
+  it.each([0, -1, Number.NaN, Infinity])(
+    "keeps invalid parent grams %s out of the cart",
+    (weightGrams) => {
+      const [product] = projectProducts({
+        products: [{ ...measuredProduct, weightGrams }],
+      }).products;
+      expect(product.detail.variants[0]).not.toHaveProperty("parcelWeightGrams");
+    },
+  );
+
+  it("preserves the owner's length and variant grams even with no stock", () => {
+    const [product] = projectProducts({
+      products: [
+        {
+          ...measuredProduct,
+          lengthMm: 1210,
+          variantRecords: [
+            {
+              ...variantRecord("10076604020000", "m"),
+              availability: "OUT_OF_STOCK",
+              stockOnHand: 0,
+              weightGrams: 20_100,
+            },
+          ],
+          variantSummary: { count: 1, minGrossPriceMinor: 121, stockOnHand: 0, units: ["m"] },
+        },
+      ],
+    }).products;
+    expect(product.lengthMm).toBe(1210);
+    expect(product.detail.variants[0]).toMatchObject({
+      parcelWeightGrams: 20_100,
+      sourceNetWeight: 20.1,
+      stockCount: 0,
+      unit: "m",
+    });
+  });
+
+  it("keeps per-unit grams independent of pack size, metre stock and cutting stock length", () => {
+    const cutting = {
+      cuttingNetMinorPerCut: 100,
+      enabled: true,
+      freeCutsPerBar: 1,
+      kerfMm: 1,
+      minimumLengthMm: 100,
+      productionLengthMm: 6000,
+      stepMm: 1,
+    };
+    const [product] = projectProducts({
+      products: [
+        {
+          ...measuredProduct,
+          variantRecords: [
+            { ...variantRecord("piece"), packageQuantity: 500, weightGrams: 20 },
+            {
+              ...variantRecord("rod", "m"),
+              availability: "OUT_OF_STOCK",
+              cutting,
+              stockOnHand: 0.99,
+              weightGrams: 10_000,
+            },
+            { ...variantRecord("10076604020000", "m"), weightGrams: 0 },
+          ],
+          variantSummary: { count: 3, minGrossPriceMinor: 121, units: ["ks", "m"] },
+        },
+      ],
+    }).products;
+    const [piece, rod, legacy] = product.detail.variants;
+    expect(piece).toMatchObject({ parcelWeightGrams: 20, sourceNetWeight: 0.02, unit: "ks" });
+    expect(rod).toMatchObject({
+      cutting,
+      parcelWeightGrams: 10_000,
+      sourceNetWeight: 10,
+      unit: "m",
+    });
+    expect(product).not.toHaveProperty("lengthMm");
+    expect(legacy.sourceNetWeight).toBe(0.001);
+    expect(legacy).not.toHaveProperty("parcelWeightGrams");
+  });
+});

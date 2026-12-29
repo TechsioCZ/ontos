@@ -35,7 +35,7 @@ interface HeldOrder {
   number: string;
   payment: {
     label: string;
-    method: "ONLINE_GATEWAY";
+    method: "ONLINE_GATEWAY" | "CASH_ON_DELIVERY";
     priceMinor: number;
     provider?: Provider;
     providerRef?: string;
@@ -118,6 +118,8 @@ let startRoute: (
 let notifyRoute: (request: Request, readStatus?: typeof readComgateStatus) => Promise<Response>;
 let paymentWrites: number;
 let recordCommands: RecordCommand[];
+let ownerReceipt: Response | null;
+let attempts: Map<string, ReturnType<typeof paymentOrder>>;
 let comgateCreateRequests: { authorization: string | null; payload: ComgateCreatePayload }[];
 let comgateStatusRequests: { authorization: string | null; transId: string }[];
 let comgateStatuses: Map<string, ComgateStatusBody>;
@@ -181,10 +183,25 @@ const startPayment = (command: {
   });
 };
 
+const paymentOrder = () => ({
+  currency: held.market.currency,
+  id: held.id,
+  number: held.number,
+  payment: {
+    provider: held.payment.provider,
+    providerRef: held.payment.providerRef,
+    status: held.payment.status,
+  },
+  totalMinor: held.totalMinor,
+});
+
 const recordPayment = (command: RecordCommand) => {
   recordCommands.push(command);
   if (command.orderId !== held.id) {
     return Response.json(refused("NOT_FOUND"));
+  }
+  if (ownerReceipt !== null) {
+    return ownerReceipt.clone();
   }
   if (held.status === "CANCELLED") {
     return Response.json(refused("ORDER_NOT_PAYABLE"));
@@ -213,6 +230,7 @@ const recordPayment = (command: RecordCommand) => {
     history: [...held.history, `${held.payment.status}->${command.outcome}`],
     payment,
   };
+  attempts.set(command.providerRef, paymentOrder());
   paymentWrites += 1;
   return Response.json({
     entityIds: [held.id],
@@ -311,6 +329,56 @@ const notify = async (body: string, contentType = "application/json") =>
     method: "POST",
   });
 
+// A method change belongs to Merchandise, not to the callback. Keep its active COD total
+// separate from the transaction-specific snapshot returned by the payment-order read.
+const switchedToCod = async (feeMinor: number) => {
+  held.totalMinor = 113_000;
+  const attempt = async (transId: string, result: "CANCELLED" | "FAILED") => {
+    await expect(start({ clientRequestId, orderId })).resolves.toMatchObject({ status: 200 });
+    comgateStatuses.set(transId, statusOf(transId, result));
+    await expect(notify(push(transId, result))).resolves.toMatchObject({ status: 200 });
+  };
+  await attempt("CG-1", "FAILED");
+  await attempt("CG-2", "CANCELLED");
+  const original = attempts.get("CG-1");
+  if (original === undefined) {
+    throw new Error("First transaction was not recorded");
+  }
+  const paid = statusOf("CG-1", "PAID");
+  held = {
+    ...held,
+    payment: {
+      label: "Dobírka",
+      method: "CASH_ON_DELIVERY",
+      priceMinor: feeMinor,
+      status: "UNPAID",
+    },
+    totalMinor: held.totalMinor + feeMinor,
+  };
+  comgateStatuses.set("CG-1", paid);
+  return { body: push("CG-1", "PAID", { price: paid.price }), original, paid };
+};
+
+const confirmedCard = (providerRef: string): HeldOrder["payment"] => ({
+  label: "Platba kartou",
+  method: "ONLINE_GATEWAY",
+  priceMinor: 0,
+  provider: "COMGATE",
+  providerRef,
+  status: "PAID",
+});
+
+const receiptFor = (
+  id: string,
+  fields: Partial<Pick<HeldOrder, "payment" | "status" | "totalMinor">> = {},
+) =>
+  Response.json({
+    entityIds: [id],
+    storefrontOrder: { issues: [], lines: [], orderId: id, outcome: "PAYMENT_RECORDED", ...fields },
+  });
+
+const paidCommands = () => recordCommands.filter((command) => command.outcome === "PAID");
+
 beforeEach(async () => {
   rstest.resetModules();
   held = {
@@ -334,6 +402,8 @@ beforeEach(async () => {
   };
   paymentWrites = 0;
   recordCommands = [];
+  ownerReceipt = null;
+  attempts = new Map();
   comgateCreateRequests = [];
   comgateStatusRequests = [];
   comgateStatuses = new Map();
@@ -400,26 +470,9 @@ beforeEach(async () => {
           });
         }
         if (view?.storefrontPaymentOrder !== undefined) {
-          const historical = recordCommands.find(
-            ({ outcome, providerRef }) =>
-              providerRef === view.storefrontPaymentOrder?.providerRef &&
-              providerRef !== held.payment.providerRef &&
-              (outcome === "FAILED" || outcome === "CANCELLED"),
-          );
-          const found =
-            view.storefrontPaymentOrder.orderNumber === held.number
-              ? {
-                  currency: held.market.currency,
-                  id: held.id,
-                  number: held.number,
-                  payment: {
-                    provider: held.payment.provider,
-                    providerRef: historical?.providerRef ?? held.payment.providerRef,
-                    status: historical?.outcome ?? held.payment.status,
-                  },
-                  totalMinor: held.totalMinor,
-                }
-              : null;
+          const { orderNumber, providerRef } = view.storefrontPaymentOrder;
+          const original = providerRef === undefined ? undefined : attempts.get(providerRef);
+          const found = orderNumber === held.number ? (original ?? paymentOrder()) : null;
           return Response.json({ paymentOrder: found, products: [], revision: 7 });
         }
       }
@@ -749,7 +802,88 @@ describe("Comgate online card payment", () => {
     const settled = await notify(push("CG-1", "PAID"));
     expect(settled.status).toBe(200);
     expect(held.payment).toMatchObject({ providerRef: "CG-1", status: "PAID" });
-    expect(recordCommands.filter((command) => command.outcome === "PAID")).toHaveLength(1);
+    expect(paidCommands()).toHaveLength(1);
+  });
+
+  it.each([4000, 0])(
+    "verifies the original 1,130 CZK after retry and COD (fee %i), including replay",
+    async (fee) => {
+      const { body, original } = await switchedToCod(fee);
+      expect(held.totalMinor).toBe(113_000 + fee);
+      expect(original).toMatchObject({
+        currency: "CZK",
+        payment: { status: "FAILED" },
+        totalMinor: 113_000,
+      });
+      ownerReceipt = receiptFor(orderId, { payment: confirmedCard("CG-1"), totalMinor: 113_000 });
+      await expect(notify(body)).resolves.toMatchObject({ status: 200 });
+      // The owner projects this attempt as paid on the next read, independently of the current method.
+      original.payment.status = "PAID";
+      await expect(notify(body)).resolves.toMatchObject({ status: 200 });
+      expect(comgateStatusRequests.slice(-2)).toEqual([
+        { authorization: basicAuth, transId: "CG-1" },
+        { authorization: basicAuth, transId: "CG-1" },
+      ]);
+      expect(paidCommands()).toEqual([
+        {
+          _tag: "RecordStorefrontPayment",
+          orderId,
+          outcome: "PAID",
+          provider: "COMGATE",
+          providerRef: "CG-1",
+        },
+      ]);
+    },
+  );
+
+  it("refuses the COD total and inconsistent push amounts or currencies for the original card attempt", async () => {
+    const { paid } = await switchedToCod(4000);
+    // Even matching provider messages for the current COD total cannot confirm the card payment.
+    comgateStatuses.set("CG-1", statusOf("CG-1", "PAID"));
+    await expect(notify(push("CG-1", "PAID"))).resolves.toMatchObject({ status: 409 });
+    comgateStatuses.set("CG-1", paid);
+    await expect(notify(push("CG-1", "PAID"))).resolves.toMatchObject({ status: 409 });
+    await expect(
+      notify(push("CG-1", "PAID", { curr: "EUR", price: paid.price })),
+    ).resolves.toMatchObject({ status: 409 });
+    expect(paidCommands()).toEqual([]);
+  });
+
+  it("accepts a cancelled order's accounting receipt once without recording a new sale", async () => {
+    const { body, original } = await switchedToCod(4000);
+    held.status = "CANCELLED";
+    ownerReceipt = receiptFor(orderId, { status: "CANCELLED" });
+    await expect(notify(body)).resolves.toMatchObject({ status: 200 });
+    original.payment.status = "PAID";
+    await expect(notify(body)).resolves.toMatchObject({ status: 200 });
+    expect(paidCommands()).toHaveLength(1);
+    expect(held.status).toBe("CANCELLED");
+    expect(held.payment.status).toBe("UNPAID");
+  });
+
+  it("does not acknowledge or decide a COD collection the owner refuses after handoff", async () => {
+    const { body } = await switchedToCod(4000);
+    held.status = "SHIPPED";
+    ownerReceipt = Response.json(refused("ORDER_NOT_PAYABLE"));
+    await expect(notify(body)).resolves.toMatchObject({ status: 409 });
+    expect(paidCommands()).toHaveLength(1);
+    expect(held.payment).toMatchObject({ method: "CASH_ON_DELIVERY", status: "UNPAID" });
+  });
+
+  it("does not acknowledge a recording receipt for a different order or retry", async () => {
+    const { body } = await switchedToCod(4000);
+    ownerReceipt = receiptFor("wrong-order");
+    await expect(notify(body)).resolves.toMatchObject({ status: 503 });
+    ownerReceipt = receiptFor(orderId, { payment: confirmedCard("CG-2") });
+    await expect(notify(body)).resolves.toMatchObject({ status: 503 });
+  });
+
+  it("acknowledges the provider's still-pending transaction without another pending record", async () => {
+    await expect(start({ clientRequestId, orderId })).resolves.toMatchObject({ status: 200 });
+    comgateStatuses.set("CG-1", statusOf("CG-1", "AUTHORIZED"));
+    await expect(notify(push("CG-1", "PENDING"))).resolves.toMatchObject({ status: 200 });
+    expect(comgateStatusRequests).toHaveLength(1);
+    expect(recordCommands.map((command) => command.outcome)).toEqual(["PENDING"]);
   });
 
   it("never creates a second payment when the pending reference is missing", async () => {

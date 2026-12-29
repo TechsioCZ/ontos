@@ -23,7 +23,7 @@ export const isFeedName = (name: string): name is FeedName => name in FEEDS;
 
 const isError = Schema.is(Schema.instanceOf(Error));
 
-/** A built market feed is served for this long; after it the next request refreshes it in the background. */
+/** A built market feed is served for this long; after it the next request refreshes it before checking its ETag. */
 export const FEED_TTL_MS = 60 * 60_000;
 /** After a failed build, the next one starts no sooner than this (the last good feed is served meanwhile). */
 const RETRY_AFTER_FAILURE_MS = 60_000;
@@ -248,14 +248,14 @@ const settle = async (slot: Slot, started: MarketFeeds) => {
 };
 
 /**
- * The feeds to serve for `key`: the last built ones (refreshed in the background once older than FEED_TTL_MS), or the
- * build in progress, which every request of the key joins (one walk per market at a time).
+ * Cold requests share one streaming build. Once the cached copy expires, compare conditional requests
+ * against the refreshed feed, not yesterday's ETag. A failed refresh leaves the last good copy in place.
  */
-export const marketFeeds = (
+export const marketFeeds = async (
   key: string,
   build: () => MarketFeeds,
   now: number = Date.now(),
-): MarketFeeds => {
+): Promise<MarketFeeds> => {
   const slot = slots.get(key) ?? { building: null, current: null, failedAt: null };
   slots.delete(key);
   slots.set(key, slot);
@@ -273,6 +273,9 @@ export const marketFeeds = (
     const started = build();
     slot.building = started;
     void settle(slot, started);
+  }
+  if (current !== null && slot.building !== null) {
+    await slot.building.settled;
   }
   const served = slot.current ?? slot.building;
   if (served === null) {

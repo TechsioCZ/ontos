@@ -1,3 +1,4 @@
+import { MAX_STOREFRONT_CART_LINES } from "@app/merchandise-storefront-contracts/order-quantity";
 import type { CartLine, CartState } from "./cart-state";
 import { addCartItems, cartLineKey, createEmptyCart } from "./cart-state";
 
@@ -58,5 +59,5 @@ export const combineCarts = (
     }
     cart.lines.push(line);
   }
-  return cart.lines.length <= 50 ? cart : null;
+  return cart.lines.length <= MAX_STOREFRONT_CART_LINES ? cart : null;
 };

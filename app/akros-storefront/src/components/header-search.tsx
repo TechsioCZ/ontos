@@ -20,7 +20,7 @@ import type {
 import { useCheckoutAccount, useHeaderSession } from "@/features/account/header-session";
 import type { StoreCurrency } from "@/lib/format";
 import { describeCatalogPrice } from "@/lib/product-price";
-import { useDictionary, useMoney, useStoreHref } from "@/ontos/market-context";
+import { useDictionary, useMarket, useMoney, useStoreHref } from "@/ontos/market-context";
 import { marketRequestHeaders } from "@/ontos/market-locale";
 import { SEARCH_QUERY_MAX_LENGTH, SEARCH_QUERY_MIN_LENGTH } from "@/ontos/search-query";
 import { searchHitPath } from "@/ontos/search-suggestions";
@@ -170,7 +170,11 @@ const emptySuggestions = (results: typeof responseSchema.Type) =>
   (results.categories?.length ?? 0) === 0 &&
   (results.content?.length ?? 0) === 0;
 
-const useRemoteSuggestions = (request: { attempt: number; query: string }, idle: boolean) => {
+const useRemoteSuggestions = (
+  request: { attempt: number; query: string },
+  idle: boolean,
+  market: string,
+) => {
   const cs = useDictionary();
   const admission = useCheckoutAccount();
   // The browser only holds featured products and navigation, so all suggestions come from the BFF.
@@ -181,6 +185,7 @@ const useRemoteSuggestions = (request: { attempt: number; query: string }, idle:
       content: NonNullable<typeof responseSchema.Type.content>;
       /** Set when the OntOS search failed: shown as an error with „Zkusit znovu“, never as 0 results. */
       error?: string;
+      market: string;
       partial?: true;
       query: string;
       request: typeof request;
@@ -191,6 +196,7 @@ const useRemoteSuggestions = (request: { attempt: number; query: string }, idle:
     categories: [],
     content: [],
     items: [],
+    market,
     query: "",
     request,
     total: 0,
@@ -224,6 +230,7 @@ const useRemoteSuggestions = (request: { attempt: number; query: string }, idle:
                   ? failure.success.message
                   : cs.search.unavailable,
               items: [],
+              market,
               query: trimmedQuery,
               request,
               total: 0,
@@ -240,6 +247,7 @@ const useRemoteSuggestions = (request: { attempt: number; query: string }, idle:
           categories: answer.categories === undefined ? [] : [...answer.categories],
           content: answer.content ?? [],
           items: [...answer.items],
+          market,
           query: trimmedQuery,
           request,
           total: answer.total ?? 0,
@@ -273,6 +281,7 @@ const useRemoteSuggestions = (request: { attempt: number; query: string }, idle:
               ? error.message
               : cs.search.unavailable,
           items: [],
+          market,
           query: trimmedQuery,
           request,
           total: 0,
@@ -287,9 +296,10 @@ const useRemoteSuggestions = (request: { attempt: number; query: string }, idle:
       window.clearTimeout(again);
       controller.abort();
     };
-  }, [request, idle, cs, admission]);
+  }, [request, idle, cs, admission, market]);
   const current =
     remote.admission === admission &&
+    remote.market === market &&
     remote.request === request &&
     remote.query === request.query.trim();
   const pending = current && remote.partial === true;
@@ -306,23 +316,34 @@ const useRemoteSuggestions = (request: { attempt: number; query: string }, idle:
 
 // An admission is replaced on every session publication, including authenticated → authenticated.
 // Keep only submitted text in this document, never prices, account identifiers or browser storage.
-const recentTerms = new WeakMap<object, string[]>();
+interface RecentTerms {
+  market: string;
+  terms: string[];
+}
+const recentTerms = new WeakMap<object, RecentTerms>();
 
-const useRecentSearches = (query: string) => {
+const useRecentSearches = (query: string, market: string) => {
   const admission = useCheckoutAccount();
   const session = useHeaderSession();
   const scope = session === "anonymous" || session === "authenticated" ? admission : null;
-  const [recent, setRecent] = useState<{ scope: typeof scope; terms: string[] }>();
+  const [recent, setRecent] = useState<RecentTerms & { scope: typeof scope }>();
+  const savedTerms = () => {
+    const saved = scope && recentTerms.get(scope);
+    return saved && saved.market === market ? saved.terms : [];
+  };
   const remember = (term: string) => {
     if (scope && term.length >= SEARCH_QUERY_MIN_LENGTH && term.length <= SEARCH_QUERY_MAX_LENGTH) {
-      const previous = recentTerms.get(scope) ?? [];
-      recentTerms.set(scope, [term, ...previous.filter((entry) => entry !== term)].slice(0, 5));
+      recentTerms.set(scope, {
+        market,
+        terms: [term, ...savedTerms().filter((entry) => entry !== term)].slice(0, 5),
+      });
     }
   };
-  const history = query === "" && recent?.scope === scope ? recent.terms : [];
+  const history =
+    query === "" && recent?.scope === scope && recent.market === market ? recent.terms : [];
   const recall = () => {
-    const terms = scope ? (recentTerms.get(scope) ?? []) : [];
-    setRecent({ scope, terms });
+    const terms = savedTerms();
+    setRecent({ market, scope, terms });
     return terms.length > 0 && query === "";
   };
   return { history, recall, remember };
@@ -333,6 +354,16 @@ export const HeaderSearch = ({ initialQuery = "" }: { initialQuery?: string }) =
   const router = useRouter();
   const cs = useDictionary();
   const href = useStoreHref();
+  const market = useMarket();
+  // A refresh can replace the provider object. Channel and market, not object identity or language alone, scope results.
+  const searchMarket = JSON.stringify([
+    market?.brand,
+    market?.business,
+    market?.marketCode,
+    market?.locale,
+    market?.currency,
+    market?.configured,
+  ]);
   const id = useId();
   const [request, setRequest] = useState({ attempt: 0, query: initialQuery });
   const { query } = request;
@@ -374,9 +405,9 @@ export const HeaderSearch = ({ initialQuery = "" }: { initialQuery?: string }) =
     loading,
     pending: remotePending,
     total: remoteTotal,
-  } = useRemoteSuggestions(request, !open);
+  } = useRemoteSuggestions(request, !open, searchMarket);
   const searchLoading = ready && loading;
-  const { history, recall, remember } = useRecentSearches(trimmedQuery);
+  const { history, recall, remember } = useRecentSearches(trimmedQuery, searchMarket);
   const groups: SearchSuggestionGroup<SuggestionData>[] = [
     {
       id: "recent",

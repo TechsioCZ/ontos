@@ -13,7 +13,8 @@ import type { PurchasePurposeTaxResponse } from '@app/tax-contracts/domain/purch
 import type { TaxPurchaserSchema } from '@app/tax-contracts/domain/tax-kernel/purchase-binding';
 import { SellerVatRegimeAtInstantResponseContractSchema } from '@app/tax-contracts/domain/seller-vat-regime-contracts';
 import { taxEvaluationIsOwnerVerified } from '@app/tax-contracts/domain/tax-evaluation-contracts';
-import type { BuyerVatStatusAt } from '../../src/domain/buyer-vat-status-timeline.ts';
+import { buyerVatStatusAt } from '../../src/domain/buyer-vat-status-timeline.ts';
+import type { BuyerVatStatusAt, BuyerVatStatusRevision } from '../../src/domain/buyer-vat-status-timeline.ts';
 import { PricingTermsVerifierUnavailable } from '../../src/integrations/pricing-terms-verifier.ts';
 import type {
   PricingCandidateView,
@@ -677,6 +678,77 @@ describe('TAX purchase-purpose merchandise Tax (#1958, #892)', () => {
         const gross = yield* ask({ [counterpartyResourceId]: { revision: 2, state: 'DECLARED', status: 'NON_PAYER' } });
         expect(net.status === 'TAXED' && gross.status === 'TAXED' && net.evidenceRef !== gross.evidenceRef).toBe(true);
       }),
+  );
+
+  it.effect('stops issuing and verifying B2B terms at handover until the buyer has an effective ERP status', () =>
+    Effect.gen(function* handover() {
+      const since = DateTime.makeUnsafe('2026-10-08T10:01:00.000Z');
+      const cutover = DateTime.toEpochMillis(since);
+      const handovers = [{ since, source: 'ERP_VIA_SYMMY' }] as const;
+      const before = DateTime.makeUnsafe(cutover - 1);
+      const revisions: BuyerVatStatusRevision[] = [
+        {
+          kind: 'DECLARED',
+          recordedAt: before,
+          revision: 1,
+          source: 'ONTOS_MANUAL',
+          status: 'VAT_PAYER',
+          validFrom: before,
+          validTo: DateTime.add(since, { days: 1 }),
+        },
+      ];
+      const request = {
+        pricing: pricingView('o1', counterpartyViewSubject),
+        tax: yield* taxInput({ counterparty: true }),
+      };
+      const ports: PurchasePurposeTaxPorts<PricingCandidateView> = {
+        ...portsFor('VAT_PAYER', currentPricing('1000', profileSubject)),
+        buyerVatStatus: (ref, instant) => {
+          expect(ref).toBe(counterpartyResourceId);
+          return Effect.succeed(buyerVatStatusAt(revisions, instant, handovers));
+        },
+      };
+      yield* TestClock.setTime(cutover - 1);
+      const manual = yield* taxedOrDie(yield* taxPurchasePurposeMerchandise(request, ports));
+      expect(manual.displayMode).toBe('NET');
+      const held = { ...request, evidenceRef: manual.evidenceRef };
+      expect(yield* verifyPurchasePurposeTax(held, ports)).toMatchObject({ status: 'CURRENT' });
+
+      yield* TestClock.setTime(cutover);
+      const missing = { fact: 'BUYER_VAT_STATUS', status: 'MISSING_FACT' };
+      expect(yield* taxPurchasePurposeMerchandise(request, ports)).toMatchObject(missing);
+      expect(yield* verifyPurchasePurposeTax(held, ports)).toMatchObject(missing);
+
+      yield* TestClock.setTime(cutover + 2);
+      expect(yield* taxPurchasePurposeMerchandise(request, ports)).toMatchObject(missing);
+      revisions.push({
+        kind: 'DECLARED',
+        recordedAt: DateTime.makeUnsafe(cutover + 2),
+        revision: 2,
+        source: 'ERP_VIA_SYMMY',
+        status: 'NON_PAYER',
+        validFrom: DateTime.makeUnsafe(cutover + 1),
+        validTo: DateTime.add(since, { days: 1 }),
+      });
+      const erp = yield* taxedOrDie(yield* taxPurchasePurposeMerchandise(request, ports));
+      expect(erp.displayMode).toBe('GROSS');
+      expect(yield* verifyPurchasePurposeTax(held, ports)).toMatchObject({
+        currentEvidenceRef: erp.evidenceRef,
+        status: 'STALE',
+      });
+      expect(yield* verifyPurchasePurposeTax({ ...request, evidenceRef: erp.evidenceRef }, ports)).toMatchObject({
+        status: 'CURRENT',
+      });
+      expect(buyerVatStatusAt(revisions, before, handovers)).toEqual({
+        revision: 1,
+        state: 'DECLARED',
+        status: 'VAT_PAYER',
+      });
+      expect(buyerVatStatusAt(revisions, since, handovers)).toEqual({
+        reason: 'NOT_DELIVERED_BY_SOURCE',
+        state: 'MISSING',
+      });
+    }),
   );
 
   it.effect(

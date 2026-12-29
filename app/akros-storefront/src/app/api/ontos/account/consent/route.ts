@@ -3,7 +3,11 @@ import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
 import { getBrand } from "@/brand";
 import { portalRequest } from "@/ontos/account";
-import { customerConsentInput, isCustomerNewsletterConsent } from "@/ontos/consent-model";
+import {
+  confirmsNewsletterChoice,
+  customerConsentInput,
+  isCustomerNewsletterConsent,
+} from "@/ontos/consent-model";
 import type { Dictionary } from "@/i18n";
 import {
   guard,
@@ -36,12 +40,7 @@ const ownerResponse = async (
   if (!isCustomerNewsletterConsent(owner)) {
     throw new Error("Consent owner returned an invalid projection");
   }
-  if (
-    choice &&
-    (owner.decision !== choice.decision ||
-      owner.revision !== choice.expectedRevision + 1 ||
-      owner.notice.noticeVersionId !== choice.noticeVersionId)
-  ) {
+  if (choice && !confirmsNewsletterChoice(owner, choice)) {
     return Response.json(
       { message: t.server.consent.unconfirmed },
       { headers: responseHeaders, status: 503 },

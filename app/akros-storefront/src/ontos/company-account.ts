@@ -1,25 +1,33 @@
 import "server-only";
 import { StorefrontCounterpartyAccessListResponseSchema } from "@app/commerce-storefront-api-contracts/counterparty-access";
 import { StorefrontMeReadResponseSchema } from "@app/commerce-storefront-api-contracts/me";
-import { Schema } from "effect";
+import { flow, Option, Schema } from "effect";
 import { portalCookie, requestPortal } from "./account";
 import { storefrontRead } from "./gateway";
 
-const isSubjects = Schema.is(StorefrontMeReadResponseSchema);
+const decodeSubjects = Schema.decodeUnknownOption(StorefrontMeReadResponseSchema, {
+  onExcessProperty: "error",
+});
 const isGrants = Schema.is(StorefrontCounterpartyAccessListResponseSchema);
 
-/** Neither the browser nor an account URL may select someone else's company. */
-export const readCompanies = async () => {
-  const { cookie, origin } = await requestPortal();
-  const shopper = { cookie: portalCookie(cookie), origin };
-  const subjects: unknown = await storefrontRead("/me", undefined, { shopper });
-  if (!isSubjects(subjects) || !("counterparties" in subjects)) {
+/** /me states current memberships, never a selected employer, even for one membership. */
+export const visibleCompanies = flow(decodeSubjects, Option.getOrNull, (subjects) => {
+  if (subjects === null || !("counterparties" in subjects)) {
     return null;
   }
-  const visible = subjects.counterparties.filter(
+  return subjects.counterparties.filter(
     ({ permissions, state }) =>
       state === "ACTIVE" && permissions.includes("counterparty.profile.read"),
   );
+});
+
+export const readCompanies = async () => {
+  const { cookie, origin } = await requestPortal();
+  const shopper = { cookie: portalCookie(cookie), origin };
+  const visible = visibleCompanies(await storefrontRead("/me", undefined, { shopper }));
+  if (visible === null) {
+    return null;
+  }
   return await Promise.all(
     visible.map(async ({ counterpartyId, permissions }) => {
       if (!permissions.includes("counterparty.access.read")) {

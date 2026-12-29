@@ -152,7 +152,11 @@ import {
   QUANTITY_DECIMAL_PLACES,
 } from '@app/merchandise-storefront-contracts/order-quantity';
 import { storefrontBrandOf } from '../../shared/domain/storefront-brand.ts';
-import { akrosPickupBranches, quoteAkrosShipping } from '@app/merchandise-storefront-contracts/akros-shipping';
+import {
+  akrosPickupBranches,
+  quoteAkrosShipping,
+  variantParcelWeightGrams,
+} from '@app/merchandise-storefront-contracts/akros-shipping';
 import type {
   AkrosOnlinePayment,
   AkrosShipment,
@@ -3717,15 +3721,20 @@ const parcelMeasurement = (
   quantity: number,
 ): AkrosShipment['lines'][number] => {
   const lengthMm = cutLengthMm ?? Option.getOrUndefined(product.lengthMm ?? Option.none());
-  const unitWeight = variant?.weightGrams;
-  const inheritedWeight =
-    variant === undefined || product.variants?.length === 1
-      ? Option.getOrUndefined(product.weightGrams ?? Option.none())
-      : undefined;
+  const productGrams = Option.getOrUndefined(product.weightGrams ?? Option.none());
+  const unitWeightGrams =
+    variant === undefined
+      ? productGrams
+      : variantParcelWeightGrams(
+          variant.weightGrams,
+          variant.sourceUnit ?? variant.unit,
+          product.variants?.length === 1 ? productGrams : undefined,
+          product.sourceUnit ?? product.unit,
+        );
   return {
     lengthCm: lengthMm === undefined ? undefined : lengthMm / 10,
     quantity: normalizeQuantity(quantity),
-    unitWeightGrams: unitWeight !== undefined && unitWeight > 0 ? unitWeight : inheritedWeight,
+    unitWeightGrams,
   };
 };
 

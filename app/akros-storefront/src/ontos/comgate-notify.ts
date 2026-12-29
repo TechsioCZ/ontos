@@ -38,8 +38,8 @@ const refuse = (status: number, message: string): NotificationCheck => ({
 });
 
 /**
- * Re-reads the pushed transaction from Comgate and checks it against the order's exact amount, currency, order
- * number, stored transaction id, merchant and mode. The pushed status is never trusted over the lookup.
+ * Only the registered attempt's amount and currency can confirm this transaction. A later COD fee belongs to the
+ * current order, not the original card payment. The owner resolves the attempt; the server lookup decides its status.
  */
 const checkNotification = async (
   comgate: ComgateConfig,
@@ -66,7 +66,12 @@ const checkNotification = async (
   if (order.payment.provider !== "COMGATE" || order.payment.providerRef !== push.transId) {
     return refuse(409, "Unknown transaction");
   }
-  if (status.curr !== order.currency || status.price !== String(order.totalMinor)) {
+  if (
+    push.curr !== status.curr ||
+    push.price !== status.price ||
+    status.curr !== order.currency ||
+    status.price !== String(order.totalMinor)
+  ) {
     return refuse(409, "Amount mismatch");
   }
   const checked = verifyComgateStatus(
@@ -94,6 +99,7 @@ const checkNotification = async (
   // A delayed non-payment must not reopen a finished attempt. A later verified PAID still wins.
   const previous = order.payment.status;
   if (
+    previous === outcome ||
     previous === "PAID" ||
     (outcome !== "PAID" && (previous === "FAILED" || previous === "CANCELLED"))
   ) {
@@ -105,7 +111,7 @@ const checkNotification = async (
 /**
  * Comgate's server-to-server push notification. The push only names the transaction after its secret, merchant and
  * environment match; the payment status is always read again from Comgate's status API and checked against the
- * order's amount, currency, order number and stored transaction id. Only that verified answer is recorded through the
+ * registered amount, currency, order number and transaction id. Only that verified answer is recorded through the
  * owner; only PAID is a payment. A duplicate notification changes nothing and is acknowledged again.
  */
 export const handleComgateNotification = async (

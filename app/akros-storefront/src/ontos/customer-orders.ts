@@ -5,7 +5,7 @@ import {
   OrderErpDocumentKindSchema,
 } from "@app/merchandise-storefront-contracts/merchandise-model";
 import type { OperationOptions } from "@ontos/storefront-runtime";
-import { Schema } from "effect";
+import { Array as EffectArray, Schema } from "effect";
 import "server-only";
 import { storefrontRead } from "./gateway";
 import { portalCookie, requestPortal } from "./account";
@@ -143,12 +143,22 @@ export const customerOrderPage = (
   account: CustomerAccount,
   body: { orders: CustomerOrder[]; totalOrders: number },
 ) => {
-  for (const order of body.orders) {
+  const orders = body.orders.map((order) => {
     if (order.customerAccountId !== account.id) {
       throw new Error("OntOS customer order response is malformed");
     }
-  }
-  return { orders: body.orders, total: body.totalOrders };
+    const { erpState } = order;
+    if (erpState?.documents === undefined) {
+      return order;
+    }
+    // The owner serves the first PDF matching this order, kind and number, even after a repeated report.
+    const documents = EffectArray.dedupeWith(
+      erpState.documents,
+      (a, b) => a.kind === b.kind && a.number === b.number,
+    );
+    return { ...order, erpState: { ...erpState, documents } };
+  });
+  return { orders, total: body.totalOrders };
 };
 
 /**
@@ -201,16 +211,20 @@ export const readCustomerInvoices = async (
   requestedPage: number,
   readOrders = readCustomerOrders,
 ) => {
-  const invoices: ReturnType<typeof invoicesOf> = [];
+  // A new order can shift the offsets between reads. Keep one snapshot per order.
+  const byOrder = new Map<string, ReturnType<typeof invoicesOf>>();
   const collect = async (offset: number): Promise<void> => {
     const { orders, total } = await readOrders(account, undefined, offset);
-    invoices.push(...orders.flatMap(invoicesOf));
+    for (const order of orders) {
+      byOrder.set(order.id, invoicesOf(order));
+    }
     const next = offset + orders.length;
     if (next < total && orders.length > 0) {
       await collect(next);
     }
   };
   await collect(0);
+  const invoices = [...byOrder.values()].flat();
   const issued = ({ document }: (typeof invoices)[number]) =>
     document.issuedAt === undefined ? Number.NEGATIVE_INFINITY : Date.parse(document.issuedAt);
   invoices.sort(

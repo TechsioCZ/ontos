@@ -1,5 +1,7 @@
 import { POST as apply } from "@/app/api/ontos/account/company-request/route";
 import { afterEach, beforeEach, expect, it, rstest } from "@rstest/core";
+import { Schema } from "effect";
+import { Window } from "happy-dom";
 import { nextRequest } from "../support/next-request";
 import { serveHttp } from "../support/http";
 import { TOKEN_PATH, tokenAnswer, stubStorefrontClient } from "../support/owner-relay";
@@ -311,6 +313,64 @@ const submit = async (extra = {}, domain = host, origin = `https://${domain}`, q
     await context.close();
   }
 };
+it("clears the previous company when IČO changes and ignores its late staff receipt", async () => {
+  const submitted = Promise.withResolvers<null>();
+  const receipt = Promise.withResolvers<null>();
+  const browser = new Window({
+    settings: {
+      disableJavaScriptFileLoading: true,
+      enableJavaScriptEvaluation: true,
+      fetch: {
+        interceptor: {
+          async beforeAsyncRequest({ window }) {
+            submitted.resolve(null);
+            await receipt.promise;
+            return window.Response.json({ submitted: true });
+          },
+        },
+      },
+    },
+    url: `https://${host}/cs/prihlaseni`,
+  });
+  try {
+    const page = await run("/cs/prihlaseni");
+    browser.document.write(await page.text());
+    const form = browser.document.querySelector("#company");
+    if (!Schema.is(Schema.instanceOf(browser.HTMLFormElement))(form)) {
+      throw new Error("Missing company application");
+    }
+    const input = (key: string, value: string) => {
+      const field = form.elements.namedItem(key);
+      if (!Schema.is(Schema.instanceOf(browser.HTMLInputElement))(field)) {
+        throw new Error(`Missing ${key}`);
+      }
+      field.value = value;
+      field.dispatchEvent(new browser.Event("input", { bubbles: true }));
+      return field;
+    };
+    input("name", application.name);
+    input("email", application.email);
+    input("ico", application.ico);
+    const company = input("company", application.company);
+    form.requestSubmit();
+    await submitted.promise;
+    input("ico", "87654321");
+    receipt.resolve(null);
+    await browser.happyDOM.waitUntilComplete();
+    expect(form.hidden).toBe(false);
+    expect(company.value).toBe("");
+    expect(form.nextElementSibling?.textContent).toBe("");
+    input("company", "Other s.r.o.");
+    form.requestSubmit();
+    await browser.happyDOM.waitUntilComplete();
+    expect(form.hidden).toBe(true);
+    expect(form.nextElementSibling?.textContent).toContain("Přístup zatím nebyl udělen");
+  } finally {
+    receipt.resolve(null);
+    await browser.happyDOM.close();
+  }
+});
+
 it("opens only the dedicated company POST for manual review", async () => {
   const page = await run("/cs/prihlaseni");
   const html = await page.text();

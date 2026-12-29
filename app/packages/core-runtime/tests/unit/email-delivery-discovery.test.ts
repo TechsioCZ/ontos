@@ -47,7 +47,12 @@ it.layer(NodeServices.layer)((suite) => {
       );
       expect(orders).toContain("NOT v_akros OR e.event NOT IN ('SHIPPED', 'DELIVERED', 'CANCELLED')");
       expect(current.sql).toContain("'akros_payments_since:' || p_storefront_legal_entity_id::text");
-      expect(orders).toContain('o.created_at >= v_payments_since');
+      expect(current.sql).toContain("pg_input_is_valid(s.value, 'timestamptz')");
+      expect(orders).toContain(
+        "o.created_at >= v_payments_since AND (o.document->>'createdAt')::timestamptz >= v_payments_since",
+      );
+      expect(orders).toContain('GROUP BY o.tenant_id, o.legal_entity_id, o.created_at, o.id, e.event');
+      expect(orders).toMatch(/d\.dedupe_key = c\.key\s+AND \(d\.status <> 'RETRY' OR d\.updated_at >= now\(\)/u);
       expect(orders).toContain("payment->>'provider' = 'COMGATE'");
       expect(orders).toContain("payment->>'providerRef'");
       expect(orders).toContain("WHERE NOT v_akros AND doc->'file'");

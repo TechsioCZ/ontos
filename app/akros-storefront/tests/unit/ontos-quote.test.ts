@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import type { VariantRecordSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import type { StorefrontOrderResultSchema } from "@app/merchandise-storefront-contracts/storefront-order";
+import {
+  CartCollectionSchema,
+  PlaceStorefrontOrderPayloadSchema,
+} from "@app/merchandise-storefront-contracts/storefront-order";
+import { Schema } from "effect";
+import { combineCarts, createGuestCart } from "@/features/cart/cart-collection";
 import type { CartState } from "@/features/cart/cart-state";
 import type { OwnerIssue } from "@/ontos/owner-issues";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, rstest } from "@rstest/core";
@@ -115,6 +121,7 @@ interface QuoteOwnerFixture {
 const variantId = "22222222-2222-4222-8222-222222222222";
 let priceGroupId: string | null = null;
 let returnedMarketId: string | null = null;
+let expectedIds = { products: ["p"], variants: ["v"] };
 let catalog: QuoteCatalogFixture;
 let ownerAnswer: QuoteOwnerFixture;
 let network: Awaited<ReturnType<typeof serveHttp>>;
@@ -167,9 +174,9 @@ beforeAll(async () => {
     assert.equal(body.readName, "records");
     const query = body.query.view.storefrontCatalog;
     if (query.fields === "full") {
-      assert.equal(query.pageSize, 1);
-      assert.deepEqual(query.productIds, ["p"]);
-      assert.deepEqual(query.variantIds, ["v"]);
+      assert.equal(query.pageSize, expectedIds.products.length);
+      assert.deepEqual(query.productIds, expectedIds.products);
+      assert.deepEqual(query.variantIds, expectedIds.variants);
     }
     return Response.json(
       {
@@ -227,6 +234,7 @@ beforeEach(async () => {
   clearSharedReads();
   network.requests.length = 0;
   actionSent.length = 0;
+  expectedIds = { products: ["p"], variants: ["v"] };
   priceGroupId = null;
   returnedMarketId = null;
   catalog = { products: [product({})], revision: 3 };
@@ -696,7 +704,60 @@ const requestQuote = (cartState: CartState, locale?: string) => {
   });
 };
 
+const importedCart = (size: number): CartState => ({
+  lines: Array.from({ length: size }, (_, i) => ({
+    ...cart(1, 121).lines[0],
+    productId: `p${i}`,
+    sku: `SKU-${i}`,
+    variantId: `v${i}`,
+  })),
+  version: 3,
+});
+
 describe("cart quote route across markets", () => {
+  it("CSV-06 keeps all 95 distinct imports through the quote, owner order and saved cart", async () => {
+    const imported = importedCart(95);
+    expectedIds = {
+      products: imported.lines.map((line) => line.productId),
+      variants: imported.lines.flatMap((line) => line.variantId ?? []),
+    };
+    catalog.products = imported.lines.map(({ productId, sku, variantId: id }) => ({
+      ...product({ id, sku }),
+      id: productId,
+      slug: productId,
+    }));
+    ownerAnswer = {
+      storefrontOrder: { issues: [], outcome: "VALID", totalMinor: 11_495, totalVatMinor: 1995 },
+    };
+    const response = await requestQuote(imported, "cs");
+    expect(response.status).toBe(200);
+    const result = await response.json();
+    expect(result).toMatchObject({ canCheckout: true, totals: { totalMinor: 11_495 } });
+    expect(result.cart.lines).toHaveLength(95);
+    expect(actionRequests()).toHaveLength(1);
+    const body = await actionRequests()[0].json();
+    expect(body.command.lines).toHaveLength(95);
+    expect(Schema.is(Schema.toEncoded(PlaceStorefrontOrderPayloadSchema))(body)).toBe(true);
+    expect(
+      Schema.is(Schema.toEncoded(CartCollectionSchema))(createGuestCart(result.cart, "Import")),
+    ).toBe(true);
+    expect(combineCarts({ lines: [], version: 3 }, imported.lines)?.lines).toHaveLength(95);
+  });
+
+  it("keeps full 200-line carts bounded and refuses overflowing moves atomically", async () => {
+    const full = importedCart(200);
+    const overflow = importedCart(201);
+    const accepts = Schema.is(Schema.toEncoded(CartCollectionSchema));
+    expect(accepts(createGuestCart(full, "Import"))).toBe(true);
+    expect(accepts(createGuestCart(overflow, "Import"))).toBe(false);
+    expect(combineCarts(full, overflow.lines.slice(200))).toBeNull();
+    expect(full.lines).toHaveLength(200);
+    const response = await requestQuote(overflow);
+    expect(response.status).toBe(400);
+    await network.idle();
+    expect(network.requests).toHaveLength(1);
+  });
+
   it.each(["cs", "sk", "en", "de"])(
     "blocks unknown availability before submission in %s",
     async (locale) => {

@@ -36,7 +36,7 @@ import {
   VariantIdReferenceSchema,
   VariantIdSchema,
 } from './domain/merchandise-model.ts';
-import { MAX_QUANTITY, hasQuantityPrecision } from './domain/order-quantity.ts';
+import { MAX_QUANTITY, MAX_STOREFRONT_CART_LINES, hasQuantityPrecision } from './domain/order-quantity.ts';
 
 export const QuantitySchema = Schema.Finite.check(
   Schema.isBetween({ maximum: MAX_QUANTITY, minimum: 0.001 }),
@@ -78,7 +78,10 @@ export const ApplyPlaceStorefrontOrderCommandSchema = Schema.TaggedStruct('Place
   expectedShippingPriceMinor: Schema.optionalKey(MinorAmountSchema),
   /** The gross total the shopper's recap showed; the order is refused (TOTAL_CHANGED) at another total. */
   expectedTotalMinor: Schema.optionalKey(MinorAmountSchema),
-  lines: Schema.Array(StorefrontOrderLineRequestSchema).check(Schema.isMinLength(1), Schema.isMaxLength(50)),
+  lines: Schema.Array(StorefrontOrderLineRequestSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(MAX_STOREFRONT_CART_LINES),
+  ),
   /**
    * The language the shopper bought in (the storefront path locale, e.g. `en`): the order lines keep the product and
    * variant names that language showed (Czech where the product has no name in it). Absent means Czech.
@@ -275,7 +278,7 @@ export const CartCollectionSchema = Schema.Struct({
   carts: Schema.NonEmptyArray(
     Schema.Struct({
       cart: Schema.Struct({
-        lines: Schema.Array(CartDraftLineSchema).check(Schema.isMaxLength(50)),
+        lines: Schema.Array(CartDraftLineSchema).check(Schema.isMaxLength(MAX_STOREFRONT_CART_LINES)),
         version: Schema.Literal(3),
       }),
       id: cartId,

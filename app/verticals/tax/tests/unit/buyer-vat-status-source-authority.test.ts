@@ -1,9 +1,12 @@
-import { ConfigProvider, DateTime, Effect, Schema } from 'effect';
+import { ConfigProvider, DateTime, Effect, Exit, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { ImportBuyerVatStatusPayloadSchema } from '../../shared/actions/buyer-vat-status-import.ts';
 import { TaxGovernancePersistenceUnavailable } from '../../shared/domain/tax-governance-errors.ts';
+import { buyerVatStatusAt, evaluateBuyerVatStatusIntent } from '../../src/domain/buyer-vat-status-timeline.ts';
 import {
   BUYER_VAT_STATUS_SOURCES_CONFIG_KEY,
+  buyerVatImportAuthority,
   buyerVatStatusSourceHandovers,
 } from '../../src/services/buyer-vat-status-source-authority.ts';
 
@@ -77,4 +80,71 @@ describe('the tenant configuration of the buyer VAT status source (#2395)', () =
       }
     }),
   );
+});
+
+describe('buyer VAT receipt admission across a tenant handover', () => {
+  const binding = { issuerId: 'issuer-a', routeId: 'customers', sourceNamespace: 'erp-a' };
+  const since = '2026-03-01T00:00:00.000Z';
+  const at = DateTime.makeUnsafe(since);
+
+  it.effect('admits only the bound issuer, namespace and route, starting at the handover instant', () =>
+    Effect.gen(function* admission() {
+      const sources = withSources(encoded([entry([{ ...binding, since, source: 'ERP_VIA_SYMMY' }])]));
+      const before = DateTime.makeUnsafe('2026-02-28T23:59:59.999Z');
+      const after = DateTime.makeUnsafe('2026-03-01T00:00:00.001Z');
+      expect(yield* buyerVatImportAuthority(TENANT, binding, before).pipe(sources)).toEqual({ state: 'manual' });
+      expect(yield* buyerVatImportAuthority(OTHER_TENANT, binding, after).pipe(sources)).toEqual({ state: 'manual' });
+      for (const instant of [at, after]) {
+        expect(yield* buyerVatImportAuthority(TENANT, binding, instant).pipe(sources)).toEqual({
+          since: at,
+          state: 'ready',
+        });
+        for (const change of [{ issuerId: 'issuer-b' }, { routeId: 'other' }, { sourceNamespace: 'erp-b' }]) {
+          expect(yield* buyerVatImportAuthority(TENANT, { ...binding, ...change }, instant).pipe(sources)).toEqual({
+            state: 'source_mismatch',
+          });
+        }
+      }
+    }),
+  );
+
+  it.effect('an incomplete binding closes manual declarations without admitting an ERP receipt', () =>
+    Effect.gen(function* incomplete() {
+      const sources = withSources(encoded([entry([{ since, source: 'ERP_VIA_SYMMY' }])]));
+      const handovers = yield* buyerVatStatusSourceHandovers(TENANT).pipe(sources);
+      expect(yield* buyerVatImportAuthority(TENANT, binding, at).pipe(sources)).toEqual({ state: 'source_mismatch' });
+      expect(
+        evaluateBuyerVatStatusIntent({
+          handovers,
+          intent: {
+            action: 'declare',
+            expectedCurrentRevision: 0,
+            validFrom: at,
+            validTo: DateTime.add(at, { days: 1 }),
+          },
+          operationTime: at,
+          revisions: [],
+        }),
+      ).toEqual({ reason: 'SOURCE_NOT_AUTHORITATIVE', verdict: 'REJECTED' });
+      expect(buyerVatStatusAt([], at, handovers)).toEqual({ reason: 'NOT_DELIVERED_BY_SOURCE', state: 'MISSING' });
+    }),
+  );
+
+  it('distinguishes an explicit false from an unknown payer status at the import boundary', () => {
+    const decode = Schema.decodeUnknownExit(ImportBuyerVatStatusPayloadSchema);
+    const receipt = {
+      ...binding,
+      counterpartyRef: 'counterparty-a',
+      observedAt: since,
+      sourceEffectId: '1c0c3a3e-8a4f-4d1c-9d5e-2f6a7b8c9d01',
+      sourceRecordId: 'customer-a',
+      sourceRevision: '1',
+    };
+    for (const vatPayer of [true, false]) {
+      expect(Exit.isSuccess(decode({ ...receipt, vatPayer }))).toBe(true);
+    }
+    for (const status of [{}, { vatPayer: null }, { vatPayer: 'false' }, { vatPayer: 'UNKNOWN' }]) {
+      expect(Exit.isFailure(decode({ ...receipt, ...status }))).toBe(true);
+    }
+  });
 });

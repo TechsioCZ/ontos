@@ -5,6 +5,7 @@
  * Storefront API edge's demo records route admits only these views and answers only the storefront fields below.
  */
 import { AkrosParcelSettingsSchema, AkrosPickupLocationsSchema } from './domain/akros-shipping.ts';
+import { MAX_STOREFRONT_CART_LINES } from './domain/order-quantity.ts';
 import { CartLookupSchema, CartSnapshotSchema } from './storefront-order.ts';
 import { Schema, Struct } from 'effect';
 
@@ -43,7 +44,7 @@ import {
  * product carries `variantSummary`. A `full` page holds up to `pageSize` products while their variants fit the variant
  * budget (the first product always fits); `productsNextOffset` is the `offset` of the next page when products remain,
  * so a walk reads on from it. `offset` (a product row, instead of `page`) starts the page.
- * With `variantIds` a `full` page holds up to 50 products, and each product's variants are only those ids.
+ * With `variantIds` a `full` page is limited to 50 products unless the cart also specifies the product IDs.
  * Cards also carry `storefrontVariantPreview`: at most three active sellable variant names in owner order,
  * plus their total count; an empty preview means no active sellable variants. Raw variant records stay omitted.
  * `mode: 'categories'` skips product reads/counts and returns `products: []` without product paging/featured metadata;
@@ -66,18 +67,22 @@ export const StorefrontCatalogQuerySchema = Schema.Struct({
   offset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   page: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   pageSize: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 250, minimum: 1 }))),
-  productIds: Schema.optionalKey(Schema.Array(ProductIdReferenceSchema).check(Schema.isMaxLength(200))),
+  productIds: Schema.optionalKey(
+    Schema.Array(ProductIdReferenceSchema).check(Schema.isMaxLength(MAX_STOREFRONT_CART_LINES)),
+  ),
   q: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
   slug: Schema.optionalKey(Schema.String),
   sort: Schema.optionalKey(Schema.Literals(['name', 'price-asc', 'price-desc'])),
   /** Selects this company's saved listing policy for this storefront; omitted lists every published product. */
   storefrontAppId: Schema.optionalKey(StorefrontAppIdSchema),
   /**
-   * Cart/checkout: with `fields: 'full'`, each product's `variantRecords` hold only these variants and up to 50
-   * products are returned. Without it a `full` page is bounded by the variant budget (see above).
+   * Cart/checkout: with `fields: 'full'`, each product's `variantRecords` hold only these variants. A cart
+   * specifying both product and variant IDs can read one complete selection of up to 200 lines. Without it a `full` page is bounded by the variant budget (see above).
    */
   includeCategories: Schema.optionalKey(Schema.Boolean),
-  variantIds: Schema.optionalKey(Schema.Array(VariantIdReferenceSchema).check(Schema.isMaxLength(200))),
+  variantIds: Schema.optionalKey(
+    Schema.Array(VariantIdReferenceSchema).check(Schema.isMaxLength(MAX_STOREFRONT_CART_LINES)),
+  ),
   /** With includeCategories false: only the active category and its children, not the navigation tree. */
   includeCategoryContent: Schema.optionalKey(Schema.Boolean),
 });

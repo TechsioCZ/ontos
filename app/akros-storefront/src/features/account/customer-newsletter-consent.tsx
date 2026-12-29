@@ -1,11 +1,11 @@
 "use client";
 
 import { useReducer, useSyncExternalStore } from "react";
-import { Option, Predicate, Schema } from "effect";
+import { Option, Schema } from "effect";
 import { identity } from "effect/Function";
 import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
 import { Button } from "@techsio/ui-kit/atoms/button";
-import { isCustomerNewsletterConsent } from "@/ontos/consent-model";
+import { confirmsNewsletterChoice, isCustomerNewsletterConsent } from "@/ontos/consent-model";
 import type { CustomerNewsletterConsent } from "@/ontos/consent-model";
 import { useDictionary } from "@/ontos/market-context";
 
@@ -43,7 +43,7 @@ const createConsentStore = (copy: NewsletterCopy) => {
       listener();
     }
   };
-  const load = async (signal: AbortSignal) => {
+  const load = async (signal: AbortSignal, conflict = "") => {
     try {
       const result = await readResponse(
         await fetch("/api/ontos/account/consent", { cache: "no-store", signal }),
@@ -60,13 +60,13 @@ const createConsentStore = (copy: NewsletterCopy) => {
         });
         return;
       }
-      publish({ ...state, consent: result.consent, pending: false });
-    } catch (error) {
+      publish({ ...state, consent: result.consent, error: conflict, pending: false });
+    } catch {
       if (!signal.aborted) {
         publish({
           ...state,
           consent: null,
-          error: Predicate.isError(error) ? error.message : copy.unavailable,
+          error: copy.unavailable,
           pending: false,
         });
       }
@@ -89,7 +89,7 @@ const createConsentStore = (copy: NewsletterCopy) => {
       expectedRevision: state.consent.revision,
       noticeAcknowledged: subscribed,
       noticeVersionId: state.consent.notice.noticeVersionId,
-    };
+    } as const;
     const requestIdentity = JSON.stringify(fields);
     if (request?.identity !== requestIdentity) {
       request = { identity: requestIdentity, requestId: crypto.randomUUID() };
@@ -109,13 +109,14 @@ const createConsentStore = (copy: NewsletterCopy) => {
       }
       if (result.status === 409) {
         request = null;
-        await load(signal);
-        if (!signal.aborted) {
-          publish({ ...state, error: result.message ?? copy.changed });
-        }
+        await load(signal, result.message ?? copy.changed);
         return;
       }
-      if (!result.ok || result.consent === null || result.consent.decision !== fields.decision) {
+      if (
+        !result.ok ||
+        result.consent === null ||
+        !confirmsNewsletterChoice(result.consent, fields)
+      ) {
         publish({
           ...state,
           consent: null,
@@ -126,12 +127,12 @@ const createConsentStore = (copy: NewsletterCopy) => {
       }
       request = null;
       publish({ consent: result.consent, error: "", pending: false, saved: true });
-    } catch (error) {
+    } catch {
       if (!signal.aborted) {
         publish({
           ...state,
           consent: null,
-          error: Predicate.isError(error) ? error.message : copy.changeUnconfirmed,
+          error: copy.changeUnconfirmed,
           pending: false,
         });
       }

@@ -1,4 +1,4 @@
-import { Schema } from 'effect';
+import { BigDecimal, Option, Schema } from 'effect';
 
 export const AkrosPickupBranchSchema = Schema.Literals(['001', '011', '006']);
 export type AkrosPickupBranch = typeof AkrosPickupBranchSchema.Type;
@@ -48,12 +48,16 @@ export interface AkrosTariff {
   readonly maxWeightGrams?: number;
   readonly method: AkrosShippingMethod;
   readonly toptransRate?: (postcode: string, weightGrams: number) => number | undefined;
+  /** Existing tariffs limit the whole shipment. Per-parcel checks require a packing allocation. */
+  readonly weightLimitScope?: 'shipment' | 'parcel';
 }
 
 export interface AkrosShipment {
   readonly discountedGoodsGrossMinor: number;
   readonly lines: readonly {
     readonly lengthCm?: number | undefined;
+    /** Supplied by packing, not the cart row ID. Split quantities across entries when packed separately. */
+    readonly parcelId?: string;
     readonly quantity: number;
     readonly unitWeightGrams?: number | undefined;
   }[];
@@ -63,32 +67,83 @@ export interface AkrosShipment {
 const positive = Schema.is(Schema.Finite.check(Schema.isGreaterThan(0)));
 const money = Schema.is(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)));
 
+/** A parent's weight describes a single sales unit, not an arbitrary size or a different pack. */
+export const variantParcelWeightGrams = (
+  variantGrams: number | undefined,
+  variantUnit: string | undefined,
+  productGrams: number | undefined,
+  productUnit: string | undefined,
+) => {
+  if (positive(variantGrams)) {
+    return variantGrams;
+  }
+  const unit = productUnit?.trim().toLowerCase();
+  const selected = variantUnit?.trim().toLowerCase() ?? unit;
+  return unit !== undefined && unit !== '' && unit === selected && positive(productGrams) ? productGrams : undefined;
+};
+
+const validLimit = (value: number | undefined) => value === undefined || positive(value);
+
+const parcelKey = (line: AkrosShipment['lines'][number], byParcel: boolean) =>
+  byParcel ? (line.parcelId?.trim() ?? '') : '';
+
 const measure = (tariff: AkrosTariff, shipment: AkrosShipment) => {
-  if (shipment.lines.length === 0) {
+  const { maxLengthCm, maxWeightGrams } = tariff;
+  if (shipment.lines.length === 0 || !validLimit(maxLengthCm) || !validLimit(maxWeightGrams)) {
     return null;
   }
-  let weightGrams = 0;
+  const byParcel = maxWeightGrams !== undefined && tariff.weightLimitScope === 'parcel';
+  const maxWeight = maxWeightGrams === undefined ? undefined : BigDecimal.fromNumberUnsafe(maxWeightGrams);
+  const weights = new Map<string, BigDecimal.BigDecimal>();
   let missingWeight = false;
-  let missingLength = false;
+  let requiresReview = false;
   for (const line of shipment.lines) {
     if (!positive(line.quantity)) {
       return null;
     }
-    if (positive(line.unitWeightGrams)) {
-      weightGrams += line.unitWeightGrams * line.quantity;
-    } else {
-      missingWeight = true;
-    }
     if (!positive(line.lengthCm)) {
-      missingLength = true;
-    } else if (tariff.maxLengthCm !== undefined && line.lengthCm > tariff.maxLengthCm) {
+      requiresReview = true;
+    } else if (maxLengthCm !== undefined && line.lengthCm > maxLengthCm) {
+      return null;
+    }
+    if (!positive(line.unitWeightGrams)) {
+      missingWeight = true;
+      continue;
+    }
+    const group = parcelKey(line, byParcel);
+    const lineWeight = BigDecimal.multiply(
+      BigDecimal.fromNumberUnsafe(line.unitWeightGrams),
+      BigDecimal.fromNumberUnsafe(line.quantity),
+    );
+    const weight = BigDecimal.sum(weights.get(group) ?? BigDecimal.fromBigInt(0n), lineWeight);
+    weights.set(group, weight);
+    if (byParcel && group === '') {
+      requiresReview = true;
+    } else if (maxWeight !== undefined && BigDecimal.isGreaterThan(weight, maxWeight)) {
       return null;
     }
   }
-  if (tariff.maxWeightGrams !== undefined && weightGrams > tariff.maxWeightGrams) {
-    return null;
-  }
-  return { missingWeight, requiresReview: missingLength || missingWeight, weightGrams };
+  const weightGrams = BigDecimal.toNumberUnsafe(BigDecimal.sumAll(weights.values()));
+  return { missingWeight, requiresReview: requiresReview || missingWeight, weightGrams };
+};
+
+const calculateToptransRate = Option.liftThrowable((tariff: AkrosTariff, postcode: string, weightGrams: number) =>
+  tariff.toptransRate?.(postcode, weightGrams),
+);
+
+const toptransQuote = (
+  tariff: AkrosTariff,
+  shipment: AkrosShipment,
+  { missingWeight, requiresReview, weightGrams }: NonNullable<ReturnType<typeof measure>>,
+) => {
+  const postcode = shipment.postcode?.trim();
+  const rate =
+    !missingWeight && postcode !== undefined && /^\d{3} ?\d{2}$/u.test(postcode) && positive(weightGrams)
+      ? Option.getOrUndefined(calculateToptransRate(tariff, postcode.replace(' ', ''), weightGrams))
+      : undefined;
+  return money(rate) && rate > 0
+    ? { codMinor: 0, grossPriceMinor: rate, requiresReview }
+    : { codMinor: 0, fromMinor: 24_000, grossPriceMinor: null, requiresReview: true };
 };
 
 /** Null means unavailable. A null COD fee forbids COD; zero means included. */
@@ -100,16 +155,9 @@ export const quoteAkrosShipping = (tariff: AkrosTariff, shipment: AkrosShipment)
   if (measurements === null) {
     return null;
   }
-  const { missingWeight, requiresReview, weightGrams } = measurements;
+  const { requiresReview } = measurements;
   if (tariff.method === 'TOPTRANS') {
-    const postcode = shipment.postcode?.replaceAll(/\s/gu, '');
-    const rate =
-      !missingWeight && postcode !== undefined && postcode.length > 0 && positive(weightGrams)
-        ? tariff.toptransRate?.(postcode, weightGrams)
-        : undefined;
-    return money(rate) && rate > 0
-      ? { codMinor: 0, grossPriceMinor: rate, requiresReview }
-      : { codMinor: 0, fromMinor: 24_000, grossPriceMinor: null, requiresReview: true };
+    return toptransQuote(tariff, shipment, measurements);
   }
   if (tariff.method === 'OSOBNI_ODBER') {
     return { codMinor: null, grossPriceMinor: 0, requiresReview: false };
@@ -122,6 +170,6 @@ export const quoteAkrosShipping = (tariff: AkrosTariff, shipment: AkrosShipment)
   return {
     codMinor: free && fee !== null ? 0 : fee,
     grossPriceMinor: free ? 0 : tariff.grossPriceMinor,
-    requiresReview,
+    requiresReview: requiresReview || tariff.maxLengthCm === undefined || tariff.maxWeightGrams === undefined,
   };
 };

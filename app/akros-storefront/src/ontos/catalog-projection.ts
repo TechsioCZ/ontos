@@ -21,6 +21,7 @@ import { priceUnavailableCode } from "@/lib/format";
 import type { MoneyFormat, StoreCurrency } from "@/lib/format";
 import { imagePlaceholder, isImagePlaceholder, productMediaPath } from "./media-path";
 import { purchaseConstraints } from "./purchase-constraints";
+import { variantParcelWeightGrams } from "@app/merchandise-storefront-contracts/akros-shipping";
 import { sourceUnitWeightKg } from "./variant-weights";
 import { assertCategoryForest } from "@app/merchandise/domain/category-forest";
 import { firstOrderableQuantity } from "@app/merchandise-storefront-contracts/order-quantity";
@@ -492,7 +493,7 @@ const readSearchMatch = flow(
   Option.getOrElse(invalidSearchMatch),
 );
 
-const positivePackage = (value: number | undefined): number | undefined =>
+const positive = (value: number | undefined): number | undefined =>
   value !== undefined && value > 0 ? value : undefined;
 
 /** Project only the approved singleton fields, with the same presentation rules as full variants. */
@@ -506,7 +507,7 @@ const searchOfferOf = (
     return invalidSearchMatch();
   }
   const minimum = raw.minimumQuantity ?? 1;
-  const packageQuantity = positivePackage(raw.packageQuantity);
+  const packageQuantity = positive(raw.packageQuantity);
   const priceIssue = priceUnavailableReason(
     raw.grossPriceMinor,
     raw.priceMinor,
@@ -695,10 +696,9 @@ const priceTiersOf = (
     ...tiers,
   ]);
 };
+const salesUnitOf = (item: CatalogSource) => filled(item.sourceUnit) ?? filled(item.unit);
 const weightOf = (grams: number | undefined, sku: string, unit: string): number | undefined =>
-  grams !== undefined && grams > 0 ? grams / 1000 : sourceUnitWeightKg(sku, unit);
-const measuredWeight = (grams: number | undefined, inherited: number | undefined) =>
-  grams !== undefined && grams > 0 ? grams : inherited;
+  grams === undefined ? sourceUnitWeightKg(sku, unit) : grams / 1000;
 const variantOf = (
   v: CatalogSource,
   p: CatalogSource,
@@ -711,10 +711,15 @@ const variantOf = (
   }
   const price = priceOf(v.grossPriceMinor, v.priceMinor, p.currency, money);
   const minimum = v.minimumQuantity ?? 1;
-  const packageQuantity = positivePackage(v.packageQuantity);
-  const unit =
-    filled(v.sourceUnit) ?? filled(v.unit) ?? filled(p.sourceUnit) ?? filled(p.unit) ?? "ks";
-  const grams = measuredWeight(v.weightGrams, singleVariantProductWeight);
+  const packageQuantity = positive(v.packageQuantity);
+  const productUnit = salesUnitOf(p);
+  const unit = salesUnitOf(v) ?? productUnit ?? "ks";
+  const grams = variantParcelWeightGrams(
+    v.weightGrams,
+    unit,
+    singleVariantProductWeight,
+    productUnit,
+  );
   const sourceNetWeight = weightOf(grams, text(v.sku), unit);
   const constraints = purchaseConstraints(
     minimum,
@@ -889,7 +894,7 @@ const productContentOf = (
   );
   const primaryImage = gallery[0] ?? safeImage(p.imageSrc) ?? imagePlaceholder;
   const paragraphs = paragraphsOf(p);
-  const unit = filled(p.sourceUnit) ?? filled(p.unit) ?? "ks";
+  const unit = salesUnitOf(p) ?? "ks";
   const detail = recordOf(p.detail);
   return {
     additionalImageSrcs: [...new Set(gallery.filter((src) => src !== primaryImage))],
@@ -924,10 +929,11 @@ const addProductOffer = (
     product.priceUnavailableReason = price.issue;
   }
   if (summary.count === 0 && product.detail.variants.length === 0) {
-    if (p.weightGrams !== undefined && p.weightGrams > 0) {
-      product.parcelWeightGrams = p.weightGrams;
+    const grams = positive(p.weightGrams);
+    if (grams !== undefined) {
+      product.parcelWeightGrams = grams;
     }
-    const netWeight = weightOf(p.weightGrams, text(p.sku), product.unit);
+    const netWeight = weightOf(grams, text(p.sku), product.unit);
     if (netWeight !== undefined) {
       product.netWeight = netWeight;
     }
@@ -937,7 +943,7 @@ const isPublishedProduct = (p: CatalogSource): boolean =>
   p.active !== false && p.published !== false && text(p.id) !== "" && text(p.slug) !== "";
 const productConstraints = (p: CatalogSource, first: CatalogProductVariant | undefined) => {
   const selected = first ?? p;
-  const packageQuantity = positivePackage(selected.packageQuantity);
+  const packageQuantity = positive(selected.packageQuantity);
   const mode = orderQuantityModeOf(selected.orderQuantityMode);
   const multiple = first === undefined ? p.sourceOrderMultiple : first.quantityStep;
   return {
@@ -955,10 +961,10 @@ const productOf = (
     return null;
   }
   const records = rows(p.variantRecords);
+  const summary = variantSummaryOf(recordOf(p.variantSummary));
+  // Cart reads can be filtered to one variant of a larger group.
   const singleWeight =
-    records.length === 1 && variantSummaryOf(recordOf(p.variantSummary)).count <= 1
-      ? p.weightGrams
-      : undefined;
+    records.length === 1 && summary.count === 1 ? positive(p.weightGrams) : undefined;
   const variants = records.flatMap((record) => {
     const variant = variantOf(record, p, money, singleWeight, locale);
     return variant === null ? [] : [variant];
@@ -966,7 +972,6 @@ const productOf = (
   if (records.length > 0 && variants.length === 0) {
     return null;
   }
-  const summary = variantSummaryOf(recordOf(p.variantSummary));
   const searchMatch = productSearchMatchOf(p, market, money, summary.count, locale);
   const localized = localizedNamesOf(p.localized);
   const isGroup = summary.count > 0;
@@ -977,7 +982,7 @@ const productOf = (
     p.currency,
     money,
   );
-  const productPackage = positivePackage(p.packageQuantity);
+  const productPackage = positive(p.packageQuantity);
   const first = cheapestVariant(variants);
   const constraints = productConstraints(p, first);
   const productTiers = isGroup

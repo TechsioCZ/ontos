@@ -73,7 +73,7 @@ export interface CartState {
 type CartLineTarget = { lineKey: string } | { productId: string; variantId?: string };
 
 export type CartAction =
-  | { cart: CartState; type: "revalidate" }
+  | { cart: CartState; expectedCart?: CartState; type: "revalidate" }
   | { item: CartItemSnapshot; quantity: number; type: "add" }
   | { items: CartLine[]; type: "reorder" }
   | ({ quantity: number; type: "set-quantity" } & CartLineTarget)
@@ -252,7 +252,14 @@ export const addCartItems = (state: CartState, items: CartLine[], backorders = f
     const quantity = normalized <= target ? Math.max(previous, normalized) : previous;
     const increment = Math.round((quantity - previous) * 1_000_000) / 1_000_000;
     if (increment > 0) {
-      const next = { ...item, quantity };
+      // A guest cart can carry a different quoted price group. Merge its quantity,
+      // not its prices, into the recipient's line before quoting the combined tier.
+      const existing = lines[index];
+      const differentGroup =
+        existing?.priceGroupStamp !== undefined &&
+        item.priceGroupStamp !== undefined &&
+        item.priceGroupStamp !== existing.priceGroupStamp;
+      const next = { ...(differentGroup ? existing : item), quantity };
       if (index === -1) {
         lines.push(next);
       } else {
@@ -273,13 +280,18 @@ export const addCartItems = (state: CartState, items: CartLine[], backorders = f
   return { addedLines: added.size, cart: { ...state, lines }, notices };
 };
 
+const refreshedCart = (
+  state: CartState,
+  { cart, expectedCart }: Extract<CartAction, { type: "revalidate" }>,
+) => (expectedCart === undefined || expectedCart === state ? cart : state);
+
 export const cartReducer = (
   state: CartState,
   action: CartAction,
   backorders = false,
 ): CartState => {
   if (action.type === "revalidate") {
-    return action.cart;
+    return refreshedCart(state, action);
   }
   if (action.type === "clear") {
     return createEmptyCart();

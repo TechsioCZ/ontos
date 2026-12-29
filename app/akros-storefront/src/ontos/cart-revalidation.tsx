@@ -1,5 +1,5 @@
 "use client";
-import { createContext, useContext, useEffect, useState, useSyncExternalStore } from "react";
+import { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { Equal } from "effect";
 import { Button } from "@techsio/ui-kit/atoms/button";
@@ -144,7 +144,7 @@ const applyQuote = (
   if (nextCart !== cart) {
     // The updated cart starts its own subscription.
     handOver(fingerprint);
-    dispatch({ cart: nextCart, type: "revalidate" });
+    dispatch({ cart: nextCart, expectedCart: cart, type: "revalidate" });
   }
 };
 
@@ -163,6 +163,7 @@ interface QuoteSnapshot {
   /** The current scope is waiting for its quote: one is in flight, or due as soon as the tab is visible. */
   checking: boolean;
   error: string;
+  receive?: ReceiveCartQuote;
   verified: VerifiedQuote | null;
 }
 
@@ -188,12 +189,36 @@ const subscribeCartQuote = ({
   quoteFailure,
   update,
 }: QuoteSubscription) => {
-  let disposed = false;
+  let currentReceiver: ReceiveCartQuote | null = null;
   let active: AbortController | null = null;
   let timer: number | undefined;
   // The answer and the end of the check are one change: no render sees the answer still checking.
   const settle = (snapshot: Partial<QuoteSnapshot>) => {
     update({ ...snapshot, checking: false });
+  };
+  const cancel = () => {
+    window.clearTimeout(timer);
+    active?.abort();
+    active = null;
+  };
+  // The order check keeps the receiver from the render it started on. A new check or a
+  // detached scope retires that receiver, even when the cart later looks identical.
+  const begin = (snapshot: Partial<QuoteSnapshot>) => {
+    const receive: ReceiveCartQuote = (scope, quote) => {
+      if (
+        currentReceiver !== receive ||
+        !enabled ||
+        scope.cart !== cart ||
+        scope.deliveryId !== deliveryId ||
+        scope.paymentMethodId !== paymentMethodId
+      ) {
+        return;
+      }
+      cancel();
+      applyQuote(scope, quote, { dispatch, handOver, update: settle });
+    };
+    currentReceiver = receive;
+    update({ ...snapshot, receive });
   };
   const load = async () => {
     if (active || document.visibilityState === "hidden") {
@@ -202,9 +227,8 @@ const subscribeCartQuote = ({
     window.clearTimeout(timer);
     const controller = new AbortController();
     active = controller;
-    update({ checking: true });
-    // Only a newer check (this subscription's end) aborts a request, and silently. The newest one waits for its answer:
-    // the cart route ends its own operation at its deadline with an outage answer, which the shopper can retry.
+    begin({ checking: true });
+    // The route owns its deadline. Only a superseding quote or a detached scope aborts this read.
     try {
       const response = await fetch("/api/ontos/cart", {
         body: JSON.stringify({ cart, deliveryId, paymentMethodId }),
@@ -214,7 +238,7 @@ const subscribeCartQuote = ({
         signal: controller.signal,
       });
       const body: unknown = await response.json();
-      if (disposed) {
+      if (controller.signal.aborted) {
         return;
       }
       if (response.ok && isCartQuote(body)) {
@@ -227,16 +251,19 @@ const subscribeCartQuote = ({
         settle({ error: quoteFailure });
       }
     } catch {
-      if (!disposed) {
+      if (!controller.signal.aborted) {
         settle({ error: quoteFailure });
       }
     } finally {
-      active = null;
+      if (active === controller) {
+        active = null;
+      }
     }
   };
   const visible = () => {
     void load();
   };
+  begin({ checking: enabled && checkNow, error: "", ...(!enabled && { verified: null }) });
   if (enabled) {
     if (checkNow) {
       timer = window.setTimeout(() => {
@@ -247,19 +274,16 @@ const subscribeCartQuote = ({
     document.addEventListener("visibilitychange", visible);
   }
   return () => {
-    disposed = true;
-    const current = active;
-    active = null;
-    current?.abort();
-    window.clearTimeout(timer);
+    currentReceiver = null;
+    cancel();
     window.removeEventListener("focus", visible);
     document.removeEventListener("visibilitychange", visible);
   };
 };
 
 /** The newest answer stays until a newer one replaces it: a request in flight or a failed one never blanks prices. */
-const createQuoteStore = (initial?: QuoteSnapshot) => {
-  const initialSnapshot = initial ?? { checking: false, error: "", verified: null };
+const createQuoteStore = (verified: VerifiedQuote | null = null) => {
+  const initialSnapshot: QuoteSnapshot = { checking: false, error: "", verified };
   let snapshot = initialSnapshot;
   const listeners = new Set<() => void>();
   const update = (patch: Partial<QuoteSnapshot>) => {
@@ -268,27 +292,18 @@ const createQuoteStore = (initial?: QuoteSnapshot) => {
       listener();
     }
   };
-  let dispatch: QuoteScope["dispatch"] | null = null;
   let handedOver: string | null = null;
   let step: string | null = null;
   const handOver = (fingerprint: string) => {
     handedOver = fingerprint;
   };
   const attach = (scope: QuoteScope) => {
-    ({ dispatch } = scope);
     // A cart an answer just refreshed on this step is that answer's cart; any other cart, step (or a retry) is
     // checked now.
     const checkNow = scope.step !== step || handedOver !== scopeFingerprint(scope);
     ({ step } = scope);
     handedOver = null;
-    // An earlier failure is not this scope's answer, and while its check is due the previous answer lets nobody on.
-    update({ checking: scope.enabled && checkNow, error: "" });
     return subscribeCartQuote({ ...scope, checkNow, handOver, update });
-  };
-  const receive: ReceiveCartQuote = (scope, quote) => {
-    if (dispatch !== null) {
-      applyQuote(scope, quote, { dispatch, handOver, update });
-    }
   };
   const subscribe = (listener: () => void) => {
     listeners.add(listener);
@@ -300,7 +315,6 @@ const createQuoteStore = (initial?: QuoteSnapshot) => {
     attach,
     getServerSnapshot: () => initialSnapshot,
     getSnapshot: () => snapshot,
-    receive,
     subscribe,
   };
 };
@@ -319,12 +333,12 @@ const useCartQuoteValue = (): CartQuoteState => {
   // Entering a checkout step (the recap above all) checks the cart again: the shopper decides on what OntOS says now.
   const step = useStorePathname();
   const [store, setStore] = useState(createQuoteStore);
-  const { checking, error, verified } = useSyncExternalStore(
+  const { checking, error, receive, verified } = useSyncExternalStore(
     store.subscribe,
     store.getSnapshot,
     store.getServerSnapshot,
   );
-  useEffect(
+  useLayoutEffect(
     () =>
       store.attach({
         cart,
@@ -357,10 +371,10 @@ const useCartQuoteValue = (): CartQuoteState => {
           (issue.variantId ?? undefined) === (variantId ?? undefined),
       ),
     quote,
-    receive: store.receive,
+    receive: (scope, answer) => receive?.(scope, answer),
     // A retry starts a new subscription but retains any still-fresh verification.
     retry: () => {
-      setStore(createQuoteStore(store.getSnapshot()));
+      setStore(createQuoteStore(store.getSnapshot().verified));
     },
     status,
   };
@@ -375,7 +389,7 @@ export const CartQuoteProvider = ({ children }: { children: ReactNode }) => {
 /** null outside the checkout (or in tests without a provider): callers behave as before. */
 export const useCartQuote = (): CartQuoteState | null => useContext(CartQuoteContext);
 
-const QuotePriceChanges = ({ quote }: { quote: Quote }) => {
+const QuotePriceChanges = ({ checking, quote }: { checking: boolean; quote: Quote }) => {
   const cs = useDictionary();
   const { cart, dispatch } = useCart();
   const formatPrice = useFormatPrice();
@@ -387,11 +401,20 @@ const QuotePriceChanges = ({ quote }: { quote: Quote }) => {
       <ul className="my-4 grid gap-4">
         {quote.cart.lines.map((next) => {
           const previous = cart.lines.find((line) => cartLineKey(line) === cartLineKey(next));
-          if (!previous || previous.priceMinor === next.priceMinor) {
+          if (!previous) {
+            return null;
+          }
+          const before = getLineTotal(previous);
+          const after = getLineTotal(next);
+          if (
+            previous.priceMinor === next.priceMinor &&
+            before === after &&
+            previous.priceGroupStamp === next.priceGroupStamp
+          ) {
             return null;
           }
           return (
-            <li className="min-w-0 wrap-anywhere" key={`${next.productId}:${next.variantId ?? ""}`}>
+            <li className="min-w-0 wrap-anywhere" key={cartLineKey(next)}>
               <p className="font-bold">
                 {next.name}
                 {next.variantLabel !== undefined && next.variantLabel !== ""
@@ -404,8 +427,7 @@ const QuotePriceChanges = ({ quote }: { quote: Quote }) => {
               </p>
               <p>
                 {cs.cart.quote.priceChangeLine(formatQuantity(next.quantity), next.unit)}{" "}
-                {formatTotal(getLineTotal(previous))} →{" "}
-                <strong>{formatTotal(getLineTotal(next))}</strong>
+                {formatTotal(before)} → <strong>{formatTotal(after)}</strong>
               </p>
             </li>
           );
@@ -416,7 +438,8 @@ const QuotePriceChanges = ({ quote }: { quote: Quote }) => {
         {formatTotal(getCartSubtotal(quote.cart))}
       </p>
       <Button
-        onClick={() => dispatch({ cart: quote.cart, type: "revalidate" })}
+        disabled={checking}
+        onClick={() => dispatch({ cart: quote.cart, expectedCart: cart, type: "revalidate" })}
         size="sm"
         type="button"
       >
@@ -452,7 +475,7 @@ const QuoteDetails = ({
   }
   let confirmation: ReactNode = null;
   if (quote.priceChanged) {
-    confirmation = <QuotePriceChanges quote={quote} />;
+    confirmation = <QuotePriceChanges checking={checking} quote={quote} />;
   } else if (quote.canCheckout) {
     // The previous confirmation is not claimed while the cart is being checked again.
     confirmation = <QuoteStatus checking={checking} />;

@@ -36,6 +36,7 @@ export interface StoredCartLine {
 
 export interface Summary {
   goodsMinor: number | null;
+  shippingAndPaymentMinor: number | null;
   vatMinor: number | null;
   netMinor: number | null;
   totalMinor: number | null;
@@ -274,10 +275,17 @@ export class Shop {
         if (aside.getAttribute('data-sf-checkout-summary') !== 'ready') return null;
         const amounts = Array.from(aside.querySelectorAll('dl dd'), (value) => value.textContent?.trim() ?? '');
         if (amounts.length !== 5) return null;
-        const [goods, , vat, net, total] = amounts;
-        if (goods === undefined || net === undefined || vat === undefined || total === undefined) return null;
-        return { goods, vat, net, total };
-      }, SUMMARY)) as Record<'goods' | 'vat' | 'net' | 'total', string> | null;
+        const [goods, shippingAndPayment, vat, net, total] = amounts;
+        if (
+          goods === undefined ||
+          shippingAndPayment === undefined ||
+          vat === undefined ||
+          net === undefined ||
+          total === undefined
+        )
+          return null;
+        return { goods, shippingAndPayment, vat, net, total };
+      }, SUMMARY)) as Record<'goods' | 'shippingAndPayment' | 'vat' | 'net' | 'total', string> | null;
     await expect
       .poll(async () => (await read()) !== null, { timeout: 30_000, message: 'the summary to show verified numbers' })
       .toBe(true);
@@ -286,6 +294,7 @@ export class Shop {
     const money = (value: string) => (/\d/u.test(value) ? parseCzk(value) : null);
     return {
       goodsMinor: money(amounts.goods),
+      shippingAndPaymentMinor: money(amounts.shippingAndPayment),
       vatMinor: money(amounts.vat),
       netMinor: money(amounts.net),
       totalMinor: money(amounts.total),
@@ -316,6 +325,15 @@ export class Shop {
     await this.ctx.browser.locator(`label[data-part="item"]:has(input[name="${kind}"][value="${id}"])`).click();
     await expect.poll(() => radio.isChecked(), { timeout: 10_000, message: `${kind} ${id} to be selected` }).toBe(true);
     await this.readSummary();
+  }
+
+  /** The price beside a selected, paid method, separate from the summary's combined charge. */
+  async selectedMethodPrice(kind: 'delivery' | 'payment', id: string): Promise<number> {
+    const price = this.ctx.browser.locator(
+      `[data-sf-checkout-method="${kind}"]:has(input[value="${id}"]:checked) [data-sf-checkout-method-price]`,
+    );
+    await expect(price, `selected ${kind} ${id} price`).toBeVisible();
+    return parseCzk((await price.textContent()) ?? '');
   }
 
   async toAddresses(): Promise<void> {

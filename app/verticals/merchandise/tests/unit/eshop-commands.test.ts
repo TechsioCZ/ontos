@@ -2267,6 +2267,28 @@ it.effect('AKROS requires a complete delivery by default and stores the split pe
   }),
 );
 
+it.effect('AKROS never weighs a piece as a whole pack on a single-variant product', () =>
+  Effect.gen(function* inheritedParcelWeight() {
+    const state = yield* seeded;
+    const configured = yield* applyParcelCommand(state, configureParcelLimit(20_000));
+    const withParentWeight = (sourceUnit: string) => ({
+      ...configured.state,
+      products: state.products.map((product) => ({
+        ...product,
+        lengthMm: Option.some(100),
+        sourceUnit,
+        variants: product.variants?.slice(0, 1).map((variant) => ({ ...variant, sourceUnit: 'ks' })) ?? [],
+        weightGrams: Option.some(11_000),
+      })),
+    });
+    const mismatch = yield* applyParcelCommand(withParentWeight('bal'), guestOrder());
+    expect(mismatch.storefrontOrder?.outcome).toBe('PLACED');
+    expect(mismatch.state.orders[0]?.shipping?.requiresReview).toBe(true);
+    const same = yield* applyParcelCommand(withParentWeight('KS'), guestOrder());
+    expect(same.storefrontOrder?.issues[0]?.code).toBe('SHIPPING_UNAVAILABLE');
+  }),
+);
+
 it.effect('edited AKROS parcel limits change the next quote and cannot be configured in another shop', () =>
   Effect.gen(function* configuredParcels() {
     const state = yield* seeded;

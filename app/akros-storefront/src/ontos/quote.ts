@@ -1,4 +1,5 @@
 import {
+  MAX_STOREFRONT_CART_LINES,
   isQuantityMultipleOf,
   isStockQuantity,
 } from "@app/merchandise-storefront-contracts/order-quantity";
@@ -45,7 +46,10 @@ const decodeCutQuote = Schema.decodeUnknownOption(OrderCutSnapshotSchema, {
 
 const isCartEnvelope = Schema.is(
   Schema.Struct({
-    lines: Schema.Array(Schema.Unknown).check(Schema.isMinLength(1), Schema.isMaxLength(50)),
+    lines: Schema.Array(Schema.Unknown).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(MAX_STOREFRONT_CART_LINES),
+    ),
     version: Schema.Literal(3),
   }),
 );

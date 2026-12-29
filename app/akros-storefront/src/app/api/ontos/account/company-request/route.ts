@@ -1,5 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
+import { StorefrontInquiryReceiptSchema } from "@app/commerce-storefront-api-contracts/storefront-inquiries";
 import { createOperation } from "@ontos/storefront-runtime";
 import { Option, Schema } from "effect";
 import { channelFor } from "@/ontos/channel";
@@ -26,9 +27,7 @@ const application = Schema.decodeUnknownOption(
   }),
   { onExcessProperty: "error" },
 );
-const receipt = Schema.is(
-  Schema.Struct({ requestId: Schema.String, taskId: Schema.String.check(Schema.isPattern(/\S/u)) }),
-);
+const receipt = Schema.is(StorefrontInquiryReceiptSchema);
 const invalid = "Zkontrolujte jméno, e-mail, název firmy a osmimístné IČO.";
 const unconfirmed = "Přijetí žádosti se nepodařilo potvrdit. Zkuste to prosím znovu.";
 
@@ -75,7 +74,7 @@ export const POST = async (request: Request) => {
       `sf-inquiry-${inquiry.requestId}-${randomUUID()}`,
       { operation },
     );
-    if (receipt(result) && result.requestId === inquiry.requestId) {
+    if (receipt(result) && result.requestId === inquiry.requestId && result.taskId.trim() !== "") {
       return Response.json({ submitted: true }, { headers: { "cache-control": "no-store" } });
     }
   } catch (error) {

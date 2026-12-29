@@ -199,7 +199,7 @@ export const CartImportDialog = () => {
                   </thead>
                   <tbody>
                     {state.resolution.rows.map((row) => (
-                      <tr data-status={row.status} key={row.code}>
+                      <tr data-status={row.status} key={row.rows.join(",")}>
                         <td>{row.rows.join(", ")}</td>
                         <td>{row.code}</td>
                         <td>{row.name ?? "—"}</td>
