@@ -149,7 +149,7 @@
       "suite": "integration",
       "name": "Owner Integration (storefront-acceptance)",
       "native-composition": true,
-      "lanes": 2,
+      "lanes": 1,
       "tasks": [
         "whole:storefront-acceptance"
       ]
@@ -158,7 +158,7 @@
       "suite": "integration",
       "name": "Owner Integration (cart-signin-browser-rest)",
       "native-composition": true,
-      "lanes": 2,
+      "lanes": 1,
       "tasks": [
         "whole:shell-commerce-storefront-cart-signin-browser-rest"
       ]
@@ -167,7 +167,7 @@
       "suite": "integration",
       "name": "Owner Integration (cart-resilience-owner-faults)",
       "native-composition": true,
-      "lanes": 2,
+      "lanes": 1,
       "tasks": [
         "whole:shell-cart-resilience-owner-faults"
       ]
@@ -176,7 +176,7 @@
       "suite": "integration",
       "name": "Owner Integration (cart-pricing-journeys-guest-rest)",
       "native-composition": true,
-      "lanes": 2,
+      "lanes": 1,
       "tasks": [
         "whole:shell-cart-pricing-journeys-guest-rest"
       ]
@@ -185,7 +185,7 @@
       "suite": "integration",
       "name": "Owner Integration (cart-signin-browser)",
       "native-composition": true,
-      "lanes": 2,
+      "lanes": 1,
       "tasks": [
         "whole:shell-commerce-storefront-cart-signin-browser"
       ]
@@ -194,7 +194,7 @@
       "suite": "integration",
       "name": "Owner Integration (cart-pricing-journeys-lines)",
       "native-composition": true,
-      "lanes": 2,
+      "lanes": 1,
       "tasks": [
         "whole:shell-cart-pricing-journeys-lines"
       ]
@@ -203,7 +203,7 @@
       "suite": "integration",
       "name": "Owner Integration (cart-resilience-owner-faults-rest)",
       "native-composition": true,
-      "lanes": 2,
+      "lanes": 1,
       "tasks": [
         "whole:shell-cart-resilience-owner-faults-rest"
       ]
@@ -212,7 +212,7 @@
       "suite": "integration",
       "name": "Owner Integration (cart-recovery-browser)",
       "native-composition": true,
-      "lanes": 2,
+      "lanes": 1,
       "tasks": [
         "whole:shell-commerce-storefront-cart-recovery-browser"
       ]
@@ -221,7 +221,7 @@
       "suite": "integration",
       "name": "Owner Integration (cart-pricing-journeys-guest)",
       "native-composition": true,
-      "lanes": 2,
+      "lanes": 1,
       "tasks": [
         "whole:shell-cart-pricing-journeys-guest"
       ]
@@ -230,7 +230,7 @@
       "suite": "integration",
       "name": "Owner Integration (cart-price-confirmation-guest)",
       "native-composition": true,
-      "lanes": 2,
+      "lanes": 1,
       "tasks": [
         "whole:shell-cart-price-confirmation-guest"
       ]
@@ -268,8 +268,12 @@
       "commands": "pnpm --filter ./verticals/commerce-storefront-api run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-bail --no-sort --filter ./verticals/commerce-search --filter ./apps/storefront-reference --filter ./packages/storefront-runtime run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-bail --no-sort --filter ./packages/storefront-foundation --filter ./verticals/assortment --filter ./verticals/commerce-cart --filter ./verticals/commerce-order run test:unit --pool.maxWorkers 1 --config \"$PWD/scripts/ci/gate.mts\"\n"
     },
     {
-      "name": "Unit and Component Tests (Core Runtime, Merchandise, Party Registry and Work)",
-      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./packages/core-runtime --filter ./verticals/merchandise --filter ./verticals/party-registry run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-bail --no-sort --if-present --filter ./packages/core-runtime --filter ./verticals/merchandise --filter ./verticals/party-registry run test:component --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-bail --no-sort --filter ./verticals/work-tasks --filter ./verticals/workforce run test:unit --pool.maxWorkers 1 --config \"$PWD/scripts/ci/gate.mts\"\n"
+      "name": "Unit and Component Tests (Core Runtime, Merchandise and Work)",
+      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./packages/core-runtime --filter ./verticals/merchandise run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-bail --no-sort --if-present --filter ./packages/core-runtime --filter ./verticals/merchandise run test:component --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-bail --no-sort --filter ./verticals/work-tasks --filter ./verticals/workforce run test:unit --pool.maxWorkers 1 --config \"$PWD/scripts/ci/gate.mts\"\n"
+    },
+    {
+      "name": "Unit and Component Tests (Party Registry)",
+      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./verticals/party-registry run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-bail --no-sort --if-present --filter ./verticals/party-registry run test:component --config \"$PWD/scripts/ci/gate.mts\"\n"
     },
     {
       "name": "Unit and Component Tests (every other package)",

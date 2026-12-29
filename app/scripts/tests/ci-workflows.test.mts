@@ -745,7 +745,7 @@ const IntegrationRunnerSchema = Schema.Struct({
     matrix: Schema.Struct({
       include: Schema.Array(
         Schema.Struct({
-          lanes: Schema.optional(Schema.Literals([2, 4])),
+          lanes: Schema.optional(Schema.Literals([1, 2, 4])),
           name: Schema.String,
           'native-composition': Schema.optional(Schema.Boolean),
           'proof-packages': Schema.optional(Schema.Array(Schema.String)),
@@ -958,6 +958,24 @@ const shardFamilies = (tasks: readonly string[]) => {
   }
   return families;
 };
+
+it('restores, starts and uses exactly the worker count each owner schedules', () => {
+  const owner = readIntegrationJobs()[OWNER_INTEGRATION_JOB];
+  const workers = expression('matrix.lanes');
+  for (const row of owner.strategy.matrix.include) {
+    expect(row.lanes, row.name).toBeDefined();
+  }
+  for (const script of [
+    'restore-integration-workers.sh',
+    'start-integration-workers.sh',
+    'run-integration-suites.sh',
+  ]) {
+    const step = owner.steps.find((entry) => entry.run?.includes(`scripts/ci/${script}`) === true);
+    expect(step?.env?.['ONTOS_CI_ISOLATED_WORKERS'], script).toBe(workers);
+  }
+  const run = owner.steps.find((entry) => entry.run?.includes('scripts/ci/run-integration-suites.sh') === true);
+  expect(run?.env?.['INTEGRATION_LANES']).toBe(workers);
+});
 
 // Rstest sorts a family's files by hash and gives shard k of n its k-th slice. A row list that misses a
 // k, repeats one or names more shards than files would silently skip or fail files, so every family's

@@ -42,6 +42,11 @@ bash "$restore"
 if wrong="$db" bash scripts/ci/start-integration-workers.sh spicedb; then exit 1; fi
 bash scripts/ci/start-integration-workers.sh spicedb
 [[ "$(sort "$scratch/started")" == "$(printf '%s\n' ontos-ci-{db,spicedb}-{1,2})" ]]
+# A serial row has no second consumer. Neither phase may start an unused cluster.
+rm "$scratch/started"
+ONTOS_CI_ISOLATED_WORKERS=1 bash "$restore"
+ONTOS_CI_ISOLATED_WORKERS=1 bash scripts/ci/start-integration-workers.sh spicedb
+[[ "$(sort "$scratch/started")" == "$(printf '%s\n' ontos-ci-{db,spicedb}-1)" ]]
 rm "$scratch/loaded"
 echo damaged >>"$INTEGRATION_DATABASE_ARCHIVE/images.tar.zst"
 if bash "$restore"; then exit 1; fi

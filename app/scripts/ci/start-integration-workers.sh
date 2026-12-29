@@ -10,7 +10,7 @@ umask 077
 phase="${1:?expected postgres or spicedb}"
 [[ "$phase" == postgres || "$phase" == spicedb ]]
 : "${ONTOS_CI_ISOLATED_WORKERS:?}"
-[[ "$ONTOS_CI_ISOLATED_WORKERS" == 2 || "$ONTOS_CI_ISOLATED_WORKERS" == 4 ]]
+[[ "$ONTOS_CI_ISOLATED_WORKERS" =~ ^[124]$ ]]
 [[ "$POSTGRES_USER" =~ ^[a-z_][a-z0-9_]*$ ]]
 
 manifest="${INTEGRATION_DATABASE_ARCHIVE:?}/manifest.json"

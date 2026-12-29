@@ -8,13 +8,14 @@ const LocalDatabaseUrl = Schema.URLFromString.check(
   ),
 );
 const workerSlots = ['1', '2', '3', '4'] as const;
+const IsolatedWorkerCount = Schema.Literals(['1', '2', '4']);
 const WorkerSlotSchema = Schema.Literals(workerSlots);
 export const isIntegrationWorkerEndpoint = (input: {
   readonly container: string;
   readonly isolatedWorkers: string;
   readonly port: number;
 }) =>
-  ['2', '4'].includes(input.isolatedWorkers) &&
+  Schema.is(IsolatedWorkerCount)(input.isolatedWorkers) &&
   workerSlots
     .filter((worker) => Number(worker) <= Number(input.isolatedWorkers))
     .some((worker) => input.container === `ontos-ci-db-${worker}` && input.port === 5540 + Number(worker));
@@ -27,7 +28,7 @@ export const IntegrationWorkerSettingsSchema = Schema.Union([
     DATABASE_URL: LocalDatabaseUrl,
     // A suite that cuts the engine connection reaches it through a relay its harness starts on this port.
     ONTOS_CI_ENGINE_RELAY_PORT: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[1-9]\d{3,4}$/u))),
-    ONTOS_CI_ISOLATED_WORKERS: Schema.Literals(['2', '4']),
+    ONTOS_CI_ISOLATED_WORKERS: IsolatedWorkerCount,
     // run-integration-suites.sh assigns every lane its slot. Rstest worker ids grow past the provisioned
     // clusters when one process runs many files, so they never select a cluster.
     ONTOS_CI_WORKER_SLOT: WorkerSlotSchema,

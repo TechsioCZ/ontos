@@ -87,15 +87,16 @@ export interface CiCommandEntry {
   readonly 'typescript-build'?: boolean;
 }
 
+export const CI_INTEGRATION_LANES = [1, 2, 4] as const;
 export const CI_INTEGRATION_SUITES = ['bootstrap', 'integration', 'browser', 'database'] as const;
 
 /**
  * One integration row. The database row prepares this run's database once; each owner row restores it into one
- * PostgreSQL cluster per lane and runs its tasks two at a time (scripts/ci/run-integration-suites.sh); the bootstrap
+ * PostgreSQL cluster per lane and runs independent tasks in parallel (scripts/ci/run-integration-suites.sh); the bootstrap
  * row proves the deployment bootstrap and the built topology; the browser row migrates its own database.
  */
 export interface CiIntegrationEntry {
-  readonly lanes?: 2 | 4;
+  readonly lanes?: (typeof CI_INTEGRATION_LANES)[number];
   readonly name: string;
   readonly 'native-composition'?: boolean;
   readonly 'proof-packages'?: readonly string[];
@@ -172,7 +173,7 @@ const commandFields = {
   'typescript-build': optionalField(FLAG),
 } satisfies CiAuthoredFields;
 const integrationFields = {
-  lanes: optionalField({ literals: [2, 4] }),
+  lanes: optionalField({ literals: CI_INTEGRATION_LANES }),
   name: requiredField(CI_TEXT),
   'native-composition': optionalField(FLAG),
   'proof-packages': optionalField(CI_TEXTS),

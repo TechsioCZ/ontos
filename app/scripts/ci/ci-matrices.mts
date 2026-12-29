@@ -10,7 +10,7 @@ import { Config, Console, Effect, FileSystem, Result, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 
 import { runQualityCli } from '../quality-cli-lifecycle.mts';
-import { integrationEntryProblem, mergeCiMatrices } from './ci-matrices-rules.mts';
+import { CI_INTEGRATION_LANES, integrationEntryProblem, mergeCiMatrices } from './ci-matrices-rules.mts';
 
 const APP = path.resolve(import.meta.dirname, '../..');
 const CI_MATRICES = 'scripts/ci-matrices.json';
@@ -28,11 +28,11 @@ const CommandEntrySchema = Schema.Struct({
 });
 /**
  * One integration row. The database row prepares this run's database once; each owner row restores it into one
- * PostgreSQL cluster per lane and runs its tasks two at a time (scripts/ci/run-integration-suites.sh); the bootstrap
+ * PostgreSQL cluster per lane and runs independent tasks in parallel (scripts/ci/run-integration-suites.sh); the bootstrap
  * row proves the deployment bootstrap and the built topology; the browser row migrates its own database.
  */
 export const IntegrationEntrySchema = Schema.Struct({
-  lanes: Schema.optionalKey(Schema.Literals([2, 4])),
+  lanes: Schema.optionalKey(Schema.Literals(CI_INTEGRATION_LANES)),
   name: Schema.String,
   'native-composition': Schema.optionalKey(Schema.Boolean),
   'proof-packages': Schema.optionalKey(Schema.Array(Schema.String)),

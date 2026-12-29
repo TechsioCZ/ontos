@@ -1055,7 +1055,7 @@ jobs:
   # - service-integration ("Prepare integration database") migrates and verifies one database on fresh services,
   #   exports it and uploads it as this run's archive. It starts with the run, beside the build shards.
   # - owner-integration rows restore that archive into one PostgreSQL cluster and SpiceDB datastore per lane and run
-  #   their tasks two at a time (scripts/ci/run-integration-suites.sh); every task starts from a fresh copy of the
+  #   independent tasks in parallel (scripts/ci/run-integration-suites.sh); every task starts from a fresh copy of the
   #   restored baseline. They need the build shards and the database producer, so no row repeats the preparation.
   # - node-topology-proof runs the deployment bootstrap once: the assembled stage migrator against a scratch
   #   cluster, the grant audit, the Outbox Worker host, migration equivalence on the cluster it owns, and the
@@ -1159,7 +1159,7 @@ jobs:
         timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
-          ONTOS_CI_ISOLATED_WORKERS: '2'
+          ONTOS_CI_ISOLATED_WORKERS: ${{ matrix.lanes }}
           INTEGRATION_DATABASE_ARCHIVE: ${{ runner.temp }}/integration-database
         run: |
           for attempt in 1 2 3; do
@@ -1234,7 +1234,7 @@ jobs:
         if: matrix.suite == 'integration'
         working-directory: app
         env:
-          ONTOS_CI_ISOLATED_WORKERS: '2'
+          ONTOS_CI_ISOLATED_WORKERS: ${{ matrix.lanes }}
           INTEGRATION_DATABASE_ARCHIVE: ${{ runner.temp }}/integration-database
         run: bash scripts/ci/start-integration-workers.sh spicedb
 
@@ -1443,7 +1443,7 @@ jobs:
           APP_ENV_PATH: /dev/null
           SPICEDB_DATABASE_PASSWORD: spicedb
           INTEGRATION_TASKS: ${{ toJSON(matrix.tasks) }}
-          ONTOS_CI_ISOLATED_WORKERS: '2'
+          ONTOS_CI_ISOLATED_WORKERS: ${{ matrix.lanes }}
           INTEGRATION_FAILURES: ${{ github.job == 'owner-integration' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && format('{0}/owner-failures.txt', runner.temp) || '' }}
           INTEGRATION_LANES: ${{ matrix.lanes }}
         # Same commands as `pnpm test:integration`, with separate Rstest shards for the root and large packages.

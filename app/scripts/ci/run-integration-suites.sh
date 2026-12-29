@@ -383,7 +383,8 @@ fi
 # Idle core-seconds distinguishes blocked lanes from CPU saturation in the next CI run.
 read -ra cpu_before < /proc/stat
 lanes="${INTEGRATION_LANES:-4}"
-[[ "$lanes" == 2 || "$lanes" == 4 ]] || exit 2
+[[ "$lanes" =~ ^[124]$ ]] || exit 2
+[[ -z "${ONTOS_CI_ISOLATED_WORKERS:-}" || "$ONTOS_CI_ISOLATED_WORKERS" == "$lanes" ]] || exit 2
 started=$SECONDS
 status=0
 # These tasks hold tests that start several native owners inside their unchanged 30 s Rstest deadline and
@@ -399,7 +400,7 @@ status=0
 # Give the file its own turn, independent of the shard its name would otherwise select.
 exclusive_tasks=(whole:storefront-acceptance whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4 whole:reviewed-people-apply whole:retail-search-metrics whole:retail-search-metrics-rest whole:retail-profile-atomicity)
 # Demo mixes Shell shards with owner tasks. Run Shell worlds alone after the exclusive proofs: two Cart
-# worlds can exhaust a 16 GB runner. Only the remaining owner tasks may use both lanes.
+# worlds can exhaust a 16 GB runner. Only the remaining owner tasks may overlap; rows without a parallel pair provision just one lane.
 shell_tasks=()
 parallel_tasks=()
 for task in "${tasks[@]}"; do

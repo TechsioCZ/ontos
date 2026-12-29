@@ -31,6 +31,7 @@ const decodeScheduledTasks = Schema.decodeUnknownResult(
   ),
 );
 
+const SECOND_CLUSTER = 'ontos-ci-db-2';
 const environment = {
   ASSORTMENT_DATABASE_URL: 'postgresql://assortment_runtime:assortment@localhost:5433/ontos_ci',
   ASSORTMENT_WORKER_DATABASE_URL: 'postgresql://assortment_worker:assortment_worker@localhost:5433/ontos_ci',
@@ -84,7 +85,7 @@ it('refuses a missing or unprovisioned slot instead of sharing the source cluste
   for (const worker of [undefined, '0', '5', 'invalid']) {
     expect(Result.isFailure(decode({ ...environment, ONTOS_CI_WORKER_SLOT: worker }))).toBe(true);
   }
-  expect(Result.isFailure(decode({ ...environment, ONTOS_CI_ISOLATED_WORKERS: '1', ONTOS_CI_WORKER_SLOT: '1' }))).toBe(
+  expect(Result.isFailure(decode({ ...environment, ONTOS_CI_ISOLATED_WORKERS: '3', ONTOS_CI_WORKER_SLOT: '1' }))).toBe(
     true,
   );
   // An Rstest worker id grows past the provisioned clusters, so it never stands in for the lane's slot.
@@ -133,7 +134,7 @@ it('keeps a single-worker package process in the scheduler-owned lane', () => {
       Result.map(Option.getOrUndefined),
     ),
   );
-  expect(current?.ONTOS_TEST_DB_CONTAINER).toBe('ontos-ci-db-2');
+  expect(current?.ONTOS_TEST_DB_CONTAINER).toBe(SECOND_CLUSTER);
   expect(new URL(current?.DATABASE_ADMIN_URL ?? '').port).toBe('5542');
   expect(current?.SPICEDB_ENDPOINT).toBe('localhost:55052');
 });
@@ -872,10 +873,20 @@ it('runs the explicit measured schedule without adding implicit package or root 
   }
 });
 
+it('uses only the first isolated cluster and engine for a serial owner', () => {
+  const settings = { ...environment, ONTOS_CI_ISOLATED_WORKERS: '1', ONTOS_CI_WORKER_SLOT: '1' };
+  const current = Option.getOrThrow(integrationWorkerEnvironment(Result.getOrThrow(decode(settings))));
+  expect(current.ONTOS_TEST_DB_CONTAINER).toBe('ontos-ci-db-1');
+  expect(current.SPICEDB_ENDPOINT).toBe('localhost:55051');
+  expect(Result.isFailure(decode({ ...settings, ONTOS_CI_WORKER_SLOT: '2' }))).toBe(true);
+  expect(isIntegrationWorkerEndpoint({ container: 'ontos-ci-db-1', isolatedWorkers: '1', port: 5541 })).toBe(true);
+  expect(isIntegrationWorkerEndpoint({ container: SECOND_CLUSTER, isolatedWorkers: '1', port: 5542 })).toBe(false);
+});
+
 it('accepts two active lanes but refuses an unprovisioned third cluster', () => {
   const settings = { ...environment, ONTOS_CI_ISOLATED_WORKERS: '2', ONTOS_CI_WORKER_SLOT: '2' };
   expect(Result.isSuccess(decode(settings))).toBe(true);
   expect(Result.isFailure(decode({ ...settings, ONTOS_CI_WORKER_SLOT: '3' }))).toBe(true);
-  expect(isIntegrationWorkerEndpoint({ container: 'ontos-ci-db-2', isolatedWorkers: '2', port: 5542 })).toBe(true);
+  expect(isIntegrationWorkerEndpoint({ container: SECOND_CLUSTER, isolatedWorkers: '2', port: 5542 })).toBe(true);
   expect(isIntegrationWorkerEndpoint({ container: 'ontos-ci-db-3', isolatedWorkers: '2', port: 5543 })).toBe(false);
 });
