@@ -2986,6 +2986,12 @@ it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
       const signal = `${imports}\n${command}\nconst abort = new AbortController();\n${awaited}`;
       const commandFile = 'scripts/command-operator.mts';
       const signalFile = 'scripts/signal-operator.mts';
+      const provider = 'Command.provide(Layer.empty)';
+      const provided = signal
+        .replace('Command.run(command,', `Command.run(command.pipe(${provider}),`)
+        .replace('import { Effect }', 'import { Effect, Layer }');
+      const providedFile = 'scripts/provided-operator.mts';
+      write(root, providedFile, provided);
       const wrapperFile = 'scripts/command-wrapper.mts';
       const usage = `// node ${wrapperFile} [--help]\n`;
       const wrapper = `${usage}import './signal-operator.mts';`;
@@ -3002,6 +3008,11 @@ it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
         runMain.replace('effect/cli', counterfeitModule),
         runMain.replace(nativePlatformModule, counterfeitModule),
         runMain.replace(main, `Command.run = replacement; ${main}`),
+        provided.replace('Command.provide(', 'foreign.provide('),
+        provided.replace(provider, 'Command.provide(command, Layer.empty)'),
+        provided.replace(provider, 'Command.provide(...[Layer.empty])'),
+        provided.replace(provider, 'Command.provide()'),
+        provided.replace(command, `Command.provide = replacement; ${command}`),
         runMain.replace('Command.make', 'counterfeit.make'),
         runMain.replace('Effect.scoped)', 'foreign.scoped)'),
         signal.replace('await Effect.runPromiseExit', 'Effect.runPromiseExit'),
@@ -3026,12 +3037,17 @@ it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
           roots.map((fact) => fact.target),
           Order.String,
         ),
-      ).toEqual(EffectArray.sort([commandFile, signalFile, wrapperFile, 'scripts/command-alias.mts'], Order.String));
+      ).toEqual(
+        EffectArray.sort(
+          [commandFile, signalFile, providedFile, wrapperFile, 'scripts/command-alias.mts'],
+          Order.String,
+        ),
+      );
       const run = yield* runPinnedKnip(root, consumerPath, model);
       expect(run.status, `${run.stdout}\n${run.stderr}`).toBe(1);
       const report = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ReportSchema))(run.stdout);
       const files = report.issues.filter((issue) => issue.files.length > 0).map((issue) => issue.file);
-      for (const file of [commandFile, signalFile, wrapperFile]) {
+      for (const file of [commandFile, signalFile, providedFile, wrapperFile]) {
         expect(files).not.toContain(file);
       }
       for (const [index] of invalid.entries()) {

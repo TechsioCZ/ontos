@@ -649,7 +649,8 @@ const program = Effect.gen(function* program() {
     log('PHOTOS DONE products', done, 'failed', fail, 'variant photos products', variantsDone, 'failed', variantsFail);
   }
   if (STEPS.includes('samples')) {
-    for (const { sku } of SALES_PRODUCTS) {
+    for (const sample of SALES_PRODUCTS) {
+      const sku = yield* Schema.decodeUnknownEffect(Schema.String)(sample.sku);
       const res = yield* target.read({ limit: 5, search: sku, summary: true });
       const p = res.products.find((x) => x.sku.toLowerCase() === sku.toLowerCase());
       if (!p) {

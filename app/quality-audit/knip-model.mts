@@ -3674,7 +3674,11 @@ const nativeCommandDeclaration = (facts: SourceFacts, node: Node | undefined, de
   }
   return (
     nativeCommandDeclaration(facts, node.callee.object, depth + 1) &&
-    node.arguments.every((argument) => nativeModelCall(facts, argument, EFFECT_CLI_MODULE, 'Command.withSubcommands'))
+    node.arguments.every(
+      (argument) =>
+        nativeModelCall(facts, argument, EFFECT_CLI_MODULE, 'Command.withSubcommands') ||
+        (hasFixedArity(argument, 1) && nativeModelCall(facts, argument, EFFECT_CLI_MODULE, 'Command.provide')),
+    )
   );
 };
 

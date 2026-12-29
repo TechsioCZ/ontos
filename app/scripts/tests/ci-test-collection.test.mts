@@ -1317,6 +1317,13 @@ const registeredEffects = (text: string, suite: Node | undefined) => {
     return [run];
   });
 };
+const cartBinding = (statement: Node | undefined, name: string) => {
+  const binding =
+    statement?.type === 'VariableDeclaration' && statement.kind === 'const' && statement.declarations.length === 1
+      ? statement.declarations[0]
+      : undefined;
+  return binding?.id.type === 'Identifier' && binding.id.name === name ? binding.init : undefined;
+};
 const cartSource = (file: string, readInput: typeof read) => {
   const text = readInput(file);
   const source = parseSync(file, text);
@@ -1327,25 +1334,21 @@ const cartSource = (file: string, readInput: typeof read) => {
   let registersJourney = false;
   new Visitor({
     BlockStatement({ body }) {
-      const binding = body.at(-2);
       const result = body.at(-1);
-      if (
-        binding?.type !== 'VariableDeclaration' ||
-        binding.kind !== 'const' ||
-        binding.declarations.length !== 1 ||
-        result?.type !== 'ReturnStatement' ||
-        result.argument?.type !== 'YieldExpression' ||
-        !result.argument.delegate
-      ) {
+      if (result?.type !== 'ReturnStatement') {
         return;
       }
-      const [declaration] = binding.declarations;
-      const receipt = sourceCall(text, result.argument.argument, 'factsOfRun');
-      if (declaration?.id.type !== 'Identifier' || declaration.id.name !== 'execution' || !receipt) {
+      // A launcher may check the receipt before returning it. Follow the returned const in this block only.
+      const name = result.argument?.type === 'Identifier' ? result.argument.name : undefined;
+      const index =
+        name === undefined ? body.length - 1 : body.findIndex((step) => cartBinding(step, name) !== undefined);
+      const value = name === undefined ? result.argument : cartBinding(body[index], name);
+      if (value?.type !== 'YieldExpression' || !value.delegate) {
         return;
       }
-      const command = cartCommand(text, declaration.init);
-      if (command) {
+      const receipt = sourceCall(text, value.argument, 'factsOfRun');
+      const command = cartCommand(text, cartBinding(body[index - 1], 'execution'));
+      if (command && receipt) {
         launches.set(text.slice(receipt.start, receipt.end), text.slice(command.start, command.end));
       }
     },
@@ -2264,6 +2267,14 @@ it('credits each Cart browser spec only to the deployment that drives it', () =>
       ),
       host,
     ).toEqual(new Set());
+    if (suite === 'signin') {
+      expect(collect(cartSupport('signin'), 'yield* factsOfRun(', 'yield* other('), host).toEqual(new Set());
+      expect(collect(cartSupport('signin'), 'return facts;', 'return other;'), host).toEqual(new Set());
+      expect(
+        collect(cartSupport('signin'), 'const facts = yield* factsOfRun(', 'let facts = yield* factsOfRun('),
+        host,
+      ).toEqual(new Set());
+    }
     if (suite === 'browser' || spec === promotionJourneys) {
       expect(collect(cartSupport('journeys'), '=> runBrowserSpec(', '=> other('), host).toEqual(new Set());
       expect(collect(cartSupport('spec'), cartConfig, 'other.config.mts'), host).toEqual(new Set());
