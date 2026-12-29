@@ -88,14 +88,17 @@ for index in "${!units[@]}"; do
   echo "$unit" >"$scratch/producer/$unit/.output/node_modules/real entry"
   ln -s 'real entry' "$scratch/producer/$unit/.output/node_modules/alias"
   echo "$unit" >"$scratch/producer/$unit/dist/build"
-  pack "$unit/.output" "$unit/dist"
+  # A fresh module build also writes ignored reports. A kept unit has none, so only a rebuild exercises them.
+  mkdir -p "$scratch/producer/$unit/.codex/reports"
+  echo "$unit" >"$scratch/producer/$unit/.codex/reports/build"
+  pack "$unit/.output" "$unit/dist" "$unit/.codex"
 done
 refuse() {
   if bash "$unpack" "$archives" .output "$@" >"$scratch/unpack.log" 2>&1; then
     echo 'Invalid archive set was published' >&2
     exit 1
   fi
-  [[ -z "$(find "$app" \( -name dist -o -name .output -o -name '.node-unpack.*' \))" ]]
+  [[ -z "$(find "$app" \( -name dist -o -name .output -o -name .codex -o -name '.node-unpack.*' \))" ]]
 }
 
 # The last unit is a storefront: missing it, duplicating a sibling or failing late in decompression must
@@ -111,6 +114,12 @@ mkdir -p "$scratch/producer/apps/store/node_modules"
 pack apps/store/.output apps/store/node_modules
 refuse
 [[ ! -e "$app/apps/store/node_modules" ]]
+# A directory the checkout already has is never merged into, whatever its name.
+mkdir -p "$scratch/producer/apps/store/shared" "$app/apps/store/shared"
+echo source >"$app/apps/store/shared/kept"
+pack apps/store/.output apps/store/shared
+refuse
+[[ "$(ls "$app/apps/store/shared")" == kept ]]
 ln -s ../../dist/build "$scratch/producer/apps/store/.output/node_modules/outside"
 pack apps/store/.output apps/store/dist
 refuse
@@ -128,6 +137,7 @@ rm -rf -- "$app/apps/store/.output"
 bash "$unpack" "$archives" .output
 for unit in "${units[@]}"; do
   [[ "$(cat "$app/$unit/dist/build")" == "$unit" ]]
+  [[ "$(cat "$app/$unit/.codex/reports/build")" == "$unit" ]]
   [[ -L "$app/$unit/.output/node_modules/alias" && "$(cat "$app/$unit/.output/node_modules/alias")" == "$unit" ]]
 done
 echo 'All six shards publish together; invalid, stale, overlapping and incomplete outputs fail closed.'

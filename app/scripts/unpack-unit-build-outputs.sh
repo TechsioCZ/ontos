@@ -59,9 +59,6 @@ const [stage, output, ...required] = process.argv.slice(2);
 const topology = require('./topology/reference-topology.json');
 const units = new Set([topology.shell, ...topology.verticals, ...(topology.storefrontApplications ?? [])].map(u => u.path));
 const groups = new Set([...units].map(unit => unit.split('/')[0]));
-const outputs = new Set([
-  output, '.output', 'dist', '.modern-js', '.modernjs', '.mf', '@mf-types', '.cache', '.dev-public', 'build', 'test-results',
-]);
 const seen = new Set();
 const moves = new Map();
 const directory = name => assert(fs.lstatSync(name).isDirectory(), `Expected a directory: ${name}`);
@@ -84,7 +81,8 @@ for (let index = 1; index <= 6; index++) {
       directory(group);
       directory(unit);
       for (const entry of fs.readdirSync(`${tree}/${unit}`)) {
-        // The producer packs ignored build companions too. Never merge into sources or the live install.
+        // The producer packs every ignored directory a build writes (.codex reports, .cache), so no list of names is
+        // complete. Never merge into sources or the live install: a directory the checkout already has is refused.
         let dest = `${unit}/${entry}`;
         directory(`${tree}/${dest}`);
         if (entry === 'src') {
@@ -93,7 +91,7 @@ for (let index = 1; index <= 6; index++) {
           dest += '/modern-tanstack';
           directory(`${tree}/${dest}`);
         } else {
-          assert(outputs.has(entry), `Unexpected output: ${dest}`);
+          assert(entry !== 'node_modules', `Unexpected output: ${dest}`);
         }
         assert(!fs.lstatSync(dest, { throwIfNoEntry: false }), `Refusing pre-existing output: ${dest}`);
         moves.set(dest, `${tree}/${dest}`);
