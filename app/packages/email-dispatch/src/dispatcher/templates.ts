@@ -1,6 +1,12 @@
 import { orderLineGrossesMinor } from '@app/shared-contracts/order-line-amounts';
 import { Match } from 'effect';
-import type { AgendaNotificationInput, AkrosOrderDocument, AkrosOrderInput, RentReminderInput } from './contract.ts';
+import type {
+  AgendaNotificationInput,
+  AkrosOrderDocument,
+  AkrosOrderInput,
+  RentReminderInput,
+  StorefrontWithdrawalInput,
+} from './contract.ts';
 import { EmailDeliveryEventSchema, pendingToptransFromMinor, SIAMPARK_LEGAL_ENTITY_ID } from './contract.ts';
 import type { OrderEmailCopy, OrderEmailLanguage } from './order-email-copy.ts';
 import { orderEmailCopy } from './order-email-copy.ts';
@@ -319,6 +325,39 @@ export const akrosOrderDocumentEmail = (
     `<p style="margin:0">${escapeHtml(copy.shop(brand))}: <a href="${escapeHtml(storefrontUrl)}">${escapeHtml(storefrontUrl)}</a></p>`;
   return {
     html: layout(options.language, brand, brand === 'AKROS' ? '#e5a900' : '#c8102e', subject, body, footer),
+    subject,
+    text,
+  };
+};
+
+/** AKROS return address for goods withdrawn by the customer. */
+export const AKROS_RETURN_ADDRESS = 'AKROS, s.r.o., Chřibská 2017/41, 182 00 Praha 8';
+
+/** Czech confirmation of a received withdrawal statement; the declaration text is copied verbatim from storage. */
+export const storefrontWithdrawalEmail = (withdrawal: StorefrontWithdrawalInput): RenderedEmail => {
+  const subject = `Potvrzení přijetí odstoupení od smlouvy – objednávka č. ${withdrawal.orderNumber}`;
+  const returnInstruction =
+    'Pokud jste již zboží převzali, zašlete nám jej prosím nejpozději do 14 dnů od odstoupení od smlouvy na níže uvedenou adresu, pokud jsme se nedohodli jinak.';
+  const text = [
+    'Dobrý den,',
+    'potvrzujeme přijetí Vašeho prohlášení o odstoupení od kupní smlouvy uzavřené prostřednictvím našeho e-shopu.',
+    'Obsah přijatého prohlášení',
+    withdrawal.declarationText,
+    returnInstruction,
+    AKROS_RETURN_ADDRESS,
+    'S pozdravem\nAKROS',
+  ].join('\n\n');
+  const paragraphs = text
+    .split(/\n{2,}/u)
+    .map((paragraph) => {
+      if (paragraph === 'Obsah přijatého prohlášení') {
+        return `<h2 style="font-size:15px;margin:24px 0 8px">${escapeHtml(paragraph)}</h2>`;
+      }
+      return `<p style="margin:0 0 12px">${escapeHtml(paragraph).replaceAll('\n', '<br>')}</p>`;
+    })
+    .join('');
+  return {
+    html: layout('cs', 'AKROS', '#e5a900', subject, paragraphs, ''),
     subject,
     text,
   };

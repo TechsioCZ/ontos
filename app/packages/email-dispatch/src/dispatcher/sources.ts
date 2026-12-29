@@ -1,7 +1,7 @@
 // Committed-state readers. Which e-mails are due is decided once, by demo_email.pending_deliveries() (ids only, the
 // dispatcher's sole cross-tenant read). Content is read here, only inside inDeliveryScope (RLS) and only for those ids.
 import { PgClient } from '@effect/sql-pg';
-import { Effect, Match, Schema } from 'effect';
+import { DateTime, Effect, Match, Schema } from 'effect';
 import type { AgendaRecipientInput, AkrosOrderInput, EmailDeliverySource, RentReminderInput } from './contract.ts';
 import {
   AKROS_LEGAL_ENTITY_ID,
@@ -12,6 +12,7 @@ import {
   AgendaNotificationInputSchema,
   AgendaPreferenceInputSchema,
   EmailDeliverySourceSchema,
+  StorefrontWithdrawalInputSchema,
 } from './contract.ts';
 import type { DeliveryScope } from './scope.ts';
 
@@ -79,7 +80,7 @@ export const readPendingDeliveries = Effect.fn('EmailSources.readPendingDeliveri
     cross join lateral demo_email.pending_deliveries(${PENDING_PAGE_SIZE}, ${tenantId}::uuid, ${legalEntityId}::uuid, true) pending
     where pending.tenant_id = ${tenantId}::uuid
       and pending.legal_entity_id = ${legalEntityId}::uuid
-      and pending.delivery_id like 'akros-order:%'`;
+      and (pending.delivery_id like 'akros-order:%' or pending.delivery_id like 'storefront-withdrawal:%')`;
 });
 
 export interface ParsedDeliveryId {
@@ -100,7 +101,7 @@ export const parseDeliveryId = (deliveryId: string): ParsedDeliveryId | null => 
     return null;
   }
   return Match.value(source).pipe(
-    Match.whenOr('storefront-inquiry', 'person-invitation', 'rent-reminder', (kind) => ({
+    Match.whenOr('storefront-inquiry', 'storefront-withdrawal', 'person-invitation', 'rent-reminder', (kind) => ({
       source: kind,
       subjectId: rest,
     })),
@@ -276,6 +277,40 @@ export const readAgendaRecipients = Effect.fn('EmailSources.readAgendaRecipients
     { concurrency: 1 },
   );
 });
+
+/** Scoped committed withdrawal statements, only pending ids discovered by the migration-owned scheduler. */
+export const readStorefrontWithdrawals = Effect.fn('EmailSources.readStorefrontWithdrawals')(
+  function* readStorefrontWithdrawals(scope: DeliveryScope, withdrawalIds: readonly string[]) {
+    if (withdrawalIds.length === 0) {
+      return [];
+    }
+    const sql = yield* PgClient.PgClient;
+    const rows = yield* sql<{ readonly withdrawal: unknown }>`
+      select json_build_object(
+        'id', w.id,
+        'orderNumber', w.order_number,
+        'customerName', w.customer_name,
+        'customerEmail', w.customer_email,
+        'declarationText', w.declaration_text,
+        'submittedAt', to_char(w.submitted_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+      ) as "withdrawal"
+      from demo_merchandise.withdrawals w
+      where w.tenant_id = ${scope.tenantId}::uuid and w.legal_entity_id = ${scope.legalEntityId}::uuid
+        and w.id in ${sql.in(withdrawalIds)}
+      order by w.submitted_at, w.id`;
+    return yield* Effect.forEach(
+      rows,
+      (row) =>
+        Schema.decodeUnknownEffect(StorefrontWithdrawalInputSchema)(row.withdrawal).pipe(
+          Effect.map((withdrawal) => ({
+            ...withdrawal,
+            submittedAt: DateTime.formatIso(withdrawal.submittedAt),
+          })),
+        ),
+      { concurrency: 1 },
+    );
+  },
+);
 
 /** Scoped committed task state, only pending ids discovered by the migration-owned scheduler. */
 export const readStorefrontInquiryTasks = Effect.fn('Sources.readStorefrontInquiryTasks')(

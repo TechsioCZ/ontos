@@ -6,6 +6,7 @@ import type {
   PlannedEmail,
   RentReminderInput,
   StorefrontInquiryTaskInput,
+  StorefrontWithdrawalInput,
 } from './contract.ts';
 import {
   AGENDA_MANDATORY_EMAIL_CATEGORIES,
@@ -23,6 +24,7 @@ import {
   orderDocumentUrl,
   orderEventLabel,
   rentReminderEmail,
+  storefrontWithdrawalEmail,
 } from './templates.ts';
 import { orderEmailCopy } from './order-email-copy.ts';
 
@@ -224,6 +226,33 @@ export const planAkrosOrderEmails = (order: AkrosOrderInput, options: OrderPlanO
   return options.storefrontName === 'AKROS'
     ? statusEmails
     : [...statusEmails, ...planOrderDocumentEmails(order, recipient, options)];
+};
+
+/** Confirmation of a received withdrawal statement to the address the guest entered and matched to the order. */
+export const planStorefrontWithdrawalEmail = (
+  withdrawal: StorefrontWithdrawalInput,
+  options: { readonly legalEntityId: string; readonly tenantId: string },
+): PlannedEmail | null => {
+  const recipient = withdrawal.customerEmail.trim();
+  if (recipient === '') {
+    return null;
+  }
+  const rendered = storefrontWithdrawalEmail(withdrawal);
+  return {
+    dedupeKey: `storefront-withdrawal:${withdrawal.id}`,
+    event: 'WITHDRAWAL_RECEIVED',
+    eventAt: withdrawal.submittedAt,
+    eventLabel: 'Potvrzení odstoupení od smlouvy',
+    html: rendered.html,
+    legalEntityId: options.legalEntityId,
+    recipient,
+    source: 'storefront-withdrawal',
+    subject: rendered.subject,
+    subjectId: withdrawal.id,
+    subjectNumber: withdrawal.orderNumber,
+    tenantId: options.tenantId,
+    text: rendered.text,
+  };
 };
 
 export const planRentReminderEmail = (input: RentReminderInput, enabledSince: string): PlannedEmail | null => {

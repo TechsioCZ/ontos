@@ -143,6 +143,7 @@ import {
   isStorefrontAdmission,
 } from '../../shared/actions/command-guard.ts';
 import { resetToAkrosBaseline } from './akros-demo-reset.ts';
+import { readStorefrontWithdrawals, submitStorefrontWithdrawal } from './storefront-withdrawals.ts';
 import { merchandiseStaffIdsOf, writeMerchandiseStaffEntries } from './merchandise-staff-index.service.ts';
 import type { MerchandiseStaffTarget } from './merchandise-staff-index.service.ts';
 import { applyMerchandiseAiCommand, isMerchandiseAiCommand } from './ai-changes.ts';
@@ -4864,7 +4865,8 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   const inMarket = market === undefined ? billed : { ...billed, market };
   const withAccount =
     value.customerAccountId === undefined ? inMarket : { ...inMarket, customerAccountId: value.customerAccountId };
-  const order = withOrderPayment(withDeliveryInstructions(withAccount, value, input), payment);
+  const withWithdrawalInstruction = { ...withAccount, withdrawalInstructionProvided: true as const };
+  const order = withOrderPayment(withDeliveryInstructions(withWithdrawalInstruction, value, input), payment);
   const entity = yield* entityIdOf(order.id);
   // Only locally fulfilled lines write an ORDER movement; cancellation refunds those debits alone.
   const placedMovements = yield* Effect.forEach(
@@ -5404,6 +5406,9 @@ const commandChange = (
   if (Predicate.isTagged(command, 'SaveCustomerCarts')) {
     return Effect.fail(conflict('Cart drafts require a scoped transaction'));
   }
+  if (Predicate.isTagged(command, 'SubmitStorefrontWithdrawal')) {
+    return Effect.fail(conflict('A withdrawal statement runs only through persistence'));
+  }
   if (Predicate.isTagged(command, 'ImportNativeRows')) {
     return Effect.fail(conflict('Imported rows run only through persistence'));
   }
@@ -5741,6 +5746,7 @@ export const workingSetRequestOf = (
       ChangeOrderStatus: (value): WorkingSetRequest => ({ movements: true, orderIds: [value.id] }),
       ChangePrice: (value): WorkingSetRequest => ({ productIds: [value.id] }),
       SaveCustomerCarts: () => ({}),
+      SubmitStorefrontWithdrawal: () => ({}),
       // The row itself, any product holding its code or a variant SKU, and the ledger for the stock reconciliation.
       ChangeProductImages: (value): WorkingSetRequest => ({ productIds: [value.id] }),
       ConfigureFeed: (): WorkingSetRequest => ({ productIds: [] }),
@@ -6388,6 +6394,7 @@ const ownRevisionGuard = (command: Exclude<MerchandiseCommand, AiCommand>): bool
   Predicate.isTagged(command, 'PlaceStorefrontOrder') ||
   Predicate.isTagged(command, 'RecordStorefrontPayment') ||
   Predicate.isTagged(command, 'AbandonStorefrontSubmission') ||
+  Predicate.isTagged(command, 'SubmitStorefrontWithdrawal') ||
   Predicate.isTagged(command, 'StartStorefrontPayment') ||
   Predicate.isTagged(command, 'ChangeStorefrontPayment') ||
   // The integrator reports on an exported order, whatever the catalog revision it last read.
@@ -6428,6 +6435,9 @@ const storefrontPageFields = (
   };
   return page.nextOffset === undefined ? fields : { ...fields, productsNextOffset: page.nextOffset };
 };
+
+const withWithdrawals = (response: RecordsResponse, withdrawals: RecordsResponse['withdrawals']): RecordsResponse =>
+  withdrawals === undefined ? response : { ...response, withdrawals };
 
 export const persistenceService = Effect.fn('Merchandise.persistenceService')(
   function* makePersistence(
@@ -6874,6 +6884,20 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         }
         return { entityIds: [], revision: saved.revision };
       }
+      if (Predicate.isTagged(command, 'SubmitStorefrontWithdrawal')) {
+        const now = yield* DateTime.now;
+        const [storefrontWithdrawal, head] = yield* Effect.all(
+          [
+            submitStorefrontWithdrawal(transaction, store, command, {
+              invocationId: resourceId,
+              now,
+            }).pipe(Effect.mapError(unavailable)),
+            loadHead(transaction, store).pipe(Effect.mapError(unavailable)),
+          ],
+          { concurrency: 1 },
+        );
+        return { entityIds: [], revision: head?.revision ?? 0, storefrontWithdrawal };
+      }
       if (isMerchandiseAiCommand(command)) {
         return yield* applyAi(command, expectedRevision, resourceId);
       }
@@ -7314,6 +7338,11 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         ],
         { concurrency: 1 },
       );
+      const withdrawalList = yield* Effect.suspend(() =>
+        staff && view.withdrawals === true
+          ? readStorefrontWithdrawals(transaction, store).pipe(Effect.mapError(unavailable))
+          : Effect.undefined,
+      );
       // The storefront view never reveals company totals: its indicators cover only what the view returns.
       const totals = staff
         ? yield* readCompanyTotals(view).pipe(Effect.mapError(unavailable))
@@ -7327,7 +7356,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
             },
             symmyProductCount: 0,
           };
-      const recordsResponse = {
+      const baseResponse = {
         ...catalogMetadata,
         ...marketMetadata,
         actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
@@ -7339,6 +7368,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         products: [...page.products],
         revision: head.revision,
       } satisfies RecordsResponse;
+      const recordsResponse = withWithdrawals(baseResponse, withdrawalList);
       // Staff only: the storefront answer never says the detail variant budget cut its page short.
       const listedResponse = staff
         ? withStaffPageFields(recordsResponse, page, showCatalogTranslations)

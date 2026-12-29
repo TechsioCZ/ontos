@@ -28,6 +28,8 @@ import {
   StartStorefrontPaymentCommandSchema,
   ChangeStorefrontPaymentCommandSchema,
   StorefrontOrderResultSchema,
+  StorefrontWithdrawalResultSchema,
+  SubmitStorefrontWithdrawalCommandSchema,
 } from '@app/merchandise-storefront-contracts/storefront-order';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
 import { MerchandiseScopeMismatch } from '../errors/merchandise-scope-mismatch.ts';
@@ -760,6 +762,7 @@ export const MerchandiseCommandSchema = Schema.Union([
   ChangeStorefrontPaymentCommandSchema,
   /** Storefront: settles a submission whose answer was lost (its order, or a fence against a late send). */
   AbandonStorefrontSubmissionCommandSchema,
+  SubmitStorefrontWithdrawalCommandSchema,
   SaveCustomerCartsSchema,
   ApplyRecordOrderErpImportCommandSchema,
   /** Staff-confirmed customer conversion; the server re-reads the native CUSTOMER before linking. */
@@ -789,6 +792,7 @@ export const ApplyCommandResultSchema = Schema.Struct({
   marketRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   revision: Schema.Int,
   storefrontOrder: Schema.optionalKey(StorefrontOrderResultSchema),
+  storefrontWithdrawal: Schema.optionalKey(StorefrontWithdrawalResultSchema),
   /** UpsertSourceProduct: what the import did to the product row. */
   sourceUpsert: Schema.optionalKey(SourceUpsertResultSchema),
   /** UpdateProduct, ChangePrice, ChangeProductImages: the product's `updatedAt` after it, which its next edit names. */

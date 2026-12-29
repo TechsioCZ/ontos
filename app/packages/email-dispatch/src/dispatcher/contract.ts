@@ -16,6 +16,7 @@ export const EmailDeliverySourceSchema = Schema.Literals([
   'facility-agenda',
   'rent-reminder',
   'storefront-inquiry',
+  'storefront-withdrawal',
   'person-invitation',
 ]);
 export type EmailDeliverySource = typeof EmailDeliverySourceSchema.Type;
@@ -33,6 +34,7 @@ export const EmailDeliveryEventSchema = Schema.Literals([
   'PAYMENT_REMINDER',
   'AGENDA_NOTIFICATION',
   'INQUIRY_RECEIVED',
+  'WITHDRAWAL_RECEIVED',
   'PERSON_INVITED',
 ]);
 export type EmailDeliveryEvent = typeof EmailDeliveryEventSchema.Type;
@@ -152,6 +154,7 @@ export const emailEventLabels = {
   PAYMENT_REMINDER: 'Upomínka k úhradě',
   PERSON_INVITED: 'Pozvánka do OntOS',
   SHIPPED: 'Předáno dopravci',
+  WITHDRAWAL_RECEIVED: 'Potvrzení odstoupení od smlouvy',
 } as const satisfies Readonly<Record<EmailDeliveryEvent, string>>;
 
 export const emailStatusLabels = {
@@ -390,3 +393,14 @@ export const StorefrontInquiryTaskSchema = Schema.Struct({
   title: Schema.String,
 });
 export type StorefrontInquiryTaskInput = typeof StorefrontInquiryTaskSchema.Encoded;
+
+/** A persisted storefront withdrawal statement whose customer receipt is due. */
+export const StorefrontWithdrawalInputSchema = Schema.Struct({
+  customerEmail: Schema.String,
+  customerName: Schema.String,
+  declarationText: Schema.String,
+  id: Schema.String.pipe(Schema.brand('EmailWithdrawalId')),
+  orderNumber: Schema.String,
+  submittedAt: Schema.DateTimeUtcFromString,
+});
+export type StorefrontWithdrawalInput = typeof StorefrontWithdrawalInputSchema.Encoded;

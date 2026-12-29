@@ -21,6 +21,7 @@ import {
   products,
   productVariants,
   stockMovements,
+  withdrawals,
 } from '../src/database/schema.ts';
 
 class OwnerVerificationError extends Schema.TaggedError<OwnerVerificationError>()('OwnerVerificationError', {
@@ -38,6 +39,7 @@ const TABLES = [
   'market_product_offers',
   'abandoned_submissions',
   'customer_carts',
+  'withdrawals',
 ] as const;
 const CatalogSchema = Schema.Struct({
   bootstrap_checkpoint: Schema.Boolean,
@@ -168,6 +170,7 @@ const verification = Effect.fn('Merchandise.verifyDatabase')(function* verifyOwn
     orders,
     marketSettings,
     marketProductOffers,
+    withdrawals,
   ];
   const countVisible = (tenantId: string, legalEntityId: string) =>
     client.withTransaction(

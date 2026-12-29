@@ -8326,6 +8326,70 @@
           }
         }
       ]
+    },
+    "storefront-orders.withdraw": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/withdrawals",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "customerEmail": "jana@example.cz",
+              "customerName": "Jana Nováková",
+              "orderNumber": "OBJ-2026-0030",
+              "requestId": "77777777-7777-4777-8777-777777777777"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "deadlineAt": "2027-01-12",
+              "deadlineReason": "WITHIN_PERIOD",
+              "deadlineState": "TIMELY",
+              "outcome": "RECORDED",
+              "submittedAt": "2026-12-29T10:00:00.000Z",
+              "withdrawalId": "88888888-8888-4888-8888-888888888888"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/withdrawals",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            },
+            "body": {
+              "customerEmail": "jana@example.cz",
+              "customerName": "Jana Nováková",
+              "orderNumber": "OBJ-2026-0030",
+              "requestId": "77777777-7777-4777-8777-777777777777"
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "_tag": "StorefrontInvalidRequestProblem",
+              "detail": "Požadavek obsahuje neplatné údaje.",
+              "status": 400,
+              "title": "request invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/request-invalid",
+              "code": "REQUEST_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.request.invalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
     }
   }
 }

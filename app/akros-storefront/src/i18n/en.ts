@@ -1130,6 +1130,28 @@ export const en: Dictionary = {
     productLine: (name: string) => `Product: ${name}`,
     question: "My question:",
     variantLine: (sku: string, label: string) => `Variant: ${sku} — ${label}`,
+    withdrawal: {
+      button: "Withdraw from the contract",
+      cancel: "Cancel",
+      close: "Close",
+      declarationTitle: "Declaration text",
+      emailLabel: "Confirmation e-mail",
+      expiredWarning:
+        "According to the available data, the time limit for withdrawing from the contract has already expired. If you believe you are still entitled to withdraw, contact us or send your declaration for verification.",
+      info: "You can use this form to withdraw from a purchase contract concluded in our e-shop. The withdrawal period for ordinary goods is 14 days from taking delivery. You do not have to state a reason for withdrawal.",
+      invalid: "Fill in your full name, order number and a valid confirmation e-mail.",
+      nameLabel: "Full name",
+      notVerified:
+        "The details do not match any order. Check the order number and the confirmation e-mail.",
+      orderLabel: "Order number",
+      sending: "Sending…",
+      submit: "Confirm withdrawal from the contract",
+      success:
+        "We have accepted your withdrawal from the contract. We are sending a confirmation and further instructions to the e-mail address you entered.",
+      title: "Withdrawal from the contract",
+      unconfirmed:
+        "We could not confirm receipt of the withdrawal. Keep your details and try sending it again.",
+    },
   },
   demoBanner:
     "DEMO – orders are stored in OntOS, but nothing is paid or delivered in this environment.",
@@ -1687,6 +1709,13 @@ export const en: Dictionary = {
       noAccountIdentifier: "The request must not contain an account identifier.",
       tooLarge: "The request is too large.",
       unknown: "Unknown request.",
+    },
+    withdrawal: {
+      invalid: "Fill in your full name, order number and a valid confirmation e-mail.",
+      notVerified:
+        "The details do not match any order. Check the order number and the confirmation e-mail.",
+      unconfirmed:
+        "We could not confirm receipt of the withdrawal. Keep your details and try sending it again.",
     },
   },
   tracking: {

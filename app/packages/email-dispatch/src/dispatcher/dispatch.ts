@@ -21,6 +21,7 @@ import {
   planAkrosOrderEmails,
   planRentReminderEmail,
   planStorefrontInquiryEmail,
+  planStorefrontWithdrawalEmail,
 } from './plan.ts';
 import { orderEmailLanguage } from './order-email-copy.ts';
 import { inDeliveryScope } from './scope.ts';
@@ -37,6 +38,7 @@ import {
   readPendingDeliveries,
   readRentReminders,
   readStorefrontInquiryTasks,
+  readStorefrontWithdrawals,
 } from './sources.ts';
 
 type OutgoingEmail = PlannedEmail & { readonly from: string };
@@ -135,6 +137,7 @@ export const scheduleScopes = (pending: readonly PendingDelivery[], limit: numbe
           'person-invitation': [],
           'rent-reminder': [],
           'storefront-inquiry': [],
+          'storefront-withdrawal': [],
         },
       };
       scopes.set(id, work);
@@ -262,6 +265,22 @@ const planScope = Effect.fn('EmailDispatch.planScope')(function* planScopeEmails
     }),
     { concurrency: 1 },
   );
+  const withdrawals = yield* readStorefrontWithdrawals(scope, work.subjects['storefront-withdrawal']);
+  const withdrawalEmails = yield* Effect.forEach(
+    withdrawals,
+    Effect.fn('EmailDispatch.planWithdrawal')(function* planWithdrawal(withdrawal) {
+      const planned = planStorefrontWithdrawalEmail(withdrawal, {
+        legalEntityId: scope.legalEntityId,
+        tenantId: scope.tenantId,
+      });
+      if (planned === null || !work.keys.has(planned.dedupeKey)) {
+        return [];
+      }
+      const from = yield* senderFor(scope, storefrontName, environment, transport.kind);
+      return [{ ...planned, from }];
+    }),
+    { concurrency: 1 },
+  );
   const invitations = yield* readPersonInvitations(scope, work.subjects['person-invitation']);
   const invitationEmails = yield* Effect.forEach(
     invitations,
@@ -276,6 +295,7 @@ const planScope = Effect.fn('EmailDispatch.planScope')(function* planScopeEmails
     ...reminderEmails.flat(),
     ...agendaEmails.flat(),
     ...inquiryEmails.flat(),
+    ...withdrawalEmails.flat(),
     ...invitationEmails,
   ].filter((email) => work.keys.has(email.dedupeKey));
   return { emails, held, skipped };
