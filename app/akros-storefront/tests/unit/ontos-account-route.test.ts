@@ -145,17 +145,17 @@ const callRoute = async (route: (request: Request) => Promise<Response>, request
   }
 };
 const requestId = "a1234567-1234-4234-8234-123456789abc";
-const registration = {
+const registrationWithoutPhone = {
   email: "REAL@EXAMPLE.TEST",
   firstName: "Real",
   lastName: "Customer",
   operation: "register",
   password: testPassword,
   passwordConfirmation: testPassword,
-  phone: "+420 777 123 456",
   requestId,
   termsAccepted: true,
 };
+const registration = { ...registrationWithoutPhone, phone: "+420 777 123 456" };
 const b2bOwnerAnswer =
   (
     enrollment: () => Response = () =>
@@ -369,6 +369,27 @@ describe("owner-backed customer account transport", () => {
     expect(headers.get("idempotency-key")).not.toContain(registration.password);
     expect(response.headers.get("cache-control")).toBe("no-store");
   });
+  it.each([undefined, "", "   "])(
+    "requires a phone before filing a B2B lead but accepts B2C without one (%j)",
+    async (phone) => {
+      ownerAnswer = b2bOwnerAnswer();
+      const contact = phone === undefined ? registrationWithoutPhone : { ...registration, phone };
+      const business = await submit({
+        ...contact,
+        b2b: true,
+        companyName: "AKROS Test s.r.o.",
+        ico: "12345678",
+      });
+      expect(business.status).toBe(400);
+      expect(ownerRequests).toHaveLength(0);
+
+      const consumer = await submit({ ...contact, b2b: false });
+      expect(consumer.status).toBe(200);
+      expect(await consumer.json()).toEqual({ outcome: "ENROLLMENT_STARTED" });
+      expect(ownerRequests).toHaveLength(1);
+      expect(await requestAt(ownerRequests).json()).not.toHaveProperty("phone");
+    },
+  );
   const invalidRegistrations: readonly Schema.JsonObject[] = [
     { ...registration, password: "a".repeat(11), passwordConfirmation: "a".repeat(11) },
     { ...registration, passwordConfirmation: `${testPassword}-different` },
