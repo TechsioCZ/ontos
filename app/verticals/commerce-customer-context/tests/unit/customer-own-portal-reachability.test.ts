@@ -3,7 +3,7 @@ import { Result } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { commerceCustomerContextMcpContribution } from '../../shared/mcp/contribution.ts';
-import { PORTAL_OWN_CARRIER } from '../../shared/portal-auth/own-session.ts';
+import { PORTAL_OWN_ACTOR, PORTAL_OWN_CARRIER } from '../../shared/portal-auth/own-session.ts';
 import { changeOwnCustomerPasswordAction } from '../../src/actions/change-own-customer-password.action.ts';
 import { updateOwnCustomerConsentAction } from '../../src/actions/update-own-customer-consent.action.ts';
 import { updateOwnCustomerProfileAction } from '../../src/actions/update-own-customer-profile.action.ts';
@@ -39,9 +39,9 @@ it('each registered carrier is the public carrier table entry the Shell real-gat
   }
 });
 
-it('no carrier of the five admits a delegated module call, a person, an agent, an API key or OAuth', () => {
+it('each carrier admits only the Storefront API edge relaying the registered Storefront client, not a person or agent', () => {
   for (const descriptor of Object.values(byKey)) {
-    expect('accessActor' in descriptor && descriptor.accessActor !== undefined).toBe(false);
+    expect(descriptor.accessActor).toEqual(PORTAL_OWN_ACTOR);
     expect(descriptor.accessDeclaration).toBeUndefined();
     expect(descriptor.accessWorkload?.workloads).toEqual(['commerce.storefront-client']);
   }

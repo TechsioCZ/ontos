@@ -16,10 +16,22 @@ import { UpdateCustomerOwnProfileSchema } from './profile-api.ts';
 export const STOREFRONT_CLIENT_WORKLOAD = 'commerce.storefront-client';
 
 /**
+ * The one delegated carrier of the portal self-service operations: the Commerce Storefront API edge relays the
+ * registered Storefront client that owns the signed-in customer's portal session. The subject is the verified
+ * Storefront client identity; the owner overlay still proves the session's own account and Party locally.
+ */
+export const PORTAL_OWN_ACTOR = {
+  callers: ['commerce-storefront-api'],
+  reason: 'The Storefront API edge relays the registered Storefront client for the signed-in customer’s own portal',
+  subject: 'identity',
+  subjectWorkloads: [STOREFRONT_CLIENT_WORKLOAD],
+} as const;
+
+/**
  * The carrier of each portal self-service registration, exactly as its descriptor declares it (a descriptor's carrier
  * must be a static literal for the catalog, so the reachability suite pins each registered descriptor to this table).
  * The Shell's real-gate test decides these, since it may not import this module's private source. Workload-only: no
- * capability anyone's role could hold, and no `accessActor`, so no delegated module call.
+ * capability anyone's role could hold; the edge's delegated accessActor admits only the registered Storefront client.
  */
 export const PORTAL_OWN_CARRIER = {
   changePassword: {

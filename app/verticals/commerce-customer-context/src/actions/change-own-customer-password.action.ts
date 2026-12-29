@@ -110,6 +110,12 @@ const changeOwnPasswordAfterCommit = Effect.fn('ChangeOwnCustomerPasswordAction.
  */
 export const changeOwnCustomerPasswordAction = defineAction(
   {
+    accessActor: {
+      callers: ['commerce-storefront-api'],
+      reason: 'The Storefront API edge relays the registered Storefront client for the signed-in customer’s own portal',
+      subject: 'identity',
+      subjectWorkloads: [STOREFRONT_CLIENT_WORKLOAD],
+    },
     accessEvidencePolicy: {
       captureMode: 'metadata_only',
       policyKey: 'commerce.customer-context.change-own-customer-password.access.v1',

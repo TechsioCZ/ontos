@@ -1,4 +1,10 @@
 import type { Dictionary } from "./index";
+import type { RetailConsentChannel } from "@/ontos/retail-consent-model";
+import type {
+  CompanyInvitationDeliveryState,
+  CompanyInvitationState,
+  CompanyPermission,
+} from "@/ontos/company-account-model";
 
 /** Counts in the Slovak sentence, in the Slovak number format (`1 234`). */
 const formatCount = (value: number) => value.toLocaleString("sk-SK");
@@ -14,6 +20,48 @@ const totalWithVatLabel = "Spolu s DPH";
 
 export const sk: Dictionary = {
   account: {
+    addresses: {
+      actionFailed: "Zmenu adresy sa nepodarilo uložiť. Skúste to prosím znova.",
+      add: "Pridať adresu",
+      addressLine1: "Ulica a číslo",
+      addressLine2: "Doplnok adresy (nepovinné)",
+      addTitle: "Pridať adresu",
+      billing: "Fakturačná",
+      cancel: "Zrušiť",
+      city: "Mesto",
+      clearDefaultBilling: "Zrušiť predvolenú fakturačnú",
+      clearDefaultDelivery: "Zrušiť predvolenú dodaciu",
+      country: "Krajina",
+      countryInvalid: "Vyberte krajinu zo zoznamu.",
+      defaultBilling: "Predvolená fakturačná adresa",
+      defaultCleared: "Predvolená adresa bola zrušená.",
+      defaultDelivery: "Predvolená dodacia adresa",
+      defaultSaved: "Predvolená adresa bola uložená.",
+      delete: "Odstrániť",
+      deleteConfirm: "Naozaj odstrániť?",
+      delivery: "Dodacia",
+      description: "Uložené fakturačné a dodacie adresy na rýchlejšie objednanie.",
+      edit: "Upraviť",
+      editTitle: "Upraviť adresu",
+      empty: "Zatiaľ nemáte uložené žiadne adresy.",
+      label: "Názov adresy (nepovinné)",
+      loadFailed: "Adresy sa teraz nepodarilo načítať z OntOS.",
+      loading: "Načítavam adresy z OntOS…",
+      partyManaged: "Táto adresa je uvedená v kontaktných údajoch profilu.",
+      postalCode: "PSČ",
+      purposeRequired: "Vyberte aspoň jedno použitie adresy.",
+      purposes: "Použitie adresy",
+      removed: "Adresa bola odstránená.",
+      required: "Vyplňte prosím toto pole.",
+      retry: "Skúsiť znova",
+      save: "Uložiť adresu",
+      saved: "Adresa bola uložená.",
+      saving: "Ukladám…",
+      setDefaultBilling: "Nastaviť ako predvolenú fakturačnú",
+      setDefaultDelivery: "Nastaviť ako predvolenú dodaciu",
+      title: "Uložené adresy",
+      tooLong: "Hodnota je príliš dlhá.",
+    },
     claims: {
       contactSupport: "Kontaktujte podporu",
       contactSupportText:
@@ -25,6 +73,143 @@ export const sk: Dictionary = {
       openOrders: "Otvoriť objednávky",
       pageTitle: "Reklamácie v účte",
     },
+    company: {
+      accessDescription: "Zoznam používateľov firmy a ich oprávnení v tomto e-shope.",
+      accessFailed: "Oprávnenie sa nepodarilo uložiť.",
+      accessForbidden: "Používateľov a oprávnenia firmy nemáte oprávnenie zobraziť.",
+      accessReadOnly: "Používateľov a oprávnenia môžete len zobraziť.",
+      accessTitle: "Používatelia a oprávnenia",
+      accessUnavailable: "Používateľov a oprávnenia sa nepodarilo načítať.",
+      actionFailed: "Zmenu oprávnenia sa nepodarilo uložiť. Skúste to prosím znova.",
+      activeGrants: "Aktívne oprávnenia",
+      addressesDescription: "Zdieľané fakturačné a dodacie adresy firmy pre rýchlejšie objednanie.",
+      addressesForbidden: "Firemné adresy nemáte oprávnenie zobraziť.",
+      addressesTitle: "Adresy firmy",
+      addressManageForbidden:
+        "Firemné adresy môžete len zobraziť. Na ich úpravu potrebujete oprávnenie spravovať adresy.",
+      companiesLabel: "Firemné účty",
+      companyIdLabel: "Identifikátor firmy",
+      companyLabel: "Firma",
+      completeness: { FULL: "Úplný", PARTIAL: "Čiastočný" },
+      completenessLabel: "Úplnosť profilu",
+      contactPointLabel: "ID e-mailového kontaktu (Contact Point ID)",
+      contactPointRevisionLabel: "Revízia kontaktu",
+      deliveryStateLabel: (state: CompanyInvitationDeliveryState) => {
+        const labels = {
+          FAILED: "doručenie zlyhalo",
+          NOT_OBSERVED: "doručenie zatiaľ nesledované",
+          NOT_SENT: "neodoslané",
+          NOT_SUBMITTED: "nepredané na odoslanie",
+          PENDING: "čaká na odoslanie",
+          PROVIDER_ACCEPTED: "prijaté poskytovateľom",
+          UNCERTAIN: "doručenie neisté",
+          UNKNOWN: "stav doručenia neznámy",
+        };
+        return labels[state];
+      },
+      description: "Prehľad firmy, zdieľaných adries, používateľov a ich oprávnení.",
+      expiresAtLabel: "Platnosť do",
+      grantAction: "Udeliť oprávnenie",
+      grantRemoved: "Oprávnenie bolo odobraté.",
+      grantSaved: "Oprávnenie bolo uložené.",
+      grantTitle: "Pridať oprávnenie",
+      invalid: "Skontrolujte ID používateľa a oprávnenie.",
+      invitationAction: "Vytvoriť pozvánku",
+      invitationAlreadyPending: "Pre tento kontakt už čaká otvorená pozvánka.",
+      invitationCreated: "Pozvánka bola vytvorená.",
+      invitationCreateTitle: "Nová pozvánka",
+      invitationFailed: "Pozvánku sa nepodarilo uložiť.",
+      invitationInvalid: "Skontrolujte údaje pozvánky.",
+      invitationPermissionsLabel: "Oprávnenia v pozvánke",
+      invitationResent: "Pozvánka bola odoslaná znova.",
+      invitationRevoked: "Pozvánka bola zrušená.",
+      invitationsDescription:
+        "Pozvite používateľa do firmy pomocou e-mailového kontaktu z registra strán.",
+      invitationsNotice:
+        "Zoznam skôr odoslaných pozvánok rozhranie neposkytuje. Tu vidíte pozvánky vytvorené v tejto relácii.",
+      invitationStateLabel: (state: CompanyInvitationState) => {
+        const labels = {
+          CLAIMED: "prijatá",
+          CLAIMING: "prijímaná",
+          EXPIRED: "vypršala",
+          PENDING: "čaká na prijatie",
+          REVOKED: "zrušená",
+        };
+        return labels[state];
+      },
+      invitationsTitle: "Pozvánky",
+      loadFailed: "Firemný účet sa nepodarilo načítať.",
+      noCompanies: "Nemáte aktívny prístup k firemnému účtu.",
+      noGrants: "Firma zatiaľ nemá žiadne oprávnenia.",
+      permissionLabel: (code: CompanyPermission) => {
+        const labels = {
+          "counterparty.access.manage": "Správa používateľov a oprávnení",
+          "counterparty.access.read": "Čítanie oprávnení",
+          "counterparty.address_book.manage": "Správa adries",
+          "counterparty.address_book.use": "Používanie adries",
+          "counterparty.approval_hierarchy.manage": "Správa schvaľovacej hierarchie",
+          "counterparty.approval.decide": "Schválenie objednávky",
+          "counterparty.approval.request.manage": "Správa žiadostí o schválenie",
+          "counterparty.history.read_all": "História všetkých objednávok",
+          "counterparty.history.read_own": "História vlastných objednávok",
+          "counterparty.profile.read": "Čítanie profilu",
+          "counterparty.purchase_limit.manage": "Správa nákupného limitu",
+          "counterparty.purchase.prepare": "Príprava objednávky",
+          "counterparty.purchase.submit": "Odoslanie objednávky",
+          "counterparty.settings.payment_terms.manage": "Správa platobných podmienok",
+          "counterparty.settings.price_group.manage": "Správa cenovej skupiny",
+        };
+        return labels[code];
+      },
+      permissionLabelTitle: "Oprávnenie",
+      principalIdLabel: "ID používateľa (Principal ID)",
+      principalLabel: "ID používateľa (Principal ID)",
+      profileTitle: "Firemný profil",
+      profileUnavailable: "Firemný profil sa nepodarilo načítať.",
+      removed: "Oprávnenie bolo odobraté.",
+      resendAction: "Odoslať znova",
+      revokeAction: "Odobrať",
+      revokedGrants: "Odobraté oprávnenia",
+      revokeInvitationAction: "Zrušiť pozvánku",
+      saved: "Oprávnenie bolo uložené.",
+      scope: { COUNTERPARTY: "Celá firma", STOREFRONT: "Tento e-shop" },
+      scopeLabel: "Rozsah",
+      state: { ACTIVE: "Aktívny", ARCHIVED: "Archivovaný", SUSPENDED: "Pozastavený" },
+      stateLabel: "Stav profilu",
+      title: "Firemný účet",
+      yourPermissions: "Vaše oprávnenia",
+    },
+    consents: {
+      agreement: (channel: RetailConsentChannel) => {
+        const labels = {
+          EMAIL: "Súhlasím so zasielaním noviniek a obchodných ponúk e-mailom",
+          PHONE: "Súhlasím s telefónnymi obchodnými oznámeniami",
+          PUSH: "Súhlasím so zasielaním push notifikácií",
+          SMS: "Súhlasím so zasielaním noviniek a obchodných ponúk SMS",
+        };
+        return labels[channel];
+      },
+      changed: "Súhlas sa medzitým zmenil. Načítali sme aktuálny stav, skúste to prosím znova.",
+      channel: { EMAIL: "E-mail", PHONE: "Telefón", PUSH: "Push notifikácie", SMS: "SMS" },
+      description: "Prehľad vašich súhlasov a ich správa.",
+      empty: "Zatiaľ nemáte žiadne súhlasy na nastavenie.",
+      failure: "Zmenu súhlasu sa nepodarilo uložiť. Skúste to prosím znova.",
+      loadFailed: "Súhlasy sa teraz nepodarilo načítať z OntOS.",
+      loading: "Načítavam súhlasy…",
+      noticeLabel: "Znenie súhlasu",
+      retry: retryLabel,
+      saved: "Súhlas bol uložený.",
+      state: {
+        GIVEN: "Súhlas udelený",
+        NOT_GIVEN: "Bez rozhodnutia",
+        UNRESOLVED: "Stav vyžaduje riešenie",
+        WITHDRAWN: "Súhlas odvolaný",
+      },
+      title: "Súhlasy",
+      withdraw: "Odvolať súhlas",
+      withdrawn: "Súhlas bol odvolaný.",
+    },
+
     invoices: {
       empty: "Zatiaľ nemáte žiadne faktúry.",
       newer: "Novšie faktúry",
@@ -1316,6 +1501,16 @@ export const sk: Dictionary = {
       verificationRequired: "Najprv potvrďte e-mail odkazom, ktorý sme vám poslali.",
       wrongCredentials: "Nesprávny e-mail alebo heslo.",
     },
+    addresses: {
+      conflict: "Adresa sa medzitým zmenila. Načítali sme aktuálny stav, skúste to prosím znova.",
+      countryInvalid: "Vybraná krajina nie je v tomto trhu dostupná.",
+      invalid: "Skontrolujte zadané údaje adresy.",
+      loadFailed: "Adresy sa teraz nepodarilo načítať z OntOS.",
+      rateLimited: "Príliš veľa požiadaviek na adresy. Skúste to prosím neskôr.",
+      refused: "Túto zmenu adresy nemožno vykonať.",
+      saveFailed: "Zmenu adresy sa nepodarilo uložiť. Skúste to prosím znova.",
+      signIn: "Na správu adries sa prosím prihláste.",
+    },
     cart: {
       availabilityUnknown: (label: string) =>
         `${label}: dostupnosť nemožno overiť, objednávku preto nemožno dokončiť. Položku odoberte alebo to skúste neskôr.`,
@@ -1354,6 +1549,21 @@ export const sk: Dictionary = {
       invalid: "Neplatný zoznam položiek.",
       unavailable: "Položky teraz nemožno overiť v OntOS. Skúste to prosím znova.",
     },
+    company: {
+      accessFailed: "Oprávnenie sa nepodarilo uložiť.",
+      accessRefused: "Túto zmenu oprávnenia nemáte oprávnenie vykonať.",
+      conflict: "Údaje sa medzitým zmenili. Načítajte aktuálny stav a skúste to prosím znova.",
+      invalid: "Skontrolujte zadané údaje.",
+      invitationFailed: "Pozvánku sa nepodarilo uložiť.",
+      invitationInvalid: "Skontrolujte údaje pozvánky.",
+      invitationNotFound: "Pozvánka sa nenašla.",
+      invitationRefused: "Túto zmenu pozvánky nemáte oprávnenie vykonať.",
+      loadFailed: "Firemný účet sa teraz nepodarilo načítať z OntOS.",
+      rateLimited: "Príliš veľa požiadaviek. Skúste to prosím neskôr.",
+      refused: "Túto zmenu firmy nemáte oprávnenie vykonať.",
+      saveFailed: "Zmenu firmy sa nepodarilo uložiť.",
+      signIn: "Na správu firemného účtu sa prosím prihláste.",
+    },
     consent: {
       changed: "Informácie o súhlase sa zmenili. Načítajte aktuálne znenie znova.",
       invalid: "Potvrďte aktuálne informácie o súhlase a svoju voľbu.",
@@ -1361,6 +1571,15 @@ export const sk: Dictionary = {
       saveFailed: "Zmenu súhlasu nemožno potvrdiť. Načítajte aktuálny stav z OntOS znova.",
       signIn: "Na správu newslettera sa prosím prihláste.",
       unconfirmed: "OntOS teraz nemôže potvrdiť stav súhlasu. Skúste načítať aktuálny stav znova.",
+    },
+    consents: {
+      changed: "Súhlas sa medzitým zmenil. Načítali sme aktuálny stav, skúste to prosím znova.",
+      invalid: "Skontrolujte zadané údaje súhlasu.",
+      loadFailed: "Súhlasy sa teraz nepodarilo načítať z OntOS.",
+      rateLimited: "Príliš veľa požiadaviek. Skúste to prosím neskôr.",
+      refused: "Túto zmenu súhlasu nemáte oprávnenie vykonať.",
+      saveFailed: "Zmenu súhlasu sa nepodarilo uložiť.",
+      signIn: "Na správu súhlasov sa prosím prihláste.",
     },
     inquiry: {
       formUnavailable: (email: string, phone?: string) => {

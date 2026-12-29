@@ -33,6 +33,12 @@ const customerConsentReadOwnEntrypoint = defineTenantModuleEntrypoint({
  */
 export const customerOwnConsentRead = defineRead(
   {
+    accessActor: {
+      callers: ['commerce-storefront-api'],
+      reason: 'The Storefront API edge relays the registered Storefront client for the signed-in customer’s own portal',
+      subject: 'identity',
+      subjectWorkloads: [STOREFRONT_CLIENT_WORKLOAD],
+    },
     accessKind: 'detail',
     accessOwnerFacts: (input: CustomerOwnPortalReadInput) => portalSessionOwnerFacts(input.session),
     // Pinned to the public carrier table `PORTAL_OWN_CARRIER.readConsent` by the reachability suite.

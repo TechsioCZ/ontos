@@ -1,4 +1,10 @@
 import type { Dictionary } from "./index";
+import type { RetailConsentChannel } from "@/ontos/retail-consent-model";
+import type {
+  CompanyInvitationDeliveryState,
+  CompanyInvitationState,
+  CompanyPermission,
+} from "@/ontos/company-account-model";
 
 /** Counts in the English sentence, in the English number format (`1,234`). */
 const formatCount = (value: number) => value.toLocaleString("en-GB");
@@ -13,6 +19,48 @@ const unitPriceLabel = "Unit price";
 
 export const en: Dictionary = {
   account: {
+    addresses: {
+      actionFailed: "The address change could not be saved. Please try again.",
+      add: "Add address",
+      addressLine1: "Street and house number",
+      addressLine2: "Address line 2 (optional)",
+      addTitle: "Add address",
+      billing: "Billing",
+      cancel: "Cancel",
+      city: "City",
+      clearDefaultBilling: "Clear default billing",
+      clearDefaultDelivery: "Clear default delivery",
+      country: "Country",
+      countryInvalid: "Choose a country from the list.",
+      defaultBilling: "Default billing address",
+      defaultCleared: "The default address has been cleared.",
+      defaultDelivery: "Default delivery address",
+      defaultSaved: "The default address has been saved.",
+      delete: "Delete",
+      deleteConfirm: "Delete really?",
+      delivery: "Delivery",
+      description: "Saved billing and delivery addresses for faster checkout.",
+      edit: "Edit",
+      editTitle: "Edit address",
+      empty: "You have no saved addresses yet.",
+      label: "Address label (optional)",
+      loadFailed: "Your addresses could not be loaded from OntOS right now.",
+      loading: "Loading addresses from OntOS…",
+      partyManaged: "This address is kept in your profile contact details.",
+      postalCode: "Postal code",
+      purposeRequired: "Choose at least one use for the address.",
+      purposes: "Address use",
+      removed: "The address has been deleted.",
+      required: "Please fill in this field.",
+      retry: "Try again",
+      save: "Save address",
+      saved: "The address has been saved.",
+      saving: "Saving…",
+      setDefaultBilling: "Set as default billing",
+      setDefaultDelivery: "Set as default delivery",
+      title: "Saved addresses",
+      tooLong: "The value is too long.",
+    },
     claims: {
       contactSupport: "Contact support",
       contactSupportText:
@@ -25,6 +73,145 @@ export const en: Dictionary = {
       openOrders: "Open orders",
       pageTitle: "Complaints in your account",
     },
+    company: {
+      accessDescription: "The company's users and their permissions in this storefront.",
+      accessFailed: "The permission could not be saved.",
+      accessForbidden: "You are not allowed to view the company's users and permissions.",
+      accessReadOnly: "You can only view users and permissions.",
+      accessTitle: "Users and permissions",
+      accessUnavailable: "Users and permissions could not be loaded.",
+      actionFailed: "The permission change could not be saved. Please try again.",
+      activeGrants: "Active permissions",
+      addressesDescription:
+        "Shared billing and delivery addresses of the company for faster ordering.",
+      addressesForbidden: "You are not allowed to view company addresses.",
+      addressesTitle: "Company addresses",
+      addressManageForbidden:
+        "You can only view company addresses. Managing them requires the address management permission.",
+      companiesLabel: "Company accounts",
+      companyIdLabel: "Company identifier",
+      companyLabel: "Company",
+      completeness: { FULL: "Complete", PARTIAL: "Partial" },
+      completenessLabel: "Profile completeness",
+      contactPointLabel: "E-mail contact ID (Contact Point ID)",
+      contactPointRevisionLabel: "Contact revision",
+      deliveryStateLabel: (state: CompanyInvitationDeliveryState) => {
+        const labels = {
+          FAILED: "delivery failed",
+          NOT_OBSERVED: "delivery not observed yet",
+          NOT_SENT: "not sent",
+          NOT_SUBMITTED: "not submitted for sending",
+          PENDING: "awaiting sending",
+          PROVIDER_ACCEPTED: "accepted by provider",
+          UNCERTAIN: "delivery uncertain",
+          UNKNOWN: "delivery state unknown",
+        };
+        return labels[state];
+      },
+      description: "Overview of the company, shared addresses, users and their permissions.",
+      expiresAtLabel: "Valid until",
+      grantAction: "Grant permission",
+      grantRemoved: "The permission was removed.",
+      grantSaved: "The permission was saved.",
+      grantTitle: "Add permission",
+      invalid: "Check the user ID and permission.",
+      invitationAction: "Create invitation",
+      invitationAlreadyPending: "There is already a pending invitation for this contact.",
+      invitationCreated: "The invitation was created.",
+      invitationCreateTitle: "New invitation",
+      invitationFailed: "The invitation could not be saved.",
+      invitationInvalid: "Check the invitation details.",
+      invitationPermissionsLabel: "Permissions in the invitation",
+      invitationResent: "The invitation was sent again.",
+      invitationRevoked: "The invitation was revoked.",
+      invitationsDescription:
+        "Invite a user to the company using an e-mail contact from the party registry.",
+      invitationsNotice:
+        "The interface does not provide a list of previously sent invitations. Invitations created in this session are shown here.",
+      invitationStateLabel: (state: CompanyInvitationState) => {
+        const labels = {
+          CLAIMED: "claimed",
+          CLAIMING: "claiming",
+          EXPIRED: "expired",
+          PENDING: "pending",
+          REVOKED: "revoked",
+        };
+        return labels[state];
+      },
+      invitationsTitle: "Invitations",
+      loadFailed: "The company account could not be loaded.",
+      noCompanies: "You do not have active access to a company account.",
+      noGrants: "The company has no permissions yet.",
+      permissionLabel: (code: CompanyPermission) => {
+        const labels = {
+          "counterparty.access.manage": "Manage users and permissions",
+          "counterparty.access.read": "Read permissions",
+          "counterparty.address_book.manage": "Manage addresses",
+          "counterparty.address_book.use": "Use addresses",
+          "counterparty.approval_hierarchy.manage": "Manage approval hierarchy",
+          "counterparty.approval.decide": "Approve order",
+          "counterparty.approval.request.manage": "Manage approval requests",
+          "counterparty.history.read_all": "All orders history",
+          "counterparty.history.read_own": "Own orders history",
+          "counterparty.profile.read": "Read profile",
+          "counterparty.purchase_limit.manage": "Manage purchase limit",
+          "counterparty.purchase.prepare": "Prepare order",
+          "counterparty.purchase.submit": "Submit order",
+          "counterparty.settings.payment_terms.manage": "Manage payment terms",
+          "counterparty.settings.price_group.manage": "Manage price group",
+        };
+        return labels[code];
+      },
+      permissionLabelTitle: "Permission",
+      principalIdLabel: "User ID (Principal ID)",
+      principalLabel: "User ID (Principal ID)",
+      profileTitle: "Company profile",
+      profileUnavailable: "The company profile could not be loaded.",
+      removed: "The permission was removed.",
+      resendAction: "Send again",
+      revokeAction: "Remove",
+      revokedGrants: "Removed permissions",
+      revokeInvitationAction: "Revoke invitation",
+      saved: "The permission was saved.",
+      scope: { COUNTERPARTY: "Whole company", STOREFRONT: "This storefront" },
+      scopeLabel: "Scope",
+      state: { ACTIVE: "Active", ARCHIVED: "Archived", SUSPENDED: "Suspended" },
+      stateLabel: "Profile state",
+      title: "Company account",
+      yourPermissions: "Your permissions",
+    },
+    consents: {
+      agreement: (channel: RetailConsentChannel) => {
+        const labels = {
+          EMAIL: "I agree to receiving news and offers by e-mail",
+          PHONE: "I agree to receiving marketing calls",
+          PUSH: "I agree to receiving push notifications",
+          SMS: "I agree to receiving news and offers by SMS",
+        };
+        return labels[channel];
+      },
+      changed:
+        "The consent changed in the meantime. We reloaded the current state, please try again.",
+      channel: { EMAIL: "E-mail", PHONE: "Phone", PUSH: "Push notifications", SMS: "SMS" },
+      description: "An overview of your consents and their management.",
+      empty: "You have no consents to manage yet.",
+      failure: "The consent change could not be saved. Please try again.",
+      loadFailed: "Your consents could not be loaded from OntOS right now.",
+      loading: "Loading consents…",
+      noticeLabel: "Consent wording",
+      retry: "Try again",
+      saved: "The consent was saved.",
+      state: {
+        GIVEN: "Consent given",
+        NOT_GIVEN: "Undecided",
+        UNRESOLVED: "Needs resolution",
+        WITHDRAWN: "Consent withdrawn",
+      },
+      title: "Consents",
+      withdraw: "Withdraw consent",
+      withdrawn: "The consent was withdrawn.",
+    },
+
     invoices: {
       empty: "You have no invoices yet.",
       newer: "Newer invoices",
@@ -1319,6 +1506,17 @@ export const en: Dictionary = {
       verificationRequired: "First confirm your e-mail using the link we sent you.",
       wrongCredentials: "Incorrect e-mail or password.",
     },
+    addresses: {
+      conflict:
+        "The address changed in the meantime. We reloaded the current state, please try again.",
+      countryInvalid: "The chosen country is not available in this market.",
+      invalid: "Check the address details you entered.",
+      loadFailed: "Your addresses could not be loaded from OntOS right now.",
+      rateLimited: "Too many address requests. Please try again later.",
+      refused: "This address change cannot be made.",
+      saveFailed: "The address change could not be saved. Please try again.",
+      signIn: "Please sign in to manage your addresses.",
+    },
     cart: {
       availabilityUnknown: (label: string) =>
         `${label}: availability cannot be verified, so the order cannot be completed. Remove the item or try again later.`,
@@ -1358,6 +1556,21 @@ export const en: Dictionary = {
       invalid: "Invalid item list.",
       unavailable: "The items cannot be checked in OntOS right now. Please try again.",
     },
+    company: {
+      accessFailed: "The permission could not be saved.",
+      accessRefused: "You are not allowed to make this permission change.",
+      conflict: "The data changed in the meantime. Reload the current state and try again.",
+      invalid: "Check the submitted details.",
+      invitationFailed: "The invitation could not be saved.",
+      invitationInvalid: "Check the invitation details.",
+      invitationNotFound: "The invitation was not found.",
+      invitationRefused: "You are not allowed to make this invitation change.",
+      loadFailed: "The company account could not be loaded from OntOS right now.",
+      rateLimited: "Too many requests. Please try again later.",
+      refused: "You are not allowed to make this company change.",
+      saveFailed: "The company change could not be saved.",
+      signIn: "Please sign in to manage the company account.",
+    },
     consent: {
       changed: "The consent information has changed. Load the current wording again.",
       invalid: "Confirm the current consent information and your choice.",
@@ -1367,6 +1580,16 @@ export const en: Dictionary = {
       signIn: "Please sign in to manage the newsletter.",
       unconfirmed:
         "OntOS cannot confirm the consent status right now. Try loading the current status again.",
+    },
+    consents: {
+      changed:
+        "The consent changed in the meantime. We reloaded the current state, please try again.",
+      invalid: "Check the consent details.",
+      loadFailed: "Your consents could not be loaded from OntOS right now.",
+      rateLimited: "Too many requests. Please try again later.",
+      refused: "You are not allowed to make this consent change.",
+      saveFailed: "The consent change could not be saved.",
+      signIn: "Please sign in to manage your consents.",
     },
     inquiry: {
       formUnavailable: (email: string, phone?: string) => {
