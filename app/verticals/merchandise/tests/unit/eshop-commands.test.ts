@@ -2207,6 +2207,18 @@ it.effect(
           pickupBranch,
           priceMinor: 0,
         });
+        const edited = yield* apply(
+          placed.state,
+          {
+            _tag: 'EditOrder',
+            id: EffectArray.getUnsafe(placed.state.orders, 0).id,
+            shipping: { method: 'OSOBNI_ODBER', priceMinor: 1000 },
+          },
+          'pickup-edit',
+        );
+        const order = EffectArray.getUnsafe(edited.state.orders, 0);
+        expect(order.shipping).toMatchObject({ label: `Osobní odběr – ${title}`, pickupBranch, priceMinor: 1000 });
+        expect(order.history?.at(-1)?.after).toContain(title);
       }
     }),
 );

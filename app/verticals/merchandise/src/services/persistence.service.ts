@@ -4936,7 +4936,7 @@ const editedOrderDetails = (
     const unchanged = existing.shipping?.method === value.shipping.method ? existing.shipping : undefined;
     const shipping = {
       ...unchanged,
-      label: unchanged?.label ?? method.label,
+      label: unchanged?.pickupBranch === undefined ? method.label : unchanged.label,
       method: value.shipping.method,
       priceMinor: value.shipping.priceMinor,
       vatRate: shippingVatRate,
