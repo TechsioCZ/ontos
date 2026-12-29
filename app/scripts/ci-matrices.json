@@ -184,7 +184,7 @@
       "native-composition": true,
       "lanes": 1,
       "tasks": [
-        "whole:shell-commerce-storefront-cart-w68-browser-rest"
+        "whole:shell-commerce-storefront-cart-buyer-browser"
       ]
     },
     {
@@ -202,7 +202,7 @@
       "native-composition": true,
       "lanes": 1,
       "tasks": [
-        "whole:shell-commerce-storefront-cart-w68-browser",
+        "whole:shell-commerce-storefront-cart-browser",
         "./apps/shell-super-app#37/51",
         "./apps/shell-super-app#16/51",
         "./apps/shell-super-app#18/51"
@@ -214,7 +214,7 @@
       "native-composition": true,
       "lanes": 1,
       "tasks": [
-        "./apps/shell-super-app#41/51",
+        "./apps/shell-super-app#12/51",
         "whole:reviewed-people-apply",
         "./apps/shell-super-app#34/51"
       ]
@@ -237,7 +237,7 @@
       "native-composition": true,
       "lanes": 1,
       "tasks": [
-        "whole:retail-search-metrics-rest",
+        "whole:shell-commerce-storefront-cart-browser-rest",
         "./apps/shell-super-app#36/51"
       ]
     },
@@ -247,9 +247,9 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "whole:shell-commerce-storefront-cart-buyer-browser",
-        "./verticals/tax#1/4",
-        "./verticals/assortment#3/4"
+        "whole:shell-commerce-storefront-cart-w68-browser-rest",
+        "./verticals/assortment#3/4",
+        "./verticals/tax#1/4"
       ]
     },
     {
@@ -258,7 +258,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./apps/shell-super-app#12/51",
+        "./apps/shell-super-app#41/51",
         "./verticals/commerce-customer-context#33/56",
         "./verticals/commerce-customer-context#16/56",
         "./verticals/party-registry#3/4",
@@ -290,7 +290,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "whole:shell-hosted-native",
+        "./apps/shell-super-app#24/51",
         "./verticals/commerce-customer-context#7/56",
         "root:51/55",
         "root:7/55",
@@ -303,7 +303,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./apps/shell-super-app#11/51",
+        "./apps/shell-super-app#51/51",
         "./apps/shell-super-app#30/51",
         "root:6/55",
         "./verticals/inventory#3/4",
@@ -320,7 +320,7 @@
       "lanes": 1,
       "tasks": [
         "./apps/shell-super-app#40/51",
-        "./apps/shell-super-app#46/51",
+        "./apps/shell-super-app#8/51",
         "./apps/shell-super-app#31/51"
       ]
     },
@@ -330,7 +330,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "whole:shell-commerce-storefront-cart-browser",
+        "whole:shell-commerce-storefront-cart-w68-browser",
         "./verticals/commerce-market-catalog#3/4",
         "./verticals/commerce-customer-context#36/56",
         "./verticals/commerce-customer-context#1/56",
@@ -344,12 +344,12 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "whole:shell-commerce-storefront-cart-browser-rest",
+        "whole:retail-search-metrics-rest",
+        "./apps/shell-super-app#15/51",
         "./verticals/commerce-customer-context#24/56",
         "./verticals/commerce-customer-context#9/56",
         "root:48/55",
-        "root:35/55",
-        "./apps/shell-super-app#15/51"
+        "root:35/55"
       ]
     },
     {
@@ -367,12 +367,12 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./apps/shell-super-app#24/51",
+        "whole:shell-hosted-native",
         "./packages/core-runtime#2/8",
         "./verticals/promotion",
         "root:38/55",
-        "root:19/55",
-        "root:49/55"
+        "root:49/55",
+        "root:19/55"
       ]
     },
     {
@@ -464,12 +464,12 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "whole:shell-cart-price-confirmation-signed-in",
+        "./apps/shell-super-app#45/51",
         "./apps/shell-super-app#14/51",
+        "./apps/shell-super-app#33/51",
         "./verticals/commerce-customer-context#53/56",
         "root:5/55",
-        "./verticals/commerce-customer-context#55/56",
-        "./apps/shell-super-app#33/51"
+        "./verticals/commerce-customer-context#55/56"
       ]
     },
     {
@@ -479,7 +479,7 @@
       "lanes": 2,
       "tasks": [
         "./apps/shell-super-app#35/51",
-        "./apps/shell-super-app#25/51",
+        "./apps/shell-super-app#50/51",
         "./verticals/commerce-customer-context#35/56",
         "root:16/55",
         "./verticals/commerce-customer-context#4/56",
@@ -509,7 +509,7 @@
       "lanes": 1,
       "tasks": [
         "./apps/shell-super-app#49/51",
-        "./apps/shell-super-app#27/51",
+        "whole:storefront-price-markets",
         "./apps/shell-super-app#3/51",
         "./verticals/delivery"
       ]
@@ -614,12 +614,12 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./apps/shell-super-app#45/51",
+        "whole:shell-cart-price-confirmation-signed-in",
+        "./apps/shell-super-app#42/51",
         "./verticals/commerce-customer-context#40/56",
         "root:30/55",
         "./verticals/commerce-customer-context#25/56",
-        "./verticals/price-group-catalog#2/4",
-        "./apps/shell-super-app#42/51"
+        "./verticals/price-group-catalog#2/4"
       ]
     },
     {
@@ -659,9 +659,9 @@
       "lanes": 2,
       "tasks": [
         "./verticals/catalog#1/4",
-        "./apps/shell-super-app#20/51",
         "root:52/55",
         "./verticals/commerce-customer-context#56/56",
+        "./apps/shell-super-app#25/51",
         "./verticals/finance-billing",
         "./verticals/facility-operations"
       ]
@@ -673,8 +673,8 @@
       "lanes": 2,
       "tasks": [
         "root:23/55",
+        "./apps/shell-super-app#20/51",
         "whole:preproposal-approval",
-        "./apps/shell-super-app#50/51",
         "root:40/55",
         "./verticals/commerce-customer-context#34/56"
       ],
@@ -696,8 +696,8 @@
       "lanes": 2,
       "tasks": [
         "./verticals/pricing#3/4",
+        "whole:storefront-price-availability",
         "./verticals/channel-publication#2/3",
-        "./apps/shell-super-app#8/51",
         "root:31/55",
         "./verticals/commerce-customer-context#42/56",
         "./verticals/commerce-customer-context#45/56",
@@ -713,8 +713,8 @@
         "./verticals/channel-publication#3/3",
         "whole:customer-readback",
         "root:25/55",
-        "whole:retail-profile-atomicity",
         "./verticals/assortment#4/4",
+        "./verticals/commerce-customer-context#18/56",
         "root:39/55"
       ]
     },
@@ -733,10 +733,10 @@
       "suite": "integration",
       "name": "Owner Integration (43/56)",
       "native-composition": true,
-      "lanes": 2,
+      "lanes": 1,
       "tasks": [
         "./apps/shell-super-app#19/51",
-        "./verticals/commerce-customer-context#18/56",
+        "whole:retail-profile-atomicity",
         "./verticals/sales-pipeline"
       ]
     },
@@ -820,7 +820,7 @@
       "tasks": [
         "./verticals/content#1/2",
         "./verticals/merchandise",
-        "whole:storefront-price-outcomes",
+        "./verticals/commerce-market-catalog#1/4",
         "./verticals/privacy#3/8",
         "root:36/55",
         "whole:party-worker"
@@ -867,7 +867,7 @@
       "lanes": 2,
       "tasks": [
         "./apps/shell-super-app#22/51",
-        "whole:storefront-price-availability",
+        "./apps/shell-super-app#46/51",
         "./verticals/commerce-customer-context#22/56",
         "./verticals/commerce-customer-context#8/56",
         "./verticals/commerce-customer-context#13/56"
@@ -889,7 +889,7 @@
       "lanes": 1,
       "tasks": [
         "./apps/shell-super-app#4/51",
-        "whole:storefront-price-markets",
+        "./apps/shell-super-app#27/51",
         "./apps/shell-super-app#7/51"
       ]
     },
@@ -900,7 +900,7 @@
       "lanes": 1,
       "tasks": [
         "whole:shell-agent-entities-replay",
-        "./verticals/commerce-market-catalog#1/4",
+        "whole:storefront-price-outcomes",
         "./apps/shell-super-app#44/51",
         "./verticals/commerce-customer-context#19/56"
       ]
@@ -911,7 +911,7 @@
       "native-composition": true,
       "lanes": 1,
       "tasks": [
-        "./apps/shell-super-app#51/51",
+        "./apps/shell-super-app#11/51",
         "./apps/shell-super-app#17/51"
       ]
     },
