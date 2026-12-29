@@ -75,6 +75,8 @@ export const ApplyPlaceStorefrontOrderCommandSchema = Schema.TaggedStruct('Place
   dryRun: Schema.optionalKey(Schema.Boolean),
   /** The payment fee the shopper was shown; the order is refused (PAYMENT_PRICE_CHANGED) at another fee. */
   expectedPaymentPriceMinor: Schema.optionalKey(MinorAmountSchema),
+  /** Acknowledge the separately displayed estimate, not a shipping charge. */
+  expectedShippingFromMinor: Schema.optionalKey(MinorAmountSchema.check(Schema.isGreaterThan(0))),
   expectedShippingPriceMinor: Schema.optionalKey(MinorAmountSchema),
   /** The gross total the shopper's recap showed; the order is refused (TOTAL_CHANGED) at another total. */
   expectedTotalMinor: Schema.optionalKey(MinorAmountSchema),
@@ -231,6 +233,7 @@ export const StorefrontOrderResultSchema = Schema.Struct({
   payment: Schema.optionalKey(OrderPaymentSchema),
   paymentMinor: Schema.optionalKey(MinorAmountSchema),
   paymentStatus: Schema.optionalKey(OrderPaymentStatusSchema),
+  shippingFromMinor: Schema.optionalKey(MinorAmountSchema.check(Schema.isGreaterThan(0))),
   shippingPriceMinor: Schema.optionalKey(MinorAmountSchema),
   status: Schema.optionalKey(OrderStatusSchema),
   totalMinor: Schema.optionalKey(MinorAmountSchema),

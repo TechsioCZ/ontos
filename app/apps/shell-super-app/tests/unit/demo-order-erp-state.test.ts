@@ -121,6 +121,8 @@ const ownerRefusals = {
     'The order has no bank transfer, cash on delivery or cash at the store payment, so the ERP payment cannot be recorded.',
   order_erp_payment_unconfirmed:
     'The card payment has not been confirmed by Comgate; the order is not available for ERP import.',
+  order_erp_shipping_unconfirmed:
+    'The shipping price has not been confirmed; the order is not available for ERP import.',
   order_erp_state_missing:
     'The order has no ERP state reported yet; report its erp-state before sending its documents.',
   order_erp_status_backwards:

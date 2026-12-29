@@ -822,10 +822,12 @@ export const shippingMethodFor = (method: ShippingMethod, brand?: string) =>
     : shippingMethods[method];
 
 export const OrderShippingSchema = Schema.Struct({
+  /** Indicative minimum only. While present, priceMinor is zero and order totals exclude freight. */
+  fromMinor: Schema.optionalKey(MinorAmountSchema.check(Schema.isGreaterThan(0))),
   label: Schema.String,
   method: ShippingMethodSchema,
   pickupBranch: Schema.optionalKey(AkrosPickupBranchSchema),
-  /** Gross shipping price (incl. VAT). */
+  /** The booked gross shipping charge (incl. VAT), never an estimate. */
   priceMinor: MinorAmountSchema,
   /** Not all physical measurements were available: check this parcel before dispatch. */
   requiresReview: Schema.optionalKey(Schema.Literal(true)),

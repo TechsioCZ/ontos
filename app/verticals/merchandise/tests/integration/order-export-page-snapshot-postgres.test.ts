@@ -400,6 +400,18 @@ it.live('an unconfirmed gateway order is absent from every export page, count, d
   const state = decodeState({
     movements: [],
     orders: [
+      {
+        ...document('awaiting-freight', 'OBJ-2026-0199'),
+        payment: { label: 'Dobírka', method: 'CASH_ON_DELIVERY', priceMinor: 0, status: 'UNPAID' },
+        shipping: {
+          fromMinor: 24_000,
+          label: 'TOPTRANS',
+          method: 'TOPTRANS',
+          priceMinor: 0,
+          requiresReview: true,
+          vatRate: 21,
+        },
+      },
       ...payments.map((payment, index) => ({ ...document(`card-${index}`, `OBJ-2026-020${index}`), payment })),
       {
         ...document('transfer', 'OBJ-2026-0207'),
@@ -426,6 +438,7 @@ it.live('an unconfirmed gateway order is absent from every export page, count, d
       });
       expect(yield* exportSummary(db, scope, { erpImport: 'none' })).toEqual({ ids: ['card-6', 'transfer'], total: 2 });
       expect(yield* exportSummary(db, scope, { erpImport: 'imported' })).toEqual({ ids: ['history'], total: 1 });
+      expect(yield* exportSummary(db, scope, { orderId: 'awaiting-freight' })).toEqual({ ids: [], total: 0 });
       expect(yield* exportSummary(db, scope, { orderId: 'card-0' })).toEqual({ ids: [], total: 0 });
       expect(yield* exportSummary(db, scope, { orderId: 'card-6' })).toEqual({ ids: ['card-6'], total: 1 });
       expect(summary(yield* orderPage(db, scope, view({ orderErpImport: 'WAITING' })))).toEqual({

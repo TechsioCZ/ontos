@@ -430,6 +430,8 @@ const orderErpConflicts = {
     '`payment` on an order without a bank transfer, cash on delivery or cash at the store payment.',
   order_erp_payment_unconfirmed:
     '`erp-import`: the gateway has not confirmed the card transaction. Wait until the order is exportable.',
+  order_erp_shipping_unconfirmed:
+    '`erp-import`: the shipping price is provisional. Wait for the agreed charge before importing.',
   order_erp_state_missing: '`erp-documents`: the order has no ERP state reported yet. Report its `erp-state` first.',
   order_erp_status_backwards: '`status` behind the order status; status never moves back. `detail` names both.',
   order_erp_test_order: 'A status other than `CANCELLED` for a write-verification test order.',
@@ -793,6 +795,8 @@ response, \`429\`, \`500\` or \`503\`.
 After a lost ERP answer, look the order up in the ERP by \`externalnumber\` = the order's \`number\` before importing it
 again.
 
+A TOPTRANS estimate is not a shipping charge. The order stays out of the first export until the agreed price is recorded;
+an early import report answers \`409\` with \`code: order_erp_shipping_unconfirmed\`.
 Before Comgate confirms a card payment, an import report answers \`409\` with \`code: order_erp_payment_unconfirmed\`.
 An imported order stays imported: a different document number or a later refusal answers \`409\` with
 \`code: order_erp_already_imported\`. An order outside the credential's company answers \`404\`. \`erp-import\`

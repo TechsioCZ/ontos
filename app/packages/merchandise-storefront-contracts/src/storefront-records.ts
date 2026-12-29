@@ -216,6 +216,7 @@ export const StorefrontCheckoutOptionsSchema = Schema.Struct({
   paymentMethods: StorefrontPaymentMethodOptionSchema.pipe(Schema.Array, Schema.optionalKey),
   shippingMethods: Schema.Array(
     Schema.Struct({
+      fromMinor: Schema.optionalKey(MinorAmountSchema.check(Schema.isGreaterThan(0))),
       id: ShippingMethodSchema,
       pickupBranches: Schema.optionalKey(AkrosPickupLocationsSchema),
       priceMinor: MinorAmountSchema,

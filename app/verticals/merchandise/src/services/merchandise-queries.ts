@@ -1545,14 +1545,18 @@ const orderSearchFilter = (view: RecordsView): SQL | undefined => {
   return partyIds.length === 0 ? ownText : or(ownText, inArray(orders.partyId, [...partyIds]));
 };
 
-const eligiblePayment = paymentAllowsErpExportSql(sql`${orders.document}`);
+// Only confirmed charges can leave Merchandise. Filter the count and the page, not just returned rows.
+const readyForExport = and(
+  paymentAllowsErpExportSql(sql`${orders.document}`),
+  sql`${orders.document} #>> '{shipping,fromMinor}' is null`,
+);
 const erpReadyAt = sql<Date>`case when ${orders.document} #>> '{payment,method}' = 'ONLINE_GATEWAY'
   then coalesce((${orders.document} #>> '{payment,updatedAt}')::timestamptz, ${orders.createdAt})
   else ${orders.createdAt} end`;
 
-/** A pending gateway transaction waits on the customer, not the ERP. */
+/** Pending card payments and freight estimates are not waiting on the ERP. */
 const waitingForErp = () =>
-  and(sql`${orders.document}->'erpImport' is null`, ne(orders.status, 'CANCELLED'), eligiblePayment);
+  and(sql`${orders.document}->'erpImport' is null`, ne(orders.status, 'CANCELLED'), readyForExport);
 
 const orderErpImportFilter = (view: RecordsView, now: DateTime.Utc): SQL | undefined =>
   view.orderErpImport === undefined
@@ -1665,7 +1669,7 @@ export const orderExportPage = Effect.fn('MerchandiseQueries.orderExportPage')(f
     whereScope(orders, scope),
     eq(orders.removed, false),
     // Already-imported history remains readable for reconciliation, never for a new handoff.
-    or(eligiblePayment, sql`${orders.document}->'erpImport'->>'_tag' = 'Imported'`),
+    or(readyForExport, sql`${orders.document}->'erpImport'->>'_tag' = 'Imported'`),
     input.orderId === undefined ? undefined : eq(orders.id, input.orderId),
     input.status === undefined ? undefined : inArray(orders.status, [...input.status]),
     input.excludeStatus === undefined ? undefined : ne(orders.status, input.excludeStatus),

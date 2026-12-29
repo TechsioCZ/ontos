@@ -153,6 +153,7 @@ import {
 } from '@app/merchandise-storefront-contracts/order-quantity';
 import { storefrontBrandOf } from '../../shared/domain/storefront-brand.ts';
 import {
+  TOPTRANS_FROM_MINOR,
   akrosPickupBranches,
   quoteAkrosShipping,
   variantParcelWeightGrams,
@@ -3077,6 +3078,9 @@ const changeOrderStatus = Effect.fn('Merchandise.changeOrderStatus')(function* c
   if (existing.demoCleanup !== undefined) {
     return yield* conflict('Odstraněnou DEMO objednávku nelze dále zpracovávat');
   }
+  if (existing.shipping?.fromMinor !== undefined && value.status !== 'CANCELLED') {
+    return yield* conflict('Nejprve potvrďte konečnou cenu dopravy TOPTRANS.');
+  }
   if (isCutPilotOrder(existing) && value.status !== 'CANCELLED') {
     return yield* conflict('Objednávka testovacího řezání je určena pouze k ověření zápisu.');
   }
@@ -3136,6 +3140,11 @@ const storefrontLines = (
     return line.cut === undefined ? result : { ...result, cut: line.cut };
   });
 };
+const storefrontFreight = ({ fromMinor, priceMinor }: OrderShipping) =>
+  fromMinor === undefined
+    ? { shippingPriceMinor: priceMinor }
+    : { shippingFromMinor: fromMinor, shippingPriceMinor: priceMinor };
+
 const storefrontResultOf = (
   order: Order,
   outcome: 'PLACED' | 'REPLAYED' | 'PAYMENT_STARTED',
@@ -3150,7 +3159,7 @@ const storefrontResultOf = (
     totalMinor: order.totalMinor,
     totalVatMinor: order.totalVatMinor,
   } satisfies StorefrontOrderResult;
-  const shipped = order.shipping === undefined ? result : { ...result, shippingPriceMinor: order.shipping.priceMinor };
+  const shipped = order.shipping === undefined ? result : { ...result, ...storefrontFreight(order.shipping) };
   const withPayment =
     order.payment === undefined
       ? shipped
@@ -3660,6 +3669,9 @@ const checkoutShippingMethods = (
   akros: boolean,
 ) =>
   shippingOffer.map((id) => {
+    if (akros && id === 'TOPTRANS') {
+      return { fromMinor: TOPTRANS_FROM_MINOR, id, priceMinor: 0, title: shippingMethods[id].label };
+    }
     const offer = {
       id,
       priceMinor:
@@ -3684,14 +3696,16 @@ const checkoutOffers = (
     akros && Option.match(pricing, { onNone: () => true, onSome: (market) => market.currency === 'CZK' })
       ? akrosParcelSettingsOf(settings ?? {})
       : undefined;
+  // There is no confirmed non-CZK AKROS freight tariff. Never expose the demo flat rate instead.
+  const methods =
+    akros && parcelTariffs === undefined ? shippingOffer.filter((id) => id !== 'TOPTRANS') : shippingOffer;
   const checkout = {
     carrierTrackingAvailable: false,
     paymentAvailable: true,
-    paymentMethods: checkoutPaymentMethods(
-      shippingOffer,
-      akros ? akrosOnlinePaymentOf(settings ?? {}) : undefined,
-    ).filter((method) => method.shippingMethodIds.length > 0),
-    shippingMethods: checkoutShippingMethods(pricing, shippingOffer, parcelTariffs, akros),
+    paymentMethods: checkoutPaymentMethods(methods, akros ? akrosOnlinePaymentOf(settings ?? {}) : undefined).filter(
+      (method) => method.shippingMethodIds.length > 0,
+    ),
+    shippingMethods: checkoutShippingMethods(pricing, methods, parcelTariffs, akros),
   } as const;
   return parcelTariffs === undefined ? checkout : { ...checkout, parcelTariffs };
 };
@@ -3740,7 +3754,7 @@ const parcelMeasurement = (
 
 /** Recalculate from the owner's actual discounted lines, never from the browser's fee or measurements. */
 const parcelForOrder = (
-  method: ShippingMethod,
+  { deliveryAddress, shippingMethod: method }: CommandOf<'PlaceStorefrontOrder'>,
   state: MerchandiseState,
   market: OrderMarket | undefined,
   input: MerchandiseCommandInput,
@@ -3748,18 +3762,19 @@ const parcelForOrder = (
   measurements: AkrosShipment['lines'],
 ) => {
   const rates = akrosParcelSettingsOf(state.storefrontCatalogSettings ?? {});
-  return input.akrosStorefront === true &&
-    currencyOf(market) === 'CZK' &&
-    (method === 'PPL' || method === 'DPD') &&
-    lines.length > 0
+  const akros = input.akrosStorefront === true;
+  const czk = currencyOf(market) === 'CZK';
+  const unpriced = akros && method === 'TOPTRANS' && !czk ? null : undefined;
+  const shipment = {
+    discountedGoodsGrossMinor: goodsGrossMinor({ lines, pricesIncludeVat: false }),
+    lines: measurements,
+  };
+  return akros && czk && (method === 'TOPTRANS' || method === 'PPL' || method === 'DPD')
     ? quoteAkrosShipping(
-        { ...rates[method], method },
-        {
-          discountedGoodsGrossMinor: goodsGrossMinor({ lines, pricesIncludeVat: false }),
-          lines: measurements,
-        },
+        method === 'TOPTRANS' ? { method } : { ...rates[method], method },
+        deliveryAddress === undefined ? shipment : { ...shipment, postcode: deliveryAddress.postalCode },
       )
-    : undefined;
+    : unpriced;
 };
 type ParcelQuote = ReturnType<typeof parcelForOrder>;
 
@@ -3788,6 +3803,18 @@ const storefrontShippingOf = (
   const vat = shippingVatResolution(input);
   if ('message' in vat) {
     return { issue: { code: 'PRICE_UNAVAILABLE', message: vat.message } };
+  }
+  if (parcel?.grossPriceMinor === null) {
+    return {
+      shipping: {
+        fromMinor: parcel.fromMinor,
+        label: method.label,
+        method: value.shippingMethod,
+        priceMinor: 0,
+        requiresReview: true,
+        vatRate: vat.vatRate,
+      },
+    };
   }
   const shipping: OrderShipping = {
     label: branch === undefined ? method.label : `Osobní odběr – ${branch.title}`,
@@ -4256,6 +4283,12 @@ const recordOrderErpImportReport = Effect.fn('Merchandise.recordOrderErpImportRe
   result: ErpImportResult,
   input: MerchandiseCommandInput,
 ) {
+  if (!Schema.is(OrderErpImportedSchema)(order.erpImport) && order.shipping?.fromMinor !== undefined) {
+    return yield* new MerchandiseOrderErpConflict({
+      code: 'order_erp_shipping_unconfirmed',
+      reason: 'The shipping price has not been confirmed; the order is not available for ERP import.',
+    });
+  }
   if (!Schema.is(OrderErpImportedSchema)(order.erpImport) && !paymentAllowsErpExport(order.payment)) {
     return yield* new MerchandiseOrderErpConflict({
       code: 'order_erp_payment_unconfirmed',
@@ -4607,9 +4640,15 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     { concurrency: 1, discard: true },
   );
   checkedStorefrontShippingOffer(value, input, issues);
-  const parcel = parcelForOrder(value.shippingMethod, state, market, input, lines, measurements);
+  const parcel = parcelForOrder(value, state, market, input, lines, measurements);
   const shipping = checkedStorefrontShipping(value, state, market, input, issues, parcel);
   const payment = checkedStorefrontPayment(value, market, issues, parcel, onlinePaymentPolicy(state, input));
+  if (value.dryRun !== true && value.expectedShippingFromMinor !== shipping.fromMinor) {
+    issues.push({
+      code: 'SHIPPING_PRICE_CHANGED',
+      message: 'Změnily se podmínky dopravy. Zkontrolujte prosím rekapitulaci.',
+    });
+  }
   const draftTotals = orderTotals({ lines, payment, shipping });
   const draftLines = storefrontLines({ lines, pricesIncludeVat: false, shipping });
   // Fulfillment reserves cuts first. An ordinary movement then invalidates any remaining count for that variant.
@@ -4630,7 +4669,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
       lines: draftLines,
       outcome: issues.length > 0 ? 'REJECTED' : 'VALID',
       paymentMinor: paymentFeeOf(payment),
-      shippingPriceMinor: shipping.priceMinor,
+      ...storefrontFreight(shipping),
       ...draftTotals,
       ...storefrontMarketField(market),
     };
@@ -4747,8 +4786,14 @@ export const describeContact = (contact: Order['contact']) =>
     ? 'bez kontaktu'
     : [contact.name, contact.email, contact.phone].filter((part) => part !== undefined && part !== '').join(', ');
 
-export const describeShipping = (shipping: Order['shipping'], currency: MarketCurrency = 'CZK') =>
-  shipping === undefined ? 'bez dopravy' : `${shipping.label}, ${money(shipping.priceMinor, currency)}`;
+export const describeShipping = (shipping: Order['shipping'], currency: MarketCurrency = 'CZK') => {
+  if (shipping === undefined) {
+    return 'bez dopravy';
+  }
+  return shipping.fromMinor === undefined
+    ? `${shipping.label}, ${money(shipping.priceMinor, currency)}`
+    : `${shipping.label}, od ${money(shipping.fromMinor, currency)} (čeká na potvrzení)`;
+};
 
 /** Edits an open order; stock-moving (staff) orders reconcile their ORDER movements for quantity changes. */
 type EditLineRequest = NonNullable<CommandOf<'EditOrder'>['lines']>[number];
@@ -4943,8 +4988,9 @@ const editedOrderDetails = (
   if (value.shipping !== undefined) {
     const method = shippingMethodFor(value.shipping.method, pickupBrandOf(state, input));
     const unchanged = existing.shipping?.method === value.shipping.method ? existing.shipping : undefined;
+    const { fromMinor: _estimate, ...retained } = unchanged ?? {};
     const shipping = {
-      ...unchanged,
+      ...retained,
       label: unchanged?.pickupBranch === undefined ? method.label : unchanged.label,
       method: value.shipping.method,
       priceMinor: value.shipping.priceMinor,
@@ -5030,6 +5076,36 @@ const shippingPaymentMismatch = (
     existing.shipping?.method === value.shipping.method ? undefined : online,
   );
 
+const checkOrderEdit = (
+  state: MerchandiseState,
+  existing: Order,
+  value: CommandOf<'EditOrder'>,
+  input: MerchandiseCommandInput,
+) => {
+  if (
+    existing.demoCleanup !== undefined ||
+    existing.status === 'DELIVERED' ||
+    existing.status === 'CANCELLED' ||
+    existing.status === 'SHIPPED'
+  ) {
+    return conflict('Only open orders before the carrier hand-over can be edited');
+  }
+  // Every editable field was exported; the ERP document is the order now. A refused order stays editable for its fix.
+  if (Schema.is(OrderErpImportedSchema)(existing.erpImport)) {
+    return conflict(erpImportedOrderEditReason(existing.erpImport.documentNumber));
+  }
+  if (
+    (existing.shipping?.fromMinor !== undefined || input.akrosStorefront === true) &&
+    value.shipping?.method === 'TOPTRANS' &&
+    value.shipping.priceMinor <= 0
+  ) {
+    return conflict('Potvrzená cena dopravy TOPTRANS musí být kladná.');
+  }
+  return shippingPaymentMismatch(existing, value, onlinePaymentPolicy(state, input))
+    ? conflict(PAYMENT_SHIPPING_MISMATCH_REASON)
+    : Effect.void;
+};
+
 const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
   state: MerchandiseState,
   value: CommandOf<'EditOrder'>,
@@ -5039,21 +5115,7 @@ const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
   if (existing === undefined) {
     return yield* notFound(ORDER_NOT_FOUND_REASON);
   }
-  if (
-    existing.demoCleanup !== undefined ||
-    existing.status === 'DELIVERED' ||
-    existing.status === 'CANCELLED' ||
-    existing.status === 'SHIPPED'
-  ) {
-    return yield* conflict('Only open orders before the carrier hand-over can be edited');
-  }
-  // Every editable field was exported; the ERP document is the order now. A refused order stays editable for its fix.
-  if (Schema.is(OrderErpImportedSchema)(existing.erpImport)) {
-    return yield* conflict(erpImportedOrderEditReason(existing.erpImport.documentNumber));
-  }
-  if (shippingPaymentMismatch(existing, value, onlinePaymentPolicy(state, input))) {
-    return yield* conflict(PAYMENT_SHIPPING_MISMATCH_REASON);
-  }
+  yield* checkOrderEdit(state, existing, value, input);
   const history: OrderHistoryEntry[] = [];
   const reason = value.reason === undefined || value.reason === '' ? {} : { reason: value.reason };
   let order = existing;

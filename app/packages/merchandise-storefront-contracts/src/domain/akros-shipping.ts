@@ -20,6 +20,9 @@ export const AkrosOnlinePaymentSchema = Schema.Struct({
 export type AkrosOnlinePayment = typeof AkrosOnlinePaymentSchema.Type;
 export const defaultAkrosOnlinePayment: AkrosOnlinePayment = { DPD: true, OSOBNI_ODBER: true, PPL: true };
 
+/** Indicative gross freight for the Czech AKROS checkout. Not a charge or a deposit. */
+export const TOPTRANS_FROM_MINOR = 24_000;
+
 const amount = Schema.Int.check(Schema.isBetween({ maximum: 1_000_000_000, minimum: 0 }));
 const limit = Schema.Int.check(Schema.isBetween({ maximum: 1_000_000_000, minimum: 1 }));
 const parcelTerms = Schema.Struct({
@@ -143,7 +146,7 @@ const toptransQuote = (
       : undefined;
   return money(rate) && rate > 0
     ? { codMinor: 0, grossPriceMinor: rate, requiresReview }
-    : { codMinor: 0, fromMinor: 24_000, grossPriceMinor: null, requiresReview: true };
+    : { codMinor: 0, fromMinor: TOPTRANS_FROM_MINOR, grossPriceMinor: null, requiresReview: true };
 };
 
 /** Null means unavailable. A null COD fee forbids COD; zero means included. */

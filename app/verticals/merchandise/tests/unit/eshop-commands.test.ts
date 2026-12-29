@@ -2172,6 +2172,79 @@ it.effect('AKROS derives parcel and COD fees from the same discounted basket on 
   }),
 );
 
+it.effect('DOP-14/15 holds unpriced TOPTRANS until a single agreed freight charge replaces the estimate', () =>
+  Effect.gen(function* confirmFreight() {
+    const state = yield* seeded;
+    const input = {
+      actor,
+      akrosStorefront: true,
+      now: t0,
+      resourceId: 'freight',
+      storefrontBrand: 'AKROS',
+      tax: TEST_TAX,
+    };
+    const request = guestOrder({
+      lines: [{ expectedUnitPriceMinor: 25_804, productId: 'p1', quantity: 11, variantId: 'u1-v1' }],
+      paymentMethod: 'CASH_ON_DELIVERY',
+      shippingMethod: 'TOPTRANS',
+    });
+    const place = (extra: Partial<PlaceStorefrontOrderInput>) =>
+      evolveMerchandiseState(state, decodeCommand({ ...request, ...extra }), input);
+    const preview = yield* place({ dryRun: true });
+    expect(preview.storefrontOrder).toMatchObject({
+      outcome: 'VALID',
+      paymentMinor: 0,
+      shippingFromMinor: 24_000,
+      shippingPriceMinor: 0,
+    });
+    const terms = { expectedPaymentPriceMinor: 0, expectedShippingFromMinor: 24_000, expectedShippingPriceMinor: 0 };
+    for (const extra of [
+      {},
+      { expectedShippingPriceMinor: 59_000 },
+      { ...terms, expectedShippingPriceMinor: 24_000 },
+      { ...terms, paymentMethod: 'ONLINE_GATEWAY' },
+      { ...terms, shippingMethod: 'PPL' },
+    ] as const) {
+      const stale = yield* place(extra);
+      expect(stale.storefrontOrder?.outcome).toBe('REJECTED');
+      expect(stale.state.orders).toHaveLength(0);
+    }
+    const placed = yield* place(terms);
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    expect(order.shipping).toMatchObject({
+      fromMinor: 24_000,
+      method: 'TOPTRANS',
+      priceMinor: 0,
+      requiresReview: true,
+    });
+    expect(order.payment).toMatchObject({ method: 'CASH_ON_DELIVERY', priceMinor: 0 });
+    expect(order.totalMinor).toBeGreaterThan(300_000);
+    expect(order.totalMinor).toBe(preview.storefrontOrder?.totalMinor);
+    const claim = { _tag: 'RecordOrderErpImport', orderId: order.id, result: document('OPP-42') } as const;
+    const premature = yield* apply(placed.state, claim, 'before-price').pipe(Effect.flip);
+    expect(premature).toMatchObject({ code: 'order_erp_shipping_unconfirmed' });
+    const confirm = { _tag: 'ChangeOrderStatus', id: order.id, status: 'CONFIRMED' } as const;
+    expect(isConflict(yield* apply(placed.state, confirm, 'before-price').pipe(Effect.flip))).toBe(true);
+    const edit = (priceMinor: number): CommandInput => ({
+      _tag: 'EditOrder',
+      id: order.id,
+      shipping: { method: 'TOPTRANS', priceMinor },
+    });
+    expect(isConflict(yield* apply(placed.state, edit(0), 'zero').pipe(Effect.flip))).toBe(true);
+    const agreed = yield* apply(placed.state, edit(36_000), 'agreed');
+    const updated = EffectArray.getUnsafe(agreed.state.orders, 0);
+    expect(updated.lines).toEqual(order.lines);
+    expect(updated.shipping?.priceMinor).toBe(36_000);
+    expect(updated.shipping?.fromMinor).toBeUndefined();
+    expect(updated.totalMinor).toBe(order.totalMinor + 36_000);
+    expect(updated.history?.at(-1)?.before).toContain('od 240');
+    const repeated = yield* apply(agreed.state, edit(36_000), 'repeated');
+    expect(repeated.state.orders).toEqual(agreed.state.orders);
+    const accepted = yield* apply(agreed.state, claim, 'after-price');
+    expect(Schema.is(OrderErpImportedSchema)(accepted.state.orders[0]?.erpImport)).toBe(true);
+  }),
+);
+
 it.effect(
   'AKROS keeps the selected pickup branch, not stale carrier metadata, and does not require a branch for a goods-only quote',
   () =>
