@@ -218,6 +218,10 @@ const exactPrice = ({ priceGroupRef }: CatalogPagePricesRequest): CatalogPagePri
       // Wrong selector: must not substitute a base price.
       return found('999');
     }
+    case id(112): {
+      // The only list in the second batch explicitly charges the same amount as the base.
+      return found('20', 112);
+    }
     case undefined: {
       return found('20');
     }
@@ -242,6 +246,7 @@ const owners = (count = 6) => {
     foreign: false,
     foreignVariant: false,
     grouped: false,
+    groupPrice: exactPrice,
     linksDenied: false,
     linksReady: Effect.void,
     multipleScopes: false,
@@ -355,7 +360,7 @@ const owners = (count = 6) => {
         if (request.priceLists !== undefined) {
           const { groups, page } = request.priceLists;
           const counts = groups.map((priceGroupRef) => {
-            const active = [id(10), id(11), id(110)].includes(priceGroupRef.resourceId);
+            const active = [id(10), id(11), id(110), id(112)].includes(priceGroupRef.resourceId);
             const variants = state.grouped ? 27 : 1;
             return { priceGroupRef, products: active ? 1 : 0, variants: active ? variants : 0 };
           });
@@ -379,8 +384,8 @@ const owners = (count = 6) => {
         return HttpServerResponse.jsonUnsafe({
           _tag: 'CATALOG_PAGE_PRICED',
           effectiveAt: instant,
-          prices: request.compareGroups?.map((priceGroupRef) => exactPrice({ ...request, priceGroupRef })) ?? [
-            exactPrice(request),
+          prices: request.compareGroups?.map((priceGroupRef) => state.groupPrice({ ...request, priceGroupRef })) ?? [
+            { ...exactPrice(request), ...request.items[0] },
           ],
         });
       }),
@@ -392,6 +397,15 @@ const tableRows = () =>
   [...document.querySelectorAll('tbody tr')].map((row) => row.textContent?.replaceAll(/\s/gu, ' '));
 const click = (name: string) => acted(() => buttons(name)[0]?.click());
 const loaded = (label: string) => waitUntil(() => text().includes(label)).pipe(Effect.andThen(networkIdle));
+const selectState = (value: string) =>
+  Effect.gen(function* changeFilter() {
+    const select = document.querySelector('select[name="state"]');
+    const trigger = select?.parentElement?.querySelector<HTMLButtonElement>('[data-part="trigger"]');
+    const selector = `[role="option"][data-value="${value}"]`;
+    yield* acted(() => trigger?.click());
+    yield* waitUntil(() => document.querySelector(selector) !== null);
+    yield* acted(() => document.querySelector<HTMLElement>(selector)?.click());
+  });
 // Happy DOM has no layout. Give the real virtualized table a viewport to measure.
 beforeEach(() => {
   rstest.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(640);
@@ -403,26 +417,23 @@ afterEach(() => {
 });
 
 it.live(
-  'shows each human-readable list name once and exact net amounts, including zero, without a customer or a group fallback',
+  'defaults to exact current SKU prices including zero, with no global counts, customer or group fallback',
   () => {
     const { listRequests, network, priceRequests, selections, state } = owners();
     return Effect.gen(function* comparison() {
       yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountInRoute(<PriceLists product={product} />, { url: '/cs/test' });
-      yield* loaded('Cena není nastavena');
+      yield* loaded('Základní cena bez skupiny');
       expect(text()).toContain('Pouze ke čtení');
       expect(text()).toContain('SKU-M6');
       expect(text()).toContain('Cena bez DPH');
       expect(buttons('Uložit')).toHaveLength(0);
       expect(text().replaceAll(/\s/gu, ' ')).toContain('20,00 Kč');
+      expect(text()).toContain('U některých ceníků nelze cenu pro toto SKU ověřit');
       expect(tableRows()).toEqual([
-        expect.stringContaining('T26 · Třída 2Platný110,00 Kč'),
-        expect.stringContaining('Velkoobchod 10Platný1115,012345678 Kč'),
-        expect.stringContaining('Velkoobchod 12Bez platných cen00—Cena není nastavena'),
-        expect.stringContaining('Velkoobchod 13Bez platných cen00—Cenu nebo ceník nelze ověřit'),
-        expect.stringContaining('Zatím neplatí'),
-        expect.stringContaining('Platnost skončila'),
+        expect.stringContaining('T26 · Třída 20,00 Kč'),
+        expect.stringContaining('Velkoobchod 1015,012345678 Kč'),
         expect.stringContaining('100 ks0,20 Kč'),
       ]);
       expect(text()).not.toContain('SYMMY_T26_TRIDA_2');
@@ -433,20 +444,66 @@ it.live(
         { lifecycles: ['ACTIVE', 'DRAFT'], limit: 1, locale: 'cs', offset: 0, variantId: id(3) },
       ]);
       const base = { channelId: 'B2C', currencyCode: 'CZK', items: [item], marketId: 'cz' };
-      expect(priceRequests).toHaveLength(3);
-      expect(priceRequests[0]?.priceLists?.groups).toHaveLength(6);
-      expect(priceRequests.slice(1)).toEqual(
-        expect.arrayContaining([base, { ...base, compareGroups: [11, 10, 12, 13].map(groupRef) }]),
-      );
+      expect(priceRequests).toEqual([base, { ...base, compareGroups: [10, 11, 12, 13].map(groupRef) }]);
       state.denied = true;
       yield* click('Obnovit ceníky');
       yield* loaded('K ceníkům nemáte přístup');
       expect(tableRows()).toHaveLength(0);
       expect(text()).not.toContain('Velkoobchod');
-      expect(priceRequests).toHaveLength(3);
+      expect(priceRequests).toHaveLength(2);
     });
   },
 );
+
+it.live('shows why each other list has no price for the SKU and preserves the choice in links and history', () => {
+  const { network, priceRequests, selections } = owners();
+  return Effect.gen(function* otherLists() {
+    yield* Layer.build(network);
+    yield* pinTestDocument;
+    const { router } = yield* mountInRoute(<PriceLists product={product} />, {
+      url: '/cs/katalog/produkty/product-1?tab=priceLists&page=2',
+    });
+    yield* loaded('Základní cena bez skupiny');
+    yield* selectState('all');
+    yield* loaded('Bez ceny pro toto SKU');
+    expect(router.state.location.searchStr).toContain('state=all');
+    expect(router.state.location.searchStr).not.toContain('page=');
+    expect(document.querySelector<HTMLAnchorElement>('tbody a')?.search).toContain('state=all');
+    expect(tableRows().slice(2, 6)).toEqual([
+      expect.stringContaining('Velkoobchod 12—Bez ceny pro toto SKU'),
+      expect.stringContaining('Velkoobchod 13—Cenu nebo ceník nelze ověřit'),
+      expect.stringContaining('Velkoobchod 15—Zatím neplatí'),
+      expect.stringContaining('Velkoobchod 14—Platnost skončila'),
+    ]);
+    yield* selectState('unverified');
+    yield* waitUntil(() => tableRows().length === 2);
+    expect(tableRows()[0]).toContain('Velkoobchod 13—Cenu nebo ceník nelze ověřit');
+    yield* acted(() => {
+      router.history.back();
+    });
+    yield* loaded('Bez ceny pro toto SKU');
+    expect(selections).toHaveLength(1);
+    expect(priceRequests).toHaveLength(2);
+  });
+});
+
+it.live('distinguishes no current list price from an unresolved comparison, with the base price still separate', () => {
+  const { network, state } = owners();
+  state.groupPrice = () => ({ ...item, _tag: 'NO_APPLICABLE_PRICE', retryable: false });
+  return Effect.gen(function* missingPrices() {
+    yield* Layer.build(network);
+    yield* pinTestDocument;
+    yield* mountInRoute(<PriceLists product={product} />, { url: '/cs/test' });
+    yield* loaded('Žádný ceník teď pro toto SKU nemá platnou cenu');
+    expect(text().replaceAll(/\s/gu, ' ')).toContain('Základní cena bez skupiny: 20,00 Kč');
+    expect(text()).not.toContain('Velkoobchod');
+    state.groupPrice = () => found('999');
+    yield* click('Obnovit ceníky');
+    yield* loaded('Pro toto SKU se nepodařilo potvrdit žádnou ceníkovou cenu');
+    expect(text()).not.toContain('Žádný ceník teď');
+    expect(text()).not.toContain('999');
+  });
+});
 
 it.live(
   'pages the directory without a product read or repeat request and puts current lists first across batches',
@@ -823,7 +880,7 @@ it.live('searches only imported products, loads the saved selection without orde
     yield* mountInRoute(<PriceLists />, { url: '/cs/test' });
     yield* loaded('Velkoobchod 10');
     yield* pick('SKU-M6');
-    yield* loaded('Cena není nastavena');
+    yield* loaded('Základní cena bez skupiny');
     expect(views).toEqual([
       { importedVia: 'symmy', limit: 20, ordersLimit: 0, summary: true, totals: [] },
       { limit: 1, ordersLimit: 0, productIds: [product.id], totals: [] },
@@ -831,12 +888,13 @@ it.live('searches only imported products, loads the saved selection without orde
     yield* click('Zobrazit jen ceníky');
     yield* loaded('Velkoobchod 10');
     expect(text()).not.toContain('Cena bez DPH');
-    expect(priceRequests).toHaveLength(3);
+    expect(priceRequests).toHaveLength(4);
   });
 });
 
 it.live('requires an explicit choice and can compare a grouped SKU even before it has a local price', () => {
-  const { network, priceRequests, selections } = owners();
+  const { network, priceRequests, selections, state } = owners();
+  state.grouped = true;
   const grouped = Schema.decodeSync(ProductRecordSchema)({
     ...productInput,
     variantRecords: [{ ...withBase, active: true, availability: 'IN_STOCK', priceHistory: [], stockOnHand: 1 }],
@@ -846,14 +904,30 @@ it.live('requires an explicit choice and can compare a grouped SKU even before i
     yield* Layer.build(network);
     yield* pinTestDocument;
     const { router } = yield* mountInRoute(<PriceLists product={grouped} />, { url: '/cs/test' });
-    yield* loaded('Velkoobchod 10');
+    yield* loaded('Vyberte variantu, aby se zobrazily její ceny');
+    expect(tableRows()).toHaveLength(0);
+    expect(priceRequests).toHaveLength(0);
     expect(selections).toHaveLength(0);
     yield* pick('SKU-M8');
-    yield* loaded('Cena není nastavena');
+    yield* loaded('Základní cena bez skupiny');
     expect(text()).toContain('SKU-M8');
     expect(router.state.location.searchStr).toContain('variantId=unpriced');
     expect(selections.map(({ variantId }) => variantId)).toEqual([id(3)]);
-    expect(priceRequests).toHaveLength(3);
+    expect(priceRequests).toHaveLength(2);
+    expect(text()).toContain('T26 · Třída 2');
+    state.groupPrice = ({ items, priceGroupRef }) => {
+      const selected = Option.getOrThrow(Option.fromNullishOr(items[0]));
+      return priceGroupRef?.resourceId === id(12)
+        ? { ...found('17', 12), ...selected }
+        : { ...selected, _tag: 'NO_APPLICABLE_PRICE', retryable: false };
+    };
+    yield* pick('SKU-M6');
+    yield* loaded('Velkoobchod 12');
+    expect(selections.map(({ variantId }) => variantId)).toEqual([id(3), id(7)]);
+    expect(text()).not.toContain('T26 · Třída 2');
+    expect(tableRows()[0]).toContain('Velkoobchod 1217,00 Kč');
+    expect(router.state.location.searchStr).toContain('variantId=priced');
+    expect(router.state.location.searchStr).toContain('tab=priceLists');
   });
 });
 
@@ -865,12 +939,14 @@ it.live('reopens a shared comparison, batches over 100 active groups, and does n
     yield* Layer.build(network);
     yield* pinTestDocument;
     const { router } = yield* mountInRoute(<PriceLists />, {
-      url: '/cs/cenotvorba/ceniky?productId=product-1&variantId=product-1&size=200',
+      url: '/cs/cenotvorba/ceniky?productId=product-1&variantId=product-1&size=50',
     });
-    yield* loaded('Cena není nastavena');
+    yield* loaded('Základní cena bez skupiny');
     expect(counts()).toEqual([100, 1]);
     expect(views).toEqual([{ limit: 1, ordersLimit: 0, productIds: [product.id], totals: [] }]);
-    expect(tableRows()[0]).toContain('T26 · Třída 2Platný110,00 Kč');
+    expect(tableRows()[0]).toContain('T26 · Třída 20,00 Kč');
+    expect(tableRows()[2]).toContain('Velkoobchod 11220,00 Kč');
+    expect(tableRows()).toHaveLength(4);
     const link = document.querySelector<HTMLAnchorElement>('tbody a')?.getAttribute('href');
     expect(link).toContain('productId=product-1');
     expect(link).toContain('variantId=product-1');
@@ -891,7 +967,7 @@ it.live('never replaces an invalid variant from a shared URL with the only varia
       url: `/cs/katalog/produkty/product-1?tab=priceLists&variantId=${'a'.repeat(301)}&q=0011`,
     });
     yield* loaded('Položku nelze jednoznačně');
-    expect(tableRows()).toHaveLength(1);
+    expect(tableRows()).toHaveLength(0);
     expect(selections).toHaveLength(0);
     expect(text()).not.toContain('Základní cena bez skupiny');
   });

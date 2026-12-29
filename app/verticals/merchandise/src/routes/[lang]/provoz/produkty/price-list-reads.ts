@@ -226,7 +226,6 @@ export const readPriceLists = Effect.fn('Merchandise.readPriceLists')(function* 
   });
   return { lists: batches.flatMap(({ lists }) => lists), scope };
 });
-export type PriceDirectory = Effect.Success<ReturnType<typeof readPriceLists>>;
 
 /** Catalog identities are not staff route IDs. Only the current company's records read can supply those. */
 const readTargets = Effect.fn('Merchandise.priceListTargets')(function* read(
@@ -442,9 +441,11 @@ const exactListPrice = (request: CatalogPagePricesRequest, answer: CatalogPagePr
   );
 };
 
+export type ComparedList = Group & { readonly price: ListPrice };
+
 const readGroupBatch = Effect.fn('Merchandise.readGroupBatch')(function* read(
   request: CatalogPagePricesRequest,
-  groups: readonly PriceList[],
+  groups: readonly Group[],
 ) {
   const batch = Schema.decodeUnknownOption(CatalogPagePricesRequestSchema)({
     ...request,
@@ -454,22 +455,39 @@ const readGroupBatch = Effect.fn('Merchandise.readGroupBatch')(function* read(
     return yield* Effect.fail('unavailable' as const);
   }
   const answer = yield* executeCatalogPagePrices(batch.value, yield* newUuid).pipe(Effect.mapError(priceListFailure));
-  if (Predicate.isTagged(answer, 'CATALOG_PAGE_PRICED') && answer.prices.length !== groups.length) {
+  if (!Predicate.isTagged(answer, 'CATALOG_PAGE_PRICED')) {
+    return groups.map((group): ComparedList => ({ ...group, price: { state: 'configuration' } }));
+  }
+  if (answer.prices.length !== groups.length) {
     return yield* Effect.fail('unavailable' as const);
   }
-  return { answer, groups };
+  const lists: ComparedList[] = [];
+  for (const [index, group] of groups.entries()) {
+    const item = answer.prices[index];
+    if (item === undefined) {
+      return yield* Effect.fail('unavailable' as const);
+    }
+    const status = statusAt(group, answer.effectiveAt);
+    lists.push({
+      ...group,
+      price:
+        status === 'current'
+          ? exactListPrice({ ...request, priceGroupRef: group.priceGroupRef }, { ...answer, prices: [item] })
+          : { state: status },
+    });
+  }
+  return lists;
 });
 
-/** Base (with tiers) plus one call per 100 visible groups, in parallel. Each batch is an exact
- * staff comparison. Both reads use the same selected variant, company, market and unit. */
+/** Global product counts say nothing about this SKU. Use Pricing's clock to skip inactive lists,
+ * then resolve all current groups in batches before applying any table filter or page. */
 export const readPriceComparison = Effect.fn('Merchandise.readPriceComparison')(function* compare(
   variantId: string,
-  lists: readonly PriceList[],
-  scope: PriceScope,
+  { groups, scope }: PriceGroups,
 ) {
   const selection = yield* readSelection(variantId);
   const { tenantId } = selection.productRef;
-  if (lists.some(({ priceGroupRef }) => priceGroupRef.tenantId !== tenantId)) {
+  if (groups.some(({ priceGroupRef }) => priceGroupRef.tenantId !== tenantId)) {
     return yield* Effect.fail('unavailable' as const);
   }
   const decoded = Schema.decodeUnknownOption(CatalogPagePricesRequestSchema)({
@@ -482,40 +500,23 @@ export const readPriceComparison = Effect.fn('Merchandise.readPriceComparison')(
     return yield* Effect.fail('scopeUnavailable' as const);
   }
   const request = decoded.value;
-  const active = lists.filter((list) => list.status === 'current');
-  const batched = Effect.forEach(Arr.chunksOf(active, batchSize), (groups) => readGroupBatch(request, groups), {
-    concurrency: 2,
-  });
-  const [base, batches] = yield* Effect.all(
-    [executeCatalogPagePrices(request, yield* newUuid).pipe(Effect.mapError(priceListFailure)), batched],
-    { concurrency: 2 },
-  );
-  const prices = new Map<string, ListPrice>();
-  for (const { answer, groups } of batches) {
-    if (!Predicate.isTagged(answer, 'CATALOG_PAGE_PRICED')) {
-      continue;
-    }
-    for (const [index, list] of groups.entries()) {
-      const price = answer.prices[index];
-      const status = statusAt(list, answer.effectiveAt);
-      if (price === undefined) {
-        return yield* Effect.fail('unavailable' as const);
-      }
-      prices.set(
-        list.id,
-        status === 'current'
-          ? exactListPrice({ ...request, priceGroupRef: list.priceGroupRef }, { ...answer, prices: [price] })
-          : { state: status },
-      );
+  const base = yield* executeCatalogPagePrices(request, yield* newUuid).pipe(Effect.mapError(priceListFailure));
+  const active: Group[] = [];
+  const inactive: ComparedList[] = [];
+  for (const group of groups) {
+    const status = statusAt(group, base.effectiveAt);
+    if (status === 'current') {
+      active.push(group);
+    } else {
+      inactive.push({ ...group, price: { state: status } });
     }
   }
-  return { base: exactListPrice(request, base), prices, scope };
+  const batches = yield* Effect.forEach(Arr.chunksOf(active, batchSize), (batch) => readGroupBatch(request, batch), {
+    concurrency: 2,
+  });
+  return { base: exactListPrice(request, base), lists: [...batches.flat(), ...inactive], scope };
 });
-export interface PriceComparison {
-  readonly base: ListPrice;
-  readonly prices: ReadonlyMap<string, ListPrice>;
-  readonly scope: PriceScope;
-}
+export type PriceComparison = Effect.Success<ReturnType<typeof readPriceComparison>>;
 
 export interface PriceListVariant {
   readonly catalogVariantId: string | undefined;
