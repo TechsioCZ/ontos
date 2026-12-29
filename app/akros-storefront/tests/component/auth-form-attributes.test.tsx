@@ -28,6 +28,16 @@ const router = {
 
 afterEach(cleanup);
 
+const checkboxNamed = (name: string) => {
+  const element = screen
+    .getAllByRole("checkbox")
+    .find((candidate) => candidate.getAttribute("name") === name);
+  if (!element) {
+    throw new Error(`Missing checkbox ${name}`);
+  }
+  return element;
+};
+
 const expectInput = (id: string, attributes: Record<string, string>) => {
   const input = document.querySelector<HTMLInputElement>(`input[id="${id}"]`);
   expect(input).toBeInstanceOf(HTMLInputElement);
@@ -86,8 +96,12 @@ describe("password-manager form semantics with the published UI-kit", () => {
     expect(
       expectInput("register-password-confirm", { name: "passwordConfirmation" }).required,
     ).toBe(true);
-    expect(screen.getByRole("checkbox").getAttribute("name")).toBe("privacyConsent");
-    expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+    expect(checkboxNamed("privacyConsent").getAttribute("required")).toBe("");
+    expect(checkboxNamed("b2b").getAttribute("name")).toBe("b2b");
+    expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+    expect(document.querySelector("#register-company-name")).toBeNull();
+    expect(document.querySelector("#register-company-ico")).toBeNull();
+    expect(document.querySelector("#register-company-dic")).toBeNull();
     expect(password.form?.querySelectorAll('button[type="submit"]')).toHaveLength(1);
   });
 
@@ -147,7 +161,7 @@ describe("password-manager form semantics with the published UI-kit", () => {
           target: { value: "synthetic-password-for-test" },
         });
       }
-      fireEvent.click(screen.getByRole("checkbox"));
+      fireEvent.click(checkboxNamed("privacyConsent"));
 
       fireEvent.submit(form);
       await screen.findByRole("alert");

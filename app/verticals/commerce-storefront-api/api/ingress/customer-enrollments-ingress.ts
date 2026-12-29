@@ -120,7 +120,7 @@ const startEnrollment = Effect.fn('CustomerEnrollmentsIngress.start')(function* 
             email: payload.email,
             journey: 'RETAIL_SELF_ENROLLMENT' as const,
             password: payload.password,
-            ...Struct.pick(payload, ['phone']),
+            ...Struct.pick(payload, ['company', 'phone']),
             sellingLegalEntityId,
           },
         };

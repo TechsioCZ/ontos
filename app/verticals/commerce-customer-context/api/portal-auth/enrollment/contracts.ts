@@ -3,6 +3,7 @@ import { Schema } from 'effect';
 import {
   EnrollmentAttemptIdSchema,
   EnrollmentAttemptStateSchema,
+  EnrollmentCompanyRegistrationSchema,
   EnrollmentInvitationIdSchema,
   EnrollmentJourneySchema,
   EnrollmentLegalEntityIdSchema,
@@ -80,6 +81,7 @@ const enrollmentExistingAccountFields = {
 export const CommercePortalAuthEnrollmentStartInputSchema = Schema.Union([
   Schema.Struct({
     ...enrollmentAccountCreationFields,
+    company: Schema.optionalKey(EnrollmentCompanyRegistrationSchema),
     invitationId: Schema.optionalKey(Schema.Never),
     journey: Schema.Literal('RETAIL_SELF_ENROLLMENT'),
     // Envelope bounds only; Party's native normalizer validates the number before any write.

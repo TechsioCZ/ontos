@@ -1,5 +1,9 @@
 import { describe, expect, it } from "@rstest/core";
-import { inquiryActionPayload, parseInquirySubmission } from "@/ontos/inquiry-model";
+import {
+  b2bRegistrationActionPayload,
+  inquiryActionPayload,
+  parseInquirySubmission,
+} from "@/ontos/inquiry-model";
 import type { InquirySubmission } from "@/ontos/inquiry-model";
 
 const inquiry = {
@@ -114,5 +118,76 @@ describe("governed inquiry input", () => {
   it("files complaints with their own inquiry kind", () => {
     const complaint = { ...inquiry, kind: "COMPLAINT" } as const;
     expect(inquiryActionPayload(complaint)?.storefrontInquiry).toEqual(complaint);
+  });
+});
+describe("B2B registration lead", () => {
+  const lead = {
+    companyName: "AKROS Test s.r.o.",
+    contactName: "Real Customer",
+    dic: "CZ12345678",
+    email: "real@example.test",
+    ico: "12345678",
+    phone: "+420 777 123 456",
+    requestId: inquiry.requestId,
+  };
+  const details = [
+    "Firma: AKROS Test s.r.o.",
+    "IČO: 12345678",
+    "DIČ: CZ12345678",
+    "Kontaktní osoba: Real Customer",
+    "E-mail: real@example.test",
+    "Telefon: +420 777 123 456",
+  ].join("\n");
+  it("files all registration company and contact details as one contact inquiry", () => {
+    const payload = b2bRegistrationActionPayload(lead);
+    expect(payload).toEqual({
+      description: [
+        "B2B registrace z webu AKROS – ověřte firmu a přidělte B2B přístup.",
+        "",
+        details,
+      ].join("\n"),
+      storefrontInquiry: {
+        email: "real@example.test",
+        kind: "CONTACT",
+        message: details,
+        name: "Real Customer",
+        requestId: inquiry.requestId,
+        subject: "B2B registrace: AKROS Test s.r.o.",
+      },
+      title: "Žádost o B2B účet: AKROS Test s.r.o.",
+    });
+    expect(payload && parseInquirySubmission(payload.storefrontInquiry)).toEqual(
+      payload?.storefrontInquiry,
+    );
+  });
+  it("marks omitted optional VAT id and phone as not provided", () => {
+    const payload = b2bRegistrationActionPayload({
+      ...lead,
+      dic: "",
+      phone: "",
+    });
+    expect(payload?.storefrontInquiry.message).toContain("DIČ: neuvedeno");
+    expect(payload?.storefrontInquiry.message).toContain("Telefon: neuvedeno");
+  });
+  it("clips company and contact text to the task owner's limits without losing the lead", () => {
+    const payload = b2bRegistrationActionPayload({
+      ...lead,
+      companyName: "Firma ".repeat(100),
+      contactName: "Kontakt ".repeat(30),
+    });
+    expect(payload?.title.length).toBeLessThanOrEqual(200);
+    expect(payload?.storefrontInquiry.subject.length).toBeLessThanOrEqual(160);
+    expect(payload?.storefrontInquiry.name.length).toBeLessThanOrEqual(120);
+    expect(payload?.title).toContain("Žádost o B2B účet:");
+    expect(payload?.storefrontInquiry.subject).toContain("B2B registrace:");
+    expect(payload && parseInquirySubmission(payload.storefrontInquiry)).not.toBeNull();
+  });
+  it("refuses a lead the task owner could not accept", () => {
+    expect(b2bRegistrationActionPayload({ ...lead, companyName: " " })).toBeNull();
+    expect(b2bRegistrationActionPayload({ ...lead, email: "not-an-email" })).toBeNull();
+    expect(
+      b2bRegistrationActionPayload({ ...lead, email: `${"e".repeat(243)}@example.test` }),
+    ).toBeNull();
+    expect(b2bRegistrationActionPayload({ ...lead, requestId: "not-a-uuid" })).toBeNull();
   });
 });

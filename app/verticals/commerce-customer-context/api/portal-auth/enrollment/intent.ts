@@ -89,18 +89,23 @@ export const commercePortalAuthEnrollmentIntent = (
   input: CommercePortalAuthEnrollmentStartInput,
 ): Effect.Effect<StartPortalEnrollmentPayload, Schema.SchemaError> => {
   const invitationId = commercePortalAuthEnrollmentInvitationId(input);
+  const company = input.journey === 'RETAIL_SELF_ENROLLMENT' ? input.company : undefined;
+  const digestParts = [
+    input.journey,
+    normalizedEmail(input),
+    input.sellingLegalEntityId,
+    invitationId ?? '',
+    input.partyRef ?? '',
+  ];
+  if (input.journey === 'RETAIL_SELF_ENROLLMENT') {
+    digestParts.push(input.displayName, input.phone ?? '');
+    if (company !== undefined) {
+      digestParts.push(company.name, company.ico, company.dic ?? '');
+    }
+  }
   return Effect.all(
     {
-      intentDigest: Schema.decodeEffect(EnrollmentDigestSchema)(
-        digestOf([
-          input.journey,
-          normalizedEmail(input),
-          input.sellingLegalEntityId,
-          invitationId ?? '',
-          input.partyRef ?? '',
-          ...(input.journey === 'RETAIL_SELF_ENROLLMENT' ? [input.displayName, input.phone ?? ''] : []),
-        ]),
-      ),
+      intentDigest: Schema.decodeEffect(EnrollmentDigestSchema)(digestOf(digestParts)),
       intentKey: Schema.decodeEffect(EnrollmentKeySchema)(
         `${ENROLLMENT_INTENT_KEY_PREFIX}.${input.journey.toLowerCase()}.${enrollmentIdentityDigest(input)}`,
       ),
@@ -115,14 +120,12 @@ export const commercePortalAuthEnrollmentIntent = (
         journey: input.journey,
         targetLegalEntityId: input.sellingLegalEntityId,
       };
-      const registration =
-        input.journey === 'RETAIL_SELF_ENROLLMENT'
-          ? { displayName: input.displayName, email: normalizedEmail(input) }
-          : undefined;
-      const retailRegistration =
-        registration !== undefined && input.journey === 'RETAIL_SELF_ENROLLMENT' && input.phone !== undefined
-          ? { ...registration, phone: input.phone }
-          : registration;
+      let retailRegistration: StartPortalEnrollmentPayload['retailRegistration'];
+      if (input.journey === 'RETAIL_SELF_ENROLLMENT') {
+        const named = { displayName: input.displayName, email: normalizedEmail(input) };
+        const phoned = input.phone === undefined ? named : { ...named, phone: input.phone };
+        retailRegistration = company === undefined ? phoned : { ...phoned, company };
+      }
       const withRegistration = retailRegistration === undefined ? base : { ...base, retailRegistration };
       const withInvitation = invitationId === undefined ? withRegistration : { ...withRegistration, invitationId };
       return input.partyRef === undefined ? withInvitation : { ...withInvitation, targetResourceId: input.partyRef };

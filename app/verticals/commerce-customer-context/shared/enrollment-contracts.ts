@@ -154,8 +154,27 @@ export const CommercePortalAccountSubjectSchema = Schema.Struct({
 });
 export type CommercePortalAccountSubject = typeof CommercePortalAccountSubjectSchema.Type;
 
+/** Company details a visitor declares for a B2B registration; IČO and DIČ are validated before any owner write. */
+const EnrollmentCompanyIcoSchema = Schema.toEncoded(
+  Schema.String.check(Schema.isTrimmed(), Schema.isMaxLength(8), Schema.isPattern(/^\d{8}$/u)).pipe(
+    Schema.brand('EnrollmentCompanyIco'),
+  ),
+);
+const EnrollmentCompanyDicSchema = Schema.toEncoded(
+  Schema.String.check(Schema.isTrimmed(), Schema.isMaxLength(12), Schema.isPattern(/^CZ\d{8,10}$/u)).pipe(
+    Schema.brand('EnrollmentCompanyDic'),
+  ),
+);
+export const EnrollmentCompanyRegistrationSchema = Schema.Struct({
+  dic: Schema.optionalKey(EnrollmentCompanyDicSchema),
+  ico: EnrollmentCompanyIcoSchema,
+  name: Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300)),
+});
+export type EnrollmentCompanyRegistration = typeof EnrollmentCompanyRegistrationSchema.Type;
+
 /** Immutable business contact intent, staged by the governed start Action until Party owns it. */
 export const RetailEnrollmentRegistrationSchema = Schema.Struct({
+  company: Schema.optionalKey(EnrollmentCompanyRegistrationSchema),
   displayName: Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(200)),
   email: Schema.String.check(
     Schema.isTrimmed(),

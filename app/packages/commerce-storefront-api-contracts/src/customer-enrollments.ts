@@ -22,6 +22,24 @@ export const StorefrontCustomerEnrollmentParamsSchema = Schema.Struct({ attemptI
 
 const email = Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(3), Schema.isMaxLength(320));
 
+/** Company details a visitor declares for a B2B registration; IČO and DIČ are validated at the edge and owner. */
+const StorefrontEnrollmentCompanyIcoSchema = Schema.toEncoded(
+  Schema.String.check(Schema.isTrimmed(), Schema.isMaxLength(8), Schema.isPattern(/^\d{8}$/u)).pipe(
+    Schema.brand('StorefrontEnrollmentCompanyIco'),
+  ),
+);
+const StorefrontEnrollmentCompanyDicSchema = Schema.toEncoded(
+  Schema.String.check(Schema.isTrimmed(), Schema.isMaxLength(12), Schema.isPattern(/^CZ\d{8,10}$/u)).pipe(
+    Schema.brand('StorefrontEnrollmentCompanyDic'),
+  ),
+);
+export const StorefrontCustomerEnrollmentCompanySchema = Schema.Struct({
+  dic: Schema.optionalKey(StorefrontEnrollmentCompanyDicSchema),
+  ico: StorefrontEnrollmentCompanyIcoSchema,
+  name: Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300)),
+});
+export type StorefrontCustomerEnrollmentCompany = typeof StorefrontCustomerEnrollmentCompanySchema.Type;
+
 /**
  * What a visitor states to register: a new account's e-mail, password and display name; or, signed in to the Commerce
  * Portal with an account it already holds, that account's e-mail with `journey: EXISTING_ACCOUNT`. An existing account
@@ -29,6 +47,7 @@ const email = Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(3), Sch
  */
 export const StorefrontCustomerEnrollmentStartRequestSchema = Schema.Union([
   Schema.Struct({
+    company: Schema.optionalKey(StorefrontCustomerEnrollmentCompanySchema),
     displayName: Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(200)),
     email,
     journey: Schema.optionalKey(Schema.Literal('RETAIL_SELF_ENROLLMENT')),
