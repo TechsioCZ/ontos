@@ -651,15 +651,30 @@ it.live(
             compatibility: { validate: () => Effect.succeed({ evidence: compatibility, kind: 'USABLE' }) },
           }).interpret,
         );
+        const asked: string[] = [];
         const customerPage = yield* pricedPage(
           yield* withCrypto(
-            inScope(ids, runtime, companyA, (transaction, scope) =>
-              getReadServiceFactory(catalogPagePricesRead)(transaction, scope, compositionRevision).pipe(
+            inScope(ids, runtime, companyA, (transaction, scope) => {
+              const counted: ScopedTransactionExecutor = {
+                ...transaction,
+                invoke: (routine, values) => {
+                  asked.push(routine.name);
+                  return transaction.invoke(routine, values);
+                },
+              };
+              return getReadServiceFactory(catalogPagePricesRead)(counted, scope, compositionRevision).pipe(
                 Effect.flatMap((services) => readCatalogPagePrices(trusted, services, customerVariants)),
-              ),
-            ),
+              );
+            }),
           ),
         );
+        // One statement per question of the page, never one per variant: the group Price, the no-group Price where the
+        // group has none, and the Tiers of what was found.
+        expect(asked.filter((name) => /exact_current_price|quantity_tier/u.test(name))).toEqual([
+          'lookup_exact_current_prices_v1',
+          'lookup_exact_current_prices_v1',
+          'read_current_quantity_tier_sets_v1',
+        ]);
         expect(customerPage.prices.map(answerOf).map(({ kind }) => kind)).toEqual([
           'PRICE_FOUND',
           'NO_APPLICABLE_PRICE',

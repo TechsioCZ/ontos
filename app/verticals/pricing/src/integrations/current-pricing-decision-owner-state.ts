@@ -148,6 +148,7 @@ export const parallelAlternativePreparations = 6;
  */
 export const openAlternativeQueries = <Query, Value, Failure>(
   run: (queries: readonly Query[]) => Effect.Effect<readonly Value[], Failure>,
+  most = parallelAlternativePreparations,
 ) => {
   interface Batch {
     readonly queries: Query[];
@@ -160,7 +161,7 @@ export const openAlternativeQueries = <Query, Value, Failure>(
   };
   return (query: Query): Effect.Effect<Value, Failure> =>
     Effect.uninterruptibleMask((restore) => {
-      if (collecting !== null && collecting.queries.length < parallelAlternativePreparations) {
+      if (collecting !== null && collecting.queries.length < most) {
         const index = collecting.queries.push(query) - 1;
         return restore(Deferred.await(collecting.settled).pipe(Effect.flatMap(answerAt(index))));
       }

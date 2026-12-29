@@ -32,6 +32,7 @@ import type {
 import type { PriceGroupRef } from '@app/price-group-catalog-contracts/resources/price-group';
 import { commercePriceGroupResolutionPortFromEnvironment } from '../integrations/commerce-price-group-resolution.ts';
 import { priceGroupCompatibilityPortFromEnvironment } from '../integrations/price-group-compatibility.ts';
+import { CATALOG_PAGE_ASKERS, catalogPageReadsForScope } from '../persistence/catalog-page-reads.ts';
 import { staffPriceListsForScope } from '../persistence/staff-price-lists.ts';
 import { currencySupportPersistenceForScope } from '../persistence/currency-support-persistence.ts';
 import {
@@ -46,8 +47,6 @@ import type {
   ExactPriceResolutionDependencies,
 } from '../services/exact-price-resolution.service.ts';
 import { makePriceGroupInterpretationService } from '../services/price-group-interpretation.service.ts';
-import { quantityTierPersistenceForScope } from '../services/quantity-tier-persistence.service.ts';
-import { pricePersistenceForScope } from '../services/price-persistence.service.ts';
 import { classifyExactPriceOwnerLookup } from '../services/exact-price-conflict.service.ts';
 import { resolveCurrentSupportedCurrencies } from './current-supported-currencies.read.ts';
 
@@ -110,23 +109,16 @@ const catalogPagePricesServiceForScope: ReadServiceFactory<CatalogPagePricesRead
   if (legalEntityId === undefined) {
     return Effect.fail(legalEntityRequired());
   }
-  return Effect.all(
-    {
-      currencySupport: currencySupportPersistenceForScope(transaction, scope, compositionRevision),
-      price: pricePersistenceForScope(transaction, scope),
-      quantityTiers: quantityTierPersistenceForScope(transaction, scope),
-    },
-    { concurrency: 3 },
-  ).pipe(
-    Effect.map(({ currencySupport, price, quantityTiers }): CatalogPagePricesReadServices => {
+  return currencySupportPersistenceForScope(transaction, scope, compositionRevision).pipe(
+    Effect.map((currencySupport): CatalogPagePricesReadServices => {
       // The page and its exact lookups use one Currency Support proof at the same trusted instant.
       const loadCurrencySupport = oncePerPage(sameCurrencySupportRequest, currencySupport.loadCurrent);
-      const lookupExact = price.exactLookup;
+      const { lookupExact, readCurrentQuantityTierSet } = catalogPageReadsForScope(transaction);
       return {
         legalEntityId,
         loadCurrencySupport,
         lookupExact,
-        readCurrentQuantityTierSet: quantityTiers.readCurrentSet,
+        readCurrentQuantityTierSet,
         resolveExactPrice: makeExactPriceResolutionService({ loadCurrencySupport, lookupExact }).resolve,
         staffLists: staffPriceListsForScope(transaction, scope.tenantId, legalEntityId),
         tenantId: scope.tenantId,
@@ -357,7 +349,8 @@ export const readStaffGroupCatalogPagePrices = Effect.fn('CatalogPagePricesRead.
         ),
       );
     },
-    { concurrency: 1 },
+    // Asked together, so the owner answers the whole page in one statement.
+    { concurrency: CATALOG_PAGE_ASKERS },
   );
   return { _tag: 'CATALOG_PAGE_PRICED' as const, effectiveAt, prices };
 });

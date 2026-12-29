@@ -1,6 +1,6 @@
 import type { readProducts as catalogRead } from "@/ontos/catalog-server";
 import { createOperation } from "@ontos/storefront-runtime";
-import { Layer, ManagedRuntime } from "effect";
+import { Layer, ManagedRuntime, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { projectProducts } from "@/ontos/catalog-projection";
 import { inChannel } from "@/ontos/channel";
@@ -209,6 +209,94 @@ it.each(["failed", "repeated", "missing"])(
     expect(page.products.map((card) => card.priceMinor)).toEqual([121, 121, 121]);
   },
 );
+
+/** One product whose every variant is priced by the ERP, as the detail of a large screw group is. */
+const largeProduct = (count: number) => {
+  const ids = Array.from(
+    { length: count },
+    (_, index) => `${String(index).padStart(8, "0")}${productId.slice(8)}`,
+  );
+  return {
+    ids,
+    page: projectProducts({
+      products: [
+        {
+          catalogProductId: productId,
+          id: "large",
+          slug: "large",
+          variantRecords: ids.map((catalogVariantId) => ({
+            catalogVariantId,
+            grossPriceMinor: 121,
+            id: catalogVariantId,
+            priceMinor: 100,
+          })),
+          variantSummary: { count, minGrossPriceMinor: 121 },
+          vatRate: 21,
+        },
+      ],
+      revision: 1,
+    }),
+  };
+};
+const decodeAsked = Schema.decodeUnknownSync(
+  Schema.Struct({ variants: Schema.Array(Schema.Struct({ variantId: Schema.String })) }),
+);
+const askedVariants = (request: Parameters<typeof portalRequest>) =>
+  decodeAsked(request[3]).variants.map((variant) => variant.variantId);
+const pricedAnswer = (variantIds: readonly string[]) =>
+  Response.json({
+    outcome: "PRICED",
+    prices: variantIds.map((id) => ({ ...groupPrice, netAmount: "0.80", variantId: id })),
+  });
+
+it("asks for the pages of a 350-variant product together, not one after another", async () => {
+  const { ids, page } = largeProduct(350);
+  // No page is answered before all four are asked: a sequential read would never finish.
+  const allAsked = Promise.withResolvers<null>();
+  portalRequest.mockImplementation(async (...request) => {
+    if (portalRequest.mock.calls.length === 4) {
+      allAsked.resolve(null);
+    }
+    await allAsked.promise;
+    return pricedAnswer(askedVariants(request));
+  });
+  const priced = await readPrices(page, true);
+  expect(portalRequest).toHaveBeenCalledTimes(4);
+  expect(portalRequest.mock.calls.flatMap(askedVariants)).toEqual(ids);
+  expect(new Set(priced.products[0]?.detail.variants.map((variant) => variant.priceMinor))).toEqual(
+    new Set([97]),
+  );
+});
+
+it("refuses a charge when an earlier page failed, even if a later page no longer admits the session", async () => {
+  const { ids, page } = largeProduct(350);
+  portalRequest.mockImplementation(async (...request) => {
+    const variants = askedVariants(request);
+    if (variants[0] === ids[100]) {
+      return Response.json({ code: "INTERNAL_ERROR" }, { status: 500 });
+    }
+    return variants[0] === ids[200]
+      ? Response.json({ code: "STOREFRONT_FORBIDDEN" }, { status: 403 })
+      : pricedAnswer(variants);
+  });
+  await expect(readPrices(page, true)).rejects.toThrow("HTTP 500");
+});
+
+it("keeps the pages before a failed one and asks no later round", async () => {
+  const { ids, page } = largeProduct(550);
+  portalRequest.mockImplementation(async (...request) => {
+    const variants = askedVariants(request);
+    return variants[0] === ids[100]
+      ? Response.json({ code: "OWNER_SERVICE_TIMEOUT" }, { status: 504 })
+      : pricedAnswer(variants);
+  });
+  const priced = await readPrices(page, false);
+  expect(portalRequest).toHaveBeenCalledTimes(4);
+  expect(
+    priced.products[0]?.detail.variants.filter((variant) => variant.priceMinor === 97),
+  ).toHaveLength(100);
+  expect(logError).toHaveBeenCalledTimes(1);
+});
 
 describe("customer catalogue price refusals at the charge boundary", () => {
   const expectChargeRefused = async () => {

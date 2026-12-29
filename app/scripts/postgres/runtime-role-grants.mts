@@ -574,6 +574,7 @@ export const PRICING_RUNTIME_ROUTINE_SIGNATURES = [
   'pricing.define_price_v2(uuid,uuid,jsonb)',
   'pricing.lookup_exact_current_price_v1(uuid,uuid,jsonb)',
   'pricing.lookup_exact_current_price_v2(uuid,uuid,jsonb)',
+  'pricing.lookup_exact_current_prices_v1(uuid,uuid,jsonb)',
   'pricing.fee_id_for_identity_v1(uuid,uuid,jsonb)',
   'pricing.fee_identity_json_v1(uuid,uuid,uuid)',
   'pricing.price_identity_hash_v1(jsonb,text,text,text,jsonb,numeric,jsonb)',
@@ -606,6 +607,7 @@ export const PRICING_RUNTIME_ROUTINE_SIGNATURES = [
   'pricing.set_tenant_currency_support_v1(uuid,jsonb)',
   // #797 set authorities and governed owner-result lookup.
   'pricing.read_current_quantity_tier_set_v1(uuid,uuid,jsonb)',
+  'pricing.read_current_quantity_tier_sets_v1(uuid,uuid,jsonb)',
   'pricing.resolve_quantity_tier_set_proof_v1(uuid,uuid,jsonb)',
   'pricing.verify_quantity_tier_set_generation_v1(uuid,uuid,jsonb)',
   'pricing.read_exact_price_candidate_set_v1(uuid,uuid,jsonb)',
