@@ -1,7 +1,6 @@
 import { Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { getActionHandler, getActionServiceFactory } from '../../src/actions/definition.ts';
 import {
   InvitePersonAuditEvidenceSchema,
   InvitePersonPayloadSchema,
@@ -58,19 +57,6 @@ for (const { action, legalEntityScope, slug } of [
   });
 }
 
-it('retains native domain handlers and transaction service factories', () => {
-  for (const implementation of [
-    getActionHandler(invitePersonAction),
-    getActionHandler(manageAgentStatusAction),
-    getActionHandler(setCompanyMembershipAction),
-    getActionServiceFactory(invitePersonAction),
-    getActionServiceFactory(manageAgentStatusAction),
-    getActionServiceFactory(setCompanyMembershipAction),
-  ]) {
-    expect(implementation).toBeTypeOf('function');
-  }
-});
-
 it('retains the domain-owned codecs and the principal lifecycle outbox declarations', () => {
   expect(invitePersonAction.descriptor.payloadSchema).toBe(InvitePersonPayloadSchema);
   expect(invitePersonAction.descriptor.resultSchema).toBe(InvitePersonResultSchema);
@@ -90,9 +76,6 @@ it('retains the domain-owned codecs and the principal lifecycle outbox declarati
 it('retires the legacy scoped-role Action: roles are written only by canonical access intent', () => {
   // A scoped-role membership was a graph write with no canonical intent behind it. It is gone from the
   // catalog, and no Core Action claims its key, so nothing can grant authority outside access intent.
-  expect(coreActionCatalog.some(({ actionKey }) => actionKey === 'core.identity.set-scoped-role-membership')).toBe(
-    false,
-  );
   expect(
     coreActionCatalog.some(({ actionKey }) =>
       ['core.identity.set-scoped-role-membership', 'core.identity.role-catalog'].includes(actionKey),

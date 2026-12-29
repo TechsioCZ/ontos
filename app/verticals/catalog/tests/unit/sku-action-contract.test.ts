@@ -7,7 +7,6 @@ import {
   getActionServiceFactory,
 } from '../../../../packages/core-runtime/src/actions/definition.ts';
 
-import { catalogAuthorityBundles, catalogPublicOperationContracts } from '../../shared/api.ts';
 import { AssignSkuPayloadSchema } from '../../shared/actions/assign-sku.ts';
 import { RenameSkuPayloadSchema } from '../../shared/actions/rename-sku.ts';
 import { CorrectSkuPayloadSchema } from '../../shared/actions/correct-sku.ts';
@@ -66,19 +65,6 @@ describe('governed SKU Action contracts', () => {
     expect(assignSkuAction.descriptor.actionKey).toBe('commerce.catalog.assign-sku');
     expect(renameSkuAction.descriptor.actionKey).toBe('commerce.catalog.rename-sku');
     expect(correctSkuAction.descriptor.actionKey).toBe('commerce.catalog.correct-sku');
-    expect(correctSkuAction.descriptor.actionKey).not.toBe(assignSkuAction.descriptor.actionKey);
-    expect(correctSkuAction.descriptor.actionKey).not.toBe(renameSkuAction.descriptor.actionKey);
-    expect(catalogPublicOperationContracts['commerce.catalog.correct-sku']).toMatchObject({
-      accessKind: 'action',
-      permission: 'commerce.catalog.correct-sku',
-      scope: 'tenant',
-    });
-    const grantsWithoutCorrection = new Set<string>(
-      catalogAuthorityBundles.PRODUCT_EDITOR.filter((permission) => permission !== 'commerce.catalog.correct-sku'),
-    );
-    expect(grantsWithoutCorrection.has('commerce.catalog.assign-sku')).toBe(true);
-    expect(grantsWithoutCorrection.has('commerce.catalog.rename-sku')).toBe(true);
-    expect(grantsWithoutCorrection.has('commerce.catalog.correct-sku')).toBe(false);
   });
 
   it.effect('captures each decoded SKU success under its exact Action identity', () =>

@@ -1077,6 +1077,7 @@ it('shows automatic Full access separately from selectable roles', () => {
     },
   ]);
 
+  expect(screen.getByText(`${key('automaticRoles')}Plný přístup`)).toBeTruthy();
   expect(screen.queryByRole('checkbox', { name: 'Plný přístup' })).toBeNull();
   expect(screen.getByRole('checkbox', { name: 'Readers' })).toBeTruthy();
 });
@@ -1095,6 +1096,7 @@ it('names the next access release step for Full access the release step has not 
     },
   ]);
 
+  expect(screen.getByText(`${key('automaticRolesPending')}Plný přístup`)).toBeTruthy();
   expect(screen.queryByRole('checkbox', { name: 'Plný přístup' })).toBeNull();
   expect(screen.getByRole('checkbox', { name: 'Readers' })).toBeTruthy();
 });
@@ -1114,6 +1116,7 @@ const followed: ChangeItemView = {
 it('shows an item only Full access receives as applied, with nothing to decide', () => {
   show([followed]);
 
+  expect(screen.getByText(key('appliedByRelease'))).toBeTruthy();
   expect(document.querySelector(changeControls.previewDecline)).toBeNull();
   expect(document.querySelector(changeControls.previewAdopt)).toBeNull();
   expect(screen.queryByRole('checkbox')).toBeNull();
@@ -1128,6 +1131,8 @@ it('excludes a batch-eligible item only Full access receives from batch selectio
 it('keeps an item waiting for the access release step pending, still with nothing to decide', () => {
   show([{ ...followed, automaticPendingRoleIds: ['role-full'], automaticRoleIds: [] }]);
 
+  expect(screen.getByText(key('status.pending'))).toBeTruthy();
+  expect(document.querySelector(changeControls.previewAdopt)).toBeNull();
   expect(document.querySelector(changeControls.previewDecline)).toBeNull();
 });
 
@@ -1556,7 +1561,7 @@ const denyStorage = () => {
 /** The facts name the suggested Role; a refused read empties the list, so only the panel could show them. */
 const suggestedRoleFacts = () => screen.queryAllByText('Readers', { selector: 'dd' });
 
-it.effect('restores an unconfirmed decision after a reload and sends the identical request again', () => {
+it.effect('restores an unconfirmed decision only for its tenant and principal and resends it unchanged', () => {
   const bff = droppedReply();
   const decisions = () => bff.requests.filter(({ endpoint }) => endpoint === 'decideAccessChanges');
   return Effect.gen(function* recoverAfterReload() {
@@ -1568,6 +1573,14 @@ it.effect('restores an unconfirmed decision after a reload and sends the identic
     expect(globalThis.sessionStorage).toHaveLength(1);
     expect(globalThis.sessionStorage.getItem(globalThis.sessionStorage.key(0) ?? '')).not.toContain('Readers');
     cleanup();
+    for (const other of [
+      scopeOf({ ...owner, tenantId: '20000000-0000-4000-8000-000000000003' }),
+      scopeOf({ ...owner, principalId: '20000000-0000-4000-8000-000000000004' }),
+    ]) {
+      show(wireItems(), liveChangesClient, true, other);
+      expect(resendButton()).toBeNull();
+      cleanup();
+    }
     show(wireItems(), liveChangesClient);
     yield* Effect.promise(() => screen.findByText(keptAdoption));
     expect(changeAction('discardDecision')).toBeTruthy();
@@ -1576,6 +1589,7 @@ it.effect('restores an unconfirmed decision after a reload and sends the identic
     yield* press('resendDecision');
     yield* Effect.promise(() => screen.findByText(WIRE.decision));
     expect(decisions()).toHaveLength(2);
+    expect(decisions()[0]?.idempotencyKey).toBeTruthy();
     expect(decisions()[1]?.body).toEqual(decisions()[0]?.body);
     expect(decisions()[1]?.idempotencyKey).toBe(decisions()[0]?.idempotencyKey);
     expect(resendButton()).toBeNull();
@@ -1597,6 +1611,8 @@ it.effect('replays a decline, which carries no preview token, unchanged after a 
     yield* Effect.promise(() => screen.findByText(`${key('keptRequest.decline')}${routine.capabilityKey}`));
     yield* press('resendDecision');
     yield* Effect.promise(() => screen.findByText(WIRE.decision));
+    expect(decisions()).toHaveLength(2);
+    expect(decisions()[0]?.idempotencyKey).toBeTruthy();
     expect(decisions()[1]?.body).toEqual(decisions()[0]?.body);
     expect(decisions()[1]?.idempotencyKey).toBe(decisions()[0]?.idempotencyKey);
   });
@@ -1643,27 +1659,6 @@ it.effect('keeps a decision that was still in flight when the page was left', ()
     show(wireItems(), liveChangesClient);
     yield* Effect.promise(() => screen.findByText(keptAdoption));
     expect(resendButton()).toBeTruthy();
-  });
-});
-
-it.effect('never shows a kept decision to another tenant or principal', () => {
-  const bff = droppedReply();
-  return Effect.gen(function* isolateScopes() {
-    yield* Layer.build(bff.browser);
-    show(wireItems(), liveChangesClient);
-    yield* sendAdoption();
-    yield* Effect.promise(() => waitFor(() => changeAction('resendDecision')));
-    cleanup();
-    for (const other of [
-      scopeOf({ ...owner, tenantId: '20000000-0000-4000-8000-000000000003' }),
-      scopeOf({ ...owner, principalId: '20000000-0000-4000-8000-000000000004' }),
-    ]) {
-      show(wireItems(), liveChangesClient, true, other);
-      expect(resendButton()).toBeNull();
-      cleanup();
-    }
-    show(wireItems(), liveChangesClient);
-    yield* Effect.promise(() => waitFor(() => changeAction('resendDecision')));
   });
 });
 

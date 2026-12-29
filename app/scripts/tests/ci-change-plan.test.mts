@@ -379,16 +379,20 @@ it('gives each matrix job only its own rows and plans a job without rows as skip
     'workspace-unit',
     'workspace-unit-artifacts',
   ]);
-  // A sharded single-package row whose package is affected runs exactly as planned.
+  // A Shell-only change must not pull the other owners from its shared runner into a narrowed run.
   const shell = planCiChecks({
     applyAffected: true,
     changedPaths: ['app/apps/shell-super-app/src/service.ts'],
     packages,
     templates,
   });
-  expect(shell.unit.filter(({ name }) => name.startsWith('Unit Tests (Shell')).map(({ name }) => name)).toEqual(
-    templates.unit.filter(({ name }) => name.startsWith('Unit Tests (Shell')).map(({ name }) => name),
+  const selected = shell.jobs.unitArtifacts.flatMap(({ commands }) =>
+    commands
+      .split('\n')
+      .filter((line) => line.includes(' run test:unit '))
+      .flatMap((line) => matchingPackages(line, workspacePackages)),
   );
+  expect(selected.map(({ directory }) => directory)).toEqual([SHELL_DIRECTORY]);
 });
 
 it('keeps affected selection in shadow mode until explicitly enabled', () => {
@@ -994,56 +998,50 @@ it('keeps every unit and integration template resolvable so one glob cannot disa
   }
 });
 
-const WEIGHTED_SHARD_LINE =
-  /^pnpm --filter \.\/[a-z0-9/-]+ exec bash \S*rstest-weighted-shard\.sh"? (?<index>\d+)\/(?<count>\d+) (?<project>[a-z-]+)(?:\s|$)/u;
 const RECURSIVE_SCRIPT_LINE = / run (?<script>test(?::unit|:component)?)(?:\s|$)/u;
 
 // Demo carries many verticals the engineered line does not have: a matrix that names packages one by one would
 // silently skip a new one, so the catch-all rows must keep every suite in exactly one place.
 it('runs every unit, component or whole suite of every workspace package exactly once across test-running rows', () => {
-  const recursive: string[] = [];
-  const weighted = new Map<string, { readonly count: string; readonly indices: string[] }>();
+  const members: typeof workspacePackages = [
+    ...workspacePackages,
+    {
+      dependencies: [],
+      directory: 'packages/new-package',
+      name: '@app/new-package',
+      scripts: { 'test:component': 'rstest --project component', 'test:unit': 'rstest --project unit' },
+    },
+  ];
+  const manifests = new Map(members.map(({ directory, scripts }) => [directory, scripts]));
+  const runs: string[] = [];
   const testCommands = [
     ...templates.unit.flatMap(({ commands }) => commands.split('\n').filter(Boolean)),
     ...templates.source.flatMap(({ commands }) =>
-      commands.split('\n').filter((line) => RECURSIVE_SCRIPT_LINE.test(line) || WEIGHTED_SHARD_LINE.test(line)),
+      commands.split('\n').filter((line) => RECURSIVE_SCRIPT_LINE.test(line)),
     ),
   ];
   for (const line of testCommands) {
-    const shard = WEIGHTED_SHARD_LINE.exec(line)?.groups;
     const script = RECURSIVE_SCRIPT_LINE.exec(line)?.groups?.['script'];
-    const directories = matchingPackages(line, workspacePackages).map(({ directory }) => directory);
-    expect(shard !== undefined || script !== undefined).toBe(true);
-    for (const directory of directories) {
-      if (shard === undefined) {
-        recursive.push(`${directory} ${script ?? ''}`);
+    if (script === undefined) {
+      expect.unreachable(`Unaccounted test command: ${line}`);
+    }
+    for (const { directory } of matchingPackages(line, members)) {
+      if (manifests.get(directory)?.[script] === undefined) {
+        expect(line, directory).toContain('--if-present');
       } else {
-        const key = `${directory} test:${shard['project'] ?? ''}`;
-        const family = weighted.get(key) ?? { count: shard['count'] ?? '', indices: [] };
-        expect(family.count).toBe(shard['count']);
-        family.indices.push(shard['index'] ?? '');
-        weighted.set(key, family);
+        runs.push(`${directory} ${script}`);
       }
     }
   }
-  // A weighted family runs each of its shards exactly once, and together they run the whole project.
-  for (const { count, indices } of weighted.values()) {
-    expect(indices.toSorted()).toEqual(Array.from({ length: Number(count) }, (_, index) => String(index + 1)));
-  }
-  const runs = [...recursive, ...weighted.keys()];
-  expect(new Set(runs).size).toBe(runs.length);
-  const required = workspacePackages.flatMap(({ directory, scripts }) =>
-    ['test:unit', 'test:component']
-      .filter((script) => scripts[script] !== undefined)
-      .map((script) => `${directory} ${script}`),
-  );
-  const fullSuites = workspacePackages
-    .filter(
-      ({ scripts }) =>
-        scripts['test'] !== undefined && scripts['test:unit'] === undefined && scripts['test:component'] === undefined,
-    )
-    .map(({ directory }) => `${directory} test`);
-  expect([...required, ...fullSuites].filter((run) => !runs.includes(run))).toEqual([]);
+  const required = members.flatMap(({ directory, scripts }) => {
+    const split = ['test:unit', 'test:component'].filter((script) => scripts[script] !== undefined);
+    if (split.length === 0 && scripts['test'] !== undefined) {
+      return [`${directory} test`];
+    }
+    return split.map((script) => `${directory} ${script}`);
+  });
+  // Exact equality rejects duplicates, omissions and whole-suite runs on top of split suites.
+  expect(runs.toSorted()).toEqual(required.toSorted());
 });
 
 it('runs the integration suite of every workspace package that declares one in some integration row', () => {

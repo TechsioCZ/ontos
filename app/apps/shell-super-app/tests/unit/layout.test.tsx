@@ -163,30 +163,13 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it.effect('renders a page without a session in the light Business theme', () =>
-  Effect.gen(function* businessTheme() {
-    yield* renderLayout();
-    yield* Effect.promise(() => screen.findByRole('main'));
-
-    expect(yield* documentTheme()).toBe('business');
-  }),
-);
-
-it.effect('leaves route content free of global user-perceivable UI', () =>
-  Effect.gen(function* routeContentOnly() {
-    yield* renderLayout();
-
+it.effect('shows only the current route in the light Business theme and identifies the Shell release', () =>
+  Effect.gen(function* anonymousLayout() {
+    const { container } = yield* renderLayout();
     expect((yield* Effect.promise(() => screen.findByRole('main'))).textContent).toBe('Current route');
     expect(screen.queryByRole('region')).toBeNull();
     expect(perceivableBodyText()).toBe('Current route');
-  }),
-);
-
-it.effect('marks every server-rendered Shell route with its UI release marker', () =>
-  Effect.gen(function* releaseMarker() {
-    const { container } = yield* renderLayout();
-    yield* Effect.promise(() => screen.findByRole('main'));
-
+    expect(yield* documentTheme()).toBe('business');
     const root = container.querySelector<HTMLElement>('[data-app-id="shell-super-app"]');
     expect(root?.dataset['buildMarker']).toBe(ultramodernUiMarker.build);
   }),

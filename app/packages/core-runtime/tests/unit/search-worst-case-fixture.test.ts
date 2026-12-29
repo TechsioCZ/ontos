@@ -15,12 +15,13 @@ import {
 } from '../../src/search/foundation/contracts.ts';
 import {
   CoreSearchStructuredDocumentSchema,
-  CoreSearchStructuredFacetValueSchema,
   coreSearchStableJson,
   coreSearchStructuredDocumentViolation,
-  isCoreSearchPostgresText,
 } from '../../src/search/structured/contracts.ts';
-import type { CoreSearchStructuredDocument } from '../../src/search/structured/contracts.ts';
+import type {
+  CoreSearchStructuredDocument,
+  CoreSearchStructuredOccurrence,
+} from '../../src/search/structured/contracts.ts';
 import type { LexemePosition, TsQueryNode } from '../../src/search/structured/model.ts';
 import { evaluateTsQuery } from '../../src/search/structured/tsquery.ts';
 import {
@@ -61,7 +62,7 @@ import {
   searchWorstCaseStaffColumns,
   searchWorstCaseStaffVisibility,
 } from '../support/search-worst-case-fixture.ts';
-import type { SearchWorstCaseProduct } from '../support/search-worst-case-fixture.ts';
+import type { SearchWorstCaseLocale, SearchWorstCaseProduct } from '../support/search-worst-case-fixture.ts';
 
 const [ANTI_CORRELATED, ALL_NONUNIFORM] = SEARCH_WORST_CASE_HEAVY_KINDS;
 const CZECH = 'cs';
@@ -113,17 +114,17 @@ const valuesOf = (product: SearchWorstCaseProduct, facet: string) =>
 const trimmedWithoutNul = (text: string): boolean =>
   text.length > 0 && text === text.trim() && !text.includes('\u0000');
 
-/** Complete Core legality of one document: decode, the profile's cross-item rules, values and texts. */
-const expectLegalCoreInput = (product: SearchWorstCaseProduct) => {
-  for (const locale of SEARCH_WORST_CASE_LOCALES) {
-    const document = searchWorstCaseDocument(corpus, product, locale);
-    expect(refusedAt(document)).toEqual([]);
-    expect(coreSearchStructuredDocumentViolation(document, searchWorstCaseProfile(locale))).toBeUndefined();
-    const facets = [...document.facets, ...document.members.flatMap((member) => member.facets)];
-    expect(facets.flatMap(({ values }) => values).every(Schema.is(CoreSearchStructuredFacetValueSchema))).toBe(true);
-    const texts = [...document.fields, ...document.members.flatMap(({ fields }) => fields)].map(({ text }) => text);
-    expect(texts.every((text) => isCoreSearchPostgresText(text) && trimmedWithoutNul(text))).toBe(true);
+/** The document decoder checks every facet value and PostgreSQL text; the fixture also requires trimmed labels. */
+const legalDocument = (product: SearchWorstCaseProduct, locale: SearchWorstCaseLocale) => {
+  const document = searchWorstCaseDocument(corpus, product, locale);
+  expect(refusedAt(document)).toEqual([]);
+  expect(coreSearchStructuredDocumentViolation(document, searchWorstCaseProfile(locale))).toBeUndefined();
+  for (const { fields } of [document, ...document.members]) {
+    if (!fields.every(({ text }) => trimmedWithoutNul(text))) {
+      expect.unreachable('Expected non-empty, trimmed document text');
+    }
   }
+  return document;
 };
 
 it('the corpus is deterministic with unique product IDs and one late sentinel', () => {
@@ -133,53 +134,25 @@ it('the corpus is deterministic with unique product IDs and one late sentinel', 
   expect(sentinels).toEqual([lastLight]);
 });
 
-it('heavy Products sit exactly on Core member and code bounds and exceed every singleton cap', () => {
-  for (const product of heavy) {
-    const document = searchWorstCaseDocument(corpus, product, CZECH);
-    expect(document.members).toHaveLength(SEARCH_WORST_CASE_MEMBERS);
-    expect(document.codes).toHaveLength(SEARCH_WORST_CASE_CODES);
-    const member = present(document.members[0]);
-    expect(member.fields.length).toBeGreaterThan(8);
-    expect(Math.max(...member.facets.map(({ values }) => values.length))).toBeGreaterThan(64);
-    expect(longest(member.fields.map(({ text }) => text))).toBeGreaterThan(1000);
+it('accepts the deep category closure with more than 64 fields and facet values', () => {
+  for (const locale of SEARCH_WORST_CASE_LOCALES) {
+    const document = legalDocument(antiCorrelated, locale);
+    expect(document.fields.length).toBeGreaterThan(64);
+    expect(Math.max(...document.facets.map(({ values }) => values.length))).toBeGreaterThan(64);
   }
-  const document = searchWorstCaseDocument(corpus, antiCorrelated, 'en');
-  expect(document.fields.length).toBeGreaterThan(64);
-  expect(Math.max(...document.facets.map(({ values }) => values.length))).toBeGreaterThan(64);
 });
 
-it('every item is legal Core input and the documents meet the Core cross-item rules', () => {
-  expectLegalCoreInput(nonuniform);
-  expectLegalCoreInput(lastLight);
-});
-
-/* One label field per closure category is the legal worst case (P-3). */
-it('the anti-correlated heavy Product with its deep category closure is legal Core input', () => {
-  expectLegalCoreInput(antiCorrelated);
-});
-
-it('one past either Core bound is refused at that bound while the bound itself is accepted', () => {
+it('refuses one past either Core bound at the offending field', () => {
   const beyond = searchWorstCaseBeyondBounds(nonuniform);
   expect(beyond.members.members).toHaveLength(SEARCH_WORST_CASE_MEMBERS + 1);
   expect(codesOf(beyond.members)).toHaveLength(SEARCH_WORST_CASE_CODES);
   expect(beyond.codes.members).toHaveLength(SEARCH_WORST_CASE_MEMBERS);
   expect(codesOf(beyond.codes)).toHaveLength(SEARCH_WORST_CASE_CODES + 1);
-  expect(refusedAt(searchWorstCaseDocument(corpus, nonuniform, CZECH))).toEqual([]);
   expect(refusedAt(searchWorstCaseDocument(corpus, beyond.members, CZECH))).toEqual(['members']);
   expect(refusedAt(searchWorstCaseDocument(corpus, beyond.codes, CZECH))).toEqual(['codes']);
 });
 
-it('every field and code is one sourced occurrence with the owner grants', () => {
-  for (const product of heavy) {
-    const document = searchWorstCaseDocument(corpus, product, CZECH);
-    const occurrences = coreSearchDocumentOccurrences(document, searchWorstCaseProfile(CZECH));
-    const inherited = occurrences.filter(
-      ({ fact }) => fact === searchWorstCaseFact.product(product.resourceId, SEARCH_WORST_CASE_PRODUCT_ATTRIBUTE_ROLE),
-    );
-    expect(inherited.map(({ members }) => members)).toEqual([{ from: 0, to: SEARCH_WORST_CASE_MEMBERS - 1 }]);
-  }
-  const document = searchWorstCaseDocument(corpus, nonuniform, CZECH);
-  const occurrences = coreSearchDocumentOccurrences(document, searchWorstCaseProfile(CZECH));
+const expectOwnerGrants = (occurrences: readonly CoreSearchStructuredOccurrence[]) => {
   const codes = occurrences.filter(({ target }) => target.kind === 'code');
   expect(codes).toHaveLength(SEARCH_WORST_CASE_CODES);
   const [currentSku, historicalSku, variantGtin, packageGtin] = present(nonuniform.members[0]).codes;
@@ -211,7 +184,7 @@ it('every field and code is one sourced occurrence with the owner grants', () =>
     locale: CZECH,
     members: { from: 0, to: SEARCH_WORST_CASE_MEMBERS - 1 },
   });
-});
+};
 
 const compatibilityFields = (member: CoreSearchStructuredDocument['members'][number]) =>
   member.fields.filter(({ role }) => role === SEARCH_WORST_CASE_COMPATIBILITY_ROLE);
@@ -231,56 +204,57 @@ const phraseOf = (first: string, second: string): TsQueryNode => ({
   kind: 'phrase',
 });
 
-it('every compatibility label is one sourced member value of its own, never a joined text', () => {
+const expectCompatibilityOccurrences = (
+  all: readonly CoreSearchStructuredOccurrence[],
+  locale: SearchWorstCaseLocale,
+) => {
   const member = present(nonuniform.members[0]);
-  expect(member.compatibility).toHaveLength(SEARCH_WORST_CASE_WIDE_FACET_VALUES);
-  for (const locale of SEARCH_WORST_CASE_LOCALES) {
-    const document = searchWorstCaseDocument(corpus, nonuniform, locale);
-    const heavyMember = present(document.members[0]);
-    const labels = compatibilityFields(heavyMember);
-    expect(labels.map(({ text }) => text)).toEqual(member.compatibility);
-    const compatibility = present(heavyMember.facets.find(({ facet }) => facet === 'compatibility'));
-    expect(compatibility.values.map((value) => (value.kind === 'term' ? value.value : undefined))).toEqual(
-      member.compatibility,
-    );
-    const occurrences = coreSearchDocumentOccurrences(document, searchWorstCaseProfile(locale)).filter(
-      ({ members, target }) =>
-        target.kind === 'field' &&
-        target.level === 'member' &&
-        target.role === SEARCH_WORST_CASE_COMPATIBILITY_ROLE &&
-        members.from === 0,
-    );
-    expect(
-      occurrences.map(({ fact, grants, locale: factLocale, members, revision, target }) => ({
-        fact,
-        grants,
-        locale: factLocale,
-        members,
-        revision,
-        slot: target.kind === 'field' ? target.value : undefined,
-      })),
-    ).toEqual(
-      member.compatibility.map((value, slot) => ({
-        fact: searchWorstCaseFact.controlled(value),
-        grants: { display: true, match: true },
-        locale,
-        members: { from: 0, to: 0 },
-        revision: '1',
-        slot,
-      })),
-    );
-    const vector = vectorOf(heavyMember.fields);
-    const pairs = member.compatibility.slice(1).map((next, index) => [present(member.compatibility[index]), next]);
-    expect(pairs).toHaveLength(SEARCH_WORST_CASE_WIDE_FACET_VALUES - 1);
-    expect(pairs.some(([end, start]) => evaluateTsQuery(phraseOf(present(end), present(start)), vector))).toBe(false);
-    /* The control: one joined text would let the end of one label and the start of the next match as a phrase. */
-    const joined = vectorOf([{ role: SEARCH_WORST_CASE_COMPATIBILITY_ROLE, text: member.compatibility.join(' ') }]);
-    expect(pairs.every(([end, start]) => evaluateTsQuery(phraseOf(present(end), present(start)), joined))).toBe(true);
-  }
-  const lightMember = present(searchWorstCaseDocument(corpus, lastLight, CZECH).members[0]);
-  expect(compatibilityFields(lightMember).map(({ source, text }) => [source?.fact, text])).toEqual(
-    present(lastLight.members[0]).compatibility.map((value) => [searchWorstCaseFact.controlled(value), value]),
+  const occurrences = all.filter(
+    ({ members, target }) =>
+      target.kind === 'field' &&
+      target.level === 'member' &&
+      target.role === SEARCH_WORST_CASE_COMPATIBILITY_ROLE &&
+      members.from === 0,
   );
+  expect(
+    occurrences.map(({ fact, grants, locale: factLocale, members, revision, target }) => ({
+      fact,
+      grants,
+      locale: factLocale,
+      members,
+      revision,
+      slot: target.kind === 'field' ? target.value : undefined,
+    })),
+  ).toEqual(
+    member.compatibility.map((value, slot) => ({
+      fact: searchWorstCaseFact.controlled(value),
+      grants: { display: true, match: true },
+      locale,
+      members: { from: 0, to: 0 },
+      revision: '1',
+      slot,
+    })),
+  );
+};
+
+it('indexes each heavy Product at both Core bounds with the owner grants and a single inherited occurrence', () => {
+  for (const product of heavy) {
+    const document = searchWorstCaseDocument(corpus, product, CZECH);
+    expect(document.members).toHaveLength(SEARCH_WORST_CASE_MEMBERS);
+    expect(document.codes).toHaveLength(SEARCH_WORST_CASE_CODES);
+    const member = present(document.members[0]);
+    expect(member.fields.length).toBeGreaterThan(8);
+    expect(Math.max(...member.facets.map(({ values }) => values.length))).toBeGreaterThan(64);
+    expect(longest(member.fields.map(({ text }) => text))).toBeGreaterThan(1000);
+    const occurrences = coreSearchDocumentOccurrences(document, searchWorstCaseProfile(CZECH));
+    const fact = searchWorstCaseFact.product(product.resourceId, SEARCH_WORST_CASE_PRODUCT_ATTRIBUTE_ROLE);
+    const inherited = occurrences.filter((occurrence) => occurrence.fact === fact);
+    expect(inherited.map(({ members }) => members)).toEqual([{ from: 0, to: SEARCH_WORST_CASE_MEMBERS - 1 }]);
+    if (product === nonuniform) {
+      expectOwnerGrants(occurrences);
+      expectCompatibilityOccurrences(occurrences, CZECH);
+    }
+  }
 });
 
 const termsOf = (member: CoreSearchStructuredDocument['members'][number], facet: string) =>
@@ -299,23 +273,36 @@ it('an empty, a single and 80 compatibility values each yield exactly their own 
   const bare: SearchWorstCaseProduct = { ...nonuniform, members: [{ ...wide, compatibility: [] }, ...rest] };
   const [genuine] = wide.compatibility;
   const probe = phraseOfText(present(genuine));
-  expectLegalCoreInput(bare);
+  expect(wide.compatibility).toHaveLength(SEARCH_WORST_CASE_WIDE_FACET_VALUES);
+  const pairs = wide.compatibility.slice(1).map((next, index) => phraseOf(present(wide.compatibility[index]), next));
+  // Control: joining the values into one field would admit every cross-label phrase.
+  const joined = vectorOf([{ role: SEARCH_WORST_CASE_COMPATIBILITY_ROLE, text: wide.compatibility.join(' ') }]);
+  expect(pairs.every((phrase) => evaluateTsQuery(phrase, joined))).toBe(true);
+  const single = present(lastLight.members[0]);
+  expect(single.compatibility).toHaveLength(1);
   for (const locale of SEARCH_WORST_CASE_LOCALES) {
-    const empty = present(searchWorstCaseDocument(corpus, bare, locale).members[0]);
+    const empty = present(legalDocument(bare, locale).members[0]);
     expect(compatibilityFields(empty)).toEqual([]);
     expect(empty.facets.map(({ facet }) => facet)).not.toContain('compatibility');
     expect(evaluateTsQuery(probe, vectorOf(empty.fields))).toBe(false);
     /* The axes, the width and every actual label field stay. */
-    const full = present(searchWorstCaseDocument(corpus, nonuniform, locale).members[0]);
+    const document = legalDocument(nonuniform, locale);
+    if (locale !== CZECH) {
+      expectCompatibilityOccurrences(coreSearchDocumentOccurrences(document, searchWorstCaseProfile(locale)), locale);
+    }
+    const full = present(document.members[0]);
+    expect(compatibilityFields(full).map(({ text }) => text)).toEqual(wide.compatibility);
     expect(empty.facets).toEqual(full.facets.filter(({ facet }) => facet !== 'compatibility'));
     expect(empty.fields).toEqual(full.fields.filter(({ role }) => role !== SEARCH_WORST_CASE_COMPATIBILITY_ROLE));
-    expect(evaluateTsQuery(probe, vectorOf(full.fields))).toBe(true);
+    const vector = vectorOf(full.fields);
+    expect(evaluateTsQuery(probe, vector)).toBe(true);
+    expect(pairs.some((phrase) => evaluateTsQuery(phrase, vector))).toBe(false);
     expect(termsOf(full, 'compatibility')).toEqual(wide.compatibility);
-    const single = present(lastLight.members[0]);
-    const singleMember = present(searchWorstCaseDocument(corpus, lastLight, locale).members[0]);
-    expect(single.compatibility).toHaveLength(1);
+    const singleMember = present(legalDocument(lastLight, locale).members[0]);
     expect(termsOf(singleMember, 'compatibility')).toEqual(single.compatibility);
-    expect(compatibilityFields(singleMember).map(({ text }) => text)).toEqual(single.compatibility);
+    expect(compatibilityFields(singleMember).map(({ source, text }) => [source?.fact, text])).toEqual(
+      single.compatibility.map((value) => [searchWorstCaseFact.controlled(value), value]),
+    );
   }
 });
 

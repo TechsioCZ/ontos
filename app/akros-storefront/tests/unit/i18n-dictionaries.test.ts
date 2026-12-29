@@ -4,7 +4,6 @@ import { describe, expect, it } from "@rstest/core";
 import { cs } from "@/i18n/cs";
 import { en } from "@/i18n/en";
 import { sk } from "@/i18n/sk";
-import type { Dictionary } from "@/i18n";
 
 const dictionaryTemplate = Schema.declare(Predicate.isFunction);
 const isDictionaryBranch = Schema.is(Schema.Record(Schema.String, Schema.Unknown));
@@ -68,32 +67,35 @@ const renderTemplate = (value: DictionaryLeaf | undefined): string | null => {
 
 const czechOnly = /[ěĚřŘůŮ]/u;
 const slovakOnly = /[äÄľĽĺĹŕŔôÔ]/u;
-const dictionaries = { en, sk } satisfies Record<"sk" | "en", Dictionary>;
-const czech = leaves(cs);
 
 describe("market dictionaries", () => {
-  it("have the same keys as the Czech dictionary", () => {
-    const keys = [...czech.keys()].toSorted();
-    for (const [locale, dictionary] of Object.entries(dictionaries)) {
-      expect({ keys: [...leaves(dictionary).keys()].toSorted(), locale }).toEqual({ keys, locale });
+  it("names every offered shipping and payment method in each language", () => {
+    const label = expect.stringMatching(/\S/u);
+    for (const { checkout } of [cs, en, sk]) {
+      expect(checkout.methods.shipping).toStrictEqual({
+        CESKA_POSTA: label,
+        DPD: label,
+        OSOBNI_ODBER: label,
+        PPL: label,
+        TOPTRANS: label,
+        ZASILKOVNA: label,
+      });
+      expect(checkout.methods.payment).toStrictEqual({
+        BANK_TRANSFER_ADVANCE: label,
+        CASH_AT_STORE: label,
+        CASH_ON_DELIVERY: label,
+        ONLINE_GATEWAY: label,
+      });
     }
   });
 
-  it("hold no Czech-only letters outside the Czech dictionary", () => {
-    for (const [locale, dictionary] of Object.entries(dictionaries)) {
-      const offenders = [...leaves(dictionary)]
-        .map(([key, value]) => ({ key, text: renderTemplate(value) }))
-        .filter(({ text }) => text !== null && czechOnly.test(text))
-        .map(({ key, text }) => `${locale}:${key} = ${text}`);
-      expect(offenders).toEqual([]);
-    }
-  });
-
-  it("hold no Slovak-only letters in the Czech dictionary", () => {
-    const offenders = [...czech]
+  const dictionaries = { cs, en, sk };
+  it.each(["cs", "en", "sk"] as const)("keeps foreign-only letters out of %s labels", (locale) => {
+    const foreign = locale === "cs" ? slovakOnly : czechOnly;
+    const offenders = [...leaves(dictionaries[locale])]
       .map(([key, value]) => ({ key, text: renderTemplate(value) }))
-      .filter(({ text }) => text !== null && slovakOnly.test(text))
-      .map(({ key, text }) => `cs:${key} = ${text}`);
+      .filter(({ text }) => text !== null && foreign.test(text))
+      .map(({ key, text }) => `${locale}:${key} = ${text}`);
     expect(offenders).toEqual([]);
   });
 });

@@ -145,18 +145,6 @@ afterEach(() => {
   return browserRuntime.runPromise(staffRoutePreloads.awaitIdle);
 });
 
-it.live('rendering staff links prepares nothing; only intent prepares a destination', () =>
-  Effect.gen(function* renderedLinksIdle() {
-    const { prepared, router } = yield* mountLinks(<StaffLinks />);
-    yield* Effect.promise(() => router.load());
-    yield* staffRoutePreloads.awaitIdle;
-    expect(prepared).toEqual([]);
-    fireEvent.mouseEnter(screen.getByRole('link', { name: 'Operations' }));
-    yield* staffRoutePreloads.awaitIdle;
-    expect(prepared).toEqual([{ hash: '', search: {}, to: '/en/operations' }]);
-  }),
-);
-
 it.live('never cancels started intent work on leave', () =>
   Effect.gen(function* leaveKeepsWork() {
     const release = yield* Deferred.make<boolean>();
@@ -180,9 +168,9 @@ it.live('never cancels started intent work on leave', () =>
   }),
 );
 
-it.live('a menu of many links sends nothing until one is pointed at', () =>
+it.live('loading a menu prepares nothing until a link receives focus', () =>
   Effect.gen(function* manyLinks() {
-    const { prepared, starts } = yield* mountLinks(
+    const { prepared, router, starts } = yield* mountLinks(
       <StaffRoutePreloadContext value={{ enabled: true, generation: 0 }}>
         {['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'].map((key) => (
           <ShellRouteLink key={key} to={`/${key}`}>
@@ -191,23 +179,23 @@ it.live('a menu of many links sends nothing until one is pointed at', () =>
         ))}
       </StaffRoutePreloadContext>,
     );
+    yield* Effect.promise(() => router.load());
     yield* staffRoutePreloads.awaitIdle;
     expect(prepared).toEqual([]);
     fireEvent.focus(screen.getByRole('link', { name: 'eight' }));
-    expect(starts).toHaveLength(1);
-    expect(starts.at(-1)).toEqual({ hash: '', search: {}, to: '/en/eight' });
+    expect(starts).toEqual([{ hash: '', search: {}, to: '/en/eight' }]);
     yield* staffRoutePreloads.awaitIdle;
-    expect(prepared).toHaveLength(1);
+    expect(prepared).toEqual(starts);
   }),
 );
 
-it.live.each(['mouseEnter', 'focus', 'touchStart'] as const)('prepares on %s with zero dwell', (event) =>
+it.live.each(['mouseEnter', 'touchStart'] as const)('prepares on %s with zero dwell', (event) =>
   Effect.gen(function* intent() {
     const { prepared, starts } = yield* mountLinks(<StaffLinks />);
     fireEvent[event](screen.getByRole('link', { name: 'Finance' }));
-    expect(starts).toHaveLength(1);
+    expect(starts).toEqual([{ hash: '', search: {}, to: '/en/finance' }]);
     yield* staffRoutePreloads.awaitIdle;
-    expect(prepared).toHaveLength(1);
+    expect(prepared).toEqual(starts);
   }),
 );
 

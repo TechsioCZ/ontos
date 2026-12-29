@@ -52,6 +52,11 @@ it('keeps connectors and URL-like starts atomic, in either case', () => {
     { end: 7, expandable: true, normalized: 'faktura', start: 0, surface: 'Faktura' },
     { end: 22, expandable: false, normalized: 'www.example.cz', start: 8, surface: 'WWW.Example.cz' },
   ]);
+  expect(tokenizeLexicalText('AB-12 0012 https://example.test/x').map(({ expandable }) => expandable)).toEqual([
+    false,
+    false,
+    false,
+  ]);
   expect(tokenizeLexicalText('xhttp://a')).toEqual([
     { end: 9, expandable: false, normalized: 'xhttp://a', start: 0, surface: 'xhttp://a' },
   ]);
@@ -75,7 +80,12 @@ it('drops mark-only tokens, splits lone surrogates and tokenizes long input with
 it('splits code points by scalar, not by UTF-16 unit, for the typo distance', () => {
   expect(lexicalCodePoints('a😀e\u0301\uD800')).toEqual(['a', '😀', 'e', '\u0301', '\uD800']);
   expect(lexicalCodePoints('')).toEqual([]);
+});
+
+it('bounds lexical substitutions and counts an adjacent transposition as one edit', () => {
   expect(boundedLexicalEditDistance('phnoe', 'phone', 1)).toBe(1);
+  expect(boundedLexicalEditDistance('abcdefghi', 'abxdxfghi', 2)).toBe(2);
+  expect(boundedLexicalEditDistance('abcdefgh', 'abxdxfgh', 1)).toBeUndefined();
 });
 
 const optimalStringAlignment = (a: readonly string[], b: readonly string[]): number => {

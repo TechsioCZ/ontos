@@ -2,11 +2,10 @@ import { NodeCrypto } from '@effect/platform-node';
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
-import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { Layer, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { catalogCompositionRevision } from './catalog-composition-revision.ts';
 
 import {
   handleReviseProductType,
@@ -55,20 +54,6 @@ const scope = {
   }),
   correlationId: 'revise-product-type-test',
 };
-
-/**
- * Every context here reads only the content-digest revision of one identical Application Composition
- * bundle, so the full decode/encode/digest/validate pass runs once for the whole file.
- */
-let cachedCatalogCompositionRevision: string | undefined;
-const catalogCompositionRevision = Effect.gen(function* catalogCompositionRevision() {
-  if (cachedCatalogCompositionRevision !== undefined) {
-    return cachedCatalogCompositionRevision;
-  }
-  const snapshot = yield* makeApplicationCompositionSnapshotFixture(['catalog'], ultramodernApiMarker.buildMarker);
-  cachedCatalogCompositionRevision = snapshot.composition.revision;
-  return snapshot.composition.revision;
-});
 
 const contextWith = (
   revise: ProductTypeRevisePersistence['revise'],

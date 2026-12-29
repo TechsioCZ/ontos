@@ -9,7 +9,7 @@ import {
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApi, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { cleanup, screen } from '@testing-library/react';
+import { cleanup, screen, within } from '@testing-library/react';
 import { Effect, Layer, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
 
@@ -132,15 +132,6 @@ beforeEach(() => {
   directoryAnswer = Effect.succeed(Schema.decodeUnknownSync(PeopleListResponseSchema)(list));
 });
 
-it.live('a cold company-qualified link opens the real person detail and its existing administration actions', () =>
-  Effect.gen(function* qualifiedColdLink() {
-    yield* Layer.build(network);
-    yield* mountPeople(`person=${companyId}.${principalId}`);
-    yield* Effect.promise(() => screen.findByRole('dialog', { name: 'Jana Nováková' }));
-    expect(screen.getByRole('dialog').querySelectorAll('button.w-full')).toHaveLength(2);
-  }),
-);
-
 it.live('a link qualified with another company is refused instead of selecting the same principal locally', () =>
   Effect.gen(function* foreignCompany() {
     yield* Layer.build(network);
@@ -157,12 +148,8 @@ it.live('a malformed person link is refused while a valid agent link keeps its o
     yield* mountPeople('agent=00000000-0000-4000-8000-000000000099&person=broken-person');
     // The directory read the page started has been answered, so a person it wrongly selected would be open by now.
     yield* networkIdle;
-    expect(
-      screen
-        .getByRole('group', { name: czech.t('shell.people.tabs') })
-        .querySelector('button:last-child')
-        ?.getAttribute('aria-pressed'),
-    ).toBe('true');
+    const tabs = within(screen.getByRole('group', { name: czech.t('shell.people.tabs') }));
+    expect(tabs.getByRole('button', { name: 'AI agenti', pressed: true })).toBeDefined();
     expect(screen.queryByRole('dialog')).toBeNull();
   }),
 );
@@ -189,11 +176,13 @@ it.live('a forbidden governed directory read shows its denial and never claims o
   }),
 );
 
-it.live('a refused reread removes a previously opened person and administration actions', () =>
+it.live('a cold company-qualified link opens the person and their actions only until a refused reread', () =>
   Effect.gen(function* refusedReread() {
     yield* Layer.build(network);
     yield* mountPeople(`person=${companyId}.${principalId}`);
-    yield* Effect.promise(() => screen.findByRole('dialog', { name: 'Jana Nováková' }));
+    const dialog = within(yield* Effect.promise(() => screen.findByRole('dialog', { name: 'Jana Nováková' })));
+    expect(dialog.getByRole('button', { name: 'Spravovat role' })).toBeDefined();
+    expect(dialog.getByRole('button', { name: 'Upravit členství' })).toBeDefined();
     directoryAnswer = Effect.fail(forbidden);
     yield* acted(() => {
       document.dispatchEvent(new Event('visibilitychange'));

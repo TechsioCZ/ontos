@@ -6,25 +6,11 @@ afterEach(() => {
 });
 
 describe("storefront brand resolution", () => {
-  it("serves AKROS when STOREFRONT_BRAND is unset or empty", () => {
-    rstest.stubEnv("STOREFRONT_BRAND", "");
-    delete process.env.STOREFRONT_BRAND;
-    expect(getBrand().id).toBe("akros");
-    rstest.stubEnv("STOREFRONT_BRAND", " ");
-    expect(getBrand().id).toBe("akros");
-  });
-
-  it("uses the newsletter consent wording only when the running shop defines one", () => {
+  it("resolves the brand and its newsletter wording on each request", () => {
     rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
-    expect(getBrand().consentWording).toBeTruthy();
-    rstest.stubEnv("STOREFRONT_BRAND", "");
-    delete process.env.STOREFRONT_BRAND;
-    expect(getBrand().consentWording).toBeUndefined();
-  });
-
-  it("reads the brand at request time", () => {
-    rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
-    expect(getBrand().id).toBe("sroubshop");
+    const shop = getBrand();
+    expect(shop.id).toBe("sroubshop");
+    expect(shop.consentWording).toBeTruthy();
     rstest.stubEnv("STOREFRONT_BRAND", "akros");
     expect(getBrand().id).toBe("akros");
   });
@@ -32,8 +18,6 @@ describe("storefront brand resolution", () => {
   it.each(["AKROS", "shop", "sroub-shop"])(
     "fails loudly on the unknown brand %s",
     (value: string) => {
-      rstest.stubEnv("STOREFRONT_BRAND", "akros");
-      expect(getBrand().id).toBe("akros");
       rstest.stubEnv("STOREFRONT_BRAND", value);
       expect(() => getBrand()).toThrow(Error);
     },
@@ -54,27 +38,32 @@ describe("storefront brand resolution", () => {
     expect(other.production).toBeNull();
   });
 
-  it("keeps the AKROS chrome as before", () => {
-    rstest.stubEnv("STOREFRONT_BRAND", "");
-    delete process.env.STOREFRONT_BRAND;
-    const chrome = toClientBrand(getBrand(), "cs");
-    expect(chrome.contact).toEqual({
-      email: "akros@akros.cz",
-      phone: { display: "737 591 849", href: "tel:+420737591849" },
-    });
-    expect(chrome.logo).toEqual({
-      footer: "/akros/logo-akros.svg",
-      header: "/akros/logo-akros.svg",
-    });
-    expect(chrome.production).toMatchObject({
-      externalUrl: "https://www.akroscz.cz/",
-      path: "/kategorie/akroscz-vyroba",
-    });
-    expect(chrome.pickupLocations).toHaveLength(3);
-    expect(chrome.pickupLocations[0]).toMatchObject({
-      city: "Praha 8 – Ďáblice",
-      postalCode: "182 00",
-      street: "Chřibská 207/41",
-    });
-  });
+  it.each([undefined, " "])(
+    "defaults to the AKROS contact, logo and pickup locations for brand %s",
+    (setting) => {
+      rstest.stubEnv("STOREFRONT_BRAND", setting);
+      const brand = getBrand();
+      expect(brand.id).toBe("akros");
+      expect(brand.consentWording).toBeUndefined();
+      const chrome = toClientBrand(brand, "cs");
+      expect(chrome.contact).toEqual({
+        email: "akros@akros.cz",
+        phone: { display: "737 591 849", href: "tel:+420737591849" },
+      });
+      expect(chrome.logo).toEqual({
+        footer: "/akros/logo-akros.svg",
+        header: "/akros/logo-akros.svg",
+      });
+      expect(chrome.production).toMatchObject({
+        externalUrl: "https://www.akroscz.cz/",
+        path: "/kategorie/akroscz-vyroba",
+      });
+      expect(chrome.pickupLocations).toHaveLength(3);
+      expect(chrome.pickupLocations[0]).toMatchObject({
+        city: "Praha 8 – Ďáblice",
+        postalCode: "182 00",
+        street: "Chřibská 207/41",
+      });
+    },
+  );
 });

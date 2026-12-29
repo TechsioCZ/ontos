@@ -387,12 +387,6 @@ describe("OntOS owner requests through the Storefront API edge", () => {
     await network.idle();
     expect(relays()).toHaveLength(1);
   });
-  it("answers an owner refusal with the owner's status and code", async () => {
-    responses.push(ownerAnswer({ code: "forbidden", detail: "owner denied" }, { status: 403 }));
-    const failure = await refusal(read());
-    expect(failure).toMatchObject({ code: "forbidden", status: 403 });
-    expect(relays()).toHaveLength(1);
-  });
   it("relays one read with the storefront's access token and Channel", async () => {
     expect(await read({ slug: "fresh-product" })).toEqual({
       n: 1,
@@ -474,11 +468,15 @@ describe("OntOS owner requests through the Storefront API edge", () => {
     expect(await request.json()).toEqual({ command: {} });
   });
   // A 401 on a governed route is the edge refusing the access token, which is taken afresh once.
-  it.each([400, 403, 409])(
-    "does not replay an owner refusal of a read (HTTP %s)",
-    async (status: number) => {
-      responses.push(ownerAnswer({ code: "assertion_rejected" }, { status }));
-      await expect(read()).rejects.toMatchObject({ code: "assertion_rejected", status });
+  it.each([
+    [400, "terminal"],
+    [403, "forbidden"],
+    [409, "assertion_rejected"],
+  ] as const)(
+    "preserves the owner's HTTP %s refusal and code without replaying the read",
+    async (status, code) => {
+      responses.push(ownerAnswer({ code, detail: "owner denied" }, { status }));
+      expect(await refusal(read())).toMatchObject({ code, status });
       await network.idle();
       expect(relays()).toHaveLength(1);
     },

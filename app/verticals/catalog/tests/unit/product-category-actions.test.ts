@@ -8,7 +8,6 @@ import {
 } from '../../src/actions/set-product-category-assignments.action.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { NodeCrypto } from '@effect/platform-node';
-import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import type {
   ActionHandlerContext,
   DomainEventContractMap,
@@ -20,7 +19,7 @@ import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { catalogCompositionRevision } from './catalog-composition-revision.ts';
 import {
   AddProductCategoryAssignmentPayloadSchema,
   addProductCategoryAssignmentAction,
@@ -354,12 +353,9 @@ describe('Catalog Product Category Actions', () => {
     suite.effect('creates in trusted Tenant and emits one fact', () =>
       withUnrecordedStaffWrites(
         Effect.gen(function* categoryActionTest() {
-          const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-            ['catalog'],
-            ultramodernApiMarker.buildMarker,
-          );
+          const compositionRevision = yield* catalogCompositionRevision;
           let recorded: CreateCategoryInput | undefined;
-          const run = createContext(compositionSnapshot.composition.revision, {
+          const run = createContext(compositionRevision, {
             createCategory: (input) =>
               Effect.sync(() => {
                 recorded = input;
@@ -381,12 +377,9 @@ describe('Catalog Product Category Actions', () => {
 
   it.effect('rejects a cross-tenant move before persistence', () =>
     Effect.gen(function* categoryActionTest() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
+      const compositionRevision = yield* catalogCompositionRevision;
       let called = false;
-      const run = moveContext(compositionSnapshot.composition.revision, {
+      const run = moveContext(compositionRevision, {
         moveCategory: () =>
           Effect.sync(() => {
             called = true;
@@ -404,11 +397,8 @@ describe('Catalog Product Category Actions', () => {
 
   it.effect('treats a duplicate assignment as unchanged with no event', () =>
     Effect.gen(function* categoryActionTest() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const run = addContext(compositionSnapshot.composition.revision, {
+      const compositionRevision = yield* catalogCompositionRevision;
+      const run = addContext(compositionRevision, {
         addAssignment: () => Effect.succeed({ _tag: 'unchanged', assignmentRevision: 1, categoryRef, productRef }),
       });
       const result = yield* handleAddProductCategoryAssignment(
@@ -425,13 +415,10 @@ describe('Catalog Product Category Actions', () => {
   it.effect('renames in place and emits only on change', () =>
     withUnrecordedStaffWrites(
       Effect.gen(function* categoryActionTest() {
-        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-          ['catalog'],
-          ultramodernApiMarker.buildMarker,
-        );
+        const compositionRevision = yield* catalogCompositionRevision;
         let recorded: RenameCategoryInput | undefined;
         const renamed = { ...category, name: 'Shelves for walls', revision: 2 };
-        const run = renameContext(compositionSnapshot.composition.revision, {
+        const run = renameContext(compositionRevision, {
           renameCategory: (input) =>
             Effect.sync(() => {
               recorded = input;
@@ -445,7 +432,7 @@ describe('Catalog Product Category Actions', () => {
         expect(result.category.categoryRef).toEqual(categoryRef);
         expect(recorded).toMatchObject({ categoryId: categoryRef.resourceId, expectedRevision: 1, tenantId });
         expect(run.events).toHaveLength(1);
-        const noChange = renameContext(compositionSnapshot.composition.revision, {
+        const noChange = renameContext(compositionRevision, {
           renameCategory: () =>
             Effect.succeed({ _tag: 'renamed', category: renamed, changed: false, hierarchyRevision: 2 }),
         });
@@ -464,11 +451,8 @@ describe('Catalog Product Category Actions', () => {
   it.effect('preserves expected and actual revisions in a stale rename error', () =>
     withUnrecordedStaffWrites(
       Effect.gen(function* categoryActionTest() {
-        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-          ['catalog'],
-          ultramodernApiMarker.buildMarker,
-        );
-        const run = renameContext(compositionSnapshot.composition.revision, {
+        const compositionRevision = yield* catalogCompositionRevision;
+        const run = renameContext(compositionRevision, {
           renameCategory: () => Effect.succeed({ _tag: 'revision_conflict', actualRevision: 3, reason: 'stale' }),
         });
         const error = yield* handleRenameProductCategory(
@@ -485,11 +469,8 @@ describe('Catalog Product Category Actions', () => {
   it.effect('rejects a cycle and dependency-blocked retirement without success events', () =>
     withUnrecordedStaffWrites(
       Effect.gen(function* categoryActionTest() {
-        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-          ['catalog'],
-          ultramodernApiMarker.buildMarker,
-        );
-        const moved = moveContext(compositionSnapshot.composition.revision, {
+        const compositionRevision = yield* catalogCompositionRevision;
+        const moved = moveContext(compositionRevision, {
           moveCategory: () => Effect.succeed({ _tag: 'hierarchy_conflict', reason: 'Cycle' }),
         });
         const moveError = yield* handleMoveProductCategory(
@@ -505,7 +486,7 @@ describe('Catalog Product Category Actions', () => {
         expect(moved.events).toHaveLength(0);
         expect(moved.notices).toHaveLength(0);
         for (const reason of ['DIRECT_CHILDREN_REMAIN', 'DIRECT_ASSIGNMENTS_REMAIN']) {
-          const blocked = retireContext(compositionSnapshot.composition.revision, {
+          const blocked = retireContext(compositionRevision, {
             retireCategory: () => Effect.succeed({ _tag: 'reference_conflict', reason }),
           });
           const error = yield* handleRetireProductCategory(
@@ -522,11 +503,8 @@ describe('Catalog Product Category Actions', () => {
   it.effect('retires only after resolution, retaining category identity', () =>
     withUnrecordedStaffWrites(
       Effect.gen(function* categoryActionTest() {
-        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-          ['catalog'],
-          ultramodernApiMarker.buildMarker,
-        );
-        const run = retireContext(compositionSnapshot.composition.revision, {
+        const compositionRevision = yield* catalogCompositionRevision;
+        const run = retireContext(compositionRevision, {
           retireCategory: () =>
             Effect.succeed({
               _tag: 'retired',
@@ -548,11 +526,8 @@ describe('Catalog Product Category Actions', () => {
 
   it.effect('removes the last assignment without replacement and emits only on change', () =>
     Effect.gen(function* categoryActionTest() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const run = removeContext(compositionSnapshot.composition.revision, {
+      const compositionRevision = yield* catalogCompositionRevision;
+      const run = removeContext(compositionRevision, {
         removeAssignment: () => Effect.succeed({ _tag: 'removed', assignmentRevision: 2, categoryRef, productRef }),
       });
       const result = yield* handleRemoveProductCategoryAssignment(
@@ -562,7 +537,7 @@ describe('Catalog Product Category Actions', () => {
       expect(result.changed).toBe(true);
       expect(result).not.toHaveProperty('replacementCategoryRef');
       expect(run.events).toHaveLength(1);
-      const repeated = removeContext(compositionSnapshot.composition.revision, {
+      const repeated = removeContext(compositionRevision, {
         removeAssignment: () => Effect.succeed({ _tag: 'unchanged', assignmentRevision: 2, categoryRef, productRef }),
       });
       expect(
@@ -579,25 +554,22 @@ describe('Catalog Product Category Actions', () => {
     suite.effect('links one Search notice to every committed change, naming the Product only for an assignment', () =>
       withUnrecordedStaffWrites(
         Effect.gen(function* categoryNoticeTest() {
-          const { composition } = yield* makeApplicationCompositionSnapshotFixture(
-            ['catalog'],
-            ultramodernApiMarker.buildMarker,
-          );
+          const compositionRevision = yield* catalogCompositionRevision;
           const moved = { _tag: 'moved', category, changed: true, hierarchyRevision: 3 } as const;
-          const create = createContext(composition.revision, {
+          const create = createContext(compositionRevision, {
             createCategory: () => Effect.succeed({ _tag: 'created', category, changed: true, hierarchyRevision: 2 }),
           });
           yield* handleCreateProductCategory({ name: 'Wall shelves', reason: 'New' }, create.value);
-          const rename = renameContext(composition.revision, {
+          const rename = renameContext(compositionRevision, {
             renameCategory: () => Effect.succeed({ _tag: 'renamed', category, changed: true, hierarchyRevision: 4 }),
           });
           yield* handleRenameProductCategory(
             { categoryRef, expectedRevision: 1, name: 'Wall shelves', reason: 'Rename' },
             rename.value,
           );
-          const move = moveContext(composition.revision, { moveCategory: () => Effect.succeed(moved) });
+          const move = moveContext(compositionRevision, { moveCategory: () => Effect.succeed(moved) });
           yield* handleMoveProductCategory({ categoryRef, expectedRevision: 1, reason: 'Move' }, move.value);
-          const retire = retireContext(composition.revision, {
+          const retire = retireContext(compositionRevision, {
             retireCategory: () =>
               Effect.succeed({
                 _tag: 'retired',
@@ -607,11 +579,11 @@ describe('Catalog Product Category Actions', () => {
               }),
           });
           yield* handleRetireProductCategory({ categoryRef, expectedRevision: 1, reason: 'Retire' }, retire.value);
-          const add = addContext(composition.revision, {
+          const add = addContext(compositionRevision, {
             addAssignment: () => Effect.succeed({ _tag: 'added', assignmentRevision: 6, categoryRef, productRef }),
           });
           yield* handleAddProductCategoryAssignment({ categoryRef, productRef, reason: 'Classify' }, add.value);
-          const remove = removeContext(composition.revision, {
+          const remove = removeContext(compositionRevision, {
             removeAssignment: () => Effect.succeed({ _tag: 'removed', assignmentRevision: 7, categoryRef, productRef }),
           });
           yield* handleRemoveProductCategoryAssignment({ categoryRef, productRef, reason: 'Unclassify' }, remove.value);

@@ -68,12 +68,12 @@ const keysOf = (entries: readonly LocaleEntry[]): readonly string[] => entries.m
 const labelOf = (entries: readonly LocaleEntry[], key: string): string | undefined =>
   entries.find((entry) => entry.key === key)?.value;
 
-const csAdmin = adminEntries(readJson('locales/cs/shell.json'));
-const enAdmin = adminEntries(readJson('locales/en/shell.json'));
 const csDocument = readJson('locales/cs/shell.json');
 const enDocument = readJson('locales/en/shell.json');
-const csTranslation = readJson('locales/cs/translation.json');
-const enTranslation = readJson('locales/en/translation.json');
+const csAdmin = adminEntries(csDocument);
+const enAdmin = adminEntries(enDocument);
+const csTranslation = flatten(readJson('locales/cs/translation.json'), '');
+const enTranslation = flatten(readJson('locales/en/translation.json'), '');
 
 /**
  * i18next plural suffixes. Czech has one/few/many/other, English only one/other, so a translated
@@ -89,15 +89,6 @@ const baseKeyOf = (key: string): string => key.replace(PLURAL_SUFFIX, '');
 
 const placeholders = (text: string): readonly string[] =>
   [...text.matchAll(/\{\{\p{L}+\}\}/gu)].map((match) => match[0].replaceAll(/[{}]/gu, '')).toSorted();
-
-test('locates the locale namespaces on disk', () => {
-  // Negative control for the loader: a wrong working directory would make every namespace
-  // assertion below vacuously pass.
-  expect(csAdmin.length).toBeGreaterThan(100);
-  expect(enAdmin.length).toBeGreaterThan(100);
-  expect(flatten(csTranslation, '').length).toBeGreaterThan(10);
-  expect(flatten(enTranslation, '').length).toBeGreaterThan(10);
-});
 
 /**
  * Czech words that are only correct with diacritics. Every entry is a form that never exists in
@@ -304,9 +295,6 @@ test('keeps allowed, denied, needs-approval and unavailable visibly distinct', (
     labelOf(csAdmin, 'outcome.unavailable'),
   ];
   expect(czech).toEqual(['Povoleno', 'Zamítnuto', 'Čeká na schválení', 'Dočasně nedostupné']);
-  // Denial is not unavailability, and neither may collapse into the other.
-  expect(new Set(czech).size).toBe(czech.length);
-  expect(czech[1]).not.toBe(czech[3]);
 });
 
 test('keeps the same interpolation placeholders in both locales', () => {
@@ -394,8 +382,9 @@ test('resolves every access-administration key the UI references', () => {
 test('does not repeat the access-administration copy in the legacy translation namespace', () => {
   // shell.json and translation.json overlap today; a second copy of these keys would be shadowed
   // depending on the load order (the documented duplicate-namespace risk).
-  for (const document of [csTranslation, enTranslation]) {
-    expect(keysOf(flatten(document, '')).filter((key) => key.includes('accessAdmin'))).toEqual([]);
+  for (const entries of [csTranslation, enTranslation]) {
+    expect(entries.length).toBeGreaterThan(0);
+    expect(keysOf(entries).filter((key) => key.includes('accessAdmin'))).toEqual([]);
   }
 });
 
@@ -406,10 +395,9 @@ test('keeps keys shared by shell.json and translation.json identical in both loc
   ];
   for (const { legacy, locale, shell } of documents) {
     const shellEntries = flatten(shell, '');
-    const legacyEntries = flatten(legacy, '');
+    const legacyLabels = new Map(legacy.map(({ key, value }) => [key, value]));
     const divergent = shellEntries
-      .filter((entry) => legacyEntries.some((legacyEntry) => legacyEntry.key === entry.key))
-      .filter((entry) => labelOf(legacyEntries, entry.key) !== entry.value)
+      .filter(({ key, value }) => legacyLabels.has(key) && legacyLabels.get(key) !== value)
       .map((entry) => `${locale}:${entry.key}`);
     expect(divergent).toEqual([]);
   }

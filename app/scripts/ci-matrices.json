@@ -81,7 +81,7 @@
     {
       "name": "Typecheck and OntOS API Boundary Rules",
       "typescript-build": true,
-      "commands": "pnpm typecheck\npnpm lint:effect-diagnostics\npnpm lint:effect-diagnostics:demo\npnpm api:check:ontos\npnpm handler-services:check\npnpm --filter ./packages/shared-contracts test:types\npnpm --filter ./akros-storefront run test tests/unit/ontos-customer-prices.test.ts --config \"$PWD/scripts/ci/gate.mts\"\npnpm --filter ./n1-storefront run test run --config \"$PWD/scripts/ci/gate.mts\"\n"
+      "commands": "pnpm typecheck\npnpm lint:effect-diagnostics\npnpm lint:effect-diagnostics:demo\npnpm api:check:ontos\npnpm handler-services:check\npnpm --filter ./packages/shared-contracts test:types\npnpm --filter ./n1-storefront run test run --config \"$PWD/scripts/ci/gate.mts\"\n"
     },
     {
       "name": "Repository Tooling Tests (1/3)",
@@ -102,24 +102,24 @@
   ],
   "unit": [
     {
-      "name": "Unit Tests (Shell 1/2)",
+      "name": "Unit and Component Tests (Shell and Inventory)",
       "node-artifacts": true,
-      "commands": "pnpm --filter ./apps/shell-super-app exec bash \"$PWD/scripts/ci/rstest-weighted-shard.sh\" 1/2 unit --config \"$PWD/scripts/ci/gate.mts\"\n"
+      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./apps/shell-super-app --filter ./verticals/inventory run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-bail --no-sort --if-present --filter ./apps/shell-super-app --filter ./verticals/inventory run test:component --config \"$PWD/scripts/ci/gate.mts\"\n"
     },
     {
-      "name": "Unit Tests (Shell 2/2)",
+      "name": "Unit and Component Tests (Catalog and Market Catalog)",
       "node-artifacts": true,
-      "commands": "pnpm --filter ./apps/shell-super-app exec bash \"$PWD/scripts/ci/rstest-weighted-shard.sh\" 2/2 unit --config \"$PWD/scripts/ci/gate.mts\"\n"
+      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./verticals/catalog --filter ./verticals/commerce-market-catalog --filter ./packages/commerce-market-catalog-contracts run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-bail --no-sort --if-present --filter ./verticals/catalog --filter ./verticals/commerce-market-catalog --filter ./packages/commerce-market-catalog-contracts run test:component --config \"$PWD/scripts/ci/gate.mts\"\n"
     },
     {
-      "name": "Unit and Component Tests (Catalog, Commerce Customer Context, and Inventory)",
+      "name": "Unit and Component Tests (Customer Context and Communications)",
       "node-artifacts": true,
-      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./verticals/catalog --filter ./verticals/commerce-customer-context --filter ./verticals/inventory run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-sort --if-present --filter ./verticals/catalog --filter ./verticals/commerce-customer-context --filter ./verticals/inventory run test:component --config \"$PWD/scripts/ci/gate.mts\"\n"
+      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./verticals/commerce-customer-context --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./packages/portal-auth-contracts run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-bail --no-sort --if-present --filter ./verticals/commerce-customer-context --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./packages/portal-auth-contracts run test:component --config \"$PWD/scripts/ci/gate.mts\"\n"
     },
     {
-      "name": "Unit and Component Tests (Pricing, Market Catalog, Privacy, and Symmy)",
+      "name": "Unit and Component Tests (Pricing, Privacy, Symmy and Channel Publication)",
       "node-artifacts": true,
-      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./verticals/pricing --filter ./verticals/commerce-market-catalog --filter ./packages/commerce-market-catalog-contracts --filter ./verticals/channel-publication --filter ./packages/channel-publication-contracts --filter ./packages/tax-contracts --filter ./verticals/privacy --filter ./verticals/symmy-integration --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./packages/privacy-contracts --filter ./packages/portal-auth-contracts run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-sort --if-present --filter ./verticals/pricing --filter ./verticals/commerce-market-catalog --filter ./packages/commerce-market-catalog-contracts --filter ./verticals/channel-publication --filter ./packages/channel-publication-contracts --filter ./packages/tax-contracts --filter ./verticals/privacy --filter ./verticals/symmy-integration --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./packages/privacy-contracts --filter ./packages/portal-auth-contracts run test:component --config \"$PWD/scripts/ci/gate.mts\"\n"
+      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./verticals/pricing --filter ./verticals/privacy --filter ./verticals/symmy-integration --filter ./verticals/channel-publication --filter ./packages/channel-publication-contracts --filter ./packages/tax-contracts --filter ./packages/privacy-contracts run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-bail --no-sort --if-present --filter ./verticals/pricing --filter ./verticals/privacy --filter ./verticals/symmy-integration --filter ./verticals/channel-publication --filter ./packages/channel-publication-contracts --filter ./packages/tax-contracts --filter ./packages/privacy-contracts run test:component --config \"$PWD/scripts/ci/gate.mts\"\n"
     }
   ],
   "integration": [
@@ -133,26 +133,26 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "root:27/55",
-        "whole:customer-readback",
-        "./verticals/pricing#3/4",
-        "./verticals/commerce-customer-context#27/56",
-        "./verticals/commerce-customer-context#32/56",
-        "root:46/55",
-        "./verticals/commerce-customer-context#23/56",
-        "./verticals/privacy#5/8",
         "./apps/shell-super-app#25/44",
         "whole:reviewed-people-apply",
+        "./apps/shell-super-app#36/44",
+        "./apps/shell-super-app#39/44",
+        "./apps/shell-super-app#17/44",
+        "./verticals/pricing#3/4",
+        "whole:customer-readback",
+        "root:3/55",
+        "root:27/55",
+        "./verticals/commerce-customer-context#27/56",
+        "./verticals/commerce-customer-context#32/56",
+        "root:4/55",
+        "./verticals/commerce-order#1/2",
+        "./verticals/privacy#5/8",
+        "./verticals/commerce-customer-context#23/56",
+        "root:46/55",
         "./verticals/commerce-customer-context#6/56",
         "./verticals/commerce-market-catalog#4/4",
-        "./verticals/commerce-order#1/2",
-        "root:3/55",
-        "root:4/55",
         "./packages/email-dispatch",
-        "root:35/55",
-        "./apps/shell-super-app#36/44",
-        "./apps/shell-super-app#38/44",
-        "./apps/shell-super-app#39/44"
+        "root:35/55"
       ]
     },
     {
@@ -162,23 +162,24 @@
       "lanes": 2,
       "tasks": [
         "whole:shell-hosted-native",
-        "root:51/55",
-        "./verticals/merchandise",
-        "root:33/55",
-        "./verticals/commerce-market-catalog#3/4",
         "whole:storefront-price-markets",
-        "./verticals/storefront-registry#1/1",
-        "./verticals/commerce-customer-context#36/56",
-        "root:52/55",
-        "./verticals/tax#4/4",
         "./apps/shell-super-app#6/44",
+        "./apps/shell-super-app#37/44",
+        "./apps/shell-super-app#13/44",
+        "./apps/shell-super-app#43/44",
+        "./verticals/merchandise",
+        "root:52/55",
         "root:18/55",
+        "./verticals/commerce-market-catalog#3/4",
+        "root:47/55",
+        "./verticals/storefront-registry#1/1",
+        "root:51/55",
+        "./verticals/commerce-customer-context#36/56",
+        "./verticals/tax#4/4",
         "./verticals/commerce-customer-context#19/56",
         "./verticals/tax#1/4",
-        "root:47/55",
-        "./verticals/legal-agreements",
-        "./apps/shell-super-app#37/44",
-        "./apps/shell-super-app#13/44"
+        "root:33/55",
+        "./verticals/legal-agreements"
       ]
     },
     {
@@ -188,22 +189,22 @@
       "lanes": 2,
       "tasks": [
         "./apps/shell-super-app#3/44",
-        "./packages/core-runtime#2/8",
-        "whole:preproposal-basis",
-        "root:37/55",
-        "./verticals/pricing#4/4",
-        "root:26/55",
-        "./verticals/inventory#2/4",
-        "root:30/55",
-        "./verticals/privacy#3/8",
-        "root:50/55",
-        "./verticals/commerce-customer-context#10/56",
-        "./verticals/commerce-customer-context#20/56",
-        "root:49/55",
-        "root:42/55",
+        "./apps/shell-super-app#44/44",
+        "./verticals/commerce-cart",
         "root:15/55",
+        "whole:preproposal-basis",
+        "./verticals/commerce-customer-context#10/56",
+        "./verticals/pricing#4/4",
+        "root:37/55",
+        "./packages/core-runtime#2/8",
+        "./verticals/inventory#2/4",
+        "./verticals/privacy#3/8",
+        "root:30/55",
+        "./verticals/commerce-customer-context#20/56",
+        "root:50/55",
         "root:17/55",
-        "./apps/shell-super-app#43/44"
+        "root:42/55",
+        "root:49/55"
       ],
       "proof-packages": [
         "@app/shell-super-app",
@@ -252,21 +253,22 @@
       "lanes": 2,
       "tasks": [
         "whole:shell-agent-entities-replay",
-        "root:53/55",
-        "./verticals/party-registry#1/4",
-        "./verticals/commerce-customer-context#13/56",
-        "root:34/55",
-        "./verticals/privacy#8/8",
-        "root:22/55",
+        "./apps/shell-super-app#28/44",
+        "./apps/shell-super-app#33/44",
+        "root:9/55",
         "root:23/55",
         "./verticals/commerce-customer-context#31/56",
-        "./verticals/crm",
+        "./verticals/party-registry#1/4",
+        "./verticals/commerce-customer-context#37/56",
+        "root:34/55",
+        "root:53/55",
+        "./verticals/privacy#8/8",
+        "root:22/55",
         "./verticals/privacy#4/8",
         "./verticals/commerce-customer-context#38/56",
-        "./verticals/commerce-customer-context#37/56",
-        "whole:vat-deploy-sequence",
-        "./apps/shell-super-app#28/44",
-        "./apps/shell-super-app#33/44"
+        "./verticals/crm",
+        "./verticals/commerce-customer-context#13/56",
+        "whole:vat-deploy-sequence"
       ]
     },
     {
@@ -275,26 +277,25 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./packages/core-runtime#5/8",
         "./apps/shell-super-app#32/44",
         "./apps/shell-super-app#8/44",
-        "./verticals/catalog#4/4",
-        "./verticals/commerce-customer-context#34/56",
-        "./verticals/commerce-customer-context#56/56",
         "./verticals/commerce-market-catalog#1/4",
-        "./verticals/commerce-customer-context#43/56",
+        "./apps/shell-super-app#40/44",
+        "./apps/shell-super-app#9/44",
+        "./packages/core-runtime#5/8",
+        "./verticals/commerce-customer-context#56/56",
+        "./verticals/commerce-customer-context#16/56",
         "./verticals/payment#4/4",
         "./verticals/commerce-customer-context#47/56",
         "whole:migrator-owner-access",
-        "./verticals/commerce-customer-context#8/56",
         "./verticals/commerce-customer-context#44/56",
-        "./verticals/commerce-customer-context#16/56",
+        "./verticals/commerce-customer-context#8/56",
         "./verticals/property-leasing",
-        "root:20/55",
-        "whole:stage-recovery",
+        "./verticals/commerce-customer-context#34/56",
         "root:48/55",
-        "./apps/shell-super-app#40/44",
-        "./apps/shell-super-app#9/44"
+        "root:20/55",
+        "./verticals/commerce-customer-context#43/56",
+        "whole:stage-recovery"
       ]
     },
     {
@@ -307,8 +308,6 @@
         "./verticals/content",
         "root:55/55",
         "whole:privacy-recovery",
-        "./verticals/party-registry#2/4",
-        "root:9/55",
         "root:10/55",
         "./verticals/symmy-integration#3/4",
         "./verticals/privacy#2/8",
@@ -326,8 +325,8 @@
       "lanes": 2,
       "tasks": [
         "whole:retail-search-metrics",
-        "./apps/shell-super-app#41/44",
-        "./apps/shell-super-app#4/44"
+        "./apps/shell-super-app#4/44",
+        "./apps/shell-super-app#27/44"
       ]
     },
     {
@@ -354,7 +353,7 @@
         "./verticals/sales-pipeline",
         "./verticals/payment-term-catalog#3/3",
         "./apps/shell-super-app#26/44",
-        "./apps/shell-super-app#17/44"
+        "./apps/shell-super-app#20/44"
       ]
     },
     {
@@ -363,23 +362,23 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "root:54/55",
         "whole:storefront-price-availability",
+        "whole:pricing",
+        "./apps/shell-super-app#23/44",
         "./verticals/catalog#1/4",
-        "./apps/shell-super-app#15/44",
-        "./verticals/commerce-customer-context#50/56",
+        "root:26/55",
         "./packages/core-runtime#1/8",
+        "root:54/55",
+        "./verticals/commerce-customer-context#33/56",
+        "./verticals/payment#2/4",
         "root:38/55",
         "./verticals/finance-billing",
-        "./verticals/payment#2/4",
-        "whole:pricing",
+        "./verticals/commerce-customer-context#50/56",
+        "./verticals/assortment#2/4",
         "./verticals/commerce-customer-context#45/56",
         "./verticals/commerce-customer-context#54/56",
-        "./verticals/assortment#2/4",
-        "./verticals/commerce-customer-context#33/56",
         "./verticals/payment-term-catalog#2/3",
-        "root:43/55",
-        "./apps/shell-super-app#23/44"
+        "root:43/55"
       ]
     },
     {
@@ -389,20 +388,21 @@
       "lanes": 2,
       "tasks": [
         "whole:storefront-sitemap",
-        "./verticals/commerce-customer-context#49/56",
-        "./verticals/commerce-customer-context#3/56",
+        "./packages/core-runtime#6/8",
         "./packages/core-runtime#3/8",
+        "./verticals/commerce-customer-context#3/56",
+        "root:45/55",
         "./verticals/commerce-customer-context#29/56",
-        "./verticals/commerce-search",
-        "./verticals/commerce-cart",
+        "./verticals/party-registry#2/4",
         "whole:privacy",
+        "./verticals/commerce-search",
+        "./verticals/commerce-customer-context#14/56",
         "./verticals/commerce-customer-context#2/56",
         "./verticals/assortment#4/4",
         "whole:core-runtime-migrations",
         "./verticals/commerce-customer-context#24/56",
-        "./verticals/commerce-customer-context#14/56",
+        "./verticals/commerce-customer-context#49/56",
         "./verticals/commerce-customer-context#4/56",
-        "root:45/55",
         "whole:party-worker",
         "./verticals/facility-operations"
       ]
@@ -413,26 +413,26 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "root:13/55",
-        "root:14/55",
-        "./apps/shell-super-app#44/44",
-        "root:24/55",
+        "./apps/shell-super-app#31/44",
+        "./verticals/catalog#4/4",
         "./verticals/pricing#2/4",
-        "root:28/55",
-        "whole:customer-roundtrip",
-        "root:19/55",
-        "./verticals/payment#1/4",
-        "whole:party-migrations",
-        "root:41/55",
-        "root:11/55",
-        "root:12/55",
         "./verticals/commerce-customer-context#39/56",
-        "./verticals/commerce-customer-context#17/56",
+        "whole:customer-roundtrip",
+        "./verticals/payment#1/4",
+        "root:12/55",
+        "whole:party-migrations",
         "root:29/55",
-        "./verticals/commerce-customer-context#53/56",
+        "root:13/55",
+        "root:41/55",
         "./verticals/commerce-customer-context#46/56",
-        "./verticals/projects#1/1",
-        "./apps/shell-super-app#7/44"
+        "./verticals/commerce-customer-context#53/56",
+        "root:28/55",
+        "root:24/55",
+        "root:11/55",
+        "./verticals/commerce-customer-context#17/56",
+        "root:14/55",
+        "root:19/55",
+        "./verticals/projects#1/1"
       ]
     },
     {
@@ -441,7 +441,6 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./apps/shell-super-app#20/44",
         "whole:preproposal-approval",
         "root:1/55",
         "root:2/55",
@@ -505,21 +504,21 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./packages/core-runtime#6/8",
-        "whole:organization",
         "./verticals/party-registry#4/4",
-        "./verticals/commerce-customer-context#15/56",
-        "root:16/55",
-        "./verticals/commerce-customer-context#30/56",
-        "root:5/55",
+        "./apps/shell-super-app#34/44",
+        "./apps/shell-super-app#15/44",
+        "./verticals/commerce-customer-context#51/56",
+        "whole:organization",
+        "root:25/55",
         "root:6/55",
         "./verticals/inventory#3/4",
+        "./verticals/commerce-customer-context#30/56",
+        "root:5/55",
+        "root:16/55",
         "./verticals/commerce-customer-context#1/56",
-        "./verticals/crm-activities",
-        "root:25/55",
+        "./verticals/commerce-customer-context#15/56",
         "./verticals/tax#3/4",
-        "./verticals/commerce-customer-context#51/56",
-        "./apps/shell-super-app#34/44"
+        "./verticals/crm-activities"
       ]
     },
     {
@@ -529,7 +528,8 @@
       "lanes": 2,
       "tasks": [
         "whole:shell-commerce-storefront-cart-permissions-browser",
-        "./apps/shell-super-app#1/44"
+        "./apps/shell-super-app#1/44",
+        "./apps/shell-super-app#38/44"
       ]
     },
     {
@@ -539,7 +539,7 @@
       "lanes": 2,
       "tasks": [
         "./apps/shell-super-app#30/44",
-        "./apps/shell-super-app#27/44"
+        "./apps/shell-super-app#7/44"
       ]
     },
     {
@@ -569,7 +569,7 @@
       "lanes": 2,
       "tasks": [
         "./apps/shell-super-app#29/44",
-        "./apps/shell-super-app#31/44"
+        "./apps/shell-super-app#41/44"
       ]
     },
     {

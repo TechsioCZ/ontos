@@ -64,39 +64,16 @@ afterEach(() => {
   globalThis.sessionStorage.clear();
 });
 
-it.live('opens external steps in a new tab and preserves internal query parameters', () =>
-  Effect.gen(function* renderGuide() {
-    yield* render(<DemoGuidePanel guide={guide} identityEmail="vedouci@hanak.demo" />);
-    expect(screen.getByRole('complementary')).toBeTruthy();
-    expect(
-      screen
-        .getAllByRole('link')
-        .find((link) => !link.hasAttribute('target'))
-        ?.getAttribute('href'),
-    ).toBe('/cs/crm/klienti?tab=1');
-    const external = screen.getAllByRole('link').find((link) => link.getAttribute('target') === '_blank');
-    expect(external?.getAttribute('href')).toBe('http://localhost:3070/');
-    expect(external?.getAttribute('target')).toBe('_blank');
-  }),
-);
-
 it.live.each([undefined, 'vedouci@hanak.demo', 'obchodnik@hanak.demo'])(
   'keeps both step destinations available for identity %s',
   (identityEmail) =>
     Effect.gen(function* renderStepDestinations() {
       yield* render(<DemoGuidePanel guide={guide} identityEmail={identityEmail} />);
-      expect(
-        screen
-          .getAllByRole('link')
-          .find((link) => !link.hasAttribute('target'))
-          ?.getAttribute('href'),
-      ).toBe('/cs/crm/klienti?tab=1');
-      expect(
-        screen
-          .getAllByRole('link')
-          .find((link) => link.getAttribute('target') === '_blank')
-          ?.getAttribute('href'),
-      ).toBe('http://localhost:3070/');
+      const links = within(screen.getByRole('complementary')).getAllByRole('link');
+      expect(links.map((link) => [link.getAttribute('href'), link.getAttribute('target')])).toEqual([
+        ['/cs/crm/klienti?tab=1', null],
+        ['http://localhost:3070/', '_blank'],
+      ]);
     }),
 );
 

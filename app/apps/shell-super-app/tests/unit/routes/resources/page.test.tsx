@@ -1,4 +1,5 @@
 import { pinDocumentCompositionRevision } from '@app/shared-contracts';
+import { networkIdle } from '@app/shared-contracts/testing/http-double';
 import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Deferred, Effect, Layer, Schema } from 'effect';
@@ -16,7 +17,6 @@ import type {
 } from '../../../../shared/browser-api.ts';
 import type { ResourcePageModel } from '../../../../src/routes/[lang]/resources/[moduleId]/[resourceType]/[resourceId]/resource-page-model.ts';
 import ResourcePage from '../../../../src/routes/[lang]/resources/[moduleId]/[resourceType]/[resourceId]/page.tsx';
-import { browserRuntime } from '../../../../src/runtime/browser-effect-runtime.ts';
 import { makeShellBff } from '../../../support/shell-bff-double.ts';
 import type { ShellBffScript } from '../../../support/shell-bff-double.ts';
 import { shellTestCopy } from '../../../support/shell-i18n.tsx';
@@ -109,7 +109,7 @@ const reloadRequiredProblem = Schema.decodeUnknownSync(ShellReloadRequiredProble
   type: 'https://ontos.dev/problems/shell-reload-required',
 });
 
-/** The resource route of a real router loading the given model at `path`; the page runs its Effects observed. */
+/** The resource route of a real router loading the given model at `path`. */
 const resourceRouter = (model: ResourcePageModel, path: string = resourcePath) =>
   makeShellRouter({
     page: {
@@ -119,12 +119,7 @@ const resourceRouter = (model: ResourcePageModel, path: string = resourcePath) =
     },
     url: path,
   });
-const renderResourceRoute = (router: ShellRouter) =>
-  Effect.gen(function* renderObservedResourceRoute() {
-    const runs = rstest.spyOn(browserRuntime, 'runPromise');
-    yield* renderShellRoute(router, shellTestCopy('en', {}));
-    return runs;
-  });
+const renderResourceRoute = (router: ShellRouter) => renderShellRoute(router, shellTestCopy('en', {}));
 const renderResourcePage = (model: ResourcePageModel) => renderResourceRoute(resourceRouter(model));
 
 /**
@@ -143,10 +138,6 @@ const recordPath = ({
   resourceType,
 }: Record<'moduleId' | 'resourceId' | 'resourceType', string>) =>
   `/en/resources/${moduleId}/${resourceType}/${resourceId}`;
-
-/** Every Effect the page has handed to the browser runtime, settled. */
-const pageEffectsSettled = (runs: { readonly mock: { readonly results: readonly { readonly value: unknown }[] } }) =>
-  Effect.promise(() => Promise.allSettled(runs.mock.results.map((result) => result.value)));
 
 /** The Shell BFF that attaches media, unless a test scripts the attachment otherwise. */
 const mediaBff = (attachMedia: ShellBffScript['attachMedia'] = () => Effect.succeed(attachedResponse)) =>
@@ -184,7 +175,9 @@ it.effect.each([
   },
 ])('refuses the whole page for a $shellState shell without a dashboard or an attach seam', ({ shellState }) =>
   Effect.gen(function* refusesTheWholePage() {
-    const runs = yield* renderResourcePage({ shell: { state: shellState }, state: 'unavailable' });
+    const bff = mediaBff();
+    yield* Layer.build(bff.browser);
+    yield* renderResourcePage({ shell: { state: shellState }, state: 'unavailable' });
 
     expect(screen.getByRole('button', namedControl('section[aria-live="polite"] button'))).toBeTruthy();
     expect(screen.queryByRole('button', namedControl('[aria-labelledby="resource-media"] button'))).toBeNull();
@@ -194,7 +187,8 @@ it.effect.each([
     expect(
       screen.queryByRole('button', namedControl('button[aria-haspopup="dialog"]:has(+ [aria-live="polite"])')),
     ).toBeNull();
-    expect(runs).not.toHaveBeenCalled();
+    yield* networkIdle;
+    expect(attachments(bff)).toEqual([]);
   }),
 );
 
@@ -205,7 +199,9 @@ it.effect('sends a browser without a live session to sign-in instead of a bare e
       state: 'selection_required',
     });
     const navigations = rstest.spyOn(router, 'navigate');
-    const runs = yield* renderResourceRoute(router);
+    const bff = mediaBff();
+    yield* Layer.build(bff.browser);
+    yield* renderResourceRoute(router);
 
     expect(navigations).toHaveBeenCalledWith(
       // Sign-in returns to the record page the browser stands on.
@@ -216,7 +212,8 @@ it.effect('sends a browser without a live session to sign-in instead of a bare e
     );
 
     expect(screen.queryByRole('complementary')).toBeNull();
-    expect(runs).not.toHaveBeenCalled();
+    yield* networkIdle;
+    expect(attachments(bff)).toEqual([]);
   }),
 );
 
@@ -224,7 +221,9 @@ it.effect('refuses media attachment when document hydration requires a reload', 
   Effect.gen(function* refusesAStaleDocument() {
     // The document was rendered by another release than the one this model was composed for.
     yield* pinDocumentCompositionRevision('1'.repeat(64), document);
-    const runs = yield* renderResourcePage({
+    const bff = mediaBff();
+    yield* Layer.build(bff.browser);
+    yield* renderResourcePage({
       ...readyModel(),
       shell: { ...shell, compositionRevision: '2'.repeat(64) },
     });
@@ -232,7 +231,8 @@ it.effect('refuses media attachment when document hydration requires a reload', 
     expect(screen.getByRole('button', namedControl('section[aria-live="polite"] button'))).toBeTruthy();
     expect(screen.queryByRole('button', namedControl('[aria-labelledby="resource-media"] button'))).toBeNull();
     expect(screen.queryByRole('complementary')).toBeNull();
-    expect(runs).not.toHaveBeenCalled();
+    yield* networkIdle;
+    expect(attachments(bff)).toEqual([]);
   }),
 );
 
@@ -242,7 +242,9 @@ const closedStates: readonly {
 
 it.effect.each(closedStates)('keeps a $state resource inside the dashboard with no media seam at all', ({ state }) =>
   Effect.gen(function* closedResource() {
-    const runs = yield* renderResourcePage({ shell, state });
+    const bff = mediaBff();
+    yield* Layer.build(bff.browser);
+    yield* renderResourcePage({ shell, state });
 
     expect(screen.queryByRole('button', namedControl('[aria-labelledby="resource-media"] button'))).toBeNull();
     expect(screen.queryByRole('region', namedControl('[aria-labelledby="resource-media"]'))).toBeNull();
@@ -252,7 +254,8 @@ it.effect.each(closedStates)('keeps a $state resource inside the dashboard with 
     expect(
       screen.getByRole('button', namedControl('button[aria-haspopup="dialog"]:has(+ [aria-live="polite"])')),
     ).toBeTruthy();
-    expect(runs).not.toHaveBeenCalled();
+    yield* networkIdle;
+    expect(attachments(bff)).toEqual([]);
   }),
 );
 
@@ -388,25 +391,16 @@ it.effect('explains a record type without a Shell detail view instead of inventi
   }),
 );
 
-it.effect(
-  'titles the dashboard from the authorized detail, scopes it to the owning module and ignores a history title',
-  () =>
-    Effect.gen(function* titlesTheDashboard() {
-      yield* openFromSearch(readyModel(), 'Faktura 2026/14');
+it.effect('shows the authorized detail and timeline under the owning module, ignoring the history title', () =>
+  Effect.gen(function* titlesTheDashboard() {
+    yield* openFromSearch(readyModel(), 'Faktura 2026/14');
 
-      expect(billingLink().getAttribute('aria-current')).toBe('page');
-      expect(screen.getByRole('heading', { level: 2, name: 'Invoice 42' })).toBeTruthy();
+    expect(billingLink().getAttribute('aria-current')).toBe('page');
+    expect(screen.getByRole('heading', { level: 2, name: 'Invoice 42' })).toBeTruthy();
 
-      expect(screen.getByRole('button', namedControl('[aria-labelledby="resource-media"] button'))).toBeTruthy();
+    expect(screen.getByRole('button', namedControl('[aria-labelledby="resource-media"] button'))).toBeTruthy();
 
-      expect(screen.queryByText('Faktura 2026/14')).toBeNull();
-    }),
-);
-
-it.effect('renders one timeline entry per projection row with its ISO instant', () =>
-  Effect.gen(function* timelineEntries() {
-    yield* renderResourcePage(readyModel());
-
+    expect(screen.queryByText('Faktura 2026/14')).toBeNull();
     const timeline = screen.getByRole('region', namedControl('[aria-labelledby="resource-timeline"]'));
     expect(within(timeline).getAllByRole('listitem')).toHaveLength(1);
     expect(timeline.querySelector('time')?.dateTime).toBe('2026-01-02T03:04:05.000Z');
@@ -433,137 +427,66 @@ const disabledMediaCases = [
   },
 ];
 
-it.live.each(disabledMediaCases)(
-  'disables the attach seam for a $reason media policy without running an Effect',
-  ({ reason }) => {
-    const bff = mediaBff();
-    return Effect.gen(function* refusesADisabledAttachSeam() {
-      yield* Layer.build(bff.browser);
-      const user = userEvent.setup();
-      const runs = yield* renderResourcePage(readyModel(resourceFixture({ media: { enabled: false, reason } })));
-
-      expect(attachButton().hasAttribute('disabled')).toBe(true);
-      // The authorized Billing menu prepares in the background independently of the disabled action.
-      const endpoints = () => bff.requests.map(({ endpoint }) => endpoint);
-      yield* Effect.promise(() => waitFor(() => expect(endpoints()).toEqual(['currentSession'])));
-
-      yield* Effect.promise(() => user.click(attachButton()));
-
-      expect(runs).not.toHaveBeenCalled();
-      expect(attachments(bff)).toEqual([]);
-      expect(endpoints()).toEqual(['currentSession']);
-    });
-  },
-);
-
-it.live(
-  'marks the attachment pending inside the very click that starts it, and starts it once for a double click',
-  () =>
-    Effect.gen(function* pendingWithinTheClick() {
-      const gate = yield* Deferred.make<MediaAttachmentResponse>();
-      const bff = mediaBff(() => Deferred.await(gate));
-      yield* Effect.gen(function* doubleClick() {
-        yield* Layer.build(bff.browser);
-        const runs = yield* renderResourcePage(readyModel());
-
-        act(() => {
-          attachButton().click();
-        });
-
-        expect(attachButton().hasAttribute('disabled')).toBe(true);
-
-        act(() => {
-          attachButton().click();
-        });
-        expect(runs).toHaveBeenCalledTimes(1);
-
-        yield* Deferred.succeed(gate, attachedResponse);
-        yield* pageEffectsSettled(runs);
-        expect(attachments(bff)).toHaveLength(1);
-      }).pipe(Effect.scoped);
-    }),
-);
-
-it.live('holds the attach seam disabled for the whole in-flight attachment', () =>
-  Effect.gen(function* holdsTheAttachSeamDisabled() {
-    const gate = yield* Deferred.make<MediaAttachmentResponse>();
-    const bff = mediaBff(() => Deferred.await(gate));
-    yield* Effect.gen(function* inFlight() {
-      yield* Layer.build(bff.browser);
-      const user = userEvent.setup();
-      const runs = yield* renderResourcePage(readyModel());
-
-      yield* Effect.promise(() => user.click(attachButton()));
-      yield* Effect.promise(() => waitFor(() => expect(attachButton().hasAttribute('disabled')).toBe(true)));
-      expect(attachButton().hasAttribute('disabled')).toBe(true);
-
-      yield* Effect.promise(() => user.click(attachButton()));
-      expect(runs).toHaveBeenCalledTimes(1);
-
-      yield* Deferred.succeed(gate, attachedResponse);
-      yield* pageEffectsSettled(runs);
-      yield* Effect.promise(() =>
-        waitFor(() =>
-          expect(mediaSection().querySelector('[data-status="success"][aria-live="polite"]')).not.toBeNull(),
-        ),
-      );
-      expect(attachButton().hasAttribute('disabled')).toBe(false);
-      expect(attachments(bff)).toHaveLength(1);
-    }).pipe(Effect.scoped);
-  }),
-);
-
-it.live('attaches media for the loaded resource reference and reports success once', () => {
+it.live.each(disabledMediaCases)('explains a $reason media policy and sends no attachment', ({ reason }) => {
   const bff = mediaBff();
-  return Effect.gen(function* attachesMediaForTheLoadedResource() {
+  return Effect.gen(function* refusesADisabledAttachSeam() {
     yield* Layer.build(bff.browser);
     const user = userEvent.setup();
-    const model = readyModel();
-    const runs = yield* renderResourcePage(model);
+    yield* renderResourcePage(readyModel(resourceFixture({ media: { enabled: false, reason } })));
 
+    expect(attachButton().hasAttribute('disabled')).toBe(true);
+    expect(within(mediaSection()).getByText(`shell.resource.media.${reason}`)).toBeDefined();
     yield* Effect.promise(() => user.click(attachButton()));
-    yield* pageEffectsSettled(runs);
-    yield* Effect.promise(() =>
-      waitFor(() => expect(mediaSection().querySelector('[data-status="success"][aria-live="polite"]')).not.toBeNull()),
-    );
+    yield* networkIdle;
+    expect(attachments(bff)).toEqual([]);
+  });
+});
 
+it.live('disables attachment immediately and sends the loaded reference once until the response arrives', () =>
+  Effect.gen(function* singleAttachment() {
+    const gate = yield* Deferred.make<MediaAttachmentResponse>();
+    const received = yield* Deferred.make<boolean>();
+    const bff = mediaBff(() => Deferred.succeed(received, true).pipe(Effect.andThen(Deferred.await(gate))));
+    yield* Layer.build(bff.browser);
+    const user = userEvent.setup();
+    yield* renderResourcePage(readyModel());
+
+    yield* Effect.gen(function* whilePending() {
+      act(() => {
+        attachButton().click();
+      });
+      expect(attachButton().hasAttribute('disabled')).toBe(true);
+      act(() => {
+        attachButton().click();
+      });
+      yield* Deferred.await(received);
+      expect(attachButton().hasAttribute('disabled')).toBe(true);
+      yield* Effect.promise(() => user.click(attachButton()));
+    }).pipe(Effect.ensuring(Deferred.succeed(gate, attachedResponse)));
+    yield* Effect.promise(() => within(mediaSection()).findByText('shell.resource.media.success'));
+    yield* networkIdle;
+    expect(mediaSection().querySelector('[data-status="success"][aria-live="polite"]')).not.toBeNull();
+    expect(attachButton().hasAttribute('disabled')).toBe(false);
     expect(attachments(bff)).toEqual([
       {
-        ...model.resource.ref,
-        compositionRevision: shell.state === 'authenticated' ? shell.compositionRevision : undefined,
+        compositionRevision: '1'.repeat(64),
+        moduleId: 'billing.invoices',
+        resourceId: 'invoice-42',
+        resourceType: 'invoice',
       },
     ]);
-
-    expect(attachButton().hasAttribute('disabled')).toBe(false);
-  });
-});
-
-it.live('settles a typed attachment failure into its own status without a defect', () => {
-  const bff = mediaBff(() => Effect.fail(forbiddenProblem));
-  return Effect.gen(function* settlesATypedAttachmentFailure() {
-    yield* Layer.build(bff.browser);
-    const user = userEvent.setup();
-    const runs = yield* renderResourcePage(readyModel());
-
-    yield* Effect.promise(() => user.click(attachButton()));
-    yield* pageEffectsSettled(runs);
-    yield* Effect.promise(() =>
-      waitFor(() => expect(mediaSection().querySelector('[data-status="error"][aria-live="polite"]')).not.toBeNull()),
-    );
-
-    expect(attachButton().hasAttribute('disabled')).toBe(false);
-  });
-});
+  }),
+);
 
 it.live('removes the media seam when attachment admission requires a fresh document', () => {
   const bff = mediaBff(() => Effect.fail(reloadRequiredProblem));
   return Effect.gen(function* staleAttachmentRequiresANewDocument() {
     yield* Layer.build(bff.browser);
     const user = userEvent.setup();
-    const runs = yield* renderResourcePage(readyModel());
+    yield* renderResourcePage(readyModel());
 
     yield* Effect.promise(() => user.click(attachButton()));
-    yield* pageEffectsSettled(runs);
+    yield* networkIdle;
     yield* Effect.promise(() =>
       waitFor(() =>
         expect(screen.queryByRole('region', namedControl('[aria-labelledby="resource-media"]'))).toBeNull(),
@@ -588,21 +511,23 @@ it.live('retries after a failure and replaces the failure status with success', 
   return Effect.gen(function* retriesAfterAFailure() {
     yield* Layer.build(bff.browser);
     const user = userEvent.setup();
-    const runs = yield* renderResourcePage(readyModel());
+    yield* renderResourcePage(readyModel());
 
     yield* Effect.promise(() => user.click(attachButton()));
-    yield* pageEffectsSettled(runs);
+    yield* networkIdle;
     yield* Effect.promise(() =>
       waitFor(() => expect(mediaSection().querySelector('[data-status="error"][aria-live="polite"]')).not.toBeNull()),
     );
 
+    expect(attachButton().hasAttribute('disabled')).toBe(false);
+    expect(attachments(bff)).toHaveLength(1);
     yield* Effect.promise(() => user.click(attachButton()));
-    yield* pageEffectsSettled(runs);
+    yield* networkIdle;
     yield* Effect.promise(() =>
       waitFor(() => expect(mediaSection().querySelector('[data-status="success"][aria-live="polite"]')).not.toBeNull()),
     );
 
     expect(attachments(bff)).toHaveLength(2);
-    expect(runs).toHaveBeenCalledTimes(2);
+    expect(mediaSection().querySelector('[data-status="error"]')).toBeNull();
   });
 });

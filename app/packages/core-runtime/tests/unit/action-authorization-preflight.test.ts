@@ -10,15 +10,15 @@ const permitInput = {
 
 it.effect('consumes an invocation-bound preflight permit once', () =>
   Effect.gen(function* oneShotPreflightPermit() {
-    const permit = makeActionAuthorizationPreflightPermit(permitInput);
+    const proof = { ...permitInput, raw: 'private-proof', secret: 'private-token' };
+    const permit = makeActionAuthorizationPreflightPermit(proof);
+    expect(permit).toMatchObject(permitInput);
+    expect(Object.keys(permit).toSorted()).toEqual(['actionInvocationId', 'actionKey', 'consume', 'principalId']);
+    const serialized = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(permit);
+    expect(serialized).not.toContain(proof.raw);
+    expect(serialized).not.toContain(proof.secret);
     yield* permit.consume;
     const replay = yield* Effect.flip(permit.consume);
     expect(Schema.is(ActionPermissionCheckError)(replay)).toBe(true);
   }),
 );
-
-it('does not expose proof material in the permit identity', () => {
-  const permit = makeActionAuthorizationPreflightPermit(permitInput);
-  expect(JSON.stringify(permit)).not.toContain('secret');
-  expect(JSON.stringify(permit)).not.toContain('raw');
-});

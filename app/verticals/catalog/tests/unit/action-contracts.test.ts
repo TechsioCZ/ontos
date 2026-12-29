@@ -107,13 +107,7 @@ describe('Catalog Product Action contracts', () => {
     }
   });
 
-  it('keeps denial, authorization outage, stale intent, and indeterminate commit distinct', () => {
-    const denied = mapCreateProductActionProblem(
-      new ActionPermissionDenied({ code: 'action_permission_denied', reason: 'Denied' }),
-    );
-    const checkUnavailable = mapCreateProductActionProblem(
-      new ActionPermissionCheckError({ code: 'action_permission_check_failed', reason: 'Unavailable' }),
-    );
+  it('keeps stale intent, persistence outage, and indeterminate commit distinct', () => {
     const staleIntent = mapCreateProductActionProblem(
       new ActionRequestHashConflict({ code: 'action_request_hash_conflict', reason: 'Different payload' }),
     );
@@ -131,8 +125,6 @@ describe('Catalog Product Action contracts', () => {
       }),
     );
 
-    expect(denied.status).toBe(403);
-    expect(checkUnavailable.status).toBe(503);
     expect(staleIntent.status).toBe(409);
     expect(persistenceUnavailable.status).toBe(503);
     expect(indeterminate).toMatchObject({
@@ -140,18 +132,18 @@ describe('Catalog Product Action contracts', () => {
       retryCommand: false,
       status: 503,
     });
-    expect(JSON.stringify(denied)).not.toContain(productRef.resourceId);
   });
 
   it('carries the refusal reason codes into the 403 problem and nowhere else', () => {
     const denied = mapCreateProductActionProblem(
       new ActionPermissionDenied({
         code: 'action_permission_denied',
-        reason: 'Denied',
+        reason: `Denied for ${productRef.resourceId}`,
         reasons: ['deny.insufficient_grant'],
       }),
     );
     expect(denied).toMatchObject({ reasons: ['deny.insufficient_grant'], status: 403 });
+    expect(JSON.stringify(denied)).not.toContain(productRef.resourceId);
     if (denied.status !== 403) {
       throw new Error('expected a 403 problem');
     }

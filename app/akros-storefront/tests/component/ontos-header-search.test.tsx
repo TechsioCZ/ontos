@@ -1,7 +1,6 @@
-import assert from "node:assert/strict";
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "@rstest/core";
+import { afterEach, describe, expect, it, rstest } from "@rstest/core";
 
 import { publicAppRouterInstance } from "next/dist/client/components/app-router-instance";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
@@ -50,42 +49,6 @@ describe("SiteHeader search through the OntOS BFF", () => {
     }
   });
 
-  it("shows product suggestions from the OntOS search BFF and its total", async () => {
-    network = await serveHttp(() =>
-      Response.json({
-        items: [
-          {
-            currency: "CZK",
-            hasVariants: false,
-            imageSrc: "/akros/products/product-02.jpg",
-            name: "Šroub z OntOS",
-            priceIsFrom: true,
-            priceMinor: 12_100,
-            productId: "p1",
-            slug: "sroub-z-ontos",
-          },
-        ],
-        total: 37,
-      }),
-    );
-    browserAt(`${network.origin}/cs`);
-    const user = userEvent.setup();
-    renderHeader();
-    await user.type(screen.getByRole("combobox"), "šroub");
-    await waitFor(() =>
-      expect(screen.getByRole("option").getAttribute("href")).toBe("/cs/produkt/sroub-z-ontos"),
-    );
-    expect(screen.getAllByRole("link").map((link) => link.getAttribute("href"))).toContain(
-      `/cs/vyhledavani?${new URLSearchParams({ q: "šroub" })}`,
-    );
-    await network.idle();
-    const request = network.requests.at(-1);
-    assert.ok(request, "No search request reached the HTTP server");
-    expect(new URL(request.url).pathname).toBe("/api/ontos/search");
-    expect(request.method).toBe("POST");
-    expect(await request.json()).toEqual({ q: "šroub" });
-  });
-
   it("shows a partial answer at once and fills in its missing part when it asks again", async () => {
     const erp = suggestion("e1", "Vrut z ERP", "/novinky-z-erp/e1");
     const shop = suggestion("p1", "Vrut z katalogu", "/produkt/vrut");
@@ -123,11 +86,33 @@ describe("SiteHeader search through the OntOS BFF", () => {
       return Response.json({ categories: [], items: [], partial: true, total: 0 });
     });
     browserAt(`${network.origin}/cs`);
-    const user = userEvent.setup();
     renderHeader();
-    await user.type(screen.getByRole("combobox"), "10093300050040");
-    await waitFor(() => expect(asks).toBe(9), { timeout: 8000 });
-    await waitFor(() => expect(document.querySelector("[data-sf-search-error]")).not.toBeNull());
+    const input = screen.getByRole("combobox");
+    await userEvent.click(input);
+    rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.input(input, { target: { value: "10093300050040" } });
+      // Let each real response arrive before advancing the next retry. Keep observing past the cap.
+      const observe = async (remaining: number): Promise<void> => {
+        if (remaining === 0) {
+          return;
+        }
+        await act(async () => {
+          await rstest.advanceTimersByTimeAsync(500);
+        });
+        await network?.idle();
+        expect(
+          screen.queryByText("Pro zadaný výraz jsme nenašli žádné produkty ani kategorie."),
+        ).toBeNull();
+        await observe(remaining - 500);
+      };
+      await observe(8000);
+      expect(asks).toBe(9);
+      expect(screen.getByText("Vyhledávání se nepodařilo.")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Zkusit znovu" })).toBeTruthy();
+    } finally {
+      rstest.useRealTimers();
+    }
   }, 12_000);
 
   it("shows „Cena není dostupná“ instead of 0,00 Kč for a zero or foreign-currency suggestion", async () => {
@@ -168,7 +153,8 @@ describe("SiteHeader search through the OntOS BFF", () => {
       return group;
     });
     for (const option of within(products).getAllByRole("option")) {
-      expect(within(option).getByRole("note")).toBeTruthy();
+      expect(within(option).getByRole("note").textContent).toBe("Cena není dostupná");
+      expect(option.textContent).not.toContain("Kč");
     }
   });
 });

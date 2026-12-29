@@ -1,6 +1,5 @@
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { ReadHandlerNotFound, ReadHandlerUnavailable, TrustedPrincipalContextSchema } from '@app/core-runtime';
-import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -9,7 +8,7 @@ import { ConfirmVariantCombinationPayloadSchema } from '../../shared/actions/con
 import type { GovernVariantAllowedValuesPayload } from '../../shared/actions/govern-variant-allowed-values.ts';
 import { GovernVariantAllowedValuesPayloadSchema } from '../../shared/actions/govern-variant-allowed-values.ts';
 import { ListRecordedVariantsResponseSchema } from '../../shared/apis/list-recorded-variants.ts';
-import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { catalogCompositionRevision } from './catalog-composition-revision.ts';
 import {
   confirmVariantCombinationAction,
   handleConfirmVariantCombination,
@@ -118,20 +117,6 @@ const axisServices = (overrides: Partial<VariantAxisPersistence> = {}): VariantA
   readRecordedCombinations: unexpected,
   readRecordedVariants: unexpected,
   ...overrides,
-});
-
-/**
- * Both context helpers read only the content-digest revision of one identical Application Composition
- * bundle, so the full decode/encode/digest/validate pass runs once for the whole file.
- */
-let cachedCatalogCompositionRevision: string | undefined;
-const catalogCompositionRevision = Effect.gen(function* catalogCompositionRevision() {
-  if (cachedCatalogCompositionRevision !== undefined) {
-    return cachedCatalogCompositionRevision;
-  }
-  const snapshot = yield* makeApplicationCompositionSnapshotFixture(['catalog'], ultramodernApiMarker.buildMarker);
-  cachedCatalogCompositionRevision = snapshot.composition.revision;
-  return snapshot.composition.revision;
 });
 
 const confirmContext = (confirm: VariantPersistence['confirm']) =>

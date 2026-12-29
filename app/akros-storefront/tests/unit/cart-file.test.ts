@@ -207,46 +207,20 @@ describe("cart CSV export", () => {
           variantLabel: "M 2 x 8",
         },
         { name: "=HYPERLINK(1)", quantity: 3, sku: "-X", unit: "m" },
+        { name: "Matice; M6", quantity: 0.25, sku: "ABC-1", unit: "kg" },
       ],
       cs.cart.file.header,
       "cs-CZ",
     );
-    expect(csv.codePointAt(0)).toBe(0xfe_ff);
-    const lines = csv.slice(1).split("\r\n");
-    expect(lines).toHaveLength(4);
-    expect(lines[3]).toBe("");
-    expect(lines[1].split('""')).toHaveLength(3);
-    expect(lines[1].split(";").at(-2)).toBe("1250,5");
-    expect(
-      lines[2]
-        .split(";")
-        .slice(0, 2)
-        .map((cell) => cell[0]),
-    ).toEqual(["'", "'"]);
+    expect(csv).toBe(
+      `\uFEFFkód;název;množství;jednotka\r\n10093300020008;"Šroub ""A2""; nerez – M 2 x 8";1250,5;ks\r\n'-X;'=HYPERLINK(1);3;m\r\nABC-1;"Matice; M6";0,25;kg\r\n`,
+    );
     expect(parseCsv(csv)).toStrictEqual({
       invalid: [],
       rows: [
         { code: "10093300020008", quantity: 1250.5, row: 2 },
         { code: "-X", quantity: 3, row: 3 },
-      ],
-      truncated: false,
-    });
-  });
-
-  it("reads its own export back", () => {
-    const csv = toCsv(
-      [
-        { name: "Matice; M6", quantity: 0.25, sku: "ABC-1", unit: "kg" },
-        { name: "Podložka", quantity: 2, sku: "-X", unit: "ks" },
-      ],
-      cs.cart.file.header,
-      "cs-CZ",
-    );
-    expect(parseCsv(csv)).toStrictEqual({
-      invalid: [],
-      rows: [
-        { code: "ABC-1", quantity: 0.25, row: 2 },
-        { code: "-X", quantity: 2, row: 3 },
+        { code: "ABC-1", quantity: 0.25, row: 4 },
       ],
       truncated: false,
     });
@@ -266,19 +240,25 @@ describe("cart CSV import", () => {
   });
 
   it("reads headerless comma files with LF and quoted cells", () => {
-    expect(parseCsv('A1,10\n"B,2","1 000"\n\nC3,x\n,5\n').rows).toStrictEqual([
-      { code: "A1", quantity: 10, row: 1 },
-      { code: "B,2", quantity: 1000, row: 2 },
-    ]);
-    expect(parseCsv("A1,10\nC3,x\n,5\n").invalid).toStrictEqual([
-      { code: "C3", row: 2 },
-      { code: "", row: 3 },
-    ]);
+    expect(parseCsv('A1,10\n"B,2","1 000"\n\nC3,x\n,5\n')).toStrictEqual({
+      invalid: [
+        { code: "C3", row: 4 },
+        { code: "", row: 5 },
+      ],
+      rows: [
+        { code: "A1", quantity: 10, row: 1 },
+        { code: "B,2", quantity: 1000, row: 2 },
+      ],
+      truncated: false,
+    });
   });
 
   it("finds named columns in any order and counts lines inside quotes", () => {
-    const file = 'poznámka;Množství;KÓD\r\n"dva\r\nřádky";2,5;X1\r\n';
-    expect(parseCsv(file).rows).toStrictEqual([{ code: "X1", quantity: 2.5, row: 2 }]);
+    const file = 'poznámka;Množství;KÓD\r\n"dva\r\nřádky";2,5;X1\r\n;1;X2\r\n';
+    expect(parseCsv(file).rows).toStrictEqual([
+      { code: "X1", quantity: 2.5, row: 2 },
+      { code: "X2", quantity: 1, row: 4 },
+    ]);
     expect(parseCsv("sku\tqty\nY\t4\n").rows).toStrictEqual([{ code: "Y", quantity: 4, row: 2 }]);
   });
 

@@ -85,23 +85,22 @@ it("keeps summary rows mounted while repricing and marks failed quotes unavailab
     );
     const summary = screen.getByRole("complementary");
     const view = within(summary);
-    await waitFor(() => expect(summary.dataset.sfCheckoutSummary).toBe("ready"));
+    await waitFor(() => expect(view.getAllByRole("definition").at(-1)?.textContent).toBe("121 Kč"));
     const terms = view.getAllByRole("term");
     const values = view.getAllByRole("definition");
     expect(terms).toHaveLength(5);
     expect(values).toHaveLength(5);
     expect(values.at(-1)?.getAttribute("aria-live")).toBe("polite");
-    const expectUnavailable = () => {
-      expect(terms.every((term) => term.isConnected)).toBe(true);
-      expect(values.every((value) => value.isConnected)).toBe(true);
-      expect(summary.dataset.sfCheckoutSummary).toBe("unavailable");
-    };
     fireEvent.click(screen.getByRole("button"));
     expect(summary.getAttribute("aria-busy")).toBe("true");
-    expect(summary.dataset.sfCheckoutSummary).toBe("updating");
+    expect(values.at(-1)?.textContent).toBe("121 Kč");
+    expect(view.getByText(/Aktualizuji částky/u)).toBeTruthy();
     reprice.resolve(null);
     await waitFor(() => expect(summary.getAttribute("aria-busy")).toBe("false"));
-    expectUnavailable();
+    expect(terms.every((term) => term.isConnected)).toBe(true);
+    expect(values.every((value) => value.isConnected)).toBe(true);
+    expect(values.at(-1)?.textContent).toBe("—");
+    expect(view.getByText(/až OntOS potvrdí celý košík/u)).toBeTruthy();
   } finally {
     reprice.resolve(null);
     cleanup();

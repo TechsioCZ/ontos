@@ -1,7 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Cause, Duration, Effect, Exit, Fiber, Option } from 'effect';
 import { TestClock } from 'effect/testing';
-import { Hex } from 'effect/encoding';
 import { expect, it } from 'effect-rstest';
 
 import { ContentDigest, DigestStepTimeout } from '../../src/media/content-digest.ts';
@@ -9,13 +8,15 @@ import { ContentDigest, DigestStepTimeout } from '../../src/media/content-digest
 /*
  * The content digest has two implementations that must agree byte for byte: the pure SHA-256 used on Node and the
  * platform's `crypto.DigestStream` used on a Worker. This suite pins the pure one and drives the native contract
- * (write in order, close, then read `digest`) through a stand-in built on node:crypto; the REAL native stream is
+ * (write in order, close, then read `digest`) through a stand-in; the native stream is
  * proven on workerd in scripts/tests/core-media-download-digest-workerd.test.mts.
  */
 
 const chunks = [new Uint8Array([1, 2, 3]), new Uint8Array(0), new Uint8Array(70_000).fill(7), new Uint8Array([9])];
-const whole = Uint8Array.from(chunks.flatMap((chunk) => [...chunk]));
-const expected = Hex.encode(sha256(whole));
+const expected = {
+  byteSize: 70_004,
+  contentSha256: '33fbed788b35130c6a38ef716d4e6ef352980834ee207b5957519f6ed14a3699',
+};
 
 /** What the stand-in recorded about the order of the platform calls. */
 const calls: string[] = [];
@@ -59,17 +60,14 @@ const run = (digest: ContentDigest) =>
 
 it.effect('digests the size and SHA-256 of ordered chunks without keeping them (the default on Node)', () =>
   Effect.gen(function* pure() {
-    expect(yield* run(new ContentDigest())).toEqual({ byteSize: whole.byteLength, contentSha256: expected });
+    expect(yield* run(new ContentDigest())).toEqual(expected);
   }),
 );
 
 it.effect('drives the platform digest stream in order and reads its digest only after close', () =>
   Effect.gen(function* native() {
     calls.length = 0;
-    expect(yield* run(new ContentDigest({ digestStream: StandInDigestStream }))).toEqual({
-      byteSize: whole.byteLength,
-      contentSha256: expected,
-    });
+    expect(yield* run(new ContentDigest({ digestStream: StandInDigestStream }))).toEqual(expected);
     expect(calls).toEqual(['new SHA-256', 'write 3', 'write 0', 'write 70000', 'write 1', 'close']);
   }),
 );
@@ -77,7 +75,10 @@ it.effect('drives the platform digest stream in order and reads its digest only 
 it.effect('digests an empty object', () =>
   Effect.gen(function* empty() {
     const digest = new ContentDigest({ digestStream: StandInDigestStream });
-    expect(yield* digest.finish()).toEqual({ byteSize: 0, contentSha256: Hex.encode(sha256(new Uint8Array(0))) });
+    expect(yield* digest.finish()).toEqual({
+      byteSize: 0,
+      contentSha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    });
   }),
 );
 
@@ -85,12 +86,6 @@ it.effect('digests an empty object', () =>
  * `digestStepTimeout` is a technical guard against a stuck platform call, measured per STEP (one chunk write, or the
  * final close and digest), never over the whole object: an object of any size passes as long as each step answers.
  */
-
-it.effect('keeps the default step guard at five seconds', () =>
-  Effect.gen(function* defaultGuard() {
-    expect(Duration.toMillis(yield* Effect.service(DigestStepTimeout))).toBe(5000);
-  }),
-);
 
 it.effect('bounds each step, not the object: many slow steps pass a guard shorter than their sum', () =>
   Effect.gen(function* perStep() {

@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
 import { CartProvider } from "@/features/cart/cart-provider";
@@ -43,11 +43,16 @@ const readCart = Schema.decodeUnknownSync(
   ),
 );
 const storedLine = () => readCart(window.localStorage.getItem(storageKey)).lines[0];
-const quantityButton = (direction: "increment" | "decrement") => {
-  const buttons = document.querySelectorAll<HTMLButtonElement>("[data-sf-cart-quantity] button");
-  expect(buttons).toHaveLength(2);
-  return buttons[direction === "increment" ? 1 : 0];
-};
+const quantityButton = (direction: "increment" | "decrement") =>
+  screen.getByRole<HTMLButtonElement>("button", {
+    name: direction === "increment" ? /^Zvýšit množství:/u : /^Snížit množství:/u,
+  });
+const renderTable = () =>
+  render(
+    <CartProvider>
+      <CartItemsTable />
+    </CartProvider>,
+  );
 const storedQuantity = () => storedLine()?.quantity;
 
 afterEach(cleanup);
@@ -71,7 +76,7 @@ describe("checkout cart quantity", () => {
           vatRate: 21,
         },
       ]);
-      const { container } = render(
+      render(
         <MarketProvider market={{ ...testMarket, brand: "akros", business, live: [] }}>
           <CartProvider>
             <CartItemsTable />
@@ -79,9 +84,7 @@ describe("checkout cart quantity", () => {
         </MarketProvider>,
       );
       await screen.findByRole("spinbutton");
-      const price = container
-        .querySelector("[data-sf-line-price]")
-        ?.textContent?.replaceAll(/\s+/gu, " ");
+      const price = screen.getByRole("table").textContent?.replaceAll(/\s+/gu, " ");
       expect(price).toMatch(
         business ? /50,00 Kč bez DPH.*60,50 Kč s DPH/u : /60,50 Kč s DPH.*50,00 Kč bez DPH/u,
       );
@@ -99,11 +102,7 @@ describe("checkout cart quantity", () => {
     );
     const input = await screen.findByRole<HTMLInputElement>("spinbutton");
     expect(input.value).toBe("401");
-    expect(
-      screen
-        .getByText(/400 ks skladem.*1 ks na objednání/iu)
-        .closest('[data-sf-line-state="backorder"]'),
-    ).not.toBeNull();
+    expect(screen.getByText(/400 ks skladem.*1 ks na objednání/iu)).toBeTruthy();
     expect(screen.getByText(/cena se může změnit do odeslání objednávky/iu)).toBeTruthy();
     await user.click(quantityButton("decrement"));
     await waitFor(() => expect(storedQuantity()).toBe(400));
@@ -119,15 +118,12 @@ describe("checkout cart quantity", () => {
       JSON.stringify({ lines: [twoPieces, onePiece], version: 3 }),
     );
     const user = userEvent.setup();
-    render(
-      <CartProvider>
-        <CartItemsTable />
-      </CartProvider>,
-    );
-    await waitFor(() => expect(screen.getAllByRole("button")).toHaveLength(2));
+    renderTable();
+    const removeTwo = await screen.findByRole("button", { name: /Odebrat Vrut, 2 × 1\s?000 mm/u });
     expect(screen.queryByRole("spinbutton")).toBeNull();
-    await user.click(screen.getAllByRole("button")[0]);
-    await waitFor(() => expect(document.querySelectorAll("tbody tr")).toHaveLength(1));
+    await user.click(removeTwo);
+    expect(screen.getByRole("button", { name: /Odebrat Vrut, 1 × 2\s?000 mm/u })).toBeTruthy();
+    expect(removeTwo.isConnected).toBe(false);
     expect(JSON.parse(window.localStorage.getItem(storageKey) ?? "null").lines).toMatchObject([
       { cut: onePiece.cut, quantity: onePiece.quantity, variantId: onePiece.variantId },
     ]);
@@ -136,70 +132,38 @@ describe("checkout cart quantity", () => {
   it("marks a confirmed quantity break only on the eligible row", async () => {
     writeCart([
       { ...line, quantity: 1000, quantityPriceFrom: 1000, stockCount: 1000 },
-      { ...line, productId: "nut", slug: "nut" },
+      { ...line, name: "Matice", productId: "nut", slug: "nut" },
     ]);
-    render(
-      <CartProvider>
-        <CartItemsTable />
-      </CartProvider>,
-    );
-    await screen.findAllByRole("spinbutton");
+    renderTable();
+    const eligible = await screen.findByRole("row", { name: /Vrut/u });
+    const tier = within(eligible).getByText(/Množstevní cena od 1\s?000 ks/u);
+    expect(tier.getAttribute("aria-busy")).toBe("false");
     expect(
-      [...document.querySelectorAll("tbody tr")].map(
-        (row) =>
-          row.querySelector<HTMLElement>("[data-sf-quantity-price]")?.dataset.sfQuantityPrice,
-      ),
-    ).toEqual(["confirmed", undefined]);
-  });
-
-  it("keeps the original catalogue name in storage", async () => {
-    writeCart([{ ...line, name: "MATICE ŠESTIHRANNÉ DIN934/A2" }]);
-    render(
-      <CartProvider>
-        <CartItemsTable />
-      </CartProvider>,
-    );
-    await screen.findByRole("link");
-    expect(storedLine()?.name).toBe("MATICE ŠESTIHRANNÉ DIN934/A2");
-  });
-
-  it("persists the incremented quantity", async () => {
-    const user = userEvent.setup();
-    render(
-      <CartProvider>
-        <CartItemsTable />
-      </CartProvider>,
-    );
-    await screen.findByRole("spinbutton");
-    await user.click(quantityButton("increment"));
-    await waitFor(() => expect(storedQuantity()).toBe(40));
+      within(screen.getByRole("row", { name: /Matice/u })).queryByText(/Množstevní cena/u),
+    ).toBeNull();
   });
 
   it("preserves grouped four-digit quantities while incrementing and decrementing", async () => {
-    writeCart([{ ...line, quantity: 2000, stockCount: 10_000 }]);
+    writeCart([
+      { ...line, name: "MATICE ŠESTIHRANNÉ DIN934/A2", quantity: 2000, stockCount: 10_000 },
+    ]);
     const user = userEvent.setup();
-    render(
-      <CartProvider>
-        <CartItemsTable />
-      </CartProvider>,
-    );
+    renderTable();
     const input = await screen.findByRole("spinbutton");
     expect(input.getAttribute("aria-valuenow")).toBe("2000");
     expect(screen.getByDisplayValue(/^2\s000$/u)).toBe(input);
     await user.click(quantityButton("increment"));
-    await waitFor(() => expect(storedQuantity()).toBe(2010));
+    await waitFor(() =>
+      expect(storedLine()).toMatchObject({ name: "MATICE ŠESTIHRANNÉ DIN934/A2", quantity: 2010 }),
+    );
     await user.click(quantityButton("decrement"));
     await waitFor(() => expect(storedQuantity()).toBe(2000));
     expect(await screen.findByDisplayValue(/^2\s000$/u)).toBe(input);
   });
 
   it("lets a shopper type a multi-digit quantity without clamping the first digit", async () => {
-    const user = userEvent.setup({ delay: 40 });
-    render(
-      <CartProvider>
-        <CartItemsTable />
-      </CartProvider>,
-    );
+    const user = userEvent.setup();
+    renderTable();
     const input = await screen.findByRole("spinbutton");
     await user.clear(input);
     await user.type(input, "2");
@@ -211,12 +175,8 @@ describe("checkout cart quantity", () => {
   });
 
   it("normalizes an unfinished quantity on blur without deleting the line", async () => {
-    const user = userEvent.setup({ delay: 40 });
-    render(
-      <CartProvider>
-        <CartItemsTable />
-      </CartProvider>,
-    );
+    const user = userEvent.setup();
+    renderTable();
     const input = await screen.findByRole("spinbutton");
     await user.clear(input);
     await user.type(input, "15");
@@ -236,11 +196,7 @@ describe("checkout cart quantity", () => {
     async (minimumQuantity) => {
       writeCart([{ ...line, minimumQuantity }]);
       const user = userEvent.setup();
-      render(
-        <CartProvider>
-          <CartItemsTable />
-        </CartProvider>,
-      );
+      renderTable();
       const input = await screen.findByRole("spinbutton");
       await user.clear(input);
       await user.type(input, "1,5");
@@ -251,19 +207,15 @@ describe("checkout cart quantity", () => {
   );
 
   it("commits on Enter and advances to Remove on the next Tab", async () => {
-    const user = userEvent.setup({ delay: 40 });
-    render(
-      <CartProvider>
-        <CartItemsTable />
-      </CartProvider>,
-    );
+    const user = userEvent.setup();
+    renderTable();
     const input = await screen.findByRole("spinbutton");
     await user.clear(input);
     await user.type(input, "15{Enter}");
     await waitFor(() => expect(storedQuantity()).toBe(20));
     expect(screen.getByDisplayValue("20")).toBe(input);
     await user.tab();
-    expect(document.activeElement).toBe(input.closest("tr")?.querySelector("td:last-child button"));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Odebrat Vrut" }));
   });
 
   it.each([
@@ -282,11 +234,7 @@ describe("checkout cart quantity", () => {
         },
       ]);
       const user = userEvent.setup();
-      render(
-        <CartProvider>
-          <CartItemsTable />
-        </CartProvider>,
-      );
+      renderTable();
 
       const input = await screen.findByRole("spinbutton");
       const plus = quantityButton("increment");
@@ -302,12 +250,8 @@ describe("checkout cart quantity", () => {
 
   it("announces the stock when the shopper types more than it, and keeps saying so after the clamp", async () => {
     writeCart([{ ...line, minimumQuantity: 1, quantity: 1, stockCount: 2 }]);
-    const user = userEvent.setup({ delay: 40 });
-    render(
-      <CartProvider>
-        <CartItemsTable />
-      </CartProvider>,
-    );
+    const user = userEvent.setup();
+    renderTable();
     const input = await screen.findByRole("spinbutton");
     await user.clear(input);
     await user.type(input, "3");
@@ -333,11 +277,7 @@ describe("checkout cart removal", () => {
         { ...line, quantity: 20, variantId: "item-2", variantLabel: "M 6 × 16" },
       ]);
       const user = userEvent.setup();
-      render(
-        <CartProvider>
-          <CartItemsTable />
-        </CartProvider>,
-      );
+      renderTable();
       const input = await screen.findByDisplayValue("20");
       await user.clear(input);
       await user.type(input, "0");
@@ -355,20 +295,9 @@ describe("checkout cart removal", () => {
       { ...line, quantity: 20, variantId: "item-2", variantLabel: "M 6 × 16" },
     ]);
     const user = userEvent.setup();
-    render(
-      <CartProvider>
-        <CartItemsTable />
-      </CartProvider>,
-    );
+    renderTable();
     await screen.findByDisplayValue("10");
-    const remove = screen
-      .getByDisplayValue("20")
-      .closest("tr")
-      ?.querySelector("td:last-child button");
-    if (!remove) {
-      throw new Error("Missing removal action");
-    }
-    await user.click(remove);
+    await user.click(screen.getByRole("button", { name: "Odebrat M 6 × 16" }));
     await waitFor(() => expect(screen.getAllByRole("spinbutton")).toHaveLength(1));
 
     expect(

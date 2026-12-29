@@ -1,6 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Cause, DateTime, Duration, Effect, Exit, Option, Schema, Stream } from 'effect';
 import { Hex } from 'effect/encoding';
+import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { DigestStepTimeout } from '../../src/media/content-digest.ts';
@@ -98,17 +99,17 @@ it.effect('answers a timeout, a network failure and a 5xx as unavailable, never 
   }),
 );
 
-it.effect('stays unavailable however often the provider fails: there is no count and no time that promotes it', () =>
+it.effect('keeps repeated timeouts retryable across days and verifies on the first successful read', () =>
   Effect.gen(function* repeated() {
     const storage = yield* withStored(content);
-    const faulty = yield* withObjectStorageFaults([{ failure: timeout, operation: 'get' }]).pipe(
+    const provider = yield* withObjectStorageFaults([{ failure: timeout, operation: 'get', times: 3 }]).pipe(
       Effect.provideService(ObjectStorage, storage.service),
     );
-    for (let attempt = 0; attempt < 25; attempt += 1) {
-      expect((yield* verify(faulty)).outcome).toBe('unavailable');
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      expect((yield* verify(provider)).outcome).toBe('unavailable');
+      yield* TestClock.adjust('1 day');
     }
-    // The same asset is verified as soon as the provider answers the same bytes again.
-    expect((yield* verify(storage.service)).outcome).toBe('verified');
+    expect((yield* verify(provider)).outcome).toBe('verified');
   }),
 );
 

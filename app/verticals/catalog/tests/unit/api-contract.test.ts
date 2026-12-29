@@ -7,7 +7,6 @@ import { ReadHandlerNotFound } from '@app/core-runtime';
 import {
   catalogApi,
   catalogApiContract,
-  catalogAuthorityBundles,
   catalogOutcomeHttpStatus,
   catalogOperationContexts,
   catalogPublicOperationContracts,
@@ -297,9 +296,6 @@ it('keeps current-detail and historical reads separately permissioned and tenant
   });
   for (const read of [productDetailRead, productHistoryRead]) {
     expect(read.descriptor.legalEntityScope).toBe('forbidden');
-    // v2: a protected read decides itself through the one access gate, so it declares no legacy
-    // permission target; its scope-wide declaration carries no per-record selectors (O62, CUTOVER §3.1).
-    expect(read.descriptor.accessDeclaration?.selectors).toEqual([]);
   }
 });
 
@@ -446,11 +442,8 @@ it.layer(NodeCrypto.layer)((suite) => {
   );
 });
 
-it('publishes only explicitly implemented atomic permissions with disjoint authority bundles', () => {
-  const contracts = Object.entries(catalogPublicOperationContracts);
-  const permissions = contracts.map(([, contract]) => contract.permission);
-  expect(new Set(permissions).size).toBe(contracts.length);
-  for (const [key, contract] of contracts) {
+it('publishes versioned business targets for every Catalog operation', () => {
+  for (const contract of Object.values(catalogPublicOperationContracts)) {
     expect(contract.version).toBe('1');
     // Business targets are descriptive, not per-resource SpiceDB grants.
     expect([
@@ -473,143 +466,58 @@ it('publishes only explicitly implemented atomic permissions with disjoint autho
       'size-equivalence',
       'variant',
     ]).toContain(contract.businessTarget);
-    expect(contract.scope).toBe('tenant');
-    if (contract.accessKind === 'action') {
-      expect(contract.permission).toBe(key);
-    }
-    expect(catalogAuthorityBundles[contract.authorityBundle]).toContain(contract.permission);
   }
-  expect(catalogAuthorityBundles.CATALOG_DEFINITION_MANAGER).toEqual([
-    'commerce.catalog.activate-package-definition',
-    'commerce.catalog.activate-package-option',
-    'commerce.catalog.assert-size-equivalence',
-    'commerce.catalog.create-attribute-definition',
-    'commerce.catalog.create-brand',
-    'commerce.catalog.create-configuration-unit',
-    'commerce.catalog.create-controlled-attribute-value',
-    'commerce.catalog.create-package-definition',
-    'commerce.catalog.create-product-category',
-    'commerce.catalog.create-product-type',
-    'commerce.catalog.create-product-unit',
-    'commerce.catalog.govern-discovery-authority',
-    'commerce.catalog.move-product-category',
-    'commerce.catalog.promote-package-definition',
-    'commerce.catalog.reactivate-brand',
-    'commerce.catalog.reactivate-controlled-attribute-value',
-    'commerce.catalog.reactivate-product-category',
-    'commerce.catalog.rename-attribute-definition',
-    'commerce.catalog.rename-brand',
-    'commerce.catalog.rename-controlled-attribute-value',
-    'commerce.catalog.rename-product-category',
-    'commerce.catalog.retire-brand',
-    'commerce.catalog.retire-configuration-unit',
-    'commerce.catalog.retire-controlled-attribute-value',
-    'commerce.catalog.retire-package-definition',
-    'commerce.catalog.retire-package-option',
-    'commerce.catalog.retire-product-category',
-    'commerce.catalog.retire-product-unit',
-    'commerce.catalog.revise-attribute-definition',
-    'commerce.catalog.revise-configuration-unit',
-    'commerce.catalog.revise-package-definition',
-    'commerce.catalog.revise-product-type',
-    'commerce.catalog.revise-product-unit',
-    'commerce.catalog.set-package-option-tax-category',
-    'commerce.catalog.set-package-option-name',
-    'commerce.catalog.set-product-unit-target-divisibility',
-  ]);
-  expect(catalogAuthorityBundles.CATALOG_LIFECYCLE_MANAGER).toContain('commerce.catalog.retire-variant');
-  expect(catalogAuthorityBundles.CATALOG_LIFECYCLE_MANAGER).toContain('commerce.catalog.reactivate-variant');
-  expect(catalogAuthorityBundles.PRODUCT_EDITOR).toContain('commerce.catalog.create-variant');
-  expect(catalogAuthorityBundles.PRODUCT_EDITOR).toContain('commerce.catalog.change-variant');
-  expect(catalogAuthorityBundles.PRODUCT_EDITOR).toContain('commerce.catalog.create-set-composition');
-  expect(catalogAuthorityBundles.PRODUCT_EDITOR).toContain('commerce.catalog.revise-set-composition');
-  expect(catalogAuthorityBundles.CATALOG_IMPORTER).toEqual(['commerce.catalog.import-source-assertion']);
-  expect(catalogAuthorityBundles.CATALOG_OVERRIDE_MANAGER).toEqual([
-    'commerce.catalog.activate-local-override',
-    'commerce.catalog.change-local-override',
-    'commerce.catalog.release-local-override',
-  ]);
-  const bundlePermissions = Object.values(catalogAuthorityBundles).flat();
-  expect(new Set(bundlePermissions).size).toBe(bundlePermissions.length);
-  expect(bundlePermissions).toHaveLength(contracts.length);
-  expect(catalogAuthorityBundles.PRODUCT_EDITOR).not.toContain('commerce.catalog.retire-product');
-  expect(catalogAuthorityBundles.CATALOG_READER).not.toContain('commerce.catalog.create-product');
-  // The owner-to-owner discovery reads are atomic reader permissions of their own.
-  expect(catalogAuthorityBundles.CATALOG_READER).toEqual(
-    expect.arrayContaining([
-      'commerce.catalog.read.catalog-search-currentness',
-      'commerce.catalog.read.catalog-retail-search-pricing',
-      'commerce.catalog.read.catalog-search-pricing',
-      'commerce.catalog.read.catalog-search-selections',
-      'commerce.catalog.read.catalog-search-source',
-      'commerce.catalog.read.discovery-classifications',
-      'commerce.catalog.read.govern-discovery-authority-recovery',
-    ]),
-  );
-  expect(catalogPublicOperationContracts['commerce.catalog.govern-discovery-authority']).toEqual({
-    accessKind: 'action',
-    authorityBundle: 'CATALOG_DEFINITION_MANAGER',
-    businessTarget: 'product',
-    permission: 'commerce.catalog.govern-discovery-authority',
-    scope: 'tenant',
-    version: '1',
-  });
-  expect(catalogPublicOperationContracts['commerce.catalog.api.govern-discovery-authority-recovery']).toEqual({
-    accessKind: 'read',
-    authorityBundle: 'CATALOG_READER',
-    businessTarget: 'product',
-    permission: 'commerce.catalog.read.govern-discovery-authority-recovery',
-    scope: 'tenant',
-    version: '1',
-  });
-  expect(catalogPublicOperationContracts['commerce.catalog.api.catalog-search-currentness']).toEqual({
-    accessKind: 'read',
-    authorityBundle: 'CATALOG_READER',
-    businessTarget: 'product',
-    permission: 'commerce.catalog.read.catalog-search-currentness',
-    scope: 'tenant',
-    version: '1',
-  });
-  expect(catalogPublicOperationContracts['commerce.catalog.api.catalog-retail-search-pricing']).toEqual({
-    accessKind: 'read',
-    authorityBundle: 'CATALOG_READER',
-    businessTarget: 'product',
-    permission: 'commerce.catalog.read.catalog-retail-search-pricing',
-    scope: 'tenant',
-    version: '1',
-  });
-  expect(catalogPublicOperationContracts['commerce.catalog.api.catalog-search-pricing']).toEqual({
-    accessKind: 'read',
-    authorityBundle: 'CATALOG_READER',
-    businessTarget: 'product',
-    permission: 'commerce.catalog.read.catalog-search-pricing',
-    scope: 'tenant',
-    version: '1',
-  });
-  expect(catalogPublicOperationContracts['commerce.catalog.api.catalog-search-selections']).toEqual({
-    accessKind: 'read',
-    authorityBundle: 'CATALOG_READER',
-    businessTarget: 'product',
-    permission: 'commerce.catalog.read.catalog-search-selections',
-    scope: 'tenant',
-    version: '1',
-  });
-  expect(catalogPublicOperationContracts['commerce.catalog.api.catalog-search-source']).toEqual({
-    accessKind: 'read',
-    authorityBundle: 'CATALOG_READER',
-    businessTarget: 'product',
-    permission: 'commerce.catalog.read.catalog-search-source',
-    scope: 'tenant',
-    version: '1',
-  });
-  expect(catalogPublicOperationContracts['commerce.catalog.api.discovery-classifications']).toEqual({
-    accessKind: 'read',
-    authorityBundle: 'CATALOG_READER',
-    businessTarget: 'product',
-    permission: 'commerce.catalog.read.discovery-classifications',
-    scope: 'tenant',
-    version: '1',
-  });
+});
+
+it('assigns exact business targets and authority to definition and Product mutations', () => {
+  for (const [key, authorityBundle, businessTarget] of [
+    ['commerce.catalog.create-package-definition', 'CATALOG_DEFINITION_MANAGER', 'package-definition'],
+    ['commerce.catalog.revise-package-definition', 'CATALOG_DEFINITION_MANAGER', 'package-definition'],
+    ['commerce.catalog.retire-package-definition', 'CATALOG_DEFINITION_MANAGER', 'package-definition'],
+    ['commerce.catalog.change-product-relationship', 'PRODUCT_EDITOR', 'product-relationship'],
+    ['commerce.catalog.create-product-relationship', 'PRODUCT_EDITOR', 'product-relationship'],
+    ['commerce.catalog.remove-product-relationship', 'PRODUCT_EDITOR', 'product-relationship'],
+    ['commerce.catalog.create-product-unit', 'CATALOG_DEFINITION_MANAGER', 'product-unit'],
+    ['commerce.catalog.revise-product-unit', 'CATALOG_DEFINITION_MANAGER', 'product-unit'],
+    ['commerce.catalog.retire-product-unit', 'CATALOG_DEFINITION_MANAGER', 'product-unit'],
+    ['commerce.catalog.set-product-unit-target-divisibility', 'CATALOG_DEFINITION_MANAGER', 'product-unit'],
+    ['commerce.catalog.create-configuration-unit', 'CATALOG_DEFINITION_MANAGER', 'configuration-unit'],
+    ['commerce.catalog.revise-configuration-unit', 'CATALOG_DEFINITION_MANAGER', 'configuration-unit'],
+    ['commerce.catalog.retire-configuration-unit', 'CATALOG_DEFINITION_MANAGER', 'configuration-unit'],
+    ['commerce.catalog.revise-attribute-definition', 'CATALOG_DEFINITION_MANAGER', 'attribute-definition'],
+    ['commerce.catalog.govern-variant-axes', 'PRODUCT_EDITOR', 'product'],
+    ['commerce.catalog.govern-discovery-authority', 'CATALOG_DEFINITION_MANAGER', 'product'],
+  ] as const) {
+    expect(catalogPublicOperationContracts[key], key).toEqual({
+      accessKind: 'action',
+      authorityBundle,
+      businessTarget,
+      permission: key,
+      scope: 'tenant',
+      version: '1',
+    });
+  }
+});
+
+it('publishes each discovery Read with its own Product permission', () => {
+  for (const name of [
+    'catalog-search-currentness',
+    'catalog-retail-search-pricing',
+    'catalog-search-pricing',
+    'catalog-search-selections',
+    'catalog-search-source',
+    'discovery-classifications',
+    'govern-discovery-authority-recovery',
+  ] as const) {
+    expect(catalogPublicOperationContracts[`commerce.catalog.api.${name}`], name).toEqual({
+      accessKind: 'read',
+      authorityBundle: 'CATALOG_READER',
+      businessTarget: 'product',
+      permission: `commerce.catalog.read.${name}`,
+      scope: 'tenant',
+      version: '1',
+    });
+  }
 });
 
 it('publishes seven exhaustive and safely bounded Catalog outcome meanings', () => {

@@ -1,5 +1,6 @@
 import { Predicate } from "effect";
 import { describe, expect, it } from "@rstest/core";
+import { cs } from "@/i18n/cs";
 import { isCartQuote } from "@/ontos/cart-quote";
 import {
   CheckoutStockError,
@@ -18,9 +19,12 @@ const valid = {
   totalMinor: 12_100,
   totalVatMinor: 2100,
 };
-const readOrderError = async (response: Response) => {
+const readOrderError = async (
+  response: Response,
+  read: typeof readOrderResponse | typeof readCheckoutQuote = readOrderResponse,
+) => {
   try {
-    await readOrderResponse(response);
+    await read(response);
   } catch (error) {
     if (Predicate.isError(error)) {
       return error;
@@ -34,15 +38,10 @@ const expectUnconfirmed = async (
   response: Response,
   read: typeof readOrderResponse | typeof readCheckoutQuote = readOrderResponse,
 ) => {
-  const [result] = await Promise.allSettled([read(response)]);
+  const error = await readOrderError(response, read);
+  expect(Object.getPrototypeOf(error)).toBe(Error.prototype);
+  expect(error.message).toBe(cs.checkout.errors.saveUnconfirmed);
   expect(response.bodyUsed).toBe(response.ok || response.status === 409);
-  expect(result.status).toBe("rejected");
-  if (result.status === "rejected") {
-    expect(Object.getPrototypeOf(result.reason)).toBe(Error.prototype);
-    expect(result.reason).not.toBeInstanceOf(CheckoutRejectionError);
-    expect(result.reason).not.toBeInstanceOf(CheckoutRequestRefusedError);
-    expect(result.reason).not.toBeInstanceOf(SyntaxError);
-  }
 };
 
 describe("connected checkout response boundary", () => {
@@ -72,19 +71,21 @@ describe("connected checkout response boundary", () => {
   ] satisfies [number, unknown][])("rejects invalid HTTP/shape %j", async (status, body) => {
     await expectUnconfirmed(Response.json(body, { status }));
   });
-  it.each(["NOT_OFFERED_IN_MARKET", "MARKET_UNAVAILABLE", "NOT_FOUND"])(
-    "explains a market rejection %s without placing an order",
-    async (code) => {
-      const error = await readOrderError(
-        Response.json(
-          { issues: [{ code, message: "Owner text" }], message: "ignored" },
-          { status: 409 },
-        ),
-      );
-      expect(error).toBeInstanceOf(CheckoutRejectionError);
-      expect(error).not.toBeInstanceOf(CheckoutStockError);
-    },
-  );
+  it.each([
+    ["NOT_OFFERED_IN_MARKET", cs.checkout.errors.notOfferedInMarket],
+    ["MARKET_UNAVAILABLE", cs.checkout.errors.marketClosed],
+    ["NOT_FOUND", cs.checkout.errors.ownerRejected],
+  ] as const)("explains a market rejection %s without placing an order", async (code, message) => {
+    const error = await readOrderError(
+      Response.json(
+        { issues: [{ code, message: "Owner text" }], message: "ignored" },
+        { status: 409 },
+      ),
+    );
+    expect(error).toBeInstanceOf(CheckoutRejectionError);
+    expect(error).not.toBeInstanceOf(CheckoutStockError);
+    expect(error.message).toBe(message);
+  });
   it.each(["INSUFFICIENT_STOCK", "OUT_OF_STOCK"])(
     "classifies %s when stock ran out after the cart check",
     async (code) => {
@@ -97,6 +98,7 @@ describe("connected checkout response boundary", () => {
         Response.json({ issues: [issue], message: "ignored" }, { status: 409 }),
       );
       expect(error).toBeInstanceOf(CheckoutStockError);
+      expect(error.message).toBe(cs.checkout.errors.stockAdjust(issue.message));
     },
   );
   it("requires fresh price acceptance for PRICE_CHANGED", async () => {
@@ -126,27 +128,16 @@ describe("connected checkout response boundary", () => {
     await expectUnconfirmed(Response.json(body, { status: 409 }));
   });
   it.each([undefined, "", "x".repeat(301)])(
-    "retires a recognized stock rejection when its message is invalid: %j",
+    "uses generic stock guidance when the owner message is invalid: %j",
     async (message) => {
       const error = await readOrderError(
         Response.json({ issues: [{ code: "OUT_OF_STOCK", message }] }, { status: 409 }),
       );
       expect(error).toBeInstanceOf(CheckoutRejectionError);
       expect(error).toBeInstanceOf(CheckoutStockError);
+      expect(error.message).toBe(cs.checkout.errors.stockUnavailable);
     },
   );
-  it("keeps the OntOS order id for the live status when the owner returns it", async () => {
-    expect(
-      await readOrderResponse(
-        Response.json({ ...valid, orderId: "e12a77c6-c624-46bf-88fe-13d8c386e099" }),
-      ),
-    ).toEqual({
-      orderId: valid.orderId,
-      orderNumber: valid.orderNumber,
-      totalMinor: 12_100,
-      totalVatMinor: 2100,
-    });
-  });
   it("rejects non-JSON success without inventing a local order", async () => {
     await expectUnconfirmed(new Response("<html>error</html>"));
   });

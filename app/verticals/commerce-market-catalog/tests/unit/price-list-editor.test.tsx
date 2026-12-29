@@ -1,7 +1,16 @@
 // @rstest-environment happy-dom
 import { HttpRouter, HttpServerResponse } from 'effect/http';
 // The price list editor runs with its real i18n, router and merchandise Action client.
-import { acted, buttons, settle, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import {
+  acted,
+  buttons,
+  fakeFormTimers,
+  passFakeTime,
+  settleOnFakeTimers,
+  settle,
+  unmountAll,
+  waitUntil,
+} from '@app/admin-ui/testing/module-ui';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 import { MarketSettingsSchema } from '@app/merchandise-storefront-contracts/market-offers';
 import {
@@ -121,12 +130,12 @@ const rateField = (): HTMLInputElement =>
   Option.getOrThrow(Option.fromNullOr(document.querySelector<HTMLInputElement>('input[id="market-pricing-rate"]')));
 
 /** Types like a user: React sees a native input event. */
-const typeRate = (value: string) =>
+const typeRate = (value: string, settled?: Effect.Effect<void>) =>
   acted(() => {
     const field = rateField();
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, value);
     field.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  }, settled);
 
 beforeEach(() => {
   commands.length = 0;
@@ -162,11 +171,12 @@ describe('price list editor', () => {
       yield* mount();
       expect(saveButton().disabled).toBe(true);
 
-      yield* typeRate('24,5');
+      yield* fakeFormTimers;
+      yield* typeRate('24,5', settleOnFakeTimers);
       expect(saveButton().disabled).toBe(false);
-      yield* Effect.sleep('1 second');
+      yield* passFakeTime('1 second');
       yield* networkIdle;
-      yield* settle;
+      yield* settleOnFakeTimers;
       expect(commands).toHaveLength(0);
     }),
   );

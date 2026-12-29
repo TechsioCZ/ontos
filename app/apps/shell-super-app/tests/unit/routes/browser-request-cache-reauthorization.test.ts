@@ -61,18 +61,6 @@ beforeAll(() => {
   installBrowserRequestCache();
 });
 
-it.live('Authorization survives new Request with new Headers in the browser test environment', () =>
-  Effect.sync(() => {
-    const request = new Request('http://shell.test/reads/environment', {
-      headers: new Headers({ authorization: 'Bearer environment-token' }),
-    });
-    expect(request.headers.get('authorization')).toBe('Bearer environment-token');
-    expect(Headers).toBe(window.Headers);
-    expect(Request).toBe(window.Request);
-    expect(Response).toBe(window.Response);
-  }),
-);
-
 it.live('sends a refused read once more with a fresh assertion, and every caller joined to it gets that answer', () =>
   setup.pipe(
     Effect.andThen(

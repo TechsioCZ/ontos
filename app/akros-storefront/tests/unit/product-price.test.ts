@@ -8,35 +8,35 @@ import { describeCatalogPrice } from "@/lib/product-price";
 const eur = { currency: "EUR" as const, locale: "sk-SK" };
 
 describe("catalog price label", () => {
-  it("shows the owner-provided lower bound for a variant group", () => {
-    expect(
-      describeCatalogPrice({ currency: "CZK", priceIsFrom: true, priceMinor: 254 }, cs, testMoney)
-        .kind,
-    ).toBe("variant");
-    expect(
-      describeCatalogPrice({ currency: "EUR", priceIsFrom: true, priceMinor: 254 }, sk, eur).kind,
-    ).toBe("variant");
+  it("marks only a variant group's lower bound as a starting price", () => {
+    const group = { currency: "CZK" as const, priceIsFrom: true, priceMinor: 254 };
+    const slovak = { ...group, currency: "EUR" as const };
+    expect(describeCatalogPrice(group, cs, testMoney)).toEqual({
+      kind: "variant",
+      label: "od 2,54\u00A0Kč",
+    });
+    expect(describeCatalogPrice(slovak, sk, eur)).toEqual({
+      kind: "variant",
+      label: "od 2,54\u00A0€",
+    });
+    expect(describeCatalogPrice({ ...slovak, priceIsFrom: false }, sk, eur)).toEqual({
+      kind: "exact",
+      label: "2,54\u00A0€",
+    });
   });
-  it("does not invent a lower bound when the group price is unavailable", () => {
-    expect(
-      describeCatalogPrice({ currency: "CZK", priceIsFrom: true, priceMinor: 0 }, cs, testMoney)
-        .kind,
-    ).toBe("unavailable");
-    expect(
-      describeCatalogPrice({ currency: "CZK", priceIsFrom: true, priceMinor: 254 }, sk, eur).kind,
-    ).toBe("unavailable");
-  });
-  it("formats an exact price in the market currency", () => {
-    expect(
-      describeCatalogPrice({ currency: "EUR", priceIsFrom: false, priceMinor: 254 }, sk, eur).kind,
-    ).toBe("exact");
-  });
-  it("never formats a missing, zero or foreign-currency price", () => {
-    expect(
-      describeCatalogPrice({ currency: "CZK", priceIsFrom: false, priceMinor: 0 }, en, testMoney),
-    ).toMatchObject({ kind: "unavailable" });
-    expect(
-      describeCatalogPrice({ currency: "CZK", priceIsFrom: false, priceMinor: 500 }, sk, eur).kind,
-    ).toBe("unavailable");
+
+  it.each([true, false])("explains unavailable prices (from: %s)", (priceIsFrom) => {
+    const dictionary = priceIsFrom ? cs : en;
+    const zero = { currency: "CZK" as const, priceIsFrom, priceMinor: 0 };
+    expect(describeCatalogPrice(zero, dictionary, testMoney)).toEqual({
+      kind: "unavailable",
+      label: dictionary.product.priceUnavailable,
+      reason: dictionary.product.priceReason.zeroPrice,
+    });
+    expect(describeCatalogPrice({ ...zero, priceMinor: 500 }, sk, eur)).toEqual({
+      kind: "unavailable",
+      label: sk.product.priceUnavailable,
+      reason: sk.product.priceReason.unsupportedCurrency("CZK", "€"),
+    });
   });
 });

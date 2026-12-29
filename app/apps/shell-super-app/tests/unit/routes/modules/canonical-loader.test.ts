@@ -8,11 +8,7 @@ import {
   ShellTargetForbiddenProblemSchema,
   ShellTargetNotFoundProblemSchema,
 } from '../../../../shared/browser-api.ts';
-import {
-  canonicalPathFromRequest,
-  legacyCanonicalRedirects,
-  loader,
-} from '../../../../src/routes/[lang]/canonical-page-model.ts';
+import { canonicalPathFromRequest, loader } from '../../../../src/routes/[lang]/canonical-page-model.ts';
 import { routeTree } from '../../../../src/modern-tanstack/index/router.gen.ts';
 import {
   adaSignedIn,
@@ -111,7 +107,7 @@ it.live('retains denial and never exposes a remote target for a canonical path',
   });
 });
 
-it.live.each(['/cs/previously-unknown/page', '/cs/sprava/lide'])(
+it.live.each(['/cs/previously-unknown/page', '/cs/sprava/lide', '/cs/siampark', '/cs/siampark/integrations'])(
   'keeps Shell not-found recovery for an unregistered canonical target %s',
   (pathname) => {
     const bff = canonicalBff({ resolveModuleTarget: () => Effect.fail(targetNotFound) });
@@ -197,7 +193,6 @@ it.live.each([
     const thrown = yield* Effect.flip(Effect.tryPromise(() => loader({ params: { lang: 'cs' }, request }))).pipe(
       Effect.map((failure) => failure.cause),
     );
-    expect(isRedirect(thrown)).toBe(true);
     if (!isRedirect(thrown)) {
       expect.unreachable('Expected the canonical loader to throw a native redirect Response');
     }
@@ -206,12 +201,6 @@ it.live.each([
     expect(response.headers.get('Location')).toBe(`/cs${domainPath}?resourceId=abc%20123&tab=detail`);
     expect(bff.requests).toEqual([]);
   });
-});
-
-it('maps every legacy path exactly once', () => {
-  expect(legacyCanonicalRedirects.get('/siampark/work')).toBe('/ukoly');
-  expect(legacyCanonicalRedirects.has('/siampark')).toBe(false);
-  expect(legacyCanonicalRedirects.has('/siampark/integrations')).toBe(false);
 });
 
 it.live('redirects a legacy path without a query string to the bare domain path', () => {

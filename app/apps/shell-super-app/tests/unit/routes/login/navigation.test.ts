@@ -5,7 +5,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { Effect } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 import { createElement } from 'react';
@@ -50,10 +50,10 @@ it.effect('preserves a validated destination query and fragment through real rou
       routeTree: root.addChildren([login, search]),
     });
     render(createElement(RouterProvider, { router }));
-    yield* Effect.promise(() => waitFor(() => expect(screen.getByRole('heading', { name: 'Login' })).toBeDefined()));
+    yield* Effect.promise(() => screen.findByRole('heading', { name: 'Login' }));
     const returnTo = encodeURIComponent('/cs/hledat?q=100%25#matched');
     yield* openSignedInPage(router, `https://stage.test/cs/login?returnTo=${returnTo}`, 'cs');
-    yield* Effect.promise(() => waitFor(() => expect(screen.getByRole('heading', { name: 'Search' })).toBeDefined()));
+    yield* Effect.promise(() => screen.findByRole('heading', { name: 'Search' }));
     expect(router.state.location.pathname).toBe('/cs/search');
     expect(router.state.location.search).toEqual({ q: '100%' });
     expect(router.state.location.hash).toBe('matched');
@@ -84,14 +84,14 @@ it.effect('replaces a missing saved destination with Home using the real router'
     const history = createMemoryHistory({ initialEntries: ['/cs/login?returnTo=%2Fcs%2Fretired-dashboard'] });
     const router = createRouter({ history, isServer: false, routeTree: root.addChildren([home, missing, login]) });
     render(createElement(RouterProvider, { router }));
-    yield* Effect.promise(() => waitFor(() => expect(screen.getByRole('heading', { name: 'Login' })).toBeDefined()));
+    yield* Effect.promise(() => screen.findByRole('heading', { name: 'Login' }));
 
     yield* openSignedInPage(router, 'http://localhost/cs/login?returnTo=%2Fcs%2Fretired-dashboard', 'cs');
 
-    yield* Effect.promise(() => waitFor(() => expect(screen.getByRole('heading', { name: 'Home' })).toBeDefined()));
+    yield* Effect.promise(() => screen.findByRole('heading', { name: 'Home' }));
     expect(router.state.location.pathname).toBe('/cs');
     expect(router.state.matches.at(-1)?.loaderData).toEqual({ state: 'authenticated' });
     history.back();
-    yield* Effect.promise(() => waitFor(() => expect(screen.getByRole('heading', { name: 'Login' })).toBeDefined()));
+    yield* Effect.promise(() => screen.findByRole('heading', { name: 'Login' }));
   }),
 );

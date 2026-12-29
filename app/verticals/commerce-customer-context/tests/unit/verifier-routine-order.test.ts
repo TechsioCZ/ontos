@@ -29,48 +29,49 @@ const executable = stripTypeScriptTypes(
     '\n',
   ),
 );
-const executeDeclarations = (expression: string): string =>
-  execFileSync(
-    process.execPath,
-    ['--input-type=module', '--eval', `${executable}\nprocess.stdout.write(JSON.stringify(${expression}));`],
-    { encoding: 'utf-8' },
-  );
-const expected = Schema.decodeUnknownSync(Schema.Array(Schema.String))(
-  JSON.parse(executeDeclarations('EXPECTED_RUNTIME_ROUTINES')),
-);
-const compare = (actual: readonly string[]): boolean =>
-  Schema.decodeUnknownSync(Schema.Boolean)(
-    JSON.parse(executeDeclarations(`sameStrings(${JSON.stringify(actual)}, EXPECTED_RUNTIME_ROUTINES)`)),
+// Feed the script on stdin: the complete trigger matrix is larger than a portable command-line argument.
+const executeDeclarations = (expression: string) =>
+  execFileSync(process.execPath, ['--input-type=module'], {
+    encoding: 'utf-8',
+    input: `${executable}\nprocess.stdout.write(JSON.stringify(${expression}));`,
+  });
+const { expected, expectedTriggers } = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({ expected: Schema.Array(Schema.String), expectedTriggers: Schema.Array(Schema.String) }),
+  ),
+)(executeDeclarations('({ expected: EXPECTED_RUNTIME_ROUTINES, expectedTriggers: EXPECTED_TRIGGER_NAMES })'));
+
+// Run the real comparator once per input, but start only one process per matrix.
+const compare = (
+  catalog: 'EXPECTED_RUNTIME_ROUTINES' | 'EXPECTED_TRIGGER_NAMES',
+  inputs: readonly (readonly string[])[],
+) =>
+  Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.Boolean)))(
+    executeDeclarations(`${JSON.stringify(inputs)}.map(actual => sameStrings(actual, ${catalog}))`),
   );
 const sqlOrdered = EffectArray.sort(expected, Order.String);
 
 it('accepts the complete SQL-ordered runtime routine set through the verifier comparator', () => {
-  expect(parsed.errors).toEqual([]);
   expect(new Set(expected).size).toBe(expected.length);
   expect(expected).toContain('apply_customer_group_membership_source');
   expect(expected).toContain('lock_profile_ico_correlation');
   expect(expected).toContain('recover_market_retirement_reservation');
   expect(expected).toContain('read_customer_group_membership_source_receipt');
-  expect(compare(sqlOrdered)).toBe(true);
+  expect(compare('EXPECTED_RUNTIME_ROUTINES', [sqlOrdered])).toStrictEqual([true]);
 });
 
 it('rejects missing, duplicate, unexpected, and substituted runtime routines', () => {
-  expect(compare(sqlOrdered.slice(1))).toBe(false);
-  expect(compare(sqlOrdered.filter((routine) => routine !== 'lock_profile_ico_correlation'))).toBe(false);
   const [, duplicate] = sqlOrdered;
   assert.isDefined(duplicate);
-  expect(compare(EffectArray.sort([duplicate, ...sqlOrdered.slice(1)], Order.String))).toBe(false);
-  expect(compare(EffectArray.sort([...sqlOrdered, 'unexpected_runtime_routine'], Order.String))).toBe(false);
-  expect(compare(EffectArray.sort(['wrong_runtime_routine', ...sqlOrdered.slice(1)], Order.String))).toBe(false);
+  const invalid = [
+    sqlOrdered.slice(1),
+    sqlOrdered.filter((routine) => routine !== 'lock_profile_ico_correlation'),
+    EffectArray.sort([duplicate, ...sqlOrdered.slice(1)], Order.String),
+    EffectArray.sort([...sqlOrdered, 'unexpected_runtime_routine'], Order.String),
+    EffectArray.sort(['wrong_runtime_routine', ...sqlOrdered.slice(1)], Order.String),
+  ];
+  expect(compare('EXPECTED_RUNTIME_ROUTINES', invalid)).toStrictEqual(invalid.map(() => false));
 });
-
-const expectedTriggers = Schema.decodeUnknownSync(Schema.Array(Schema.String))(
-  JSON.parse(executeDeclarations('EXPECTED_TRIGGER_NAMES')),
-);
-const compareTriggers = (actual: readonly string[]): boolean =>
-  Schema.decodeUnknownSync(Schema.Boolean)(
-    JSON.parse(executeDeclarations(`sameStrings(${JSON.stringify(actual)}, EXPECTED_TRIGGER_NAMES)`)),
-  );
 
 it('requires 50 distinct native Commerce triggers in catalog order', () => {
   expect(expectedTriggers).toHaveLength(50);
@@ -79,19 +80,22 @@ it('requires 50 distinct native Commerce triggers in catalog order', () => {
   expect(new Set(expectedTriggers).size).toBe(expectedTriggers.length);
   expect(expectedTriggers).toEqual(EffectArray.sort(expectedTriggers, Order.String));
   expect(expectedTriggers).not.toContain('symmy_demo_group_membership_route');
-  expect(compareTriggers(expectedTriggers)).toBe(true);
+  expect(compare('EXPECTED_TRIGGER_NAMES', [expectedTriggers])).toStrictEqual([true]);
 });
 
 it('rejects missing, duplicate, unexpected and substituted native triggers', () => {
-  for (const trigger of expectedTriggers) {
-    expect(compareTriggers(expectedTriggers.filter((name) => name !== trigger))).toBe(false);
-    expect(compareTriggers(EffectArray.sort([...expectedTriggers, trigger], Order.String))).toBe(false);
-  }
+  const invalid = expectedTriggers.flatMap((trigger) => [
+    expectedTriggers.filter((name) => name !== trigger),
+    EffectArray.sort([...expectedTriggers, trigger], Order.String),
+  ]);
   for (const extra of ['another_demo_trigger', 'symmy_demo_group_membership_route']) {
     // An extra hook with the right name but the wrong table/function is not a validated foreign OID.
-    expect(compareTriggers(EffectArray.sort([...expectedTriggers, extra], Order.String))).toBe(false);
-    expect(compareTriggers(EffectArray.sort([extra, ...expectedTriggers.slice(1)], Order.String))).toBe(false);
+    invalid.push(
+      EffectArray.sort([...expectedTriggers, extra], Order.String),
+      EffectArray.sort([extra, ...expectedTriggers.slice(1)], Order.String),
+    );
   }
+  expect(compare('EXPECTED_TRIGGER_NAMES', invalid)).toStrictEqual(invalid.map(() => false));
 });
 
 const symmySource = readFileSync(

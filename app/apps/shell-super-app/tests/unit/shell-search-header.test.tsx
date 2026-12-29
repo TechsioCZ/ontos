@@ -54,9 +54,9 @@ const answer: OntosSearchSuggestionsResponse = { suggestions: [counterparty, tas
 const moduleLabels = new Map([['party.registry', 'Customers and suppliers']]);
 const moduleLabel = (moduleId: string) => moduleLabels.get(moduleId);
 
-const readySuggestions = (query = 'dvorak'): ShellSearchSuggestionsState => ({
+const readySuggestions = (): ShellSearchSuggestionsState => ({
   groups: groupShellSearchSuggestions(answer.suggestions),
-  query,
+  query: 'dvorak',
   status: 'ready',
 });
 
@@ -83,18 +83,27 @@ test.live('typing asks the typeahead read and groups the answer by module in ran
     act(() => result.current.handleQueryChange('  dvorak  '));
     yield* waitUntil(() => result.current.state.status === 'ready');
     expect(bff.payloads).toEqual([{ compositionRevision: 'a'.repeat(64), purpose: 'suggestions', query: 'dvorak' }]);
-    expect(result.current.state).toEqual(readySuggestions());
+    expect(result.current.state).toEqual({
+      groups: [
+        { moduleId: 'party.registry', suggestions: [counterparty] },
+        { moduleId: 'work.tasks', suggestions: [task] },
+      ],
+      query: 'dvorak',
+      status: 'ready',
+    });
   });
 });
 
-test.live('text shorter than two characters asks nothing', () => {
+test.live.each([
+  { reason: 'short text', revision: 'a'.repeat(64), scope: 'tenant-a/company-a', text: ' d ' },
+  { reason: 'no trusted principal', revision: 'a'.repeat(64), text: 'dvorak' },
+  { reason: 'no composition revision', scope: 'tenant-a/company-a', text: 'dvorak' },
+])('does not request suggestions with $reason', ({ revision, scope, text }) => {
   const bff = suggestionsBff();
-  return Effect.gen(function* shortText() {
+  return Effect.gen(function* noRequest() {
     yield* Layer.build(bff.browser);
-    const { result } = renderHook(() => useShellSearchSuggestions('a'.repeat(64), 'tenant-a/company-a'), {
-      wrapper: ShellCopy,
-    });
-    act(() => result.current.handleQueryChange(' d '));
+    const { result } = renderHook(() => useShellSearchSuggestions(revision, scope), { wrapper: ShellCopy });
+    act(() => result.current.handleQueryChange(text));
     yield* networkIdle;
     yield* settle;
     expect(result.current.state.status).toBe('idle');
@@ -102,7 +111,10 @@ test.live('text shorter than two characters asks nothing', () => {
   });
 });
 
-test.live('a company/tenant scope change rejects the old header response', () =>
+test.live.each([
+  { change: 'tenant/company', revision: 'b'.repeat(64), scopeKey: 'tenant-b/company-b' },
+  { change: 'composition', revision: 'c'.repeat(64), scopeKey: 'tenant-a/company-a' },
+])('changing $change keeps search idle even after a pending answer arrives', (next) =>
   Effect.gen(function* headerScopeRegression() {
     const deferred = yield* Deferred.make<OntosSearchSuggestionsResponse>();
     const answered = yield* Deferred.make<boolean>();
@@ -110,15 +122,16 @@ test.live('a company/tenant scope change rejects the old header response', () =>
     yield* Effect.gen(function* scopeChange() {
       yield* Layer.build(bff.browser);
       const { rerender, result } = renderHook(
-        ({ scopeKey }: { readonly scopeKey: string }) => useShellSearchSuggestions('b'.repeat(64), scopeKey),
-        { initialProps: { scopeKey: 'tenant-a/company-a' }, wrapper: ShellCopy },
+        ({ revision, scopeKey }: { readonly revision: string; readonly scopeKey: string }) =>
+          useShellSearchSuggestions(revision, scopeKey),
+        { initialProps: { revision: 'b'.repeat(64), scopeKey: 'tenant-a/company-a' }, wrapper: ShellCopy },
       );
 
       act(() => result.current.handleQueryChange('dvorak'));
       yield* waitUntil(() => bff.payloads.length === 1);
       expect(result.current.state.status).toBe('loading');
 
-      rerender({ scopeKey: 'tenant-b/company-b' });
+      rerender(next);
       expect(result.current.state.status).toBe('idle');
       yield* Deferred.succeed(deferred, answer);
       // The stale answer was served and has reached the page before the page is checked.
@@ -129,25 +142,6 @@ test.live('a company/tenant scope change rejects the old header response', () =>
     }).pipe(Effect.scoped);
   }),
 );
-
-test.live('missing trusted principal refuses header search', () => {
-  const bff = suggestionsBff();
-  return Effect.gen(function* missingPrincipal() {
-    yield* Layer.build(bff.browser);
-    const missingScope: string | undefined = ['principal'][1];
-    const { result } = renderHook(() => useShellSearchSuggestions('a'.repeat(64), missingScope), {
-      wrapper: ShellCopy,
-    });
-    act(() => {
-      result.current.handleQueryChange('dvorak');
-    });
-    yield* networkIdle;
-    yield* settle;
-    expect(result.current.state.status).toBe('idle');
-    yield* networkIdle;
-    expect(bff.payloads).toEqual([]);
-  });
-});
 
 test.live('a person whose Roles exclude search is told so once, and typing asks nothing more', () => {
   const bff = suggestionsBff(() =>
@@ -248,7 +242,7 @@ test.live('suggestions with the same title open their distinct records', () =>
     ]);
     const billing = screen.getByRole('list', { name: 'finance.billing' });
     expect(within(billing).getByRole('link').getAttribute('href')).toBe(
-      `/en/resources/finance.billing/finance.billing.invoice/${encodeURIComponent(invoice.ref.resourceId)}`,
+      '/en/resources/finance.billing/finance.billing.invoice/Faktura%20FV-2026-0003',
     );
   }),
 );

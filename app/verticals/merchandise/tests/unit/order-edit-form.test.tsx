@@ -1,6 +1,14 @@
 // @rstest-environment happy-dom
 // The order edit form through its real i18n, router, product picker and generated HTTP clients.
-import { acted, buttons, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import {
+  acted,
+  buttons,
+  fakeFormTimers,
+  passFakeTime,
+  settleOnFakeTimers,
+  unmountAll,
+  waitUntil,
+} from '@app/admin-ui/testing/module-ui';
 import { CZ_VAT_REDUCED, CZ_VAT_STANDARD, TaxRateViewSchema } from '@app/shared-contracts/cz-vat-classifications';
 import {
   browserNetwork,
@@ -178,13 +186,13 @@ const noteField = (): HTMLTextAreaElement => {
 };
 
 /** Types like a user: React sees a native input event. */
-const typeNote = (value: string) =>
+const typeNote = (value: string, settled?: Effect.Effect<void>) =>
   acted(() => {
     const field = noteField();
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(field, value);
     field.dispatchEvent(new Event('input', { bubbles: true }));
     field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-  });
+  }, settled);
 
 const click = (target: HTMLElement) => acted(() => target.click());
 
@@ -221,10 +229,11 @@ it.layer(network, { excludeTestServices: true })('order edit form with one Save 
       expect(buttons('Uložit')).toHaveLength(1);
       expect(button('Uložit').disabled).toBe(true);
 
-      yield* typeNote('Zavolat předem');
+      yield* fakeFormTimers;
+      yield* typeNote('Zavolat předem', settleOnFakeTimers);
       expect(button('Uložit').disabled).toBe(false);
       // Longer than any debounce the form ever had.
-      yield* Effect.sleep('1 second');
+      yield* passFakeTime('1 second');
       yield* networkIdle;
       expect(edits()).toBe(0);
     }),

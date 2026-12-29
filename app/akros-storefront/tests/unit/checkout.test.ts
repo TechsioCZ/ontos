@@ -155,6 +155,22 @@ describe("checkout state with owner-supplied methods", () => {
       getReachableStep(3, { lines: [], version: 3 }, draft, methods, paymentMethods, czech),
     ).toBe(0);
   });
+  it("rounds VAT once for the goods and leaves tax and total to the owner quote", () => {
+    const line = {
+      ...cart.lines[0],
+      priceExcludingVatMinor: 80,
+      priceMinor: 97,
+      quantity: 200,
+      stockCount: 1000,
+    };
+    expect(getCheckoutTotals({ ...cart, lines: [line] }, validDraft(), [])).toMatchObject({
+      net: null,
+      shipping: null,
+      subtotal: 19_360,
+      total: null,
+      vat: null,
+    });
+  });
   it("uses the owner shipping price but never fabricates tax or a total", () => {
     // The total comes only from the OntOS quote.
     expect(getCheckoutTotals(cart, validDraft(), methods)).toEqual({

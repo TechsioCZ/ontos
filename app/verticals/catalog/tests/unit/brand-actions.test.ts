@@ -1,11 +1,10 @@
 import { catalogRegistration } from '../../vertical.registration.ts';
-import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { ActionTransactionError, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { describe, expect, it } from 'effect-rstest';
-import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { catalogCompositionRevision } from './catalog-composition-revision.ts';
 import { Effect, Schema } from 'effect';
 
 import {
@@ -238,16 +237,13 @@ describe('Brand governed Actions', () => {
   it.layer(UnrecordedStaffWritersLive)((suite) => {
     suite.effect('never reports mutation success without authoritative persistence', () =>
       Effect.gen(function* rejectUnavailablePersistence() {
-        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-          ['catalog'],
-          ultramodernApiMarker.buildMarker,
-        );
+        const compositionRevision = yield* catalogCompositionRevision;
         const errors = yield* Effect.all([
-          handleCreateBrand(create, context(compositionSnapshot.composition.revision)).pipe(Effect.flip),
-          handleRenameBrand(rename, renameContext(compositionSnapshot.composition.revision)).pipe(Effect.flip),
-          handleRetireBrand(retire, context(compositionSnapshot.composition.revision)).pipe(Effect.flip),
-          handleReactivateBrand(reactivate, context(compositionSnapshot.composition.revision)).pipe(Effect.flip),
-          handleSetProductBrand(assign, context(compositionSnapshot.composition.revision)).pipe(Effect.flip),
+          handleCreateBrand(create, context(compositionRevision)).pipe(Effect.flip),
+          handleRenameBrand(rename, renameContext(compositionRevision)).pipe(Effect.flip),
+          handleRetireBrand(retire, context(compositionRevision)).pipe(Effect.flip),
+          handleReactivateBrand(reactivate, context(compositionRevision)).pipe(Effect.flip),
+          handleSetProductBrand(assign, context(compositionRevision)).pipe(Effect.flip),
         ]);
         expect(errors.map((error) => error.code)).toEqual(Array.from({ length: 5 }, () => 'brand_unavailable'));
       }),
@@ -255,14 +251,11 @@ describe('Brand governed Actions', () => {
 
     suite.effect('emits the committed Brand rename and linked outbox once after persistence succeeds', () =>
       Effect.gen(function* committedBrandRename() {
-        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-          ['catalog'],
-          ultramodernApiMarker.buildMarker,
-        );
+        const compositionRevision = yield* catalogCompositionRevision;
         const emitted: unknown[] = [];
         const result = yield* Schema.decodeUnknownEffect(BrandMutationResultSchema)({ brandRef, revision: 2 });
         const actionContext: Parameters<typeof handleRenameBrand>[1] = {
-          ...renameContext(compositionSnapshot.composition.revision, {
+          ...renameContext(compositionRevision, {
             rename: () => Effect.succeed({ _tag: 'applied' as const, result }),
           }),
           addDomainEvent: (event) => {
@@ -293,13 +286,10 @@ describe('Brand governed Actions', () => {
 
     suite.effect('emits nothing when the Brand rename is rejected as stale', () =>
       Effect.gen(function* rejectedBrandRename() {
-        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-          ['catalog'],
-          ultramodernApiMarker.buildMarker,
-        );
+        const compositionRevision = yield* catalogCompositionRevision;
         const emitted: unknown[] = [];
         const actionContext: Parameters<typeof handleRenameBrand>[1] = {
-          ...renameContext(compositionSnapshot.composition.revision, {
+          ...renameContext(compositionRevision, {
             rename: () => Effect.succeed({ _tag: 'stale' as const, actualRevision: 3 }),
           }),
           addDomainEvent: (event) => {
@@ -319,10 +309,7 @@ describe('Brand governed Actions', () => {
 
     suite.effect('rejects foreign Tenant references before persistence', () =>
       Effect.gen(function* rejectForeignTenant() {
-        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-          ['catalog'],
-          ultramodernApiMarker.buildMarker,
-        );
+        const compositionRevision = yield* catalogCompositionRevision;
         const foreignBrand = yield* Schema.decodeUnknownEffect(CreateBrandPayloadSchema)({
           ...create,
           brandRef: { ...brandRef, tenantId: otherTenantId },
@@ -332,14 +319,10 @@ describe('Brand governed Actions', () => {
           assignment: { brandRef: { ...brandRef, tenantId: otherTenantId }, kind: 'brand' },
         });
         const errors = yield* Effect.all([
-          handleCreateBrand(
-            foreignBrand,
-            context(compositionSnapshot.composition.revision, { create: unexpected }),
-          ).pipe(Effect.flip),
-          handleSetProductBrand(
-            foreignAssignment,
-            context(compositionSnapshot.composition.revision, { setProductBrand: unexpected }),
-          ).pipe(Effect.flip),
+          handleCreateBrand(foreignBrand, context(compositionRevision, { create: unexpected })).pipe(Effect.flip),
+          handleSetProductBrand(foreignAssignment, context(compositionRevision, { setProductBrand: unexpected })).pipe(
+            Effect.flip,
+          ),
         ]);
         expect(errors.map((error) => error.code)).toEqual(['brand_invalid', 'brand_invalid']);
       }),

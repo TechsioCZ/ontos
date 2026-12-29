@@ -10,6 +10,7 @@ import {
   ObjectStorageTimeout,
 } from '../../src/media/object-storage.ts';
 import type { ObjectStorageService } from '../../src/media/object-storage.ts';
+import { MediaContentConflict } from '../../src/media/errors.ts';
 import { streamMediaObject } from '../../src/media/byte-stream.ts';
 import type { MediaByteHopAsset } from '../../src/media/byte-stream.ts';
 import { TenantMediaAssetKeySchema } from '../../src/media/identity.ts';
@@ -58,52 +59,26 @@ const tagOf = (failure: { readonly _tag: string }) => failure._tag;
 const callsOf = (storage: Effect.Success<ReturnType<typeof setup>>['storage']) =>
   storage.calls.pipe(Effect.map((calls) => calls.map(({ operation }) => operation)));
 
-it.effect('stores the streamed bytes under the row key and reports the size and digest of the bytes it sent', () =>
+it.effect('streams into a single size-declared put and reports the stored bytes and digest', () =>
   Effect.gen(function* stores() {
-    const { run, storage } = yield* setup();
-    const streamed = yield* run(
-      streamMediaObject({ asset: reserved(), body: chunked(content), principalId: reservingPrincipal }),
+    const storage = yield* makeInMemoryObjectStorage();
+    const provider: ObjectStorageService = {
+      ...storage.service,
+      put: (request) => {
+        expect(request.byteSize).toBe(content.byteLength);
+        return storage.service.put(request);
+      },
+    };
+    // The provider must already be consuming the stream when the first byte is pulled.
+    const body = chunked(content).pipe(
+      Stream.tap(() => Effect.map(callsOf(storage), (calls) => expect(calls).toEqual(['put']))),
+    );
+    const streamed = yield* streamMediaObject({ asset: reserved(), body, principalId: reservingPrincipal }).pipe(
+      Effect.provideService(ObjectStorage, provider),
     );
     expect(streamed).toMatchObject({ byteSize: content.byteLength, contentSha256: digestOf(content), kind: 'stored' });
     expect(Option.getOrUndefined(yield* storage.peek(storageKey))).toEqual(content);
     expect(yield* callsOf(storage)).toEqual(['put']);
-  }),
-);
-
-it.effect('hashes bytes as they pass without buffering the body before the put', () =>
-  Effect.gen(function* streaming() {
-    const { run } = yield* setup();
-    const pulled = yield* Ref.make(0);
-    const observed = chunked(content).pipe(Stream.tap(() => Ref.update(pulled, (count) => count + 1)));
-    const streamed = yield* run(
-      streamMediaObject({ asset: reserved(), body: observed, principalId: reservingPrincipal }),
-    );
-    expect(streamed.kind).toBe('stored');
-    expect(yield* Ref.get(pulled)).toBe(3);
-  }),
-);
-
-it.effect('refuses a body shorter than the declared size and leaves the reservation to its confirm', () =>
-  Effect.gen(function* shorter() {
-    const { run } = yield* setup();
-    const failure = yield* Effect.flip(
-      run(
-        streamMediaObject({ asset: reserved(), body: chunked(content.slice(0, 5)), principalId: reservingPrincipal }),
-      ),
-    );
-    expect(tagOf(failure)).toBe('MediaContentConflict');
-  }),
-);
-
-it.effect('refuses a same-size body with another digest', () =>
-  Effect.gen(function* sameSizeOtherBytes() {
-    const { run } = yield* setup();
-    const other = encoder.encode('HELLO MEDIA BYTES');
-    expect(other.byteLength).toBe(content.byteLength);
-    const failure = yield* Effect.flip(
-      run(streamMediaObject({ asset: reserved(), body: chunked(other), principalId: reservingPrincipal })),
-    );
-    expect(tagOf(failure)).toBe('MediaContentConflict');
   }),
 );
 
@@ -115,46 +90,24 @@ const verifyStored = (storage: Effect.Success<ReturnType<typeof setup>>['storage
     storageProvider: 'in-memory-test-double',
   }).pipe(Effect.provideService(ObjectStorage, storage.service));
 
-it.effect('leaves the good stored object intact when a corrected-looking retry ends short', () =>
-  Effect.gen(function* shortRetry() {
-    const { run, storage } = yield* setup();
-    yield* run(streamMediaObject({ asset: reserved(), body: chunked(content), principalId: reservingPrincipal }));
-    const failure = yield* Effect.flip(
-      run(
-        streamMediaObject({ asset: reserved(), body: chunked(content.slice(0, 5)), principalId: reservingPrincipal }),
-      ),
-    );
-    expect(tagOf(failure)).toBe('MediaContentConflict');
-    // The failed retry aborted its put: the first, correct object is what is still stored and still verifies.
-    expect(Option.getOrUndefined(yield* storage.peek(storageKey))).toEqual(content);
-    expect(yield* verifyStored(storage)).toMatchObject({ contentSha256: digestOf(content), outcome: 'verified' });
-  }),
-);
-
-it.effect('leaves the good stored object intact when a retry has the same length and another digest', () =>
-  Effect.gen(function* sameLengthRetry() {
-    const { run, storage } = yield* setup();
-    yield* run(streamMediaObject({ asset: reserved(), body: chunked(content), principalId: reservingPrincipal }));
-    const other = encoder.encode('HELLO MEDIA BYTES');
-    expect(other.byteLength).toBe(content.byteLength);
-    const failure = yield* Effect.flip(
-      run(streamMediaObject({ asset: reserved(), body: chunked(other), principalId: reservingPrincipal })),
-    );
-    expect(tagOf(failure)).toBe('MediaContentConflict');
-    expect(Option.getOrUndefined(yield* storage.peek(storageKey))).toEqual(content);
-    expect(yield* verifyStored(storage)).toMatchObject({ contentSha256: digestOf(content), outcome: 'verified' });
-  }),
-);
-
-it.effect('stores nothing for a first body that ends short or hashes differently', () =>
-  Effect.gen(function* firstBodyRefused() {
-    const { run, storage } = yield* setup();
-    for (const body of [chunked(content.slice(0, 5)), chunked(encoder.encode('HELLO MEDIA BYTES'))]) {
-      yield* Effect.flip(run(streamMediaObject({ asset: reserved(), body, principalId: reservingPrincipal })));
+for (const [reason, bytes] of [
+  ['a short body', content.slice(0, 5)],
+  ['a same-size body with another digest', new Uint8Array(content.byteLength)],
+] as const) {
+  it.effect(`refuses ${reason} without storing it or overwriting a good object on retry`, () =>
+    Effect.gen(function* refusedBody() {
+      const { run, storage } = yield* setup();
+      const write = (value: Uint8Array) =>
+        run(streamMediaObject({ asset: reserved(), body: chunked(value), principalId: reservingPrincipal }));
+      expect(Schema.is(MediaContentConflict)(yield* Effect.flip(write(bytes)))).toBe(true);
       expect(Option.isNone(yield* storage.peek(storageKey))).toBe(true);
-    }
-  }),
-);
+      yield* write(content);
+      expect(Schema.is(MediaContentConflict)(yield* Effect.flip(write(bytes)))).toBe(true);
+      expect(Option.getOrUndefined(yield* storage.peek(storageKey))).toEqual(content);
+      expect(yield* verifyStored(storage)).toMatchObject({ contentSha256: digestOf(content), outcome: 'verified' });
+    }),
+  );
+}
 
 it.effect('stops an oversize body before reading it all and stores nothing readable', () =>
   Effect.gen(function* oversize() {
@@ -328,24 +281,6 @@ it.effect('is uncertain, not conflicting, when a create-only write finds an obje
       ),
     );
     expect(tagOf(result)).toBe('MediaIngestUncertain');
-  }),
-);
-
-it.effect('tells the provider the declared size of the reserved asset', () =>
-  Effect.gen(function* declaredSize() {
-    const storage = yield* makeInMemoryObjectStorage();
-    const seen = yield* Ref.make<readonly (number | undefined)[]>([]);
-    const spying: ObjectStorageService = {
-      ...storage.service,
-      put: (request) =>
-        Ref.update(seen, (sizes) => [...sizes, request.byteSize]).pipe(
-          Effect.andThen(() => storage.service.put(request)),
-        ),
-    };
-    yield* streamMediaObject({ asset: reserved(), body: chunked(content), principalId: reservingPrincipal }).pipe(
-      Effect.provideService(ObjectStorage, spying),
-    );
-    expect(yield* Ref.get(seen)).toStrictEqual([content.byteLength]);
   }),
 );
 

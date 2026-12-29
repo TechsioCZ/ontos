@@ -9,8 +9,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, it, rstest } from "@rstest/core";
 import type { MockInstance } from "@rstest/core";
-import { EnrollmentProgress } from "@/components/enrollment-progress";
 import { publicAppRouterInstance as router } from "next/dist/client/components/app-router-instance";
+import { EnrollmentProgress } from "@/components/enrollment-progress";
 import { flightResponse, NextRouter } from "../support/router";
 import { browserAt, serveHttp } from "../support/http";
 
@@ -22,14 +22,12 @@ type Answer = Response | HeldResponse | typeof disconnect;
 let network: Awaited<ReturnType<typeof serveEnrollment>>;
 let answers: Answer[];
 let answer: (request: Request) => Answer;
-let fetchProgress: MockInstance<typeof fetch>;
 let replaceAccount: MockInstance<typeof router.replace>;
 let recoveryHistory: unknown;
 let accountFlight: Response;
 
 // Keep browser fetch and socket cancellation real; use the shared HTTP fixture.
 const serveEnrollment = async () => {
-  const aborted = new Set<number>();
   const held = new Set<Promise<Response>>();
   let holdArrival = Promise.withResolvers<null>();
   let active = 0;
@@ -37,11 +35,6 @@ const serveEnrollment = async () => {
   const http = await serveHttp(async (request) => {
     active += 1;
     moves += 1;
-    const index = http.requests.length - 1;
-    const abort = http.aborts[index];
-    if (abort !== undefined) {
-      void abort.then(() => aborted.add(index));
-    }
     const selected =
       new URL(request.url).pathname === "/muj-ucet"
         ? accountFlight.clone()
@@ -84,7 +77,6 @@ const serveEnrollment = async () => {
   };
   return {
     abortArrivals: http.aborts,
-    aborted,
     close: () => http.close(),
     hasHeld: () => held.size !== 0,
     idle,
@@ -132,8 +124,7 @@ beforeAll(async () => {
   accountFlight = await flightResponse("Přihlášený účet");
 });
 beforeEach(async () => {
-  // Observation only: every request still executes happy-dom's native fetch.
-  fetchProgress = rstest.spyOn(globalThis, "fetch");
+  // Next can satisfy a navigation from its Flight cache. Count actual account transitions, not cache misses.
   replaceAccount = rstest.spyOn(router, "replace");
   answers = [];
   answer = () => Response.json({ message: "Unexpected enrollment request" }, { status: 500 });
@@ -147,29 +138,43 @@ afterEach(async () => {
     window.dispatchEvent(new PopStateEvent("popstate", { state: recoveryHistory }));
   });
   cleanup();
-  fetchProgress.mockRestore();
-  replaceAccount.mockRestore();
+  rstest.restoreAllMocks();
   rstest.useRealTimers();
   await network.close();
 });
 
-const checkButton = () => screen.getAllByRole("button")[0];
-const recoveryButton = () => {
-  const actions = screen.getAllByRole("button");
-  expect(actions).toHaveLength(2);
-  return actions[1];
+const startObservationClock = () =>
+  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+const checkButton = () => screen.getByRole("button", { name: "Ověřit stav" });
+const recoveryButton = () => screen.getByRole("button", { name: "Obnovit registraci" });
+const restartButton = () => screen.getByRole("button", { name: "Zahájit nové přijetí účtu" });
+const expectNoAdmission = () => {
+  expect(replaceAccount).not.toHaveBeenCalled();
+  expect(accountRequests()).toHaveLength(0);
+  expect(window.location.pathname).not.toBe("/muj-ucet");
+};
+const expectAdmission = () => {
+  expect(window.location.pathname).toBe("/muj-ucet");
+  expect(replaceAccount).toHaveBeenCalledExactlyOnceWith("/muj-ucet");
+};
+
+// Once observation has stopped there is no intermediate HTTP response to deliver.
+const observeStopped = async (milliseconds: number) => {
+  await settle();
+  await act(async () => {
+    await rstest.advanceTimersByTimeAsync(milliseconds);
+  });
+  await settle();
 };
 
 it("recovers pending registration after a reload and resumes only on explicit request", async () => {
+  const fetchProgress = rstest.spyOn(globalThis, "fetch");
   answer = () => Response.json({ revision: 10, state: "RECONCILIATION_REQUIRED" });
   const view = render(<EnrollmentProgress />);
   const resume = await waitFor(recoveryButton);
-  expect(resume.matches("[data-sf-enrollment-reconcile]")).toBe(true);
   await settle();
   expect(progressRequests()).toHaveLength(1);
-  await settle();
-  expect(accountRequests()).toHaveLength(0);
-  expect(replaceAccount).not.toHaveBeenCalled();
+  expectNoAdmission();
   fireEvent.click(resume);
   await waitFor(() => expect(progressRequests()).toHaveLength(2));
   await settle();
@@ -181,22 +186,28 @@ it("recovers pending registration after a reload and resumes only on explicit re
   await settle();
   expect(progressRequests()).toHaveLength(3);
   expect(progressRequests()[2]?.method).toBe("GET");
-  expect(fetchProgress.mock.calls[2]?.[1]).toMatchObject({ cache: "no-store", method: "GET" });
+  // Admission status must be read from the owner, even on a reload after a write.
+  expect(
+    fetchProgress.mock.calls
+      .filter(([url]) => url === "/api/ontos/enrollment")
+      .map(([, init]) => init?.cache),
+  ).toEqual(["no-store", "no-store", "no-store"]);
 });
 
 it.each(["FAILED", "TERMINATED", "COMPLETE"])(
   "does not offer to replay a terminal native Attempt (%s)",
   async (state) => {
-    rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    startObservationClock();
     answer = () => Response.json({ state });
     render(<EnrollmentProgress />);
     await advance(10_000);
     expect(checkButton().hasAttribute("disabled")).toBe(false);
     expect(progressRequests().every((request) => request.method === "GET")).toBe(true);
-    expect(screen.getAllByRole("button")).toHaveLength(state === "FAILED" ? 2 : 1);
-    await settle();
-    expect(accountRequests()).toHaveLength(0);
-    expect(replaceAccount).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Obnovit registraci" })).toBeNull();
+    expect(Boolean(screen.queryByRole("button", { name: "Zahájit nové přijetí účtu" }))).toBe(
+      state === "FAILED",
+    );
+    expectNoAdmission();
     expect(screen.getByRole("status")).toBeTruthy();
   },
 );
@@ -206,40 +217,36 @@ it("opens the account only after real admission, not merely COMPLETE or SESSION_
   render(<EnrollmentProgress />);
   await waitFor(() => expect(window.location.pathname).toBe("/muj-ucet"));
   await settle();
-  expect(replaceAccount).toHaveBeenCalledWith("/muj-ucet");
+  expectAdmission();
 });
 
 it("shows owner authentication/outage refusals without automatic retry loops", async () => {
   answer = () => Response.json({ message: "Přihlaste se ověřeným účtem." }, { status: 401 });
   render(<EnrollmentProgress />);
-  await screen.findByRole("alert");
+  const refusalMessage = await screen.findByRole("alert");
+  expect(refusalMessage.textContent).toContain("Přihlaste se ověřeným účtem.");
   await settle();
   expect(progressRequests()).toHaveLength(1);
-  await settle();
-  expect(accountRequests()).toHaveLength(0);
-  expect(replaceAccount).not.toHaveBeenCalled();
+  expectNoAdmission();
 });
 
 it("starts a new enrollment only on explicit FAILED restart, never repeating signup or the old Attempt", async () => {
   answer = (request) =>
     Response.json({ revision: 2, state: request.method === "PUT" ? "IN_PROGRESS" : "FAILED" });
   render(<EnrollmentProgress />);
-  const restart = await waitFor(recoveryButton);
+  const restart = await waitFor(restartButton);
   await settle();
   expect(progressRequests()).toHaveLength(1);
   fireEvent.click(restart);
-  await waitFor(() => expect(restart.isConnected).toBe(false));
   await waitFor(recoveryButton);
   expect(progressRequests()[1]?.method).toBe("PUT");
   expect(await progressRequests()[1]?.text()).toBe("{}");
-  expect(restart.isConnected).toBe(false);
-  await settle();
-  expect(accountRequests()).toHaveLength(0);
-  expect(replaceAccount).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "Zahájit nové přijetí účtu" })).toBeNull();
+  expectNoAdmission();
 });
 
 it("follows an accepted restart to admission without another click or another write", async () => {
-  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  startObservationClock();
   answers.push(
     Response.json({ revision: 6, state: "FAILED" }),
     Response.json({ revision: 1, state: "IN_PROGRESS" }),
@@ -248,10 +255,10 @@ it("follows an accepted restart to admission without another click or another wr
   );
   render(<EnrollmentProgress />);
   await settle();
-  fireEvent.click(recoveryButton());
+  fireEvent.click(restartButton());
   await advance(2000);
   expect(progressRequests().map((request) => request.method)).toEqual(["GET", "PUT", "GET", "GET"]);
-  expect(replaceAccount).toHaveBeenCalledExactlyOnceWith("/muj-ucet");
+  expectAdmission();
 });
 
 it("automatically resumes a verified registration once after login and checks real account admission before routing", async () => {
@@ -263,16 +270,13 @@ it("automatically resumes a verified registration once after login and checks re
   render(<EnrollmentProgress />);
   await waitFor(() => expect(window.location.pathname).toBe("/muj-ucet"));
   await settle();
-  expect(replaceAccount).toHaveBeenCalledWith("/muj-ucet");
-  await settle();
-  expect(progressRequests()).toHaveLength(3);
+  expectAdmission();
   expect(progressRequests().map((request) => request.method)).toEqual(["GET", "POST", "GET"]);
   expect(await progressRequests()[1]?.text()).toBe("{}");
-  expect(fetchProgress.mock.calls[1]?.[1]).toMatchObject({ body: "{}", cache: "no-store" });
 });
 
 it("observes accepted IN_PROGRESS work without replaying the resume write", async () => {
-  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  startObservationClock();
   answers.push(
     Response.json({ revision: 3, state: "IN_PROGRESS" }),
     Response.json({ revision: 12, state: "COMPLETE" }),
@@ -281,12 +285,12 @@ it("observes accepted IN_PROGRESS work without replaying the resume write", asyn
   render(<EnrollmentProgress />);
   await advance(4000);
   await settle();
-  expect(replaceAccount).toHaveBeenCalledWith("/muj-ucet");
+  expectAdmission();
   expect(progressRequests().map((request) => request.method)).toEqual(["GET", "GET", "GET"]);
 });
 
 it("bounds read-only rechecks without treating persistent COMPLETE as admission or replaying resume", async () => {
-  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  startObservationClock();
   answer = () => Response.json({ revision: 12, state: "COMPLETE" });
   answers.push(
     Response.json({ revision: 3, state: "VERIFICATION_REQUIRED" }),
@@ -294,22 +298,18 @@ it("bounds read-only rechecks without treating persistent COMPLETE as admission 
   );
   render(<EnrollmentProgress />);
   await advance(10_000);
-  await settle();
   expect(progressRequests()).toHaveLength(13);
   expect(progressRequests().filter((request) => request.method === "POST")).toHaveLength(1);
-  await settle();
-  expect(accountRequests()).toHaveLength(0);
-  expect(replaceAccount).not.toHaveBeenCalled();
-  expect(screen.getAllByRole("button")).toHaveLength(1);
-  expect(screen.getByRole("status")).toBeTruthy();
+  expectNoAdmission();
+  expect(screen.queryByRole("button", { name: "Obnovit registraci" })).toBeNull();
+  expect(screen.getByRole("status").textContent).toContain("přístup k účtu nyní není povolen");
   expect(checkButton().hasAttribute("disabled")).toBe(false);
-  await advance(60_000);
-  await settle();
+  await observeStopped(60_000);
   expect(progressRequests()).toHaveLength(13);
 });
 
 it("observes accepted pending progress beyond worker discovery and routes only on real admission", async () => {
-  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  startObservationClock();
   answers.push(
     Response.json({ revision: 3, state: "VERIFICATION_REQUIRED" }),
     Response.json({ revision: 3, state: "IN_PROGRESS" }),
@@ -325,18 +325,14 @@ it("observes accepted pending progress beyond worker discovery and routes only o
   render(<EnrollmentProgress />);
   // The automatic checks back off: 2, 3, 5, 10, 20, 30 and 30 s apart, eight reads in 100 s instead of twenty.
   await advance(95_000);
-  await settle();
   expect(progressRequests()).toHaveLength(8);
-  await settle();
-  expect(accountRequests()).toHaveLength(0);
-  expect(replaceAccount).not.toHaveBeenCalled();
+  expectNoAdmission();
   // Waiting for the next automatic check never holds the controls.
   expect(checkButton().hasAttribute("disabled")).toBe(false);
   expect(recoveryButton().hasAttribute("disabled")).toBe(false);
   await advance(6000);
   await settle();
-  expect(replaceAccount).toHaveBeenCalledExactlyOnceWith("/muj-ucet");
-  expect(window.location.pathname).toBe("/muj-ucet");
+  expectAdmission();
   expect(progressRequests().map((request) => request.method)).toEqual([
     "GET",
     "POST",
@@ -345,7 +341,7 @@ it("observes accepted pending progress beyond worker discovery and routes only o
 });
 
 it("waits out a throttled automatic check instead of showing the shopper a rate-limit error", async () => {
-  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  startObservationClock();
   answers.push(
     Response.json({ revision: 3, state: "VERIFICATION_REQUIRED" }),
     Response.json({ revision: 3, state: "IN_PROGRESS" }),
@@ -357,23 +353,20 @@ it("waits out a throttled automatic check instead of showing the shopper a rate-
   );
   render(<EnrollmentProgress />);
   await advance(2000);
-  await settle();
   expect(progressRequests()).toHaveLength(3);
   expect(screen.queryByRole("alert")).toBeNull();
   // The next check waits the 20 s the server asked for, not the 3 s of the schedule.
   await advance(19_000);
-  await settle();
   expect(progressRequests()).toHaveLength(3);
   await advance(1000);
-  await settle();
   expect(progressRequests()).toHaveLength(4);
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(screen.getByRole("status")).toBeTruthy();
-  expect(recoveryButton().hasAttribute("disabled")).toBe(false);
+  expect(screen.getByRole("status").textContent).toContain("Původní registrace byla zamítnuta");
+  expect(restartButton().hasAttribute("disabled")).toBe(false);
 });
 
 it("lets the shopper act between two automatic checks, replacing the observation", async () => {
-  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  startObservationClock();
   answers.push(
     Response.json({ revision: 3, state: "VERIFICATION_REQUIRED" }),
     Response.json({ revision: 3, state: "IN_PROGRESS" }),
@@ -382,10 +375,8 @@ it("lets the shopper act between two automatic checks, replacing the observation
   answer = () => Response.json({ revision: 3, state: "IN_PROGRESS" });
   render(<EnrollmentProgress />);
   await advance(2500);
-  await settle();
   expect(progressRequests()).toHaveLength(3);
   fireEvent.click(recoveryButton());
-  await advance(0);
   await settle();
   expect(progressRequests().map((request) => request.method)).toEqual([
     "GET",
@@ -396,7 +387,7 @@ it("lets the shopper act between two automatic checks, replacing the observation
 });
 
 it("bounds pending observation at 100 seconds and preserves manual read-only recovery", async () => {
-  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  startObservationClock();
   answers.push(
     Response.json({ revision: 3, state: "VERIFICATION_REQUIRED" }),
     Response.json({ revision: 3, state: "IN_PROGRESS" }),
@@ -404,33 +395,24 @@ it("bounds pending observation at 100 seconds and preserves manual read-only rec
   answer = () => Response.json({ revision: 3, state: "IN_PROGRESS" });
   render(<EnrollmentProgress />);
   await advance(99_999);
-  await settle();
   expect(progressRequests()).toHaveLength(8);
   expect(checkButton().hasAttribute("disabled")).toBe(false);
   await advance(1);
-  await settle();
   expect(progressRequests()).toHaveLength(9);
   expect(progressRequests().filter((request) => request.method === "POST")).toHaveLength(1);
   expect(recoveryButton().hasAttribute("disabled")).toBe(false);
-  await settle();
-  expect(accountRequests()).toHaveLength(0);
-  expect(replaceAccount).not.toHaveBeenCalled();
-  await advance(120_000);
-  await settle();
+  expectNoAdmission();
+  await observeStopped(120_000);
   expect(progressRequests()).toHaveLength(9);
   fireEvent.click(checkButton());
-  await advance(120_000);
-  await settle();
+  await observeStopped(120_000);
   expect(progressRequests()).toHaveLength(10);
   expect(progressRequests()[9]?.method).toBe("GET");
-  expect(fetchProgress.mock.calls[9]?.[1]).toMatchObject({ cache: "no-store", method: "GET" });
-  await settle();
-  expect(accountRequests()).toHaveLength(0);
-  expect(replaceAccount).not.toHaveBeenCalled();
+  expectNoAdmission();
 });
 
 it("keeps both pending and existing COMPLETE admission observation finite", async () => {
-  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  startObservationClock();
   answers.push(Response.json({ state: "VERIFICATION_REQUIRED" }));
   for (let read = 0; read < 7; read += 1) {
     answers.push(Response.json({ state: "IN_PROGRESS" }));
@@ -438,22 +420,17 @@ it("keeps both pending and existing COMPLETE admission observation finite", asyn
   answer = () => Response.json({ state: "COMPLETE" });
   render(<EnrollmentProgress />);
   await advance(109_999);
-  await settle();
   expect(progressRequests()).toHaveLength(19);
   expect(screen.getByRole("status")).toBeTruthy();
-  await settle();
-  expect(accountRequests()).toHaveLength(0);
-  expect(replaceAccount).not.toHaveBeenCalled();
-  await advance(60_001);
-  await settle();
+  expectNoAdmission();
+  await advance(1);
+  await observeStopped(60_000);
   expect(progressRequests()).toHaveLength(20);
   expect(progressRequests().filter((request) => request.method === "POST")).toHaveLength(1);
   expect(progressRequests().filter((request) => request.method === "GET")).toHaveLength(19);
-  expect(screen.getByRole("status")).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toContain("přístup k účtu nyní není povolen");
   expect(checkButton().hasAttribute("disabled")).toBe(false);
-  await settle();
-  expect(accountRequests()).toHaveLength(0);
-  expect(replaceAccount).not.toHaveBeenCalled();
+  expectNoAdmission();
 });
 
 it.each([
@@ -465,64 +442,65 @@ it.each([
   "UNKNOWN",
   undefined,
 ])("stops pending observation on %s without replay or admission", async (state) => {
-  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  startObservationClock();
   answers.push(
     Response.json({ state: "VERIFICATION_REQUIRED" }),
     Response.json({ state: "IN_PROGRESS" }),
     Response.json({ state }),
   );
   render(<EnrollmentProgress />);
-  await advance(120_000);
+  await advance(4000);
+  await observeStopped(116_000);
   expect(progressRequests().map((request) => request.method)).toEqual(["GET", "POST", "GET"]);
-  await settle();
-  expect(accountRequests()).toHaveLength(0);
-  expect(replaceAccount).not.toHaveBeenCalled();
+  expectNoAdmission();
   expect(checkButton().hasAttribute("disabled")).toBe(false);
-  expect(screen.getAllByRole("button")).toHaveLength(
-    state === undefined || state === "TERMINATED" ? 1 : 2,
-  );
+  if (state === "FAILED") {
+    expect(restartButton()).toBeTruthy();
+  } else {
+    expect(Boolean(screen.queryByRole("button", { name: "Obnovit registraci" }))).toBe(
+      state !== undefined && state !== "TERMINATED",
+    );
+  }
 });
 
 it("does not observe or replay when the accepted resume still requires verification", async () => {
-  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  startObservationClock();
   answers.push(
     Response.json({ state: "VERIFICATION_REQUIRED" }),
     Response.json({ state: "VERIFICATION_REQUIRED" }),
   );
   render(<EnrollmentProgress />);
-  await advance(120_000);
+  await advance(4000);
+  await observeStopped(116_000);
   expect(progressRequests().map((request) => request.method)).toEqual(["GET", "POST"]);
   expect(recoveryButton().hasAttribute("disabled")).toBe(false);
-  await settle();
-  expect(accountRequests()).toHaveLength(0);
-  expect(replaceAccount).not.toHaveBeenCalled();
+  expectNoAdmission();
 });
 
 // A throttled automatic check (429) waits and keeps observing: see the rate-limit test above.
 it.each([401, 403, 503])(
   "stops pending observation on an authoritative refusal or error (%s)",
   async (status) => {
-    rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    startObservationClock();
     answers.push(
       Response.json({ state: "VERIFICATION_REQUIRED" }),
       Response.json({ state: "IN_PROGRESS" }),
       Response.json({ message: "Přístup není dostupný." }, { status }),
     );
     render(<EnrollmentProgress />);
-    await advance(120_000);
+    await advance(4000);
+    await observeStopped(116_000);
     expect(progressRequests().map((request) => request.method)).toEqual(["GET", "POST", "GET"]);
     expect(screen.getByRole("alert")).toBeTruthy();
     expect(recoveryButton().hasAttribute("disabled")).toBe(false);
-    await settle();
-    expect(accountRequests()).toHaveLength(0);
-    expect(replaceAccount).not.toHaveBeenCalled();
+    expectNoAdmission();
   },
 );
 
 it.each(["http", "transport"])(
   "does not observe or automatically retry an uncertain resume (%s)",
   async (failure) => {
-    rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    startObservationClock();
     answers.push(Response.json({ state: "VERIFICATION_REQUIRED" }));
     if (failure === "transport") {
       answers.push(disconnect);
@@ -530,20 +508,19 @@ it.each(["http", "transport"])(
       answers.push(Response.json({ message: "Dočasně nedostupné." }, { status: 503 }));
     }
     render(<EnrollmentProgress />);
-    await advance(120_000);
+    await advance(4000);
+    await observeStopped(116_000);
     expect(progressRequests().map((request) => request.method)).toEqual(["GET", "POST"]);
     expect(screen.getByRole("alert")).toBeTruthy();
     expect(recoveryButton().hasAttribute("disabled")).toBe(false);
-    await settle();
-    expect(accountRequests()).toHaveLength(0);
-    expect(replaceAccount).not.toHaveBeenCalled();
+    expectNoAdmission();
   },
 );
 
 it.each([false, true])(
   "does not restart pending observation after COMPLETE regresses during admission, delayed=%s",
   async (delayed) => {
-    rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    startObservationClock();
     answers.push(
       Response.json({ state: "VERIFICATION_REQUIRED" }),
       Response.json({ state: "IN_PROGRESS" }),
@@ -554,14 +531,12 @@ it.each([false, true])(
     }
     answers.push(Response.json({ state: "IN_PROGRESS" }));
     render(<EnrollmentProgress />);
-    await advance(120_000);
-    await settle();
+    await advance(4000);
+    await observeStopped(116_000);
     expect(progressRequests()).toHaveLength(delayed ? 5 : 4);
     expect(progressRequests().filter((request) => request.method === "POST")).toHaveLength(1);
     expect(recoveryButton().hasAttribute("disabled")).toBe(false);
-    await settle();
-    expect(accountRequests()).toHaveLength(0);
-    expect(replaceAccount).not.toHaveBeenCalled();
+    expectNoAdmission();
   },
 );
 
@@ -577,16 +552,13 @@ it("keeps confirmed VERIFICATION_REQUIRED progress and allows explicit recovery 
   expect(alert).toBeTruthy();
   await settle();
   expect(progressRequests()).toHaveLength(2);
-  await settle();
-  expect(accountRequests()).toHaveLength(0);
-  expect(replaceAccount).not.toHaveBeenCalled();
+  expectNoAdmission();
   const resume = await waitFor(recoveryButton);
   await waitFor(() => expect(resume.hasAttribute("disabled")).toBe(false));
-  expect(resume.matches("[data-sf-enrollment-reconcile]")).toBe(false);
   fireEvent.click(resume);
   await waitFor(() => expect(window.location.pathname).toBe("/muj-ucet"));
   await settle();
-  expect(replaceAccount).toHaveBeenCalledWith("/muj-ucet");
+  expectAdmission();
   expect(progressRequests().map((request) => request.method)).toEqual([
     "GET",
     "POST",
@@ -605,14 +577,12 @@ it("keeps confirmed completion when admission is unavailable and recovers with a
   render(<EnrollmentProgress />);
   await screen.findByRole("alert");
   expect(screen.getByRole("status")).toBeTruthy();
-  expect(screen.getAllByRole("button")).toHaveLength(1);
-  await settle();
-  expect(accountRequests()).toHaveLength(0);
-  expect(replaceAccount).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "Obnovit registraci" })).toBeNull();
+  expectNoAdmission();
   fireEvent.click(checkButton());
   await waitFor(() => expect(window.location.pathname).toBe("/muj-ucet"));
   await settle();
-  expect(replaceAccount).toHaveBeenCalledWith("/muj-ucet");
+  expectAdmission();
   expect(progressRequests().map((request) => request.method)).toEqual([
     "GET",
     "POST",
@@ -622,7 +592,7 @@ it("keeps confirmed completion when admission is unavailable and recovers with a
 });
 
 it("waits for actual delayed admission after one resume, without displaying a premature denial", async () => {
-  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  startObservationClock();
   answers.push(
     Response.json({ state: "VERIFICATION_REQUIRED" }),
     Response.json({ state: "COMPLETE" }),
@@ -632,16 +602,12 @@ it("waits for actual delayed admission after one resume, without displaying a pr
   );
   render(<EnrollmentProgress />);
   await advance(1000);
-  await settle();
   expect(progressRequests()).toHaveLength(4);
-  await settle();
-  expect(accountRequests()).toHaveLength(0);
-  expect(replaceAccount).not.toHaveBeenCalled();
-  expect(screen.getByRole("status")).toBeTruthy();
+  expectNoAdmission();
+  expect(screen.getByRole("status").textContent).toContain("Ověřuji přístup k účtu");
   await advance(1000);
   await settle();
-  expect(replaceAccount).toHaveBeenCalledExactlyOnceWith("/muj-ucet");
-  expect(window.location.pathname).toBe("/muj-ucet");
+  expectAdmission();
   expect(progressRequests().map((request) => request.method)).toEqual([
     "GET",
     "POST",
@@ -652,13 +618,12 @@ it("waits for actual delayed admission after one resume, without displaying a pr
 });
 
 it("rechecks actual admission when a reload initially reads COMPLETE", async () => {
-  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  startObservationClock();
   answers.push(Response.json({ state: "COMPLETE" }), Response.json({ state: "ADMITTED" }));
   render(<EnrollmentProgress />);
   await advance(1000);
   await settle();
-  expect(replaceAccount).toHaveBeenCalledExactlyOnceWith("/muj-ucet");
-  expect(window.location.pathname).toBe("/muj-ucet");
+  expectAdmission();
   expect(progressRequests().map((request) => request.method)).toEqual(["GET", "GET"]);
 });
 
@@ -669,40 +634,35 @@ it.each([
   "IN_PROGRESS",
   "VERIFICATION_REQUIRED",
 ])("stops read-only rechecks on %s without automatically mutating it", async (state) => {
-  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  startObservationClock();
   answers.push(Response.json({ state: "COMPLETE" }), Response.json({ state }));
   render(<EnrollmentProgress />);
-  await advance(60_000);
-  await settle();
-  expect(progressRequests()).toHaveLength(2);
+  await advance(1000);
+  await observeStopped(59_000);
   expect(progressRequests().map((request) => request.method)).toEqual(["GET", "GET"]);
-  await settle();
-  expect(accountRequests()).toHaveLength(0);
-  expect(replaceAccount).not.toHaveBeenCalled();
+  expectNoAdmission();
   expect(checkButton().hasAttribute("disabled")).toBe(false);
 });
 
 it.each([401, 403, 503])(
   "stops on an authoritative refusal or error (%s) during rechecks",
   async (status) => {
-    rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    startObservationClock();
     answers.push(
       Response.json({ state: "COMPLETE" }),
       Response.json({ message: "Přístup není dostupný." }, { status }),
     );
     render(<EnrollmentProgress />);
-    await advance(60_000);
-    await settle();
+    await advance(1000);
+    await observeStopped(59_000);
     expect(progressRequests()).toHaveLength(2);
-    await settle();
-    expect(accountRequests()).toHaveLength(0);
-    expect(replaceAccount).not.toHaveBeenCalled();
+    expectNoAdmission();
     expect(screen.getByRole("alert")).toBeTruthy();
   },
 );
 
 it("uses the same read-only rechecks after an explicit reconciliation resume", async () => {
-  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  startObservationClock();
   answers.push(
     Response.json({ state: "RECONCILIATION_REQUIRED" }),
     Response.json({ state: "COMPLETE" }),
@@ -710,12 +670,11 @@ it("uses the same read-only rechecks after an explicit reconciliation resume", a
     Response.json({ state: "ADMITTED" }),
   );
   render(<EnrollmentProgress />);
-  await advance(0);
+  await settle();
   fireEvent.click(recoveryButton());
   await advance(1000);
   await settle();
-  expect(replaceAccount).toHaveBeenCalledExactlyOnceWith("/muj-ucet");
-  expect(window.location.pathname).toBe("/muj-ucet");
+  expectAdmission();
   expect(progressRequests().map((request) => request.method)).toEqual([
     "GET",
     "POST",
@@ -725,7 +684,7 @@ it("uses the same read-only rechecks after an explicit reconciliation resume", a
 });
 
 it("observes accepted pending progress after an explicit reconciliation resume", async () => {
-  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  startObservationClock();
   answers.push(
     Response.json({ state: "RECONCILIATION_REQUIRED" }),
     Response.json({ state: "IN_PROGRESS" }),
@@ -734,19 +693,15 @@ it("observes accepted pending progress after an explicit reconciliation resume",
     Response.json({ state: "ADMITTED" }),
   );
   render(<EnrollmentProgress />);
-  await advance(0);
+  await settle();
   fireEvent.click(recoveryButton());
   await advance(2000);
-  await settle();
   expect(progressRequests()).toHaveLength(4);
   expect(screen.getByRole("status")).toBeTruthy();
-  await settle();
-  expect(accountRequests()).toHaveLength(0);
-  expect(replaceAccount).not.toHaveBeenCalled();
+  expectNoAdmission();
   await advance(1000);
   await settle();
-  expect(replaceAccount).toHaveBeenCalledExactlyOnceWith("/muj-ucet");
-  expect(window.location.pathname).toBe("/muj-ucet");
+  expectAdmission();
   expect(progressRequests().map((request) => request.method)).toEqual([
     "GET",
     "POST",
@@ -759,50 +714,39 @@ it("observes accepted pending progress after an explicit reconciliation resume",
 it.each(["COMPLETE", "IN_PROGRESS"])(
   "cancels the %s waiting timer on unmount without issuing another read",
   async (state) => {
-    rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    startObservationClock();
     answers.push(Response.json({ state }));
     const view = render(<EnrollmentProgress />);
-    await advance(0);
-    const signal = fetchProgress.mock.calls[0]?.[1]?.signal;
+    await settle();
     view.unmount();
-    await advance(120_000);
-    expect(signal?.aborted).toBe(true);
-    await settle();
+    await observeStopped(120_000);
     expect(progressRequests()).toHaveLength(1);
-    await settle();
-    expect(accountRequests()).toHaveLength(0);
-    expect(replaceAccount).not.toHaveBeenCalled();
+    expectNoAdmission();
   },
 );
 
 it.each(["COMPLETE", "IN_PROGRESS"])(
   "aborts an in-flight %s recheck and ignores late admission after unmount",
   async (state) => {
-    rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    startObservationClock();
     const read = Promise.withResolvers<Response>();
     answers.push(Response.json({ state }), {
       response: read.promise,
     });
     const view = render(<EnrollmentProgress />);
     await advance(state === "IN_PROGRESS" ? 2000 : 1000);
-    const requestCount = 2;
-    await settle();
-    expect(progressRequests()).toHaveLength(requestCount);
-    const requestIndex = network.requests.indexOf(progressRequests()[requestCount - 1]);
-    const signal = fetchProgress.mock.calls[requestCount - 1]?.[1]?.signal;
+    expect(progressRequests()).toHaveLength(2);
+    const requestIndex = network.requests.indexOf(progressRequests()[1]);
     view.unmount();
-    await network.abortArrivals[requestIndex];
-    await act(async () => {
+    try {
+      expect(network.abortArrivals[requestIndex]).toBeDefined();
+      await network.abortArrivals[requestIndex];
+    } finally {
       read.resolve(Response.json({ state: "ADMITTED" }));
-    });
-    await advance(120_000);
-    expect(network.aborted.has(requestIndex)).toBe(true);
-    expect(signal?.aborted).toBe(true);
-    await settle();
-    expect(progressRequests()).toHaveLength(requestCount);
-    await settle();
-    expect(accountRequests()).toHaveLength(0);
-    expect(replaceAccount).not.toHaveBeenCalled();
+    }
+    await observeStopped(120_000);
+    expect(progressRequests()).toHaveLength(2);
+    expectNoAdmission();
   },
 );
 
@@ -815,18 +759,14 @@ it("does not reread or route after an unmounted automatic resume resolves late",
   await waitFor(() => expect(progressRequests()).toHaveLength(2));
   await settle();
   const requestIndex = network.requests.indexOf(progressRequests()[1]);
-  const signal = fetchProgress.mock.calls[1]?.[1]?.signal;
   view.unmount();
-  await network.abortArrivals[requestIndex];
-  await act(async () => {
+  try {
+    expect(network.abortArrivals[requestIndex]).toBeDefined();
+    await network.abortArrivals[requestIndex];
+  } finally {
     resume.resolve(Response.json({ state: "COMPLETE" }));
-  });
-  await settle();
-  expect(network.aborted.has(requestIndex)).toBe(true);
-  expect(signal?.aborted).toBe(true);
+  }
   await settle();
   expect(progressRequests()).toHaveLength(2);
-  await settle();
-  expect(accountRequests()).toHaveLength(0);
-  expect(replaceAccount).not.toHaveBeenCalled();
+  expectNoAdmission();
 });

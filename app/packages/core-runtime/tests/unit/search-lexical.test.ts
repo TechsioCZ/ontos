@@ -23,11 +23,6 @@ import type {
 } from '../../src/search/lexical/contracts.ts';
 import { matchLexicalQuery } from '../../src/search/lexical/match.ts';
 import { prepareLexicalQuery } from '../../src/search/lexical/prepare.ts';
-import {
-  boundedLexicalEditDistance,
-  normalizeLexicalText,
-  tokenizeLexicalText,
-} from '../../src/search/lexical/text.ts';
 
 type LexicalField = typeof LexicalFieldSchema.Encoded;
 type LexicalPolicy = typeof LexicalPolicySchema.Encoded;
@@ -129,19 +124,6 @@ const testDictionary = (): MorphologyDictionaryPort => ({
     return Effect.succeed(result);
   },
   readiness: { identity: dictionaryIdentity, kind: 'ready' },
-});
-
-it('folds only search representations and retains original token surfaces and UTF-16 spans', () => {
-  expect(normalizeLexicalText('DĚTSKÝ ŽIDLE')).toBe('detsky zidle');
-  expect(tokenizeLexicalText('  Židle\tSTŮL  ')).toEqual([
-    { end: 7, expandable: true, normalized: 'zidle', start: 2, surface: 'Židle' },
-    { end: 12, expandable: true, normalized: 'stul', start: 8, surface: 'STŮL' },
-  ]);
-  expect(tokenizeLexicalText('AB-12 0012 https://example.test/x').map(({ expandable }) => expandable)).toEqual([
-    false,
-    false,
-    false,
-  ]);
 });
 
 /** The evidence kinds of the first path, or `no_match`. */
@@ -432,9 +414,6 @@ it.effect('supports conservative query-length typo budgets, including adjacent t
         expect(result.paths[0].evidence[0].kind).toBe('typo');
       }
     }
-    expect(boundedLexicalEditDistance('phnoe', 'phone', 1)).toBe(1);
-    expect(boundedLexicalEditDistance('abcdefghi', 'abxdxfghi', 2)).toBe(2);
-    expect(boundedLexicalEditDistance('abcdefgh', 'abxdxfgh', 1)).toBeUndefined();
   }),
 );
 

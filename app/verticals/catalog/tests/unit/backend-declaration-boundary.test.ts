@@ -37,13 +37,8 @@ describe('Catalog backend declaration and full publication', () => {
       expect(action).toBe(fullActions[index]);
       expect(action).toBe(manifest.publicSurface.actions[index]);
     }
-    const backendWorkers = getVerticalRuntimeOutboxWorkers(backendRegistration);
-    const fullWorkers = getVerticalRuntimeOutboxWorkers(registration);
-    expect(backendWorkers).toHaveLength(0);
-    expect(fullWorkers).toHaveLength(backendWorkers.length);
-    for (const [index, worker] of backendWorkers.entries()) {
-      expect(worker).toBe(fullWorkers[index]);
-    }
+    expect(getVerticalRuntimeOutboxWorkers(backendRegistration)).toHaveLength(0);
+    expect(getVerticalRuntimeOutboxWorkers(registration)).toHaveLength(0);
     // The backend declaration states every private Read the full registration runs, each one required.
     const reads = declaration.reads ?? [];
     expect(reads.length).toBeGreaterThan(0);
@@ -52,8 +47,9 @@ describe('Catalog backend declaration and full publication', () => {
         defineVerticalRuntimeRegistration({ ...declaration, reads: reads.filter((entry) => entry !== read) }),
       ).toThrow();
     }
+    const registrations = new Set([...declaration.actions, ...reads]);
     for (const binding of runtimeManifest.publicSurface.operationContracts ?? []) {
-      expect([...declaration.actions, ...(declaration.reads ?? [])]).toContain(binding.registration);
+      expect(registrations.has(binding.registration), binding.apiKey).toBe(true);
     }
     // Real public Read bindings cannot be satisfied by an empty private Read inventory.
     expect(() => defineVerticalRuntimeRegistration({ ...declaration, reads: [] })).toThrow();

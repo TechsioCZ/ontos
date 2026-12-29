@@ -10,14 +10,28 @@ import {
   pageDataTenantScopeKey,
   pageDataWorkEvent,
 } from '@app/shared-contracts/page-data';
-import type { ModuleChangeDetail, PageDataWork } from '@app/shared-contracts/page-data';
-import { Deferred, Effect, Exit, Fiber, Layer, ManagedRuntime, Result } from 'effect';
+import type { ModuleChangeDetail, PageData, PageDataWork } from '@app/shared-contracts/page-data';
+import { Deferred, Effect, Exit, Fiber, ManagedRuntime, Result } from 'effect';
+import type { Duration } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
-const runtime = ManagedRuntime.make(Layer.empty);
+// Expiry runs on the store's ManagedRuntime, not on the fiber that calls read or preload.
+const pageRuntime = Effect.acquireRelease(
+  Effect.sync(() => ManagedRuntime.make(TestClock.layer())),
+  (runtime) => runtime.disposeEffect,
+).pipe(Effect.tap((runtime) => runtime.contextEffect));
+type PageRuntime = Effect.Success<typeof pageRuntime>;
+const advance = (runtime: PageRuntime, duration: Duration.Input) =>
+  Effect.promise(() => runtime.runPromise(TestClock.adjust(duration)));
 
-const makeCountingStore = (options?: { readonly fail?: () => boolean }) => {
+const observeStore = <I, A, E>(store: PageData<I, A, E>, listener: () => void, input?: I) =>
+  Effect.acquireRelease(
+    Effect.sync(() => store.subscribe(listener, input)),
+    (unsubscribe) => Effect.sync(unsubscribe),
+  );
+
+const makeCountingStore = (runtime: PageRuntime, options?: { readonly fail?: () => boolean }) => {
   let loads = 0;
   const store = definePageData({
     key: (input: { readonly id: string }) => input.id,
@@ -44,7 +58,7 @@ it.effect('strict bounded details synchronously reuse complete data, but never s
         }),
       maxEntries: 2,
       retainStale: false,
-      runtime,
+      runtime: yield* pageRuntime,
     });
     yield* store.read('a');
     const warmed = store.snapshot('a');
@@ -70,7 +84,7 @@ it.effect('bounded details evict the least recently read inactive entry', () =>
       key: (id: string) => id,
       load: (id: string) => Effect.succeed(id),
       maxEntries: 2,
-      runtime,
+      runtime: yield* pageRuntime,
     });
     yield* store.read('a');
     yield* store.read('b');
@@ -95,16 +109,15 @@ it.effect('a background observer cannot start unleased detail work outside its c
         }),
       maxEntries: 2,
       retainStale: false,
-      runtime,
+      runtime: yield* pageRuntime,
     });
     yield* store.read('a');
-    const unsubscribe = store.subscribe(() => {
+    yield* observeStore(store, () => {
       store.snapshot('a');
     });
     store.invalidate();
     expect(loads).toBe(1);
     expect(store.snapshot('a')).toBe(pageDataPending);
-    unsubscribe();
   }),
 );
 
@@ -126,7 +139,7 @@ it.effect('cancelling background prefetch preserves a joined foreground read and
         ),
       maxEntries: 2,
       retainStale: false,
-      runtime,
+      runtime: yield* pageRuntime,
     });
     const background = yield* Effect.forkChild(store.read('a'));
     yield* Deferred.await(started);
@@ -169,36 +182,46 @@ it('tenant-only identity includes the tenant, principal and module while company
   ).toBeUndefined();
 });
 
-it.live(
-  'TTL revalidates only the mounted strict detail, not every row warmed by the table',
-  () =>
-    Effect.gen(function* detailTtl() {
-      const loads: string[] = [];
-      const store = definePageData({
-        cancelWhenUnused: true,
-        key: (id: string) => id,
-        load: (id: string) =>
-          Effect.sync(() => {
-            loads.push(id);
-            return id;
-          }),
-        maxEntries: 2,
-        retainStale: false,
-        runtime,
-      });
-      yield* store.read('open');
-      yield* store.read('background');
-      const unsubscribe = store.subscribe(() => {
-        store.snapshot('open');
-      }, 'open');
-      yield* Effect.sleep('20100 millis');
-      expect(loads).toEqual(['open', 'background', 'open']);
-      expect(store.snapshot('open').state).toBe('ready');
-      expect(store.snapshot('background')).toBe(pageDataPending);
-      unsubscribe();
-      expect(store.snapshot('open').state).toBe('ready');
-    }),
-  30_000,
+it.live('TTL revalidates only the mounted strict detail, not every row warmed by the table', () =>
+  Effect.gen(function* detailTtl() {
+    const runtime = yield* pageRuntime;
+    const loads: string[] = [];
+    const store = definePageData({
+      cancelWhenUnused: true,
+      key: (id: string) => id,
+      load: (id: string) =>
+        Effect.sync(() => {
+          loads.push(id);
+          return id;
+        }),
+      maxEntries: 2,
+      retainStale: false,
+      runtime,
+    });
+    yield* store.read('open');
+    yield* store.read('background');
+    yield* Effect.scoped(
+      Effect.gen(function* crossExpiry() {
+        yield* observeStore(
+          store,
+          () => {
+            store.snapshot('open');
+          },
+          'open',
+        );
+        yield* advance(runtime, '19999 millis');
+        expect(loads).toEqual(['open', 'background']);
+        expect(store.snapshot('open').state).toBe('ready');
+        expect(store.snapshot('background').state).toBe('ready');
+        yield* advance(runtime, '1 millis');
+
+        expect(loads).toEqual(['open', 'background', 'open']);
+        expect(store.snapshot('open').state).toBe('ready');
+        expect(store.snapshot('background')).toBe(pageDataPending);
+      }),
+    );
+    expect(store.snapshot('open').state).toBe('ready');
+  }),
 );
 
 it.effect('concurrent preloads share one load', () =>
@@ -212,7 +235,7 @@ it.effect('concurrent preloads share one load', () =>
           loads += 1;
           return Deferred.await(gate).pipe(Effect.as(input.toUpperCase()));
         }),
-      runtime,
+      runtime: yield* pageRuntime,
     });
     const first = store.preload('a');
     const second = store.preload('a');
@@ -239,7 +262,7 @@ it.live('a fresh entry is served without loading; a stale entry is served and re
           const value = `${input}#${loads}`;
           return loads === 1 ? Effect.succeed(value) : Deferred.await(gate).pipe(Effect.as(value));
         }),
-      runtime,
+      runtime: yield* pageRuntime,
     });
     yield* store.preload('x');
     yield* store.preload('x');
@@ -252,7 +275,7 @@ it.live('a fresh entry is served without loading; a stale entry is served and re
     expect(loads).toBe(2);
     expect(store.snapshot('x')).toEqual({ refreshing: true, state: 'ready', value: 'x#1' });
     yield* Deferred.succeed(gate, true);
-    yield* Effect.sleep('10 millis');
+    expect(yield* store.read('x')).toBe('x#2');
     expect(store.snapshot('x')).toEqual({ refreshing: false, state: 'ready', value: 'x#2' });
   }),
 );
@@ -260,10 +283,10 @@ it.live('a fresh entry is served without loading; a stale entry is served and re
 it.effect('refresh keeps the value visible and a failed refresh keeps it too', () =>
   Effect.gen(function* refreshKeepsValue() {
     let failing = false;
-    const { store } = makeCountingStore({ fail: () => failing });
+    const { store } = makeCountingStore(yield* pageRuntime, { fail: () => failing });
     yield* store.preload({ id: 'r' });
     const seen: unknown[] = [];
-    const unsubscribe = store.subscribe(() => {
+    yield* observeStore(store, () => {
       seen.push(store.snapshot({ id: 'r' }));
     });
     yield* store.refresh({ id: 'r' });
@@ -274,13 +297,12 @@ it.effect('refresh keeps the value visible and a failed refresh keeps it too', (
     failing = true;
     yield* store.refresh({ id: 'r' });
     expect(store.snapshot({ id: 'r' })).toEqual({ refreshing: false, state: 'ready', value: 'r#2' });
-    unsubscribe();
   }),
 );
 
 it.effect('a first-time failure is reported as failed', () =>
   Effect.gen(function* firstFailure() {
-    const { store } = makeCountingStore({ fail: () => true });
+    const { store } = makeCountingStore(yield* pageRuntime, { fail: () => true });
     yield* store.preload({ id: 'f' });
     expect(store.snapshot({ id: 'f' })).toEqual({ error: 'boom', refreshing: false, state: 'failed' });
   }),
@@ -288,22 +310,23 @@ it.effect('a first-time failure is reported as failed', () =>
 
 it.live('the write event revalidates entries that mounted readers observe', () =>
   Effect.gen(function* writeRevalidates() {
-    const { loads, store } = makeCountingStore();
+    const { loads, store } = makeCountingStore(yield* pageRuntime);
     yield* store.preload({ id: 'seen' });
     yield* store.preload({ id: 'unseen' });
     expect(loads()).toBe(2);
-    const unsubscribe = store.subscribe(() => {
-      store.snapshot({ id: 'seen' });
-    });
-    globalThis.dispatchEvent(new Event(moduleWriteEvent));
-    yield* Effect.sleep('10 millis');
-    expect(loads()).toBe(3);
-    expect(store.snapshot({ id: 'seen' })).toMatchObject({ value: 'seen#3' });
-    expect(store.snapshot({ id: 'unseen' })).toMatchObject({ value: 'unseen#2' });
-    unsubscribe();
+    yield* Effect.scoped(
+      Effect.gen(function* whileMounted() {
+        yield* observeStore(store, () => {
+          store.snapshot({ id: 'seen' });
+        });
+        globalThis.dispatchEvent(new Event(moduleWriteEvent));
+        expect(loads()).toBe(3);
+        expect(store.snapshot({ id: 'seen' })).toMatchObject({ value: 'seen#3' });
+        expect(store.snapshot({ id: 'unseen' })).toMatchObject({ value: 'unseen#2' });
+      }),
+    );
     // The unobserved entry was marked stale, so its next preload revalidates it.
     yield* store.preload({ id: 'unseen' });
-    yield* Effect.sleep('10 millis');
     expect(loads()).toBe(4);
   }),
 );
@@ -311,43 +334,46 @@ it.live('the write event revalidates entries that mounted readers observe', () =
 it.live('a live change revalidates only what mounted readers show and retries a shown failure', () =>
   Effect.gen(function* liveChangeRevalidates() {
     let failing = true;
-    const { loads, store } = makeCountingStore({ fail: () => failing });
+    const { loads, store } = makeCountingStore(yield* pageRuntime, { fail: () => failing });
     yield* store.preload({ id: 'shown' });
     expect(store.snapshot({ id: 'shown' })).toMatchObject({ state: 'failed' });
     failing = false;
     yield* store.preload({ id: 'hidden' });
     expect(loads()).toBe(2);
-    const unsubscribe = store.subscribe(() => {
+    yield* observeStore(store, () => {
       store.snapshot({ id: 'shown' });
     });
     globalThis.dispatchEvent(new Event(moduleChangeEvent));
-    yield* Effect.sleep('10 millis');
     expect(loads()).toBe(3);
     expect(store.snapshot({ id: 'shown' })).toMatchObject({ state: 'ready', value: 'shown#3' });
     expect(store.snapshot({ id: 'hidden' })).toMatchObject({ value: 'hidden#2' });
-    unsubscribe();
   }),
 );
 
 /** A strict store (as the admin details) mounted on one entry; `changesFrom` names the apps it shows. */
-const mountScopedStore = (scope: { readonly changesFrom?: readonly string[] }) => {
-  let loads = 0;
-  const store = definePageData({
-    ...scope,
-    key: (id: string) => id,
-    load: (id: string) =>
-      Effect.sync(() => {
-        loads += 1;
-        return `${id}#${loads}`;
-      }),
-    retainStale: false,
-    runtime,
+const mountScopedStore = (scope: { readonly changesFrom?: readonly string[] }) =>
+  Effect.gen(function* subscribeToScopedEntry() {
+    let loads = 0;
+    const store = definePageData({
+      ...scope,
+      key: (id: string) => id,
+      load: (id: string) =>
+        Effect.sync(() => {
+          loads += 1;
+          return `${id}#${loads}`;
+        }),
+      retainStale: false,
+      runtime: yield* pageRuntime,
+    });
+    yield* observeStore(
+      store,
+      () => {
+        store.snapshot('shown');
+      },
+      'shown',
+    );
+    return { loads: () => loads, store };
   });
-  const unsubscribe = store.subscribe(() => {
-    store.snapshot('shown');
-  }, 'shown');
-  return { loads: () => loads, store, unsubscribe };
-};
 
 /** The Shell's live channel reports a change of `apps`. */
 const dispatchChange = (apps: ModuleChangeDetail['apps']) => {
@@ -356,13 +382,12 @@ const dispatchChange = (apps: ModuleChangeDetail['apps']) => {
 
 it.live('a live change from an app the store does not show leaves it untouched', () =>
   Effect.gen(function* unrelatedChange() {
-    const scoped = mountScopedStore({ changesFrom: ['merchandise', 'party-registry'] });
-    const unscoped = mountScopedStore({});
+    const scoped = yield* mountScopedStore({ changesFrom: ['merchandise', 'party-registry'] });
+    const unscoped = yield* mountScopedStore({});
     yield* scoped.store.preload('shown');
     yield* unscoped.store.preload('shown');
     const shown = scoped.store.snapshot('shown');
     dispatchChange(['finance-billing', 'shell']);
-    yield* Effect.sleep('10 millis');
     expect(scoped.loads()).toBe(1);
     expect(scoped.store.snapshot('shown')).toBe(shown);
     // A fresh entry is served without a request: the change did not mark it stale.
@@ -370,52 +395,41 @@ it.live('a live change from an app the store does not show leaves it untouched',
     expect(scoped.loads()).toBe(1);
     // A store that declares nothing keeps reacting to every change.
     expect(unscoped.loads()).toBe(2);
-    scoped.unsubscribe();
-    unscoped.unsubscribe();
   }),
 );
 
 it.live('a live change from a declared app reloads the store as before', () =>
   Effect.gen(function* declaredChange() {
-    const { loads, store, unsubscribe } = mountScopedStore({ changesFrom: ['merchandise', 'party-registry'] });
+    const { loads, store } = yield* mountScopedStore({ changesFrom: ['merchandise', 'party-registry'] });
     yield* store.preload('shown');
     dispatchChange(['party-registry']);
-    yield* Effect.sleep('10 millis');
     expect(loads()).toBe(2);
     expect(store.snapshot('shown')).toMatchObject({ state: 'ready', value: 'shown#2' });
     dispatchChange(['crm', 'merchandise']);
-    yield* Effect.sleep('10 millis');
     expect(loads()).toBe(3);
-    unsubscribe();
   }),
 );
 
 it.live('a change without an app list, a reset and a write reload every scoped store', () =>
   Effect.gen(function* everythingChanged() {
-    const { loads, store, unsubscribe } = mountScopedStore({ changesFrom: ['merchandise'] });
+    const { loads, store } = yield* mountScopedStore({ changesFrom: ['merchandise'] });
     yield* store.preload('shown');
     globalThis.dispatchEvent(new Event(moduleChangeEvent));
-    yield* Effect.sleep('10 millis');
     expect(loads()).toBe(2);
     dispatchChange('all');
-    yield* Effect.sleep('10 millis');
     expect(loads()).toBe(3);
     globalThis.dispatchEvent(new CustomEvent(moduleChangeEvent, { detail: { other: true } }));
-    yield* Effect.sleep('10 millis');
     expect(loads()).toBe(4);
     globalThis.dispatchEvent(new Event(moduleWriteEvent));
-    yield* Effect.sleep('10 millis');
     expect(loads()).toBe(5);
     store.invalidate();
-    yield* Effect.sleep('10 millis');
     expect(loads()).toBe(6);
-    unsubscribe();
   }),
 );
 
 it.live('a shown scoped store reloads once its value is 20 s old, as a write it never hears about may be pending', () =>
   Effect.gen(function* scopedExpiry() {
-    const clock = ManagedRuntime.make(TestClock.layer());
+    const clock = yield* pageRuntime;
     let loads = 0;
     // Not strict, and read as a React view reads it: the listener carries no input.
     const store = definePageData({
@@ -428,34 +442,33 @@ it.live('a shown scoped store reloads once its value is 20 s old, as a write it 
         }),
       runtime: clock,
     });
-    let unsubscribe = store.subscribe(() => {
-      store.snapshot('shown');
-    });
-    yield* store.preload('shown');
-    yield* store.preload('hidden');
-    expect(loads).toBe(2);
-    yield* Effect.promise(() => clock.runPromise(TestClock.adjust('20 seconds')));
-    yield* Effect.sleep('10 millis');
-    // Only the value a view shows reloads; it stays on screen meanwhile.
-    expect(loads).toBe(3);
-    expect(store.snapshot('shown')).toMatchObject({ state: 'ready', value: 'shown#3' });
-    expect(store.snapshot('hidden')).toMatchObject({ value: 'hidden#2' });
+    yield* Effect.scoped(
+      Effect.gen(function* showingValue() {
+        yield* observeStore(store, () => {
+          store.snapshot('shown');
+        });
+        yield* store.preload('shown');
+        yield* store.preload('hidden');
+        expect(loads).toBe(2);
+        yield* advance(clock, '20 seconds');
+        // Only the value a view shows reloads; it stays on screen meanwhile.
+        expect(loads).toBe(3);
+        expect(store.snapshot('shown')).toMatchObject({ state: 'ready', value: 'shown#3' });
+        expect(store.snapshot('hidden')).toMatchObject({ value: 'hidden#2' });
+      }),
+    );
     // Nothing shown: an expired value waits for its next reader.
-    unsubscribe();
-    unsubscribe = store.subscribe(() => {
+    yield* observeStore(store, () => {
       // A view of another page: it reads nothing of this store.
     });
-    yield* Effect.promise(() => clock.runPromise(TestClock.adjust('20 seconds')));
-    yield* Effect.sleep('10 millis');
+    yield* advance(clock, '20 seconds');
     expect(loads).toBe(3);
-    unsubscribe();
-    yield* Effect.promise(() => clock.dispose());
   }),
 );
 
 it.live('a shown strict scoped store reloads once 20 s old, also when its view subscribes without an input', () =>
   Effect.gen(function* strictScopedExpiry() {
-    const clock = ManagedRuntime.make(TestClock.layer());
+    const clock = yield* pageRuntime;
     let loads = 0;
     const store = definePageData({
       changesFrom: ['finance-billing'],
@@ -469,22 +482,19 @@ it.live('a shown strict scoped store reloads once 20 s old, also when its view s
       runtime: clock,
     });
     const seen: string[] = [];
-    const unsubscribe = store.subscribe(() => {
+    yield* observeStore(store, () => {
       seen.push(store.snapshot('shown').state);
     });
     yield* store.preload('shown');
     yield* store.preload('hidden');
     expect(loads).toBe(2);
     seen.length = 0;
-    yield* Effect.promise(() => clock.runPromise(TestClock.adjust('20 seconds')));
-    yield* Effect.sleep('10 millis');
+    yield* advance(clock, '20 seconds');
     // Asking whether a view shows the value re-reads it while it is still fresh, so the check itself shows no loading.
     expect(seen[0]).toBe('ready');
     expect(loads).toBe(3);
     expect(store.snapshot('shown')).toMatchObject({ state: 'ready', value: 'shown#3' });
     expect(store.snapshot('hidden')).toMatchObject({ state: 'pending' });
-    unsubscribe();
-    yield* Effect.promise(() => clock.dispose());
   }),
 );
 
@@ -492,11 +502,7 @@ interface FlakyOutcome {
   fail: 'no' | 'error' | 'defect';
 }
 
-const makeFlakyScopedStore = (
-  clock: ManagedRuntime.ManagedRuntime<never, never>,
-  retainStale: boolean,
-  outcome: FlakyOutcome,
-) => {
+const makeFlakyScopedStore = (clock: PageRuntime, retainStale: boolean, outcome: FlakyOutcome) => {
   let loads = 0;
   const store = definePageData({
     changesFrom: ['finance-billing'],
@@ -518,51 +524,47 @@ const makeFlakyScopedStore = (
 for (const failure of ['error', 'defect'] as const) {
   it.live(`a shown scoped store retries 20 s after a reload ends in ${failure}, without an unrelated change`, () =>
     Effect.gen(function* scopedFailureRetry() {
-      const clock = ManagedRuntime.make(TestClock.layer());
+      const clock = yield* pageRuntime;
       const outcome: FlakyOutcome = { fail: 'no' };
       const { loads, store } = makeFlakyScopedStore(clock, true, outcome);
       // Read as a React view reads it: the listener carries no input.
-      const unsubscribe = store.subscribe(() => {
+      yield* observeStore(store, () => {
         store.snapshot('shown');
       });
       yield* store.preload('shown');
       outcome.fail = failure;
       dispatchChange(['finance-billing']);
-      yield* Effect.sleep('10 millis');
       expect(loads()).toBe(2);
       expect(store.snapshot('shown')).toMatchObject({ refreshing: false, state: 'ready', value: 'shown#1' });
       // The backend recovers; the write the view waits for sends no live change.
       outcome.fail = 'no';
-      yield* Effect.promise(() => clock.runPromise(TestClock.adjust('20 seconds')));
-      yield* Effect.sleep('10 millis');
+      yield* advance(clock, '20 seconds');
       expect(loads()).toBe(3);
       expect(store.snapshot('shown')).toMatchObject({ state: 'ready', value: 'shown#3' });
-      unsubscribe();
-      yield* Effect.promise(() => clock.dispose());
     }),
   );
 }
 
 it.live('a mounted strict scoped store retries 20 s after a failed reload instead of staying failed', () =>
   Effect.gen(function* strictScopedFailureRetry() {
-    const clock = ManagedRuntime.make(TestClock.layer());
+    const clock = yield* pageRuntime;
     const outcome: FlakyOutcome = { fail: 'no' };
     const { loads, store } = makeFlakyScopedStore(clock, false, outcome);
-    const unsubscribe = store.subscribe(() => {
-      store.snapshot('shown');
-    }, 'shown');
+    yield* observeStore(
+      store,
+      () => {
+        store.snapshot('shown');
+      },
+      'shown',
+    );
     yield* store.preload('shown');
     outcome.fail = 'error';
     dispatchChange(['finance-billing']);
-    yield* Effect.sleep('10 millis');
     expect(store.snapshot('shown')).toMatchObject({ state: 'failed' });
     outcome.fail = 'no';
-    yield* Effect.promise(() => clock.runPromise(TestClock.adjust('20 seconds')));
-    yield* Effect.sleep('10 millis');
+    yield* advance(clock, '20 seconds');
     expect(loads()).toBe(3);
     expect(store.snapshot('shown')).toMatchObject({ state: 'ready', value: 'shown#3' });
-    unsubscribe();
-    yield* Effect.promise(() => clock.dispose());
   }),
 );
 
@@ -579,7 +581,7 @@ it('a hook listening to change events itself applies the same app rule as the st
 
 it.effect('snapshots are referentially stable until the entry changes; update edits a ready value', () =>
   Effect.gen(function* stableSnapshots() {
-    const { store } = makeCountingStore();
+    const { store } = makeCountingStore(yield* pageRuntime);
     expect(store.snapshot({ id: 's' })).toBe(pageDataPending);
     yield* store.preload({ id: 's' });
     const first = store.snapshot({ id: 's' });
@@ -596,6 +598,7 @@ it.effect('snapshots are referentially stable until the entry changes; update ed
 
 it.live('a derived load waits for fresh dependency data without delaying stale-ready preload', () =>
   Effect.gen(function* freshDependency() {
+    const runtime = yield* pageRuntime;
     const renewal = yield* Deferred.make<boolean>();
     const sourceStarted = yield* Deferred.make<boolean>();
     let version = 1;
@@ -635,6 +638,7 @@ it.live('a derived load waits for fresh dependency data without delaying stale-r
 
 it.effect('mounted derived revalidation sees a write before its dependency listener runs', () =>
   Effect.gen(function* writeListenerOrdering() {
+    const runtime = yield* pageRuntime;
     let version = 1;
     const source = definePageData({
       key: (input: string) => input,
@@ -672,7 +676,7 @@ it.effect('fresh reads reuse ready values and share cold loads with preloads', (
         loads += 1;
         return Deferred.succeed(started, true).pipe(Effect.andThen(Deferred.await(release)), Effect.as(loads));
       },
-      runtime,
+      runtime: yield* pageRuntime,
     });
     const first = yield* source.read('key').pipe(Effect.forkChild);
     yield* Deferred.await(started);
@@ -691,6 +695,7 @@ it.effect('fresh reads reuse ready values and share cold loads with preloads', (
 
 it.effect('dependency refresh failures fail derived reads instead of publishing last-good data as fresh', () =>
   Effect.gen(function* dependencyFailure() {
+    const runtime = yield* pageRuntime;
     let failing = false;
     let version = 1;
     const source = definePageData({
@@ -746,7 +751,7 @@ it.live('fresh reads receive asynchronous revalidation failures without retrying
               Effect.andThen(Effect.fail('renewal failed')),
             );
       },
-      runtime,
+      runtime: yield* pageRuntime,
     });
     expect(yield* source.read('key')).toBe(1);
     globalThis.dispatchEvent(new Event(moduleWriteEvent));
@@ -775,7 +780,7 @@ it.effect('fresh reads follow a synchronous startup write to the replacement res
         }
         return Effect.succeed(value);
       },
-      runtime,
+      runtime: yield* pageRuntime,
     });
     expect(yield* source.read('key')).toBe(2);
     expect(source.snapshot('key')).toEqual({ refreshing: false, state: 'ready', value: 2 });
@@ -783,10 +788,14 @@ it.effect('fresh reads follow a synchronous startup write to the replacement res
   }),
 );
 
+// A failed assertion must also release uncancellable transports before the runtime waits for them.
+const obsoleteGate = Effect.acquireRelease(Deferred.make<boolean>(), (gate) => Deferred.succeed(gate, true));
+
 it.live('fresh dependency reads follow write replacements without waiting for obsolete owners', () =>
   Effect.gen(function* supersededFreshRead() {
     const started = yield* Deferred.make<boolean>();
-    const obsolete = yield* Deferred.make<boolean>();
+    const runtime = yield* pageRuntime;
+    const obsolete = yield* obsoleteGate;
     const obsoleteFinished = yield* Deferred.make<boolean>();
     let loads = 0;
     const source = definePageData({
@@ -826,7 +835,7 @@ it.effect('fresh reads propagate factory defects and remain retryable', () =>
         }
         return Effect.succeed(loads);
       },
-      runtime,
+      runtime: yield* pageRuntime,
     });
     expect(Exit.isFailure(yield* source.read('key').pipe(Effect.exit))).toBe(true);
     expect(source.snapshot('key')).toBe(pageDataPending);
@@ -856,7 +865,8 @@ it.effect('modulePagePreload runs steps concurrently and never rejects', () =>
 it.live('waiting preparations follow a write replacement before the obsolete owner finishes', () =>
   Effect.gen(function* replacementReadiness() {
     const started = yield* Deferred.make<boolean>();
-    const obsolete = yield* Deferred.make<boolean>();
+    const runtime = yield* pageRuntime;
+    const obsolete = yield* obsoleteGate;
     const obsoleteFinished = yield* Deferred.make<boolean>();
     const replacement = yield* Deferred.make<boolean>();
     let loads = 0;
@@ -897,7 +907,8 @@ it.live('waiting preparations follow a write replacement before the obsolete own
 
 it.live('an overtaken refresh cannot publish or clear refreshing while its replacement is pending', () =>
   Effect.gen(function* refreshGeneration() {
-    const obsolete = yield* Deferred.make<boolean>();
+    const runtime = yield* pageRuntime;
+    const obsolete = yield* obsoleteGate;
     const obsoleteFinished = yield* Deferred.make<boolean>();
     const replacement = yield* Deferred.make<boolean>();
     let loads = 0;
@@ -937,7 +948,8 @@ it.live('an overtaken refresh cannot publish or clear refreshing while its repla
 
 it.live('work lifetime includes superseded loads even after the replacement is ready', () =>
   Effect.gen(function* realWorkLifetime() {
-    const obsolete = yield* Deferred.make<boolean>();
+    const runtime = yield* pageRuntime;
+    const obsolete = yield* obsoleteGate;
     const replacement = yield* Deferred.make<boolean>();
     const released = yield* Deferred.make<boolean>();
     let releases = 0;
@@ -998,7 +1010,7 @@ it.live('a synchronous load factory defect releases its lifetime and permits lat
         }
         return Deferred.await(loads === 2 ? retry : renewal).pipe(Effect.as(loads));
       },
-      runtime,
+      runtime: yield* pageRuntime,
     });
     globalThis.addEventListener(pageDataWorkEvent, observe);
     yield* Effect.gen(function* observedFactoryRecovery() {
@@ -1038,7 +1050,7 @@ it.effect('a synchronous refresh factory defect keeps the last good value and ca
         }
         return Effect.succeed(loads);
       },
-      runtime,
+      runtime: yield* pageRuntime,
     });
     yield* store.preload('key');
     yield* store.refresh('key');
@@ -1074,7 +1086,7 @@ it.live('a write interrupts obsolete continuations after publishing the replacem
               )
             : Effect.succeed(loads);
         }),
-      runtime,
+      runtime: yield* pageRuntime,
     });
     const preparing = yield* store.preload('key').pipe(Effect.forkChild);
     yield* Deferred.await(started);

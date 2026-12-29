@@ -5,18 +5,14 @@ import {
   normalizeConstraintDefinition,
 } from '../../scripts/route-enrollment-record-checks.mts';
 
-const [[, changeCheck], [, textCheck]] = ROUTE_ENROLLMENT_RECORD_CHECKS;
+const [[, changeCheck]] = ROUTE_ENROLLMENT_RECORD_CHECKS;
 
 describe('route enrollment record check definitions', () => {
-  it('match themselves as PostgreSQL prints them', () => {
-    expect(normalizeConstraintDefinition(changeCheck)).toBe(normalizeConstraintDefinition(changeCheck));
-    expect(normalizeConstraintDefinition(textCheck)).toBe(normalizeConstraintDefinition(textCheck));
-  });
-
-  it('leave only whitespace free', () => {
-    const reflowed = changeCheck.replaceAll(' AND ', '\n    AND ');
-    expect(reflowed).not.toBe(changeCheck);
-    expect(normalizeConstraintDefinition(reflowed)).toBe(normalizeConstraintDefinition(changeCheck));
+  it('accepts reflowed PostgreSQL definitions without changing the predicates', () => {
+    for (const [name, definition] of ROUTE_ENROLLMENT_RECORD_CHECKS) {
+      const reflowed = `  ${definition.replaceAll(' AND ', '\n    AND ')}\n`;
+      expect(normalizeConstraintDefinition(reflowed), name).toBe(definition);
+    }
   });
 
   it('refuse the change check once a literal holds another character', () => {

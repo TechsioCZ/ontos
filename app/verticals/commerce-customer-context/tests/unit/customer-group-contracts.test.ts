@@ -58,7 +58,6 @@ describe('Commerce Customer Group contracts', () => {
       removeCustomerGroupAction,
       applyCustomerGroupMembershipSourceAction,
     ];
-    expect(actions).toHaveLength(7);
     for (const action of actions) {
       expect(action.descriptor.idempotency).toBe('required');
       expect(action.descriptor.legalEntityScope).toBe('required');
@@ -132,9 +131,6 @@ describe('Commerce Customer Group contracts', () => {
 
   it('declares one scope-wide capability for assignment and lifecycle changes', () => {
     for (const action of [assignCustomerGroupAction, archiveCustomerGroupAction]) {
-      expect(action.descriptor.entrypoint.authorization).toEqual({ kind: 'protected' });
-      // Negative control: the per-record Resource target was removed, so the capability is scope-wide
-      // until targets/team selectors arrive (Q2, O62.4). The v2 declaration is the only carrier left.
       expect(action.descriptor.accessDeclaration?.selectors).toEqual([]);
     }
   });

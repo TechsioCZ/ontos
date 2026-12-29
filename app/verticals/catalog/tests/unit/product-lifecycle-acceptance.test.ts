@@ -2,13 +2,12 @@ import { NodeCrypto } from '@effect/platform-node';
 import type { ActionHandlerContext, DomainEventContractMap } from '@app/core-runtime';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
-import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { Layer, Effect, Match, Option, Predicate, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { catalogReadiness, productActivationBlockers, ProductSchema } from '../../shared/domain/product.ts';
 import { CatalogSelectionEvidenceSchema } from '@app/catalog-selection-contracts/catalog-selection-evidence';
-import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { catalogCompositionRevision } from './catalog-composition-revision.ts';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
 import {
   ProductLifecycleConflict,
@@ -287,14 +286,14 @@ const persistenceFor = (
 };
 
 const executableContextFor = (services: CatalogPersistence) =>
-  makeApplicationCompositionSnapshotFixture(['catalog'], ultramodernApiMarker.buildMarker).pipe(
+  catalogCompositionRevision.pipe(
     Effect.map(
-      ({ composition }) =>
+      (compositionRevision) =>
         ({
           actionInvocationId: invocationId,
           addDomainEvent: () => Effect.succeed(Object.create(null)),
           addOutboxMessage: () => Effect.void,
-          compositionRevision: composition.revision,
+          compositionRevision,
           recordAuditEvidence: () => Effect.void,
           recordDataAccess: () => Effect.void,
           scope,
@@ -307,14 +306,14 @@ const contextFor = <Events extends DomainEventContractMap>(
   _domainEvents: Events,
   services: Partial<CatalogPersistence>,
 ) =>
-  makeApplicationCompositionSnapshotFixture(['catalog'], ultramodernApiMarker.buildMarker).pipe(
+  catalogCompositionRevision.pipe(
     Effect.map(
-      ({ composition }) =>
+      (compositionRevision) =>
         ({
           actionInvocationId: invocationId,
           addDomainEvent: () => Effect.die('Unused'),
           addOutboxMessage: () => Effect.die('Unused'),
-          compositionRevision: composition.revision,
+          compositionRevision,
           recordAuditEvidence: () => Effect.void,
           recordDataAccess: () => Effect.void,
           scope,

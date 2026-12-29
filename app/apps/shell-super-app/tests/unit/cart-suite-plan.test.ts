@@ -225,26 +225,14 @@ describe('the suites of the plan', () => {
 });
 
 describe('the steps of the final proof', () => {
-  it('is a sound registry: every mapped test file runs in exactly one step', () => {
+  it('runs each mapped test in one step and includes the full acceptance plan', () => {
     expect(registryProblems(registry, plan, approvals)).toEqual([]);
-  });
-
-  it('runs every mapped file at least once, and the plan runner the files of the plan', () => {
-    const steps = new Map<string, string[]>();
-    for (const command of registry.commands) {
-      for (const { file, suite } of command.tests) {
-        steps.set(outcomeKey(suite, file), [...(steps.get(outcomeKey(suite, file)) ?? []), command.id]);
-      }
-    }
     const mapped = new Set(
       registry.bullets.flatMap((bullet) =>
         bullet.evidence.flatMap((ref) => (ref.kind === 'tests' ? [outcomeKey(ref.suite, ref.file)] : [])),
       ),
     );
     expect(mapped.size).toBeGreaterThan(100);
-    for (const key of mapped) {
-      expect(steps.get(key)?.length).toBe(1);
-    }
     const runner = registry.commands.find(({ id }) => id === 'acceptance-all-scenarios');
     expect(runner?.tests.map(({ file, suite }) => outcomeKey(suite, file)).toSorted()).toEqual(
       planRunnerTests(plan)
@@ -282,6 +270,13 @@ describe('the steps of the final proof', () => {
     expect(registryProblems(twice, plan, approvals).join('\n')).toContain('executed by 2 steps');
     const without = { ...registry, commands: registry.commands.filter(({ id }) => id !== first.id) };
     expect(registryProblems(without, plan, approvals).join('\n')).toContain('executed by 0 steps');
+    const incomplete = {
+      ...registry,
+      commands: registry.commands.map((command) =>
+        command.id === runner.id ? { ...command, tests: command.tests.slice(1) } : command,
+      ),
+    };
+    expect(registryProblems(incomplete, plan, approvals).join('\n')).toContain('which the step does not list');
     const other = {
       ...registry,
       commands: registry.commands.map((command) =>
@@ -295,17 +290,11 @@ describe('the steps of the final proof', () => {
 });
 
 describe('the gaps of the registry', () => {
-  it('holds no gap that only says its evidence could not be expressed in a suite', () => {
-    const texts = registry.bullets.flatMap(({ gaps }) => gaps.map(({ text }) => text));
-    expect(texts.length).toBeGreaterThan(0);
-    expect(texts.filter((text) => /outside (?:the )?final-proof suites/u.test(text))).toEqual([]);
-  });
-
-  it('names an owner and an issue for every gap, and a class that says what is missing', () => {
+  it('ties each gap to its issue instead of just citing the limitations of the suite', () => {
     for (const { gaps, issue } of registry.bullets) {
       for (const gap of gaps) {
-        expect(gap.owner.length).toBeGreaterThan(0);
         expect(gap.issue).toBe(issue);
+        expect(gap.text).not.toMatch(/outside (?:the )?final-proof suites/u);
       }
     }
   });

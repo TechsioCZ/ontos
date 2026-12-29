@@ -65,12 +65,13 @@ describe("an EUR shopper is charged exactly what the shop shows", () => {
     });
     // One piece in the cart costs exactly the price the product page showed.
     expect(getLineTotal(line(1))).toBe(1160);
-    // The recap's goods, net first: 2 × 10,36 € = 20,72 € + 12 % (2,49 €) = 23,21 €. With the 3,20 € shipping that is
-    // the 26,41 € merchandise stores for this order ("PlaceStorefrontOrder reprices, totals and stores the order in
-    // the market currency").
+    // VAT rounds once on the combined net, not on each gross unit.
     const cart = { lines: [line(2)], version: 3 as const };
     expect(getCartSubtotal(cart)).toBe(2321);
-    expect(getCheckoutTotals(cart, createCheckoutDraft(), []).subtotal).toBe(2321);
-    expect((getCartSubtotal(cart) ?? 0) + 320).toBe(2641);
+    expect(
+      getCheckoutTotals(cart, { ...createCheckoutDraft(), deliveryId: "PPL" }, [
+        { id: "PPL", priceMinor: 320, title: "PPL" },
+      ]),
+    ).toMatchObject({ shipping: 320, subtotal: 2321, total: null });
   });
 });

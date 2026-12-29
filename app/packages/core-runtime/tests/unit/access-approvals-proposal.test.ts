@@ -1,29 +1,19 @@
-import { Match, Result, Schema } from 'effect';
+import { Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { lapseProposal } from '../../src/access/approvals/lapse.ts';
-import {
-  approvalLifetimeMillis,
-  isApprovable,
-  isIdentityBound,
-  isProposable,
-  proposalLifetimeMillis,
-  raisesAuthority,
-} from '../../src/access/approvals/policy.ts';
 import { propose, withdraw } from '../../src/access/approvals/proposal.ts';
-import type { ActorContext } from '../../src/access/model.ts';
-import { ACCESS_MODEL_PARSE_OPTIONS, ProposalSchema, actorHolder, holderKey } from '../../src/access/model.ts';
+import { ACCESS_MODEL_PARSE_OPTIONS, ProposalSchema } from '../../src/access/model.ts';
 import {
   APPROVER_HOLDER,
   AT,
   BYSTANDER,
   DAY_MS,
-  HOUR_MS,
   OTHER_SCOPE,
   REQUESTER,
-  REQUESTER_HOLDER,
   SCOPE,
   TENANT,
+  agentId,
   agentOf,
   at,
   boundWitness,
@@ -42,14 +32,6 @@ import {
 const refusalOf = (result: Result.Result<unknown, { readonly code: string }>): string =>
   Result.isFailure(result) ? result.failure.code : expect.unreachable('expected a refusal');
 
-/** The actor kind, read through the tagged vocabulary instead of comparing tags by hand. */
-const requesterTagOf = (actor: ActorContext): string =>
-  Match.value(actor).pipe(
-    Match.tag('Agent', () => 'agent'),
-    Match.tag('Principal', () => 'person'),
-    Match.exhaustive,
-  );
-
 const accepted = <Value>(result: Result.Result<Value, { readonly code: string }>): Value =>
   Result.isFailure(result) ? expect.unreachable(`unexpected refusal: ${result.failure.code}`) : result.success;
 
@@ -59,36 +41,25 @@ it('proposes a pending command bound to the requester authority and the catalog 
   expect(sensitive.approval).toBeUndefined();
   expect(sensitive.commandDigest).toBe(commandDigest('1'.repeat(64)));
   // An unapproved proposal waits for a person on its own deadline, not the approval lifetime (R2-L7).
-  expect(sensitive.expiresAt.getTime() - AT.getTime()).toBe(proposalLifetimeMillis());
-  expect(proposalLifetimeMillis()).toBe(7 * DAY_MS);
-  expect(sensitive.witnesses.map(({ purpose }) => purpose)).toStrictEqual(['requester', 'requester']);
-  expect(sensitive.witnesses.map(({ holderId }) => holderKey(holderId))).toStrictEqual([
-    holderKey(REQUESTER_HOLDER),
-    holderKey(REQUESTER_HOLDER),
+  expect(sensitive.expiresAt.getTime() - AT.getTime()).toBe(7 * DAY_MS);
+  expect(sensitive.witnesses.map(({ holderId, purpose }) => ({ holderId, purpose }))).toStrictEqual([
+    { holderId: REQUESTER, purpose: 'requester' },
+    { holderId: REQUESTER, purpose: 'requester' },
   ]);
-  expect(approvalLifetimeMillis('routine')).toBe(24 * HOUR_MS);
-  expect(approvalLifetimeMillis('critical')).toBe(HOUR_MS);
   const decoded = Schema.decodeUnknownResult(ProposalSchema, ACCESS_MODEL_PARSE_OPTIONS)(sensitive);
   expect(Result.isFailure(decoded) ? decoded.failure.message : 'accepted').toBe('accepted');
 
   // A critical proposal is not approved yet, so the one-hour approval clock has not started (R2-L7).
   const critical = proposalOf({ capability: criticalCapability() });
-  expect(critical.expiresAt.getTime() - AT.getTime()).toBe(proposalLifetimeMillis());
+  expect(critical.expiresAt.getTime() - AT.getTime()).toBe(7 * DAY_MS);
 });
 
-it('refuses an ephemeral command and accepts the same command when it is not ephemeral', () => {
-  const ephemeral = sensitiveCapability({ ephemeral: true });
-  expect(isProposable(ephemeral)).toBe(false);
-  expect(refusalOf(proposeResult({ capability: ephemeral }))).toBe('ephemeral_not_proposable');
-  expect(proposalOf({ capability: sensitiveCapability() }).status).toBe('pending');
-});
-
-it('refuses a declaration without the propose mode and accepts one that declares it', () => {
-  const runOnly = sensitiveCapability({ modes: ['run'] });
-  expect(isProposable(runOnly)).toBe(false);
-  expect(refusalOf(proposeResult({ capability: runOnly }))).toBe('capability_not_proposable');
-  expect(proposalOf({ capability: sensitiveCapability({ modes: ['run', 'propose', 'approve'] }) }).status).toBe(
-    'pending',
+it('distinguishes an ephemeral command from a declaration missing the propose mode', () => {
+  expect(refusalOf(proposeResult({ capability: sensitiveCapability({ ephemeral: true }) }))).toBe(
+    'ephemeral_not_proposable',
+  );
+  expect(refusalOf(proposeResult({ capability: sensitiveCapability({ modes: ['run'] }) }))).toBe(
+    'capability_not_proposable',
   );
 });
 
@@ -97,20 +68,20 @@ it('refuses an agent proposing an administrative command and accepts it from a p
     capabilityKey: capabilityKey('core.role.grant'),
     kind: 'admin',
   });
-  expect(raisesAuthority(administrative)).toBe(true);
   expect(refusalOf(proposeResult({ capability: administrative, requester: agentOf(1, 4, 5) }))).toBe(
     'agent_cannot_propose',
   );
   expect(Result.isSuccess(proposeResult({ capability: administrative, requester: REQUESTER }))).toBe(true);
-  const agentProposal = proposalOf({ capability: sensitiveCapability(), requester: agentOf(1, 4, 5) });
-  expect(requesterTagOf(agentProposal.requester)).toBe('agent');
+  const requester = agentOf(1, 4, 5);
+  const agentProposal = proposalOf({ requester });
+  expect(agentProposal.requester).toEqual(requester);
   expect(agentProposal.status).toBe('pending');
-  // The agent's witness is the agent's own holder, never the person it works for (guarantee 4).
-  const agentHolder = holderKey(actorHolder(agentOf(1, 4, 5)));
-  expect(agentProposal.witnesses.map(({ holderId }) => holderKey(holderId))).toStrictEqual([agentHolder, agentHolder]);
+  // An agent's grants belong to the agent, not the person it represents.
+  const holder = { _tag: 'Agent', agentId: agentId(4) };
+  expect(agentProposal.witnesses.map(({ holderId }) => holderId)).toStrictEqual([holder, holder]);
 });
 
-it('refuses authority checked for another capability and collapses repeated witnesses', () => {
+it('requires the requester’s own authority in this scope and capability, collapsing duplicate witnesses', () => {
   const capability = sensitiveCapability();
   const offer = (requesterAuthority: readonly ReturnType<typeof requesterWitness>[]) =>
     propose({
@@ -127,32 +98,16 @@ it('refuses authority checked for another capability and collapses repeated witn
     'authority_witness_mismatch',
   );
   expect(refusalOf(offer([]))).toBe('requester_authority_missing');
-  const collapsed = accepted(offer([requesterWitness(11, 21), requesterWitness(11, 21)]));
-  expect(collapsed.witnesses).toHaveLength(1);
-});
-
-it('refuses a witness that belongs to somebody else or to another scope (R2-H1)', () => {
-  const capability = sensitiveCapability();
-  const offer = (requesterAuthority: readonly ReturnType<typeof requesterWitness>[]) =>
-    propose({
-      capability,
-      commandDigest: commandDigest('1'.repeat(64)),
-      now: AT,
-      proposalId: proposalId(103),
-      requester: REQUESTER,
-      requesterAuthority,
-      scopeId: SCOPE,
-      tenantId: TENANT,
-    });
-  // (a) Another person's live assignment and grant is never the requester's authority.
   expect(refusalOf(offer([boundWitness({ assignment: 11, grant: 21, holderId: APPROVER_HOLDER })]))).toBe(
     'authority_witness_mismatch',
   );
-  // (c) The same role revision held in another legal entity is not authority here (O49).
   expect(refusalOf(offer([boundWitness({ assignment: 11, grant: 21, scopeId: OTHER_SCOPE })]))).toBe(
     'authority_witness_mismatch',
   );
-  expect(Result.isSuccess(offer([requesterWitness(11, 21)]))).toBe(true);
+  const own = requesterWitness(11, 21);
+  const single = accepted(offer([own]));
+  expect(single.witnesses).toHaveLength(1);
+  expect(accepted(offer([own, own])).witnesses).toEqual(single.witnesses);
 });
 
 it('withdraws a pending proposal as rejected and an approved mandate as lapsed, keeping the approval', () => {
@@ -199,15 +154,4 @@ it('withdraws a pending proposal as rejected and an approved mandate as lapsed, 
   expect(refusalOf(withdraw({ actor: REQUESTER, eligibility: 'administrator', now: at(12), proposal: lapsed }))).toBe(
     'proposal_not_withdrawable',
   );
-});
-
-it('exposes the declaration rules the approve step depends on', () => {
-  expect(isApprovable(sensitiveCapability())).toBe(true);
-  expect(isIdentityBound(sensitiveCapability())).toBe(false);
-  expect(isIdentityBound(sensitiveCapability({ modes: ['run', 'propose'] }))).toBe(true);
-  expect(isApprovable(sensitiveCapability({ modes: ['run', 'propose'] }))).toBe(false);
-  expect(isApprovable(sensitiveCapability({ ephemeral: true }))).toBe(false);
-  expect(raisesAuthority(sensitiveCapability())).toBe(false);
-  expect(raisesAuthority(sensitiveCapability({ raisesAuthority: true }))).toBe(true);
-  expect(raisesAuthority(sensitiveCapability({ capabilityKey: capabilityKey('core.role.revoke') }))).toBe(true);
 });

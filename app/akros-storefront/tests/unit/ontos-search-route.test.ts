@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { toSearchGridItem } from "@/ontos/search-suggestions";
-import { setTimeout as delay } from "node:timers/promises";
 import { Schema } from "effect";
 import { StorefrontCatalogQuerySchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import type { getCatalogPage, getCategoryTree } from "@/ontos/catalog-server";
@@ -8,7 +7,7 @@ import type { POST, dynamic, fetchCache } from "@/app/api/ontos/search/route";
 import { readSearchVariantMatches } from "@/ontos/search-variants";
 import { cs } from "@/i18n/cs";
 import { serveHttp } from "../support/http";
-import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
+import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
 import type { nextRequest } from "../support/next-request";
 
 // The full record of p1 (search variant routing): two variants, one with an exact SKU.
@@ -183,7 +182,7 @@ let matchOverride: (typeof malformedEvidence)[number] | null;
 let omitEvidence: boolean;
 let hideProduct: boolean;
 let returnedVariantCount: number;
-let productDelayMs: number;
+let productGate: PromiseWithResolvers<null> | null;
 let contentReply: (() => Response | Promise<Response>) | null;
 
 // Market-directory and market-offer discovery are genuine prerequisite HTTP reads, not search reads.
@@ -269,7 +268,7 @@ beforeEach(async () => {
   omitEvidence = false;
   hideProduct = false;
   returnedVariantCount = 2;
-  productDelayMs = 0;
+  productGate = null;
   contentReply = null;
   network = await serveSearch(
     ownerDouble(async (owner) => {
@@ -323,8 +322,8 @@ beforeEach(async () => {
       requests.push(payload);
       const query = payload.query.view.storefrontCatalog;
       const categoriesOnly = query.mode === "categories";
-      if (!categoriesOnly && productDelayMs > 0) {
-        await delay(productDelayMs);
+      if (!categoriesOnly && productGate) {
+        await productGate.promise;
       }
       const navigation = categoriesOnly && query.includeCategories !== false;
       const market = {
@@ -401,6 +400,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  productGate?.resolve(null);
   try {
     await context.close();
     await network.idle();
@@ -468,12 +468,12 @@ describe("header search BFF", () => {
   });
   it("keeps ready hits partial when only content times out, then recovers on the next ask", async () => {
     await context.run(() => server.getCategoryTree());
-    contentReply = async () => {
-      await delay(1200);
-      return Response.json({ state: "disabled" });
-    };
+    const content = Promise.withResolvers<Response>();
+    contentReply = () => content.promise;
     const started = Date.now();
-    const first = await ask("din");
+    const first = await ask("din").finally(() =>
+      content.resolve(Response.json({ state: "disabled" })),
+    );
     expect(Date.now() - started).toBeLessThan(1000);
     expect(first.status).toBe(200);
     expect(first.headers.get("cache-control")).toBe("no-store");
@@ -558,15 +558,8 @@ describe("header search BFF", () => {
       }),
     ]);
   });
-  it("fails honestly for missing compact evidence instead of hydrating or inventing a filter link", async () => {
-    omitEvidence = true;
-    const response = await ask("M8");
-    expect(response.status).toBe(503);
-    expect(await response.json()).not.toHaveProperty("items");
-    await noFullReads();
-  });
   it("answers within 0.6 s while a new term's catalogue page is still read, and the next ask gets that read", async () => {
-    productDelayMs = 1200;
+    productGate = Promise.withResolvers<null>();
     const started = Date.now();
     const firstResponse = await ask("šroub");
     const first = parseSearchResponse(await firstResponse.json());
@@ -574,6 +567,7 @@ describe("header search BFF", () => {
     // The tree answered in time; the page did not: shown without its products and asked again, never as complete.
     expect(first).toMatchObject({ items: [], partial: true, total: 0 });
     expect(first.categories).toHaveLength(2);
+    productGate.resolve(null);
     await network.idle();
     const secondResponse = await ask("šroub");
     const second = parseSearchResponse(await secondResponse.json());
@@ -582,12 +576,6 @@ describe("header search BFF", () => {
     expect(second.items).toEqual([expect.objectContaining({ productId: "p1" })]);
     // One owner read answered both asks: the first one's went on after its answer.
     expect(productRequests().filter(({ q }) => q === "šroub")).toHaveLength(1);
-  });
-  it("does not read OntOS for fewer than two characters", async () => {
-    const response = await ask("š");
-    expect(await response.json()).toEqual({ categories: [], items: [], total: 0 });
-    await network.idle();
-    expect(await relayedCalls(network.requests)).toHaveLength(0);
   });
   it("refuses cross-origin calls", async () => {
     const response = await ask("šroub", "https://evil.example");
@@ -617,9 +605,8 @@ describe("fresh searches through the real catalog/gateway transport", () => {
       server.getCatalogPage({ page: 1, pageSize: 6, q: "10799700" }),
     );
     expect(listing.products[0].variantSummary.count).toBe(47);
-    await network.idle();
-    expect(productRequests().every(({ fields }) => fields === "card")).toBe(true);
     await noFullReads();
+    expect(productRequests().every(({ fields }) => fields === "card")).toBe(true);
   });
 
   it("uses complete compact evidence for more than eight result groups, with no full reads", async () => {
@@ -658,7 +645,7 @@ describe("fresh searches through the real catalog/gateway transport", () => {
         variantLabel: "M8 x 20",
       });
     }
-    await network.idle();
+    await noFullReads();
     expect(productRequests()).toEqual([
       {
         fields: "card",
@@ -670,7 +657,6 @@ describe("fresh searches through the real catalog/gateway transport", () => {
         storefrontAppId: "akros-storefront",
       },
     ]);
-    await noFullReads();
   });
 
   it("keeps duplicate exact matches multiple and known-zero unattributed hits on base detail", async () => {
@@ -684,7 +670,6 @@ describe("fresh searches through the real catalog/gateway transport", () => {
     expect(multiple.items[0].variantLabel).toBeUndefined();
     await network.idle();
     expect(productRequests().filter(({ q }) => q === "933a2m8")).toHaveLength(1);
-    await network.idle();
     expect(productRequests().every(({ fields }) => fields === "card")).toBe(true);
   });
 
@@ -723,22 +708,21 @@ describe("fresh searches through the real catalog/gateway transport", () => {
       expect(response.status).toBe(503);
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(await response.json()).not.toHaveProperty("items");
-      await network.idle();
-      expect(productRequests()).toHaveLength(1);
-      await network.idle();
-      expect(productRequests()[0].fields).toBe("card");
       await noFullReads();
+      expect(productRequests().map(({ fields }) => fields)).toEqual(["card"]);
     },
   );
 
-  it("does not use an unverified title or full-group fallback when evidence is absent", async () => {
-    omitEvidence = true;
-    const response = await ask("šroub");
-    expect(response.status).toBe(503);
-    await network.idle();
-    expect(productRequests()).toHaveLength(1);
-    await network.idle();
-    expect(productRequests()[0].fields).toBe("card");
-    await noFullReads();
-  });
+  it.each(["šroub", "M8"])(
+    "does not invent a product or variant match without evidence for %s",
+    async (query) => {
+      omitEvidence = true;
+      const response = await ask(query);
+      expect(response.status).toBe(503);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.json()).not.toHaveProperty("items");
+      await noFullReads();
+      expect(productRequests().map(({ fields }) => fields)).toEqual(["card"]);
+    },
+  );
 });

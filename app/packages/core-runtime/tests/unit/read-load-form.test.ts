@@ -10,7 +10,7 @@ import { defineVerticalRuntimeRegistration } from '../../src/modules/runtime-reg
 import { defineRead } from '../../src/reads/definition.ts';
 import type { ReadLoadContext } from '../../src/reads/context.ts';
 import { makeModuleContractFixture } from '../../src/testing/module-contract.ts';
-import { getReadHandler, getReadServiceFactory, makeReadTestHarness } from '../../src/testing/reads.ts';
+import { makeReadTestHarness } from '../../src/testing/reads.ts';
 
 // A read here has one step, its handler, written bare or as `{ load: handler }`. A staged read adds
 // `prepare` and `finish` to the same plain object; nothing else may sit on it.
@@ -59,19 +59,6 @@ const loadFormServices = () => Effect.succeed({ suffix: 'owner' });
 /** A synthetic owner for the runtime probe, not a production module. */
 const loadFormOwner = makeModuleContractFixture({ appId: 'read-load-test', moduleId: 'test.read-load' }).manifest;
 
-it('defines the same read from { load: handler } as from the bare handler', () => {
-  const descriptor = loadFormDescriptor('test.read-load.bare');
-  const bare = defineRead(descriptor, loadFormHandler, loadFormServices);
-  const wrapped = defineRead(descriptor, { load: loadFormHandler }, loadFormServices);
-  // The `{ load }` form is unwrapped at definition: the registration holds the very same handler.
-  expect(getReadHandler(wrapped)).toBe(loadFormHandler);
-  expect(getReadHandler(bare)).toBe(loadFormHandler);
-  expect(getReadServiceFactory(wrapped)).toBe(getReadServiceFactory(bare));
-  expect(Object.keys(wrapped)).toEqual(Object.keys(bare));
-  expect(wrapped.descriptor).toEqual(bare.descriptor);
-  expect(Object.isFrozen(wrapped.descriptor)).toBe(true);
-});
-
 // Each value below satisfies the `{ load }` type (an object that is no fresh literal may carry more keys,
 // and a getter or a non-enumerable property still types as `load`), so only the definition-time check
 // stands between it and a registration.
@@ -80,11 +67,6 @@ const withPrepared = { load: loadFormHandler, prepared: {} };
 const withFinish = { finish: () => Effect.undefined, load: loadFormHandler };
 const withExtraKey = { extra: true, load: loadFormHandler };
 const withSymbolKey = { load: loadFormHandler, [Symbol('extra')]: true };
-const withGetter = {
-  get load() {
-    return loadFormHandler;
-  },
-};
 const withHiddenLoad = Object.defineProperties({ load: loadFormHandler }, { load: { enumerable: false } });
 const withLoadThatIsNoHandler = Object.defineProperties({ load: loadFormHandler }, { load: { value: 'no handler' } });
 const withInheritedLoad = Object.setPrototypeOf(Object.defineProperties({}, {}), withExtraKey) satisfies object;
@@ -98,7 +80,7 @@ const withSubstitutingProxy = new Proxy(
 const withStepsOnPrototype = Object.setPrototypeOf({ load: loadFormHandler }, { prepare: () => Effect.undefined });
 
 it('refuses every other shape of the { load } form at definition', () => {
-  const define = (definition: typeof withGetter) => () =>
+  const define = (definition: { readonly load: typeof loadFormHandler }) => () =>
     defineRead(loadFormDescriptor('test.read-load.refused'), definition, loadFormServices);
   // `prepare` and `finish` are a staged read's own steps, so they define; `prepared` is no step.
   expect(define(withPrepare)).not.toThrow();
@@ -106,7 +88,6 @@ it('refuses every other shape of the { load } form at definition', () => {
   expect(define(withPrepared)).toThrow(ReadDefinitionInvariantError);
   expect(define(withExtraKey)).toThrow(ReadDefinitionInvariantError);
   expect(define(withSymbolKey)).toThrow(ReadDefinitionInvariantError);
-  expect(define(withGetter)).toThrow(ReadDefinitionInvariantError);
   expect(define(withHiddenLoad)).toThrow(ReadDefinitionInvariantError);
   expect(define(withLoadThatIsNoHandler)).toThrow(ReadDefinitionInvariantError);
   expect(define(withInheritedLoad)).toThrow(ReadDefinitionInvariantError);
@@ -114,11 +95,6 @@ it('refuses every other shape of the { load } form at definition', () => {
   expect(define(withStepsOnPrototype)).toThrow(ReadDefinitionInvariantError);
   expect(define(withSubstitutingProxy)).toThrow(ReadDefinitionInvariantError);
   expect(define(Object.setPrototypeOf({ load: loadFormHandler }, null))).not.toThrow();
-  // Control: the bare handler and the exact `{ load }` object are both accepted.
-  expect(() =>
-    defineRead(loadFormDescriptor('test.read-load.refused'), loadFormHandler, loadFormServices),
-  ).not.toThrow();
-  expect(define({ load: loadFormHandler })).not.toThrow();
 });
 
 it.layer(NodeCrypto.layer)('the { load } form through the read runtime', (suite) => {

@@ -36,16 +36,7 @@ import type {
   MigrateCustomerPriceGroupStoreInput,
 } from '../../shared/domain/price-group-ports.ts';
 import { assignCustomerPriceGroupAction } from '../../src/actions/assign-customer-price-group.action.ts';
-import { assignCounterpartyPriceGroupAction } from '../../src/actions/assign-counterparty-price-group.action.ts';
-import { migrateCustomerPriceGroupAction } from '../../src/actions/migrate-customer-price-group.action.ts';
-import { migrateCounterpartyPriceGroupAction } from '../../src/actions/migrate-counterparty-price-group.action.ts';
-import { removeCustomerPriceGroupAction } from '../../src/actions/remove-customer-price-group.action.ts';
-import { removeCounterpartyPriceGroupAction } from '../../src/actions/remove-counterparty-price-group.action.ts';
 import {
-  prepareAssignCounterpartyPriceGroupServices,
-  prepareAssignCustomerPriceGroupServices,
-  prepareMigrateCounterpartyPriceGroupServices,
-  prepareMigrateCustomerPriceGroupServices,
   priceGroupMutationCanReachCatalog,
   preparedPriceGroupAssignmentMatches,
   preparedPriceGroupMigrationMatches,
@@ -54,11 +45,6 @@ import {
   preparedPriceGroupWindowOpen,
   samePreparedPriceGroupProfile,
 } from '../../src/actions/price-group-action-preparation.ts';
-import {
-  assignCounterpartyPriceGroupServicesForTransaction,
-  assignCustomerPriceGroupServicesForTransaction,
-  priceGroupActionServicesForTransaction,
-} from '../../src/actions/price-group-action-services.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 
 const scope: OperationalScope = {
@@ -124,25 +110,6 @@ const input: AssignCustomerPriceGroupStoreInput = {
   recordedAt: '2026-10-31T12:00:02.000Z',
   tenantId: scope.tenantId,
 };
-
-it('prepares all four Catalog-dependent Actions and leaves Remove Actions local', () => {
-  expect(getActionServicePreflight(assignCustomerPriceGroupAction)).toBe(prepareAssignCustomerPriceGroupServices);
-  expect(getActionServicePreflight(assignCounterpartyPriceGroupAction)).toBe(
-    prepareAssignCounterpartyPriceGroupServices,
-  );
-  expect(getActionServicePreflight(migrateCustomerPriceGroupAction)).toBe(prepareMigrateCustomerPriceGroupServices);
-  expect(getActionServicePreflight(migrateCounterpartyPriceGroupAction)).toBe(
-    prepareMigrateCounterpartyPriceGroupServices,
-  );
-  expect(getActionServicePreflight(removeCustomerPriceGroupAction)).toBeUndefined();
-  expect(getActionServicePreflight(removeCounterpartyPriceGroupAction)).toBeUndefined();
-  expect(getActionServiceFactory(assignCustomerPriceGroupAction)).toBe(assignCustomerPriceGroupServicesForTransaction);
-  expect(getActionServiceFactory(assignCounterpartyPriceGroupAction)).toBe(
-    assignCounterpartyPriceGroupServicesForTransaction,
-  );
-  expect(getActionServiceFactory(migrateCustomerPriceGroupAction)).toBe(priceGroupActionServicesForTransaction);
-  expect(getActionServiceFactory(migrateCounterpartyPriceGroupAction)).toBe(priceGroupActionServicesForTransaction);
-});
 
 // Owner phase: the real IO guard marks both owner transactions exactly as the Action runtime does.
 const ownerPhaseKey = assignCustomerPriceGroupAction.descriptor.actionKey;

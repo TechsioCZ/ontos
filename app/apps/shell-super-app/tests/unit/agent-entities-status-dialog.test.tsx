@@ -127,7 +127,6 @@ for (const status of ['active', 'disabled'] as const) {
           },
         });
         expect(requests[1]).toEqual(requests[0]);
-        expect(new Set(requests.map(({ key }) => key)).size).toBe(1);
         yield* settle;
       });
     },

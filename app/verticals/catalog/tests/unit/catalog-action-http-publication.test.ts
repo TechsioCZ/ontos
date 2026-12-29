@@ -5,6 +5,7 @@ import {
 } from '@app/core-runtime';
 import { describe, expect, it } from 'effect-rstest';
 
+import { catalogManifest } from '../../vertical.manifest.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { catalogRuntimeManifest } from '../../vertical.runtime-declaration.ts';
 import { AddProductCategoryAssignmentActionApi } from '../../shared/apis/add-product-category-assignment-action.ts';
@@ -36,11 +37,33 @@ const actionPublications = [
 ];
 
 describe('Catalog Action HTTP publication', () => {
+  const runtimeActions = getVerticalRuntimeActions(catalogRegistration);
+
+  it('pairs each registered Action with exactly one published recovery Read', () => {
+    const { actions, api } = catalogManifest.publicSurface;
+    const manifestKeys = actions.map(({ descriptor }) => descriptor.actionKey);
+    expect(manifestKeys.length).toBeGreaterThan(0);
+    expect(new Set(runtimeActions.map(({ descriptor }) => descriptor.actionKey))).toEqual(new Set(manifestKeys));
+
+    const expectedReads = new Set<string>();
+    for (const { descriptor } of actions) {
+      const { actionKey, schemaVersion } = descriptor;
+      expect(actionKey).toMatch(/^commerce\.catalog\./u);
+      const version = Number(schemaVersion);
+      expect(Number.isSafeInteger(version), actionKey).toBe(true);
+      expect(version, actionKey).toBeGreaterThan(0);
+      const name = `${actionKey.slice('commerce.catalog.'.length)}-recovery`;
+      expect(api[name], name).toBeDefined();
+      expectedReads.add(name);
+    }
+    expect(new Set(Object.keys(api).filter((name) => name.endsWith('-recovery')))).toEqual(expectedReads);
+  });
+
   it('keeps native Actions and their exact recovery Reads without publishing Action clients as lazy module Reads', () => {
     const published = extractVerticalRuntimeSafeDescriptors(catalogRegistration);
     const lazyApiKeys = Object.keys(getVerticalRuntimeEntrypoints(catalogRegistration).api ?? {});
     for (const { action, apiKey, recoveryKey } of actionPublications) {
-      expect(getVerticalRuntimeActions(catalogRegistration)).toContain(action);
+      expect(runtimeActions).toContain(action);
       expect(
         published.actions.some(
           ({ actionKey, schemaVersion }) =>

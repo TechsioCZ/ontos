@@ -81,7 +81,6 @@ let runtime: Awaited<ReturnType<typeof setup>>;
 
 const setup = async () => {
   const reads: Schema.Schema.Type<typeof CatalogRead>[] = [];
-  let detailName = product.name;
   const network = await serveHttp(
     ownerDouble(async (owner) => {
       if (owner.method !== "POST" || owner.authorization !== `Bearer ${TEST_ACCESS_TOKEN}`) {
@@ -129,14 +128,7 @@ const setup = async () => {
           market: catalogMarket,
           page: 1,
           pageSize: query.pageSize ?? products.length,
-          products: products.map((candidate) =>
-            ownerProduct(
-              query.slug !== undefined && query.slug !== ""
-                ? { ...candidate, name: detailName }
-                : candidate,
-              query.fields === "full",
-            ),
-          ),
+          products: products.map((candidate) => ownerProduct(candidate, query.fields === "full")),
           revision: 1,
           total: products.length,
         },
@@ -192,7 +184,6 @@ const setup = async () => {
     const html = await new Response(stream).text();
     const container: unknown = new browser.DOMParser().parseFromString(html, "text/html").body;
     await network.idle();
-    expect(container).toBeInstanceOf(browser.HTMLElement);
     const renderedContainer = Schema.decodeUnknownSync(RenderedElement)(container);
     return { container: renderedContainer, screen: within(renderedContainer) };
   };
@@ -205,9 +196,6 @@ const setup = async () => {
     reads,
     renderPage,
     request,
-    setDetailName: (name: string) => {
-      detailName = name;
-    },
   };
 };
 
@@ -228,13 +216,13 @@ afterEach(async () => {
 });
 
 describe("OntOS product and news pages", () => {
-  it("reads one product for rendering and refreshes a separately invoked metadata operation", async () => {
+  it("shares one public product read between the rendered page and its metadata", async () => {
     const { ProductPage } = runtime;
     const props = {
       params: Promise.resolve({ slug: product.slug }),
       searchParams: Promise.resolve({}),
     };
-    const { container, screen } = await runtime.renderPage(
+    const { screen } = await runtime.renderPage(
       <ProductPage {...props} />,
       `/produkt/${product.slug}`,
     );
@@ -246,27 +234,23 @@ describe("OntOS product and news pages", () => {
       slug: product.slug,
       storefrontAppId: "akros-storefront",
     };
-    expect(runtime.reads.filter((query) => query.slug !== undefined)).toEqual([detailQuery]);
-    expect(screen.getByRole("heading", { level: 1 })).toBeTruthy();
-    // The stream is complete. A later direct metadata call shares Next stores, not that render's holder.
-    const updatedName = `${product.name} — aktualizováno`;
-    runtime.setDetailName(updatedName);
-    const beforeMetadata = runtime.reads.length;
-    // Public product reads are shared across requests for 15 s: the metadata call reuses the render's read.
-    await runtime.request.run(() => runtime.generateMetadata(props));
+    expect(screen.getByRole("heading", { level: 1, name: product.name })).toBeTruthy();
+    const metadata = await runtime.request.run(() => runtime.generateMetadata(props));
     await runtime.network.idle();
-    expect(runtime.reads.slice(beforeMetadata).filter((query) => query.slug !== undefined)).toEqual(
-      [],
-    );
+    expect(metadata.alternates?.canonical).toContain(`/cs/produkt/${product.slug}`);
     expect(runtime.reads.filter((query) => query.slug !== undefined)).toEqual([detailQuery]);
-    expect(container.querySelector(".sf-shell > .sf-header")).not.toBeNull();
-    expect(container.querySelector(".sf-sidebar")).not.toBeNull();
+    expect(screen.getByRole("complementary", { name: "Katalog" })).toBeTruthy();
+    expect(screen.getByRole("combobox")).toBeTruthy();
   });
   it("reads the new and promotion sections as flagged OntOS card pages", async () => {
     const { NewsPage } = runtime;
-    const { container, screen } = await runtime.renderPage(<NewsPage />, "/novinky-a-akce");
-    expect(runtime.reads.filter((query) => query.label !== undefined)).toEqual(
-      ["new", "action", "sale"].map((label) => ({
+    const { screen } = await runtime.renderPage(<NewsPage />, "/novinky-a-akce");
+    expect(
+      runtime.reads
+        .filter((query) => query.label !== undefined)
+        .toSorted((a, b) => String(a.label).localeCompare(String(b.label))),
+    ).toEqual(
+      ["action", "new", "sale"].map((label) => ({
         fields: "card",
         includeCategories: false,
         label,
@@ -275,17 +259,18 @@ describe("OntOS product and news pages", () => {
         storefrontAppId: "akros-storefront",
       })),
     );
-    expect(screen.getByRole("heading", { level: 1 })).toBeTruthy();
-    expect(container.querySelectorAll(".sf-catalog-product-card").length).toBeGreaterThan(0);
-    expect(container.querySelector(".sf-shell > .sf-header")).not.toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "Novinky a akce" })).toBeTruthy();
+    const saleSection = screen.getByRole("region", { name: "Akční nabídky a výprodej" });
+    expect(within(saleSection).getAllByRole("article").length).toBeGreaterThan(0);
+    expect(screen.getByRole("combobox")).toBeTruthy();
   });
   it("keeps the page up when a flagged read fails", async () => {
     failFlagged = true;
     const { NewsPage } = runtime;
-    const { container, screen } = await runtime.renderPage(<NewsPage />, "/novinky-a-akce");
-    expect(screen.getByRole("heading", { level: 1 })).toBeTruthy();
+    const { screen } = await runtime.renderPage(<NewsPage />, "/novinky-a-akce");
+    expect(screen.getByRole("heading", { level: 1, name: "Novinky a akce" })).toBeTruthy();
     expect(runtime.reads.some((query) => query.label === "new")).toBe(true);
     expect(runtime.reads.some((query) => query.label === "action")).toBe(true);
-    expect(container.querySelector(".sf-shell > .sf-header")).not.toBeNull();
+    expect(screen.getByRole("combobox")).toBeTruthy();
   });
 });

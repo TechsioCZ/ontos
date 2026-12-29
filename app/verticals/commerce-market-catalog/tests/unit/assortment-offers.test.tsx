@@ -17,7 +17,16 @@ import {
   serveApi,
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
-import { acted, buttons, settle, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import {
+  acted,
+  buttons,
+  fakeFormTimers,
+  passFakeTime,
+  settleOnFakeTimers,
+  settle,
+  unmountAll,
+  waitUntil,
+} from '@app/admin-ui/testing/module-ui';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { MarketSettingsSchema } from '@app/merchandise-storefront-contracts/market-offers';
 import { saveLabelsFor } from '@app/admin-ui';
@@ -177,7 +186,7 @@ const saveButton = (): HTMLButtonElement => {
 const switchFor = (sku: string): HTMLInputElement =>
   Option.getOrThrow(Option.fromNullOr(document.querySelector<HTMLInputElement>(`input[name="market-offer-${sku}"]`)));
 
-const toggle = (sku: string) => acted(() => switchFor(sku).click());
+const toggle = (sku: string, settled?: Effect.Effect<void>) => acted(() => switchFor(sku).click(), settled);
 const clickSave = () => acted(() => saveButton().click());
 
 /** A catalogue product as the product search returns it: the search knows nothing of its offer in a market. */
@@ -229,9 +238,7 @@ describe('e-shop offer switches of the price list', () => {
     Effect.gen(function* toggleSendsNothing() {
       yield* Layer.build(network);
       yield* mount;
-      yield* toggle('SKU-1');
-      // Longer than any delay the switch ever saved after; a write it started has reached the owner by idle.
-      yield* Effect.sleep('1 second');
+      yield* Effect.scoped(Effect.all([fakeFormTimers, toggle('SKU-1', settleOnFakeTimers), passFakeTime('1 second')]));
       yield* networkIdle;
       yield* settle;
       expect(commands()).toBe(0);

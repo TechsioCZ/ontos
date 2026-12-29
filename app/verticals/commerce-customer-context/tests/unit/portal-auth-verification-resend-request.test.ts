@@ -1,4 +1,4 @@
-import { Cause, Effect, Layer, Logger, Option, Schedule } from 'effect';
+import { Cause, Effect, Latch, Layer, Logger, Option } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
@@ -21,10 +21,12 @@ const STOREFRONT = 'https://second-storefront.example.test';
 
 describe('a requested verification e-mail that cannot be sent', () => {
   it.effect('is logged without the address, the link or the cause, and the request still succeeds', () => {
+    const loggedFailure = Latch.makeUnsafe();
     const lines: string[] = [];
     const capture = new Set([
       Logger.make(({ cause, message }) => {
         lines.push(`${String(message)} ${Cause.pretty(cause)}`);
+        loggedFailure.openUnsafe();
       }),
     ]);
     const failure = Object.defineProperty(
@@ -58,10 +60,7 @@ describe('a requested verification e-mail that cannot be sent', () => {
         const resend = yield* makeCommercePortalAuthVerificationResend(unauditedCommercePortalAuthRecorder);
         yield* resend.request({ email: ADDRESS }, new URL(STOREFRONT));
         // the send is detached: wait for its line
-        yield* Effect.sync(() => lines.length).pipe(
-          Effect.repeat({ schedule: Schedule.spaced('10 millis'), until: (count) => count > 0 }),
-          Effect.timeout('5 seconds'),
-        );
+        yield* loggedFailure.await.pipe(Effect.timeout('5 seconds'));
         const logged = lines.join('\n');
         expect(logged).not.toContain(ADDRESS);
         expect(logged).not.toContain('fictional-token');
@@ -72,6 +71,7 @@ describe('a requested verification e-mail that cannot be sent', () => {
 
 describe('a requested verification e-mail for an unverified account', () => {
   it.effect('asks Auth for a link back to the storefront the request came from', () => {
+    const delivered = Latch.makeUnsafe();
     const sent: unknown[] = [];
     const ports = Layer.mergeAll(
       declaredEmailRouteLayer('DIRECT'),
@@ -94,6 +94,7 @@ describe('a requested verification e-mail for an unverified account', () => {
         sendVerificationEmail: (input) =>
           Effect.sync(() => {
             sent.push(input);
+            delivered.openUnsafe();
             return { status: true };
           }),
       }),
@@ -103,10 +104,7 @@ describe('a requested verification e-mail for an unverified account', () => {
         const resend = yield* makeCommercePortalAuthVerificationResend(unauditedCommercePortalAuthRecorder);
         yield* resend.request({ email: ADDRESS.toUpperCase() }, new URL(`${STOREFRONT}/overeni-emailu?x=1`));
         // the send is detached: wait for it
-        yield* Effect.sync(() => sent.length).pipe(
-          Effect.repeat({ schedule: Schedule.spaced('10 millis'), until: (count) => count > 0 }),
-          Effect.timeout('5 seconds'),
-        );
+        yield* delivered.await.pipe(Effect.timeout('5 seconds'));
         expect(sent).toStrictEqual([{ body: { callbackURL: `${STOREFRONT}/`, email: ADDRESS } }]);
       }).pipe(Effect.provideContext(context)),
     ).pipe(TestClock.withLive);

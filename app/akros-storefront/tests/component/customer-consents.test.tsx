@@ -87,13 +87,9 @@ describe("customer consents UI", () => {
     const user = userEvent.setup();
     render(<CustomerConsents initial={{ consents, state: "ready" }} />);
     expect(screen.getByText("Text e-mailového souhlasu.")).toBeTruthy();
-    const marketing = () =>
-      document.querySelector<HTMLElement>(`[data-account-consent="${emailConsent.consentId}"]`);
-    const checkbox = screen.getByRole("checkbox", {
-      name: "Souhlasím se zasíláním novinek a obchodních nabídek e-mailem",
-    });
-    expect(marketing()?.dataset.accountConsentState).toBe("NOT_GIVEN");
-    expect(checkbox.getAttribute("aria-checked")).toBe("false");
+    const marketingLabel = "Souhlasím se zasíláním novinek a obchodních nabídek e-mailem";
+    const checkbox = screen.getByRole("checkbox", { checked: false, name: marketingLabel });
+    expect(screen.getByText("Bez rozhodnutí")).toBeTruthy();
 
     await user.click(checkbox);
     await waitFor(() => expect(screen.getByText("Souhlas byl uložen.")).toBeTruthy());
@@ -106,14 +102,9 @@ describe("customer consents UI", () => {
     expect(requests[0]?.requestId).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u,
     );
-    expect(marketing()?.dataset.accountConsentState).toBe("GIVEN");
-    expect(marketing()?.textContent).toContain("Souhlas udělen");
+    expect(screen.getAllByText("Souhlas udělen")).toHaveLength(2);
     expect(reads).toBeGreaterThan(0);
-
-    const checked = screen.getByRole("checkbox", {
-      name: "Souhlasím se zasíláním novinek a obchodních nabídek e-mailem",
-    });
-    expect(checked.getAttribute("aria-checked")).toBe("true");
+    const checked = screen.getByRole("checkbox", { checked: true, name: marketingLabel });
     await user.click(checked);
     await waitFor(() => expect(screen.getByText("Souhlas byl odvolán.")).toBeTruthy());
     expect(requests[1]).toMatchObject({
@@ -121,32 +112,17 @@ describe("customer consents UI", () => {
       expectedRevision: 1,
       state: "WITHDRAWN",
     });
-    expect(marketing()?.dataset.accountConsentState).toBe("WITHDRAWN");
-
-    const otherCard = document.querySelector<HTMLElement>(
-      `[data-account-consent="${otherConsent.consentId}"]`,
-    );
-    if (otherCard === null) {
-      throw new TypeError("Missing other consent card");
-    }
-    const otherButton = otherCard.querySelector<HTMLButtonElement>("button");
-    if (otherButton === null) {
-      throw new TypeError("Missing withdraw button");
-    }
-    await user.click(otherButton);
+    expect(screen.getByText("Souhlas odvolán")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Zpracování údajů." })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Odvolat souhlas" }));
     await waitFor(() => expect(requests).toHaveLength(3));
     expect(requests[2]).toMatchObject({
       consentId: otherConsent.consentId,
       expectedRevision: 2,
       state: "WITHDRAWN",
     });
-    await waitFor(() =>
-      expect(
-        document
-          .querySelector<HTMLElement>(`[data-account-consent="${otherConsent.consentId}"]`)
-          ?.querySelector("button") ?? null,
-      ).toBeNull(),
-    );
+    await waitFor(() => expect(screen.getAllByText("Souhlas odvolán")).toHaveLength(2));
+    expect(screen.queryByRole("button", { name: "Odvolat souhlas" })).toBeNull();
   });
 
   it("offers a retry when the initial consent list was unavailable", async () => {

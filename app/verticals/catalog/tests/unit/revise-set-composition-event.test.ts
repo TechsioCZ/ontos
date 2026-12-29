@@ -1,11 +1,10 @@
 import { NodeCrypto } from '@effect/platform-node';
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
-import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { catalogCompositionRevision } from './catalog-composition-revision.ts';
 
 import { ReviseSetCompositionPayloadSchema } from '../../shared/actions/revise-set-composition.ts';
 import { OutboxPayloadSchema } from '../../shared/outbox/commerce-catalog-set-composition-revised-v1.ts';
@@ -65,20 +64,6 @@ const scope = {
   }),
   correlationId: 'set-composition-event-test',
 };
-
-/**
- * Every context here reads only the content-digest revision of one identical Application Composition
- * bundle, so the full decode/encode/digest/validate pass runs once for the whole file.
- */
-let cachedCatalogCompositionRevision: string | undefined;
-const catalogCompositionRevision = Effect.gen(function* catalogCompositionRevision() {
-  if (cachedCatalogCompositionRevision !== undefined) {
-    return cachedCatalogCompositionRevision;
-  }
-  const snapshot = yield* makeApplicationCompositionSnapshotFixture(['catalog'], ultramodernApiMarker.buildMarker);
-  cachedCatalogCompositionRevision = snapshot.composition.revision;
-  return snapshot.composition.revision;
-});
 
 const testContext = (publish: SetCompositionPersistence['publish']) =>
   Effect.gen(function* makeTestContext() {

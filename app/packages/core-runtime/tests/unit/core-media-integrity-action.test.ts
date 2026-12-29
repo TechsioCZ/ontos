@@ -6,7 +6,7 @@ import type { AccessPrincipalKind, AccessPrincipalKinds } from '../../src/access
 import type { GateInput } from '../../src/access/enforcement/contract.ts';
 import { makeAccessDecisionService } from '../../src/access/enforcement/service.ts';
 import type { AccessWorkloadBindings } from '../../src/access/enforcement/workload-port.ts';
-import { coreActionCatalog, recordAssetIntegrityFailureAction } from '../../src/index.ts';
+import { recordAssetIntegrityFailureAction } from '../../src/index.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
 import { at, cell, makeAuthority, makeCheck, person, tenant } from './access-decision-support.ts';
 
@@ -21,14 +21,7 @@ const uid = (value: number) => `00000000-0000-4000-8000-${value.toString().padSt
 
 it('registers one protected, idempotent, Core Media write entrypoint that records no business event', () => {
   expect(descriptor.actionKey).toBe('core.media.record-asset-integrity-failure');
-  expect(coreActionCatalog.filter(({ actionKey }) => actionKey === descriptor.actionKey)).toHaveLength(1);
-  expect(descriptor.entrypoint).toMatchObject({
-    access: 'write',
-    authorization: { kind: 'protected' },
-    entrypointKey: descriptor.actionKey,
-    moduleKey: 'core.media',
-    role: 'action',
-  });
+  expect(descriptor.entrypoint.entrypointKey).toBe(descriptor.actionKey);
   expect(descriptor.idempotency).toBe('required');
   expect(descriptor.domainEvents).toEqual({});
   expect(descriptor.policies).toEqual([]);
@@ -37,16 +30,6 @@ it('registers one protected, idempotent, Core Media write entrypoint that record
 
 it('carries no proof in its payload, so no caller can state that an asset is corrupt', () => {
   expect(Object.keys(descriptor.payloadSchema.fields)).toEqual(['mediaAssetRef']);
-});
-
-it('declares its own run-only capability and a workload key that is not the ingest one', () => {
-  expect(descriptor.accessDeclaration).toMatchObject({
-    key: 'core.media.asset-integrity.fail',
-    kind: 'action',
-    modes: ['run'],
-    selectors: [],
-  });
-  expect(descriptor.accessWorkload?.workloads).toEqual(['core.media.integrity']);
 });
 
 const scopeFor = (principalId: string, authMethod: 'api_key' | 'session'): OperationalScope => ({

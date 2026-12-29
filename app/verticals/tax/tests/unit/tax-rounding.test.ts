@@ -157,8 +157,9 @@ describe('Tax Rounding', () => {
   it('#935 F53-F55 retrying the same exact evaluation gives the same haler', () => {
     const unit = decodeTaxDecisionUnit(decisionUnitInput('o-1', '47.64', '21'));
 
-    expect(finalizeTaxableSupplyUnitTax(unit, policy)).toEqual(finalizeTaxableSupplyUnitTax(unit, policy));
-    expect(finalizeTaxableSupplyUnitTax(unit, policy).publishedTaxAmount.amount).toBe('10.00');
+    const first = finalizeTaxableSupplyUnitTax(unit, policy);
+    expect(first.publishedTaxAmount.amount).toBe('10.00');
+    expect(finalizeTaxableSupplyUnitTax(unit, policy)).toEqual(first);
   });
 
   it('#935 F56-F58 the rounding policy is versioned, retained on evidence and closed to CZK', () => {

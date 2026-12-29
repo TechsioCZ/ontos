@@ -221,8 +221,6 @@ const type = (label: string, value: string) =>
   acted(() => {
     fireEvent.change(screen.getByLabelText(label, { exact: false }), { target: { value } });
   });
-const shown = (find: () => HTMLElement | null) =>
-  waitUntil(() => find() !== null).pipe(Effect.map(() => find() ?? document.body));
 const button = (name: string) => screen.getByRole('button', { name });
 const isDisabled = (name: string) => button(name).hasAttribute('disabled');
 
@@ -238,7 +236,7 @@ const advancePageClock = (millis: number) =>
       await rstest.advanceTimersByTimeAsync(millis);
     });
   });
-/** `shown` for a case whose page timers are faked: the page clock moves 100 ms per look. */
+/** Under fake timers, move the page clock 100 ms per look. */
 const shownOnFakeClock = (find: () => HTMLElement | null, looks = 200): Effect.Effect<Option.Option<HTMLElement>> =>
   Effect.suspend(() =>
     find() !== null || looks === 0
@@ -255,31 +253,21 @@ const stored = () =>
     }),
   );
 
-it.live(
-  'loads when shown with exact company-agent principal scope, never tenant-wide or prefix-derived ownership',
-  () =>
-    Effect.gen(function* loadScopedKeys() {
-      yield* Layer.build(network);
-      yield* mountKeys(<AgentApiKeys agent={agent} />);
-      yield* networkIdle;
-      expect(screen.queryByRole('button', { name: copy('retry') })).toBeNull();
-      expect(yield* shown(() => screen.queryByText('Automation'))).toBeTruthy();
-      expect(lists).toEqual([{ limit: 100, offset: 0, principalId, scope: 'company-agent' }]);
-    }),
-);
-
 it.live('issues only after explicit confirmation, displays the secret once and never persists it', () =>
   Effect.gen(function* issueOneTimeSecret() {
     yield* Layer.build(network);
     const storedBefore = stored();
     const view = yield* mountKeys(<AgentApiKeys agent={agent} />);
     yield* waitUntil(() => screen.queryByText('Automation') !== null);
+    yield* networkIdle;
+    expect(screen.queryByRole('button', { name: copy('retry') })).toBeNull();
+    expect(lists).toEqual([{ limit: 100, offset: 0, principalId, scope: 'company-agent' }]);
     yield* click(button(copy('issue')));
     yield* networkIdle;
     expect(issues).toHaveLength(0);
     yield* type(copy('name'), 'Worker');
     yield* click(button(labels.save));
-    const secretField = yield* shown(() => screen.queryByText(testSecret));
+    const secretField = yield* Effect.promise(() => screen.findByText(testSecret));
     yield* networkIdle;
     // Shown as an output, never as an editable or submitted input.
     expect(secretField.tagName).toBe('OUTPUT');
@@ -312,11 +300,12 @@ it.live('rotates the exact binding with a reason and reports pending cleanup wit
   Effect.gen(function* rotateExactBinding() {
     yield* Layer.build(network);
     yield* mountKeys(<AgentApiKeys agent={agent} />);
-    yield* click((yield* shown(() => screen.queryByRole('button', { name: copy('rotate') }))) ?? document.body);
+    yield* click(yield* Effect.promise(() => screen.findByRole('button', { name: copy('rotate') })));
     expect(isDisabled(labels.save)).toBe(true);
     yield* type(copy('reason'), 'Scheduled rotation');
     yield* click(button(labels.save));
-    expect(yield* shown(() => screen.queryByText(testSecret))).toBeTruthy();
+    yield* Effect.promise(() => screen.findByText(testSecret));
+    expect(screen.getByText(copy('cleanupPending'))).toBeTruthy();
     yield* networkIdle;
 
     expect(rotations.map(({ payload }) => payload)).toEqual([
@@ -336,7 +325,7 @@ it.live('uses the actual binding status to revoke a disabled key, not its provid
     yield* Layer.build(network);
     listAnswer = () => listOf([withKey({ bindingStatus: 'disabled' })]);
     yield* mountKeys(<AgentApiKeys agent={agent} />);
-    expect(yield* shown(() => screen.queryByRole('button', { name: copy('enable') }))).toBeTruthy();
+    yield* Effect.promise(() => screen.findByRole('button', { name: copy('enable') }));
     yield* click(button(copy('revoke')));
     yield* type(copy('reason'), 'Credential retired');
     yield* click(button(labels.save));
@@ -374,7 +363,7 @@ it.live('does not retry an ambiguous issuance and requires a fresh list before a
     expect(screen.queryByText(testSecret)).toBeNull();
     yield* click(button(copy('cancel')));
     // The typed name was never saved, so leaving asks; Zahodit změny closes the form.
-    yield* click((yield* shown(() => screen.queryByRole('button', { name: labels.discard }))) ?? document.body);
+    yield* click(yield* Effect.promise(() => screen.findByRole('button', { name: labels.discard })));
     expect(isDisabled(copy('issue'))).toBe(true);
     // The unconfirmed state offers only an error-state retry of the read, never of the command.
     yield* click(button(copy('retry')));
@@ -432,11 +421,11 @@ it.live('disables and re-enables only the exact binding with its current expecte
   Effect.gen(function* changeExactBindingStatus() {
     yield* Layer.build(network);
     yield* mountKeys(<AgentApiKeys agent={agent} />);
-    yield* click((yield* shown(() => screen.queryByRole('button', { name: copy('disable') }))) ?? document.body);
+    yield* click(yield* Effect.promise(() => screen.findByRole('button', { name: copy('disable') })));
     yield* type(copy('reason'), 'Pause automation');
     listAnswer = () => listOf([withKey({ bindingStatus: 'disabled' })]);
     yield* click(button(labels.save));
-    yield* click((yield* shown(() => screen.queryByRole('button', { name: copy('enable') }))) ?? document.body);
+    yield* click(yield* Effect.promise(() => screen.findByRole('button', { name: copy('enable') })));
     yield* type(copy('reason'), 'Resume automation');
     listAnswer = firstPage;
     yield* click(button(labels.save));
@@ -471,8 +460,8 @@ it.live('keeps principal scope on later pages instead of truncating the key list
     listAnswer = ({ offset }) =>
       offset === 0 ? listOf([row], 100) : listOf([withKey({ authBindingId: secondBindingId, name: 'Second key' })]);
     yield* mountKeys(<AgentApiKeys agent={agent} />);
-    yield* click((yield* shown(() => screen.queryByRole('button', { name: copy('more') }))) ?? document.body);
-    expect(yield* shown(() => screen.queryByText('Second key'))).toBeTruthy();
+    yield* click(yield* Effect.promise(() => screen.findByRole('button', { name: copy('more') })));
+    yield* Effect.promise(() => screen.findByText('Second key'));
     expect(screen.getByText('Automation')).toBeTruthy();
     expect(lists[1]).toEqual({ limit: 100, offset: 100, principalId, scope: 'company-agent' });
   }),
@@ -482,7 +471,7 @@ it.live('keeps a committed key change pending until the reread confirms the actu
   Effect.gen(function* awaitActualBindingProjection() {
     yield* Layer.build(network);
     yield* mountKeys(<AgentApiKeys agent={agent} />);
-    yield* click((yield* shown(() => screen.queryByRole('button', { name: copy('disable') }))) ?? document.body);
+    yield* click(yield* Effect.promise(() => screen.findByRole('button', { name: copy('disable') })));
     yield* type(copy('reason'), 'Pause automation');
     // The re-read pauses run on the page's own timers; this case moves them instead of waiting for them.
     rstest.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });

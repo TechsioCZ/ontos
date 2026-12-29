@@ -268,6 +268,13 @@ it.effect('dangerous effects have distinct accessible names and cannot save with
   Effect.gen(function* keyboardConfirmationTest() {
     const input = { ...props(), cells: [cell, dangerous], preview, previewedCells: [cell, dangerous] };
     renderCopy(<RoleEditorView {...input} />);
+    const role = within(screen.getByRole('region', { name: 'Operations' }));
+    const before = role.getByRole('region', { name: 'shell.accessAdmin.common.beforeState' });
+    const after = role.getByRole('region', { name: 'shell.accessAdmin.common.afterState' });
+    expect(within(before).getByText(cell.capabilityKey)).toBeTruthy();
+    expect(within(before).queryByText(dangerous.capabilityKey)).toBeNull();
+    expect(within(after).getByText(dangerous.capabilityKey)).toBeTruthy();
+    expect(screen.getByText('shell.accessAdmin.role.affectedPeople: 3')).toBeTruthy();
     expect(saveButton().hasAttribute('disabled')).toBe(true);
     const confirm = screen.getByRole('checkbox', { name: /Cancel committed orders/u });
     confirm.focus();
@@ -281,22 +288,6 @@ it.effect('dangerous effects have distinct accessible names and cannot save with
     expect(input.onSave).toHaveBeenCalledWith(['cancel', 'approve'], expect.any(Function));
   }),
 );
-
-test('preview shows full before/after and server affected-human count', () => {
-  renderCopy(
-    <RoleEditorView {...props()} cells={[cell, dangerous]} preview={preview} previewedCells={[cell, dangerous]} />,
-  );
-  const regions = within(screen.getByRole('region', { name: 'Operations' })).getAllByRole('region');
-  expect(regions).toHaveLength(2);
-  const [before, after] = regions;
-  if (!before || !after) {
-    throw new Error('Missing preview states');
-  }
-  expect(within(before).getByText(cell.capabilityKey)).toBeTruthy();
-  expect(within(before).queryByText(dangerous.capabilityKey)).toBeNull();
-  expect(within(after).getByText(dangerous.capabilityKey)).toBeTruthy();
-  expect(screen.getByText('shell.accessAdmin.role.affectedPeople: 3')).toBeTruthy();
-});
 
 it.effect('unavailable writer never advertises a working save and expiry stays assignment-owned', () =>
   Effect.gen(function* unavailableWriterTest() {

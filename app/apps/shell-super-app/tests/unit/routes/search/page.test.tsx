@@ -154,47 +154,29 @@ const hitLinks = () => screen.queryAllByRole('link').filter((link) => link.close
 
 const hrefOf = (title: string) => screen.getByRole('link', { name: title }).getAttribute('href') ?? '';
 
-/** The localized href of an owner page destination, exactly as the resolver stated its path and query. */
-const ownerPageHref = (hit: OntosSearchResult, language: ShellLanguage) => {
-  if (hit.opens?.kind !== 'page') {
-    throw new Error(`expected an owner page destination for ${hit.ref.resourceType}`);
-  }
-  const query = hit.opens.search === undefined ? '' : `?${new URLSearchParams(hit.opens.search).toString()}`;
-  return `/${language}${hit.opens.path}${query}`;
-};
-
 afterEach(cleanup);
 
 it.effect('each hit opens the record page its resource type declares, as the resolver states it', () =>
   Effect.gen(function* perUnitRecordPages() {
     const project = resolvedHit('projects.project', plainResourceId, 'Project 1');
     const milestone = resolvedHit('projects.milestone', plainResourceId, 'Milestone 1');
-    expect([project.opens?.kind, milestone.opens?.kind]).toEqual(['page', 'page']);
-    yield* renderSearch(readyModel([project, milestone]));
+    const encoded = resolvedHit('projects.project', awkwardResourceId, 'Project 2');
+    yield* renderSearch(readyModel([project, milestone, encoded]));
 
-    expect(hrefOf('Project 1')).toBe(ownerPageHref(project, 'en'));
-    expect(hrefOf('Milestone 1')).toBe(ownerPageHref(milestone, 'en'));
-    expect(hitLinks()).toHaveLength(2);
+    expect(hrefOf('Project 1')).toBe('/en/projekty/unit-1');
+    expect(hrefOf('Milestone 1')).toBe('/en/projekty/plan?milestone=unit-1');
+    expect(hrefOf('Project 2')).toBe('/en/projekty/unit%20%231%2F2');
+    expect(hitLinks()).toHaveLength(3);
   }),
 );
 
-it.effect('a Czech reader opens the same owner record page in Czech', () =>
+it.effect('a Czech reader gets localized record and continuation links', () =>
   Effect.gen(function* czechRecordPage() {
     const project = resolvedHit('projects.project', plainResourceId);
-    yield* renderSearch(readyModel([project]), 'cs');
-
-    expect(hrefOf('Unit 1')).toBe(ownerPageHref(project, 'cs'));
-  }),
-);
-
-it.effect('a record ID stays one encoded path segment of its owner page', () =>
-  Effect.gen(function* encodedRecordPage() {
-    const project = resolvedHit('projects.project', awkwardResourceId);
-    expect(project.opens).toMatchObject({ kind: 'page' });
-    yield* renderSearch(readyModel([project]));
-
-    expect(hrefOf('Unit 1')).toBe(ownerPageHref(project, 'en'));
-    expect(hrefOf('Unit 1').split('/').at(-1)).toBe(encodeURIComponent(awkwardResourceId));
+    const model = readyModel([project]);
+    yield* renderSearch({ ...model, nextPageHref: searchPageHref('/cs/hledat', 'unit + 1', 'opaque_25') }, 'cs');
+    expect(hrefOf('Unit 1')).toBe('/cs/projekty/unit-1');
+    expect(hrefOf('shell.search.next_page')).toBe('/cs/hledat?cursor=opaque_25&q=unit+%2B+1');
   }),
 );
 
@@ -204,17 +186,9 @@ it.effect(
     Effect.gen(function* recordViewAndNowhere() {
       const note = resolvedHit('projects.note', awkwardResourceId, 'Note 1');
       const binding = resolvedHit('projects.binding', plainResourceId, 'Binding 1');
-      expect(note.opens).toEqual({ kind: 'record-view' });
-      expect(binding.opens).toBeUndefined();
       yield* renderSearch(readyModel([note, binding]));
 
-      // The record view is addressed by the hit's reference, each segment encoded on its own.
-      expect(hrefOf('Note 1').startsWith('/en/')).toBe(true);
-      expect(
-        hrefOf('Note 1').endsWith(
-          ['projects.core', 'projects.note', awkwardResourceId].map((segment) => encodeURIComponent(segment)).join('/'),
-        ),
-      ).toBe(true);
+      expect(hrefOf('Note 1')).toBe('/en/resources/projects.core/projects.note/unit%20%231%2F2');
       expect(screen.getByText('Binding 1').closest('a')).toBeNull();
       expect(hitLinks()).toHaveLength(1);
     }),
@@ -345,18 +319,6 @@ it.effect('a stale search release offers no links', () =>
     });
 
     expect(screen.queryAllByRole('link')).toHaveLength(0);
-  }),
-);
-
-it.effect('the next-page link keeps the query and carries the opaque continuation', () =>
-  Effect.gen(function* nextSearchPage() {
-    const model = readyModel([resolvedHit('projects.project', plainResourceId)]);
-    yield* renderSearch({ ...model, nextPageHref: searchPageHref('/cs/hledat', 'unit + 1', 'opaque_25') }, 'cs');
-    expect(
-      screen
-        .getByRole('link', { name: (name, element) => name.length > 0 && element.matches('a[href*="cursor="]') })
-        .getAttribute('href'),
-    ).toBe('/cs/hledat?cursor=opaque_25&q=unit+%2B+1');
   }),
 );
 

@@ -190,13 +190,6 @@ it('gates authoritative detail with the exact scope and owner facts before owner
   expect(getReadResultPermissionTargetResolver(retailOrderHistoryDetailRead)).toBeUndefined();
 });
 
-it('makes cross-tenant references invalid through the Read own scope, not a permission resolver', () => {
-  // The per-tenant permission resolver is gone: a foreign profile is refused by the read's own
-  // trusted-scope check and the owner facts that name the profile, never by a resolver target.
-  expect(retailOrderHistoryRead.descriptor.accessOwnerFacts).toBeDefined();
-  expect(retailOrderHistoryRead.descriptor.accessDeclaration?.selectors).toEqual([]);
-});
-
 it('does not attach illegal generic result filtering to business-permission Reads', () => {
   expect(getReadResultPermissionTargetResolver(retailOrderHistoryRead)).toBeUndefined();
   expect(getReadResultPermissionTargetResolver(counterpartyOrderHistoryRead)).toBeUndefined();

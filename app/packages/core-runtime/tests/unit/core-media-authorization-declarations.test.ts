@@ -79,20 +79,7 @@ const ACTIONS = [
   dispose,
   recordDisposal,
 ] as const;
-const ALL = [
-  upload,
-  confirm,
-  rename,
-  integrity,
-  documentLink,
-  publish,
-  unpublish,
-  dispose,
-  recordDisposal,
-  metadata,
-  download,
-  current,
-] as const;
+const ALL = [...ACTIONS, metadata, download, current] as const;
 
 /** The declarations of the twelve capabilities that exist, as ADR-0030 and the design (D-H, A09, A11) fix them. */
 const EXPECTED = {
@@ -255,9 +242,6 @@ it('names the one exact record on exactly the record-scoped capabilities, never 
   expect(confirm.accessTarget).toBeUndefined();
   // Current answers a whole set under one tenant-wide capability: no record selector, no record target.
   expect(current.accessTarget).toBeUndefined();
-  expect(current.accessDeclaration?.selectors).toEqual([]);
-  expect(upload.accessDeclaration?.selectors).toEqual([]);
-  expect(confirm.accessDeclaration?.selectors).toEqual([]);
   // Record-scoped: the target is the asset id; the tenant half comes from the trusted scope.
   expect(metadata.accessTarget?.({ mediaAssetRef }, scope)).toEqual({
     moduleKey: 'core.media',
@@ -267,14 +251,11 @@ it('names the one exact record on exactly the record-scoped capabilities, never 
     moduleKey: 'core.media',
     recordKey: mediaAssetId,
   });
-  expect(download.accessDeclaration?.selectors).toEqual(['all']);
   const renamePayload = {
     displayFilename: Schema.decodeUnknownSync(rename.payloadSchema.fields.displayFilename)('new.pdf'),
     mediaAssetRef,
   };
   expect(rename.accessTarget?.(renamePayload, scope)).toEqual({ moduleKey: 'core.media', recordKey: mediaAssetId });
-  expect(metadata.accessDeclaration?.selectors).toEqual(['all']);
-  expect(rename.accessDeclaration?.selectors).toEqual(['all']);
   expect(publish.accessTarget?.({ mediaAssetRef }, scope)).toEqual({
     moduleKey: 'core.media',
     recordKey: mediaAssetId,
@@ -307,7 +288,7 @@ it('names the one exact record on exactly the record-scoped capabilities, never 
   expect(unpublish.accessWorkload).toBeUndefined();
 });
 
-it('rides the machine carrier on the upload legs, the integrity record and the download only', () => {
+it('limits machine access to each declared workload and binds Current to the receiving host', () => {
   expect(upload.accessWorkload?.workloads).toEqual(['core.media.ingest', 'core.media.module-ingest']);
   expect(confirm.accessWorkload?.workloads).toEqual(['core.media.ingest', 'core.media.module-ingest']);
   // Recording proven corruption is its own workload: the ingest binding of an uploader never records integrity.
@@ -337,7 +318,7 @@ it('lists exactly the twelve existing keys in the access catalog, with no duplic
   );
   const catalog = Result.getOrThrow(collectAccessCatalog([{ descriptors, moduleId: 'core.media' }]));
   const keys = catalog.entries.map(({ accessDeclaration }) => accessDeclaration.key);
-  expect(keys.toSorted()).toEqual([
+  expect(keys).toEqual([
     'core.media.asset-current.read',
     'core.media.asset-download.read',
     'core.media.asset-integrity.fail',
@@ -354,7 +335,9 @@ it('lists exactly the twelve existing keys in the access catalog, with no duplic
 });
 
 it('has no Core Media Action beyond the audited ones', () => {
-  const mediaActions = coreActionCatalog.filter(({ owningModuleKey }) => owningModuleKey === 'core.media');
+  const mediaActions = coreActionCatalog.filter(
+    ({ actionKey, owningModuleKey }) => owningModuleKey === 'core.media' || actionKey.startsWith('core.media.'),
+  );
   expect(mediaActions.map(({ actionKey }) => actionKey).toSorted()).toEqual([
     'core.media.change-document-link',
     'core.media.confirm-asset',

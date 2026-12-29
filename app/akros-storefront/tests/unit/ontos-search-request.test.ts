@@ -10,7 +10,6 @@ import { nextRequest } from "../support/next-request";
 import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
 
 const searchPath = "/api/ontos/search";
-const gatewayRead = Schema.Struct({ audience: Schema.String, query: Schema.Unknown });
 const catalogQuery = Schema.Struct({
   view: Schema.Struct({
     storefront: Schema.Boolean,
@@ -19,10 +18,10 @@ const catalogQuery = Schema.Struct({
 });
 let network: Awaited<ReturnType<typeof serveHttp>>;
 
-const ask = (body: string, locale = "cs") =>
+const ask = (body: string) =>
   fetch(`${network.origin}${searchPath}`, {
     body,
-    headers: { "content-type": "application/json", "x-akros-market-locale": locale },
+    headers: { "content-type": "application/json", "x-akros-market-locale": "cs" },
     method: "POST",
   });
 
@@ -30,30 +29,25 @@ const ownerRequests = async () => await relayedCalls(network.requests);
 
 /** Merchandise and the Market catalog, as the edge relays them. */
 const owners = ownerDouble((owner) => {
-  const read = Schema.decodeUnknownSync(gatewayRead)({ audience: owner.owner, query: owner.query });
-  if (read.audience !== "commerce-market-catalog" && read.audience !== "merchandise") {
+  if (owner.owner !== "commerce-market-catalog" && owner.owner !== "merchandise") {
     return new Response("Unknown owner", { status: 404 });
   }
   return Response.json(
-    read.audience === "commerce-market-catalog"
+    owner.owner === "commerce-market-catalog"
       ? activeMarketCatalog
       : { categories: [], market: catalogMarket, page: 1, pageSize: 6, products: [], total: 0 },
   );
 });
 
 const productQueries = async () => {
-  const readsSource = await ownerRequests();
-  const reads = readsSource.map((owner) =>
-    Schema.decodeUnknownSync(gatewayRead)({ audience: owner.owner, query: owner.query }),
-  );
-  return reads
-    .filter((read) => read.audience === "merchandise")
-    .map((read) => Schema.decodeUnknownSync(catalogQuery)(read.query).view.storefrontCatalog)
+  const requests = await ownerRequests();
+  return requests
+    .filter(({ owner }) => owner === "merchandise")
+    .map(({ query }) => Schema.decodeUnknownSync(catalogQuery)(query).view.storefrontCatalog)
     .filter((query) => query.mode !== "categories");
 };
 
 beforeEach(async () => {
-  // Search answers are shared process-wide for 15 s (c974b2fe8f): each test starts as a fresh process.
   clearSharedReads();
   network = await serveHttp(async (request) => {
     const path = new URL(request.url).pathname;
@@ -172,10 +166,16 @@ describe("public storefront search query ingress", () => {
     },
   );
 
-  it.each(["šš", "Český šroub", "x".repeat(200)])(
-    "forwards a valid query trimmed and never accent-stripped: %s",
-    async (query) => {
-      const response = await ask(JSON.stringify({ q: `  ${query}  ` }));
+  const limit = "x".repeat(200);
+  it.each([
+    ["šš", "šš"],
+    ["Český šroub", "Český šroub"],
+    [limit, limit],
+    [`${limit}yyy`, limit],
+  ] as const)(
+    "trims and caps the query at 200 characters without stripping accents: %s",
+    async (input, query) => {
+      const response = await ask(JSON.stringify({ q: `  ${input}  ` }));
       expect(response.status).toBe(200);
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(await response.json()).toEqual(empty);
@@ -194,24 +194,6 @@ describe("public storefront search query ingress", () => {
       ]);
     },
   );
-
-  it("cuts text longer than 200 characters to 200 instead of rejecting it", async () => {
-    const response = await ask(JSON.stringify({ q: `  ${"x".repeat(200)}yyy  ` }));
-    expect(response.status).toBe(200);
-    await response.json();
-    await network.idle();
-    expect(await productQueries()).toEqual([
-      {
-        fields: "card",
-        includeCategories: false,
-        marketId: catalogMarket.marketId,
-        page: 1,
-        pageSize: 6,
-        q: "x".repeat(200),
-        storefrontAppId: "akros-storefront",
-      },
-    ]);
-  });
 
   it.each(
     [

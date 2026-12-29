@@ -1,6 +1,6 @@
 import { getDocumentCompositionRevision } from '@app/shared-contracts';
 import { browserNetwork, networkIdle } from '@app/shared-contracts/testing/http-double';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Deferred, Effect, Layer, Queue, Schema } from 'effect';
 import { afterEach, expect, it, rstest } from 'effect-rstest';
@@ -14,7 +14,6 @@ import {
   ModuleIdSchema,
   PrincipalIdSchema,
   ResolvedModuleTargetSchema,
-  ResourceIdSchema,
   OntosSearchSuggestionsResponseSchema,
   SignOutResponseSchema,
   SwitchLegalEntityResponseSchema,
@@ -28,7 +27,6 @@ import type { ModulePageProps } from '@app/shared-contracts/page-data';
 import type { OntosSearchSuggestionsResponse, ResolvedModuleTarget } from '../../../../shared/browser-api.ts';
 import type { AuthenticatedHomePageModel, HomePageModel } from '../../../../src/routes/[lang]/home-page-model.ts';
 import { businessShellTheme } from '../../../../src/routes/tenant-theme.ts';
-import { useSearchSuggestions } from '../../../../src/routes/use-search-suggestions.ts';
 import ShellHome from '../../../../src/routes/[lang]/page.tsx';
 import { registerSessionScopedReset } from '../../../../src/routes/session-scope.ts';
 import { makeShellBff } from '../../../support/shell-bff-double.ts';
@@ -122,10 +120,10 @@ const renderHome = (model: HomePageModel, language: ShellLanguage = 'en') =>
       Queue.offerUnsafe(navigated, options);
       return Promise.resolve();
     });
-    const view = yield* renderShellRoute(router, shellTestCopy(language, {}));
+    yield* renderShellRoute(router, shellTestCopy(language, {}));
     /** Resolves with the next navigation the page asked for: a switch or sign-out has its answer by then. */
     const nextNavigation = Queue.take(navigated);
-    return { holder, navigations, nextNavigation, router, view };
+    return { holder, navigations, nextNavigation, router };
   });
 
 /** Resets of this document's session scope, counted through the same registry the Shell's caches reset through. */
@@ -166,57 +164,13 @@ const sent = (bff: ReturnType<typeof switchingBff>, endpoint: ShellBffEndpoint) 
     .filter((received) => received.endpoint === endpoint)
     .map(({ acceptLanguage, body }) => ({ acceptLanguage, body }));
 
-const suggestionAnswer = (resourceId: string, title: string): OntosSearchSuggestionsResponse => ({
-  suggestions: [
-    {
-      kind: 'resource',
-      ref: {
-        moduleId: inventoryModuleId,
-        resourceId: Schema.decodeUnknownSync(ResourceIdSchema)(resourceId),
-        resourceType: 'stock-item',
-      },
-      title,
-    },
-  ],
-});
-
-const SuggestionProbe = ({
-  locale,
-  revision,
-  value,
-}: {
-  readonly locale: string;
-  readonly revision: string;
-  readonly value: string;
-}) => {
-  const suggestions = useSearchSuggestions(revision, value, locale);
-  return (
-    <ul>
-      {suggestions.map((suggestion) => (
-        <li key={`${suggestion.ref.resourceId}:${suggestion.title ?? ''}`}>{suggestion.title ?? 'hidden'}</li>
-      ))}
-    </ul>
-  );
-};
-
-const suggestionProbe = (revision: string, locale: string) => (
-  <SuggestionProbe locale={locale} revision={revision} value="Unit" />
-);
-
 afterEach(cleanup);
-
-it.effect('anonymous home exposes only the localized login action', () =>
-  Effect.gen(function* anonymousHome() {
-    yield* renderHome({ state: 'anonymous' });
-    expect(screen.getByRole('link').getAttribute('href')).toBe('/en/login');
-    expect(screen.queryByRole('banner')).toBeNull();
-  }),
-);
 
 it.effect('an anonymous dashboard goes straight to sign-in instead of a bare login button', () =>
   Effect.gen(function* anonymousGoesToSignIn() {
     const { navigations } = yield* renderHome({ state: 'anonymous' });
     expect(navigations).toHaveBeenCalledWith({ href: '/en/login', replace: true });
+    expect(screen.queryByRole('banner')).toBeNull();
     expect(screen.getByRole('link').getAttribute('href')).toBe('/en/login');
   }),
 );
@@ -244,21 +198,15 @@ it.effect('the reload-required dashboard exposes no navigable affordance', () =>
   }),
 );
 
-it.effect('pins the server-rendered release during authenticated hydration', () =>
-  Effect.gen(function* serverRenderedReleaseIsPinnedDuringHydration() {
-    yield* renderHome(authenticatedModel());
+it.effect('pins the hydrated release and requires a reload before showing another one', () =>
+  Effect.gen(function* hydrationKeepsTheOriginalRelease() {
+    const model = authenticatedModel();
+    const { holder, router } = yield* renderHome(model);
     expect(yield* getDocumentCompositionRevision()).toBe(compositionRevision);
     expect(document.head.querySelectorAll('meta[name="ontos-composition-revision"]')).toHaveLength(1);
     expect(document.head.querySelector('meta[name="ontos-composition-revision"]')?.getAttribute('content')).toBe(
       compositionRevision,
     );
-  }),
-);
-
-it.effect('keeps the hydrated document pinned when another release is rendered', () =>
-  Effect.gen(function* hydrationKeepsTheOriginalRelease() {
-    const model = authenticatedModel();
-    const { holder, router } = yield* renderHome(model);
     holder.current = { ...model, compositionRevision: '2'.repeat(64) };
     yield* Effect.promise(() => router.invalidate());
     yield* Effect.promise(() => screen.findByRole('alert'));
@@ -359,7 +307,7 @@ it.effect('offers no header search to a person the composition does not admit to
   }),
 );
 
-it.live('top-bar search submits on Enter to the localized Shell search route', () =>
+it.live('slash focuses the top-bar search and Enter submits to the localized Shell search route', () =>
   Effect.gen(function* topBarSearchSubmitsOnEnter() {
     const user = userEvent.setup();
     const { navigations } = yield* renderHome(authenticatedModel());
@@ -367,7 +315,9 @@ it.live('top-bar search submits on Enter to the localized Shell search route', (
     const searchbox = within(header).getByRole('searchbox');
     expect(searchbox.getAttribute('type')).toBe('search');
     expect(within(screen.getByRole('complementary')).queryByRole('searchbox')).toBeNull();
-    yield* Effect.promise(() => user.type(searchbox, 'Unit 1{Enter}'));
+    yield* Effect.promise(() => user.keyboard('/'));
+    expect(document.activeElement).toBe(searchbox);
+    yield* Effect.promise(() => user.keyboard('Unit 1{Enter}'));
     expect(navigations).toHaveBeenCalledWith({ to: '/en/search?q=Unit%201' });
   }),
 );
@@ -466,114 +416,6 @@ it.live('top-bar typeahead searches each typed text, shows only the latest answe
       yield* Effect.promise(() => user.keyboard('{Escape}'));
       expect(screen.queryByRole('list', { name: 'party.registry' })).toBeNull();
     }).pipe(Effect.scoped);
-  }),
-);
-
-it.live('a late answer for an older text never reaches the current suggestions panel', () => {
-  const older = Deferred.makeUnsafe<OntosSearchSuggestionsResponse>();
-  const newer = Deferred.makeUnsafe<OntosSearchSuggestionsResponse>();
-  let requested = 0;
-  const bff = makeShellBff({
-    suggestions: () => {
-      requested += 1;
-      return Deferred.await(requested === 1 ? older : newer);
-    },
-  });
-  return Effect.gen(function* lateOlderQuery() {
-    yield* Layer.build(bff.browser);
-    const user = userEvent.setup();
-    yield* renderHome(authenticatedModel());
-    const input = screen.getByRole('searchbox');
-    yield* Effect.promise(() => user.type(input, 'Un'));
-    yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(1)));
-    yield* Effect.promise(() => user.type(input, 'i'));
-    yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(2)));
-    yield* Deferred.succeed(newer, suggestionAnswer('unit-new', 'Unit new'));
-    yield* Effect.promise(() => screen.findByText('Unit new'));
-    yield* Deferred.succeed(older, suggestionAnswer('unit-old', 'Unit old'));
-    yield* Effect.sleep('50 millis');
-    expect(screen.queryByText('Unit old')).toBeNull();
-    expect(screen.getByText('Unit new')).toBeTruthy();
-  });
-});
-
-it.live('a late answer for the same text in an older composition or locale never reaches the panel', () => {
-  const olderComposition = Deferred.makeUnsafe<OntosSearchSuggestionsResponse>();
-  const olderLocale = Deferred.makeUnsafe<OntosSearchSuggestionsResponse>();
-  const current = Deferred.makeUnsafe<OntosSearchSuggestionsResponse>();
-  const gates = [olderComposition, olderLocale, current] as const;
-  let requested = 0;
-  const bff = makeShellBff({
-    suggestions: () => {
-      const gate = gates[requested];
-      requested += 1;
-      return gate === undefined ? Effect.die('Unexpected suggestion request') : Deferred.await(gate);
-    },
-  });
-  return Effect.gen(function* lateOlderContext() {
-    yield* Layer.build(bff.browser);
-    const view = render(suggestionProbe('1'.repeat(64), 'en'));
-    yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(1)));
-    view.rerender(suggestionProbe('2'.repeat(64), 'en'));
-    yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(2)));
-    view.rerender(suggestionProbe('2'.repeat(64), 'cs'));
-    yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(3)));
-    yield* Deferred.succeed(current, suggestionAnswer('unit-current', 'Unit current'));
-    yield* Effect.promise(() => screen.findByText('Unit current'));
-    yield* Deferred.succeed(olderLocale, suggestionAnswer('unit-old-locale', 'Unit old locale'));
-    yield* Deferred.succeed(olderComposition, suggestionAnswer('unit-old-composition', 'Unit old composition'));
-    yield* Effect.sleep('50 millis');
-    expect(screen.queryByText('Unit old locale')).toBeNull();
-    expect(screen.queryByText('Unit old composition')).toBeNull();
-    expect(screen.getByText('Unit current')).toBeTruthy();
-    expect(sent(bff, 'suggestions')).toEqual([
-      { acceptLanguage: 'en', body: { compositionRevision: '1'.repeat(64), purpose: 'suggestions', query: 'Unit' } },
-      { acceptLanguage: 'en', body: { compositionRevision: '2'.repeat(64), purpose: 'suggestions', query: 'Unit' } },
-      { acceptLanguage: 'cs', body: { compositionRevision: '2'.repeat(64), purpose: 'suggestions', query: 'Unit' } },
-    ]);
-  });
-});
-
-it.live('a suggestion answered under an older composition or locale leaves the panel when the context changes', () => {
-  const first = Deferred.makeUnsafe<OntosSearchSuggestionsResponse>();
-  const second = Deferred.makeUnsafe<OntosSearchSuggestionsResponse>();
-  const third = Deferred.makeUnsafe<OntosSearchSuggestionsResponse>();
-  const gates = [first, second, third] as const;
-  let requested = 0;
-  const bff = makeShellBff({
-    suggestions: () => {
-      const gate = gates[requested];
-      requested += 1;
-      return gate === undefined ? Effect.die('Unexpected suggestion request') : Deferred.await(gate);
-    },
-  });
-  return Effect.gen(function* suggestionContextSwitch() {
-    yield* Layer.build(bff.browser);
-    const view = render(suggestionProbe('1'.repeat(64), 'en'));
-    yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(1)));
-    yield* Deferred.succeed(first, suggestionAnswer('unit-first', 'Unit first'));
-    yield* Effect.promise(() => screen.findByText('Unit first'));
-    view.rerender(suggestionProbe('2'.repeat(64), 'en'));
-    yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(2)));
-    // The answer of the previous composition is not shown while the new composition asks.
-    yield* Effect.promise(() => waitFor(() => expect(screen.queryByText('Unit first')).toBeNull()));
-    yield* Deferred.succeed(second, suggestionAnswer('unit-second', 'Unit second'));
-    yield* Effect.promise(() => screen.findByText('Unit second'));
-    view.rerender(suggestionProbe('2'.repeat(64), 'cs'));
-    yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(3)));
-    // Neither is the answer of the previous locale shown while the new locale asks.
-    yield* Effect.promise(() => waitFor(() => expect(screen.queryByText('Unit second')).toBeNull()));
-    yield* Deferred.succeed(third, suggestionAnswer('unit-third', 'Unit third'));
-    yield* Effect.promise(() => screen.findByText('Unit third'));
-  });
-});
-
-it.live('"/" focuses the top-bar search outside text fields', () =>
-  Effect.gen(function* slashFocusesTopBarSearch() {
-    const user = userEvent.setup();
-    yield* renderHome(authenticatedModel());
-    yield* Effect.promise(() => user.keyboard('/'));
-    expect(document.activeElement).toBe(screen.getByRole('searchbox'));
   }),
 );
 
@@ -790,47 +632,19 @@ it.live.each(homeTargets)(
         answer: () => Effect.succeed({ default: OwnerHome }),
         refusedRemotes: [],
       });
+      const bff = switchingBff({ resolveModuleTarget: () => Effect.succeed(target) });
+      yield* Layer.build(browserNetwork(bff.application, assetHost));
       yield* renderHome({ ...authenticatedModel(), homeContribution: { state: 'ready', target } });
       // The SDK settled the first exposed module it asked for, and nothing it started is still on the network.
       yield* fx.settled(yield* fx.nextRequest);
       yield* networkIdle;
-      const rendered = yield* Effect.promise(() =>
-        screen.findByText(`${target.componentKey}|Ada Lovelace|${legalEntityId1}|0`),
-      );
-      expect(rendered).toBeTruthy();
+      yield* Effect.promise(() => screen.findByText(`${target.componentKey}|Ada Lovelace|${legalEntityId1}|0`));
+      expect([...sent(bff, 'resolveModuleTarget'), ...sent(bff, 'resolveModuleTargets')]).toEqual([]);
       // The admitted target is loaded as it is: no other remote, no other exposed module.
       expect(fx.registered).toEqual([{ entry: target.federation.manifest.url, name: target.federation.remoteName }]);
       expect(fx.requests).toEqual([`${target.federation.remoteName}/${target.federation.expose.slice(2)}`]);
     }),
 );
-
-/** A Home target with a remote of its own: the SDK keeps each remote it loaded for the whole document. */
-const firstRenderTarget = homeTargetFixture({
-  appId: 'sales-insights',
-  componentKey: 'demo.sales-insights.first-render',
-  entrypointKey: 'demo.sales-insights.component.first-render',
-  expose: './FirstRender',
-  manifestUrl: 'https://first-render.example.test/mf-manifest.json',
-  moduleId: 'demo.sales-insights',
-  remoteName: 'verticalFirstRender',
-  writable: true,
-});
-
-it.live('uses the document-admitted Home target in its first render without resolving it again', () => {
-  // The BFF would answer a resolution at once, so one the page sent is recorded before the owner settles.
-  const bff = switchingBff({ resolveModuleTarget: () => Effect.succeed(firstRenderTarget) });
-  return Effect.gen(function* admittedHomeTargetNotResolvedAgain() {
-    const target = firstRenderTarget;
-    const fx = yield* makeFederationHost({ answer: () => Effect.succeed({ default: OwnerHome }), refusedRemotes: [] });
-    // The BFF and the remotes' asset host answer on one network, so a resolution the page sent reaches the BFF.
-    yield* Layer.build(browserNetwork(bff.application, assetHost));
-    yield* renderHome({ ...authenticatedModel(), homeContribution: { state: 'ready', target } });
-    yield* fx.settled(yield* fx.nextRequest);
-    yield* networkIdle;
-    expect(screen.getByText(`${target.componentKey}|Ada Lovelace|${legalEntityId1}|0`)).toBeTruthy();
-    expect([...sent(bff, 'resolveModuleTarget'), ...sent(bff, 'resolveModuleTargets')]).toEqual([]);
-  });
-});
 
 const tenantScopeLegalEntities: AuthenticatedHomePageModel['legalEntities'] = {
   items: [

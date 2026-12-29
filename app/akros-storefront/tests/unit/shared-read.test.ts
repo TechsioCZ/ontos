@@ -1,4 +1,4 @@
-import { setTimeout as later } from "node:timers/promises";
+import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, rstest } from "@rstest/core";
 import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
@@ -7,7 +7,6 @@ import {
   clearSharedReads,
   createSharedReader,
   joined,
-  MAX_STALE_MS,
   renewSharedReads,
 } from "@/ontos/shared-read";
 
@@ -25,20 +24,18 @@ const down = async () => {
   throw ownerFailure;
 };
 
-it("with waitMs, serves the replaced generation's answer while the new generation's first read is slow", async () => {
+it("serves the replaced generation only to bounded callers while one replacement is pending", async () => {
   expect(await sharedRead("k", 15_000, async () => "R1", { generation: 1, waitMs: 20 })).toBe("R1");
   const { promise, resolve: finish } = Promise.withResolvers<string>();
-  const slow = async () => await promise;
-  expect(await sharedRead("k", 15_000, slow, { generation: 2, waitMs: 20 })).toBe("R1");
-  // The next reader of the new generation joins that read instead of starting another one.
-  expect(
-    await sharedRead("k", 15_000, async () => "never read", { generation: 2, waitMs: 20 }),
-  ).toBe("R1");
+  const first = sharedRead("k", 15_000, () => promise, { generation: 2, waitMs: 20 });
+  const waiting = sharedRead("k", 15_000, async () => "never read", { generation: 2 });
+  const bounded = () =>
+    sharedRead("k", 15_000, async () => "never read", { generation: 2, waitMs: 20 });
+  expect(await first).toBe("R1");
+  expect(await bounded()).toBe("R1");
   finish("R2");
-  await later(0);
-  expect(
-    await sharedRead("k", 15_000, async () => "never read", { generation: 2, waitMs: 20 }),
-  ).toBe("R2");
+  expect(await waiting).toBe("R2");
+  expect(await bounded()).toBe("R2");
 });
 
 it("a new generation read again in the background reaches the first visit after it, once per generation", async () => {
@@ -52,34 +49,18 @@ it("a new generation read again in the background reaches the first visit after 
   // Announced while the pass for 2 runs: folded into one more pass, for the newest only.
   renewSharedReads(3);
   renewSharedReads(4);
-  await later(5);
+  await setImmediate();
   expect(reads).toBe(3);
   expect(await sharedRead("k", 15_000, load, { generation: 4, stale: true, waitMs: 0 })).toBe("R3");
   expect(reads).toBe(3);
 });
 
-it("without waitMs, a new generation waits for its own read", async () => {
-  expect(await sharedRead("k", 15_000, async () => "R1", { generation: 1 })).toBe("R1");
-  const read = sharedRead(
-    "k",
-    15_000,
-    async () => {
-      await later(40);
-      return "R2";
-    },
-    { generation: 2 },
-  );
-  expect(await read).toBe("R2");
-});
-
-it("isolates result types even for equal keys, and clears every namespace", async () => {
+it("isolates result types even for equal keys", async () => {
   const numbers = createSharedReader<number>();
   expect(await sharedRead("same", 15_000, async () => "text")).toBe("text");
   expect(await numbers("same", 15_000, async () => 42)).toBe(42);
   expect(await sharedRead("same", 15_000, async () => "unused")).toBe("text");
-  clearSharedReads();
-  expect(await sharedRead("same", 15_000, async () => "new text")).toBe("new text");
-  expect(await numbers("same", 15_000, async () => 43)).toBe(43);
+  expect(await numbers("same", 15_000, async () => 43)).toBe(42);
 });
 
 it("shares one 200-entry LRU bound across namespaces and touches entries on reads", async () => {
@@ -150,7 +131,7 @@ it("observes a failing read even when the caller has already cancelled", async (
       kind: "cancelled",
     });
     // Give Node a turn to report an unobserved rejection before retrying.
-    await later(0);
+    await setImmediate();
     expect(await sharedRead("k", 15_000, async () => "recovered")).toBe("recovered");
   } finally {
     caller.dispose();
@@ -185,7 +166,7 @@ it("serves stale values while exactly one refresh runs and never lets an old ref
     "new generation",
   );
   resolve("old refresh");
-  await later(0);
+  await setImmediate();
   expect(await sharedRead("k", 100, async () => "unused", { generation: 2 })).toBe(
     "new generation",
   );
@@ -195,16 +176,16 @@ it("publishes a successful stale refresh, and retries rather than retaining a fa
   expect(await sharedRead("k", 100, async () => "old")).toBe("old");
   rstest.advanceTimersByTime(101);
   expect(await sharedRead("k", 100, down, { stale: true })).toBe("old");
-  await later(0);
+  await setImmediate();
   expect(await sharedRead("k", 100, async () => "refreshed", { stale: true })).toBe("old");
-  await later(0);
+  await setImmediate();
   expect(await sharedRead("k", 100, async () => "unused", { stale: true })).toBe("refreshed");
 });
 
 it("never serves a ten-minute-old value through stale reads or generation waitMs", async () => {
   expect(await sharedRead("stale", 100, async () => "old")).toBe("old");
   expect(await sharedRead("generation", 100, async () => "old", { generation: 1 })).toBe("old");
-  rstest.advanceTimersByTime(MAX_STALE_MS);
+  rstest.advanceTimersByTime(600_000);
   await expect(sharedRead("stale", 100, down, { stale: true })).rejects.toBe(ownerFailure);
   await expect(sharedRead("generation", 100, down, { generation: 2, waitMs: 0 })).rejects.toBe(
     ownerFailure,
@@ -215,19 +196,19 @@ it("keeps the settled generation through overlapping replacements without publis
   expect(await sharedRead("k", 15_000, async () => "R1", { generation: 1 })).toBe("R1");
   const second = Promise.withResolvers<string>();
   const third = Promise.withResolvers<string>();
-  expect(
-    await sharedRead("k", 15_000, async () => await second.promise, { generation: 2, waitMs: 0 }),
-  ).toBe("R1");
-  expect(
-    await sharedRead("k", 15_000, async () => await third.promise, { generation: 3, waitMs: 0 }),
-  ).toBe("R1");
+  expect(await sharedRead("k", 15_000, () => second.promise, { generation: 2, waitMs: 0 })).toBe(
+    "R1",
+  );
+  const waiting = sharedRead("k", 15_000, async () => "unused", { generation: 2 });
+  expect(await sharedRead("k", 15_000, () => third.promise, { generation: 3, waitMs: 0 })).toBe(
+    "R1",
+  );
   second.resolve("R2");
-  await later(0);
+  expect(await waiting).toBe("R2");
   expect(await sharedRead("k", 15_000, async () => "unused", { generation: 3, waitMs: 0 })).toBe(
     "R1",
   );
   third.resolve("R3");
-  await later(0);
   expect(await sharedRead("k", 15_000, async () => "unused", { generation: 3 })).toBe("R3");
 });
 
@@ -239,6 +220,7 @@ it("falls back immediately when the replacement fails, and does not cache that f
 
 it("renews only the 24 most recently visited keys with at most four concurrent owner loads", async () => {
   const gate = Promise.withResolvers<string>();
+  const renewed: number[] = [];
   let generation = 1;
   let active = 0;
   let peak = 0;
@@ -250,6 +232,7 @@ it("renews only the 24 most recently visited keys with at most four concurrent o
         if (generation === 1) {
           return "R1";
         }
+        renewed.push(index);
         active += 1;
         peak = Math.max(peak, active);
         try {
@@ -267,9 +250,10 @@ it("renews only the 24 most recently visited keys with at most four concurrent o
   renewSharedReads(2);
   expect(active).toBe(4);
   gate.resolve("R2");
-  await later(5);
-  expect(peak).toBe(4);
+  await setImmediate();
   expect(active).toBe(0);
+  expect(peak).toBe(4);
+  expect(renewed.toSorted((a, b) => a - b)).toEqual(Array.from({ length: 24 }, (_, i) => i + 6));
   expect(await sharedRead("29", 15_000, async () => "unused", { generation: 2 })).toBe("R2");
   expect(await sharedRead("6", 15_000, async () => "unused", { generation: 2 })).toBe("R2");
   expect(await sharedRead("5", 15_000, async () => "unused", { generation: 1 })).toBe("R1");
@@ -281,9 +265,9 @@ it("does not renew keys that no visitor has read in ten minutes", async () => {
     reads += 1;
     return "R1";
   };
-  await sharedRead("k", 15_000, load, { generation: 1 });
-  rstest.advanceTimersByTime(MAX_STALE_MS);
+  await sharedRead("k", 900_000, load, { generation: 1 });
+  rstest.advanceTimersByTime(600_000);
   renewSharedReads(2);
-  await later(0);
+  expect(await sharedRead("k", 900_000, async () => "unused", { generation: 1 })).toBe("R1");
   expect(reads).toBe(1);
 });

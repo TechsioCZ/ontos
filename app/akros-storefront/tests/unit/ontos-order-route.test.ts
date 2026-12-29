@@ -1106,6 +1106,19 @@ const settleCommands = async () => {
 };
 
 describe("settling a sent order by its submission id", () => {
+  const receipt = {
+    issues: [],
+    lines: [],
+    orderId: "order-0001",
+    orderNumber: "OBJ-2026-0022",
+    outcome: "REPLAYED",
+    totalMinor: 13_425,
+    totalVatMinor: 2330,
+  };
+  const cardReceipt = (status: string) => ({
+    ...receipt,
+    payment: { label: "Platba kartou (demo)", method: "ONLINE_GATEWAY", priceMinor: 0, status },
+  });
   it("answers a stored request today's order route refuses with the order OntOS placed for its id", async () => {
     // A request saved before a format change (no shown terms) is refused before the owner is asked...
     shownTerms = null;
@@ -1113,15 +1126,7 @@ describe("settling a sent order by its submission id", () => {
     expect(refused.status).toBe(400);
     expect(await actions()).toHaveLength(0);
     // ...but OntOS settles its submission id: here with the order it placed.
-    settlement = {
-      issues: [],
-      lines: [],
-      orderId: "order-0001",
-      orderNumber: "OBJ-2026-0022",
-      outcome: "REPLAYED",
-      totalMinor: 13_425,
-      totalVatMinor: 2330,
-    };
+    settlement = receipt;
     const response = await askPlacement();
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
@@ -1134,80 +1139,33 @@ describe("settling a sent order by its submission id", () => {
       { _tag: "AbandonStorefrontSubmission", clientRequestId, customerAccountId: account.id },
     ]);
   });
-  it("sends an unpaid online order found for the id on to its payment page, like a placed one", async () => {
-    settlement = {
-      issues: [],
-      lines: [],
-      orderId: "order-0001",
-      orderNumber: "OBJ-2026-0022",
-      outcome: "REPLAYED",
-      payment: {
-        label: "Platba kartou (demo)",
-        method: "ONLINE_GATEWAY",
-        priceMinor: 0,
-        status: "PENDING",
-      },
-      totalMinor: 13_425,
-      totalVatMinor: 2330,
-    };
-    const response = await askPlacement();
-    const body = await response.json();
-    expect(body).toMatchObject({ orderId: "order-0001", state: "placed" });
-    const url = new URL(body.paymentRedirectUrl, network.origin);
-    expect(url.pathname).toBe("/cs/platba/mock");
-    expect(verifyMockPaymentToken(url.searchParams.get("token") ?? "")).toMatchObject({
-      orderId: "order-0001",
-      totalMinor: 13_425,
-    });
-  });
-  it("sends an online order whose card payment the shopper cancelled on to a fresh payment page", async () => {
-    settlement = {
-      issues: [],
-      lines: [],
-      orderId: "order-0001",
-      orderNumber: "OBJ-2026-0022",
-      outcome: "REPLAYED",
-      payment: {
-        label: "Platba kartou (demo)",
-        method: "ONLINE_GATEWAY",
-        priceMinor: 0,
-        status: "CANCELLED",
-      },
-      status: "NEW",
-      totalMinor: 13_425,
-      totalVatMinor: 2330,
-    };
-    const response = await askPlacement();
-    const body = await response.json();
-    const url = new URL(body.paymentRedirectUrl, network.origin);
-    expect(url.pathname).toBe("/cs/platba/mock");
-    expect(verifyMockPaymentToken(url.searchParams.get("token") ?? "")).toMatchObject({
-      orderId: "order-0001",
-    });
-  });
+  it.each([
+    ["PENDING", {}],
+    ["CANCELLED", { status: "NEW" }],
+  ] as const)(
+    "issues a signed payment page for a %s card attempt on an open order",
+    async (payment, order) => {
+      settlement = { ...cardReceipt(payment), ...order };
+      const response = await askPlacement();
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body).toMatchObject({ orderId: "order-0001", state: "placed" });
+      const url = new URL(body.paymentRedirectUrl, network.origin);
+      expect(url.pathname).toBe("/cs/platba/mock");
+      expect(verifyMockPaymentToken(url.searchParams.get("token") ?? "")).toMatchObject({
+        orderId: "order-0001",
+        totalMinor: 13_425,
+      });
+    },
+  );
   it("settles again with its own invocation: as a guest first, then signed in, and after the payment changed", async () => {
-    const unpaid = {
-      issues: [],
-      lines: [],
-      orderId: "order-0001",
-      orderNumber: "OBJ-2026-0022",
-      outcome: "REPLAYED",
-      payment: {
-        label: "Platba kartou (demo)",
-        method: "ONLINE_GATEWAY",
-        priceMinor: 0,
-        status: "PENDING",
-      },
-      totalMinor: 13_425,
-      totalVatMinor: 2330,
-    };
     authenticated = false;
-    settlement = unpaid;
+    settlement = cardReceipt("PENDING");
     const guestAnswer = await askPlacement();
     const asGuest = await guestAnswer.json();
     expect(asGuest.paymentRedirectUrl).toBeDefined();
     authenticated = true;
-    settlement = { ...unpaid, payment: { ...unpaid.payment, status: "PAID" } };
+    settlement = cardReceipt("PAID");
     const signedIn = await askPlacement();
     expect(signedIn.status).toBe(200);
     // The current answer, not the stored first one: the order is paid now, so no payment page.
@@ -1225,22 +1183,7 @@ describe("settling a sent order by its submission id", () => {
     expect(new Set(keys).size).toBe(keys.length);
   });
   it("gives no payment page for an order staff cancelled", async () => {
-    settlement = {
-      issues: [],
-      lines: [],
-      orderId: "order-0001",
-      orderNumber: "OBJ-2026-0022",
-      outcome: "REPLAYED",
-      payment: {
-        label: "Platba kartou (demo)",
-        method: "ONLINE_GATEWAY",
-        priceMinor: 0,
-        status: "PENDING",
-      },
-      status: "CANCELLED",
-      totalMinor: 13_425,
-      totalVatMinor: 2330,
-    };
+    settlement = { ...cardReceipt("PENDING"), status: "CANCELLED" };
     const cancelled = await askPlacement();
     expect(await cancelled.json()).toEqual({
       orderId: "order-0001",

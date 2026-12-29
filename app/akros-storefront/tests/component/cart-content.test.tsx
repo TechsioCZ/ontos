@@ -1,4 +1,4 @@
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { cleanup, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
 
@@ -45,25 +45,9 @@ describe("CartContent", () => {
       </CartProvider>,
     );
 
-    await screen.findByRole("spinbutton");
-    expect(screen.getByRole("spinbutton")).toHaveProperty("value", "2");
-
-    const remove = screen
-      .getByRole("spinbutton")
-      .closest("tr")
-      ?.querySelector("td:last-child button");
-    if (!remove) {
-      throw new Error("Missing removal action");
-    }
-    await user.click(remove);
-
-    await waitFor(() => {
-      expect(screen.queryByRole("spinbutton")).toBeNull();
-    });
-    expect(JSON.parse(window.localStorage.getItem("akros-demo-cart-v3") ?? "null")).toEqual({
-      lines: [],
-      version: 3,
-    });
+    expect(await screen.findByRole("spinbutton")).toHaveProperty("value", "2");
+    await user.click(screen.getByRole("button", { name: "Odebrat Test product" }));
+    expect(await screen.findByText("Košík je zatím prázdný.")).toBeTruthy();
 
     view.unmount();
     renderStorefront(
@@ -72,7 +56,7 @@ describe("CartContent", () => {
       </CartProvider>,
     );
 
-    await screen.findByRole("heading", { level: 1 });
+    expect(await screen.findByText("Košík je zatím prázdný.")).toBeTruthy();
     expect(screen.queryByRole("spinbutton")).toBeNull();
   });
 });

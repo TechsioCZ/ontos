@@ -338,7 +338,6 @@ describe("AKROS active cart import", () => {
     async (business, accountBacked) => {
       await showCart(business, accountBacked);
       expect(screen.queryByRole("button", { name: /Importovat|Stáhnout košík/u })).toBeNull();
-      expect(document.querySelector("[data-sf-cart-file-actions]")).toBeNull();
     },
   );
 

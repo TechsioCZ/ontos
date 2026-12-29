@@ -1,10 +1,28 @@
-import { afterEach } from "@rstest/core";
+import { afterEach, beforeAll } from "@rstest/core";
 
-// Fresh reads repeat in the background while visitors come; a test's reads stop with the test (the module instance the
-// test used, also after rstest.resetModules).
+// live-changes installs this process-wide feed on evaluation. Every fresh reader imports it,
+// including readers reached through catalog-server, routes and server pages. Never create it here.
+const feed = Symbol.for("ontos.akros-storefront.live-changes");
+let clearStaticReads: (() => void) | undefined;
+
+// Keep the initial static imports as well as later instances: resetModules evicts modules,
+// but existing readers and their polling loops still close over the old epoch.
+beforeAll(async () => {
+  if (Object.hasOwn(globalThis, feed)) {
+    const { clearFreshReads } = await import("@/ontos/fresh-read");
+    clearStaticReads = clearFreshReads;
+  }
+});
+
 afterEach(async () => {
-  const freshRead = await import("@/ontos/fresh-read");
-  freshRead.clearFreshReads();
-  const liveChanges = await import("@/ontos/live-changes");
-  liveChanges.resetLiveChanges();
+  if (!Object.hasOwn(globalThis, feed)) {
+    return;
+  }
+  const { clearFreshReads } = await import("@/ontos/fresh-read");
+  if (clearStaticReads !== clearFreshReads) {
+    clearStaticReads?.();
+  }
+  clearFreshReads();
+  const { resetLiveChanges } = await import("@/ontos/live-changes");
+  resetLiveChanges();
 });

@@ -102,7 +102,11 @@ it('approves into a mandate bound to the approver incarnations and every require
   expect(proposalIssue(mandate)).toBe('accepted');
 });
 
-it('caps a critical approval at one hour and never past the proposal deadline', () => {
+it('caps routine approvals at one day and critical ones at one hour, never past the proposal deadline', () => {
+  const routine = sensitiveCapability({ risk: 'routine' });
+  const routineMandate = accepted(approvalOf({ capability: routine, proposal: proposalOf({ capability: routine }) }));
+  expect(approvalExpiry(routineMandate) - AT.getTime()).toBe(24 * HOUR_MS);
+
   const critical = criticalCapability();
   const criticalMandate = accepted(
     approvalOf({ capability: critical, proposal: proposalOf({ capability: critical }) }),
@@ -125,6 +129,12 @@ it('mints the approval proof for a verified person only (O46)', () => {
   );
 });
 
+it('refuses a pending command when its capability becomes ephemeral', () => {
+  expect(refusalOf(approvalOf({ capability: sensitiveCapability({ ephemeral: true }) }))).toBe(
+    'capability_not_approvable',
+  );
+});
+
 it('refuses an identity-bound command', () => {
   const identityBound = sensitiveCapability({ modes: ['run', 'propose'] });
   expect(
@@ -133,12 +143,18 @@ it('refuses an identity-bound command', () => {
 });
 
 it('needs an independent approver for raised authority, including an agent working for them', () => {
-  const grant = sensitiveCapability({ capabilityKey: capabilityKey('core.role.grant'), kind: 'admin' });
-  const personProposal = proposalOf({ capability: grant });
-  expect(refusalOf(approvalOf({ approver: REQUESTER_PROOF, capability: grant, proposal: personProposal }))).toBe(
-    'independent_approver_required',
-  );
-  expect(accepted(approvalOf({ capability: grant, proposal: personProposal })).status).toBe('approved');
+  for (const capability of [
+    sensitiveCapability({ kind: 'admin' }),
+    sensitiveCapability({ capabilityKey: capabilityKey('core.role.grant') }),
+    sensitiveCapability({ capabilityKey: capabilityKey('core.role.revoke') }),
+    sensitiveCapability({ raisesAuthority: true }),
+  ]) {
+    const proposal = proposalOf({ capability });
+    expect(refusalOf(approvalOf({ approver: REQUESTER_PROOF, capability, proposal }))).toBe(
+      'independent_approver_required',
+    );
+    expect(accepted(approvalOf({ capability, proposal })).status).toBe('approved');
+  }
 
   const agentProposal = proposalOf({
     capability: sensitiveCapability({ capabilityKey: capabilityKey('core.role-binding.revoke') }),

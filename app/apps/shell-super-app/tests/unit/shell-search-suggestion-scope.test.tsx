@@ -53,69 +53,65 @@ const renderSuggestions = (initialProps: ScopeProps) => {
 
 afterEach(cleanup);
 
-test.live('a new composition revision clears old results and an old response cannot win', () =>
-  Effect.gen(function* staleResponseCannotWin() {
-    const deferred = yield* Deferred.make<OntosSearchSuggestionsResponse>();
-    const received = yield* Deferred.make<boolean>();
-    const answered = yield* Deferred.make<boolean>();
-    const bff = makeShellBff({
-      suggestions: () =>
-        Deferred.succeed(received, true).pipe(
-          Effect.andThen(Deferred.await(deferred)),
-          Effect.tap(() => Deferred.succeed(answered, true)),
-        ),
-    });
-    yield* Effect.gen(function* revisionScope() {
-      yield* Layer.build(bff.browser);
-      const firstRevision = 'a'.repeat(64);
-      const secondRevision = 'b'.repeat(64);
-      const { rerender, result } = renderSuggestions({ language: 'en', revision: firstRevision });
+const initial = { language: 'en', revision: 'a'.repeat(64) } as const;
+const transitions = [
+  { change: 'composition', language: 'en', revision: 'b'.repeat(64) },
+  { change: 'language', language: 'cs', revision: initial.revision },
+] as const;
 
-      yield* acted(() => {
-        result.current.handleQueryChange('dvorak');
+test.live.each(transitions)(
+  'changing $change rejects late answers for identical text and clears shown results',
+  (next) =>
+    Effect.gen(function* staleResponseCannotWin() {
+      const release = yield* Deferred.make<OntosSearchSuggestionsResponse>();
+      const received = yield* Deferred.make<boolean>();
+      const answered = yield* Deferred.make<boolean>();
+      let requests = 0;
+      const bff = makeShellBff({
+        suggestions: () => {
+          requests += 1;
+          return requests === 1
+            ? Deferred.succeed(received, true).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.tap(() => Deferred.succeed(answered, true)),
+              )
+            : Effect.succeed(response);
+        },
       });
+      yield* Layer.build(bff.browser);
+      const { rerender, result } = renderSuggestions(initial);
+      yield* acted(() => result.current.handleQueryChange('dvorak'));
       yield* Deferred.await(received);
-      // Only the held search stays open: a second search sent by mistake has arrived by now.
       yield* networkQuietExcept(1);
       expect(result.current.state.status).toBe('loading');
-      expect(bff.requests).toEqual([
-        expect.objectContaining({
-          acceptLanguage: 'en',
-          body: { compositionRevision: firstRevision, purpose: 'suggestions', query: 'dvorak' },
-          endpoint: 'suggestions',
-        }),
-      ]);
-
-      // The release changed while the old request was still open: its answer must not become the visible suggestion.
-      rerender({ language: 'en', revision: secondRevision });
+      rerender(next);
       expect(result.current.state.status).toBe('idle');
-      yield* Deferred.succeed(deferred, response);
+      yield* acted(() => result.current.handleQueryChange('dvorak'));
+      yield* waitUntil(() => result.current.state.status === 'ready');
+      yield* Deferred.succeed(release, {
+        suggestions: response.suggestions.map((hit) => ({ ...hit, title: 'Old result' })),
+      });
       yield* Deferred.await(answered);
-      // The old answer has travelled back to the page, so it would be visible now if it could win.
       yield* networkIdle;
       yield* settle;
+      expect(result.current.state).toEqual({
+        groups: [{ moduleId: 'work.tasks', suggestions: response.suggestions }],
+        query: 'dvorak',
+        status: 'ready',
+      });
+      expect(bff.requests.map(({ acceptLanguage, body, endpoint }) => ({ acceptLanguage, body, endpoint }))).toEqual([
+        {
+          acceptLanguage: 'en',
+          body: { compositionRevision: initial.revision, purpose: 'suggestions', query: 'dvorak' },
+          endpoint: 'suggestions',
+        },
+        {
+          acceptLanguage: next.language,
+          body: { compositionRevision: next.revision, purpose: 'suggestions', query: 'dvorak' },
+          endpoint: 'suggestions',
+        },
+      ]);
+      rerender(initial);
       expect(result.current.state.status).toBe('idle');
-    }).pipe(Effect.scoped);
-  }),
+    }),
 );
-
-test.live('a language change clears results that belonged to the old language', () => {
-  const bff = makeShellBff({ suggestions: () => Effect.succeed(response) });
-  return Effect.gen(function* languageChangeClearsResults() {
-    yield* Layer.build(bff.browser);
-    const { rerender, result } = renderSuggestions({ language: 'en', revision: 'c'.repeat(64) });
-
-    yield* acted(() => {
-      result.current.handleQueryChange('dvorak');
-    });
-    yield* waitUntil(() => result.current.state.status === 'ready');
-    expect(result.current.state.status).toBe('ready');
-    if (result.current.state.status === 'ready') {
-      expect(result.current.state.query).toBe('dvorak');
-      expect(result.current.state.groups).toHaveLength(1);
-    }
-
-    rerender({ language: 'cs', revision: 'c'.repeat(64) });
-    expect(result.current.state.status).toBe('idle');
-  });
-});

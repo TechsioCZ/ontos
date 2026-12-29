@@ -167,6 +167,11 @@ const contentCalls = async () => {
   return calls.map((call) => call.route);
 };
 
+const articleLinks = (container: HTMLElement) =>
+  [...container.querySelectorAll("main article article a")].map((link) =>
+    link.getAttribute("href"),
+  );
+
 const props = (slug: string) => ({
   params: Promise.resolve({ slug }),
   searchParams: Promise.resolve({}),
@@ -189,7 +194,7 @@ describe("blog articles from OntOS Content", () => {
     const { publishedPages } = await import("@/ontos/articles");
     published.push(publishedArticle({ useKey: "page-wrong-kind" }));
     const { screen } = await runtime.renderPage(<Page {...props("o-nas")} />);
-    expect(screen.getByRole("heading", { level: 1 })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "O nás" })).toBeTruthy();
     expect(await runtime.request.run(async () => await publishedPages("cs"))).toEqual([
       { contentId: aboutUs.contentId, slug: "o-nas" },
     ]);
@@ -201,14 +206,12 @@ describe("blog articles from OntOS Content", () => {
   it("lists the articles published for this market's language and links each to its page", async () => {
     const BlogPage = runtime.listPage.default;
     const { container } = await runtime.renderPage(<BlogPage searchParams={Promise.resolve({})} />);
-    const links = [...container.querySelectorAll(".sf-blog-card a")].map((link) =>
-      link.getAttribute("href"),
-    );
+    const links = articleLinks(container);
     expect(links).toEqual(["/cs/blog/venkovni-srouby", "/cs/blog/utahovaci-momenty"]);
     // One discovery read in Czech, then each listed article at the Content its entry names.
     const calls = await contentCalls();
-    expect(calls[0]).toBe("GET /contents");
-    expect(calls.slice(1).toSorted()).toEqual([
+    expect(calls.toSorted()).toEqual([
+      "GET /contents",
       "GET /contents/blog-utahovaci-momenty",
       "GET /contents/blog-venkovni-srouby",
     ]);
@@ -224,9 +227,7 @@ describe("blog articles from OntOS Content", () => {
       const { container } = await runtime.renderPage(
         <BlogPage searchParams={Promise.resolve({ page: String(page) })} />,
       );
-      const links = [...container.querySelectorAll(".sf-blog-card a")].map((link) =>
-        link.getAttribute("href"),
-      );
+      const links = articleLinks(container);
       expect(links).toEqual(
         published
           .slice((page - 1) * 24, page * 24)
@@ -244,61 +245,49 @@ describe("blog articles from OntOS Content", () => {
     const BlogPage = runtime.listPage.default;
     const { screen } = await runtime.renderPage(<BlogPage searchParams={Promise.resolve({})} />);
 
-    const listing = screen.getByRole("main").querySelector(".sf-blog-page");
-    expect(listing).not.toBeNull();
-    expect(listing?.querySelector(".sf-blog-card, .sf-blog-outage")).toBeNull();
+    expect(screen.getByText("Zatím zde nejsou žádné články.")).toBeTruthy();
   });
 
-  it("offers retry on a blog outage", async () => {
+  it("offers retry when either the blog or an article is unavailable", async () => {
     refusal = edgeProblem(503, "STOREFRONT_UNAVAILABLE");
     const BlogPage = runtime.listPage.default;
-    const { container } = await runtime.renderPage(<BlogPage searchParams={Promise.resolve({})} />);
-    expect(container.querySelector(".sf-blog-outage")).not.toBeNull();
-    expect(container.querySelector(".sf-blog-outage button")).not.toBeNull();
+    const ArticlePage = runtime.articlePage.default;
+    const list = await runtime.renderPage(<BlogPage searchParams={Promise.resolve({})} />);
+    const article = await runtime.renderPage(
+      <ArticlePage params={Promise.resolve({ slug: "venkovni-srouby" })} />,
+    );
+    for (const { screen } of [list, article]) {
+      expect(screen.getByRole("heading", { name: "Katalog je dočasně nedostupný" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Zkusit znovu" })).toBeTruthy();
+    }
   });
 
   it("lists the other articles when Content refuses to answer one of them", async () => {
     forbidden = [outdoor.useKey];
     const BlogPage = runtime.listPage.default;
     const { container } = await runtime.renderPage(<BlogPage searchParams={Promise.resolve({})} />);
-    expect(container.querySelector(".sf-blog-outage")).toBeNull();
-    expect(
-      [...container.querySelectorAll(".sf-blog-card a")].map((link) => link.getAttribute("href")),
-    ).toEqual(["/cs/blog/utahovaci-momenty"]);
-  });
-
-  it("offers retry on an article outage", async () => {
-    refusal = edgeProblem(503, "STOREFRONT_UNAVAILABLE");
-    const { default: ArticlePage } = runtime.articlePage;
-    const { container } = await runtime.renderPage(
-      <ArticlePage params={Promise.resolve({ slug: "venkovni-srouby" })} />,
-    );
-    expect(container.querySelector(".sf-blog-outage")).not.toBeNull();
-    expect(container.querySelector(".sf-blog-outage button")).not.toBeNull();
+    expect(articleLinks(container)).toEqual(["/cs/blog/utahovaci-momenty"]);
   });
 
   it("renders one article with its perex, structured body and SEO metadata", async () => {
     const { default: ArticlePage, generateMetadata } = runtime.articlePage;
     const params = Promise.resolve({ slug: "venkovni-srouby" });
-    const { container } = await runtime.renderPage(<ArticlePage params={params} />);
-    const article = container.querySelector<HTMLElement>(".sf-article");
-    if (article === null) {
-      throw new Error("The article is not rendered");
-    }
-    const screen = within(article);
-    expect(screen.getByRole("heading", { level: 1 })).toBeTruthy();
-    expect(screen.getByRole("heading", { level: 2 })).toBeTruthy();
-    expect(container.querySelector(".sf-article strong")).not.toBeNull();
-    const external = article.querySelector('a[href^="https://"]');
-    if (!external) {
-      throw new Error("Missing external link");
-    }
-    expect(article.querySelector('a[href="/cs/blog"]')).not.toBeNull();
+    const page = await runtime.renderPage(<ArticlePage params={params} />);
+    const screen = within(within(page.screen.getByRole("main")).getByRole("article"));
+    expect(screen.getByRole("heading", { level: 1, name: outdoor.title })).toBeTruthy();
+    expect(screen.getByText("Jak vybrat šroub, který venku vydrží.")).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 2, name: "Materiály" })).toBeTruthy();
+    expect(screen.getByText("nerez A4", { selector: "strong" })).toBeTruthy();
+    const external = screen.getByRole("link", { name: "webu AKROS" });
+    expect(screen.getByRole("link", { name: /Zpět na blog/u }).getAttribute("href")).toBe(
+      "/cs/blog",
+    );
     expect(external.getAttribute("href")).toBe("https://www.akros.cz/");
     expect(external.getAttribute("rel")).toBe("noopener noreferrer");
     const metadata = await runtime.request.run(async () => await generateMetadata({ params }));
     expect(metadata).toMatchObject({
       alternates: { canonical: "https://shop.test/cs/blog/venkovni-srouby" },
+      title: "Šrouby pro venkovní použití | AKROS",
     });
   });
 
@@ -331,14 +320,10 @@ const renderBlocks = async (...blocks: readonly object[]) => {
     }),
   ];
   const Page = runtime.articlePage.default;
-  const { container } = await runtime.renderPage(
+  const { screen } = await runtime.renderPage(
     <Page params={Promise.resolve({ slug: "venkovni-srouby" })} />,
   );
-  const article = container.querySelector(".sf-article");
-  if (!article) {
-    throw new Error("Article unavailable");
-  }
-  return article;
+  return within(screen.getByRole("main")).getByRole("article");
 };
 
 it("keeps emphasis, escaped text and refused link wording in the lead, and heading levels in order", async () => {
@@ -352,8 +337,9 @@ it("keeps emphasis, escaped text and refused link wording in the lead, and headi
     },
     ...[2, 3, 4].map((level) => ({ level, text: `Nadpis ${level}`, type: "heading" })),
   );
-  expect(article.querySelector(".sf-article__perex em")).not.toBeNull();
-  expect(article.querySelector(".sf-article__perex :is(a,script)")).toBeNull();
+  expect(article.querySelector("em")?.textContent).toBe("<script>");
+  expect(article.textContent).toContain("odkaz");
+  expect(within(article).queryByRole("link", { name: "odkaz" })).toBeNull();
   expect([...article.querySelectorAll("h2,h3,h4")].map((node) => node.tagName)).toEqual([
     "H2",
     "H3",
@@ -361,41 +347,41 @@ it("keeps emphasis, escaped text and refused link wording in the lead, and headi
   ]);
 });
 
-it("renders procedure steps as an ordered list", async () => {
-  const article = await renderBlocks({
-    steps: [{ spans: words("Vrtat") }, { spans: words("Upevnit") }],
-    type: "procedure",
-  });
-  expect(article.querySelectorAll("ol li")).toHaveLength(2);
-});
-
-it("keeps the sparse comparison table rectangular", async () => {
-  const article = await renderBlocks({
-    caption: words("Rozměry"),
-    columns: [
-      { header: "A", key: "a", subjects: [] },
-      { header: "B", key: "b", subjects: [], unit: "mm" },
-    ],
-    rows: [
-      { cells: { b: words("25") }, label: "Délka", rowId: "length", subjects: [], unit: "mm" },
-    ],
-    type: "comparisonTable",
-  });
-  expect(article.querySelector("caption")).not.toBeNull();
-  expect(article.querySelectorAll("tbody tr > *")).toHaveLength(3);
-  expect(
-    article.querySelector("tbody tr > th[scope=row] + td:empty + td:not(:empty)"),
-  ).not.toBeNull();
-});
-
-it("groups the FAQ in a section", async () => {
-  const article = await renderBlocks({
-    answer: words("Opatrně."),
-    otherPhrasings: ["Jak na to?"],
-    question: "Jak?",
-    type: "questionAnswer",
-  });
-  expect(article.querySelector("section > h3 + p + p")).not.toBeNull();
+it("keeps instructions in order, sparse measurements aligned, and the FAQ readable", async () => {
+  const article = await renderBlocks(
+    {
+      steps: [{ spans: words("Vrtat") }, { spans: words("Upevnit") }],
+      type: "procedure",
+    },
+    {
+      caption: words("Rozměry"),
+      columns: [
+        { header: "A", key: "a", subjects: [] },
+        { header: "B", key: "b", subjects: [], unit: "mm" },
+      ],
+      rows: [
+        { cells: { b: words("25") }, label: "Délka", rowId: "length", subjects: [], unit: "mm" },
+      ],
+      type: "comparisonTable",
+    },
+    {
+      answer: words("Opatrně."),
+      otherPhrasings: ["Jak na to?"],
+      question: "Jak?",
+      type: "questionAnswer",
+    },
+  );
+  const body = within(article);
+  expect([...article.querySelectorAll("ol li")].map((step) => step.textContent)).toEqual([
+    "Vrtat",
+    "Upevnit",
+  ]);
+  const table = within(body.getByRole("table", { name: "Rozměry" }));
+  expect(table.getByRole("rowheader", { name: "Délka (mm)" })).toBeTruthy();
+  expect(table.getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["", "25"]);
+  expect(body.getByRole("heading", { level: 3, name: "Jak?" })).toBeTruthy();
+  expect(body.getByText("Jak na to?")).toBeTruthy();
+  expect(body.getByText("Opatrně.")).toBeTruthy();
 });
 
 it("retains test context and links the allowed source", async () => {
@@ -413,7 +399,13 @@ it("retains test context and links the allowed source", async () => {
     testedOn: "2026-01-02",
     type: "testResult",
   });
-  expect(article.querySelector("aside a")?.getAttribute("href")).toBe("https://www.akros.cz/");
+  const result = within(article);
+  expect(result.getByText("Metoda: Tah")).toBeTruthy();
+  expect(result.getByText("Podmínky: Sucho")).toBeTruthy();
+  expect(result.getByText("Vyhovuje")).toBeTruthy();
+  expect(result.getByRole("link", { name: "Protokol" }).getAttribute("href")).toBe(
+    "https://www.akros.cz/",
+  );
 });
 
 it("renders governed images in the list, detail, social preview and body", async () => {
@@ -425,10 +417,8 @@ it("renders governed images in the list, detail, social preview and body", async
   const params = Promise.resolve({ slug: "venkovni-srouby" });
   const list = await runtime.renderPage(<Blog searchParams={Promise.resolve({})} />);
   const detail = await runtime.renderPage(<Page params={params} />);
-  expect(list.container.querySelector(".sf-blog-card img")?.getAttribute("src")).toBe(
-    coverImage.path,
-  );
-  expect(detail.container.querySelector(".sf-article img")?.getAttribute("src")).toBe(
+  expect(list.screen.getByRole("img", { name: "Kryt" }).getAttribute("src")).toBe(coverImage.path);
+  expect(detail.screen.getByRole("img", { name: "Kryt" }).getAttribute("src")).toBe(
     coverImage.path,
   );
   const metadata = await runtime.request.run(async () => await generateMetadata({ params }));
@@ -455,8 +445,12 @@ it("renders a caption without treating an asset identity as a file grant", async
     transcript: words("Přepis"),
     type: "mediaPlacement",
   });
-  expect(article.querySelector("figcaption")).not.toBeNull();
-  expect(article.querySelector("figure img")).toBeNull();
+  const media = within(within(article).getByRole("figure"));
+  expect(media.getByText("Obrázek 1", { selector: "figcaption" })).toBeTruthy();
+  expect(media.getByText("Médium není dostupné. Šroub")).toBeTruthy();
+  expect(media.getByText("Detail")).toBeTruthy();
+  expect(media.getByText("Přepis")).toBeTruthy();
+  expect(media.queryByRole("img")).toBeNull();
 });
 
 it("expands the public reference and explains an unavailable slot", async () => {
@@ -478,7 +472,10 @@ it("expands the public reference and explains an unavailable slot", async () => 
     },
     { ...ref, content: { reason: "WITHDRAWN", status: "UNAVAILABLE" } },
   );
-  expect(article.querySelector("section")).not.toBeNull();
+  const body = within(article);
+  expect(body.getByRole("heading", { name: "Montáž" })).toBeTruthy();
+  expect(body.getByText("Utáhnout")).toBeTruthy();
+  expect(body.getByText("Tato část článku není dostupná.")).toBeTruthy();
 });
 
 it("places a published category reference only in the current company's live tree", async () => {
@@ -514,7 +511,12 @@ it("places a published category reference only in the current company's live tre
       ],
       type: "paragraph",
     });
-    expect(article.querySelector('a[href="/cs/kategorie/din-933"]')).not.toBeNull();
+    const body = within(article);
+    expect(body.getByRole("link", { name: "Šrouby" }).getAttribute("href")).toBe(
+      "/cs/kategorie/din-933",
+    );
+    expect(article.textContent).toContain("Jiná firma");
+    expect(body.queryByRole("link", { name: "Jiná firma" })).toBeNull();
   } finally {
     tree.mockRestore();
   }

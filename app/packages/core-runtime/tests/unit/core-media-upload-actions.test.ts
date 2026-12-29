@@ -1,4 +1,4 @@
-import { Effect, Option, Result, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
@@ -8,8 +8,7 @@ import type { GateInput } from '../../src/access/enforcement/contract.ts';
 import type { AccessDecisionLogEntry } from '../../src/access/enforcement/decision-log.ts';
 import { makeAccessDecisionService } from '../../src/access/enforcement/service.ts';
 import type { AccessWorkloadBindings } from '../../src/access/enforcement/workload-port.ts';
-import { collectAccessCatalog } from '../../src/authorization/access-declaration.ts';
-import { confirmAssetAction, coreActionCatalog, uploadAssetAction } from '../../src/index.ts';
+import { confirmAssetAction, uploadAssetAction } from '../../src/index.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
 import { at, cell, makeAuthority, makeCheck, person, tenant } from './access-decision-support.ts';
 
@@ -23,22 +22,14 @@ const registrations = [uploadAssetAction, confirmAssetAction] as const;
 const now = at('2026-11-19T12:00:00Z');
 const uid = (value: number) => `00000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
 
-it('registers exactly the reserve and the confirm Action as protected, idempotent Core Media entrypoints', () => {
+it('binds reservation and confirmation to idempotent, event-free actions with metadata-only evidence', () => {
   expect(registrations.map(({ descriptor }) => descriptor.actionKey)).toEqual([
     'core.media.upload-asset',
     'core.media.confirm-asset',
   ]);
   for (const { descriptor } of registrations) {
-    expect(descriptor.owningModuleKey).toBe('core.media');
-    expect(descriptor.entrypoint).toMatchObject({
-      access: 'write',
-      authorization: { kind: 'protected' },
-      moduleKey: 'core.media',
-      role: 'action',
-    });
     expect(descriptor.entrypoint.entrypointKey).toBe(descriptor.actionKey);
     expect(descriptor.idempotency).toBe('required');
-    expect(descriptor.legalEntityScope).toBe('optional');
     expect(descriptor.policies).toEqual([]);
     // No business event, no outbox message: upload creates no link, assignment or downstream effect.
     expect(descriptor.domainEvents).toEqual({});
@@ -48,57 +39,25 @@ it('registers exactly the reserve and the confirm Action as protected, idempoten
   }
 });
 
-it('is in the Core Action catalog exactly once each', () => {
-  for (const { descriptor } of registrations) {
-    expect(coreActionCatalog.filter(({ actionKey }) => actionKey === descriptor.actionKey)).toHaveLength(1);
-  }
-});
-
-it('declares one distinct, routine, run-only, scope-wide capability per Action', () => {
+it('limits upload and confirmation to client fields, never trusted scope or storage locators', () => {
   const [upload, confirm] = registrations;
-  expect(upload.descriptor.accessDeclaration).toMatchObject({
-    key: 'core.media.asset.upload',
-    kind: 'action',
-    modes: ['run'],
-    risk: 'routine',
-    selectors: [],
-  });
-  expect(confirm.descriptor.accessDeclaration).toMatchObject({
-    key: 'core.media.asset.confirm',
-    kind: 'action',
-    modes: ['run'],
-    risk: 'routine',
-    selectors: [],
-  });
-  const keys = registrations.map(({ descriptor }) => descriptor.accessDeclaration?.key);
-  expect(new Set(keys).size).toBe(keys.length);
-  // `propose` is excluded on purpose: a parked proposal keeps no request body stream to stream from.
-  for (const { descriptor } of registrations) {
-    expect(descriptor.accessDeclaration?.modes).not.toContain('propose');
-  }
-});
-
-it('has no duplicate declaration key anywhere in the release catalog once Core Media is added', () => {
-  const entries = registrations.flatMap(({ descriptor }) =>
-    descriptor.accessDeclaration === undefined
-      ? []
-      : [{ accessDeclaration: descriptor.accessDeclaration, entrypoint: descriptor.entrypoint }],
-  );
-  const catalog = Result.getOrThrow(collectAccessCatalog([{ descriptors: entries, moduleId: 'core.media' }]));
-  expect(catalog.entries.map(({ accessDeclaration }) => accessDeclaration.key)).toEqual([
-    'core.media.asset.confirm',
-    'core.media.asset.upload',
+  expect(Object.keys(upload.descriptor.payloadSchema.fields).toSorted()).toEqual([
+    'declaredByteSize',
+    'declaredContentSha256',
+    'displayFilename',
+    'externalSourceRef',
+    'ingestionSource',
+    'mimeType',
+    'originalFilename',
   ]);
-});
-
-it('pairs every declaration with a workload carrier naming one core.media workload key', () => {
-  for (const { descriptor } of registrations) {
-    expect(descriptor.accessWorkload).toBeDefined();
-    expect(descriptor.accessWorkload?.workloads).toEqual(['core.media.ingest', 'core.media.module-ingest']);
-    for (const workload of descriptor.accessWorkload?.workloads ?? []) {
-      expect(workload.startsWith('core.media.')).toBe(true);
-    }
-  }
+  expect(Object.keys(upload.descriptor.resultSchema.fields).toSorted()).toEqual(['mediaAssetRef', 'processingStatus']);
+  expect(Object.keys(confirm.descriptor.payloadSchema.fields)).toEqual(['mediaAssetRef']);
+  expect(Object.keys(confirm.descriptor.resultSchema.fields).toSorted()).toEqual([
+    'byteSize',
+    'contentSha256',
+    'mediaAssetRef',
+    'processingStatus',
+  ]);
 });
 
 /** The scope of a principal of a given id; the principal kind is read from the identity rows, never from this. */

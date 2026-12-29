@@ -6,6 +6,7 @@ import { expect, it } from 'effect-rstest';
 import {
   ActionMandateDispatcher,
   makeOwnerActionApprovalsLive,
+  OwnerActionApprovalError,
   OwnerActionApprovals,
 } from '@app/core-runtime/access/approvals/owner-runtime';
 import { OwnerActionApprovalRequestSchema } from '@app/core-runtime/access/approvals/owner-api';
@@ -68,6 +69,8 @@ const build = Effect.gen(function* publicNativeComposition() {
     ),
   );
   const context = yield* Layer.build(provider);
+  // Both services must be available before admission, without a lease or scope lookup.
+  expect(Context.get(context, ActionMandateDispatcher)).toBeDefined();
   const request = yield* Schema.decodeUnknownEffect(OwnerActionApprovalRequestSchema)({
     compositionRevision: 'a'.repeat(64),
     expectedCommandDigest: CommandDigestSchema.make('b'.repeat(64)),
@@ -78,7 +81,6 @@ const build = Effect.gen(function* publicNativeComposition() {
   });
   return {
     approvals: Context.get(context, OwnerActionApprovals),
-    dispatcher: Context.get(context, ActionMandateDispatcher),
     request,
     scopeResolutions: () => scopeResolutions,
     statements: () => statements,
@@ -86,108 +88,46 @@ const build = Effect.gen(function* publicNativeComposition() {
 });
 
 it.effect(
-  'the public owner provider builds both real native services without resolving an executable or acquiring SQL',
+  'inspection and approval reject unredeemed principals and foreign releases before scope resolution or SQL',
   () =>
-    Effect.gen(function* actualComposition() {
-      const fixture = yield* build;
-      expect(fixture.dispatcher.prepare).toBeTypeOf('function');
-      expect(fixture.dispatcher.authorizeExecution).toBeTypeOf('function');
-      expect(fixture.dispatcher.prepareProposal).toBeTypeOf('function');
-      expect(fixture.dispatcher.claim).toBeTypeOf('function');
-      expect(fixture.approvals.approve).toBeTypeOf('function');
-      expect(fixture.approvals.inspect).toBeTypeOf('function');
-      expect(fixture.statements()).toBe(0);
-      expect(fixture.scopeResolutions()).toBe(0);
-    }),
-);
-
-it.effect('the public inspection service keeps the original gateway and receiving-owner checks before SQL', () =>
-  Effect.gen(function* noInspectionBypass() {
-    const fixture = yield* build;
-    const sealed = trustVerifiedGatewayPrincipalContext(principal, fixture.request.compositionRevision);
-    for (const candidate of [principal, { ...sealed }]) {
-      expect(
-        yield* fixture.approvals
-          .inspect({
-            principal: candidate,
-            request: fixture.request,
-            requestHeaders: { 'x-correlation-id': 'public-owner-inspection' },
-          })
-          .pipe(Effect.result),
-      ).toMatchObject({ failure: { _tag: 'OwnerActionApprovalError', code: 'authentication_required' } });
-    }
-    expect(
-      yield* fixture.approvals
-        .inspect({
-          principal: sealed,
-          request: {
-            ...fixture.request,
-            expectedOwner: { ...fixture.request.expectedOwner, moduleKey: ModuleKeySchema.make('demo.other') },
+    Effect.gen(function* preAdmissionRefusals() {
+      const { approvals, request, scopeResolutions, statements } = yield* build;
+      const sealed = trustVerifiedGatewayPrincipalContext(principal, request.compositionRevision);
+      const { expectedOwner } = request;
+      for (const [candidate, command, code] of [
+        [principal, request, 'authentication_required'],
+        [{ ...sealed }, request, 'authentication_required'],
+        [sealed, { ...request, compositionRevision: 'c'.repeat(64) }, 'authentication_required'],
+        [
+          sealed,
+          { ...request, expectedOwner: { ...expectedOwner, moduleKey: ModuleKeySchema.make('demo.other') } },
+          'approval_refused',
+        ],
+        [
+          sealed,
+          {
+            ...request,
+            expectedOwner: {
+              ...expectedOwner,
+              deployment: { ...expectedOwner.deployment, buildMarker: 'other-release' },
+            },
           },
-          requestHeaders: { 'x-correlation-id': 'public-owner-inspection' },
-        })
-        .pipe(Effect.result),
-    ).toMatchObject({ failure: { _tag: 'OwnerActionApprovalError', code: 'approval_refused' } });
-    expect(fixture.statements()).toBe(0);
-    expect(fixture.scopeResolutions()).toBe(0);
-  }),
-);
-
-it.effect(
-  'a decoded or copied principal cannot call the public native approval service without gateway redemption provenance',
-  () =>
-    Effect.gen(function* noSyntheticPrincipal() {
-      const fixture = yield* build;
-      const sealed = trustVerifiedGatewayPrincipalContext(principal, fixture.request.compositionRevision);
-      for (const candidate of [principal, { ...sealed }]) {
-        expect(
-          yield* fixture.approvals
-            .approve({
-              principal: candidate,
-              request: fixture.request,
-              requestHeaders: { 'x-correlation-id': 'public-owner-runtime' },
-            })
-            .pipe(Effect.result),
-        ).toMatchObject({
-          failure: { _tag: 'OwnerActionApprovalError', code: 'authentication_required' },
-        });
+          'approval_refused',
+        ],
+      ] as const) {
+        const input = {
+          principal: candidate,
+          request: command,
+          requestHeaders: { 'x-correlation-id': 'public-owner-runtime' },
+        };
+        const inspection = yield* Effect.flip(approvals.inspect(input));
+        const approval = yield* Effect.flip(approvals.approve(input));
+        for (const refusal of [inspection, approval]) {
+          expect(Schema.is(OwnerActionApprovalError)(refusal)).toBe(true);
+          expect(refusal.code).toBe(code);
+        }
       }
-      expect(fixture.statements()).toBe(0);
-      expect(fixture.scopeResolutions()).toBe(0);
-    }),
-);
-
-it.effect(
-  'the real provider refuses a changed expected owner or composition before its scope/authority/SQL ports',
-  () =>
-    Effect.gen(function* exactReceivingOwner() {
-      const fixture = yield* build;
-      const sealed = trustVerifiedGatewayPrincipalContext(principal, fixture.request.compositionRevision);
-      for (const changed of [
-        {
-          ...fixture.request,
-          expectedOwner: { ...fixture.request.expectedOwner, moduleKey: ModuleKeySchema.make('demo.other') },
-        },
-        {
-          ...fixture.request,
-          expectedOwner: {
-            ...fixture.request.expectedOwner,
-            deployment: { ...fixture.request.expectedOwner.deployment, buildMarker: 'other-release' },
-          },
-        },
-        { ...fixture.request, compositionRevision: 'c'.repeat(64) },
-      ]) {
-        expect(
-          yield* fixture.approvals
-            .approve({
-              principal: sealed,
-              request: changed,
-              requestHeaders: { 'x-correlation-id': 'public-owner-runtime' },
-            })
-            .pipe(Effect.result),
-        ).toHaveProperty('failure');
-      }
-      expect(fixture.statements()).toBe(0);
-      expect(fixture.scopeResolutions()).toBe(0);
+      expect(statements()).toBe(0);
+      expect(scopeResolutions()).toBe(0);
     }),
 );

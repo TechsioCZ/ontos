@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
-import { Option, Schema } from "effect";
+import { Option } from "effect";
+import type { Schema } from "effect";
 import { nextRequest } from "../support/next-request";
 import { serveHttp } from "../support/http";
 import { stubStorefrontClient } from "../support/owner-relay";
@@ -14,8 +15,7 @@ const requestId = "33333333-3333-4333-8333-333333333333";
 const consentId = "consent-aaaa";
 const cookie = "staff.session=private; commerce-portal.session_token=customer";
 const routePath = "/api/ontos/account/consents";
-const jsonObject = (text: string): Schema.JsonObject =>
-  Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(text);
+const giveCommand = { consentId, expectedRevision: 0, noticeId, requestId, state: "GIVEN" };
 const consent = {
   channel: "EMAIL",
   consentId,
@@ -27,58 +27,21 @@ const consent = {
 
 describe("retail consent model", () => {
   it("accepts a give with a notice and a withdrawal without one", () => {
-    expect(
-      retailConsentChangeInput({
-        consentId,
-        expectedRevision: 0,
-        noticeId,
-        requestId,
-        state: "GIVEN",
-      }),
-    ).toEqual({
-      consentId,
-      expectedRevision: 0,
-      noticeId,
-      requestId,
-      state: "GIVEN",
-    });
-    expect(
-      retailConsentChangeInput({
-        consentId,
-        expectedRevision: 1,
-        requestId,
-        state: "WITHDRAWN",
-        unused: "dropped",
-      }),
-    ).toEqual({
-      consentId,
-      expectedRevision: 1,
-      requestId,
-      state: "WITHDRAWN",
-    });
+    expect(retailConsentChangeInput({ ...giveCommand, profileId })).toEqual(giveCommand);
+    const withdraw = { consentId, expectedRevision: 1, requestId, state: "WITHDRAWN" };
+    expect(retailConsentChangeInput({ ...withdraw, unused: "dropped" })).toEqual(withdraw);
   });
 
   it("rejects malformed changes and consents", () => {
-    for (const malformed of [
-      "{}",
-      JSON.stringify({ consentId, expectedRevision: 0, requestId, state: "GIVEN" }),
-      JSON.stringify({ consentId, expectedRevision: -1, noticeId, requestId, state: "GIVEN" }),
-      JSON.stringify({
-        consentId,
-        expectedRevision: 0,
-        noticeId,
-        requestId: "invalid",
-        state: "GIVEN",
-      }),
-      JSON.stringify({
-        consentId,
-        expectedRevision: 0,
-        noticeId: "invalid",
-        requestId,
-        state: "GIVEN",
-      }),
-    ]) {
-      expect(retailConsentChangeInput(jsonObject(malformed))).toBeNull();
+    const invalid: Schema.JsonObject[] = [
+      {},
+      { consentId, expectedRevision: 0, requestId, state: "GIVEN" },
+      { ...giveCommand, expectedRevision: -1 },
+      { ...giveCommand, requestId: "invalid" },
+      { ...giveCommand, noticeId: "invalid" },
+    ];
+    for (const change of invalid) {
+      expect(retailConsentChangeInput(change)).toBeNull();
     }
     expect(Option.getOrNull(decodeRetailConsents({ consents: [consent] }))).toEqual({
       consents: [consent],
@@ -169,18 +132,13 @@ describe("retail consent BFF", () => {
     for (const [name, value] of Object.entries(options.headers ?? {})) {
       headers.set(name, value);
     }
-    const serialized = options.body === undefined ? undefined : JSON.stringify(options.body);
-    const init = (): RequestInit => {
-      const request: RequestInit = { headers: new Headers(headers), method };
-      if (serialized !== undefined) {
-        request.body = serialized;
-      }
-      return request;
-    };
-    const context = nextRequest(url, init());
+    const init: RequestInit = { headers, method };
+    if (options.body !== undefined) {
+      init.body = JSON.stringify(options.body);
+    }
+    const context = nextRequest(url, init);
     try {
-      const request = new Request(url, init());
-      return await context.run(() => (method === "POST" ? POST(request) : GET(request)));
+      return await context.run(() => (method === "POST" ? POST : GET)(context.request));
     } finally {
       await context.close();
     }
@@ -203,13 +161,7 @@ describe("retail consent BFF", () => {
 
   it("gives and withdraws a consent with revision, notice and idempotency", async () => {
     const give = await send("POST", {
-      body: {
-        consentId,
-        expectedRevision: 0,
-        noticeId,
-        requestId,
-        state: "GIVEN",
-      },
+      body: giveCommand,
     });
     expect(give.status).toBe(200);
     expect(await give.json()).toEqual({ outcome: "SAVED" });
@@ -238,13 +190,7 @@ describe("retail consent BFF", () => {
 
   it("rejects foreign origins and malformed changes before the owner", async () => {
     const foreign = await send("POST", {
-      body: {
-        consentId,
-        expectedRevision: 0,
-        noticeId,
-        requestId,
-        state: "GIVEN",
-      },
+      body: giveCommand,
       headers: { origin: "https://other.example" },
     });
     expect(foreign.status).toBe(403);
@@ -255,23 +201,17 @@ describe("retail consent BFF", () => {
     expect(calls.filter(({ call }) => call.method === "PUT")).toHaveLength(0);
   });
 
-  const mapsRefusal = (status: 404 | 412 | 422, expected: 409 | 422) => async () => {
+  it.each([
+    [412, 409],
+    [404, 409],
+    [422, 422],
+  ] as const)("maps consent refusal %i to account status %i", async (status, expected) => {
     ownerAnswer = (call) =>
       call.method === "PUT" ? Response.json({ code: "CONSENT_STALE" }, { status }) : null;
     const response = await send("POST", {
-      body: {
-        consentId,
-        expectedRevision: 0,
-        noticeId,
-        requestId,
-        state: "GIVEN",
-      },
+      body: giveCommand,
     });
     expect(response.status).toBe(expected);
     expect(await response.json()).toEqual({ message: expect.any(String) });
-  };
-
-  it("maps the stale consent refusal to the account conflict message", mapsRefusal(412, 409));
-  it("maps the missing consent refusal to the account conflict message", mapsRefusal(404, 409));
-  it("maps the invalid consent refusal to the account validation message", mapsRefusal(422, 422));
+  });
 });

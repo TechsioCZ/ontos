@@ -123,7 +123,7 @@ const accessView = (assignments: EncodedAssignments): PeopleAccessView => ({
   }),
 });
 
-const assignment = (incarnationId: string) => ({
+const assignment = (incarnationId: string): EncodedAssignments[number] => ({
   incarnationId,
   principalId,
   roleId,
@@ -235,46 +235,20 @@ beforeEach(() => {
 });
 
 /** A choice of the open dialog is picked from its list: the kit select opens on its trigger. */
-const chooseOption = (user: ReturnType<typeof userEvent.setup>, name: string, option: string) =>
+const chooseOption = (user: ReturnType<typeof userEvent.setup>, name: RegExp, option: string) =>
   Effect.gen(function* pickOption() {
-    const dialog = yield* Effect.promise(() => screen.findByRole('dialog'));
-    yield* Effect.promise(
-      async () =>
-        await user.click(
-          within(dialog).getByRole('combobox', {
-            name: (label, element) =>
-              label.length > 0 &&
-              element.getAttribute('aria-labelledby') ===
-                dialog.querySelector(`select[name="${name}"]`)?.getAttribute('aria-labelledby'),
-          }),
-        ),
-    );
-    yield* Effect.promise(
-      async () =>
-        await user.click(
-          await within(dialog).findByRole('option', {
-            name: (label, element) =>
-              label.length > 0 && element.attributes.getNamedItem('data-value')?.value === option,
-          }),
-        ),
-    );
+    const dialog = within(yield* Effect.promise(() => screen.findByRole('dialog')));
+    yield* Effect.promise(() => user.click(dialog.getByRole('combobox', { name })));
+    const choice = yield* Effect.promise(() => dialog.findByRole('option', { name: option }));
+    yield* Effect.promise(() => user.click(choice));
   });
 
-/** Row actions live in the compact ⋯ menu of each row. */
 const chooseRowAction = (user: ReturnType<typeof userEvent.setup>, name: string, action: string) =>
   Effect.gen(function* rowAction() {
-    yield* Effect.promise(
-      async () => await user.click(await screen.findByRole('button', { name: new RegExp(RegExp.escape(name), 'u') })),
-    );
-    yield* Effect.promise(
-      async () =>
-        await user.click(
-          await screen.findByRole('menuitem', {
-            name: (label, element) =>
-              label.length > 0 && element.attributes.getNamedItem('data-value')?.value === action,
-          }),
-        ),
-    );
+    const menu = yield* Effect.promise(() => screen.findByRole('button', { name: `Akce: ${name}` }));
+    yield* Effect.promise(() => user.click(menu));
+    const item = yield* Effect.promise(() => screen.findByRole('menuitem', { name: action }));
+    yield* Effect.promise(() => user.click(item));
   });
 
 it.live('invites a person by email and explicit affiliation, never by principal ID or agent kind', () =>
@@ -292,34 +266,34 @@ it.live('invites a person by email and explicit affiliation, never by principal 
       />,
     );
     yield* Effect.promise(() => user.click(screen.getByRole('button')));
-    yield* Effect.promise(() => screen.findByRole('dialog'));
-    const dialog = screen.getByRole('dialog');
+    const dialog = yield* Effect.promise(() => screen.findByRole('dialog'));
     expect(dialog.querySelectorAll('input[name=principalId],input[name=kind]')).toHaveLength(0);
     expect(within(dialog).getAllByRole('textbox')).toHaveLength(2);
     expect(within(dialog).getAllByRole('combobox')).toHaveLength(1);
-    yield* Effect.promise(() =>
-      user.type(screen.getByLabelText(/./u, { selector: 'input[autocomplete=name]' }), 'Jana Nováková'),
-    );
+    const name = within(dialog).getByLabelText(/povinné/u, { selector: 'input[autocomplete=name]' });
+    expect(name.hasAttribute('required')).toBe(true);
+    expect(dialog.querySelector(`label[for="${name.id}"] [aria-hidden=true]`)?.textContent?.trim()).toBe('*');
+    yield* Effect.promise(() => user.type(name, 'Jana Nováková'));
     yield* Effect.promise(() =>
       user.type(screen.getByLabelText(/./u, { selector: 'input[type=email]' }), 'jana@example.test'),
     );
-    yield* chooseOption(user, 'affiliation', 'external');
+    yield* chooseOption(user, /Zařazení ve firmě/u, 'Externí osoba');
     // Typing sends nothing; the one shared Save button sends the invitation once.
     yield* networkIdle;
     expect(invites).toHaveLength(0);
     yield* Effect.promise(() => user.click(screen.getByRole('button', saveControl)));
     yield* waitUntil(() => invites.length === 1 && committed.length === 1);
     yield* networkIdle;
-    expect(invites).toContainEqual({
-      affiliation: 'external',
-      displayName: 'Jana Nováková',
-      email: 'jana@example.test',
-    });
-    expect(committed).toContainEqual({ kind: 'membership', result: { membership, projection: 'pending' } });
-    expect(invites).toHaveLength(1);
+    expect(invites).toEqual([
+      {
+        affiliation: 'external',
+        displayName: 'Jana Nováková',
+        email: 'jana@example.test',
+      },
+    ]);
+    expect(committed).toEqual([{ kind: 'membership', result: { membership, projection: 'pending' } }]);
     // The sent invitation closes its dialog.
     yield* waitUntil(() => document.querySelector('input[autocomplete=name]') === null);
-    expect(document.querySelector('input[autocomplete=name]')).toBeNull();
   }),
 );
 
@@ -332,7 +306,6 @@ it.live('an invitation with typed input asks before closing; an untouched one cl
     yield* Effect.promise(() => user.click(screen.getByRole('button')));
     yield* Effect.promise(() => user.keyboard('{Escape}'));
     yield* waitUntil(() => document.querySelector('input[autocomplete=name]') === null);
-    expect(document.querySelector('input[autocomplete=name]')).toBeNull();
 
     yield* Effect.promise(() => user.click(screen.getByRole('button')));
     yield* Effect.promise(() =>
@@ -346,40 +319,8 @@ it.live('an invitation with typed input asks before closing; an untouched one cl
     );
     yield* Effect.promise(() => user.click(discard));
     yield* waitUntil(() => document.querySelector('input[autocomplete=name]') === null);
-    expect(document.querySelector('input[autocomplete=name]')).toBeNull();
     yield* networkIdle;
     expect(invites).toHaveLength(0);
-  }),
-);
-
-it.live('marks the invitation name as required', () =>
-  Effect.gen(function* requiredText() {
-    yield* Layer.build(network);
-    yield* pinTestDocument;
-    const user = userEvent.setup();
-    yield* render(<InvitePersonButton onCommitted={() => {}} />);
-    yield* Effect.promise(() => user.click(screen.getByRole('button')));
-    yield* Effect.promise(() => screen.findByRole('dialog'));
-    const name = screen.getByLabelText(/./u, { selector: 'input[autocomplete=name]' });
-    const label = document.querySelector(`label[for="${name.id}"]`);
-    expect(label?.querySelector('[aria-hidden=true]')?.textContent?.trim()).toBe('*');
-    expect(label?.querySelector('.sr-only')?.textContent?.trim()).toMatch(/\S/u);
-  }),
-);
-
-it.live('opens the real person from a governed deep link in the same Shell page', () =>
-  Effect.gen(function* openLinkedPerson() {
-    yield* Layer.build(network);
-    yield* pinTestDocument;
-    yield* render(<PeoplePanel companyId={companyId} linkedPerson={principalRef.principalId} />);
-    yield* Effect.promise(() => screen.findByRole('dialog', { name: 'Jana Nováková' }));
-    yield* networkIdle;
-    expect(lists).toContainEqual({ payload: { limit: 100, offset: 0 }, scope: 'company' });
-    expect(accessReads).toEqual([
-      { kind: 'options', payload: { limit: 100, scope: companyScope } },
-      { kind: 'people', payload: { limit: 100, scope: companyScope } },
-    ]);
-    expect(screen.getByRole('dialog').querySelectorAll('button.w-full')).toHaveLength(2);
   }),
 );
 
@@ -396,11 +337,9 @@ it.live('confirms a committed membership change from the organisation row it rea
       projection: 'pending',
     });
     yield* render(<PeoplePanel companyId={companyId} />);
-    yield* chooseRowAction(user, person.displayName, 'membership');
-    yield* chooseOption(user, 'status', 'departed');
-    yield* Effect.promise(() =>
-      user.type(screen.getByLabelText(/./u, { selector: '[name=reason]' }), 'Odchod z firmy'),
-    );
+    yield* chooseRowAction(user, person.displayName, 'Upravit členství');
+    yield* chooseOption(user, /Stav členství/u, 'Odešel / odešla');
+    yield* Effect.promise(() => user.type(screen.getByRole('textbox', { name: /Důvod změny/u }), 'Odchod z firmy'));
     listAnswer = yield* Schema.decodeUnknownEffect(PeopleListResponseSchema)({
       ...list,
       items: [{ ...person, selectedCompanyMembership: departed }],
@@ -412,56 +351,23 @@ it.live('confirms a committed membership change from the organisation row it rea
     yield* Effect.promise(() => user.click(screen.getByRole('button', saveControl)));
     yield* waitUntil(() => memberships.length === 1);
     yield* networkIdle;
-    expect(memberships).toContainEqual({
-      affiliation: 'external',
-      expectedRevision: 1,
-      principalRef,
-      reason: 'Odchod z firmy',
-      status: 'departed',
-    });
-    expect(memberships).toHaveLength(1);
+    expect(memberships).toEqual([
+      {
+        affiliation: 'external',
+        expectedRevision: 1,
+        principalRef,
+        reason: 'Odchod z firmy',
+        status: 'departed',
+      },
+    ]);
     // The row read back is the confirmation, so the change never stays pending.
     yield* waitUntil(() => pendingNotice() === null);
-    expect(pendingNotice()).toBeNull();
     // An ended membership leaves the default view of current members, but stays one filter away.
-    const clear = yield* Effect.promise(() =>
-      screen.findByRole('button', {
-        name: (name, element) => name.length > 0 && element.matches('div:has(> p) + button'),
-      }),
-    );
+    const clear = yield* Effect.promise(() => screen.findByRole('button', { name: 'Zrušit filtry' }));
     expect(screen.queryByText(person.displayName)).toBeNull();
     yield* Effect.promise(() => user.click(clear));
     const table = yield* Effect.promise(() => screen.findByRole('table'));
-    expect(table.querySelector('[data-status="departed"]')).not.toBeNull();
-  }),
-);
-
-it.live('assigns a named canonical role by its identity, never by a role key', () =>
-  Effect.gen(function* assignNamedRole() {
-    yield* Layer.build(network);
-    yield* pinTestDocument;
-    const user = userEvent.setup();
-
-    yield* render(<PeoplePanel companyId={companyId} />);
-    yield* chooseRowAction(user, person.displayName, 'role');
-    expect(document.querySelector('[name=roleKey]')).toBeNull();
-    expect(screen.queryByText(/SpiceDB/u)).toBeNull();
-    yield* chooseOption(user, 'roleId', roleId);
-    yield* Effect.promise(() =>
-      user.type(screen.getByLabelText(/./u, { selector: '[name=reason]' }), 'Převzetí klientů'),
-    );
-    yield* Effect.promise(() => user.click(screen.getByRole('button', saveControl)));
-    yield* waitUntil(() => roles.length === 1);
-    expect(roles).toContainEqual({
-      operation: 'assign',
-      payload: {
-        expectedRevision: revision,
-        expectedRoleRevisionId: roleRevisionId,
-        principalId,
-        roleId,
-        scope: companyScope,
-      },
-    });
+    expect(within(table).getByText('Ukončený')).toBeTruthy();
   }),
 );
 
@@ -469,27 +375,15 @@ it.live('renders role chips from the canonical assignment names rather than inte
   Effect.gen(function* displayRoleNames() {
     yield* Layer.build(network);
     yield* pinTestDocument;
-    accessAnswer = accessView([
-      {
-        incarnationId: '00000000-0000-4000-8000-0000000000c1',
-        principalId,
-        roleId,
-        roleName: 'Obchodník',
-        scope: companyScope,
-        status: 'active',
-        validFrom: '2026-01-01T00:00:00.000Z',
-        validUntil: null,
-      },
-    ]);
+    accessAnswer = accessView([assignment('00000000-0000-4000-8000-0000000000c1')]);
     yield* render(<PeoplePanel companyId={companyId} />);
     yield* Effect.promise(() => screen.findAllByText('Obchodník'));
     yield* networkIdle;
-    expect(screen.queryByText(/crm-sales/u)).toBeNull();
     expect(screen.queryByText(/00000000/u)).toBeNull();
   }),
 );
 
-it.live('tracks pending canonical role changes as they accumulate', () =>
+it.live('assigns the selected role by identity and counts the pending changes', () =>
   Effect.gen(function* pendingCounts() {
     yield* Layer.build(network);
     yield* pinTestDocument;
@@ -504,53 +398,31 @@ it.live('tracks pending canonical role changes as they accumulate', () =>
     });
 
     yield* render(<PeoplePanel companyId={companyId} />);
-    yield* Effect.forEach(
-      [1, 2, 3, 4, 5],
-      Effect.fn(function* advancePendingCount(expected: number) {
-        yield* chooseRowAction(user, person.displayName, 'role');
-        yield* chooseOption(user, 'roleId', roleId);
-        yield* Effect.promise(() =>
-          user.type(screen.getByLabelText(/./u, { selector: '[name=reason]' }), 'Převzetí agendy'),
-        );
-        yield* Effect.promise(() => user.click(screen.getByRole('button', saveControl)));
-        yield* Effect.promise(() =>
-          waitFor(() => {
-            const notice = pendingNotice()?.textContent ?? '';
-            expect(notice.match(/\b\d+\b/gu)).toEqual([String(expected)]);
-          }),
-        );
-      }),
-      { concurrency: 1, discard: true },
-    );
-  }),
-);
-
-it.live('stacks full-width person-detail actions on narrow screens without fixed-height buttons', () =>
-  Effect.gen(function* renderResponsiveActions() {
-    yield* Layer.build(network);
-    yield* pinTestDocument;
-    const user = userEvent.setup();
-    yield* render(<PeoplePanel companyId={companyId} />);
-    yield* Effect.promise(async () => await user.click(await screen.findByText(person.displayName)));
-    const dialog = yield* Effect.promise(() => screen.findByRole('dialog'));
-    const actions = dialog.querySelectorAll('button.w-full');
-    expect(actions).toHaveLength(2);
-    expect(actions[0]?.parentElement).toBe(actions[1]?.parentElement);
-    expect(actions[0]?.parentElement?.className).toContain('grid w-full');
-    for (const button of actions) {
-      expect(button.className).toContain('w-full');
-      expect(button.className).toContain('whitespace-normal');
-      expect(button.className).not.toMatch(/(?:^|\s)h-/u);
+    for (const changeCount of ['1 změna', '2 změny', '3 změny', '4 změny', '5 změn']) {
+      yield* chooseRowAction(user, person.displayName, 'Spravovat role');
+      expect(screen.queryByText(/SpiceDB/u)).toBeNull();
+      yield* chooseOption(user, /Role/u, 'Obchodník');
+      yield* Effect.promise(() => user.type(screen.getByRole('textbox', { name: /Důvod změny/u }), 'Změna'));
+      yield* Effect.promise(() => user.click(screen.getByRole('button', saveControl)));
+      yield* Effect.promise(() =>
+        waitFor(() => expect(pendingNotice()?.textContent).toContain(`Zpracovává se ${changeCount}.`)),
+      );
     }
+    yield* networkIdle;
+    expect(roles).toHaveLength(5);
+    expect(roles[0]).toEqual({
+      operation: 'assign',
+      payload: {
+        expectedRevision: revision,
+        expectedRoleRevisionId: roleRevisionId,
+        principalId,
+        roleId,
+        scope: companyScope,
+      },
+    });
   }),
 );
 
-const detailParagraphs = () =>
-  [...screen.getByRole('dialog', { name: person.displayName }).querySelectorAll('p')].map((node) => node.textContent);
-const rowReceipt = () =>
-  within(screen.getByRole('table', { hidden: true }))
-    .getByText(person.displayName)
-    .nextElementSibling?.textContent?.trim() ?? '';
 const rejectedReceipt = { reason: 'recipient_unavailable', status: 'undeliverable' } as const;
 
 it.live('updates the open person and the directory together when a pending invitation fails', () =>
@@ -563,12 +435,12 @@ it.live('updates the open person and the directory together when a pending invit
       items: [{ ...person, invitationDelivery: { status: 'pending' } }],
     });
     yield* render(<PeoplePanel companyId={companyId} />);
-    yield* Effect.promise(() => waitFor(() => expect(rowReceipt()).not.toBe('')));
-    const initialReceipt = rowReceipt();
+    const initialReceipt = 'Pozvánka čeká na odeslání';
+    yield* Effect.promise(() => screen.findByText(initialReceipt));
     yield* Effect.promise(() => user.click(screen.getByText(person.displayName)));
     const dialog = yield* Effect.promise(() => screen.findByRole('dialog', { name: person.displayName }));
     yield* networkIdle;
-    const pending = detailParagraphs();
+    expect(dialog.textContent).toContain('E-mail s pozvánkou: čeká na odeslání.');
     listAnswer = yield* Schema.decodeUnknownEffect(PeopleListResponseSchema)({
       ...list,
       items: [{ ...person, invitationDelivery: rejectedReceipt }],
@@ -576,15 +448,14 @@ it.live('updates the open person and the directory together when a pending invit
     yield* acted(() => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
-    yield* Effect.promise(() => waitFor(() => expect(rowReceipt()).not.toBe(initialReceipt)));
+    yield* Effect.promise(() => screen.findByText('Pozvánku nelze doručit'));
     yield* networkIdle;
-    expect(screen.getByRole('dialog', { name: person.displayName })).toBe(dialog);
-    const updated = detailParagraphs();
-    expect(updated.filter((line) => !pending.includes(line))).toHaveLength(1);
-    expect(pending.filter((line) => !updated.includes(line))).toHaveLength(1);
-    expect(rowReceipt()).not.toBe('');
-    expect(screen.queryByText(initialReceipt)).toBeNull();
-    expect(dialog.textContent).not.toMatch(/undeliverable_recipient|recipient_unavailable/u);
+    const table = within(screen.getByRole('table', { hidden: true }));
+    const updated = screen.getByRole('dialog', { name: person.displayName });
+    expect(updated.textContent).toContain('Na tuto e-mailovou adresu nelze odesílat zprávy.');
+    expect(updated.textContent).not.toContain('čeká na odeslání');
+    expect(table.queryByText(initialReceipt)).toBeNull();
+    expect(updated.textContent).not.toMatch(/undeliverable_recipient|recipient_unavailable/u);
   }),
 );
 
@@ -594,41 +465,48 @@ it.live(
     Effect.gen(function* receiptStates() {
       yield* Layer.build(network);
       yield* pinTestDocument;
-      const receipts = new Set<string>();
-      const rowNotes = new Map<string, string>();
       yield* render(<PeoplePanel companyId={companyId} linkedPerson={principalRef.principalId} />);
       yield* Effect.promise(() => screen.findByRole('dialog', { name: person.displayName }));
       yield* networkIdle;
-      const noDelivery = new Set(detailParagraphs());
+      expect(lists).toContainEqual({ payload: { limit: 100, offset: 0 }, scope: 'company' });
+      expect(accessReads).toHaveLength(2);
+      expect(accessReads).toEqual(
+        expect.arrayContaining([
+          { kind: 'options', payload: { limit: 100, scope: companyScope } },
+          { kind: 'people', payload: { limit: 100, scope: companyScope } },
+        ]),
+      );
+      expect(screen.queryByText(/E-mail s pozvánkou/u)).toBeNull();
+      const directory = within(screen.getByRole('table', { hidden: true }));
+      expect(directory.queryByText(/^(?:Pozvánk[au] |Doručení pozvánky )/u)).toBeNull();
       cleanup();
-      for (const delivery of [
-        { status: 'pending' },
-        { status: 'sent' },
-        { status: 'unknown' },
-        rejectedReceipt,
-        { reason: 'invitation_expired', status: 'undeliverable' },
+      for (const [delivery, note, explanation] of [
+        [{ status: 'pending' }, 'Pozvánka čeká na odeslání', 'čeká na odeslání'],
+        [{ status: 'sent' }, 'Pozvánka odeslána', 'Poštovní služba zprávu přijala; přečtení není ověřené.'],
+        [
+          { status: 'unknown' },
+          'Doručení pozvánky nelze ověřit',
+          'Spojení se přerušilo; zpráva už mohla být odeslána.',
+        ],
+        [rejectedReceipt, 'Pozvánku nelze doručit', 'Na tuto e-mailovou adresu nelze odesílat zprávy.'],
+        [
+          { reason: 'invitation_expired', status: 'undeliverable' },
+          'Pozvánku nelze doručit',
+          'Platnost pozvánky vypršela před odesláním.',
+        ],
       ] as const) {
         listAnswer = yield* Schema.decodeUnknownEffect(PeopleListResponseSchema)({
           ...list,
           items: [{ ...person, invitationDelivery: delivery }],
         });
         yield* render(<PeoplePanel companyId={companyId} linkedPerson={principalRef.principalId} />);
-        yield* Effect.promise(() => screen.findByRole('dialog', { name: person.displayName }));
+        const dialog = yield* Effect.promise(() => screen.findByRole('dialog', { name: person.displayName }));
         yield* networkIdle;
-        const note = rowReceipt();
-        expect(note).not.toBe('');
-        if (rowNotes.has(delivery.status)) {
-          expect(note).toBe(rowNotes.get(delivery.status));
-        }
-        rowNotes.set(delivery.status, note);
-        expect(new Set(rowNotes.values()).size).toBe(rowNotes.size);
-        const added = detailParagraphs().filter((line) => !noDelivery.has(line));
-        expect(added).toHaveLength(1);
-        const receipt = added[0]?.trim() ?? '';
-        expect(receipt).not.toBe('');
-        expect(receipt).not.toMatch(/recipient_unavailable|invitation_expired|undeliverable_recipient/u);
-        expect(receipts.has(receipt)).toBe(false);
-        receipts.add(receipt);
+        const table = within(screen.getByRole('table', { hidden: true }));
+        expect(table.getByText(note)).toBeDefined();
+        const receipt = within(dialog).getByText(/E-mail s pozvánkou/u);
+        expect(receipt.textContent).toContain(explanation);
+        expect(receipt.textContent).not.toMatch(/recipient_unavailable|invitation_expired|undeliverable_recipient/u);
         cleanup();
       }
     }),

@@ -1,10 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 
-import {
-  CATEGORY_FILTER_DEBOUNCE_MS,
-  categoryFilterHref,
-  createCategoryFilterSync,
-} from "@/lib/category-filter-sync";
+import { parseCategoryFilters, categoryFilterParams } from "@/ontos/category-filters";
+import { categoryFilterHref, createCategoryFilterSync } from "@/lib/category-filter-sync";
 
 const setup = (initialQuery = "") => {
   const navigate = rstest.fn<(query: string) => void>();
@@ -25,7 +22,22 @@ afterEach(() => {
 });
 
 describe("category filter URL", () => {
-  it("keeps only a non-empty trimmed q and starts on page 1", () => {
+  it("keeps only the first trimmed query, capped at 200 characters", () => {
+    const filters = parseCategoryFilters({
+      availability: "in-stock",
+      max: "12",
+      min: "0,50",
+      page: "5",
+      q: ["  DIN  ", "ignored"],
+      sort: "price-desc",
+    });
+    expect(filters).toEqual({ q: "DIN" });
+    expect(categoryFilterParams(filters)).toEqual({ q: "DIN" });
+    const limit = "x".repeat(200);
+    expect(parseCategoryFilters({ q: ` ${limit}y` })).toEqual({ q: limit });
+  });
+
+  it("encodes the query and drops empty searches from the URL", () => {
     expect(categoryFilterHref("/kategorie/srouby", "  DIN 933 ")).toBe(
       "/kategorie/srouby?q=DIN+933",
     );
@@ -37,13 +49,15 @@ describe("category filter debounce", () => {
   it("shows the typed text at once and asks for the list once, after the pause", () => {
     const { drafts, navigate, sync } = setup();
     sync.input("d");
-    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS - 1);
+    rstest.advanceTimersByTime(249);
     sync.input("di");
-    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS - 1);
+    rstest.advanceTimersByTime(249);
     sync.input("din");
     expect(drafts).toEqual(["d", "di", "din"]);
     expect(navigate).not.toHaveBeenCalled();
-    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS);
+    rstest.advanceTimersByTime(249);
+    expect(navigate).not.toHaveBeenCalled();
+    rstest.advanceTimersByTime(1);
     expect(navigate).toHaveBeenCalledTimes(1);
     expect(navigate).toHaveBeenCalledWith("din");
   });
@@ -56,7 +70,7 @@ describe("category filter debounce", () => {
     sync.input("din 933");
     sync.flush();
     expect(navigate).toHaveBeenCalledWith("din 933");
-    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS * 2);
+    rstest.advanceTimersByTime(500);
     expect(navigate).toHaveBeenCalledTimes(1);
   });
 
@@ -67,7 +81,7 @@ describe("category filter debounce", () => {
     expect(drafts.at(-1)).toBe("");
     expect(navigate).toHaveBeenCalledTimes(1);
     expect(navigate).toHaveBeenCalledWith("");
-    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS * 2);
+    rstest.advanceTimersByTime(500);
     expect(navigate).toHaveBeenCalledTimes(1);
   });
 
@@ -75,7 +89,7 @@ describe("category filter debounce", () => {
     const { navigate, sync } = setup();
     sync.input("din");
     sync.dispose();
-    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS * 2);
+    rstest.advanceTimersByTime(500);
     expect(navigate).not.toHaveBeenCalled();
   });
 });
@@ -84,21 +98,23 @@ describe("category filter answers", () => {
   it("never lets a stale answer overwrite what the shopper typed", () => {
     const { drafts, navigate, sync } = setup();
     sync.input("di");
-    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS);
+    rstest.advanceTimersByTime(250);
     sync.input("din");
-    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS);
+    rstest.advanceTimersByTime(250);
     expect(navigate.mock.calls).toEqual([["di"], ["din"]]);
     // The answer for "di" arrives after "din" was requested, then the answer for "din".
     sync.received("di");
     expect(drafts).toEqual(["di", "din"]);
     sync.received("din");
     expect(drafts).toEqual(["di", "din"]);
+    sync.received("");
+    expect(drafts).toEqual(["di", "din", ""]);
   });
 
   it("ignores an answer for text the shopper is still typing past", () => {
     const { drafts, sync } = setup();
     sync.input("di");
-    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS);
+    rstest.advanceTimersByTime(250);
     sync.input("din");
     sync.received("di");
     expect(drafts).toEqual(["di", "din"]);
@@ -114,14 +130,5 @@ describe("category filter answers", () => {
     sync.input("šrouby ");
     sync.flush();
     expect(navigate).not.toHaveBeenCalled();
-  });
-
-  it("settles after its own answer, so a later URL change is adopted", () => {
-    const { drafts, sync } = setup();
-    sync.input("din");
-    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS);
-    sync.received("din");
-    sync.received("");
-    expect(drafts).toEqual(["din", ""]);
   });
 });

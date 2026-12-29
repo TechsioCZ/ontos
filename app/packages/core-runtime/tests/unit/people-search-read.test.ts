@@ -116,7 +116,7 @@ const searchCurrentCandidates = Effect.fn(function* searchCurrentCandidates(cand
 
 it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
   suite.effect(
-    'uses the Core index in trusted scope then validates exact live membership before returning safe rows',
+    'uses canonical access without legacy grants and validates current company membership before returning rows',
     () =>
       Effect.gen(function* readPeople() {
         const harness = yield* makeReadTestHarness({
@@ -130,9 +130,12 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
             expect(query.params).toContain(target);
             return Effect.succeed([{ display_name: 'Žofie Nováková', principal_id: target }]);
           },
+          legalEntityPermissionDecisions: { read_people: 'denied' },
           operationTime,
           ownerAuthorizationDecision: 'allowed',
+          permissionDecision: 'denied',
           scope,
+          tenantPermissionDecisions: { read_people: 'denied' },
         });
         const environment = yield* Layer.build(
           Layer.mergeAll(
@@ -149,6 +152,7 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
         );
         const result = yield* runPeopleSearch(request).pipe(Effect.provideContext(environment));
         expect(result).toEqual([{ ref: hit.ref, selectedLegalEntityId: companyId, title: 'Žofie Nováková' }]);
+        expect(harness.snapshot().ownerQueries).toHaveLength(1);
         expect(harness.snapshot().evidenceWrites).toBe(1);
       }),
   );
@@ -309,34 +313,6 @@ it.layer(NodeCrypto.layer)('people search governed read', (suite) => {
       }),
     );
   }
-  suite.effect('canonical People permission does not require retired tenant or company grants', () =>
-    Effect.gen(function* canonicalWithoutLegacyGrants() {
-      const harness = yield* makeReadTestHarness({
-        access: 'allowed',
-        executeOwnerQuery: () => Effect.succeed([{ display_name: 'Žofie Nováková', principal_id: target }]),
-        legalEntityPermissionDecisions: { read_people: 'denied' },
-        operationTime,
-        ownerAuthorizationDecision: 'allowed',
-        permissionDecision: 'denied',
-        scope,
-        tenantPermissionDecisions: { read_people: 'denied' },
-      });
-      const environment = yield* Layer.build(
-        Layer.mergeAll(
-          harness.layer,
-          Layer.succeed(CoreSearchQueryRuntime, {
-            search: () => Effect.succeed([hit]),
-            searchPage: peopleSearchReadsNoPages,
-          }),
-        ),
-      );
-      expect(yield* runPeopleSearch(request).pipe(Effect.provideContext(environment))).toEqual([
-        { ref: hit.ref, selectedLegalEntityId: companyId, title: 'Žofie Nováková' },
-      ]);
-      expect(harness.snapshot().ownerQueries).toHaveLength(1);
-      expect(harness.snapshot().evidenceWrites).toBe(1);
-    }),
-  );
   suite.effect('drops cross-company, wrong-tenant, and wrong-owner hits before owner SQL', () =>
     Effect.gen(function* forgedCandidates() {
       const harness = yield* makeReadTestHarness({

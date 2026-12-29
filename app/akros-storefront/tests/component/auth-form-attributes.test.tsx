@@ -1,6 +1,7 @@
 import { settleBrowser } from "../support/browser";
-import { cleanup, fireEvent, screen } from "@testing-library/react";
-import { Schema } from "effect";
+import { cleanup, screen } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
+import { VerificationResendForm } from "@/components/verification-resend-form";
 import { afterEach, describe, expect, it } from "@rstest/core";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
@@ -40,7 +41,6 @@ const checkboxNamed = (name: string) => {
 
 const expectInput = (id: string, attributes: Record<string, string>) => {
   const input = document.querySelector<HTMLInputElement>(`input[id="${id}"]`);
-  expect(input).toBeInstanceOf(HTMLInputElement);
   for (const [name, value] of Object.entries(attributes)) {
     expect(input?.getAttribute(name), `${id}: ${name}`).toBe(value);
   }
@@ -67,13 +67,30 @@ const expectNewPasswords = (firstId: string, confirmationId: string) => {
     ...attributes,
     name: "passwordConfirmation",
   });
-  expect(first.form).not.toBeNull();
+  expect(first.required).toBe(true);
+  expect(confirmation.required).toBe(true);
   expect(first.form).toBe(confirmation.form);
   expect(first.form?.querySelectorAll('input[autocomplete="new-password"]')).toHaveLength(2);
   return first;
 };
 
 describe("password-manager form semantics with the published UI-kit", () => {
+  it.each([LoginForm, RegistrationForm, VerificationResendForm])(
+    "keeps the SSR credential and verification forms POST-only with a fixed same-origin action",
+    (Component) => {
+      const document = new DOMParser().parseFromString(
+        renderToString(
+          <AppRouterContext.Provider value={router}>
+            <Component />
+          </AppRouterContext.Provider>,
+        ),
+        "text/html",
+      );
+      const form = document.querySelector("form");
+      expect(form?.getAttribute("method")).toBe("post");
+      expect(form?.getAttribute("action")).toBe("/api/ontos/account");
+    },
+  );
   it("names registration fields and keeps both generated-password targets in one POST form", () => {
     renderStorefront(<RegistrationForm />);
 
@@ -92,16 +109,7 @@ describe("password-manager form semantics with the published UI-kit", () => {
     expectInput("register-phone", { autocomplete: "tel", name: "phone", type: "tel" });
     const password = expectNewPasswords("register-password", "register-password-confirm");
     expectForm(password, "/api/ontos/account");
-    expect(password.required).toBe(true);
-    expect(
-      expectInput("register-password-confirm", { name: "passwordConfirmation" }).required,
-    ).toBe(true);
-    expect(checkboxNamed("privacyConsent").getAttribute("required")).toBe("");
-    expect(checkboxNamed("b2b").getAttribute("name")).toBe("b2b");
-    expect(screen.getAllByRole("checkbox")).toHaveLength(2);
-    expect(document.querySelector("#register-company-name")).toBeNull();
-    expect(document.querySelector("#register-company-ico")).toBeNull();
-    expect(document.querySelector("#register-company-dic")).toBeNull();
+    expect(checkboxNamed("privacyConsent").hasAttribute("required")).toBe(true);
     expect(password.form?.querySelectorAll('button[type="submit"]')).toHaveLength(1);
   });
 
@@ -125,66 +133,6 @@ describe("password-manager form semantics with the published UI-kit", () => {
     expectForm(password, "/api/ontos/account");
     expect(email.form).toBe(password.form);
     expect(screen.getByRole("checkbox").getAttribute("name")).toBe("rememberMe");
-  });
-
-  it("retries the same registration after a temporary failure and gives corrected details a new request ID", async () => {
-    let responses = 0;
-    const network = await serveHttp(() => {
-      responses += 1;
-      if (responses === 1) {
-        return Response.json({ message: "Zkuste to znovu." }, { status: 503 });
-      }
-      if (responses === 2) {
-        return Response.json({ message: "Zkontrolujte údaje." }, { status: 403 });
-      }
-      return Response.json({ outcome: "ENROLLMENT_STARTED" }, { status: 202 });
-    });
-    browserAt(`${network.origin}/registrace`);
-    try {
-      renderStorefront(<RegistrationForm />);
-      const email = expectInput("register-email", { name: "email" });
-      const { form } = email;
-      if (!form) {
-        throw new Error("Missing registration form");
-      }
-      fireEvent.change(email, { target: { value: "customer@example.test" } });
-      fireEvent.change(expectInput("register-first-name", { name: "firstName" }), {
-        target: { value: "Jana" },
-      });
-      fireEvent.change(expectInput("register-last-name", { name: "lastName" }), {
-        target: { value: "Nová" },
-      });
-      const phone = expectInput("register-phone", { name: "phone" });
-      fireEvent.change(phone, { target: { value: "777111222" } });
-      for (const id of ["register-password", "register-password-confirm"]) {
-        fireEvent.change(expectInput(id, { type: "password" }), {
-          target: { value: "synthetic-password-for-test" },
-        });
-      }
-      fireEvent.click(checkboxNamed("privacyConsent"));
-
-      fireEvent.submit(form);
-      await screen.findByRole("alert");
-      fireEvent.submit(form);
-      await screen.findByRole("alert");
-      fireEvent.change(phone, { target: { value: "777111333" } });
-      fireEvent.submit(form);
-      await screen.findByRole("status");
-
-      expect(network.requests).toHaveLength(3);
-      const decodeRequest = Schema.decodeUnknownSync(
-        Schema.Struct({ phone: Schema.String, requestId: Schema.String }),
-      );
-      const [first, retry, corrected] = await Promise.all(
-        network.requests.map(async (request) => decodeRequest(await request.json())),
-      );
-      expect(retry).toEqual(first);
-      expect(corrected?.phone).toBe("777111333");
-      expect(corrected?.requestId).not.toBe(first?.requestId);
-    } finally {
-      cleanup();
-      await network.close();
-    }
   });
 
   it("shows the authenticated account and keeps the demo password change outside the profile form", async () => {

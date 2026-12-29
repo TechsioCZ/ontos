@@ -1,4 +1,3 @@
-import { setTimeout as delay } from "node:timers/promises";
 import { Schema } from "effect";
 import type { readProducts as ReadProducts } from "@/ontos/catalog-server";
 import type { CatalogProductVariant } from "@/ontos/catalog-types";
@@ -214,6 +213,7 @@ afterEach(async () => {
   try {
     await network.idle();
   } finally {
+    rstest.useRealTimers();
     rstest.restoreAllMocks();
     rstest.unstubAllEnvs();
     await network.close();
@@ -230,7 +230,7 @@ const visit = async () =>
 const saveAndVisit = async (choice: string) => {
   warehouseDisplay = choice;
   revision += 1;
-  await delay(1550);
+  rstest.advanceTimersByTime(1550);
   return await visit();
 };
 
@@ -258,6 +258,7 @@ describe("warehouse stock on a product detail read", () => {
   });
 
   it("refreshes the same cached product and its streamed warehouses after each saved revision", async () => {
+    rstest.useFakeTimers({ toFake: ["Date"] });
     expect(await visit()).toEqual([{ name: "Sklad Praha" }, { name: "Sklad Brno" }]);
     const quantity = await saveAndVisit("quantity");
     expect(quantity?.[0]).toEqual({ name: "Sklad Praha", quantity: "837" });

@@ -162,7 +162,7 @@ it('sizes parts from the declared object size without ever going below the minim
   expect(partSizeFor(Option.none())).toBe(S3_MINIMUM_PART_BYTES);
   expect(partSizeFor(Option.none(), 100)).toBe(S3_MINIMUM_PART_BYTES);
   expect(partSizeFor(Option.some(8 * MIB))).toBe(8 * MIB);
-  expect(partSizeFor(Option.none(), 100 * 1024 * MIB)).toBe(Math.ceil((100 * 1024 * MIB) / 10_000));
+  expect(partSizeFor(Option.none(), 100 * 1024 * MIB)).toBe(10_737_419);
 });
 
 it.effect('cuts a body into equal parts, with a smaller last part and no empty part', () =>

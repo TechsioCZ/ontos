@@ -1,7 +1,6 @@
 import { NodeHttpServer, NodeHttpServerRequest } from "@effect/platform-node";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, rstest } from "@rstest/core";
 import { GET, POST, PUT } from "@/app/api/ontos/enrollment/route";
 import { serveHttp } from "../support/http";
@@ -99,8 +98,6 @@ const call = async (handler: typeof GET, request: Request) => {
   } finally {
     await context.close();
     await network.idle();
-    await setImmediate();
-    await setImmediate();
   }
 };
 

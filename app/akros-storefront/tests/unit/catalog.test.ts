@@ -22,12 +22,6 @@ const node = (id: string, parentId: string | null, position: number) => ({
   slug: id,
 });
 
-const match = (slug: string, query: string) => {
-  const product = getProductBySlug(slug);
-  assert.ok(product);
-  return matchSearchVariants(product, query).matching.map((variant) => variant.id);
-};
-
 describe("catalog model", () => {
   it("resolves a category trail from the navigation tree", () => {
     const category = getCategoryBySlug("a-2-141");
@@ -83,7 +77,6 @@ describe("catalog model", () => {
     expect(homepageProducts.map((product) => getProductBySlug(product.slug))).toEqual(
       homepageProducts,
     );
-    expect(getHomepageFeaturedProducts()).toEqual(homepageProducts);
   });
 
   it("summarizes compatible variant stock without hiding the varying price", () => {
@@ -123,17 +116,11 @@ describe("catalog model", () => {
 });
 
 describe("search variant routing", () => {
-  it("keeps an exact SKU distinct from a longer SKU with the same prefix", () => {
-    expect(match("matice-nytovaci-se-zapustnou-hlavou-an-1972-a2", "10197200040300")).toEqual([
-      "item-9025",
-    ]);
-  });
-
   it("preserves all exact variants when the source reuses a SKU", () => {
-    expect(match("dvojniply-typ-310-mat-1-4404", "3dn31028000000025").toSorted()).toEqual([
-      "item-2238",
-      "item-37855",
-    ]);
+    const product = getProductBySlug("dvojniply-typ-310-mat-1-4404");
+    assert.ok(product);
+    const { matching } = matchSearchVariants(product, "3dn31028000000025");
+    expect(matching.map(({ id }) => id).toSorted()).toEqual(["item-2238", "item-37855"]);
   });
 
   it("needs no variant when the product itself matches", () => {
@@ -146,6 +133,7 @@ describe("search variant routing", () => {
     const product = getProductBySlug("matice-nytovaci-se-zapustnou-hlavou-an-1972-a2");
     assert.ok(product);
     const one = matchSearchVariants(product, "10197200040300");
+    expect(one.matching.map(({ id }) => id)).toEqual(["item-9025"]);
     const [variant] = one.matching;
     assert.ok(variant !== undefined);
     const two = {

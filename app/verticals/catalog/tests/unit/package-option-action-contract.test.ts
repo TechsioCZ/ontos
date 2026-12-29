@@ -1,11 +1,10 @@
-import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { catalogCompositionRevision } from './catalog-composition-revision.ts';
 import { ActivatePackageOptionPayloadSchema } from '../../shared/actions/activate-package-option.ts';
 import { RetirePackageOptionPayloadSchema } from '../../shared/actions/retire-package-option.ts';
 import { mapActivatePackageOptionActionProblem } from '../../api/activate-package-option-action-problems.ts';
@@ -67,10 +66,7 @@ describe('Package Option public operations', () => {
   it.layer(NodeCrypto.layer)((suite) => {
     suite.effect('hands the stated role evidence to the activation, and nothing without both members', () =>
       Effect.gen(function* verifyAttestation() {
-        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-          ['catalog'],
-          ultramodernApiMarker.buildMarker,
-        );
+        const compositionRevision = yield* catalogCompositionRevision;
         const stated = { evidenceRefs: ['catalog-record:sealed-pack'], reason: 'The sealed pack is ordered as such' };
         for (const [members, attestation] of [
           [stated, stated],
@@ -88,7 +84,7 @@ describe('Package Option public operations', () => {
           yield* runPackageOptionTransition(
             'ACTIVATE',
             yield* Schema.decodeUnknownEffect(ActivatePackageOptionPayloadSchema)({ ...payload, ...members }),
-            context(compositionSnapshot.composition.revision, services),
+            context(compositionRevision, services),
           );
         }
       }),
@@ -96,10 +92,7 @@ describe('Package Option public operations', () => {
 
     suite.effect('uses trusted invocation and returns one stable definition identity', () =>
       Effect.gen(function* verifyTrustedIdentity() {
-        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-          ['catalog'],
-          ultramodernApiMarker.buildMarker,
-        );
+        const compositionRevision = yield* catalogCompositionRevision;
         const services: PackageOptionPersistence = {
           activate: (input) =>
             Effect.sync(() => {
@@ -110,11 +103,7 @@ describe('Package Option public operations', () => {
             }),
           retire: () => Effect.die('unexpected retire'),
         };
-        const result = yield* runPackageOptionTransition(
-          'ACTIVATE',
-          payload,
-          context(compositionSnapshot.composition.revision, services),
-        );
+        const result = yield* runPackageOptionTransition('ACTIVATE', payload, context(compositionRevision, services));
         expect(result.definitionRef.resourceId).toBe(definitionId);
         expect(result.contentRevision.revision).toBe(3);
         expect(result.optionRevision).toBe(2);

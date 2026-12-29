@@ -200,18 +200,13 @@ describe("company account BFF", () => {
     for (const [name, value] of Object.entries(headers ?? {})) {
       requestHeaders.set(name, value);
     }
-    const serialized = body === undefined ? undefined : JSON.stringify(body);
-    const init = (): RequestInit => {
-      const request: RequestInit = { headers: new Headers(requestHeaders), method };
-      if (serialized !== undefined) {
-        request.body = serialized;
-      }
-      return request;
-    };
-    const context = nextRequest(url, init());
+    const init: RequestInit = { headers: requestHeaders, method };
+    if (body !== undefined) {
+      init.body = JSON.stringify(body);
+    }
+    const context = nextRequest(url, init);
     try {
-      const request = new Request(url, init());
-      return await context.run(() => handler(request));
+      return await context.run(() => handler(context.request));
     } finally {
       await context.close();
     }
@@ -239,16 +234,18 @@ describe("company account BFF", () => {
     expect(callsAt(`/counterparties/${counterpartyId}/access-grants`)).toHaveLength(1);
   });
 
+  const grantCommand = {
+    counterpartyId,
+    operation: "grant",
+    operationId,
+    permission: "counterparty.profile.read",
+    principalId,
+    scope: "COUNTERPARTY",
+  };
+
   it("forwards a whitelisted access grant and revocation with their idempotency keys", async () => {
     const response = await send(accessPost, {
-      body: {
-        counterpartyId,
-        operation: "grant",
-        operationId,
-        permission: "counterparty.profile.read",
-        principalId,
-        scope: "COUNTERPARTY",
-      },
+      body: grantCommand,
       method: "POST",
       route: "/api/ontos/account/company/access",
     });
@@ -291,46 +288,26 @@ describe("company account BFF", () => {
       "counterparty.address_book.use",
     ];
     const response = await send(accessPost, {
-      body: {
-        counterpartyId,
-        operation: "grant",
-        operationId,
-        permission: "counterparty.profile.read",
-        principalId,
-        scope: "COUNTERPARTY",
-      },
+      body: grantCommand,
       method: "POST",
       route: "/api/ontos/account/company/access",
     });
     expect(response.status).toBe(403);
     expect(callsAt(`/counterparties/${counterpartyId}/access-grants`)).toHaveLength(0);
     const foreign = await send(accessPost, {
-      body: {
-        counterpartyId,
-        operation: "grant",
-        operationId,
-        permission: "counterparty.profile.read",
-        principalId,
-        scope: "COUNTERPARTY",
-      },
+      body: grantCommand,
       headers: { origin: "https://other.example" },
       method: "POST",
       route: "/api/ontos/account/company/access",
     });
     expect(foreign.status).toBe(403);
     const invalid = await send(accessPost, {
-      body: {
-        counterpartyId,
-        operation: "grant",
-        operationId,
-        permission: "counterparty.purchase.submit",
-        principalId,
-        scope: "COUNTERPARTY",
-      },
+      body: { ...grantCommand, permission: "counterparty.purchase.submit" },
       method: "POST",
       route: "/api/ontos/account/company/access",
     });
     expect(invalid.status).toBe(400);
+    expect(callsAt(`/counterparties/${counterpartyId}/access-grants`)).toHaveLength(0);
   });
 
   it("reads and normalizes the shared company address book at the verified profile", async () => {
@@ -445,18 +422,20 @@ describe("company account BFF", () => {
     expect(readOnly.status).toBe(403);
   });
 
+  const inviteCommand = {
+    contactPointId,
+    contactPointRevision: 1,
+    counterpartyId,
+    expiresAt,
+    operation: "create",
+    operationId,
+    permissions: ["counterparty.profile.read"],
+    scope: "COUNTERPARTY",
+  };
+
   it("creates, resends and revokes invitations with the edge contract and revision header", async () => {
     const created = await send(invitationPost, {
-      body: {
-        contactPointId,
-        contactPointRevision: 1,
-        counterpartyId,
-        expiresAt,
-        operation: "create",
-        operationId,
-        permissions: ["counterparty.profile.read"],
-        scope: "COUNTERPARTY",
-      },
+      body: inviteCommand,
       method: "POST",
       route: "/api/ontos/account/company/invitations",
     });
@@ -530,16 +509,7 @@ describe("company account BFF", () => {
         ? Response.json({ code: "ACTION_INVALID_INPUT" }, { status: 422 })
         : null;
     const invalid = await send(invitationPost, {
-      body: {
-        contactPointId,
-        contactPointRevision: 1,
-        counterpartyId,
-        expiresAt,
-        operation: "create",
-        operationId,
-        permissions: ["counterparty.profile.read"],
-        scope: "COUNTERPARTY",
-      },
+      body: inviteCommand,
       method: "POST",
       route: "/api/ontos/account/company/invitations",
     });
@@ -554,16 +524,7 @@ describe("company account BFF", () => {
       "counterparty.address_book.use",
     ];
     const malformed = await send(invitationPost, {
-      body: {
-        contactPointId,
-        contactPointRevision: 1,
-        counterpartyId,
-        expiresAt: "not-a-date",
-        operation: "create",
-        operationId,
-        permissions: ["counterparty.profile.read"],
-        scope: "COUNTERPARTY",
-      },
+      body: { ...inviteCommand, expiresAt: "not-a-date" },
       method: "POST",
       route: "/api/ontos/account/company/invitations",
     });

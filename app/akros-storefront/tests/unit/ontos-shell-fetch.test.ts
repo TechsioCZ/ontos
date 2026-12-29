@@ -1,7 +1,6 @@
 import { NodeHttpServerRequest } from "@effect/platform-node";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { setImmediate } from "node:timers/promises";
 import { describe, expect, it } from "@rstest/core";
 import { shellFetch } from "@/ontos/shell-fetch";
 import { browserAt, serveHttp } from "../support/http";
@@ -34,12 +33,10 @@ describe("Shell transport", () => {
 
   it("surfaces a failed Shell request instead of retrying it", async () => {
     const requests: string[] = [];
-    const arrived = Promise.withResolvers<null>();
     const handler = Effect.gen(function* failRequest() {
       const request = yield* HttpServerRequest.HttpServerRequest;
       requests.push(`${request.method} ${request.url}`);
       NodeHttpServerRequest.toServerResponse(request).destroy();
-      arrived.resolve(null);
       return HttpServerResponse.empty();
     });
     const runtime = ManagedRuntime.make(
@@ -51,12 +48,9 @@ describe("Shell transport", () => {
       await expect(shellFetch(`${origin}/read`, {})).rejects.toMatchObject({
         name: "NetworkError",
       });
-      await arrived.promise;
-      await setImmediate();
-      await setImmediate();
-      expect(requests).toEqual(["GET /read"]);
     } finally {
       await runtime.dispose();
     }
+    expect(requests).toEqual(["GET /read"]);
   });
 });

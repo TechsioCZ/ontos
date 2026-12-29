@@ -6,7 +6,6 @@ import { getActionHandler } from '../../src/actions/definition.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { expect, it } from 'effect-rstest';
 import { requestPeopleSearchRebuildAction } from '../../src/modules/actions/request-people-search-rebuild.action.ts';
-import { peopleSearchRead } from '../../src/people/people-search.ts';
 import { OutboxPayloadSchema } from '../../src/outbox/core-identity-people-search-rebuild-requested-v1.ts';
 import { ONTOS_SPICEDB_SCHEMA } from '../../src/permissions/schema.ts';
 
@@ -49,19 +48,10 @@ it('rebuild is an explicit audited tenant-only Action, not a direct search or SQ
     Schema.decodeUnknownSync(OutboxPayloadSchema, { onExcessProperty: 'error' })({ data: { tenantId: 'foreign' } }),
   ).toThrow();
 });
-it('people row access is decided by the v2 gate in the exact company scope, never by a broad grant', () => {
-  // The v1 containment relations (`people_company`/`people_tenant` over `read_all`) are retired with
-  // the legacy schema, so no broad allow role survives; the read's own declaration and the gate's
-  // list predicate decide rows in the named company (O25, O28).
+
+it('does not publish broad read or write grants in the authorization schema', () => {
   expect(ONTOS_SPICEDB_SCHEMA).not.toContain('read_all');
   expect(ONTOS_SPICEDB_SCHEMA).not.toContain('write_all');
-  expect(peopleSearchRead.descriptor.entrypoint.authorization).toEqual({ kind: 'protected' });
-  expect(peopleSearchRead.descriptor.legalEntityScope).toBe('required');
-  expect(peopleSearchRead.descriptor.accessDeclaration).toMatchObject({
-    key: 'core.identity.people-search.query',
-    kind: 'read',
-    modes: ['run'],
-  });
 });
 
 it('the native Core Action catalog classifies rebuild as hidden, with no business MCP endpoint', () => {

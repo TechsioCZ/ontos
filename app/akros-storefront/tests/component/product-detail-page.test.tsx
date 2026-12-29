@@ -39,7 +39,6 @@ if (withVariants === undefined || plainProduct === undefined) {
 const plain: CatalogProduct = {
   ...plainProduct,
   // Weight is projected from the source-feed SKU index, not an owner netWeight field.
-  netWeight: 0.0034,
   sku: "100084a0040035",
   unit: "ks",
 };
@@ -240,14 +239,13 @@ const renderPage = async (
 describe("product detail page", () => {
   it("exposes every owner variant for purchase", async () => {
     const { container } = await renderPage(withVariants);
-    const main = container.querySelector("main");
-    if (main === null) {
-      throw new Error("Server HTML has no main element");
-    }
-    expect(main.querySelector("h1")).not.toBeNull();
-    expect(main.querySelector("#product-variants .sf-variant-table__order")).not.toBeNull();
-    const table = screen.getByRole("table");
-    expect(within(table).getAllByRole("row")).toHaveLength(withVariants.detail.variants.length + 1);
+    const main = within(screen.getByRole("main"));
+    expect(main.getByRole("heading", { level: 1, name: withVariants.name })).toBeTruthy();
+    const table = within(main.getByRole("table"));
+    expect(table.getAllByRole("row")).toHaveLength(withVariants.detail.variants.length + 1);
+    expect(table.getAllByRole("button", { name: /^Koupit /u }).length).toBeGreaterThanOrEqual(
+      withVariants.detail.variants.length,
+    );
     expect(container.querySelector('a[href="/cs/doprava-a-platba"]')).not.toBeNull();
   });
 
@@ -256,8 +254,11 @@ describe("product detail page", () => {
     await renderPage(withVariants, { variantIds: `${first.id},gone` });
     const table = screen.getByRole("table");
     expect(within(table).getAllByRole("row")).toHaveLength(2);
+    expect(within(table).getByRole("cell", { name: first.sku })).toBeTruthy();
+    expect(screen.getByText(/Část sdílených variant již není v katalogu/u)).toBeTruthy();
     cleanup();
     await renderPage(withVariants, { variantIds: "gone" });
+    expect(screen.getByText("Sdílené varianty již nejsou v katalogu.")).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull();
   });
 
@@ -265,15 +266,28 @@ describe("product detail page", () => {
     await renderPage(packed, { variantIds: `${large.id},${small.id}` });
     const table = screen.getByRole("table");
     expect(within(table).getAllByRole("row")).toHaveLength(3);
+    for (const [sku, amount] of [
+      [large.sku, "500"],
+      [small.sku, "100"],
+    ]) {
+      const row = within(table).getByRole("cell", { name: sku }).closest("tr");
+      expect(row?.textContent).toContain(`(${amount} ks)`);
+    }
+    expect(screen.queryByText("Počet v balení")).toBeNull();
   });
 
   it("shows the source weight and the purchase form of a product without variants", async () => {
-    const { container } = await renderPage(plain);
-    expect(container.querySelector("main .sf-purchase-form")).not.toBeNull();
+    await renderPage(plain);
+    expect(screen.getByText("0,0034 kg")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Koupit" })).toBeTruthy();
   });
 
   it("hides the purchase of a product without variants behind a vanished shared selection", async () => {
-    const { container } = await renderPage(plain, { variantIds: "gone" });
-    expect(container.querySelector(".sf-product-detail .sf-purchase-form")).toBeNull();
+    await renderPage(plain, { variantIds: "gone" });
+    expect(screen.getByText("Sdílené varianty již nejsou v katalogu.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Koupit" })).toBeNull();
+    expect(
+      screen.getByRole("link", { name: "Zobrazit aktuální produkt" }).getAttribute("href"),
+    ).toBe(`/cs/produkt/${plain.slug}`);
   });
 });

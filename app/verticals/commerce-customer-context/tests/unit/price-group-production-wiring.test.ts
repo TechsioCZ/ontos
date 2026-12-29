@@ -80,6 +80,8 @@ it('attaches every Price Group Action and the governed resolution Read to produc
   expect(getActionServiceFactory(migrateCustomerPriceGroupAction)).toBe(priceGroupActionServicesForTransaction);
   expect(getActionServiceFactory(migrateCounterpartyPriceGroupAction)).toBe(priceGroupActionServicesForTransaction);
 
+  expect(getActionServicePreflight(removeCustomerPriceGroupAction)).toBeUndefined();
+  expect(getActionServicePreflight(removeCounterpartyPriceGroupAction)).toBeUndefined();
   expect(getActionServiceFactory(removeCustomerPriceGroupAction)).toBeTypeOf('function');
   expect(getActionServiceFactory(removeCounterpartyPriceGroupAction)).toBeTypeOf('function');
 

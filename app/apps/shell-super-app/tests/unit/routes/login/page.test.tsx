@@ -143,11 +143,10 @@ it.effect('renders no credential controls before hydration, so the browser never
     );
     const document = new DOMParser().parseFromString(html, 'text/html');
     const form = document.querySelector('form');
-    // The form model renders its controls once hydrated: a server-rendered form holds nothing to submit.
-    expect(form?.querySelector('input, button')).toBeNull();
+    expect(form?.getAttribute('method')).toBe('post');
+    expect(form?.getAttribute('action')).toBe('/en/login');
     expect(form?.dataset['hydrated']).toBeUndefined();
-    yield* renderLogin();
-    expect(getSubmit().hasAttribute('disabled')).toBe(false);
+    expect(form?.querySelector('input, button')).toBeNull();
   }),
 );
 
@@ -166,7 +165,7 @@ it.effect('reads the OAuth client public name with the original signed query', (
     yield* Effect.gen(function* lookUpClient() {
       yield* Layer.build(origin.browser);
       yield* renderLogin(openOAuthLogin());
-      yield* Effect.promise(() => screen.findByTestId('oauth-login-banner'));
+      yield* Effect.promise(() => screen.findByText('Trusted Client'));
       yield* networkIdle;
     }).pipe(Effect.scoped);
     expect(origin.requests).toEqual([
@@ -186,37 +185,30 @@ it.effect('keeps the OAuth login banner when its public client lookup fails', ()
     yield* Effect.gen(function* lookUpUnavailableClient() {
       yield* Layer.build(origin.browser);
       yield* renderLogin(openOAuthLogin());
-      expect(yield* Effect.promise(() => screen.findByTestId('oauth-login-banner'))).toBeDefined();
       yield* networkIdle;
+      yield* Effect.promise(() => screen.findByText('claude.ai'));
       expect(origin.requests).toHaveLength(1);
     }).pipe(Effect.scoped);
     expect(screen.queryByRole('alert')).toBeNull();
   }),
 );
 
-it.effect('shows the required login controls through the UI kit', () =>
+it.effect('offers required, password-manager compatible fields after hydration', () =>
   Effect.gen(function* requiredControls() {
     yield* renderLogin();
 
     const login = getLogin();
     const password = getPassword();
-    const submit = getSubmit();
+    expect(getSubmit().hasAttribute('disabled')).toBe(false);
 
+    expect(login.closest('form')?.dataset['hydrated']).toBe('true');
     expect(login.getAttribute('name')).toBe('login');
     expect(login.getAttribute('autocomplete')).toBe('username');
     expect(login.hasAttribute('required')).toBe(true);
-    expect(password.getAttribute('name')).toBe('password');
     expect(password.getAttribute('type')).toBe('password');
     expect(password.getAttribute('autocomplete')).toBe('current-password');
     expect(password.hasAttribute('required')).toBe(true);
-    expect(submit.getAttribute('type')).toBe('submit');
-    expect(
-      screen
-        .getByRole('link', {
-          name: (name, element) => name.length > 0 && element.matches('a[href="/en"], a[href="/cs"]'),
-        })
-        .getAttribute('href'),
-    ).toBe('/en');
+    expect(screen.getByRole('link', { name: 'shell.login.back' }).getAttribute('href')).toBe('/en');
   }),
 );
 
@@ -224,13 +216,7 @@ it.effect('the back link resolves Czech from the same canonical target', () =>
   Effect.gen(function* czechBackLink() {
     yield* renderLogin(loginRouter('cs'), 'cs');
 
-    expect(
-      screen
-        .getByRole('link', {
-          name: (name, element) => name.length > 0 && element.matches('a[href="/en"], a[href="/cs"]'),
-        })
-        .getAttribute('href'),
-    ).toBe('/cs');
+    expect(screen.getByRole('link', { name: 'shell.login.back' }).getAttribute('href')).toBe('/cs');
   }),
 );
 
@@ -238,14 +224,14 @@ it.effect('the back link resolves Czech from the same canonical target', () =>
 const observePageRuns = () => {
   const navigation = Promise.withResolvers<unknown>();
   const run = browserRuntime.runPromise.bind(browserRuntime);
-  const runs = rstest
+  rstest
     .spyOn(browserRuntime, 'runPromise')
     .mockImplementation(<A, E>(...[effect, options]: Parameters<typeof browserRuntime.runPromise<A, E>>) => {
       const running = run(effect, options);
       navigation.resolve(running);
       return running;
     });
-  return { navigation: Effect.promise(() => navigation.promise), runs };
+  return Effect.promise(() => navigation.promise);
 };
 
 /**
@@ -255,7 +241,7 @@ const observePageRuns = () => {
 const submitLogin = (login: string, password: string, router: ShellRouter = loginRouter()) =>
   Effect.gen(function* submitLoginEffect() {
     const user = userEvent.setup();
-    const { navigation, runs } = observePageRuns();
+    const navigation = observePageRuns();
     yield* renderLogin(router);
     if (login.length > 0) {
       yield* Effect.promise(() => user.type(getLogin(), login));
@@ -266,7 +252,7 @@ const submitLogin = (login: string, password: string, router: ShellRouter = logi
     yield* Effect.promise(() => user.click(getSubmit()));
     // Some cases deliberately hold the sign-in response open. Wait for traffic to settle without releasing it.
     yield* networkSteady;
-    return { navigation, runs, user };
+    return { navigation, user };
   });
 
 /** Let the real Location.assign update its URL without replacing the test document or any browser method. */
@@ -335,14 +321,6 @@ const validationCases: LoginValidationCase[] = [
     focus: 'login',
     login: '',
     loginInvalid: true,
-    name: 'both values are missing',
-    password: '',
-    passwordInvalid: true,
-  },
-  {
-    focus: 'login',
-    login: '',
-    loginInvalid: true,
     name: 'only the Password is present',
     password: 'secret',
     passwordInvalid: false,
@@ -404,6 +382,10 @@ it.effect('clears stale errors after both fields are corrected', () =>
     yield* Effect.gen(function* correctAndResubmit() {
       yield* Layer.build(bff.browser);
       const { navigation, user } = yield* submitLogin('', '');
+      expect(getLogin().getAttribute('aria-invalid')).toBe('true');
+      expect(getPassword().getAttribute('aria-invalid')).toBe('true');
+      expect(document.activeElement).toBe(getLogin());
+      expect(bff.requests).toEqual([]);
 
       yield* Effect.promise(() => user.type(getLogin(), 'admin'));
       yield* Effect.promise(() => user.type(getPassword(), 'secret'));
@@ -437,10 +419,10 @@ it.effect('submits valid values through the Shell authentication client and navi
     const router = loginRouter();
     const invalidations = rstest.spyOn(router, 'invalidate');
     const navigations = rstest.spyOn(router, 'navigate');
-    const { navigation, runs } = yield* submitLogin('admin', 'secret', router);
+    const { navigation } = yield* submitLogin('admin', 'secret', router);
     yield* navigation;
 
-    expect(runs).toHaveBeenCalledTimes(1);
+    expect(navigations).toHaveBeenCalledTimes(1);
     expect(bff.requests).toHaveLength(1);
     expect(bff.requests[0]).toMatchObject({ acceptLanguage: 'en', endpoint: 'signIn' });
     expect(bff.requests[0]?.body).toEqual({ email: 'admin', password: Redacted.make('secret') });
@@ -515,6 +497,7 @@ it.effect('returns to the protected page that sent the visitor to sign-in, with 
     expect(navigations).toHaveBeenCalledWith({ href: '/en/prehledy/statistiky?group=month' });
     expect(navigations).toHaveBeenCalledTimes(1);
     expect(router.state.location.pathname).toBe('/en/prehledy/statistiky');
+    expect(getSubmit().hasAttribute('disabled')).toBe(false);
   });
 });
 
@@ -531,7 +514,7 @@ it.effect.each(['cs', 'en'] as const)('opens Home when the saved return page no 
     const navigations = rstest.spyOn(router, 'navigate');
     yield* renderLogin(router, language);
     const user = userEvent.setup();
-    const { navigation } = observePageRuns();
+    const navigation = observePageRuns();
     yield* Effect.promise(() => user.type(getLogin(), 'admin'));
     yield* Effect.promise(() => user.type(getPassword(), 'secret'));
     yield* Effect.promise(() => user.click(getSubmit()));
@@ -543,24 +526,21 @@ it.effect.each(['cs', 'en'] as const)('opens Home when the saved return page no 
   });
 });
 
-it.effect.each(['resolved', 'forbidden', 'unavailable'])(
-  'keeps a %s return-page result instead of going Home',
-  (state) => {
-    const bff = signInBff();
-    return Effect.gen(function* keepsExistingReturnPageResult() {
-      yield* Layer.build(bff.browser);
-      const router = returnRouter('en', 'returnTo=%2Fen%2Fprehledy%2Fstatistiky', 'prehledy/statistiky', state);
-      const navigations = rstest.spyOn(router, 'navigate');
-      const { navigation } = yield* submitLogin('admin', 'secret', router);
-      yield* navigation;
+it.effect.each(['forbidden', 'unavailable'])('keeps a %s return-page result instead of going Home', (state) => {
+  const bff = signInBff();
+  return Effect.gen(function* keepsExistingReturnPageResult() {
+    yield* Layer.build(bff.browser);
+    const router = returnRouter('en', 'returnTo=%2Fen%2Fprehledy%2Fstatistiky', 'prehledy/statistiky', state);
+    const navigations = rstest.spyOn(router, 'navigate');
+    const { navigation } = yield* submitLogin('admin', 'secret', router);
+    yield* navigation;
 
-      expect(getSubmit().hasAttribute('disabled')).toBe(false);
-      expect(navigations).toHaveBeenCalledTimes(1);
-      expect(navigations).toHaveBeenCalledWith({ href: '/en/prehledy/statistiky' });
-      expect(router.state.location.pathname).toBe('/en/prehledy/statistiky');
-    });
-  },
-);
+    expect(getSubmit().hasAttribute('disabled')).toBe(false);
+    expect(navigations).toHaveBeenCalledTimes(1);
+    expect(navigations).toHaveBeenCalledWith({ href: '/en/prehledy/statistiky' });
+    expect(router.state.location.pathname).toBe('/en/prehledy/statistiky');
+  });
+});
 
 it.effect('ignores a return target outside the application and goes home', () => {
   const bff = signInBff();

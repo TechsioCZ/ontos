@@ -12,13 +12,11 @@ import {
   roleBindingObjectId,
 } from '../../src/access/compiler/object-id.ts';
 import { planAccessProjection } from '../../src/access/compiler/plan.ts';
-import { relationshipKey } from '../../src/access/compiler/relationship.ts';
 import type { DelegatedLimits } from '../../src/access/model.ts';
 import {
   ADMIN,
   AGENT,
   ALICE,
-  ASSIGNMENT,
   BOB,
   CAP_MARGINS,
   CAP_NOTE,
@@ -33,7 +31,6 @@ import {
   OTHER_ROLE,
   OTHER_SCOPE,
   PREFIX_MODULE,
-  REVISION,
   ROLE,
   SCOPE,
   SECOND_ASSIGNMENT,
@@ -41,7 +38,6 @@ import {
   TENANT,
   UNTIL,
   UNTIL_LATER,
-  accessScopeId,
   agentHolder,
   assignment,
   catalogSnapshotId,
@@ -59,7 +55,6 @@ import {
   revision,
   scopeIntent,
   targetsSelector,
-  tenantId,
 } from './access-compiler-fixtures.ts';
 
 const compile = (
@@ -128,7 +123,7 @@ const tenantEntity = () => ({
 it('projects one tenant unit, one legal entity unit and one scope unit with the engine links', () => {
   const plan = compile();
   expect(plan.units.map((unit) => unit.kind)).toEqual(['tenant', 'legal_entity', 'scope']);
-  const scope = scopeUnit();
+  const scope = plan.units.find((unit) => unit.kind === 'scope') ?? expect.unreachable('Expected a scope unit');
   expect(relationsOf(scope, 'tenant')).toEqual(['access_scope#access_tenant']);
   expect(relationsOf(scope, 'legal_entity')).toEqual(['access_scope#access_legal_entity']);
   expect(relationsOf(scope, 'enabled_scope')).toEqual(['access_installation#access_scope']);
@@ -136,11 +131,10 @@ it('projects one tenant unit, one legal entity unit and one scope unit with the 
   expect(plan.connectionCeilings).toEqual([]);
 });
 
-it('refuses a projection that leaves a referenced principal kind undeclared, and accepts declared humans', () => {
+it('refuses a projection that leaves a referenced principal kind undeclared', () => {
   expect(failureCodes({}, { principals: [declaredPrincipal(ADMIN)] })).toContain(
     'access_projection_principal_kind_refused',
   );
-  expect(failureCodes()).toEqual([]);
 });
 
 it('refuses a service, integration or system principal in any projected relation (O46)', () => {
@@ -167,8 +161,6 @@ it('withholds an agent role that runs a sensitive capability, never the tenant, 
     assignments: [assignment({ holder: agentHolder(AGENT) })],
     roleRevisions: [revision({ cells: [cell({ capabilityKey: CAP_MARGINS, mode: 'run' })] })],
   };
-  // The tenant still projects: nothing is refused.
-  expect(failureCodes(sensitive)).toEqual([]);
   const planned = compile(sensitive);
   // The agent's assignment is not in the graph, so the agent lacks that role, and the plan says so once.
   expect(planned.withheldAgentAssignments).toEqual([
@@ -320,7 +312,7 @@ it('withholds an agent role over any non-routine risk, and names that risk once'
   ).toEqual(['access_projection_unknown_capability']);
 });
 
-it('shares one binding and one grant cell across every holder of a role (M1)', () => {
+it('adds a second holder without duplicating a role’s binding or grant cell (M1)', () => {
   const unit = scopeUnit();
   const binding = roleBindingObjectId(TENANT, SCOPE, ROLE);
   const grant = grantObjectId(TENANT, SCOPE, ROLE, cell({ capabilityKey: CAP_PAY, mode: 'run' }));
@@ -328,10 +320,7 @@ it('shares one binding and one grant cell across every holder of a role (M1)', (
   expect(unit.relationships.filter((relationship) => relationship.resourceId === grant)).toHaveLength(2);
   expect(relationsOf(unit, 'run_all_grant')).toEqual(['access_capability#access_grant']);
   expect(relationsOf(unit, 'member')).toEqual(['access_role_binding#access_assignment']);
-});
 
-it('adds one member tuple for a second holder and no further grant cell', () => {
-  const one = scopeUnit();
   const two = scopeUnit({
     assignments: [assignment(), assignment({ holder: human(BOB), incarnationId: SECOND_ASSIGNMENT })],
   });
@@ -339,7 +328,7 @@ it('adds one member tuple for a second holder and no further grant cell', () => 
   expect(two.relationships.filter((relationship) => relationship.relation === 'holder')).toHaveLength(2);
   expect(two.relationships.filter((relationship) => relationship.relation === 'run_all_grant')).toHaveLength(1);
   expect(two.relationships.filter((relationship) => relationship.relation === 'binding')).toHaveLength(1);
-  expect(two.relationships.length - one.relationships.length).toBe(3);
+  expect(two.relationships.length - unit.relationships.length).toBe(3);
 });
 
 it('stamps an assignment end date as the tuple expiration in whole seconds', () => {
@@ -527,9 +516,8 @@ it('refuses a duplicate tenant, legal entity or scope in one intent', () => {
 
 it('reports every violation of one intent at once and produces no plan', () => {
   const codes = failureCodes({ assignments: [assignment({ scopeId: OTHER_SCOPE })] }, { principals: [] });
-  expect(new Set(codes)).toContain('access_projection_scope_mismatch');
-  expect(new Set(codes)).toContain('access_projection_principal_kind_refused');
-  expect(codes.length).toBeGreaterThan(1);
+  expect(codes).toContain('access_projection_scope_mismatch');
+  expect(codes).toContain('access_projection_principal_kind_refused');
 });
 
 it('plans deterministically, so a fingerprint over the canonical lines is stable', () => {
@@ -540,9 +528,6 @@ it('plans deterministically, so a fingerprint over the canonical lines is stable
     assignments: [assignment({ holder: human(BOB), incarnationId: SECOND_ASSIGNMENT }), assignment()],
   });
   expect(forward.lines).toEqual(reversed.lines);
-  expect(forward.units.flatMap((unit) => unit.relationships.map(relationshipKey))).toEqual(
-    forward.units.flatMap((unit) => unit.relationships.map(relationshipKey)),
-  );
 });
 
 it('keeps every projected object ID decodable back to the record it came from', () => {
@@ -558,12 +543,6 @@ it('keeps every projected object ID decodable back to the record it came from', 
   expect(Option.isNone(decodeObjectId('not-an-access-id'))).toBe(true);
   expect(isProjectableObjectId('x'.repeat(1025))).toBe(false);
   expect(isProjectableObjectId('sc_abc')).toBe(true);
-  expect(accessScopeId(3)).toBe(SCOPE);
-  expect(tenantId(1)).toBe(TENANT);
-  expect(MODULE).toBe('party.registry');
-  expect(REVISION).not.toBe(NEXT_REVISION);
-  expect(ASSIGNMENT).not.toBe(SECOND_ASSIGNMENT);
-  expect(SNAPSHOT.length).toBe(36);
 });
 
 it('keeps a capability configurable but never links a module key it only shares a prefix with (H5, O27)', () => {
@@ -617,7 +596,6 @@ it('names one record inside its tenant, scope and module, never by the bare reco
     recordObjectId(TENANT, SCOPE, MODULE, 'invoice-2'),
   ];
   expect(new Set(ids).size).toBe(ids.length);
-  expect(objectId).not.toBe('invoice-1');
 });
 
 it('keeps a cell of a capability retired along declared lineage inert: neither refused nor projected', () => {

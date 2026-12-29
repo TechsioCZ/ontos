@@ -23,19 +23,16 @@ describe.each(["cs", "sk", "en"] as const)("required fields in %s", (locale) => 
         <FormInput id="optional" label="Optional" />
       </MarketProvider>,
     );
-    const fields = screen.getAllByRole<HTMLInputElement | HTMLTextAreaElement>("textbox");
-    expect(fields).toHaveLength(3);
-    for (const field of fields) {
-      const label = field.labels?.item(0);
-      expect(label).toBeTruthy();
-      expect(Boolean(label?.querySelector('[aria-hidden="true"]'))).toBe(field.required);
-      expect(Boolean(label?.querySelector(".sr-only"))).toBe(field.required);
+    const required = locale === "en" ? "(required)" : "(povinné)";
+    for (const name of ["Name", "Message"]) {
+      const field = screen.getByRole<HTMLInputElement | HTMLTextAreaElement>("textbox", {
+        name: `${name} ${required}`,
+      });
+      expect(field.required).toBe(true);
+      expect(field.labels?.item(0)?.textContent).toContain("*");
     }
-    expect(
-      fields
-        .filter((field) => field.required)
-        .map((field) => field.id)
-        .toSorted(),
-    ).toEqual(["message", "name"]);
+    const optional = screen.getByRole<HTMLInputElement>("textbox", { name: "Optional" });
+    expect(optional.required).toBe(false);
+    expect(optional.labels?.item(0)?.textContent).toBe("Optional");
   });
 });

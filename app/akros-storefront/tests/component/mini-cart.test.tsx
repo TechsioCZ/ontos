@@ -1,8 +1,6 @@
-import { setTimeout } from "node:timers/promises";
-
-import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
+import { afterEach, describe, expect, it, rstest } from "@rstest/core";
 
 import { renderStorefront as render } from "../support/storefront";
 import { CartProvider } from "@/features/cart/cart-provider";
@@ -26,10 +24,6 @@ const cartLine = {
   variantLabel: "A4 · 4 mm",
   vatRate: 0,
 };
-
-beforeEach(() => {
-  window.localStorage.clear();
-});
 
 afterEach(() => {
   cleanup();
@@ -58,8 +52,9 @@ describe("MiniCart", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(document.activeElement).toBe(document.body);
-    expect(dialog.querySelectorAll('[data-state="known"]')).toHaveLength(1);
-    expect(dialog.querySelector("a")?.getAttribute("href")).toBe("/cs/kosik");
+    expect(within(dialog).getByText("A4 · 4 mm")).toBeTruthy();
+    expect(within(dialog).getByText("25,80 Kč")).toBeTruthy();
+    expect(within(dialog).getByRole("link").getAttribute("href")).toBe("/cs/kosik");
 
     await user.keyboard("{Escape}");
     await waitFor(() => {
@@ -83,28 +78,11 @@ describe("MiniCart", () => {
     );
     await user.hover(await screen.findByRole("link"));
     const dialog = await screen.findByRole("dialog");
-    expect(dialog.querySelectorAll('[data-state="on-request"]')).toHaveLength(1);
-    expect(dialog.querySelector('[data-state="known"]')).toBeNull();
+    expect(within(dialog).getByText("Aktuální cenu ověří košík")).toBeTruthy();
+    expect(dialog.textContent).not.toContain("Kč");
   });
 
-  it("provides a useful empty state", async () => {
-    const user = userEvent.setup();
-
-    render(
-      <CartProvider storage={null}>
-        <MiniCart />
-      </CartProvider>,
-    );
-
-    const trigger = await screen.findByRole("link");
-    await user.hover(trigger);
-
-    const dialog = await screen.findByRole("dialog");
-    expect(dialog.querySelector('a[href="/cs/kosik"]')).not.toBeNull();
-    expect(dialog.querySelector('[data-state="known"], [data-state="on-request"]')).toBeNull();
-  });
-
-  it("keeps the preview open when moving into it and closes after leaving", async () => {
+  it("keeps the empty preview open while crossing into it and closes after leaving", async () => {
     const user = userEvent.setup();
     render(
       <CartProvider storage={null}>
@@ -115,11 +93,23 @@ describe("MiniCart", () => {
     const trigger = await screen.findByRole("link");
     await user.hover(trigger);
     const preview = await screen.findByRole("dialog");
-    await user.hover(preview);
-    // Crossing into the portalled panel must cancel the trigger's pending close.
-    await setTimeout(250);
-    expect(screen.getByRole("dialog")).toBeDefined();
-    await user.unhover(preview);
+    expect(within(preview).getByText("Košík je zatím prázdný.")).toBeTruthy();
+    expect(
+      within(preview)
+        .getByRole("link", { name: /Přejít do košíku/u })
+        .getAttribute("href"),
+    ).toBe("/cs/kosik");
+    rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.pointerLeave(trigger);
+      fireEvent.pointerEnter(preview);
+      await act(async () => await rstest.advanceTimersByTimeAsync(250));
+      expect(screen.getByRole("dialog")).toBe(preview);
+      fireEvent.pointerLeave(preview);
+      await act(async () => await rstest.advanceTimersByTimeAsync(250));
+    } finally {
+      rstest.useRealTimers();
+    }
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 

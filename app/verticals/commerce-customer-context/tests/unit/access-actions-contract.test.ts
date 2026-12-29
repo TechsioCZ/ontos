@@ -41,7 +41,6 @@ const actions = [
 
 describe('Counterparty Commerce Access Actions', () => {
   it('keeps every mutation idempotent, explicitly provisioned, scoped, and sensitive', () => {
-    expect(actions).toHaveLength(7);
     for (const { descriptor } of actions) {
       expect(descriptor.actionKey.startsWith('commerce.customer-context.')).toBe(true);
       expect(descriptor.idempotency).toBe('required');

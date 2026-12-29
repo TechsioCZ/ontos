@@ -327,7 +327,7 @@ it.effect('start derives Actor, Tenant and Action invocation from trusted Core c
 
 it.effect('start preserves the verified legal entity for real retail registration', () =>
   Effect.gen(function* startsScopedEnrollment() {
-    let request: StartEnrollmentAttemptInput | undefined;
+    const requests: StartEnrollmentAttemptInput[] = [];
     const payload = yield* Schema.decodeEffect(StartPortalEnrollmentPayloadSchema)({
       ...startPayload,
       retailRegistration: { displayName: 'Real Customer', email: 'customer@example.test', phone: '+420777123456' },
@@ -338,7 +338,7 @@ it.effect('start preserves the verified legal entity for real retail registratio
         ...unusedAttemptService(),
         start: (input) =>
           Effect.sync(() => {
-            request = input;
+            requests.push(input);
             return { attempt: makeAttempt({ targetLegalEntityId: legalEntityId }), outcome: 'CREATED' };
           }),
       },
@@ -348,17 +348,16 @@ it.effect('start preserves the verified legal entity for real retail registratio
       ...handlerContext(collector, services),
       scope: { ...scope, legalEntityId },
     });
-    expect(request?.targetLegalEntityId).toBe(legalEntityId);
-    expect(request?.retailRegistration).toEqual(payload.retailRegistration);
-    const scopedRequest = request;
     yield* getActionHandler(startPortalEnrollmentAction)(
       payload,
       handlerContext(collector, { ...services, verifiedTargetLegalEntityId: legalEntityId }),
     );
-    expect(request).not.toBe(scopedRequest);
     expect(startPortalEnrollmentAction.descriptor.legalEntityScope).toBe('optional');
-    expect(request?.targetLegalEntityId).toBe(legalEntityId);
-    expect(request?.retailRegistration).toEqual(payload.retailRegistration);
+    expect(requests).toHaveLength(2);
+    for (const request of requests) {
+      expect(request.targetLegalEntityId).toBe(legalEntityId);
+      expect(request.retailRegistration).toEqual(payload.retailRegistration);
+    }
   }).pipe(Effect.provideService(AccessDecisionGate, selectionGate('unavailable'))),
 );
 

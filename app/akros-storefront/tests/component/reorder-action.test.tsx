@@ -121,9 +121,7 @@ describe("repeat order", () => {
     await waitFor(() => expect(button).toHaveProperty("disabled", false));
     await user.click(button);
     await screen.findByRole("link");
-    expect(
-      document.querySelectorAll('[data-type="warning"] [data-sf-cart-notification] li'),
-    ).toHaveLength(1);
+    expect(screen.getByRole("listitem").textContent).toContain("OLD-1");
     expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toEqual([
       { priceMinor: 121, quantity: 20, variantId: "a" },
     ]);

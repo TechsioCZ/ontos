@@ -254,18 +254,13 @@ describe("customer address book BFF", () => {
     for (const [name, value] of Object.entries(headers ?? {})) {
       requestHeaders.set(name, value);
     }
-    const serializedBody = body === undefined ? undefined : JSON.stringify(body);
-    const init = (): RequestInit => {
-      const result: RequestInit = { headers: new Headers(requestHeaders), method };
-      if (serializedBody !== undefined) {
-        result.body = serializedBody;
-      }
-      return result;
-    };
-    const context = nextRequest(url, init());
+    const init: RequestInit = { headers: requestHeaders, method };
+    if (body !== undefined) {
+      init.body = JSON.stringify(body);
+    }
+    const context = nextRequest(url, init);
     try {
-      const sent = new Request(url, init());
-      return await context.run(() => (method === "POST" ? POST(sent) : GET(sent)));
+      return await context.run(() => (method === "POST" ? POST : GET)(context.request));
     } finally {
       await context.close();
     }

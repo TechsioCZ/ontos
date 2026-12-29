@@ -99,6 +99,8 @@ it('defaults bare and { load } reads to the same descriptor without a run step, 
     expect(getReadCalls(registration)).toEqual({});
     expect(getReadAccessQuestions(registration)).toEqual([]);
   }
+  expect(Object.keys(load)).toEqual(['descriptor']);
+  expect(Object.isFrozen(load.descriptor)).toBe(true);
   expect(load.descriptor).toEqual(bare.descriptor);
 });
 

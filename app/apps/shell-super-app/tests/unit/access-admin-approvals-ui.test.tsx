@@ -1,5 +1,5 @@
 import { networkIdle, networkQuietExcept } from '@app/shared-contracts/testing/http-double';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Deferred, Effect, Layer, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it, rstest, test } from 'effect-rstest';
@@ -157,10 +157,18 @@ for (const copy of [cs, en]) {
       });
       expect(JSON.stringify(model)).not.toContain(item.commandDigest);
       renderCopy(<ApprovalsInbox model={model} {...handlers} />);
-      expect(screen.getByRole('article').querySelectorAll('section dd')).toHaveLength(5);
+      const frozen = within(screen.getByRole('region', { name: copy.shell.accessAdmin.approvals.frozenCommand }));
+      for (const value of [
+        'finance.invoice.issue',
+        '0123456789ab',
+        '2026-11-03T08:00:00.000Z',
+        'Invoice 42',
+        '100 CZK',
+      ]) {
+        expect(frozen.getByText(value)).toBeTruthy();
+      }
       const execute = execution();
       expect(execute.hasAttribute('disabled')).toBe(true);
-      expect(execute.getAttribute('aria-describedby')).toBeTruthy();
 
       yield* Effect.promise(() => userEvent.click(execute));
       expect(handlers.onExecute).not.toHaveBeenCalled();

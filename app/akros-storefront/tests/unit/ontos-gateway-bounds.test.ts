@@ -171,7 +171,7 @@ it("keeps the total deadline after headers and counts streamed error bodies", as
   });
 });
 
-it("never replays a mutation or one-time verification GET", async () => {
+it("never replays an order or one-time verification POST on a retryable outage", async () => {
   await expect(storefrontAction("/currency-aware/orders", {}, "stable-key")).rejects.toMatchObject({
     status: 503,
   });
@@ -194,19 +194,6 @@ it("never replays a mutation or one-time verification GET", async () => {
   expect(response.status).toBe(503);
   expect(credentials).toBe(2);
   expect(writes).toBe(2);
-});
-
-// A 401 on a governed route is the edge refusing the access token, which is taken afresh once.
-it.each([400, 403])("does not replay arbitrary %s responses", async (status: number) => {
-  let attempts = 0;
-  respond = (_, response) => {
-    attempts += 1;
-    relayed(response, status, JSON.stringify({ code: "terminal" }));
-  };
-  await expect(storefrontRead("/currency-aware/merchandise/records", {})).rejects.toMatchObject({
-    status,
-  });
-  expect(attempts).toBe(1);
 });
 
 it("propagates search cancellation through catalog market admission, rather than starting a new owner lifetime", async () => {

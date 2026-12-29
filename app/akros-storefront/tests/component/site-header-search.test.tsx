@@ -6,7 +6,6 @@ import userEvent from "@testing-library/user-event";
 import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
 
-import type { ReactNode } from "react";
 import { NextRouter } from "../support/router";
 import type { restore } from "next/dist/client/components/navigator";
 import { renderStorefront } from "../support/storefront";
@@ -27,8 +26,15 @@ let network: Awaited<ReturnType<typeof serveHttp>>;
 let response: RemoteSearchResponse;
 let hydrated = false;
 
-const render = (ui: ReactNode) => {
-  const result = renderStorefront(<NextRouter>{ui}</NextRouter>);
+const header = () => (
+  <NextRouter>
+    <CartProvider storage={null}>
+      <SiteHeader />
+    </CartProvider>
+  </NextRouter>
+);
+const renderHeader = () => {
+  const result = renderStorefront(header());
   hydrated = true;
   return result;
 };
@@ -123,16 +129,11 @@ const respondWith = (body: RemoteSearchResponse) => {
   response = body;
 };
 
-const menuTrigger = () => {
-  const menu = document.querySelector<HTMLElement>(".sf-header__mobile-menu");
-  if (!menu) {
-    throw new Error("Missing mobile menu");
-  }
-  return within(menu).getByRole("button", { expanded: false });
-};
+const menuTrigger = () => screen.getByRole("button", { expanded: false, name: "Otevřít navigaci" });
 describe("SiteHeader search", () => {
   afterEach(async () => {
     cleanup();
+    await network.idle();
     await network.close();
   });
 
@@ -159,51 +160,44 @@ describe("SiteHeader search", () => {
       total: 9,
     });
     const user = userEvent.setup();
-    render(
-      <CartProvider storage={null}>
-        <SiteHeader />
-      </CartProvider>,
-    );
+    renderHeader();
     const input = screen.getByRole("combobox");
 
-    await user.type(input, "r");
+    await user.type(input, "ř");
     expect(screen.queryByRole("listbox")).toBeNull();
-    await user.type(input, "etez");
+    await user.type(input, "etěz");
     await waitFor(() =>
       expect(screen.getAllByRole("option").map((option) => option.getAttribute("href"))).toEqual([
         "/cs/kategorie/retezy",
         "/cs/produkt/retez-din-766",
       ]),
     );
-    expect(screen.getAllByRole("link").map((link) => link.getAttribute("href"))).toContain(
-      "/cs/vyhledavani?q=retez",
-    );
+    expect(
+      screen.getByRole("link", { name: "Zobrazit všechny produkty (9)" }).getAttribute("href"),
+    ).toBe("/cs/vyhledavani?q=%C5%99et%C4%9Bz");
     await settleBrowser();
     const queries = await Promise.all(
       network.requests
         .filter((request) => new URL(request.url).pathname === "/api/ontos/search")
         .map(async (request) => {
+          expect(request.method).toBe("POST");
           const body = await request.json();
           const { q } = parseSearchRequest(body);
           return q;
         }),
     );
-    expect(queries.length).toBeGreaterThan(0);
+    expect(queries.at(-1)).toBe("řetěz");
     expect(queries.every((query) => query.length >= 2)).toBe(true);
 
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("listbox")).toBeNull();
-    expect(input).toHaveProperty("value", "retez");
+    expect(input).toHaveProperty("value", "řetěz");
   });
 
   it("opens a highlighted product with Enter without also submitting the search", async () => {
     respondWith({ categories: [], items: [product], total: 1 });
     const user = userEvent.setup();
-    render(
-      <CartProvider storage={null}>
-        <SiteHeader />
-      </CartProvider>,
-    );
+    renderHeader();
     await user.type(screen.getByRole("combobox"), "DIN 766");
     const option = await screen.findByRole("option");
     expect(option.getAttribute("href")).toBe("/cs/produkt/retez-din-766");
@@ -215,11 +209,7 @@ describe("SiteHeader search", () => {
   it("lists BFF categories before products and navigates to a category with Enter", async () => {
     respondWith({ categories: [vruty, retezy], items: [product], total: 1 });
     const user = userEvent.setup();
-    render(
-      <CartProvider storage={null}>
-        <SiteHeader />
-      </CartProvider>,
-    );
+    renderHeader();
     await user.type(screen.getByRole("combobox"), "vruty");
     const categories = await waitFor(() =>
       screen
@@ -234,16 +224,10 @@ describe("SiteHeader search", () => {
 
   it("submits an unmatched query with Enter and displays the empty state", async () => {
     const user = userEvent.setup();
-    render(
-      <CartProvider storage={null}>
-        <SiteHeader />
-      </CartProvider>,
-    );
+    renderHeader();
     await user.click(screen.getByRole("combobox"));
     await user.paste("nenalezenyproduktxyz");
-    await waitFor(() =>
-      expect(document.querySelector('[data-status="empty"] [role="status"]')).not.toBeNull(),
-    );
+    await screen.findByText("Pro zadaný výraz jsme nenašli žádné produkty ani kategorie.");
 
     await user.keyboard("{Enter}");
     await expectSingleNavigation("/cs/vyhledavani?q=nenalezenyproduktxyz");
@@ -252,16 +236,12 @@ describe("SiteHeader search", () => {
   it("opens a variant group with its variant table filtered by the query", async () => {
     respondWith({ categories: [], items: [{ ...product, hasVariants: true }], total: 1 });
     const user = userEvent.setup();
-    render(
-      <CartProvider storage={null}>
-        <SiteHeader />
-      </CartProvider>,
-    );
+    renderHeader();
     await user.click(screen.getByRole("combobox"));
     await user.paste("766-A4-8");
     const option = await screen.findByRole("option");
     expect(option.getAttribute("href")).toBe(
-      `/cs/produkt/retez-din-766?${new URLSearchParams({ variant: "766-A4-8" })}#product-variants`,
+      "/cs/produkt/retez-din-766?variant=766-A4-8#product-variants",
     );
     await user.click(option);
     await expectSingleNavigation(option.getAttribute("href"));
@@ -286,11 +266,7 @@ describe("SiteHeader search", () => {
       total: 1,
     });
     const user = userEvent.setup();
-    render(
-      <CartProvider storage={null}>
-        <SiteHeader />
-      </CartProvider>,
-    );
+    renderHeader();
     await user.click(screen.getByRole("combobox"));
     await user.paste("766A48");
     const option = await screen.findByRole("option");
@@ -299,7 +275,8 @@ describe("SiteHeader search", () => {
     );
     expect(option.textContent).toContain("766A48");
     // The exact variant's stock by the shop's one rule: held below one package, not sold.
-    expect(option.querySelector<HTMLElement>("[data-stock]")?.dataset.stock).toBe("out-of-stock");
+    expect(option.textContent).toContain("Skladem 6 ks, prodej po 10 ks");
+    expect(option.textContent).toMatch(/2,54\sKč/u);
     await user.click(option);
     await expectNavigation(option.getAttribute("href"));
   });
@@ -308,11 +285,7 @@ describe("SiteHeader search", () => {
     const path = "/produkt/retez-din-766?variantIds=item-9030#product-variants";
     respondWith({ items: [{ ...product, path, variantSku: "766A48" }], total: 1 });
     const user = userEvent.setup();
-    render(
-      <CartProvider storage={null}>
-        <SiteHeader />
-      </CartProvider>,
-    );
+    renderHeader();
     await user.type(screen.getByRole("combobox"), "766A48");
     await screen.findByRole("option");
     await user.keyboard("{Enter}");
@@ -321,11 +294,7 @@ describe("SiteHeader search", () => {
 
   it("keeps submitted terms only for the current admission", async () => {
     const user = userEvent.setup();
-    render(
-      <CartProvider storage={null}>
-        <SiteHeader />
-      </CartProvider>,
-    );
+    renderHeader();
     act(() => publishHeaderSession("authenticated"));
     const input = screen.getByRole("combobox");
     await user.type(input, "din933{Enter}");
@@ -349,11 +318,7 @@ describe("SiteHeader search", () => {
       total: 1,
     });
     const user = userEvent.setup();
-    render(
-      <CartProvider storage={null}>
-        <SiteHeader />
-      </CartProvider>,
-    );
+    renderHeader();
     act(() => publishHeaderSession("authenticated"));
     await user.type(screen.getByRole("combobox"), "din");
     const options = await screen.findAllByRole("option");
@@ -362,7 +327,7 @@ describe("SiteHeader search", () => {
       "/cs/blog/din",
       "/cs/faq",
     ]);
-    expect(options[0].querySelector("strong")?.textContent).toContain("42");
+    expect(options[0].textContent).toMatch(/42,00\sKč/u);
     respondWith({
       items: [{ ...product, priceExcludesVat: true, priceIsFrom: false, priceMinor: 3100 }],
       total: 1,
@@ -370,32 +335,20 @@ describe("SiteHeader search", () => {
     act(() => publishHeaderSession("authenticated"));
     expect(screen.queryByRole("option")).toBeNull();
     const refreshed = await screen.findByRole("option");
-    const price = refreshed.querySelector("strong");
-    expect(price?.textContent).toContain("31");
-    expect(price?.textContent).toContain("bez DPH");
+    expect(refreshed.textContent).toMatch(/31,00\sKč bez DPH/u);
   });
 
   it("submits a trimmed query through an accessible icon button", async () => {
     const user = userEvent.setup();
 
-    render(
-      <CartProvider storage={null}>
-        <SiteHeader />
-      </CartProvider>,
-    );
+    renderHeader();
 
-    const submit = document.querySelector('button[type="submit"]');
-    if (!submit) {
-      throw new Error("Missing search submit");
-    }
+    const submit = screen.getByRole("button", { name: "Hledat" });
 
     const input = screen.getByRole("combobox");
     await user.click(input);
     await user.paste("  M8 A4  ");
-    await waitFor(() => expect(input).toHaveProperty("value", "  M8 A4  "));
-    await waitFor(() =>
-      expect(document.querySelector('[data-status="empty"] [role="status"]')).not.toBeNull(),
-    );
+    await screen.findByText("Pro zadaný výraz jsme nenašli žádné produkty ani kategorie.");
     await user.click(submit);
 
     await expectSingleNavigation("/cs/vyhledavani?q=M8%20A4");
@@ -403,11 +356,7 @@ describe("SiteHeader search", () => {
 
   it("marks only the active information page and keeps home on the logo", async () => {
     const user = userEvent.setup();
-    const rendered = render(
-      <CartProvider storage={null}>
-        <SiteHeader />
-      </CartProvider>,
-    );
+    const rendered = renderHeader();
 
     expect(screen.getAllByRole("link").map((link) => link.getAttribute("href"))).toContain("/cs");
     expectBlogNavigation(rendered.container, false);
@@ -418,45 +367,23 @@ describe("SiteHeader search", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     await restoreRoute("/cs/blog");
-    rendered.rerender(
-      <NextRouter>
-        <CartProvider storage={null}>
-          <SiteHeader />
-        </CartProvider>
-      </NextRouter>,
-    );
+    rendered.rerender(header());
 
     expectBlogNavigation(rendered.container, true);
     await user.click(menuTrigger());
     expectBlogNavigation(screen.getByRole("dialog"), true);
   });
 
-  it("links to sign-in with a decorative lock icon", () => {
-    render(
-      <CartProvider storage={null}>
-        <SiteHeader />
-      </CartProvider>,
+  it("names sign-in, account and favourites links for assistive technology", () => {
+    renderHeader();
+    expect(screen.getByRole("link", { name: "Přihlášení" }).getAttribute("href")).toBe(
+      "/cs/prihlaseni",
     );
-
-    const login = document.querySelector<HTMLElement>("[data-sf-header-login]");
-    if (!login) {
-      throw new Error("Missing login link");
-    }
-    expect(login.getAttribute("href")).toBe("/cs/prihlaseni");
-
-    const lock = login.querySelector(String.raw`.icon-\[mdi--lock\]`);
-    expect(lock?.getAttribute("aria-hidden")).toBe("true");
-  });
-
-  it("exposes account and favorites as accessible icon links", () => {
-    render(
-      <CartProvider storage={null}>
-        <SiteHeader />
-      </CartProvider>,
+    expect(screen.getByRole("link", { name: "Můj účet" }).getAttribute("href")).toBe(
+      "/cs/muj-ucet",
     );
-
-    expect(screen.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(
-      expect.arrayContaining(["/cs/muj-ucet", "/cs/oblibene"]),
+    expect(screen.getByRole("link", { name: "Oblíbené" }).getAttribute("href")).toBe(
+      "/cs/oblibene",
     );
   });
 });

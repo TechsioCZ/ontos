@@ -25,6 +25,7 @@ const router = {
 };
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
+const initialViewport = { height: window.innerHeight, width: window.innerWidth };
 
 beforeEach(async () => {
   network = await serveHttp(
@@ -39,6 +40,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   cleanup();
+  window.happyDOM.setViewport(initialViewport);
   await network.close();
 });
 
@@ -52,13 +54,7 @@ const header = (pathname = "/cs") => (
   </AppRouterContext.Provider>
 );
 
-const menuTrigger = () => {
-  const menu = document.querySelector<HTMLElement>(".sf-header__mobile-menu");
-  if (!menu) {
-    throw new Error("Missing mobile menu");
-  }
-  return within(menu).getByRole("button", { expanded: false });
-};
+const menuTrigger = () => screen.getByRole("button", { expanded: false, name: "Otevřít navigaci" });
 describe("SiteHeader mobile navigation", () => {
   it("opens one modal with catalog, account and information links, then restores focus", async () => {
     const user = userEvent.setup();

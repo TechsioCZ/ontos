@@ -1,13 +1,14 @@
 import { cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
+import { afterEach, describe, expect, it } from "@rstest/core";
 
 import { renderStorefront as render } from "../support/storefront";
 import { browserAt, serveHttp } from "../support/http";
 
 import { AddToCartButton } from "@/features/cart/add-to-cart-button";
-import { CartProvider, useCart } from "@/features/cart/cart-provider";
+import { MiniCart } from "@/features/cart/mini-cart";
+import { CartProvider } from "@/features/cart/cart-provider";
 import { resetCustomerData } from "@/features/cart/reset-customer-data";
 
 import type { CartItemSnapshot, CartState } from "@/features/cart/cart-state";
@@ -25,111 +26,72 @@ const item: CartItemSnapshot = {
   unit: "ks",
 };
 
-const CartCount = () => {
-  const { itemCount } = useCart();
+const purchase = (stamp: string) => (
+  <CartProvider>
+    <MiniCart />
+    <AddToCartButton item={{ ...item, priceGroupStamp: stamp }} quantity={10} />
+  </CartProvider>
+);
 
-  return <input data-testid="item-count" readOnly type="hidden" value={itemCount} />;
-};
-
-const CartQuantity = () => {
-  const { cart } = useCart();
-
-  return (
-    <input
-      data-testid="line-quantity"
-      readOnly
-      type="hidden"
-      value={cart.lines[0]?.quantity ?? 0}
-    />
-  );
-};
-
-afterEach(cleanup);
+let network: Awaited<ReturnType<typeof serveHttp>> | null = null;
+afterEach(async () => {
+  cleanup();
+  await network?.idle();
+  await network?.close();
+  network = null;
+  localStorage.clear();
+  sessionStorage.clear();
+});
 
 describe("CartProvider", () => {
-  it("updates the announced cart count without navigating away", async () => {
+  it("announces one line for repeated additions, keeping its price group and accumulating quantity without navigation", async () => {
     const user = userEvent.setup();
-
-    render(
-      <CartProvider storage={null}>
-        <CartCount />
-        <AddToCartButton item={item} />
-      </CartProvider>,
-    );
-
-    await user.click(screen.getByRole("button"));
-    await waitFor(() => expect(screen.getByTestId<HTMLInputElement>("item-count").value).toBe("1"));
-    await user.click(screen.getByRole("button"));
-
-    await waitFor(() => expect(screen.getByTestId<HTMLInputElement>("item-count").value).toBe("1"));
-  });
-
-  it("keeps the previous group baseline when merging an equally priced item", async () => {
-    const user = userEvent.setup();
-    const storage = window.localStorage;
     const key = "akros-demo-cart-v3";
     const priceGroupStamp = "a".repeat(64);
-    storage.clear();
-    storage.setItem(
-      key,
-      JSON.stringify({ lines: [{ ...item, priceGroupStamp, quantity: 1 }], version: 3 }),
-    );
-    render(
-      <CartProvider storage={storage}>
-        <CartQuantity />
-        <AddToCartButton item={{ ...item, priceGroupStamp: "b".repeat(64) }} />
-      </CartProvider>,
-    );
+    network = await serveHttp(async (request) => {
+      if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST") {
+        return new Response(null, { status: 404 });
+      }
+      const { cart }: { cart: CartState } = await request.json();
+      return Response.json({ canCheckout: true, cart, issues: [], priceChanged: false });
+    });
+    const start = `${network.origin}/cs/produkt/screw`;
+    browserAt(start);
+    const view = render(purchase(priceGroupStamp));
+    expect(screen.getByRole("link", { name: "Košík, 0 položek" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Přidat do košíku: Screw" }));
+    await screen.findByRole("link", { name: "Košík, 1 položka" });
+    expect(JSON.parse(localStorage.getItem(key) ?? "null").lines).toMatchObject([{ quantity: 10 }]);
+    view.unmount();
+    render(purchase("b".repeat(64)));
+    await screen.findByRole("link", { name: "Košík, 1 položka" });
+    await user.click(screen.getByRole("button", { name: "Přidat do košíku: Screw" }));
     await waitFor(() =>
-      expect(screen.getByTestId<HTMLInputElement>("line-quantity").value).toBe("1"),
+      expect(JSON.parse(localStorage.getItem(key) ?? "null").lines).toMatchObject([
+        { priceGroupStamp, quantity: 20 },
+      ]),
     );
-    await user.click(screen.getByRole("button"));
-    await waitFor(() =>
-      expect(JSON.parse(storage.getItem(key) ?? "null")).toMatchObject({
-        lines: [{ priceGroupStamp, quantity: 2 }],
-      }),
-    );
+    expect(screen.getByRole("link", { name: "Košík, 1 položka" })).toBeTruthy();
+    expect(window.location.href).toBe(start);
   });
 
-  it("adds the requested minimum order quantity", async () => {
-    const user = userEvent.setup();
-
-    render(
-      <CartProvider storage={null}>
-        <CartQuantity />
-        <AddToCartButton item={item} quantity={10} />
-      </CartProvider>,
-    );
-
-    await user.click(screen.getByRole("button"));
-
-    await waitFor(() =>
-      expect(screen.getByTestId<HTMLInputElement>("line-quantity").value).toBe("10"),
-    );
-  });
-
-  it("restores a persisted quantity only once in Strict Mode", async () => {
-    const storage = window.localStorage;
-    storage.clear();
-    storage.setItem(
+  it("restores a decimal quantity just once in Strict Mode", async () => {
+    localStorage.setItem(
       "akros-demo-cart-v3",
       JSON.stringify({
-        lines: [{ ...item, quantity: 2 }],
+        lines: [{ ...item, minimumQuantity: 0.5, quantity: 0.5, stockCount: 3.5, unit: "m" }],
         version: 3,
       }),
     );
-
     render(
       <StrictMode>
-        <CartProvider storage={storage}>
-          <CartCount />
+        <CartProvider>
+          <MiniCart />
         </CartProvider>
       </StrictMode>,
     );
-
-    await waitFor(() => {
-      expect(screen.getByTestId<HTMLInputElement>("item-count").value).toBe("1");
-    });
+    await userEvent.hover(await screen.findByRole("link", { name: "Košík, 1 položka" }));
+    expect(await screen.findByText("0,5 m")).toBeTruthy();
   });
 
   it("forgets every market's carts and the checkout when the customer changes, and stays empty", async () => {
@@ -151,26 +113,23 @@ describe("CartProvider", () => {
     sessionStorage.setItem("sf-guest-order", "{}");
     sessionStorage.setItem("unrelated", "kept");
 
-    const { rerender } = render(
+    const { unmount } = render(
       <CartProvider storage={storage} storageScope="AKROS-CZ">
-        <CartCount />
+        <MiniCart />
       </CartProvider>,
     );
-    await waitFor(() => {
-      expect(screen.getByTestId<HTMLInputElement>("item-count").value).toBe("1");
-    });
+    await screen.findByRole("link", { name: "Košík, 1 položka" });
 
     resetCustomerData();
 
-    await waitFor(() => {
-      expect(screen.getByTestId<HTMLInputElement>("item-count").value).toBe("0");
-    });
-    rerender(
+    await screen.findByRole("link", { name: "Košík, 0 položek" });
+    unmount();
+    render(
       <CartProvider storage={storage} storageScope="AKROS-CZ">
-        <CartCount />
+        <MiniCart />
       </CartProvider>,
     );
-    expect(screen.getByTestId<HTMLInputElement>("item-count").value).toBe("0");
+    await screen.findByRole("link", { name: "Košík, 0 položek" });
     // The mounted provider saves its emptied carts; nothing of the other market or the checkout is left.
     await waitFor(() => {
       expect(JSON.parse(storage.getItem("akros-demo-cart-v3:AKROS-CZ") ?? "null")).toEqual({
@@ -184,57 +143,4 @@ describe("CartProvider", () => {
     expect(storage.getItem("favorites")).toBe("kept");
     expect(Object.keys(sessionStorage)).toEqual(["unrelated"]);
   });
-
-  it("restores a persisted decimal quantity", async () => {
-    const storage = window.localStorage;
-    storage.clear();
-    storage.setItem(
-      "akros-demo-cart-v3",
-      JSON.stringify({
-        lines: [
-          {
-            ...item,
-            minimumQuantity: 0.5,
-            quantity: 0.5,
-            stockCount: 3.5,
-            unit: "m",
-          },
-        ],
-        version: 3,
-      }),
-    );
-
-    render(
-      <CartProvider storage={storage}>
-        <CartQuantity />
-      </CartProvider>,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByTestId<HTMLInputElement>("line-quantity").value).toBe("0.5");
-    });
-  });
-});
-
-// Every add crosses a real loopback HTTP exchange before the provider changes its state.
-let network: Awaited<ReturnType<typeof serveHttp>>;
-beforeEach(async () => {
-  network = await serveHttp(async (request) => {
-    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST") {
-      return new Response("Unknown endpoint", { status: 404 });
-    }
-    const { cart }: { cart: CartState } = await request.json();
-    const blocked = cart.lines.some((line) => line.quantity > line.stockCount);
-    return Response.json({
-      canCheckout: !blocked,
-      cart,
-      issues: blocked ? ["OntOS: požadované množství není skladem."] : [],
-      priceChanged: false,
-    });
-  });
-  browserAt(network.origin);
-});
-afterEach(async () => {
-  await network.idle();
-  await network.close();
 });

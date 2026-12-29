@@ -372,20 +372,26 @@ it('maps every published Action and governed read to one explicit atomic permiss
   expect(new Set(readKeys)).toEqual(new Set(ownerReads.map(([name]) => `commerce.catalog.api.${name}`)));
   const published = [...actionKeys, ...readKeys];
   expect(new Set(published).size).toBe(published.length);
-  expect(new Set(Object.keys(catalogPublicOperationContracts))).toEqual(new Set(published));
+  const contracts = new Map(Object.entries(catalogPublicOperationContracts));
+  expect(new Set(contracts.keys())).toEqual(new Set(published));
 
   for (const actionKey of actionKeys) {
-    const contract = Object.entries(catalogPublicOperationContracts).find(([key]) => key === actionKey)?.[1];
-    expect(contract).toMatchObject({ accessKind: 'action', permission: actionKey, scope: 'tenant' });
+    expect(contracts.get(actionKey), actionKey).toMatchObject({
+      accessKind: 'action',
+      permission: actionKey,
+      scope: 'tenant',
+    });
   }
   for (const read of reads) {
     const { entrypoint, readKey } = read.descriptor;
-    const contract = Object.entries(catalogPublicOperationContracts).find(([key]) => key === readKey)?.[1];
+    const contract = contracts.get(readKey);
     expect(entrypoint.authorization.kind).toBe('protected');
-    expect(contract).toMatchObject({ accessKind: 'read', authorityBundle: 'CATALOG_READER', scope: 'tenant' });
+    expect(contract, readKey).toMatchObject({ accessKind: 'read', authorityBundle: 'CATALOG_READER', scope: 'tenant' });
+    if (readKey.endsWith('-recovery')) {
+      expect(contract?.permission, readKey).toBe(readKey.replace('commerce.catalog.api.', 'commerce.catalog.read.'));
+    }
     expect(entrypoint.scope).toBe('tenant');
-    // v2: the declaration is the only authority identity; a scope-wide read declares no legacy target.
-    expect(read.descriptor.accessDeclaration).toMatchObject({ kind: 'read', selectors: [] });
+    expect(read.descriptor.accessDeclaration?.kind).toBe('read');
   }
 
   expect(catalogMediaContentRead.descriptor).toMatchObject({
@@ -394,14 +400,12 @@ it('maps every published Action and governed read to one explicit atomic permiss
     legalEntityScope: 'required',
   });
 
-  // v2 replaced every legacy read/action permission target with one declaration per operation (Q2):
-  // staff catalog capabilities are scope-wide, and the declaration key is the only authority identity.
+  // Staff Catalog capabilities are scope-wide, with one authority identity per operation.
   const declarations = [
     ...catalogManifest.publicSurface.actions.map(({ descriptor }) => descriptor.accessDeclaration),
     ...reads.map(({ descriptor }) => descriptor.accessDeclaration),
   ];
   const declarationKeys = declarations.map((declaration) => declaration?.key);
-  expect(declarationKeys.filter((key) => key === undefined)).toEqual([]);
   expect(new Set(declarationKeys).size).toBe(declarationKeys.length);
   for (const declaration of declarations) {
     expect(declaration?.selectors).toEqual([]);
@@ -409,103 +413,123 @@ it('maps every published Action and governed read to one explicit atomic permiss
   }
 
   const bundlePermissions = Object.values(catalogAuthorityBundles).flat();
-  const contractPermissions = Object.values(catalogPublicOperationContracts).map(({ permission }) => permission);
+  const contractPermissions = [...contracts.values()].map(({ permission }) => permission);
   expect(new Set(bundlePermissions).size).toBe(bundlePermissions.length);
   expect(new Set(contractPermissions).size).toBe(contractPermissions.length);
   expect(new Set(bundlePermissions)).toEqual(new Set(contractPermissions));
-  for (const contract of Object.values(catalogPublicOperationContracts)) {
+  for (const contract of contracts.values()) {
     expect(catalogAuthorityBundles[contract.authorityBundle]).toContain(contract.permission);
   }
 });
 
-it('keeps read, ordinary edit, shared-definition, and high-impact lifecycle authority disjoint', () => {
+it('keeps definition, lifecycle, import and override privileges out of ordinary edits and reads', () => {
   const bundles = catalogAuthorityBundles;
-  expect(bundles.PRODUCT_EDITOR).toContain('commerce.catalog.update-product');
-  expect(bundles.PRODUCT_EDITOR).toContain('commerce.catalog.govern-variant-axes');
-  expect(bundles.CATALOG_DEFINITION_MANAGER).not.toContain('commerce.catalog.govern-variant-axes');
-  expect(catalogPublicOperationContracts['commerce.catalog.govern-variant-axes']).toMatchObject({
-    accessKind: 'action',
-    authorityBundle: 'PRODUCT_EDITOR',
-    businessTarget: 'product',
-  });
-  expect(bundles.PRODUCT_EDITOR).toContain('commerce.catalog.set-product-brand');
-  expect(bundles.PRODUCT_EDITOR).toContain('commerce.catalog.set-product-manufacturer');
-  expect(bundles.PRODUCT_EDITOR).toContain('commerce.catalog.assign-catalog-media');
-  expect(bundles.PRODUCT_EDITOR).toContain('commerce.catalog.replace-product-sizes');
-  expect(bundles.CATALOG_DEFINITION_MANAGER).toContain('commerce.catalog.create-brand');
-  expect(bundles.CATALOG_DEFINITION_MANAGER).toContain('commerce.catalog.assert-size-equivalence');
-  expect(bundles.CATALOG_DEFINITION_MANAGER).toContain('commerce.catalog.activate-package-definition');
-  expect(bundles.CATALOG_DEFINITION_MANAGER).toContain('commerce.catalog.create-package-definition');
-  expect(bundles.CATALOG_DEFINITION_MANAGER).toContain('commerce.catalog.create-product-unit');
-  expect(bundles.CATALOG_DEFINITION_MANAGER).toContain('commerce.catalog.revise-attribute-definition');
-  expect(bundles.PRODUCT_EDITOR).not.toContain('commerce.catalog.revise-attribute-definition');
-  expect(catalogPublicOperationContracts['commerce.catalog.revise-attribute-definition']).toMatchObject({
-    accessKind: 'action',
-    authorityBundle: 'CATALOG_DEFINITION_MANAGER',
-    businessTarget: 'attribute-definition',
-    permission: 'commerce.catalog.revise-attribute-definition',
-    scope: 'tenant',
-  });
-  for (const operation of [
-    'commerce.catalog.create-configuration-unit',
-    'commerce.catalog.revise-configuration-unit',
-    'commerce.catalog.retire-configuration-unit',
-  ] as const) {
-    expect(bundles.CATALOG_DEFINITION_MANAGER).toContain(operation);
-    expect(bundles.PRODUCT_EDITOR).not.toContain(operation);
-    expect(bundles.CATALOG_LIFECYCLE_MANAGER).not.toContain(operation);
-    expect(catalogPublicOperationContracts[operation]).toMatchObject({
-      accessKind: 'action',
-      authorityBundle: 'CATALOG_DEFINITION_MANAGER',
-      businessTarget: 'configuration-unit',
-      permission: operation,
-      scope: 'tenant',
-    });
-  }
-  expect(bundles.CATALOG_DEFINITION_MANAGER).toContain('commerce.catalog.govern-discovery-authority');
-  expect(bundles.PRODUCT_EDITOR).not.toContain('commerce.catalog.govern-discovery-authority');
-  expect(bundles.CATALOG_LIFECYCLE_MANAGER).not.toContain('commerce.catalog.govern-discovery-authority');
-  expect(catalogPublicOperationContracts['commerce.catalog.govern-discovery-authority']).toEqual({
-    accessKind: 'action',
-    authorityBundle: 'CATALOG_DEFINITION_MANAGER',
-    businessTarget: 'product',
-    permission: 'commerce.catalog.govern-discovery-authority',
-    scope: 'tenant',
-    version: '1',
-  });
-  expect(bundles.CATALOG_READER).toContain('commerce.catalog.read.govern-discovery-authority-recovery');
-  expect(catalogPublicOperationContracts['commerce.catalog.api.govern-discovery-authority-recovery']).toEqual({
-    accessKind: 'read',
-    authorityBundle: 'CATALOG_READER',
-    businessTarget: 'product',
-    permission: 'commerce.catalog.read.govern-discovery-authority-recovery',
-    scope: 'tenant',
-    version: '1',
-  });
-  expect(bundles.CATALOG_DEFINITION_MANAGER).toContain('commerce.catalog.activate-package-option');
-  expect(bundles.CATALOG_DEFINITION_MANAGER).toContain('commerce.catalog.retire-package-option');
-  for (const productAction of [
-    'commerce.catalog.assign-sku',
-    'commerce.catalog.rename-sku',
-    'commerce.catalog.correct-sku',
-    'commerce.catalog.confirm-gtin',
-    'commerce.catalog.correct-gtin',
-    'commerce.catalog.publish-product-configuration',
-    'commerce.catalog.create-set-composition',
-    'commerce.catalog.revise-set-composition',
+  expect(new Set(Object.keys(bundles))).toEqual(
+    new Set([
+      'CATALOG_READER',
+      'PRODUCT_EDITOR',
+      'CATALOG_DEFINITION_MANAGER',
+      'CATALOG_LIFECYCLE_MANAGER',
+      'CATALOG_IMPORTER',
+      'CATALOG_OVERRIDE_MANAGER',
+    ]),
+  );
+  expect(new Set(bundles.CATALOG_DEFINITION_MANAGER)).toEqual(
+    new Set([
+      'commerce.catalog.activate-package-definition',
+      'commerce.catalog.activate-package-option',
+      'commerce.catalog.assert-size-equivalence',
+      'commerce.catalog.create-attribute-definition',
+      'commerce.catalog.create-brand',
+      'commerce.catalog.create-configuration-unit',
+      'commerce.catalog.create-controlled-attribute-value',
+      'commerce.catalog.create-package-definition',
+      'commerce.catalog.create-product-category',
+      'commerce.catalog.create-product-type',
+      'commerce.catalog.create-product-unit',
+      'commerce.catalog.govern-discovery-authority',
+      'commerce.catalog.move-product-category',
+      'commerce.catalog.promote-package-definition',
+      'commerce.catalog.reactivate-brand',
+      'commerce.catalog.reactivate-controlled-attribute-value',
+      'commerce.catalog.reactivate-product-category',
+      'commerce.catalog.rename-attribute-definition',
+      'commerce.catalog.rename-brand',
+      'commerce.catalog.rename-controlled-attribute-value',
+      'commerce.catalog.rename-product-category',
+      'commerce.catalog.retire-brand',
+      'commerce.catalog.retire-configuration-unit',
+      'commerce.catalog.retire-controlled-attribute-value',
+      'commerce.catalog.retire-package-definition',
+      'commerce.catalog.retire-package-option',
+      'commerce.catalog.retire-product-category',
+      'commerce.catalog.retire-product-unit',
+      'commerce.catalog.revise-attribute-definition',
+      'commerce.catalog.revise-configuration-unit',
+      'commerce.catalog.revise-package-definition',
+      'commerce.catalog.revise-product-type',
+      'commerce.catalog.revise-product-unit',
+      'commerce.catalog.set-package-option-tax-category',
+      'commerce.catalog.set-package-option-name',
+      'commerce.catalog.set-product-unit-target-divisibility',
+    ]),
+  );
+  expect(bundles.CATALOG_IMPORTER).toEqual(['commerce.catalog.import-source-assertion']);
+  expect(new Set(bundles.CATALOG_OVERRIDE_MANAGER)).toEqual(
+    new Set([
+      'commerce.catalog.activate-local-override',
+      'commerce.catalog.change-local-override',
+      'commerce.catalog.release-local-override',
+    ]),
+  );
+  expect(bundles.CATALOG_LIFECYCLE_MANAGER).toEqual(
+    expect.arrayContaining([
+      'commerce.catalog.reactivate-variant',
+      'commerce.catalog.retire-product',
+      'commerce.catalog.retire-variant',
+    ]),
+  );
+  expect(bundles.PRODUCT_EDITOR).toEqual(
+    expect.arrayContaining([
+      'commerce.catalog.assign-catalog-media',
+      'commerce.catalog.assign-sku',
+      'commerce.catalog.change-variant',
+      'commerce.catalog.confirm-gtin',
+      'commerce.catalog.correct-gtin',
+      'commerce.catalog.correct-product',
+      'commerce.catalog.correct-sku',
+      'commerce.catalog.create-product',
+      'commerce.catalog.create-set-composition',
+      'commerce.catalog.create-variant',
+      'commerce.catalog.govern-variant-axes',
+      'commerce.catalog.publish-product-configuration',
+      'commerce.catalog.rename-sku',
+      'commerce.catalog.replace-product-sizes',
+      'commerce.catalog.revise-set-composition',
+      'commerce.catalog.set-product-brand',
+      'commerce.catalog.set-product-manufacturer',
+      'commerce.catalog.update-product',
+    ]),
+  );
+  expect(bundles.PRODUCT_EDITOR).not.toContain('commerce.catalog.read.product-detail');
+});
+
+it('does not infer Catalog authority from membership, purchasing, Storefront or generic grants', () => {
+  const permissions = new Set<string>(Object.values(catalogAuthorityBundles).flat());
+  for (const unrelated of [
+    'tenant.member',
+    'commerce.counterparty.buyer',
+    'commerce.purchase.submit',
+    'commerce.storefront.client',
+    'commerce.catalog.read.storefront',
+    'commerce.catalog.read.recovery',
+    'commerce.catalog.read.action-result',
+    'commerce.catalog.read',
+    'admin',
+    'manage',
   ]) {
-    expect(bundles.PRODUCT_EDITOR).toContain(productAction);
-    expect(bundles.CATALOG_DEFINITION_MANAGER).not.toContain(productAction);
-    expect(bundles.CATALOG_LIFECYCLE_MANAGER).not.toContain(productAction);
+    expect(permissions.has(unrelated), unrelated).toBe(false);
   }
-  expect(bundles.CATALOG_LIFECYCLE_MANAGER).toContain('commerce.catalog.retire-product');
-  expect(bundles.CATALOG_LIFECYCLE_MANAGER).toContain('commerce.catalog.retire-variant');
-  expect(bundles.PRODUCT_EDITOR).not.toContain('commerce.catalog.retire-product');
-  expect(bundles.PRODUCT_EDITOR).not.toContain('commerce.catalog.create-brand');
-  expect(bundles.PRODUCT_EDITOR).not.toContain('commerce.catalog.activate-package-option');
-  expect(bundles.PRODUCT_EDITOR).not.toContain('commerce.catalog.retire-package-option');
-  expect(bundles.CATALOG_DEFINITION_MANAGER).not.toContain('commerce.catalog.retire-product');
-  expect(bundles.CATALOG_READER).not.toContain('commerce.catalog.create-product');
 });
 
 const targetTenantId = '11111111-1111-4111-8111-111111111111';

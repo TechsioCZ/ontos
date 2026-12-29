@@ -73,6 +73,17 @@ export const settle: Effect.Effect<void> = Effect.sleep('1 millis').pipe(
   Effect.andThen(Effect.promise(() => act(() => Promise.resolve()))),
 );
 
+/** Install before typing so even a debounce scheduled by the input or blur runs on the test clock. */
+export const fakeFormTimers = Effect.acquireRelease(
+  Effect.sync(() => {
+    rstest.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  }),
+  () =>
+    Effect.sync(() => {
+      rstest.useRealTimers();
+    }),
+);
+
 /**
  * `settle` for a test under `rstest.useFakeTimers` (setTimeout, clearTimeout and Date faked), where `settle`'s own
  * sleep would wait for fake time: runs the fake timers already due and lets real work take a turn, then flushes

@@ -1,4 +1,4 @@
-import { acted, passFakeTime, settleOnFakeTimers } from '@app/admin-ui/testing/module-ui';
+import { acted, passFakeTime, settle, settleOnFakeTimers } from '@app/admin-ui/testing/module-ui';
 import { moduleChangeEvent } from '@app/shared-contracts/page-data';
 import type { ModuleChangeDetail } from '@app/shared-contracts/page-data';
 import { networkIdle } from '@app/shared-contracts/testing/http-double';
@@ -170,7 +170,8 @@ it.live('keeps the newest theme when an older read of it answers late', () =>
       yield* Effect.promise(() => waitFor(() => expect(screen.getByTestId('inherited').dataset['brand']).toBe('acme')));
 
       yield* Deferred.succeed(staleAnswer, null);
-      yield* Effect.sleep('50 millis');
+      yield* networkIdle;
+      yield* settle;
       expect(screen.getByTestId('inherited').dataset['brand']).toBe('acme');
       expect(document.documentElement.dataset['theme']).toBe('acme');
     }).pipe(Effect.scoped);

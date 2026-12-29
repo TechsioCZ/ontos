@@ -102,7 +102,8 @@ it.effect('shows the payload Schema checks as translated field errors and sends 
     render(<RenameProjectForm />);
     yield* save;
     yield* shown('Enter a name.');
-    expect(screen.getByText('Use 2 to 5 capital letters.')).toBeDefined();
+    yield* shown('Use 2 to 5 capital letters.');
+    expect(invalid('Prefix')).toBe('true');
     expect(invalid('Name')).toBe('true');
     expect(sent).toEqual([]);
   }),
@@ -110,8 +111,9 @@ it.effect('shows the payload Schema checks as translated field errors and sends 
 
 it.effect('submits the decoded payload, maps a refusal to its field and reuses the key for the same payload', () =>
   Effect.gen(function* fieldRefusal() {
+    const before = yield* Ref.get(issued);
     render(<RenameProjectForm />);
-    yield* type('Name', 'Apollo');
+    yield* type('Name', 'A');
     yield* type('Prefix', 'TAKEN');
     yield* save;
     yield* shown('This prefix is taken.');
@@ -119,28 +121,31 @@ it.effect('submits the decoded payload, maps a refusal to its field and reuses t
     expect(invalid('Name')).toBeNull();
     yield* save;
     yield* shown('This prefix is taken.');
-    expect(sent.map(({ payload }) => payload.name)).toEqual(['Apollo', 'Apollo']);
-    expect(sent[0]?.key).toBe(sent[1]?.key);
-    expect(sent[0]?.payload.note).toEqual(Option.none());
+    const payload = { name: 'A', note: Option.none(), prefix: 'TAKEN' };
+    const key = `key-${before + 1}`;
+    expect(sent).toEqual([
+      { key, payload },
+      { key, payload },
+    ]);
   }),
 );
 
 it.effect('shows a refusal without a field as the form-level error and a new payload gets a new key', () =>
   Effect.gen(function* formRefusal() {
     render(<RenameProjectForm />);
-    yield* type('Name', 'Apollo');
+    yield* type('Name', 'A');
     yield* type('Prefix', 'DOWN');
-    yield* type('Note', 'moved');
+    yield* type('Note', 'x');
     yield* save;
     yield* shown('Try again later.');
     expect(invalid('Prefix')).toBeNull();
     yield* Effect.promise(() => user().clear(screen.getByLabelText('Prefix')));
-    yield* type('Prefix', 'APL');
+    yield* type('Prefix', 'AP');
     expect(screen.queryByText('Try again later.')).toBeNull();
     yield* save;
-    expect(sent.length).toBe(2);
+    expect(sent.map(({ payload }) => payload.prefix)).toEqual(['DOWN', 'AP']);
     expect(sent[1]?.key).not.toBe(sent[0]?.key);
-    expect(sent[1]?.payload.note).toEqual(Option.some('moved'));
+    expect(sent[1]?.payload.note).toEqual(Option.some('x'));
   }),
 );
 
@@ -172,8 +177,8 @@ it.effect('runs the payload check on the whole struct and reports it on the fiel
         </FormRoot>
       </RegistryProvider>,
     );
-    yield* type(secretLabels.secret, 'alpha');
-    yield* type(secretLabels.confirmation, 'beta');
+    yield* type(secretLabels.secret, 'a');
+    yield* type(secretLabels.confirmation, 'b');
     yield* save;
     yield* shown('The values differ.');
     expect(invalid(secretLabels.confirmation)).toBe('true');
@@ -218,8 +223,8 @@ it.effect('shows a form-level error for the values it checked, and again after a
         </FormRoot>
       </RegistryProvider>,
     );
-    yield* type(matchingLabels.first, 'alpha');
-    yield* type(matchingLabels.second, 'beta');
+    yield* type(matchingLabels.first, 'a');
+    yield* type(matchingLabels.second, 'b');
     yield* save;
     yield* shown('The values differ.');
     yield* type(matchingLabels.second, 'x');
@@ -227,7 +232,7 @@ it.effect('shows a form-level error for the values it checked, and again after a
     yield* Effect.promise(() => user().click(screen.getByRole('button', { name: 'Validate' })));
     yield* shown('The values differ.');
     yield* Effect.promise(() => user().clear(screen.getByLabelText(matchingLabels.second)));
-    yield* type(matchingLabels.second, 'alpha');
+    yield* type(matchingLabels.second, 'a');
     expect(screen.queryByText('The values differ.')).toBeNull();
   }),
 );
@@ -272,7 +277,7 @@ it.effect('keeps the values still while a slow whole-form check runs, so its err
     const input = screen.getByLabelText(codeLabel.code);
     expect(input.hasAttribute('disabled')).toBe(true);
     yield* type(codeLabel.code, 'x');
-    expect(input.getAttribute('value')).toBe('taken');
+    expect(input).toHaveProperty('value', 'taken');
     yield* Deferred.succeed(release, true);
     yield* shown('This code is taken.');
     expect(screen.getByLabelText(codeLabel.code).hasAttribute('disabled')).toBe(false);

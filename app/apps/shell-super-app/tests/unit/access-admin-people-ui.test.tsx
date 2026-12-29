@@ -1094,13 +1094,12 @@ it.effect('a refresh that withdraws a picked person or role asks for that choice
     const rendered = renderPeople();
     const callbacks = { onCommand: rendered.onCommand, onNextPage: rendered.onNextPage, onRefresh: rendered.onRefresh };
     const { choice, submit } = yield* fillDelegation();
-    const { options, snapshot } = fixture();
+    const { snapshot } = fixture();
     const refreshed = yield* Schema.decodeUnknownEffect(ListAccessPeopleOptionsResponseSchema)({
       ...snapshot.options,
       people: snapshot.options.people.filter((person) => person.principalId !== personId),
       roles: [],
     });
-    expect(options.roles).toHaveLength(1);
     rendered.rerender(
       <PeopleView
         feedback="idle"

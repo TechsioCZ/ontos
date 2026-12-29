@@ -11,7 +11,15 @@ import {
   serveApi,
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
-import { settle as uiSettle, waitUntil as uiWaitUntil, unmountAll } from '@app/admin-ui/testing/module-ui';
+import {
+  acted,
+  fakeFormTimers,
+  passFakeTime,
+  settle as uiSettle,
+  settleOnFakeTimers,
+  waitUntil as uiWaitUntil,
+  unmountAll,
+} from '@app/admin-ui/testing/module-ui';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { DateTime, Effect, Layer, Match, Option, Predicate, Schema } from 'effect';
 import { constVoid } from 'effect/Function';
@@ -160,12 +168,16 @@ const fieldById = (id: string): HTMLInputElement =>
   Option.getOrThrow(Option.fromNullOr(document.querySelector<HTMLInputElement>(`input[id="${id}"]`)));
 
 /** Types like a user, then leaves the field: React sees native input and blur events. */
+const editField = (id: string, value: string) => {
+  const field = fieldById(id);
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, value);
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+};
+
 const typeInto = async (id: string, value: string) => {
   await act(async () => {
-    const field = fieldById(id);
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, value);
-    field.dispatchEvent(new Event('input', { bubbles: true }));
-    field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    editField(id, value);
     await settle();
     await browserRuntime.runPromise(networkIdle);
   });
@@ -200,11 +212,11 @@ it.layer(network, { excludeTestServices: true })('product editor with one Save b
       expect(buttons('Uložit')).toHaveLength(1);
       expect(button('Uložit').disabled).toBe(true);
 
-      yield* Effect.promise(() => typeName('Etiopie B'));
+      yield* fakeFormTimers;
+      yield* acted(() => editField('detail-name', 'Etiopie B'), settleOnFakeTimers);
       expect(button('Uložit').disabled).toBe(false);
       // Longer than any debounce the form ever had.
-      yield* Effect.sleep('1 second');
-      yield* Effect.promise(() => act(settle));
+      yield* passFakeTime('1 second');
       yield* networkIdle;
       expect(commands()).toEqual([]);
       view.unmount();

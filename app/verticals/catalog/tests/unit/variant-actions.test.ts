@@ -1,12 +1,11 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
-import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { catalogCompositionRevision } from './catalog-composition-revision.ts';
 import type { ChangeVariantPayload } from '../../shared/actions/change-variant.ts';
 import { handleChangeVariant } from '../../src/actions/change-variant.action.ts';
 import { handleCreateVariant } from '../../src/actions/create-variant.action.ts';
@@ -82,19 +81,6 @@ const context = (compositionRevision: string, overrides: Partial<TestVariantServ
   };
   return { reads, value };
 };
-/**
- * Every test here reads only the content-digest revision of one identical Application Composition
- * bundle, so the full decode/encode/digest/validate pass runs once for the whole file.
- */
-let cachedCatalogCompositionRevision: string | undefined;
-const catalogCompositionRevision = Effect.gen(function* catalogCompositionRevision() {
-  if (cachedCatalogCompositionRevision !== undefined) {
-    return cachedCatalogCompositionRevision;
-  }
-  const snapshot = yield* makeApplicationCompositionSnapshotFixture(['catalog'], ultramodernApiMarker.buildMarker);
-  cachedCatalogCompositionRevision = snapshot.composition.revision;
-  return snapshot.composition.revision;
-});
 
 describe('Variant Action handlers', () => {
   it.effect('creates only under trusted Tenant and records governed access', () =>
@@ -183,6 +169,32 @@ describe('Variant Action handlers', () => {
       ).pipe(Effect.flip);
       expect(error).toMatchObject({ code: 'variant_action_conflict', conflict: 'IDENTITY' });
     }),
+  );
+
+  it.effect('does not disclose or resolve a foreign Variant during retirement', () =>
+    Effect.gen(function* foreignVariantRetirement() {
+      const foreignTenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      let persistenceCalls = 0;
+      const refuseAccess = () => {
+        persistenceCalls += 1;
+        return Effect.die('foreign Variant persistence access');
+      };
+      const run = context(yield* catalogCompositionRevision, {
+        change: refuseAccess,
+        confirm: refuseAccess,
+        create: refuseAccess,
+        reactivate: refuseAccess,
+        recoverCreateVariant: refuseAccess,
+        retire: refuseAccess,
+      });
+      const error = yield* handleRetireVariant(
+        { expectedVariantRevision: 1, reason: 'retire', variantRef: { ...variantRef, tenantId: foreignTenantId } },
+        run.value,
+      ).pipe(Effect.flip);
+      expect(error.code).toBe('variant_action_not_found');
+      expect(persistenceCalls).toBe(0);
+      expect(JSON.stringify(error)).not.toContain(foreignTenantId);
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   it.effect('retirement affects only its exact Variant and maps stale revision', () =>

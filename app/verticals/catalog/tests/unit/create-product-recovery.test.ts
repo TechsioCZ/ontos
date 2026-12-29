@@ -11,6 +11,8 @@ import type { ActionRuntimeService } from '@app/core-runtime';
 
 import { CreateProductResultSchema } from '../../shared/actions/create-product.ts';
 import { mapCreateProductActionProblem } from '../../api/create-product-action-problems.ts';
+import { recordCreateProductResultSnapshot } from '../../src/actions/create-product.action.ts';
+import { CatalogPersistenceUnavailable } from '../../src/persistence/errors.ts';
 import { recoverCreateProduct } from '../../src/api/create-product-recovery.read.ts';
 import { catalogResultSnapshots, productRevisions, products, productVariants } from '../../src/database/schema.ts';
 import { catalogPersistenceForScope } from '../../src/persistence/catalog-persistence.ts';
@@ -54,6 +56,7 @@ const result = Schema.decodeUnknownSync(CreateProductResultSchema)({
   },
   variantId,
 });
+const { classification: _classification, ...legacyResult } = result;
 const scope = {
   authBindingId: '66666666-6666-4666-8666-666666666666',
   authContextRef: 'better-auth-session:test',
@@ -81,6 +84,25 @@ const services = (recover: CatalogPersistence['recoverCreateProduct']): CatalogP
 });
 
 describe('create Product recovery', () => {
+  it.effect('preserves a typed snapshot persistence failure', () =>
+    Effect.gen(function* failClosedSnapshot() {
+      const unavailable = new CatalogPersistenceUnavailable({
+        code: 'catalog_persistence_unavailable',
+        reason: 'Snapshot unavailable',
+      });
+      const failure = yield* Effect.flip(
+        recordCreateProductResultSnapshot({
+          actionInvocationId: invocationId,
+          result: legacyResult,
+          services: {
+            captureResult: () => Effect.fail(unavailable),
+          },
+        }),
+      );
+      expect(failure).toBe(unavailable);
+    }),
+  );
+
   it.effect('reconciles a lost create response to the original result without treating the retry as a new write', () =>
     Effect.gen(function* lostCreateResponse() {
       const retry = mapCreateProductActionProblem(
@@ -279,7 +301,6 @@ describe('create Product exact result recovery (#415/#478)', () => {
 
   it.effect('recovers an explicit legacy v1 Product result without manufacturing a classification', () =>
     Effect.gen(function* recoverLegacyCreate() {
-      const { classification: _classification, ...legacyResult } = result;
       const encodedResult = yield* Schema.encodeEffect(CreateProductResultSchema)(legacyResult);
       const mock = reconciliationTransaction(undefined, {
         actingPrincipalId: principalId,

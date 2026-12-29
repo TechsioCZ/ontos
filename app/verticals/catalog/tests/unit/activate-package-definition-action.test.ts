@@ -1,12 +1,11 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
-import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { catalogCompositionRevision } from './catalog-composition-revision.ts';
 import { ActivatePackageDefinitionPayloadSchema } from '../../shared/actions/activate-package-definition.ts';
 import {
   activatePackageDefinitionAction,
@@ -55,13 +54,10 @@ describe('Activate Package Definition Action', () => {
   it.layer(NodeCrypto.layer)((suite) => {
     suite.effect('uses the trusted invocation and issues the new exact content revision', () =>
       Effect.gen(function* activate() {
-        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-          ['catalog'],
-          ultramodernApiMarker.buildMarker,
-        );
+        const compositionRevision = yield* catalogCompositionRevision;
         const result = yield* handleActivatePackageDefinition(
           payload,
-          context(compositionSnapshot.composition.revision, (input) => {
+          context(compositionRevision, (input) => {
             expect(input.actionInvocationId).toBe('44444444-4444-4444-8444-444444444444');
             expect(input.principalId).toBe(principalId);
             expect(input.expectedRevision).toBe(1);
@@ -75,13 +71,10 @@ describe('Activate Package Definition Action', () => {
 
     suite.effect('maps stale and unavailable persistence without claiming activation', () =>
       Effect.gen(function* fails() {
-        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-          ['catalog'],
-          ultramodernApiMarker.buildMarker,
-        );
+        const compositionRevision = yield* catalogCompositionRevision;
         const stale = yield* handleActivatePackageDefinition(
           payload,
-          context(compositionSnapshot.composition.revision, () => Effect.succeed({ _tag: 'stale', actualRevision: 2 })),
+          context(compositionRevision, () => Effect.succeed({ _tag: 'stale', actualRevision: 2 })),
         ).pipe(Effect.flip);
         expect(stale.code).toBe('package_definition_stale');
       }).pipe(withUnrecordedStaffWrites),

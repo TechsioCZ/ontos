@@ -510,10 +510,6 @@ const WORKSPACE = ['apps/', PACKAGES, VERTICALS, 'topology/'];
 const GATE_CONFIG = 'scripts/ci/gate.mts';
 const skippedCommandInputs = new Map<string, readonly string[]>([
   ['pnpm --filter ./n1-storefront run test run --config "$PWD/scripts/ci/gate.mts"', ['n1-storefront/', GATE_CONFIG]],
-  [
-    'pnpm --filter ./akros-storefront run test tests/unit/ontos-customer-prices.test.ts --config "$PWD/scripts/ci/gate.mts"',
-    ['akros-storefront/', GATE_CONFIG],
-  ],
   ['pnpm --filter ./packages/shared-contracts test:types', ['packages/shared-contracts/']],
   ['pnpm api:check:ontos', [...WORKSPACE, 'package.json']],
   ['pnpm handler-services:check', WORKSPACE],

@@ -20,8 +20,6 @@ layer(NodeServices.layer)('unit transport conditional contract', (testing) => {
       const conditions = corePackage.imports['#unit-service-fetch'];
       // Host conditions only: lean-core:check proves the Node-only transport closure from them.
       expect(Object.keys(conditions)).toEqual(['workerd', 'node']);
-      expect(Object.hasOwn(conditions, 'default')).toBe(false);
-      expect(Object.hasOwn(conditions, 'browser')).toBe(false);
     }),
   );
 

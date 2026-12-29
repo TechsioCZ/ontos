@@ -86,7 +86,8 @@ import {
   defineReadConditionalPermission,
   defineReadResourcePermission,
 } from '../../src/reads/definition.ts';
-import type { ReadServiceFactory, ResolvedReadPermissionTarget } from '../../src/reads/definition.ts';
+import type { ReadServiceFactory } from '../../src/reads/definition.ts';
+import type { ResolvedReadPermissionTarget } from '../../src/index.ts';
 import type { ReadFinishContext, ReadLoadContext, ReadPrepareContext } from '../../src/reads/context.ts';
 import {
   ReadHandlerNotFound,
@@ -2855,13 +2856,14 @@ it.effect('authorizes a canonical Resource through explicit tenant Party adminis
         });
       },
       () => Effect.succeed({}),
-      (input) => ({
-        kind: 'any_of',
-        targets: [
-          { kind: 'resource', resource: input },
-          { kind: 'tenant', permission: 'manage_party_identity' },
-        ],
-      }),
+      (input) =>
+        ({
+          kind: 'any_of',
+          targets: [
+            { kind: 'resource', resource: input },
+            { kind: 'tenant', permission: 'manage_party_identity' },
+          ],
+        }) satisfies ResolvedReadPermissionTarget,
       undefined,
       [policy],
     );

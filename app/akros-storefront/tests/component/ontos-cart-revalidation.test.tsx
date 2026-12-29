@@ -270,7 +270,7 @@ it("marks a blocked line with its unavailable state and names the variant", asyn
   await user.click(screen.getByTestId("load"));
   await screen.findByRole("alert");
   await settleBrowser();
-  expect(document.querySelector('[data-sf-line-state="blocked"]')).not.toBeNull();
+  expect(within(screen.getByRole("table")).getByText("Dostupnost nelze ověřit")).toBeTruthy();
   expect(blockedDelivery()?.disabled).toBe(true);
 });
 

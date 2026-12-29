@@ -1,9 +1,8 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import type { ActionHandlerContext, DomainEventContractMap } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { describe, expect, it } from 'effect-rstest';
-import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { catalogCompositionRevision } from './catalog-composition-revision.ts';
 import { Effect, Schema } from 'effect';
 
 import {
@@ -149,10 +148,7 @@ describe('Catalog attribute value Actions', () => {
   it.layer(NodeCrypto.layer)((suite) => {
     suite.effect('passes trusted execution identity and a typed value to scoped persistence', () =>
       Effect.gen(function* handoff() {
-        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-          ['catalog'],
-          ultramodernApiMarker.buildMarker,
-        );
+        const compositionRevision = yield* catalogCompositionRevision;
         const payload = yield* Schema.decodeUnknownEffect(SetProductAttributeValuesPayloadSchema)({
           ...base,
           classification,
@@ -175,27 +171,21 @@ describe('Catalog attribute value Actions', () => {
             }),
           setVariantOverride: unexpected,
         };
-        const result = yield* handleSetProductAttributeValues(
-          payload,
-          makeContext(compositionSnapshot.composition.revision, services),
-        );
+        const result = yield* handleSetProductAttributeValues(payload, makeContext(compositionRevision, services));
         expect(result.state).toBe('SET');
       }),
     );
 
     suite.effect('does not write either Product attribute mutation when open-selection impact is unavailable', () =>
       Effect.gen(function* rejectedForUnavailableImpact() {
-        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-          ['catalog'],
-          ultramodernApiMarker.buildMarker,
-        );
+        const compositionRevision = yield* catalogCompositionRevision;
         const services: AttributeValuesPersistence = {
           removeProductValues: unexpected,
           removeVariantOverride: unexpected,
           setProductValues: unexpected,
           setVariantOverride: unexpected,
         };
-        const context = makeContext(compositionSnapshot.composition.revision, services, unavailableImpact);
+        const context = makeContext(compositionRevision, services, unavailableImpact);
         const set = yield* Schema.decodeUnknownEffect(SetProductAttributeValuesPayloadSchema)({
           ...base,
           classification,
@@ -215,10 +205,7 @@ describe('Catalog attribute value Actions', () => {
 
     suite.effect('removes a Variant override only with the caller-observed inherited source revision', () =>
       Effect.gen(function* removeOverrideHandoff() {
-        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-          ['catalog'],
-          ultramodernApiMarker.buildMarker,
-        );
+        const compositionRevision = yield* catalogCompositionRevision;
         const payload = yield* Schema.decodeUnknownEffect(RemoveVariantAttributeOverridePayloadSchema)({
           ...base,
           classification: variantClassification,
@@ -243,20 +230,14 @@ describe('Catalog attribute value Actions', () => {
           setProductValues: unexpected,
           setVariantOverride: unexpected,
         };
-        const result = yield* handleRemoveVariantAttributeOverride(
-          payload,
-          makeContext(compositionSnapshot.composition.revision, services),
-        );
+        const result = yield* handleRemoveVariantAttributeOverride(payload, makeContext(compositionRevision, services));
         expect(result.state).toBe('REMOVED');
       }),
     );
 
     suite.effect('rejects a new Variant realization and fails closed on correction without Current revalidation', () =>
       Effect.gen(function* classifyVariantChange() {
-        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-          ['catalog'],
-          ultramodernApiMarker.buildMarker,
-        );
+        const compositionRevision = yield* catalogCompositionRevision;
         const services: AttributeValuesPersistence = {
           removeProductValues: unexpected,
           removeVariantOverride: unexpected,
@@ -286,15 +267,14 @@ describe('Catalog attribute value Actions', () => {
           variantRef,
         });
         expect(
-          yield* handleSetVariantAttributeOverride(
-            newRealization,
-            makeContext(compositionSnapshot.composition.revision, services),
-          ).pipe(Effect.flip),
+          yield* handleSetVariantAttributeOverride(newRealization, makeContext(compositionRevision, services)).pipe(
+            Effect.flip,
+          ),
         ).toBeInstanceOf(VariantAttributeChangeConflict);
         expect(
           yield* handleRemoveVariantAttributeOverride(
             correction,
-            makeContext(compositionSnapshot.composition.revision, services, unavailableImpact),
+            makeContext(compositionRevision, services, unavailableImpact),
           ).pipe(Effect.flip),
         ).toBeInstanceOf(CatalogOpenSelectionImpactUnavailable);
       }),
@@ -314,18 +294,15 @@ describe('Catalog attribute value Actions', () => {
   it.layer(NodeCrypto.layer)((suite) => {
     suite.effect('preserves typed fail-closed conflicts from all four persistence operations', () =>
       Effect.gen(function* rejectedChanges() {
-        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-          ['catalog'],
-          ultramodernApiMarker.buildMarker,
-        );
+        const compositionRevision = yield* catalogCompositionRevision;
         const services: AttributeValuesPersistence = {
           removeProductValues: () => Effect.fail(failure('REQUIRED')),
           removeVariantOverride: () => Effect.fail(failure('BASIS_CHANGED')),
           setProductValues: () => Effect.fail(failure('CONTROLLED_RETIRED')),
           setVariantOverride: () => Effect.fail(failure('IDENTITY_IMPACT')),
         };
-        const context = makeContext(compositionSnapshot.composition.revision, services);
-        const variantContext = makeContext(compositionSnapshot.composition.revision, services);
+        const context = makeContext(compositionRevision, services);
+        const variantContext = makeContext(compositionRevision, services);
         const productSet = yield* Schema.decodeUnknownEffect(SetProductAttributeValuesPayloadSchema)({
           ...base,
           classification,

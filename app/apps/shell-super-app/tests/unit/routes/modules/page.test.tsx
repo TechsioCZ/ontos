@@ -397,24 +397,6 @@ it.live('does not register or load an owner when disposed during native SDK acqu
   }),
 );
 
-it.live('registers and loads a previously unknown approved remote only after authentication', () =>
-  Effect.gen(function* invokesTheExactPrivatePageLoader() {
-    const fx = yield* federation();
-    yield* renderModulePage(resolvedModel);
-
-    expect(yield* fx.nextRequest).toBe(`${remoteName}/contacts.core.page-customers`);
-    yield* sdkSettled(fx, resolvedModel.target);
-    expect(fx.registered).toEqual([
-      {
-        entry: resolvedModel.target.federation.manifest.url,
-        name: resolvedModel.target.federation.remoteName,
-      },
-    ]);
-    expect(yield* Effect.promise(() => screen.findByText('contacts.core.page-customers:customer-1'))).toBeTruthy();
-    expect(fx.requests).toEqual([exposeRequest(resolvedModel.target)]);
-  }),
-);
-
 it.live('maps an unreachable approved remote to its safe local diagnostic', () =>
   Effect.gen(function* mapsAnUnreachableApprovedRemoteTo() {
     yield* federation({
@@ -811,12 +793,19 @@ it.live('keeps concurrent exposes of one approved remote distinct through stagge
   }),
 );
 
-it.live('passes changed route context to already loaded code without reusing previous page props', () =>
+it.live('loads the approved remote once and gives it fresh page props when the route changes', () =>
   Effect.gen(function* keepsRouteContextSeparateFromLoadedCode() {
     const fx = yield* federation();
     const { show } = yield* renderModulePage(resolvedModel);
-    yield* Effect.promise(() => screen.findByText('contacts.core.page-customers:customer-1'));
+    expect(yield* fx.nextRequest).toBe(`${remoteName}/contacts.core.page-customers`);
     yield* sdkSettled(fx, resolvedModel.target);
+    expect(fx.registered).toEqual([
+      {
+        entry: resolvedModel.target.federation.manifest.url,
+        name: resolvedModel.target.federation.remoteName,
+      },
+    ]);
+    yield* Effect.promise(() => screen.findByText('contacts.core.page-customers:customer-1'));
     const nextModel: ResolvedPageModel = { ...resolvedModel, routeParams: { id: 'current-route-context' } };
 
     yield* show(nextModel);
@@ -829,7 +818,7 @@ it.live('passes changed route context to already loaded code without reusing pre
     expect(new Set(fx.renders.slice(firstNextRender))).toEqual(
       new Set([{ routeParams: nextModel.routeParams, target: nextModel.target }]),
     );
-    expect(fx.requests).toHaveLength(1);
+    expect(fx.requests).toEqual([`${remoteName}/contacts.core.page-customers`]);
   }),
 );
 
@@ -1073,6 +1062,7 @@ it.live('shows reload guidance for a Shell model rejected by document admission'
     } satisfies ModuleTargetPageModel);
 
     yield* networkIdle;
+    expect(screen.getByText('shell.moduleTarget.reload_required')).toBeTruthy();
     expect(fx.registered).toEqual([]);
     expect(fx.requests).toEqual([]);
   }),

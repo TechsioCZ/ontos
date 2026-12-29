@@ -113,6 +113,8 @@ const renderCategory = async (compact: boolean) => {
     { toClientBrand },
     { CartProvider },
     { nextRequest },
+    { clearFreshReads },
+    { resetLiveChanges },
   ] = await Promise.all([
     import("@/app/kategorie/[slug]/page"),
     import("@/ontos/catalog-server"),
@@ -123,6 +125,8 @@ const renderCategory = async (compact: boolean) => {
     import("@/brand"),
     import("@/features/cart/cart-provider"),
     import("../support/next-request"),
+    import("@/ontos/fresh-read"),
+    import("@/ontos/live-changes"),
   ]);
   const navigation = categories.map(
     ({ description: _description, imageAlt: _alt, imageSrc: _src, ...node }) => node,
@@ -256,6 +260,9 @@ const renderCategory = async (compact: boolean) => {
       return categoryInformation(document);
     });
   } finally {
+    // The second render evicts this reader before the test-level teardown can reach it.
+    clearFreshReads();
+    resetLiveChanges();
     await request.close();
     await network.close();
     await browser.happyDOM.close();

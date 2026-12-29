@@ -1,6 +1,14 @@
 // @rstest-environment happy-dom
 // Real market dialogs, i18n, router and Action clients; the owner's HTTP contracts answer in process.
-import { acted, buttons, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import {
+  acted,
+  buttons,
+  fakeFormTimers,
+  passFakeTime,
+  settleOnFakeTimers,
+  unmountAll,
+  waitUntil,
+} from '@app/admin-ui/testing/module-ui';
 import {
   browserNetwork,
   networkIdle,
@@ -204,12 +212,12 @@ const fieldById = (id: string): HTMLInputElement =>
   Option.getOrThrow(Option.fromNullOr(document.querySelector<HTMLInputElement>(`[id="${id}"]`)));
 
 /** Types like a user: React sees a native input event. */
-const typeInto = (id: string, value: string) =>
+const typeInto = (id: string, value: string, settled?: Effect.Effect<void>) =>
   acted(() => {
     const field = fieldById(id);
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, value);
     field.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  }, settled);
 
 const clickButton = (name: string) => acted(() => buttonNamed(name).click());
 const isOpen = (text: string) => buttons(text).length > 0;
@@ -234,8 +242,13 @@ describe('edit market dialog', () => {
       yield* mountInRoute(
         <EditMarketDialog market={market} onAwaitingApproval={constVoid} onClose={constVoid} onDone={onDone} />,
       );
-      yield* typeInto('edit-market-purpose', 'Nový účel');
-      yield* Effect.sleep('1 second');
+      yield* Effect.scoped(
+        Effect.all([
+          fakeFormTimers,
+          typeInto('edit-market-purpose', 'Nový účel', settleOnFakeTimers),
+          passFakeTime('1 second'),
+        ]),
+      );
       yield* networkIdle;
       expect(revisions.length).toBe(0);
       expect(buttonNamed('Uložit').disabled).toBe(true);
@@ -367,12 +380,17 @@ describe('new market dialog', () => {
           tenantId={tenantId}
         />,
       );
-      yield* typeInto('new-market-code', 'NEW_TRH');
-      yield* typeInto('new-market-purpose', 'Nový trh');
-      yield* typeInto('new-market-jurisdictions', 'CZ');
-      yield* typeInto('new-market-locales', 'cs-CZ');
-      yield* typeInto('new-market-valid-from', '2026-11-10');
-      yield* Effect.sleep('1 second');
+      yield* Effect.scoped(
+        Effect.all([
+          fakeFormTimers,
+          typeInto('new-market-code', 'NEW_TRH', settleOnFakeTimers),
+          typeInto('new-market-purpose', 'Nový trh', settleOnFakeTimers),
+          typeInto('new-market-jurisdictions', 'CZ', settleOnFakeTimers),
+          typeInto('new-market-locales', 'cs-CZ', settleOnFakeTimers),
+          typeInto('new-market-valid-from', '2026-11-10', settleOnFakeTimers),
+          passFakeTime('1 second'),
+        ]),
+      );
       yield* networkIdle;
       expect(creations.length).toBe(0);
       expect(buttonNamed('Uložit').disabled).toBe(false);
@@ -436,8 +454,13 @@ describe('storefront association dialog', () => {
       };
       yield* mountInRoute(section(onDone));
       yield* clickButton(keyOf('detail.storefronts.associate'));
-      yield* typeInto('association-valid-from', '2026-11-10');
-      yield* Effect.sleep('1 second');
+      yield* Effect.scoped(
+        Effect.all([
+          fakeFormTimers,
+          typeInto('association-valid-from', '2026-11-10', settleOnFakeTimers),
+          passFakeTime('1 second'),
+        ]),
+      );
       yield* networkIdle;
       expect(associations.length).toBe(0);
 

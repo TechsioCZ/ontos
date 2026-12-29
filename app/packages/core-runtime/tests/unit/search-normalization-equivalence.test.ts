@@ -6,46 +6,36 @@ import {
   normalizeCoreSearchText,
 } from '../../src/search/search-contract.ts';
 
-// The reference is the pre-optimization definition: locale-aware lowercasing and a full value map before matching.
-const referenceNormalize = (value: string): string =>
-  value
-    .normalize('NFKD')
-    .replaceAll(/\p{M}+/gu, '')
-    .normalize('NFKC')
-    .toLocaleLowerCase('und');
-const referenceMatches = (values: readonly string[], tokens: readonly string[]): boolean => {
-  if (tokens.length === 0) {
-    return false;
-  }
-  const normalized = values.map(referenceNormalize);
-  return tokens.every((token) => normalized.some((value) => value.includes(token)));
-};
-
-const samples = [
-  'Příliš žluťoučký kůň úpěl ďábelské ódy',
-  'ΟΔΟΣ ΑΣ ΣΑΣ Σ',
-  'İstanbul I ı i̇ ǅ ǈ ß ẞ ﬁnal ＡＢＣ',
-  'Ceník ÚČTŮ: 12 345,67 Kč (DPH 21 %) — Novák s.r.o.',
-  '',
-  'Task number 42',
-];
-
-it('normalizes search text exactly as the locale-aware reference does', () => {
-  for (const sample of samples) {
-    expect(normalizeCoreSearchText(sample), sample).toBe(referenceNormalize(sample));
+it('folds Czech marks, Greek final sigma and compatibility forms without changing punctuation', () => {
+  for (const [source, folded] of [
+    ['Příliš žluťoučký kůň úpěl ďábelské ódy', 'prilis zlutoucky kun upel dabelske ody'],
+    ['ΟΔΟΣ ΑΣ ΣΑΣ Σ', 'οδος ας σας σ'],
+    ['İstanbul I ı i̇ ǅ ǈ ß ẞ ﬁnal ＡＢＣ', 'istanbul i ı i dz lj ß ß final abc'],
+    ['Ceník ÚČTŮ: 12 345,67 Kč (DPH 21 %) — Novák s.r.o.', 'cenik uctu: 12 345,67 kc (dph 21 %) — novak s.r.o.'],
+    ['Task number 42', 'task number 42'],
+    ['', ''],
+  ] as const) {
+    expect(normalizeCoreSearchText(source), source).toBe(folded);
   }
 });
 
-it('matches values exactly as the reference matcher does', () => {
-  const tokenSets = [[], ['task'], ['zákazník', 'novák'], ['42', 'nope'], ['ο', 'σ'], ['dph', '21']];
-  const valueSets = [[], samples, [samples[0] ?? '', samples[3] ?? ''], [''], ['Úkol', 'schůzka se zákazníkem']];
-  for (const tokens of tokenSets) {
-    const matcher = createCoreSearchValueMatcher(tokens);
-    for (const values of valueSets) {
-      const expected = referenceMatches(values, tokens);
-      expect(matcher(values), JSON.stringify({ tokens, values })).toBe(expected);
-      expect(matcher(values), 'memoized second call').toBe(expected);
-      expect(matchesCoreSearchValues(values, tokens), JSON.stringify({ tokens, values })).toBe(expected);
-    }
+it('requires every normalized token across the current values, including when a matcher is reused', () => {
+  const invoice = 'Ceník ÚČTŮ: 12 345,67 Kč (DPH 21 %) — Novák s.r.o.';
+  for (const [tokens, values, expected] of [
+    [[], [invoice], false],
+    [['task'], [], false],
+    [['task'], [''], false],
+    [['task'], ['Task number 42'], true],
+    [['42', 'nope'], ['Task number 42'], false],
+    [['ο', 'σ'], ['ΟΔΟΣ ΑΣ ΣΑΣ Σ'], true],
+    [['dph', '21'], [invoice], true],
+    [['novák'], [invoice], false],
+    [['zakaznik', 'novak'], ['schůzka se zákazníkem', invoice], true],
+  ] as const) {
+    expect(matchesCoreSearchValues(values, tokens), tokens.join(' ')).toBe(expected);
   }
+  const matches = createCoreSearchValueMatcher(['zakaznik', 'novak']);
+  expect(matches(['schůzka se zákazníkem', invoice])).toBe(true);
+  expect(matches([invoice])).toBe(false);
+  expect(matches([invoice, 'ZÁKAZNÍK'])).toBe(true);
 });

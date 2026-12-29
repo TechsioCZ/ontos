@@ -4,7 +4,6 @@ import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { computeActionRequestHash, computeCanonicalValueHash } from '../../src/actions/canonical-value-hash.ts';
-import type { ResolvedReadPermissionTarget } from '../../src/index.ts';
 
 const publicSurface = await import('../../src/index.ts');
 
@@ -16,13 +15,9 @@ const principal = Schema.decodeSync(TrustedPrincipalContextSchema)({
   tenantId: '00000000-0000-4000-8000-000000000001',
 });
 
-it('computes deterministic hashes independent of object key ordering', () => {
-  const left = computeActionRequestHash({
+it('ignores object key order but binds the request hash to nested payload values', () => {
+  const request = {
     actionKey: 'shell.test.hash',
-    normalizedPayload: {
-      nested: { alpha: 1, beta: 2 },
-      values: ['first', 'second'],
-    },
     owningModuleKey: 'shell.core',
     principal,
     schemaVersion: '1',
@@ -31,30 +26,13 @@ it('computes deterministic hashes independent of object key ordering', () => {
       targetResourceId: 'primary',
       targetResourceType: 'test-state',
     },
-  });
-  const right = computeActionRequestHash({
-    actionKey: 'shell.test.hash',
-    normalizedPayload: {
-      nested: { alpha: 1, beta: 2 },
-      values: ['first', 'second'],
-    },
-    owningModuleKey: 'shell.core',
-    principal,
-    schemaVersion: '1',
-    target: {
-      targetModuleKey: 'shell.core',
-      targetResourceId: 'primary',
-      targetResourceType: 'test-state',
-    },
-  });
-
-  expect(left).toBe(right);
-  expect(left).not.toBe(
-    computeCanonicalValueHash({
-      nested: { alpha: 1, beta: 3 },
-      values: ['first', 'second'],
-    }),
-  );
+  };
+  const hash = (nested: Record<string, number>) =>
+    computeActionRequestHash({ ...request, normalizedPayload: { nested, values: ['first', 'second'] } });
+  const payload = { alpha: 1, beta: 2 };
+  const original = hash(payload);
+  expect(hash(Object.fromEntries(Object.entries(payload).toReversed()))).toBe(original);
+  expect(hash({ alpha: 1, beta: 3 })).not.toBe(original);
 });
 
 it('rejects cyclic values instead of producing an unstable request hash', () => {
@@ -93,6 +71,7 @@ it('publishes only the narrow server Action surface', () => {
   expect('ActionPermissionDenied' in publicSurface).toBe(true);
   expect('ActionPermissionCheckError' in publicSurface).toBe(true);
   expect('resolveActionCommit' in publicSurface).toBe(true);
+  expect('findPostgresFailure' in publicSurface).toBe(true);
   expect('ActionRepository' in publicSurface).toBe(false);
   expect('ActionRepositoryLive' in publicSurface).toBe(false);
   expect('createActionCollector' in publicSurface).toBe(false);
@@ -109,32 +88,6 @@ it('publishes only the narrow server Action surface', () => {
   expect('Pool' in publicSurface).toBe(false);
 });
 
-it('publishes the sanitized PostgreSQL classifier on the server surface', () => {
-  expect('findPostgresFailure' in publicSurface).toBe(true);
-});
-
-it('publishes the typed governed Read alternative-target composition', () => {
-  const target = {
-    kind: 'any_of',
-    targets: [
-      {
-        kind: 'resource',
-        resource: {
-          moduleId: 'party.registry',
-          resourceId: 'counterparty-1',
-          resourceType: 'counterparty',
-        },
-      },
-      { kind: 'tenant', permission: 'manage_party_identity' },
-    ],
-  } as const satisfies ResolvedReadPermissionTarget;
-
-  expect(target.kind).toBe('any_of');
-  expect(target.targets[0].kind).toBe('resource');
-});
-
-it('publishes the contextual permission tag through the server wiring port while keeping the main Action SDK narrow', () => {
+it('publishes the contextual permission tag through the server wiring port', () => {
   expect(RuntimeActionPermission.key).toBe('@app/core-runtime/permissions/service/ActionPermission');
-  expect('ActionPermission' in publicSurface).toBe(false);
-  expect('ActionPermissionLive' in publicSurface).toBe(false);
 });

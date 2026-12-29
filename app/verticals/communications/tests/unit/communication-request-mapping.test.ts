@@ -7,7 +7,6 @@ import { SubmitCommunicationRequestPayloadSchema } from '../../shared/communicat
 import {
   canonicalJson,
   deterministicUuid,
-  materialMeaningOf,
   requestFingerprintOf,
   requestIdentityKeyOf,
 } from '../../src/domain/intake/identity.ts';
@@ -142,14 +141,17 @@ it.layer(NodeCrypto.layer)('Request identity and fingerprint (I-02, I-04)', (sui
       }),
   );
 
-  suite.effect('canonicalizes object keys, so equal values always have equal text', () =>
+  suite.effect('sorts keys recursively without reordering array values in a request fingerprint', () =>
     Effect.gen(function* canonical() {
-      expect(yield* canonicalJson({ a: { c: null, d: [2, 1] }, b: 1 })).toBe(
-        yield* canonicalJson({ a: { c: null, d: [2, 1] }, b: 1 }),
-      );
-      expect(
-        yield* materialMeaningOf(communicationRequest({ bindings: [originalRecipient('customer-1')] })),
-      ).toBeDefined();
+      const nested = Object.fromEntries([
+        ['d', [2, 1]],
+        ['c', null],
+      ] as const);
+      const request = Object.fromEntries([
+        ['b', 1],
+        ['a', nested],
+      ] as const);
+      expect(yield* canonicalJson(request)).toBe('{"a":{"c":null,"d":[2,1]},"b":1}');
     }),
   );
 

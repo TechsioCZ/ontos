@@ -1,8 +1,7 @@
 import { DECISION_REASON_CODES } from '@app/core-runtime/access/decision/contract';
 import { SYMMY_FIXTURE_ROUTES, SYMMY_ROUTES } from '@app/shared-contracts/symmy';
-import { DateTime, Effect, Layer, Schema, SchemaAST, Predicate } from 'effect';
+import { DateTime, Effect, Schema, SchemaAST, Predicate } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 
 import {
   AuthenticationUnavailableProblemSchema,
@@ -42,59 +41,16 @@ type TenantEndpoint =
   | typeof ShellAuthenticationApi.groups.tenants.endpoints.availableTenants
   | typeof ShellAuthenticationApi.groups.tenants.endpoints.switchTenant;
 
-const unused = () => Effect.die('The contract registration proof must not execute a request');
-
-it.effect('registers the served agent, people and connection handlers against the canonical server contract', () =>
-  Effect.gen(function* registerServedGroups() {
-    yield* Layer.build(
-      Layer.mergeAll(
-        HttpApiBuilder.group(ShellServerApi, 'agentPlatform', (handlers) =>
-          handlers.handleAll({
-            agentActivity: unused,
-            agentDecide: unused,
-            agentQueue: unused,
-            agentRevert: unused,
-            listOwnAgentProposals: unused,
-            submitAgentProposals: unused,
-          }),
-        ),
-        HttpApiBuilder.group(ShellServerApi, 'peopleAdministration', (handlers) =>
-          handlers.handleAll({
-            invitePerson: unused,
-            listCompanyPeople: unused,
-            listTenantPeople: unused,
-            requestPeopleSearchRebuild: unused,
-            setPeopleCompanyMembership: unused,
-          }),
-        ),
-        HttpApiBuilder.group(ShellServerApi, 'oauthConnectionsAdmin', (handlers) =>
-          handlers.handleAll({
-            listAgentEntities: unused,
-            listCompanyConnections: unused,
-            listMyConnections: unused,
-            manageAgentEntity: unused,
-            replaceAgentOperators: unused,
-            revokeConnection: unused,
-            updateConnectionAccess: unused,
-          }),
-        ),
-      ),
-    );
-  }).pipe(Effect.scoped),
-);
-
 const statuses = (endpoint: TenantEndpoint) =>
   [...endpoint.error]
     .map((schema) => Schema.resolveAnnotationsKey(schema)?.httpApiStatus)
     .toSorted((left, right) => Number(left) - Number(right));
 
 const problemTag = (schema: Schema.Top): SchemaAST.LiteralValue => {
-  expect(SchemaAST.isObjects(schema.ast)).toBe(true);
   if (!SchemaAST.isObjects(schema.ast)) {
     throw new Error('Expected an object problem schema');
   }
   const tag = schema.ast.propertySignatures.find(({ name }) => name === '_tag')?.type;
-  expect(tag !== undefined && SchemaAST.isLiteral(tag)).toBe(true);
   if (tag === undefined || !SchemaAST.isLiteral(tag)) {
     throw new Error('Expected a literal problem tag');
   }
@@ -160,6 +116,22 @@ it('publishes authentication, identity lifecycle, and gateway operations', () =>
     'agentRevert',
     'listOwnAgentProposals',
     'submitAgentProposals',
+  ]);
+  expect(Object.keys(ShellServerApi.groups.peopleAdministration.endpoints).toSorted()).toEqual([
+    'invitePerson',
+    'listCompanyPeople',
+    'listTenantPeople',
+    'requestPeopleSearchRebuild',
+    'setPeopleCompanyMembership',
+  ]);
+  expect(Object.keys(ShellServerApi.groups.oauthConnectionsAdmin.endpoints).toSorted()).toEqual([
+    'listAgentEntities',
+    'listCompanyConnections',
+    'listMyConnections',
+    'manageAgentEntity',
+    'replaceAgentOperators',
+    'revokeConnection',
+    'updateConnectionAccess',
   ]);
   expect(authenticationEndpoints).toEqual(['currentSession', 'signIn', 'signOut']);
   expect(gatewayEndpoints).toEqual([

@@ -1,15 +1,16 @@
-import { once } from 'node:events';
-
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
-import type { ActionTestServiceBinding } from '@app/core-runtime/testing/actions';
-import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+import type { ActionTestHarnessOptions, ActionTestServiceBinding } from '@app/core-runtime/testing/actions';
+import {
+  makeApplicationCompositionSnapshotFixture,
+  makeOwnerApplicationCompositionFixture,
+} from '@app/core-runtime/testing/module-contract';
 import {
   ActiveApplicationCompositionService,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime/modules/active-application-composition';
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime/modules/active-application-composition';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Exit, Fiber, Layer, Redacted, Schema } from 'effect';
+import { Effect, Exit, Fiber, Latch, Layer, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -85,8 +86,11 @@ const providerAnswer = (provider: Provider) =>
     ? Promise.reject(Object.assign(new Error('provider says no'), { body: { code: 'INVALID_PASSWORD' } }))
     : Promise.resolve(null);
 
-const harnessFor = (services: readonly ActionTestServiceBinding[]) =>
+type OwnerDeployment = Pick<ActionTestHarnessOptions, 'applicationComposition' | 'expectedDeployment'>;
+
+const harnessFor = (services: readonly ActionTestServiceBinding[], deployment?: OwnerDeployment) =>
   makeActionTestHarness({
+    ...deployment,
     access: 'allowed',
     onOwnerAuthorization: () => 'allowed',
     ownerRegistration: commerceCustomerContextRegistration,
@@ -95,10 +99,18 @@ const harnessFor = (services: readonly ActionTestServiceBinding[]) =>
 
 const portalCrypto = Layer.build(Layer.merge(NodeCrypto.layer, commerceAuthSha256Live));
 const portal =
-  (events: CommercePortalAuthAuditEvent[], provider: Provider) =>
+  (events: CommercePortalAuthAuditEvent[], provider: Provider, changed?: Latch.Latch) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
-      Effect.provideService(CommercePortalAuthAudit, { record: (event) => Effect.sync(() => events.push(event)) }),
+      Effect.provideService(CommercePortalAuthAudit, {
+        record: (event) =>
+          Effect.sync(() => {
+            events.push(event);
+            if (event.eventType === 'commerce.portal-auth.password-changed.v1') {
+              changed?.openUnsafe();
+            }
+          }),
+      }),
       Effect.provideService(CommercePortalAuthRecoveryRateLimitService, {
         consume: () => Effect.succeed(provider.allowed ?? true),
       }),
@@ -150,9 +162,13 @@ const tieOf = (
  * A test that moves the clock prepares in its own fiber and forks only `run`, because composition validation has a
  * time budget and does real asynchronous hashing, so preparing inside the forked run races `TestClock.adjust`.
  */
-const preparePassword = Effect.fn('AuditTie.preparePassword')(function* preparePassword(provider: Provider) {
+const preparePassword = Effect.fn('AuditTie.preparePassword')(function* preparePassword(
+  provider: Provider,
+  deployment?: OwnerDeployment,
+) {
   const events: CommercePortalAuthAuditEvent[] = [];
-  const harness = yield* harnessFor([bindActionTestServices(changeOwnCustomerPasswordAction, {})]);
+  const changed = yield* Latch.make();
+  const harness = yield* harnessFor([bindActionTestServices(changeOwnCustomerPasswordAction, {})], deployment);
   const payload = yield* Schema.decodeUnknownEffect(ChangeOwnCustomerPasswordPayloadSchema)({ session });
   const run = harness.runtime
     .runAction({
@@ -162,12 +178,12 @@ const preparePassword = Effect.fn('AuditTie.preparePassword')(function* prepareP
       transport: { correlationId: 'audit-tie-password', idempotencyKey: 'audit-tie-password' },
     })
     .pipe(
-      portal(events, provider),
+      portal(events, provider, changed),
       Effect.provideContext(yield* portalCrypto),
       Effect.exit,
       Effect.map((exit) => ({ events, exit, harness })),
     );
-  return { run };
+  return { changed: changed.await, run };
 });
 
 const runPassword = Effect.fn('AuditTie.password')(function* runPassword(provider: Provider) {
@@ -208,10 +224,14 @@ it.effect('password: a refusal after the authorization committed is one outcome 
 it.effect('password: past the call budget the change may still complete, and its late verdict is recorded', () =>
   Effect.gen(function* passwordOutcomeUnknown() {
     // Better Auth answers only when the test releases it, long after the call budget.
-    const provider = new EventTarget();
+    const started = yield* Latch.make();
+    const answer = Promise.withResolvers<null>();
     const service = {
       api: yield* Schema.decodeUnknownEffect(Schema.Any)({
-        changePassword: () => once(provider, 'answer'),
+        changePassword: () => {
+          started.openUnsafe();
+          return answer.promise;
+        },
       }),
     };
     // Prepared before the run is forked, so moving the clock below cannot race a composition validation.
@@ -219,7 +239,7 @@ it.effect('password: past the call budget the change may still complete, and its
     const prepared = yield* preparePassword({ composition, service });
     const run = yield* Effect.forkChild(prepared.run);
     // Past the provider call budget (5 s), with the provider still silent.
-    yield* Effect.yieldNow.pipe(Effect.repeat({ times: 20 }));
+    yield* started.await;
     yield* TestClock.adjust('6 seconds');
     const { events, exit, harness } = yield* Fiber.join(run);
     expect(Exit.isFailure(exit)).toBe(true);
@@ -228,8 +248,8 @@ it.effect('password: past the call budget the change may still complete, and its
       { eventType: 'commerce.portal-auth.password-change-outcome-unknown.v1', outcome: 'outcome_unknown', tied: true },
     ]);
     // The provider answers late: its verdict is recorded under the same invocation.
-    provider.dispatchEvent(new Event('answer'));
-    yield* Effect.yieldNow.pipe(Effect.repeat({ times: 20 }));
+    answer.resolve(null);
+    yield* prepared.changed;
     expect(tieOf(harness, events).rows.at(-1)).toEqual({
       eventType: 'commerce.portal-auth.password-changed.v1',
       outcome: 'success',
@@ -243,22 +263,30 @@ it.effect(
   () =>
     Effect.gen(function* passwordInFlightCap() {
       // 32 changes whose provider stays silent outlive their requests; each keeps its provider call running.
-      const provider = new EventTarget();
+      const started = yield* Latch.make();
+      const answer = Promise.withResolvers<null>();
       let calls = 0;
       const service = {
         api: yield* Schema.decodeUnknownEffect(Schema.Any)({
           changePassword: () => {
             calls += 1;
-            return once(provider, 'answer');
+            if (calls === 32) {
+              started.openUnsafe();
+            }
+            return answer.promise;
           },
         }),
       };
       const composition = yield* compositionSnapshot;
+      // Share the validated deployment, not the invocation stores or the audit rows.
+      const { applicationComposition, expectedDeployment } = yield* makeOwnerApplicationCompositionFixture({
+        ownerRegistration: commerceCustomerContextRegistration,
+      });
       const prepared = yield* Effect.forEach(Array.from({ length: 32 }), () =>
-        preparePassword({ composition, service }),
+        preparePassword({ composition, service }, { applicationComposition, expectedDeployment }),
       );
       const runs = yield* Effect.all(prepared.map(({ run }) => Effect.forkChild(run)));
-      yield* Effect.yieldNow.pipe(Effect.repeat({ times: 50 }));
+      yield* started.await;
       yield* TestClock.adjust('6 seconds');
       yield* Effect.forEach(runs, (run) => Fiber.join(run), { discard: true });
       expect(calls).toBe(32);
@@ -270,8 +298,8 @@ it.effect(
         { eventType: 'commerce.portal-auth.password-change-failed.v1', outcome: 'unavailable', tied: true },
       ]);
       // Once the provider answers, the calls settle and give their permits back.
-      provider.dispatchEvent(new Event('answer'));
-      yield* Effect.yieldNow.pipe(Effect.repeat({ times: 50 }));
+      answer.resolve(null);
+      yield* Effect.forEach(prepared, ({ changed }) => changed, { discard: true });
       const next = yield* runPassword({
         service: {
           api: yield* Schema.decodeUnknownEffect(Schema.Any)({ changePassword: () => Promise.resolve(null) }),

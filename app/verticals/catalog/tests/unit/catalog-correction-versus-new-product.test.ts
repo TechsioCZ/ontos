@@ -1,11 +1,10 @@
 import { NodeCrypto } from '@effect/platform-node';
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
-import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { catalogCompositionRevision } from './catalog-composition-revision.ts';
 
 import {
   ProductAttributeChangeClassificationSchema,
@@ -92,7 +91,7 @@ const context = <Events extends typeof correctProductAction.descriptor.domainEve
   services: Partial<CatalogPersistence>,
 ) =>
   Effect.gen(function* makeContext() {
-    const snapshot = yield* makeApplicationCompositionSnapshotFixture(['catalog'], ultramodernApiMarker.buildMarker);
+    const compositionRevision = yield* catalogCompositionRevision;
     const events: { eventType: string; payloadJson: unknown; reference: object }[] = [];
     const audit: AuditEvidence[] = [];
     const persistence: CatalogPersistence = {
@@ -118,7 +117,7 @@ const context = <Events extends typeof correctProductAction.descriptor.domainEve
           return reference;
         }),
       addOutboxMessage: () => Effect.void,
-      compositionRevision: snapshot.composition.revision,
+      compositionRevision,
       recordAuditEvidence: (evidence) =>
         Effect.sync(() => {
           audit.push(evidence);
@@ -134,7 +133,7 @@ const decodeClassification = Schema.decodeUnknownSync(ProductChangeClassificatio
 
 const createContext = (overrides: Partial<CatalogPersistence> = {}) =>
   Effect.gen(function* makeCreateContext() {
-    const snapshot = yield* makeApplicationCompositionSnapshotFixture(['catalog'], ultramodernApiMarker.buildMarker);
+    const compositionRevision = yield* catalogCompositionRevision;
     const events: { eventType: string; payloadJson: unknown }[] = [];
     const audit: AuditEvidence[] = [];
     const writes: string[] = [];
@@ -173,7 +172,7 @@ const createContext = (overrides: Partial<CatalogPersistence> = {}) =>
           return Object.create(null);
         }),
       addOutboxMessage: () => Effect.void,
-      compositionRevision: snapshot.composition.revision,
+      compositionRevision,
       recordAuditEvidence: (evidence) =>
         Effect.sync(() => {
           audit.push(evidence);

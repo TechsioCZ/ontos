@@ -18,11 +18,9 @@ const resourceTypes = composition.modules.flatMap(({ staffSearch }) =>
   staffSearch.map(({ unit }) => unit.resourceType),
 );
 
-test('the composition names resource types to check', () => {
-  expect(resourceTypes.length).toBeGreaterThan(50);
-});
-
-test('every resource type of the staff search composition has a Czech and an English label, never its raw key', () => {
+test('every composed search type has Czech and English labels, with no raw keys or extra types', () => {
+  expect(resourceTypes).toContain('work.tasks.task');
+  expect(Object.keys(searchResourceTypeLabels).toSorted()).toEqual([...new Set(resourceTypes)].toSorted());
   const missing = resourceTypes.filter((resourceType) => {
     const cs = searchResourceTypeLabel(resourceType, 'cs');
     const en = searchResourceTypeLabel(resourceType, 'en');
@@ -31,11 +29,8 @@ test('every resource type of the staff search composition has a Czech and an Eng
   expect(missing).toEqual([]);
 });
 
-test('no label is declared for a type the composition does not contain', () => {
-  expect(Object.keys(searchResourceTypeLabels).filter((key) => !resourceTypes.includes(key))).toEqual([]);
-});
-
 test('a label follows the reader language and a type outside the composition has none', () => {
-  expect(searchResourceTypeLabel('work.tasks.task', 'cs-CZ')).toBe(searchResourceTypeLabel('work.tasks.task', 'cs'));
+  expect(searchResourceTypeLabel('work.tasks.task', 'cs-CZ')).toBe('Úkol');
+  expect(searchResourceTypeLabel('work.tasks.task', 'en-GB')).toBe('Task');
   expect(searchResourceTypeLabel('unknown.module.thing', 'cs')).toBeUndefined();
 });

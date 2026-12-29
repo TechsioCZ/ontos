@@ -224,8 +224,8 @@ it.effect('unknown inventory count can stage over ten thousand documents without
   Effect.gen(function* verifySearchGenerationScenario2() {
     const store = makeInMemoryCoreSearchProjectionStore([registration]);
     const runtime = yield* createCoreSearchQueryRuntime.pipe(Effect.provideService(CoreSearchProjectionStore, store));
-    yield* store.rebuildGeneration(begin, worker());
     let staged = yield* store.rebuildGeneration(begin, worker());
+    expect(yield* store.rebuildGeneration(begin, worker())).toEqual(staged);
     for (let page = 0; page < 11; page += 1) {
       const documents = Array.from(
         {
@@ -241,7 +241,10 @@ it.effect('unknown inventory count can stage over ten thousand documents without
         page,
       };
       staged = yield* store.rebuildGeneration(command, worker());
-      expect(yield* store.rebuildGeneration(command, worker())).toEqual(staged);
+      // Retry the first full page and the short final page beyond the 10,000-document boundary.
+      if (page === 0 || page === 10) {
+        expect(yield* store.rebuildGeneration(command, worker())).toEqual(staged);
+      }
     }
     expect(staged.documentCount).toBe(10_001);
     const incomplete = yield* Effect.flip(

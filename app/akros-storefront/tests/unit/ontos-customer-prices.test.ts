@@ -161,23 +161,27 @@ it("picks the customer's cheapest in-stock variant, not a cheaper backorder or a
   });
 });
 
-it.each([120, 10])("prices all three listing cards with %i variants each", async (count) => {
-  const { full, page } = listing(count);
-  const size = Math.floor(200 / count);
-  readProducts.mockImplementation(async ({ offset = 0 }) =>
-    projectProducts({
-      products: full.slice(offset, offset + size),
-      productsNextOffset: offset + size < full.length ? offset + size : undefined,
-      revision: 1,
-    }),
-  );
-  const priced = await readPrices(page, false);
-  expect({
-    prices: priced.products.map((card) => card.priceMinor),
-    reads: readProducts.mock.calls.length,
-  }).toEqual({ prices: [97, 97, 97], reads: count === 120 ? 3 : 1 });
-  expect(page.products.map((card) => card.priceMinor)).toEqual([121, 121, 121]);
-});
+it.each([
+  [120, 3],
+  [10, 1],
+] as const)(
+  "prices all three listing cards with %i variants each in %i reads",
+  async (count, reads) => {
+    const { full, page } = listing(count);
+    const size = Math.floor(200 / count);
+    readProducts.mockImplementation(async ({ offset = 0 }) =>
+      projectProducts({
+        products: full.slice(offset, offset + size),
+        productsNextOffset: offset + size < full.length ? offset + size : undefined,
+        revision: 1,
+      }),
+    );
+    const priced = await readPrices(page, false);
+    expect(priced.products.map((card) => card.priceMinor)).toEqual([97, 97, 97]);
+    expect(readProducts).toHaveBeenCalledTimes(reads);
+    expect(page.products.map((card) => card.priceMinor)).toEqual([121, 121, 121]);
+  },
+);
 
 it.each(["failed", "repeated", "missing"])(
   "keeps customer prices for covered cards on a %s continuation",
@@ -207,21 +211,25 @@ it.each(["failed", "repeated", "missing"])(
 );
 
 describe("customer catalogue price refusals at the charge boundary", () => {
+  const expectChargeRefused = async () => {
+    const page = sharedPage();
+    await expect(readPrices(page, true)).rejects.toBeInstanceOf(Error);
+    expect(portalRequest).toHaveBeenCalledTimes(1);
+    expect(portalRequest.mock.calls[0]?.[3]).toMatchObject({
+      marketId: "cz",
+      variants: [{ productId, variantId }],
+    });
+    expect(logError).not.toHaveBeenCalled();
+    expect(page.products).toHaveLength(1);
+    expect(page.products[0]?.customerPrice).toBeUndefined();
+    expect(page.products[0]?.priceMinor).toBe(121);
+  };
+
   it.each(refusals)(
     "refuses a charge for $outcome instead of using shared prices",
     async (refusal) => {
       answer([refusal]);
-      const page = sharedPage();
-      expect(page.products).toHaveLength(1);
-      await expect(readPrices(page, true)).rejects.toBeInstanceOf(Error);
-      expect(portalRequest).toHaveBeenCalledTimes(1);
-      expect(portalRequest.mock.calls[0]?.[3]).toMatchObject({
-        marketId: "cz",
-        variants: [{ productId, variantId }],
-      });
-      expect(logError).not.toHaveBeenCalled();
-      expect(page.products[0]?.customerPrice).toBeUndefined();
-      expect(page.products[0]?.priceMinor).toBe(121);
+      await expectChargeRefused();
     },
   );
 
@@ -234,13 +242,7 @@ describe("customer catalogue price refusals at the charge boundary", () => {
 
   it("does not let an otherwise priced variant hide a later terminal refusal", async () => {
     answer([noGroupPrice, refusals[0]]);
-    await expect(readPrices(sharedPage(), true)).rejects.toBeInstanceOf(Error);
-    expect(portalRequest).toHaveBeenCalledTimes(1);
-    expect(portalRequest.mock.calls[0]?.[3]).toMatchObject({
-      marketId: "cz",
-      variants: [{ productId, variantId }],
-    });
-    expect(logError).not.toHaveBeenCalled();
+    await expectChargeRefused();
   });
 
   it.each([noGroupPrice, { outcome: "NO_APPLICABLE_PRICE", variantId }])(
@@ -352,15 +354,7 @@ describe("customer catalogue price refusals at the charge boundary", () => {
 
   it("refuses a charge for an own-group price with more than two decimals instead of rounding it or using the shared price", async () => {
     answer([{ ...groupPrice, netAmount: "0.364000000" }]);
-    const page = sharedPage();
-    await expect(readPrices(page, true)).rejects.toBeInstanceOf(Error);
-    expect(portalRequest).toHaveBeenCalledTimes(1);
-    expect(portalRequest.mock.calls[0]?.[3]).toMatchObject({
-      marketId: "cz",
-      variants: [{ productId, variantId }],
-    });
-    expect(logError).not.toHaveBeenCalled();
-    expect(page.products[0]?.customerPrice).toBeUndefined();
+    await expectChargeRefused();
   });
 
   it("keeps an exact own-group price with trailing zeros", async () => {
@@ -376,13 +370,7 @@ describe("customer catalogue price refusals at the charge boundary", () => {
     rstest
       .mocked(portalRequest)
       .mockResolvedValue(Response.json({ outcome: "CURRENCY_NOT_CURRENT" }));
-    await expect(readPrices(sharedPage(), true)).rejects.toBeInstanceOf(Error);
-    expect(portalRequest).toHaveBeenCalledTimes(1);
-    expect(portalRequest.mock.calls[0]?.[3]).toMatchObject({
-      marketId: "cz",
-      variants: [{ productId, variantId }],
-    });
-    expect(logError).not.toHaveBeenCalled();
+    await expectChargeRefused();
   });
 
   it("leaves a guest at the shared price without reading customer prices", async () => {

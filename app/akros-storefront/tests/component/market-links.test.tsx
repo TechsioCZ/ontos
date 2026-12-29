@@ -58,7 +58,7 @@ const CartPrice = () => {
 };
 
 const searchQuery = new URLSearchParams("q=DIN 934&page=2");
-const categoryQuery = new URLSearchParams("sort=price-asc&page=3");
+const categoryQuery = new URLSearchParams("q=matice&page=3");
 
 const hrefs = () => screen.getAllByRole("link").map((link) => link.getAttribute("href"));
 
@@ -123,7 +123,7 @@ describe("market links", () => {
     expect(switcher.querySelector('a[aria-current="page"]')?.getAttribute("href")).toBe("/sk");
   });
 
-  it("keeps the search query, filters and page when switching the market", () => {
+  it("keeps the search query and page when switching market or category", () => {
     render(
       <PathnameContext.Provider value="/sk/vyhladavanie">
         <SearchParamsContext.Provider value={searchQuery}>
@@ -145,7 +145,7 @@ describe("market links", () => {
         </SearchParamsContext.Provider>
       </PathnameContext.Provider>,
     );
-    expect(hrefs()).toContain("/sk/kategoria/matice?sort=price-asc&page=3");
+    expect(hrefs()).toContain("/sk/kategoria/matice?q=matice&page=3");
   });
 });
 
@@ -163,15 +163,7 @@ describe("market carts", () => {
       </MarketProvider>,
     );
     await waitFor(() => expect(screen.getByTestId<HTMLInputElement>("price").value).toBe("480"));
-    await waitFor(() =>
-      expect(
-        JSON.parse(storage.getItem("akros-demo-cart-v3:AKROS-SK") ?? "{}").lines[0].priceMinor,
-      ).toBe(480),
-    );
     // The Czech market's carts are untouched by the Slovak document.
-    expect(
-      JSON.parse(storage.getItem("akros-demo-cart-v3:AKROS-CZ") ?? "{}").lines[0].priceMinor,
-    ).toBe(12_100);
     expect(storage.getItem("akros-demo-cart-v3:AKROS-CZ")).toBe(storedCart(12_100));
     expect(
       JSON.parse(storage.getItem("akros-demo-cart-v3:AKROS-SK") ?? "{}").lines[0].priceMinor,

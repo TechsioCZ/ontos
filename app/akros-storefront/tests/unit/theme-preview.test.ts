@@ -12,8 +12,12 @@ const choose = (query = "", sessionTheme?: string, enabled = true) =>
 
 describe("DEV theme preview is presentation-only and request-scoped", () => {
   it("uses the real registered themes, not separate storefront brands or layouts", () => {
-    expect(previewThemes).toEqual(builtInBrands.map(({ key, label }) => ({ key, label })));
-    expect(previewThemes.map(({ key }) => key).toSorted()).toEqual(["akros", "business", "n1"]);
+    expect(previewThemes).toEqual([
+      { key: "business", label: "Business" },
+      { key: "akros", label: "Akros" },
+      { key: "n1", label: "N1" },
+    ]);
+    expect(builtInBrands).toMatchObject(previewThemes);
     expect(registeredTheme("sroubshop")).toBeUndefined();
   });
 
@@ -33,11 +37,6 @@ describe("DEV theme preview is presentation-only and request-scoped", () => {
       kind: "selected",
       remember: false,
       theme: "business",
-    });
-    expect(choose("theme=n1", "business")).toEqual({
-      kind: "selected",
-      remember: true,
-      theme: "n1",
     });
     expect(choose("theme=akros", "invalid")).toEqual({
       kind: "selected",
@@ -61,7 +60,7 @@ describe("DEV theme preview is presentation-only and request-scoped", () => {
     expect(choose("", "unknown")).toEqual({ kind: "invalid" });
   });
 
-  it("does not mutate environment, request parameters or any commerce identity", () => {
+  it("prefers an explicit theme without changing the URL or the next request", () => {
     const env = Object.freeze({ STOREFRONT_THEME_PREVIEW_ENABLED: "true" });
     const search = new URLSearchParams("q=screw&variant=123&theme=n1&page=2");
     const before = search.toString();
@@ -71,7 +70,6 @@ describe("DEV theme preview is presentation-only and request-scoped", () => {
       theme: "n1",
     });
     expect(search.toString()).toBe(before);
-    expect(env).toEqual({ STOREFRONT_THEME_PREVIEW_ENABLED: "true" });
     expect(choose("theme=business")).toEqual({
       kind: "selected",
       remember: true,

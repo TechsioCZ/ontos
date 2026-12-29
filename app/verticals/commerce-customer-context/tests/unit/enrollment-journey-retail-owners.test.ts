@@ -539,29 +539,10 @@ const bindingExecutors = (
 it.effect('keeps Retail enrollment reconciling when terminal authorization is absent', () =>
   Effect.gen(function* boundWithGrants() {
     const outcome = yield* retailPortalBindingOwnerEffect(bindingOwnerInput, bindingExecutors()).dispatch(transition);
+    expect(retailPortalGrantsAreComplete(bindingResult())).toBe(false);
     expect(outcome.status).toBe('FAILED');
     expect(outcome.outcomeCode).toBe(RETAIL_PORTAL_GRANTS_INCOMPLETE_OUTCOME_CODE);
     expect(outcome.nextState).toBe('RECONCILIATION_REQUIRED');
-  }),
-);
-
-it.effect('treats missing terminal owner authorization as a reconciliation halt, not portal access', () =>
-  Effect.gen(function* partialGrants() {
-    const partial = yield* retailPortalBindingOwnerEffect(
-      bindingOwnerInput,
-      bindingExecutors({ bindProfile: () => Effect.succeed(bindingResult()) }),
-    ).dispatch(transition);
-    expect(partial.status).toBe('FAILED');
-    expect(partial.outcomeCode).toBe(RETAIL_PORTAL_GRANTS_INCOMPLETE_OUTCOME_CODE);
-    expect(partial.nextState).toBe('RECONCILIATION_REQUIRED');
-
-    const unstaged = yield* retailPortalBindingOwnerEffect(
-      bindingOwnerInput,
-      bindingExecutors({ bindProfile: () => Effect.succeed(bindingResult()) }),
-    ).dispatch(transition);
-    expect(unstaged.outcomeCode).toBe(RETAIL_PORTAL_GRANTS_INCOMPLETE_OUTCOME_CODE);
-    expect(retailPortalGrantsAreComplete(bindingResult())).toBe(false);
-    expect(retailPortalGrantsAreComplete(bindingResult())).toBe(false);
   }),
 );
 

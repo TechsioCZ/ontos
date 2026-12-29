@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Layer, Effect, Option, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it, rstest, test } from 'effect-rstest';
@@ -142,14 +142,19 @@ test('projects withheld metadata to no people or roles, even from an inconsisten
   const withheld = whyDecisionView(detailed, query);
   expect(withheld).toMatchObject({ decision: { authority: [], grantableBy: [] } });
   renderCopy(<WhyResult onRetry={noop} result={withheld} />);
-  expect(document.querySelectorAll('section section')).toHaveLength(0);
+  expect(screen.queryByText('Secret role')).toBeNull();
+  expect(screen.queryByText('Secret administrator')).toBeNull();
+  expect(screen.getByText(copies.en.t('shell.accessAdmin.why.authorityWithheld'))).toBeTruthy();
   cleanup();
   const included = whyDecisionView({ ...detailed, authorityMetadata: 'included' }, query);
   expect(included).toMatchObject({
     decision: { authority: [{ name: 'Secret role' }], grantableBy: [{ name: 'Secret administrator' }] },
   });
   renderCopy(<WhyResult onRetry={noop} result={included} />);
-  expect(document.querySelectorAll('section section > ul > li:only-child')).toHaveLength(2);
+  const roles = screen.getByRole('region', { name: copies.en.t('shell.accessAdmin.why.authority') });
+  const people = screen.getByRole('region', { name: copies.en.t('shell.accessAdmin.why.grantableBy') });
+  expect(within(roles).getByRole('listitem').textContent).toBe('Secret role');
+  expect(within(people).getByRole('listitem').textContent).toBe('Secret administrator');
 });
 
 it.effect('keeps metadata loading failure separate from the actual decision and permits retry', () =>
@@ -178,8 +183,10 @@ test('names the roles that admit the decision while the people who could grant i
   const result = whyDecisionView(unavailable, query);
   expect(result).toMatchObject({ decision: { authority: [{ name: 'Úpravy produktů z ERP' }], grantableBy: [] } });
   renderCopy(<WhyResult onRetry={noop} result={result} />);
-  expect(document.querySelectorAll('section section')).toHaveLength(1);
-  expect(document.querySelectorAll('section section > ul > li')).toHaveLength(1);
+  const roles = screen.getByRole('region', { name: copies.en.t('shell.accessAdmin.why.authority') });
+  expect(within(roles).getByRole('listitem').textContent).toBe('Úpravy produktů z ERP');
+  expect(screen.queryByRole('region', { name: copies.en.t('shell.accessAdmin.why.grantableBy') })).toBeNull();
+  expect(screen.getByText(copies.en.t('shell.accessAdmin.why.authorityUnavailable'))).toBeTruthy();
 });
 
 test('never renders raw unknown reason codes or diagnostics', () => {
@@ -192,9 +199,11 @@ test('never renders raw unknown reason codes or diagnostics', () => {
 
 test('request access remains disabled', () => {
   renderCopy(<WhyView draft={query} onCheck={noop} onRetry={noop} pending={false} result={{ state: 'idle' }} />);
-  const request = control('button[aria-describedby="why-request-unavailable"]');
+  const request = screen.getByRole('button', {
+    description: copies.en.t('shell.accessAdmin.why.requestAccessUnavailable'),
+    name: copies.en.t('shell.accessAdmin.why.requestAccess'),
+  });
   expect(request.hasAttribute('disabled')).toBe(true);
-  expect(request.getAttribute('aria-describedby')).toBe('why-request-unavailable');
 });
 
 test('pending checks hide the previous decision and authority metadata', () => {
@@ -203,7 +212,10 @@ test('pending checks hide the previous decision and authority metadata', () => {
   );
 
   expect(submit().hasAttribute('disabled')).toBe(true);
-  expect(control('[aria-live="polite"][aria-busy="true"]').querySelector('section')).toBeNull();
+  expect(screen.queryByRole('region', { name: copies.en.t('shell.accessAdmin.outcome.label') })).toBeNull();
+  expect(control('[aria-live="polite"][aria-busy="true"]').textContent).toContain(
+    copies.en.t('shell.accessAdmin.common.loading'),
+  );
 });
 
 it.effect('submits a bounded exact context with no administrator or subject flags', () =>

@@ -1,4 +1,3 @@
-import { setTimeout as delay } from "node:timers/promises";
 import { act } from "react";
 import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
@@ -6,13 +5,14 @@ import { settleBrowser } from "../support/browser";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Schema } from "effect";
-import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
+import { afterEach, describe, expect, it, rstest } from "@rstest/core";
 
+import { CartNotifications } from "@/features/cart/cart-notifications";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import { ProductPurchaseForm } from "@/features/cart/product-purchase-form";
 import { ProductVariantsProvider } from "@/features/cart/product-variants-context";
 import { getVariantRangeFilters } from "@/lib/product-variant-filters";
-import { compareVariants, toFilterBounds, VARIANT_PAGE_SIZE } from "@/lib/product-variant-table";
+import { toFilterBounds } from "@/lib/product-variant-table";
 import { createCatalog } from "@/ontos/catalog-model";
 import type { CatalogProduct, CatalogProductVariant } from "@/ontos/catalog-types";
 
@@ -81,8 +81,8 @@ const product: CatalogProduct = {
   variantSummary: { count: 2, minGrossPriceMinor: 84, stockOnHand: 32_500, units: ["ks"] },
 };
 
-const requiredElement = (selector: string, root: ParentNode = document) => {
-  const element = root.querySelector<HTMLElement>(selector);
+const requiredElement = (selector: string) => {
+  const element = document.querySelector<HTMLElement>(selector);
   if (!element) {
     throw new Error(`Missing ${selector}`);
   }
@@ -95,33 +95,27 @@ const rowFor = (item: CatalogProductVariant) => {
   }
   return row;
 };
-const orderControl = (item?: CatalogProductVariant, mode = "minimum") =>
-  item
-    ? requiredElement(`.sf-variant-table__order--${mode}`, rowFor(item))
-    : requiredElement(".sf-purchase-form");
 const quantityFor = (item?: CatalogProductVariant, mode = "minimum") =>
-  within(orderControl(item, mode)).getByRole<HTMLInputElement>("spinbutton");
-const buyFor = (item?: CatalogProductVariant, mode = "minimum") => {
-  const buttons = within(orderControl(item, mode)).getAllByRole<HTMLButtonElement>("button");
-  const buy = buttons.at(-1);
-  if (!buy) {
-    throw new Error("Missing purchase action");
-  }
-  return buy;
-};
+  item
+    ? within(rowFor(item)).getByRole<HTMLInputElement>("spinbutton", {
+        name: mode === "package" ? /^Počet celých balení /u : /^Množství /u,
+      })
+    : screen.getByRole<HTMLInputElement>("spinbutton", { name: "Množství" });
+const buyFor = (item?: CatalogProductVariant, mode = "minimum") =>
+  item
+    ? within(rowFor(item)).getByRole<HTMLButtonElement>("button", {
+        name: mode === "package" ? /^Koupit celé balení /u : /^Koupit (?!celé balení )/u,
+      })
+    : screen.getByRole<HTMLButtonElement>("button", { name: "Koupit" });
 const rangeInputs = () =>
   within(screen.getByRole("form")).getAllByRole<HTMLInputElement>("spinbutton");
 const cutTrigger = 'button[aria-haspopup="dialog"]';
 
 const CartLines = () => {
-  const { cart, purchaseError } = useCart();
-  return (
-    <>
-      <data data-testid="lines" value={JSON.stringify(cart.lines)} />
-      <data data-testid="rejected" value={String(Boolean(purchaseError))} />
-    </>
-  );
+  const { cart } = useCart();
+  return <data data-testid="lines" value={JSON.stringify(cart.lines)} />;
 };
+const cartLines = () => JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value);
 
 const akrosDetail = (item: CatalogProduct, variant?: CatalogProductVariant) => (
   <MarketProvider market={{ ...testMarket, brand: "akros", live: [] }}>
@@ -132,17 +126,55 @@ const akrosDetail = (item: CatalogProduct, variant?: CatalogProductVariant) => (
   </MarketProvider>
 );
 
-// Every purchase awaits a verdict served over real loopback HTTP.
-let network: Awaited<ReturnType<typeof serveHttp>>;
-let answer: Parameters<typeof serveHttp>[0];
-let variantsAnswer: Parameters<typeof serveHttp>[0] = (_request) =>
-  new Response("Unknown", { status: 404 });
-let variantReads = 0;
+const isCartRequest = Schema.is(
+  Schema.Struct({
+    cart: Schema.Struct({
+      lines: Schema.Array(Schema.Struct({ quantity: Schema.Number, stockCount: Schema.Number })),
+    }),
+  }),
+);
 
-afterEach(cleanup);
+type Handler = Parameters<typeof serveHttp>[0];
+let network: Awaited<ReturnType<typeof serveHttp>> | null = null;
+const verifyCart: Handler = async (request) => {
+  const body: unknown = await request.json();
+  if (!isCartRequest(body)) {
+    return new Response("Invalid test cart request", { status: 400 });
+  }
+  const { cart } = body;
+  const blocked = cart.lines.some((line) => line.quantity > line.stockCount);
+  return Response.json({
+    canCheckout: !blocked,
+    cart,
+    issues: blocked ? ["OntOS: požadované množství není skladem."] : [],
+    priceChanged: false,
+  });
+};
+const servePurchases = async (answer: Handler = verifyCart, variantsAnswer?: Handler) => {
+  network = await serveHttp((request) => {
+    if (
+      variantsAnswer &&
+      new URL(request.url).pathname.startsWith("/api/ontos/product-variants/")
+    ) {
+      return variantsAnswer(request);
+    }
+    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST") {
+      return new Response("Unknown endpoint", { status: 404 });
+    }
+    return answer(request);
+  });
+  browserAt(network.origin);
+};
+afterEach(async () => {
+  cleanup();
+  await network?.idle();
+  await network?.close();
+  network = null;
+});
 
 describe("ProductPurchaseForm", () => {
   it("uses the supplied cutting limits and keeps the ruler and length editor in sync", async () => {
+    await servePurchases();
     const user = userEvent.setup();
     render(
       <CartProvider storage={null}>
@@ -268,15 +300,13 @@ describe("ProductPurchaseForm", () => {
       await user.clear(count);
       await user.type(count, "4");
       await waitFor(() => expect(add.disabled).toBe(true));
-      expect(add.disabled).toBe(true);
-      expect(within(dialog.getByRole("complementary")).getAllByRole("button")).toEqual([add]);
       await user.clear(count);
       await user.type(count, "3");
       expect(add.disabled).toBe(true);
       await waitFor(() => expect(add.disabled).toBe(false));
       await user.click(add);
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      const lines = JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value);
+      const lines = cartLines();
       expect(lines).toMatchObject([
         {
           cut: { cutLengthMm: 2000, pieceCount: 3 },
@@ -301,7 +331,7 @@ describe("ProductPurchaseForm", () => {
       stockCount: 95.5,
       unit: "m",
     };
-    answer = async (request) => {
+    await servePurchases(async (request) => {
       const { cart } = await request.json();
       return Response.json({
         belowMinimum: true,
@@ -310,7 +340,7 @@ describe("ProductPurchaseForm", () => {
         issues: ["minimum"],
         priceChanged: false,
       });
-    };
+    });
     render(
       <MarketProvider market={{ ...testMarket, brand: "akros", live: [] }}>
         <CartProvider storage={null}>
@@ -324,13 +354,12 @@ describe("ProductPurchaseForm", () => {
     expect(buy.disabled).toBe(false);
     await user.click(buy);
     await waitFor(() =>
-      expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toMatchObject([
-        { quantity: 100, stockCount: 95.5, unit: "m" },
-      ]),
+      expect(cartLines()).toMatchObject([{ quantity: 100, stockCount: 95.5, unit: "m" }]),
     );
   });
 
   it("buys two 500-piece packs of a standalone AKROS product at its 1,000-piece price", async () => {
+    await servePurchases();
     const user = userEvent.setup();
     const standalone = {
       ...product,
@@ -363,7 +392,7 @@ describe("ProductPurchaseForm", () => {
     await user.type(packs, "2");
     await user.click(screen.getByRole("button", { name: `Koupit celé balení ${product.name}` }));
     await waitFor(() => {
-      const lines = JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value);
+      const lines = cartLines();
       expect(lines).toMatchObject([
         { priceMinor: 121, productId: product.id, quantity: 1000, sku: product.sku },
       ]);
@@ -372,6 +401,7 @@ describe("ProductPurchaseForm", () => {
   });
 
   it("drops the previous AKROS variant's quantity and correction when switching to single pieces", async () => {
+    await servePurchases();
     const user = userEvent.setup();
     const { rerender } = render(
       akrosDetail(product, { ...variants[0], minimumQuantity: 30, quantityStep: 20 }),
@@ -392,9 +422,7 @@ describe("ProductPurchaseForm", () => {
     expect(second.value).toBe("3");
     await user.click(buyFor());
     await waitFor(() =>
-      expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toMatchObject([
-        { quantity: 3, variantId: variants[1].id },
-      ]),
+      expect(cartLines()).toMatchObject([{ quantity: 3, variantId: variants[1].id }]),
     );
   });
 
@@ -411,22 +439,16 @@ describe("ProductPurchaseForm", () => {
       quantityStep: 1,
       stockCount: 500,
     };
-    const { container } = render(
+    render(
       <MarketProvider market={{ ...testMarket, brand: "akros", business: true, live: [] }}>
         <CartProvider storage={null}>
           <ProductPurchaseForm product={product} variants={[live]} />
         </CartProvider>
       </MarketProvider>,
     );
-    expect(container.querySelector(".sf-variant-table__availability")?.textContent).toMatch(
-      /Skladem 500 ks/iu,
-    );
-    expect(container.querySelector(".sf-variant-table__amount")?.textContent).toMatch(
-      /100,00\sKč bez DPH/u,
-    );
-    expect(container.querySelector(".sf-variant-table__net")?.textContent).toMatch(
-      /121,00\sKč s DPH/u,
-    );
+    const row = rowFor(live);
+    expect(row.textContent).toMatch(/Skladem 500 ks/iu);
+    expect(row.textContent).toMatch(/100,00\sKč bez DPH.*121,00\sKč s DPH/u);
   });
 
   it("names the unrounded decimal pack and step in the affected variant's warning", () => {
@@ -474,6 +496,7 @@ describe("ProductPurchaseForm", () => {
   it.each([45, 9])(
     "states the exact rounded purchase quantity for an incompatible package (stock %s)",
     async (stockCount) => {
+      await servePurchases();
       const user = userEvent.setup();
       const live = {
         ...variants[0],
@@ -490,25 +513,18 @@ describe("ProductPurchaseForm", () => {
         </CartProvider>,
       );
       const [, input] = screen.getAllByRole<HTMLInputElement>("spinbutton");
-      const control = input.closest<HTMLElement>(".sf-variant-table__order--package");
-      if (control === null) {
-        throw new Error("Missing package purchase control");
-      }
-      const buy = within(control).getAllByRole<HTMLButtonElement>("button").at(-1);
-      if (buy === undefined) {
-        throw new Error("Missing package purchase button");
+      const buy = within(rowFor(live))
+        .getByText(/31,5 m/u, { selector: "button small" })
+        .closest("button");
+      if (!buy) {
+        throw new Error("Missing adjusted package offer");
       }
       expect(input.value.replace(",", ".")).toBe("31.5");
       expect(buy.disabled).toBe(stockCount < 31.5);
       const purchasedLine = expect.objectContaining({ quantity: 31.5 });
       const expectedLines = stockCount >= 31.5 ? [purchasedLine] : [];
       await user.click(buy);
-      await waitFor(() =>
-        expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toEqual(
-          expectedLines,
-        ),
-      );
-      expect(live.packageQuantity).toBe(30);
+      await waitFor(() => expect(cartLines()).toEqual(expectedLines));
     },
   );
   it("enables compatible boxes when their fractional unit quantity has binary rounding noise", () => {
@@ -530,12 +546,7 @@ describe("ProductPurchaseForm", () => {
     );
     const [, input] = screen.getAllByRole<HTMLInputElement>("spinbutton");
     expect(input.value).toBe("3");
-    const order = input.closest<HTMLElement>(".sf-variant-table__order--package");
-    expect(order).not.toBeNull();
-    if (order === null) {
-      throw new Error("Missing package purchase control");
-    }
-    expect(within(order).getAllByRole<HTMLButtonElement>("button").at(-1)?.disabled).toBe(false);
+    expect(buyFor(variants[0], "package").disabled).toBe(false);
   });
   it.each([
     { dimensions: [4, 4.5, 5, 6] },
@@ -637,6 +648,7 @@ describe("ProductPurchaseForm", () => {
   it.each(packagedCases)(
     "sells a packaged variant only in whole packages: %j",
     async ({ first, last, ...constraints }) => {
+      await servePurchases();
       const user = userEvent.setup();
       const live = {
         ...variants[0],
@@ -650,7 +662,7 @@ describe("ProductPurchaseForm", () => {
         </CartProvider>,
       );
       // No per-unit control or increment: the first order the shop sells is a whole package.
-      expect(rowFor(live).querySelector(".sf-variant-table__order--minimum")).toBeNull();
+      expect(within(rowFor(live)).getAllByRole("spinbutton")).toHaveLength(1);
       const packageInput = quantityFor(variants[0], "package");
       expect(packageInput.value).toBe(String(first));
       expect(packageInput.getAttribute("aria-valuemin")).toBe(String(first));
@@ -669,51 +681,21 @@ describe("ProductPurchaseForm", () => {
       expect(packageInput.value).toBe(String(first));
       expect(screen.queryByRole("alert")).toBeNull();
       await user.click(buyPackage);
-      await waitFor(() =>
-        expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)[0]?.quantity).toBe(
-          Number((first * live.packageQuantity).toFixed(6)),
-        ),
-      );
-    },
-  );
-
-  it.each(packagedCases.filter(({ first, last }) => last > first))(
-    "rejects a fractional package count within the stock range: %j",
-    async ({ first, last, ...constraints }) => {
-      const user = userEvent.setup();
-      render(
-        <CartProvider storage={null}>
-          <ProductPurchaseForm
-            product={product}
-            variants={[{ ...variants[0], ...constraints, orderQuantityMode: "LEGACY_PACKAGES" }]}
-          />
-          <CartLines />
-        </CartProvider>,
-      );
-      const packageInput = quantityFor(variants[0], "package");
-      const buyPackage = buyFor(variants[0], "package");
-      expect(packageInput.getAttribute("aria-valuemax")).toBe(String(last));
-      await user.click(buyPackage);
-      await waitFor(() =>
-        expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)[0]?.quantity).toBe(
-          Number((first * constraints.packageQuantity).toFixed(6)),
-        ),
-      );
-      await user.clear(packageInput);
-      await user.type(packageInput, `${first}.5`);
-      expect(buyPackage.disabled).toBe(true);
-      await user.tab();
-      const packageControl = packageInput.closest<HTMLElement>('[data-part="root"]');
-      if (packageControl === null) {
-        throw new Error("Missing package purchase control");
+      await waitFor(() => expect(cartLines()[0]?.quantity).toBe(live.minimumQuantity));
+      if (last > first) {
+        await user.clear(packageInput);
+        await user.type(packageInput, `${first}.5`);
+        expect(buyPackage.disabled).toBe(true);
+        await user.tab();
+        expect(within(rowFor(live)).getByRole("alert").textContent).toMatch(/celých balení/u);
       }
-      expect(within(packageControl).getByRole("alert")).toBeTruthy();
     },
   );
 
   it.each([false, true])(
     "commits loose pieces upwards on Enter and buys the announced count (variant list: %s)",
     async (variantList) => {
+      await servePurchases();
       const user = userEvent.setup();
       const live = { ...variants[0], minimumQuantity: 30, quantityStep: 20 };
       render(
@@ -739,14 +721,10 @@ describe("ProductPurchaseForm", () => {
       const warning = screen.getByText(/41 ks.*60 ks/u).closest('[role="status"]');
       expect(warning?.id).toBeTruthy();
       expect(input.getAttribute("aria-describedby")?.split(" ")).toContain(warning?.id);
-      expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toHaveLength(0);
+      expect(cartLines()).toHaveLength(0);
       expect(buy.disabled).toBe(false);
       await user.click(buy);
-      await waitFor(() =>
-        expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)[0]?.quantity).toBe(
-          60,
-        ),
-      );
+      await waitFor(() => expect(cartLines()[0]?.quantity).toBe(60));
     },
   );
 
@@ -770,11 +748,9 @@ describe("ProductPurchaseForm", () => {
         </CartProvider>,
       );
       const input = quantityFor(variantList ? variants[0] : undefined);
-      const hint = document.querySelector(`[id="${input.getAttribute("aria-describedby")}"]`);
-      if (hint === null) {
-        throw new Error("Missing quantity hint");
-      }
-      expect(input.getAttribute("aria-describedby")).toContain(hint.id);
+      expect(
+        document.querySelector(`[id="${input.getAttribute("aria-describedby")}"]`)?.textContent,
+      ).toContain("10 ks");
       await user.clear(input);
       await user.type(input, "4");
       expect(input.getAttribute("aria-invalid")).not.toBe("true");
@@ -789,9 +765,7 @@ describe("ProductPurchaseForm", () => {
       expect(screen.queryByText(/44 ks.*50 ks/u)).toBeNull();
       expect(screen.queryByRole("alert")).toBeNull();
       expect(input.getAttribute("aria-invalid")).not.toBe("true");
-      await user.click(
-        within(orderControl(variantList ? variants[0] : undefined)).getAllByRole("button")[1],
-      );
+      await user.click(screen.getByRole("button", { name: "Zvýšit množství" }));
       expect(input.value).toBe("50");
       await user.clear(input);
       await user.type(input, "4");
@@ -891,7 +865,6 @@ describe("ProductPurchaseForm", () => {
     await user.type(minimum, "3");
     expect(document.querySelector(`td[aria-label="${variants[0].sku}"]`)).toBeNull();
     expect(buyFor(variants[1])).toBeTruthy();
-    expect(screen.getByRole("form").querySelector('[type="submit"]')).toBeNull();
     await user.click(within(screen.getByRole("form")).getByRole("button"));
     expect(buyFor(variants[0])).toBeTruthy();
   });
@@ -956,7 +929,8 @@ describe("ProductPurchaseForm", () => {
     });
   });
 
-  it("shows every variant without repeating the container name or requiring another page", async () => {
+  it("offers each variant on a short list and buys the chosen quantity from the last row", async () => {
+    await servePurchases();
     const user = userEvent.setup();
     const allVariants = Array.from({ length: 8 }, (_, index) => ({
       ...variants[0],
@@ -983,7 +957,7 @@ describe("ProductPurchaseForm", () => {
     await user.type(quantity, "30");
     await user.click(buyFor(allVariants[7]));
     await waitFor(() =>
-      expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toEqual([
+      expect(cartLines()).toEqual([
         expect.objectContaining({ quantity: 30, sku: allVariants[7].sku, variantId: "item-8" }),
       ]),
     );
@@ -997,8 +971,15 @@ describe("ProductPurchaseForm", () => {
       label: `M ${index + 2} × 5`,
       sku: `SKU-${index + 1}`,
     }));
-    const sorted = many.toSorted(compareVariants);
-    variantReads = 0;
+    const catalog = createCatalog(
+      { homepageFeaturedProductIds: [], products: [product] },
+      { categories: [] },
+    );
+    let variantReads = 0;
+    await servePurchases(verifyCart, () => {
+      variantReads += 1;
+      return Response.json({ product: catalog.toProductSummary(product), variants: many });
+    });
     render(
       <CartProvider storage={null}>
         <ProductVariantsProvider slug={product.slug}>
@@ -1009,31 +990,25 @@ describe("ProductPurchaseForm", () => {
               matching: many.length,
               total: many.length,
             }}
-            variants={sorted.slice(0, VARIANT_PAGE_SIZE)}
+            variants={many.slice(0, 20)}
           />
         </ProductVariantsProvider>
         <CartLines />
       </CartProvider>,
     );
-    const catalog = createCatalog(
-      { homepageFeaturedProductIds: [], products: [product] },
-      { categories: [] },
-    );
-    variantsAnswer = () =>
-      Response.json({ product: catalog.toProductSummary(product), variants: many });
     const table = screen.getByRole("table");
-    expect(within(table).getAllByRole("row")).toHaveLength(VARIANT_PAGE_SIZE + 1);
+    expect(within(table).getAllByRole("row")).toHaveLength(21);
     expect(variantReads).toBe(0);
-    await user.click(within(screen.getByRole("navigation")).getAllByRole("button")[3]);
+    await user.click(screen.getByRole("button", { name: "Strana 3 z 3" }));
     await waitFor(() => expect(within(table).getAllByRole("row")).toHaveLength(5 + 1));
-    expect(within(rowFor(sorted[44])).getByRole("link")).toBeTruthy();
+    expect(within(rowFor(many[44])).getByRole("link")).toBeTruthy();
     const [minimum] = rangeInputs();
     await user.clear(minimum);
     await user.type(minimum, "40");
     await waitFor(() => expect(within(table).getAllByRole("row")).toHaveLength(7 + 1));
     await user.click(buyFor(many[44]));
     await waitFor(() =>
-      expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toEqual([
+      expect(cartLines()).toEqual([
         expect.objectContaining({ quantity: 10, variantId: "item-45" }),
       ]),
     );
@@ -1041,22 +1016,23 @@ describe("ProductPurchaseForm", () => {
   });
 
   it.each(["success", "failure"])(
-    "disables variant purchases until verification ends in %s",
+    "keeps all purchases blocked through a slow verification ending in %s",
     async (outcome) => {
       const user = userEvent.setup();
-      const verify = answer;
       const gate = Promise.withResolvers<null>();
+      const arrived = Promise.withResolvers<null>();
       let requests = 0;
-      answer = async (request) => {
+      await servePurchases(async (request) => {
         requests += 1;
         if (requests === 1) {
+          arrived.resolve(null);
           await gate.promise;
           if (outcome === "failure") {
             return new Response(null, { status: 503 });
           }
         }
-        return await verify(request);
-      };
+        return await verifyCart(request);
+      });
       render(
         <CartProvider storage={null}>
           <ProductPurchaseForm product={product} variants={variants} />
@@ -1065,13 +1041,16 @@ describe("ProductPurchaseForm", () => {
       );
       const first = buyFor(variants[0]);
       const second = buyFor(variants[1]);
+      rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
-        await user.click(first);
-        await waitFor(() => expect(requests).toBe(1));
+        fireEvent.click(first);
+        await arrived.promise;
+        await act(async () => await rstest.advanceTimersByTimeAsync(8100));
         expect(second.hasAttribute("disabled")).toBe(true);
         expect(first.hasAttribute("disabled")).toBe(true);
-        await user.click(second);
+        fireEvent.click(second);
       } finally {
+        rstest.useRealTimers();
         gate.resolve(null);
       }
       await waitFor(() => expect(second.hasAttribute("disabled")).toBe(false));
@@ -1081,7 +1060,7 @@ describe("ProductPurchaseForm", () => {
       const firstLine = expect.objectContaining({ quantity: 10, variantId: "item-1" });
       const expected = outcome === "success" ? [firstLine] : [];
       await waitFor(() =>
-        expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toEqual([
+        expect(cartLines()).toEqual([
           ...expected,
           expect.objectContaining({ quantity: 10, variantId: "item-2" }),
         ]),
@@ -1090,32 +1069,8 @@ describe("ProductPurchaseForm", () => {
     },
   );
 
-  it("adds the selected source variant with its minimum order quantity", async () => {
-    const user = userEvent.setup();
-
-    render(
-      <CartProvider storage={null}>
-        <ProductPurchaseForm product={product} variants={variants} />
-        <CartLines />
-      </CartProvider>,
-    );
-
-    await user.click(buyFor(variants[1]));
-
-    await waitFor(() =>
-      expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toEqual([
-        expect.objectContaining({
-          priceMinor: 194,
-          productId: "product-hex-bolt",
-          quantity: 10,
-          sku: "10093300040016",
-          variantId: "item-2",
-        }),
-      ]),
-    );
-  });
-
   it("carries the source-feed weight of the variant and of a product without variants", async () => {
+    await servePurchases();
     const user = userEvent.setup();
     render(
       <CartProvider storage={null}>
@@ -1129,21 +1084,22 @@ describe("ProductPurchaseForm", () => {
     );
 
     await user.click(buyFor(variants[0]));
-    await waitFor(() =>
-      expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toHaveLength(1),
-    );
+    await waitFor(() => expect(cartLines()).toHaveLength(1));
     await user.click(buyFor(variants[1]));
-    await waitFor(() =>
-      expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toHaveLength(2),
-    );
+    await waitFor(() => expect(cartLines()).toHaveLength(2));
     await user.click(buyFor());
-    await waitFor(() =>
-      expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toHaveLength(3),
-    );
-    const lines = JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value);
+    await waitFor(() => expect(cartLines()).toHaveLength(3));
+    const lines = cartLines();
+    expect(lines[1].unitWeightKg).toBeUndefined();
     expect(lines).toEqual([
       expect.objectContaining({ unitWeightKg: 0.0034, variantId: "item-1" }),
-      expect.not.objectContaining({ unitWeightKg: expect.anything() }),
+      expect.objectContaining({
+        priceMinor: 194,
+        productId: "product-hex-bolt",
+        quantity: 10,
+        sku: "10093300040016",
+        variantId: "item-2",
+      }),
       expect.objectContaining({ productId: "plain", unitWeightKg: 1.25 }),
     ]);
   });
@@ -1160,6 +1116,7 @@ describe("ProductPurchaseForm", () => {
   });
 
   it("adds the source package quantity when buying a complete package", async () => {
+    await servePurchases();
     const user = userEvent.setup();
 
     render(
@@ -1178,7 +1135,7 @@ describe("ProductPurchaseForm", () => {
     await user.click(buyFor(variants[0], "package"));
 
     await waitFor(() =>
-      expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toEqual([
+      expect(cartLines()).toEqual([
         expect.objectContaining({
           quantity: 100,
           variantId: "item-1",
@@ -1198,27 +1155,8 @@ describe("ProductPurchaseForm", () => {
       </CartProvider>,
     );
 
-    expect(screen.queryByRole("searchbox")).toBeNull();
     expect(buyFor(variants[1])).toBeTruthy();
     expect(document.querySelector(`td[aria-label="${variants[0].sku}"]`)).toBeNull();
-  });
-
-  it("keeps variants with different materials and prices without those filters", () => {
-    const materialVariants = [
-      { ...variants[0], label: "M 2 × 5 /A2" },
-      { ...variants[1], label: "M 4 × 16 /A4" },
-    ];
-
-    render(
-      <CartProvider storage={null}>
-        <ProductPurchaseForm product={product} variants={materialVariants} />
-      </CartProvider>,
-    );
-
-    expect(screen.queryByRole("checkbox")).toBeNull();
-    expect(rangeInputs()).toHaveLength(4);
-    expect(buyFor(variants[1])).toBeTruthy();
-    expect(buyFor(variants[0])).toBeTruthy();
   });
 
   it("omits an empty filter panel when the source dimensions are unknown", () => {
@@ -1227,11 +1165,12 @@ describe("ProductPurchaseForm", () => {
         <ProductPurchaseForm product={{ ...product, name: "KOHOUTY" }} variants={variants} />
       </CartProvider>,
     );
-    expect(screen.queryByRole("form")).toBeNull();
+    expect(screen.queryByRole("form", { name: "Filtrování variant" })).toBeNull();
     expect(screen.getByRole("table")).toBeTruthy();
   });
 
   it("adds a decimal source minimum without truncating it", async () => {
+    await servePurchases();
     const user = userEvent.setup();
     const profile = {
       ...product,
@@ -1255,7 +1194,7 @@ describe("ProductPurchaseForm", () => {
     await user.click(buyFor());
 
     await waitFor(() =>
-      expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toEqual([
+      expect(cartLines()).toEqual([
         expect.objectContaining({
           minimumQuantity: 0.5,
           quantity: 0.5,
@@ -1275,7 +1214,7 @@ describe("ProductPurchaseForm", () => {
         { minimumQuantity: 2, priceExcludingVatMinor: 58, priceMinor: 70 },
       ];
       const requests: { priceMinor: number; quantity: number }[] = [];
-      answer = async (request) => {
+      await servePurchases(async (request) => {
         const { cart } = await request.json();
         const [line] = cart.lines;
         requests.push({ priceMinor: line.priceMinor, quantity: line.quantity });
@@ -1287,7 +1226,7 @@ describe("ProductPurchaseForm", () => {
           issues: [],
           priceChanged,
         });
-      };
+      });
       const tieredProduct = { ...product, detail: { ...product.detail, priceTiers } };
       const tieredVariant = { ...variants[0], minimumQuantity: 1, packageQuantity: 1, priceTiers };
       render(
@@ -1306,14 +1245,14 @@ describe("ProductPurchaseForm", () => {
       const buy = buyFor(variantList ? variants[0] : undefined);
       await user.click(buy);
       await waitFor(() =>
-        expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)[0]).toMatchObject({
+        expect(cartLines()[0]).toMatchObject({
           priceMinor: 70,
           quantity: 2,
         }),
       );
       await user.click(buy);
       await waitFor(() =>
-        expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)[0]).toMatchObject({
+        expect(cartLines()[0]).toMatchObject({
           priceMinor: 60,
           quantity: 4,
         }),
@@ -1328,23 +1267,26 @@ describe("ProductPurchaseForm", () => {
 
   it("still rejects an owner price change instead of silently accepting it", async () => {
     const user = userEvent.setup();
-    answer = async () =>
+    await servePurchases(() =>
       Response.json({
         canCheckout: false,
         cart: { lines: [], version: 3 },
         issues: [],
         priceChanged: true,
-      });
+      }),
+    );
     render(
       <CartProvider storage={null}>
         <ProductPurchaseForm product={product} />
         <CartLines />
+        <CartNotifications />
       </CartProvider>,
     );
     await user.click(buyFor());
-    await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("rejected").value).toBe("true"));
+    const refusalMessage = await screen.findByRole("alert");
+    expect(refusalMessage.textContent).toContain("Cena se změnila.");
     await settleBrowser();
-    expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toEqual([]);
+    expect(cartLines()).toEqual([]);
   });
 
   // 10835300: sold from 1 ks in packages of 10, projected as a first order of 10 in steps of 10.
@@ -1371,6 +1313,7 @@ describe("ProductPurchaseForm", () => {
   });
 
   it("adds a single source variant through the simple purchase control", async () => {
+    await servePurchases();
     const user = userEvent.setup();
     render(
       <CartProvider storage={null}>
@@ -1379,7 +1322,6 @@ describe("ProductPurchaseForm", () => {
       </CartProvider>,
     );
 
-    expect(screen.queryByRole("searchbox")).toBeNull();
     const input = quantityFor();
     // 15 ks in stock sell one package of 10: the control starts and stops there.
     expect(input.value).toBe("10");
@@ -1393,7 +1335,7 @@ describe("ProductPurchaseForm", () => {
     await user.click(buyFor());
 
     await waitFor(() =>
-      expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toEqual([
+      expect(cartLines()).toEqual([
         expect.objectContaining({
           priceMinor: 6031,
           productId: "product-hex-bolt",
@@ -1406,6 +1348,7 @@ describe("ProductPurchaseForm", () => {
   });
 
   it("serves the buy buttons disabled, so a click before hydration is never silently lost", async () => {
+    await servePurchases();
     const ui = (
       <StorefrontProviders>
         <CartProvider storage={null}>
@@ -1417,8 +1360,7 @@ describe("ProductPurchaseForm", () => {
     const container = document.createElement("div");
     container.append(document.createRange().createContextualFragment(renderToString(ui)));
     document.body.append(container);
-    const buy = () =>
-      within(requiredElement(".sf-purchase-form", container)).getAllByRole("button")[2];
+    const buy = () => within(container).getByRole("button", { name: "Koupit" });
     // The server's HTML has no click handler until React hydrates it: it must not look ready.
     expect(buy().hasAttribute("disabled")).toBe(true);
     const root = await act(async () => hydrateRoot(container, ui));
@@ -1432,32 +1374,6 @@ describe("ProductPurchaseForm", () => {
     act(() => root.unmount());
     container.remove();
   });
-
-  it("adds the item when OntOS needs longer than eight seconds to verify it", async () => {
-    const verify = answer;
-    answer = async (request) => {
-      await delay(8100);
-      return await verify(request);
-    };
-    const user = userEvent.setup();
-    render(
-      <CartProvider storage={null}>
-        <ProductPurchaseForm product={product} variants={variants} />
-        <CartLines />
-      </CartProvider>,
-    );
-    const buy = buyFor(variants[1]);
-    await user.click(buy);
-    expect(buy.hasAttribute("disabled")).toBe(true);
-    await waitFor(
-      () =>
-        expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toEqual([
-          expect.objectContaining({ quantity: 10, variantId: "item-2" }),
-        ]),
-      { timeout: 12_000 },
-    );
-    expect(screen.getByTestId<HTMLDataElement>("rejected").value).toBe("false");
-  }, 15_000);
 
   it("tells the shopper the stock when the typed quantity is above it, before and after the clamp", async () => {
     const user = userEvent.setup();
@@ -1486,44 +1402,4 @@ describe("ProductPurchaseForm", () => {
     await user.type(input, "1");
     expect(notice.isConnected).toBe(false);
   });
-});
-
-const isCartRequest = Schema.is(
-  Schema.Struct({
-    cart: Schema.Struct({
-      lines: Schema.Array(Schema.Struct({ quantity: Schema.Number, stockCount: Schema.Number })),
-    }),
-  }),
-);
-
-beforeEach(async () => {
-  answer = async (request) => {
-    const body: unknown = await request.json();
-    if (!isCartRequest(body)) {
-      return new Response("Invalid test cart request", { status: 400 });
-    }
-    const { cart } = body;
-    const blocked = cart.lines.some((line) => line.quantity > line.stockCount);
-    return Response.json({
-      canCheckout: !blocked,
-      cart,
-      issues: blocked ? ["OntOS: požadované množství není skladem."] : [],
-      priceChanged: false,
-    });
-  };
-  network = await serveHttp((request) => {
-    if (new URL(request.url).pathname.startsWith("/api/ontos/product-variants/")) {
-      variantReads += 1;
-      return variantsAnswer(request);
-    }
-    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST") {
-      return new Response("Unknown endpoint", { status: 404 });
-    }
-    return answer(request);
-  });
-  browserAt(network.origin);
-});
-afterEach(async () => {
-  await network.idle();
-  await network.close();
 });

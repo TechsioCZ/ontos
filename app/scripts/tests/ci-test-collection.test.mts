@@ -1,14 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -820,8 +811,7 @@ const shellCommands = (text: string) => {
 const isMatrixDispatcher = (step: WorkflowInputStep) =>
   step['id'] !== 'checkout-browser' &&
   Schema.is(Schema.Record(Schema.String, Schema.Unknown))(step['env']) &&
-  step['env']['COMMANDS'] === `\${{ matrix.commands }}` &&
-  !String(step['if']).includes('contains(matrix.commands,');
+  step['env']['COMMANDS'] === `\${{ matrix.commands }}`;
 
 const verifiedDispatches = new Set<string>();
 // Capture launcher arguments without executing anything from the matrix. Fail the first
@@ -834,7 +824,6 @@ const verifyDispatch = (script: string | undefined, env: Record<string, string>,
   const root = mkdtempSync(path.join(os.tmpdir(), 'ontos-dispatch-probe-'));
   try {
     const output = path.join(root, 'calls');
-    symlinkSync('/usr/bin/grep', path.join(root, 'grep'));
     for (const launcher of ['mise', 'bash']) {
       writeFileSync(
         path.join(root, launcher),
@@ -1764,6 +1753,18 @@ done`);
 
 const testFilename = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
 const censusScope = `filenames matching ${testFilename} (excluding tools/oxlint/effect-native/tests/fixtures/) and akros-storefront/tests/browser/*.mjs; directory names excluded at every depth: ${[...ignoredDirectories].join(', ')}; direct static relative imports without test declarations count as supporting modules`;
+const verifyUnitSetup = (job: Workflow['jobs'][string]) => {
+  const setup = job.steps?.find((item) => item['id'] === 'unit-setup');
+  verifyDispatch(Schema.is(Schema.String)(setup?.['run']) ? setup?.['run'] : undefined, { SETUP: 'setup --flag' }, [
+    ['bash', '-eo', 'pipefail', '-c', 'setup --flag'],
+  ]);
+  expect(setup).toMatchObject({
+    env: { SETUP: `\${{ matrix.setup }}` },
+    if: 'matrix.setup',
+    'working-directory': 'app',
+  });
+};
+
 const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>) => {
   const readInput = (file: string) => readFileSync(path.join(root, file), 'utf-8');
   const files = walk('', root);
@@ -1996,46 +1997,6 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
       ).toEqual(Array.from({ length: counts[0] ?? 0 }, (_, index) => index + 1));
     }
   };
-  const verifySplitUnit = (
-    job: Workflow['jobs'][string],
-    step: ReturnType<typeof modelStep>,
-    row: (typeof matrices.source)[number],
-    other: string,
-    exclusion: string,
-  ) => {
-    expect(step.if).toBe(exclusion);
-    expect(row.setup?.trim()).toBeTruthy();
-    const setup = job.steps?.find((item) => item['id'] === 'unit-setup');
-    verifyDispatch(Schema.is(Schema.String)(setup?.['run']) ? setup?.['run'] : undefined, { SETUP: 'setup --flag' }, [
-      ['bash', '-eo', 'pipefail', '-c', 'setup --flag'],
-    ]);
-    expect(setup).toMatchObject({
-      env: { SETUP: `\${{ matrix.setup }}` },
-      if: 'matrix.setup',
-      'working-directory': 'app',
-    });
-    const selectors = ['unit', 'component'].map((suite) => `run test:${suite} --config`);
-    const lines = row.commands.split('\n').filter(Boolean);
-    const selected = selectors.flatMap((selector) => lines.filter((line) => line.includes(selector)));
-    expect(selected.toSorted()).toEqual(lines.toSorted());
-    const split = job.steps?.filter((item) => String(item['if']).includes(`matrix.name == '${other}'`));
-    const splitSteps = split?.map((item) => modelStep(workflow, job, item));
-    expect(splitSteps).toMatchObject(
-      selectors.map((selector, index) => {
-        verifyDispatch(
-          splitSteps?.[index]?.run,
-          { COMMANDS: row.commands },
-          lines.filter((line) => line.includes(selector)).map(launchCommand),
-        );
-        expect(lines.filter((line) => line.includes(selector))).toHaveLength(1);
-        return {
-          directory: '',
-          env: step.env,
-          if: `!cancelled() && steps.unit-setup.outcome == 'success' && matrix.name == '${other}' && contains(matrix.commands, '${selector}')`,
-        };
-      }),
-    );
-  };
   const dispatchRows = (jobName: string, matrixName: string, rows: typeof matrices.source) => {
     if (rows.length === 0) {
       return;
@@ -2053,9 +2014,7 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
       rejectCollection('dispatch', jobName);
     }
     const step = dispatch === undefined ? undefined : modelStep(workflow, job, dispatch);
-    const other = 'Unit and Component Tests (every other package)';
-    const exclusion = `matrix.name != '${other}'`;
-    if (step === undefined || !stepEnabled(step, jobName === unitJob ? [exclusion] : [])) {
+    if (step === undefined || !stepEnabled(step)) {
       return;
     }
     expect(step.env?.['COMMANDS'], `${jobName}: commands binding`).toBe(`\${{ matrix.commands }}`);
@@ -2065,10 +2024,10 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
     }
     const probe = ['first --flag', 'second with spaces'];
     verifyDispatch(step.run, { COMMANDS: probe.join('\n\n') }, probe.map(launchCommand));
+    if (jobName === unitJob && rows.some((row) => row.setup !== undefined)) {
+      verifyUnitSetup(job);
+    }
     for (const row of rows) {
-      if (jobName === unitJob && row.name === other) {
-        verifySplitUnit(job, step, row, other, exclusion);
-      }
       commands.runCommand('.', row.commands);
     }
   };

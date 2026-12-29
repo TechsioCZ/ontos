@@ -657,9 +657,8 @@ jobs:
         run: bash -eo pipefail -c "$SETUP"
 
       - name: Run ${{ matrix.name }}
-        if: matrix.name != 'Unit and Component Tests (every other package)'
         working-directory: app
-        env: &unit-command-env
+        env:
           COMMANDS: ${{ matrix.commands }}
           # Leave room for the runner and Effect diagnostics while checking the complete workspace.
           ULTRAMODERN_TYPECHECK_BUILDERS: ${{ matrix.typescript-build && '1' || '' }}
@@ -682,27 +681,6 @@ jobs:
             echo "::error title=Gate command failed::$command"
           done
           [[ ${#failed[@]} -eq 0 ]]
-
-      # The planner can drop either package group and rewrite recursive filters. Match the retained suite, not its position.
-      - name: Recursive package unit tests
-        if: >-
-          !cancelled() && steps.unit-setup.outcome == 'success' &&
-          matrix.name == 'Unit and Component Tests (every other package)' && contains(matrix.commands, 'run test:unit --config')
-        working-directory: app
-        env: *unit-command-env
-        run: |
-          command=$(grep -F 'run test:unit --config' <<<"$COMMANDS")
-          mise exec -- bash -c "$command"
-
-      - name: Recursive package component tests
-        if: >-
-          !cancelled() && steps.unit-setup.outcome == 'success' &&
-          matrix.name == 'Unit and Component Tests (every other package)' && contains(matrix.commands, 'run test:component --config')
-        working-directory: app
-        env: *unit-command-env
-        run: |
-          command=$(grep -F 'run test:component --config' <<<"$COMMANDS")
-          mise exec -- bash -c "$command"
 
       - name: Upload failed test file identifiers
         if: failure() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')

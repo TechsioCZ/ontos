@@ -1,223 +1,126 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
-
-import { CategoryFilters } from "@/components/category-filters";
-import { AddressStep } from "@/features/checkout/address-step";
-import { ProductDetailActions } from "@/components/product-detail-actions";
-import { CartProvider } from "@/features/cart/cart-provider";
-import { CartNotifications } from "@/features/cart/cart-notifications";
-import { AddToCartButton } from "@/features/cart/add-to-cart-button";
+import "next/dist/client/app-bootstrap";
+import { publicAppRouterInstance } from "next/dist/client/components/app-router-instance";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it } from "@rstest/core";
 import { toaster } from "@techsio/ui-kit/molecules/toast";
-import { CheckoutProvider } from "@/features/checkout/checkout-provider";
+import { CategoryFilters } from "@/components/category-filters";
+import { AddToCartButton } from "@/features/cart/add-to-cart-button";
+import { CartNotifications } from "@/features/cart/cart-notifications";
+import { CartProvider } from "@/features/cart/cart-provider";
 import { FavoriteButton } from "@/features/favorites/favorite-button";
-import { parseCategoryFilters } from "@/ontos/category-filters";
+import { favoritesStorageKey } from "@/features/favorites/favorite-references";
 import { MarketProvider } from "@/ontos/market-context";
 import type { ClientMarket } from "@/ontos/market-context";
 import { browserAt, serveHttp } from "../support/http";
-// Initialize Next's own browser runtime before mounting its real router.
-import "next/dist/client/app-bootstrap";
-import { NextRouter } from "../support/router";
 
-const live: ClientMarket["live"] = [
-  { currency: "CZK", label: "CZ", locale: "cs", marketCode: "AKROS-CZ" },
-  { currency: "EUR", label: "SK", locale: "sk", marketCode: "AKROS-SK" },
-  { currency: "EUR", label: "EN", locale: "en", marketCode: "AKROS-EU" },
-];
-
-const marketSettings = {
-  cs: { countries: ["CZ"], formatLocale: "cs-CZ", marketCode: "AKROS-CZ" },
-  en: { countries: [], formatLocale: "en-GB", marketCode: "AKROS-EU" },
-  sk: { countries: ["SK"], formatLocale: "sk-SK", marketCode: "AKROS-SK" },
+const english: ClientMarket = {
+  configured: true,
+  countries: [],
+  currency: "EUR",
+  formatLocale: "en-GB",
+  live: [],
+  locale: "en",
+  marketCode: "AKROS-EU",
+};
+const slovak: ClientMarket = {
+  ...english,
+  countries: ["SK"],
+  formatLocale: "sk-SK",
+  locale: "sk",
+  marketCode: "AKROS-SK",
 };
 
-const market = (locale: "cs" | "sk" | "en", currency: "CZK" | "EUR"): ClientMarket => ({
-  configured: true,
-  countries: marketSettings[locale].countries,
-  currency,
-  formatLocale: marketSettings[locale].formatLocale,
-  live,
-  locale,
-  marketCode: marketSettings[locale].marketCode,
-});
-
-const skMarket = market("sk", "EUR");
-const enMarket = market("en", "EUR");
-
-const cartLine = {
-  imageAlt: "Bolt",
-  imageSrc: "/bolt.png",
+const item = {
+  imageAlt: "Washer",
+  imageSrc: "/washer.png",
   minimumQuantity: 1,
-  name: "DIN 933/A2",
+  name: "Washer",
   priceMinor: 84,
-  productId: "product-hex-bolt",
-  quantity: 2,
+  productId: "product-washer",
   sku: "10093300",
-  slug: "hex-bolt",
+  slug: "washer",
   stockCount: 32_500,
   unit: "ks",
 };
 
-let network: Awaited<ReturnType<typeof serveHttp>>;
-let cartUnavailable = false;
-
-beforeEach(async () => {
-  cartUnavailable = false;
-  network = await serveHttp(async (request) => {
-    const path = new URL(request.url).pathname;
-    if (path === "/api/ontos/checkout" && request.method === "GET") {
-      return Response.json({ shippingMethods: [] });
-    }
-    if (path === "/api/ontos/account" && request.method === "GET") {
-      return Response.json({ account: null });
-    }
-    if (path === "/api/ontos/cart" && request.method === "POST") {
-      if (cartUnavailable) {
-        return Response.json({ error: "down" }, { status: 503 });
-      }
-      const { cart } = await request.json();
-      return Response.json({ canCheckout: true, cart, issues: [], priceChanged: false });
-    }
-    return new Response("Unknown endpoint", { status: 404 });
-  });
-  browserAt(network.origin);
-  window.localStorage.clear();
-  window.sessionStorage.clear();
-  window.localStorage.setItem(
-    "akros-demo-cart-v3",
-    JSON.stringify({ lines: [cartLine], version: 3 }),
-  );
-});
-
-afterEach(async () => {
+afterEach(() => {
   cleanup();
   toaster.remove();
-  await network.idle();
-  await network.close();
+  localStorage.removeItem(favoritesStorageKey);
 });
 
-describe("market copy outside the product cards", () => {
-  it("keeps search without the removed category controls", () => {
-    const { container } = render(
-      <MarketProvider market={enMarket}>
-        <NextRouter>
-          <CategoryFilters
-            count={0}
-            filters={parseCategoryFilters({
-              availability: "in-stock",
-              max: "10",
-              min: "20",
-              q: "DIN",
-            })}
-            pathname="/kategorie/vrut"
-          />
-        </NextRouter>
+it("shows the category query and announces the English result count", () => {
+  render(
+    <MarketProvider market={english}>
+      <AppRouterContext.Provider value={publicAppRouterInstance}>
+        <CategoryFilters count={0} filters={{ q: "DIN" }} pathname="/kategorie/vrut" />
+      </AppRouterContext.Provider>
+    </MarketProvider>,
+  );
+  expect(screen.getByRole("searchbox", { name: "Name or SKU" })).toHaveProperty("value", "DIN");
+  const count = screen.getByText(/Products found:/u);
+  expect(count.textContent).toMatch(/Products found:\s*0/u);
+  expect(count.getAttribute("aria-live")).toBe("polite");
+  expect(screen.getByTestId("category-product-list").getAttribute("aria-busy")).toBe("false");
+});
+
+it("names the favourite action and announces its changed state in English", () => {
+  render(
+    <MarketProvider market={english}>
+      <FavoriteButton
+        productId="product-hex-bolt"
+        productName="DIN 933/A2"
+        productSlug="hex-bolt"
+        variantId={null}
+      />
+    </MarketProvider>,
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Save DIN 933/A2 to favourites", pressed: false }),
+  );
+  expect(
+    screen.getByRole("button", { name: "Remove DIN 933/A2 from favourites", pressed: true }),
+  ).toBeTruthy();
+});
+
+it("links an English addition to its cart and explains a failed Slovak addition", async () => {
+  const network = await serveHttp(async (request) => {
+    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST") {
+      return new Response(null, { status: 404 });
+    }
+    if (request.headers.get("x-akros-market-locale") === "sk") {
+      return new Response(null, { status: 503 });
+    }
+    const { cart } = await request.json();
+    return Response.json({ canCheckout: true, cart, issues: [], priceChanged: false });
+  });
+  const add = (market: ClientMarket, name: string) => {
+    browserAt(`${network.origin}/${market.locale}/`);
+    render(
+      <MarketProvider market={market}>
+        <CartProvider storage={null}>
+          <AddToCartButton item={item} quantity={3} />
+          <CartNotifications />
+        </CartProvider>
       </MarketProvider>,
     );
-    expect(container.querySelector<HTMLInputElement>('input[name="q"]')?.value).toBe("DIN");
-    expect(screen.queryByRole("combobox")).toBeNull();
-    expect(
-      container.querySelector('[name="min"], [name="max"], [name="availability"], [name="sort"]'),
-    ).toBeNull();
-    expect(screen.queryByRole("alert")).toBeNull();
-
-    expect(screen.getByTestId("category-result-count").getAttribute("aria-live")).toBe("polite");
-    expect(screen.getByTestId("category-search-input")).toBe(
-      container.querySelector('input[name="q"]'),
-    );
-    expect(screen.getByTestId("category-result-count").dataset.count).toBe("0");
-    expect(screen.getByTestId("category-product-list").getAttribute("aria-busy")).toBe("false");
-  });
-
-  it("toggles the favourite selection on the English market", () => {
-    browserAt(`${network.origin}/en/product/hex-bolt`);
-    render(
-      <NextRouter>
-        <MarketProvider market={enMarket}>
-          <ProductDetailActions
-            productId="product-hex-bolt"
-            productName="DIN 933/A2"
-            productSlug="hex-bolt"
-            showVariantFavorites
-          />
-          <div data-testid="product-favorite">
-            <FavoriteButton
-              productId="product-hex-bolt"
-              productName="DIN 933/A2"
-              productSlug="hex-bolt"
-              variantId={null}
-            />
-          </div>
-        </MarketProvider>
-      </NextRouter>,
-    );
-
-    const favorite = within(screen.getByTestId("product-favorite")).getByRole("button", {
-      pressed: false,
-    });
-    expect(favorite.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(favorite);
-    expect(favorite.getAttribute("aria-pressed")).toBe("true");
-  });
-
-  it("shows the Slovak delivery details step and its validation", async () => {
-    browserAt(`${network.origin}/sk/kosik/dodacie-udaje`);
-    render(
-      <NextRouter>
-        <MarketProvider market={skMarket}>
-          <CartProvider storage={window.localStorage}>
-            <CheckoutProvider storage={window.sessionStorage}>
-              <AddressStep />
-            </CheckoutProvider>
-          </CartProvider>
-        </MarketProvider>
-      </NextRouter>,
-    );
-
-    const submit = document.querySelector('button[data-sf-checkout-action][type="submit"]');
-    if (!submit) {
-      throw new Error("Missing address submit control");
-    }
-    fireEvent.click(submit);
-    await waitFor(() =>
-      expect(document.querySelector('input[aria-invalid="true"]')).not.toBeNull(),
-    );
-    await waitFor(() => {
-      expect(network.requests.map((request) => new URL(request.url).pathname)).toEqual(
-        expect.arrayContaining(["/api/ontos/checkout", "/api/ontos/account"]),
-      );
-    });
-    await act(async () => await network.idle());
-  });
-
-  it("adds to the cart with a toast and reports a failed add", async () => {
-    const item = { ...cartLine, name: "Washer", productId: "product-washer", slug: "washer" };
-    const renderAdd = (localeMarket: ClientMarket) =>
-      render(
-        <MarketProvider market={localeMarket}>
-          <CartProvider storage={window.localStorage}>
-            <AddToCartButton item={item} quantity={3} />
-            <CartNotifications />
-          </CartProvider>
-        </MarketProvider>,
-      );
-    renderAdd(enMarket);
-    fireEvent.click(await screen.findByRole("button"));
-    await waitFor(() => {
-      const stored = JSON.parse(window.localStorage.getItem("akros-demo-cart-v3") ?? "{}");
-      expect(stored.lines).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ productId: "product-washer", quantity: 3 }),
-        ]),
-      );
-    });
-    expect(await screen.findByRole("link")).not.toBeNull();
-    expect(document.querySelector("[data-sf-cart-notification]")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name }));
+  };
+  try {
+    add(english, "Add to cart: Washer");
+    const cartLink = await screen.findByRole("link", { name: "View cart" });
+    expect(cartLink.getAttribute("href")).toBe("/en/cart");
+    expect(screen.getByText("Added 3 ks.")).toBeTruthy();
     cleanup();
     toaster.remove();
-
-    cartUnavailable = true;
-    renderAdd(skMarket);
-    fireEvent.click(await screen.findByRole("button"));
-    await screen.findByRole("alert");
-  });
+    add(slovak, "Pridať do košíka: Washer");
+    const refusalMessage = await screen.findByRole("alert");
+    expect(refusalMessage.textContent).toContain("Tovar nebol pridaný.");
+    expect(screen.queryByRole("link")).toBeNull();
+  } finally {
+    cleanup();
+    await network.idle();
+    await network.close();
+  }
 });

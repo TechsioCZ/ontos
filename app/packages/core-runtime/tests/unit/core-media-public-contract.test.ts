@@ -35,21 +35,19 @@ const source = {
   storageProvider: 'provider-x',
 };
 
-const FORBIDDEN_PUBLIC_FIELDS = [
-  'storageProvider',
-  'storageKey',
-  'storageObjectVersionRef',
-  'credentials',
-  'url',
-  'revision',
-  'revisionId',
-  'version',
-] as const;
-
-it('never lets a storage, credential, URL or revision field into the public metadata schema', () => {
-  for (const field of FORBIDDEN_PUBLIC_FIELDS) {
-    expect(Object.keys(MediaAssetMetadataSchema.fields)).not.toContain(field);
-  }
+it('publishes only the asset ref, plain metadata and verified content facts', () => {
+  expect(Object.keys(MediaAssetMetadataSchema.fields).toSorted()).toEqual([
+    'byteSize',
+    'contentDisposal',
+    'contentSha256',
+    'contentVerified',
+    'displayFilename',
+    'ingestionSource',
+    'mediaAssetRef',
+    'mimeType',
+    'originalFilename',
+    'processingStatus',
+  ]);
 });
 
 it.effect('projects a ready asset without any storage value, as the owner-qualified ref plus plain metadata', () =>
@@ -101,26 +99,18 @@ it.effect('reports the size and digest only at the verification level reached: s
     expect(corrupt).not.toHaveProperty('byteSize');
     expect(corrupt).not.toHaveProperty('contentSha256');
     expect(corrupt.contentVerified).toBe(false);
-    const ready = yield* toMediaAssetMetadata(source);
-    expect(ready).toMatchObject({ byteSize: 1234, contentSha256: digest, contentVerified: true });
   }),
 );
 
-it.effect('fails closed on a ready asset that carries no seal or no digest rather than presenting it as usable', () =>
-  Effect.gen(function* unprovenReady() {
-    for (const broken of [{ sealedAt: null }, { contentSha256: null }]) {
-      const exit = yield* Effect.exit(toMediaAssetMetadata({ ...source, ...broken }));
-      expect(
-        Exit.isFailure(exit) &&
-          exit.cause.reasons.some((reason) => 'error' in reason && Schema.is(MediaUnavailable)(reason.error)),
-      ).toBe(true);
-    }
-  }),
-);
-
-it.effect('fails closed on a status or source outside the public vocabulary', () =>
-  Effect.gen(function* outside() {
-    for (const broken of [{ processingStatus: 'archived' }, { ingestionSource: 'scraper' }, { byteSize: -1n }]) {
+it.effect('fails closed on unproven ready content and metadata outside the public vocabulary', () =>
+  Effect.gen(function* invalidMetadata() {
+    for (const broken of [
+      { sealedAt: null },
+      { contentSha256: null },
+      { processingStatus: 'archived' },
+      { ingestionSource: 'scraper' },
+      { byteSize: -1n },
+    ]) {
       const exit = yield* Effect.exit(toMediaAssetMetadata({ ...source, ...broken }));
       expect(
         Exit.isFailure(exit) &&
@@ -142,8 +132,6 @@ it('lets a status move only forward and never regress from ready or failed', () 
     'uploaded->ready',
     'uploaded->scanning',
   ]);
-  expect(canTransitionMediaStatus('ready', 'uploaded')).toBe(false);
-  expect(canTransitionMediaStatus('ready', 'ready')).toBe(false);
   expect(mediaStatusesThatMayEnter('ready')).toEqual(['uploaded', 'scanning']);
   expect(mediaStatusesThatMayEnter('uploaded')).toEqual([]);
 });

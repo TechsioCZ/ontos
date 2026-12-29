@@ -281,7 +281,7 @@ it("applies the selected saved billing address to the checkout form", async () =
   expect(document.querySelector("#billing-postalCode")).toHaveProperty("value", "602 00");
 });
 
-it("takes a Slovak address with a note on the Slovak market", async () => {
+it("explains invalid delivery details in Slovak, then accepts the corrected address and note", async () => {
   browserAt(`${network.origin}/sk/kosik/dodacie-udaje`);
   const user = userEvent.setup();
   await renderStep(
@@ -298,13 +298,20 @@ it("takes a Slovak address with a note on the Slovak market", async () => {
       marketCode: "AKROS-SK",
     },
   );
+  expect(screen.getByRole("heading", { name: "Dodacie údaje" })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Súhrn objednávky" }));
+  expect(await screen.findByText("Zadajte platný e-mail.")).toBeTruthy();
+  const email = field("checkout-email");
+  expect(email.getAttribute("aria-invalid")).toBe("true");
+  await waitFor(() => expect(document.activeElement).toBe(email));
   // The market's only country is the address country; Czechia is not offered.
   const country = document.querySelector('[role="combobox"][id*="billing-country"]');
   assert.ok(country);
   await user.click(country);
   expect(screen.getAllByRole("option")).toHaveLength(1);
   await user.keyboard("{Escape}");
-  await user.type(field("checkout-email"), "zakaznik@example.test");
+  await user.type(email, "zakaznik@example.test");
+  expect(screen.queryByText("Zadajte platný e-mail.")).toBeNull();
   await user.type(field("billing-firstName"), "Ján");
   await user.type(field("billing-lastName"), "Novák");
   await user.type(field("billing-street"), "Hlavná 1");

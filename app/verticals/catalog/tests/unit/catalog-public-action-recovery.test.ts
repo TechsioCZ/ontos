@@ -10,7 +10,11 @@ import {
   UpdateProductRecoveryRequestSchema,
   UpdateProductRecoveryResponseSchema,
 } from '../../shared/apis/update-product-recovery.ts';
-import { catalogAuthorityBundles, catalogPublicOperationContracts } from '../../shared/api.ts';
+import { SetProductManufacturerRecoveryRequestSchema } from '../../shared/apis/set-product-manufacturer-recovery.ts';
+import { SetProductTypeRecoveryRequestSchema } from '../../shared/apis/set-product-type-recovery.ts';
+import { SetProductUnitTargetDivisibilityRecoveryRequestSchema } from '../../shared/apis/set-product-unit-target-divisibility-recovery.ts';
+import { SetVariantAttributeOverrideRecoveryRequestSchema } from '../../shared/apis/set-variant-attribute-override-recovery.ts';
+import { SetVariantLocalizedFactsRecoveryRequestSchema } from '../../shared/apis/set-variant-localized-facts-recovery.ts';
 import { recoverCreateVariant } from '../../src/api/create-variant-recovery.read.ts';
 import { recoverUpdateProduct } from '../../src/api/update-product-recovery.read.ts';
 import type { VariantPersistence } from '../../src/persistence/variant-persistence.ts';
@@ -31,18 +35,25 @@ const unusedRuntime = {
   runAction: () => Effect.die('Mocked recovery must not run an Action'),
 };
 
+const cases = [
+  ['set-product-manufacturer', SetProductManufacturerRecoveryRequestSchema],
+  ['set-product-type', SetProductTypeRecoveryRequestSchema],
+  ['set-product-unit-target-divisibility', SetProductUnitTargetDivisibilityRecoveryRequestSchema],
+  ['set-variant-attribute-override', SetVariantAttributeOverrideRecoveryRequestSchema],
+  ['set-variant-localized-facts', SetVariantLocalizedFactsRecoveryRequestSchema],
+] as const;
+
+describe('Set Action recovery requests', () => {
+  for (const [slug, requestSchema] of cases) {
+    it(`${slug} requires an invocation ID`, () => {
+      expect(Schema.decodeUnknownSync(requestSchema)({ invocationId })).toEqual({ invocationId });
+      expect(() => Schema.decodeUnknownSync(requestSchema)({})).toThrow();
+    });
+  }
+});
+
 describe('typed public Catalog Action recovery', () => {
-  it('publishes distinct governed permissions and refuses generic result bodies', () => {
-    expect(catalogPublicOperationContracts['commerce.catalog.api.create-variant-recovery']).toMatchObject({
-      permission: 'commerce.catalog.read.create-variant-recovery',
-      scope: 'tenant',
-    });
-    expect(catalogPublicOperationContracts['commerce.catalog.api.update-product-recovery']).toMatchObject({
-      permission: 'commerce.catalog.read.update-product-recovery',
-      scope: 'tenant',
-    });
-    expect(catalogAuthorityBundles.CATALOG_READER).toContain('commerce.catalog.read.create-variant-recovery');
-    expect(catalogAuthorityBundles.CATALOG_READER).toContain('commerce.catalog.read.update-product-recovery');
+  it('accepts invocation IDs but refuses generic Create Variant and Update Product results', () => {
     expect(Schema.is(CreateVariantRecoveryRequestSchema)({ invocationId })).toBe(true);
     expect(Schema.is(UpdateProductRecoveryRequestSchema)({ invocationId })).toBe(true);
     expect(Schema.is(CreateVariantRecoveryResponseSchema)({ ok: true })).toBe(false);

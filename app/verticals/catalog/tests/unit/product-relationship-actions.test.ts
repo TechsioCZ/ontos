@@ -1,10 +1,9 @@
-import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import type { ActionHandlerContext, DomainEventContractMap } from '@app/core-runtime';
 import { ActionTransactionError, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { catalogCompositionRevision } from './catalog-composition-revision.ts';
 import {
   ChangeProductRelationshipPayloadSchema,
   CreateProductRelationshipPayloadSchema,
@@ -245,11 +244,8 @@ describe('Product relationship Action contracts and handlers', () => {
 
   it.effect('creates a directed relationship and records both governed endpoint reads', () =>
     Effect.gen(function* relationshipCreateTest() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const run = createContext(compositionSnapshot.composition.revision, {
+      const compositionRevision = yield* catalogCompositionRevision;
+      const run = createContext(compositionRevision, {
         create: (input) =>
           Effect.sync(() => {
             expect(input.principalId).toBe(scope.principalId);
@@ -284,11 +280,8 @@ describe('Product relationship Action contracts and handlers', () => {
 
   it.effect('rejects cross-Tenant endpoint before persistence', () =>
     Effect.gen(function* relationshipCrossTenantTest() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const run = createContext(compositionSnapshot.composition.revision, {});
+      const compositionRevision = yield* catalogCompositionRevision;
+      const run = createContext(compositionRevision, {});
       const error = yield* handleCreateProductRelationship(
         {
           relationship: { ...relationship, target: { ...target, tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' } },
@@ -304,11 +297,8 @@ describe('Product relationship Action contracts and handlers', () => {
 
   it.effect('rejects material change without erasing prior truth', () =>
     Effect.gen(function* relationshipMaterialTest() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const run = changeContext(compositionSnapshot.composition.revision, {});
+      const compositionRevision = yield* catalogCompositionRevision;
+      const run = changeContext(compositionRevision, {});
       const error = yield* handleChangeProductRelationship(
         { classification: 'MATERIAL_CHANGE', expectedRevision: 1, relationship, relationshipId },
         run.value,
@@ -319,14 +309,11 @@ describe('Product relationship Action contracts and handlers', () => {
 
   it.effect('maps stale correction and removal to typed conflicts', () =>
     Effect.gen(function* relationshipConflictTest() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const changeRun = changeContext(compositionSnapshot.composition.revision, {
+      const compositionRevision = yield* catalogCompositionRevision;
+      const changeRun = changeContext(compositionRevision, {
         change: () => Effect.succeed({ _tag: 'revision_conflict', actualRevision: 2 }),
       });
-      const removeRun = removeContext(compositionSnapshot.composition.revision, {
+      const removeRun = removeContext(compositionRevision, {
         remove: () => Effect.succeed({ _tag: 'revision_conflict', actualRevision: 2 }),
       });
       const changeError = yield* handleChangeProductRelationship(
@@ -354,15 +341,12 @@ describe('Product relationship Action contracts and handlers', () => {
 
   it.effect('announces a committed correction at its resulting revision', () =>
     Effect.gen(function* relationshipCorrectionEventTest() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
+      const compositionRevision = yield* catalogCompositionRevision;
       const corrected = {
         ...relationship,
         target: { ...target, resourceId: '44444444-4444-4444-8444-444444444444' },
       } as const;
-      const run = changeContext(compositionSnapshot.composition.revision, {
+      const run = changeContext(compositionRevision, {
         change: () => Effect.succeed({ _tag: 'changed', relationship: corrected, relationshipId, revision: 2 }),
       });
       yield* handleChangeProductRelationship(
@@ -378,12 +362,9 @@ describe('Product relationship Action contracts and handlers', () => {
 
   it.effect('closes by effective end without changing endpoint lifecycle', () =>
     Effect.gen(function* relationshipRemoveTest() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
+      const compositionRevision = yield* catalogCompositionRevision;
       const ended = { ...relationship, effectivePeriod: { effectiveTo: '2026-09-17T00:00:00.000Z' } } as const;
-      const run = removeContext(compositionSnapshot.composition.revision, {
+      const run = removeContext(compositionRevision, {
         remove: (input) =>
           Effect.sync(() => {
             expect(input.effectiveTo).toBe('2026-09-17T00:00:00.000Z');
@@ -412,11 +393,8 @@ describe('Product relationship Action contracts and handlers', () => {
 
   it.effect('maps exact directed duplicate to typed conflict', () =>
     Effect.gen(function* relationshipDuplicateTest() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const run = createContext(compositionSnapshot.composition.revision, {
+      const compositionRevision = yield* catalogCompositionRevision;
+      const run = createContext(compositionRevision, {
         create: () => Effect.succeed({ _tag: 'duplicate' }),
       });
       const error = yield* handleCreateProductRelationship({ relationship, relationshipId }, run.value).pipe(

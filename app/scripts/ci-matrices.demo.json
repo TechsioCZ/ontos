@@ -145,7 +145,8 @@
       "tasks": [
         "./verticals/work-tasks",
         "./verticals/workforce",
-        "whole:shell-commerce-storefront-cart-signin-browser"
+        "whole:shell-commerce-storefront-cart-signin-browser",
+        "whole:shell-cart-price-confirmation-guest"
       ]
     },
     {
@@ -156,7 +157,7 @@
       "tasks": [
         "./verticals/property-portfolio",
         "whole:shell-cart-pricing-journeys-lines",
-        "whole:shell-commerce-storefront-cart-recovery-browser"
+        "whole:shell-cart-pricing-journeys-guest"
       ]
     },
     {
@@ -166,7 +167,7 @@
       "lanes": 2,
       "tasks": [
         "whole:storefront-acceptance",
-        "whole:shell-cart-pricing-journeys-guest"
+        "whole:shell-commerce-storefront-cart-recovery-browser"
       ]
     },
     {
@@ -175,7 +176,6 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "whole:shell-cart-price-confirmation-guest",
         "whole:shell-cart-resilience-owner-faults"
       ]
     }
@@ -188,26 +188,26 @@
   ],
   "unit": [
     {
-      "name": "Unit Tests (Commerce Search)",
-      "commands": "pnpm --filter ./verticals/commerce-search exec bash \"$PWD/scripts/ci/rstest-weighted-shard.sh\" 1/1 unit --config \"$PWD/scripts/ci/gate.mts\"\n"
+      "name": "Unit Tests (AKROS)",
+      "commands": "pnpm --filter ./akros-storefront run test:unit --config \"$PWD/scripts/ci/gate.mts\"\n"
     },
     {
-      "name": "Unit Tests (Commerce Storefront API)",
-      "commands": "pnpm --filter ./verticals/commerce-storefront-api exec bash \"$PWD/scripts/ci/rstest-weighted-shard.sh\" 1/1 unit --config \"$PWD/scripts/ci/gate.mts\"\n"
+      "name": "Component Tests (AKROS)",
+      "commands": "pnpm --filter ./akros-storefront run test:component --config \"$PWD/scripts/ci/gate.mts\"\n"
     },
     {
-      "name": "Unit Tests (Storefront Reference)",
-      "commands": "pnpm --filter ./apps/storefront-reference exec bash \"$PWD/scripts/ci/rstest-weighted-shard.sh\" 1/1 unit --config \"$PWD/scripts/ci/gate.mts\"\n"
+      "name": "Unit and Component Tests (Search, Storefront API and Reference)",
+      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./verticals/commerce-search --filter ./verticals/commerce-storefront-api --filter ./apps/storefront-reference run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-bail --no-sort --if-present --filter ./verticals/commerce-search --filter ./verticals/commerce-storefront-api --filter ./apps/storefront-reference run test:component --config \"$PWD/scripts/ci/gate.mts\"\n"
     },
     {
       "name": "Unit and Component Tests (Core Runtime, Merchandise, and Party Registry)",
-      "commands": "pnpm -r --no-sort --if-present --filter ./packages/core-runtime --filter ./verticals/merchandise --filter ./verticals/party-registry run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-sort --if-present --filter ./packages/core-runtime --filter ./verticals/merchandise --filter ./verticals/party-registry run test:component --config \"$PWD/scripts/ci/gate.mts\"\n"
+      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./packages/core-runtime --filter ./verticals/merchandise --filter ./verticals/party-registry run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-bail --no-sort --if-present --filter ./packages/core-runtime --filter ./verticals/merchandise --filter ./verticals/party-registry run test:component --config \"$PWD/scripts/ci/gate.mts\"\n"
     },
     {
       "name": "Unit and Component Tests (every other package)",
       "fetch_depth": 512,
       "setup": "mise exec -- pnpm provision:pohoda-xsd\n",
-      "commands": "pnpm -r --no-bail --no-sort --if-present --filter '!.' --filter '!./apps/shell-super-app' --filter '!./verticals/party-registry' --filter '!./packages/core-runtime' --filter '!./verticals/catalog' --filter '!./verticals/commerce-customer-context' --filter '!./verticals/inventory' --filter '!./verticals/pricing' --filter '!./verticals/commerce-market-catalog' --filter '!./packages/commerce-market-catalog-contracts' --filter '!./verticals/channel-publication' --filter '!./packages/channel-publication-contracts' --filter '!./packages/tax-contracts' --filter '!./verticals/privacy' --filter '!./verticals/symmy-integration' --filter '!./verticals/merchandise' --filter '!./verticals/communications' --filter '!./packages/communications-contracts' --filter '!./packages/privacy-contracts' --filter '!./packages/portal-auth-contracts' --filter '!./verticals/commerce-search' --filter '!./verticals/commerce-storefront-api' --filter '!./apps/storefront-reference' run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-sort --if-present --filter '!.' --filter '!./apps/shell-super-app' --filter '!./verticals/party-registry' --filter '!./packages/core-runtime' --filter '!./verticals/catalog' --filter '!./verticals/commerce-customer-context' --filter '!./verticals/inventory' --filter '!./verticals/pricing' --filter '!./verticals/commerce-market-catalog' --filter '!./packages/commerce-market-catalog-contracts' --filter '!./verticals/channel-publication' --filter '!./packages/channel-publication-contracts' --filter '!./packages/tax-contracts' --filter '!./verticals/privacy' --filter '!./verticals/symmy-integration' --filter '!./verticals/merchandise' --filter '!./verticals/communications' --filter '!./packages/communications-contracts' --filter '!./packages/privacy-contracts' --filter '!./packages/portal-auth-contracts' --filter '!./verticals/commerce-search' --filter '!./verticals/commerce-storefront-api' --filter '!./apps/storefront-reference' run test:component --config \"$PWD/scripts/ci/gate.mts\"\n"
+      "commands": "pnpm -r --no-bail --no-sort --if-present --filter '!.' --filter '!./akros-storefront' --filter '!./n1-storefront' --filter '!./apps/shell-super-app' --filter '!./verticals/party-registry' --filter '!./packages/core-runtime' --filter '!./verticals/catalog' --filter '!./verticals/commerce-customer-context' --filter '!./verticals/inventory' --filter '!./verticals/pricing' --filter '!./verticals/commerce-market-catalog' --filter '!./packages/commerce-market-catalog-contracts' --filter '!./verticals/channel-publication' --filter '!./packages/channel-publication-contracts' --filter '!./packages/tax-contracts' --filter '!./verticals/privacy' --filter '!./verticals/symmy-integration' --filter '!./verticals/merchandise' --filter '!./verticals/communications' --filter '!./packages/communications-contracts' --filter '!./packages/privacy-contracts' --filter '!./packages/portal-auth-contracts' --filter '!./verticals/commerce-search' --filter '!./verticals/commerce-storefront-api' --filter '!./apps/storefront-reference' run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-bail --no-sort --if-present --filter '!.' --filter '!./akros-storefront' --filter '!./n1-storefront' --filter '!./apps/shell-super-app' --filter '!./verticals/party-registry' --filter '!./packages/core-runtime' --filter '!./verticals/catalog' --filter '!./verticals/commerce-customer-context' --filter '!./verticals/inventory' --filter '!./verticals/pricing' --filter '!./verticals/commerce-market-catalog' --filter '!./packages/commerce-market-catalog-contracts' --filter '!./verticals/channel-publication' --filter '!./packages/channel-publication-contracts' --filter '!./packages/tax-contracts' --filter '!./verticals/privacy' --filter '!./verticals/symmy-integration' --filter '!./verticals/merchandise' --filter '!./verticals/communications' --filter '!./packages/communications-contracts' --filter '!./packages/privacy-contracts' --filter '!./packages/portal-auth-contracts' --filter '!./verticals/commerce-search' --filter '!./verticals/commerce-storefront-api' --filter '!./apps/storefront-reference' run test:component --config \"$PWD/scripts/ci/gate.mts\"\n"
     }
   ]
 }

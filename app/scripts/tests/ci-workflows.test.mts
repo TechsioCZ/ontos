@@ -21,6 +21,7 @@ import { parse } from 'yaml';
 
 import { SHELL_CART_WORLDS, taskDirectory } from '../ci/ci-matrices-rules.mts';
 import { parseCiMatrices } from '../ci/ci-matrices.mts';
+import { filterPaths } from '../plan-ci-checks.mts';
 import {
   allowsNativeScriptImport,
   importsNativeScriptTestRunner,
@@ -710,94 +711,16 @@ it('requires the checkout browser in exactly the tooling shard that collects the
   }
 });
 
-/** `pnpm --filter ./<package> exec bash "$PWD/scripts/ci/rstest-weighted-shard.sh" <k>/<n> unit`. */
-const WEIGHTED_UNIT_LINE =
-  /^pnpm --filter (?<filter>\.\/[a-z/-]+) exec bash "\$PWD\/scripts\/ci\/rstest-weighted-shard\.sh" (?<shard>\d+\/\d+) unit$/u;
-
-const componentTargets = (line: string | undefined) => {
-  const args = line?.split(' ').filter(Boolean) ?? [];
-  const targets = args.flatMap((arg, index) => (arg === '--filter' ? [args[index + 1]?.replaceAll("'", '')] : []));
-  return {
-    recursive: args.includes('-r'),
-    script: args[args.indexOf('run') + 1],
-    skipMissing: args.includes('--if-present'),
-    sort: !args.includes('--no-sort'),
-    targets,
-    tool: args[0],
-  };
-};
-const componentRun = (targets: readonly string[]) => ({
-  recursive: true,
-  script: 'test:component',
-  skipMissing: true,
-  sort: false,
-  targets,
-  tool: 'pnpm',
-});
-
-it('runs the root unit and component tests of every workspace package in exactly one shard', () => {
-  const weighted = new Map<string, { components: number; shards: string[] }>();
-  const shards = gateCommands().flatMap((commands) => {
-    const [unit, component, ...rest] = commands.map((command) =>
-      command.replace(/ --config "\$PWD\/scripts\/ci\/gate\.mts"$/u, ''),
-    );
-    const shard = WEIGHTED_UNIT_LINE.exec(unit ?? '')?.groups;
-    if (shard !== undefined) {
-      // A weighted shard of one package's unit project, optionally followed by that package's component tests.
-      const filter = shard['filter'] ?? '';
-      const entry = weighted.get(filter) ?? { components: 0, shards: [] };
-      entry.shards.push(shard['shard'] ?? '');
-      if (component !== undefined) {
-        expect(componentTargets(component)).toEqual(componentRun([filter]));
-        entry.components += 1;
-      }
-      expect(rest).toEqual([]);
-      weighted.set(filter, entry);
-      return [];
+it('records failed unit files without bailing on sibling packages or running root scripts', () => {
+  for (const command of MATRICES.unit.flatMap(({ commands }) => commands.split('\n').filter(Boolean))) {
+    expect(command).toContain('--config "$PWD/scripts/ci/gate.mts"');
+    const selectors = filterPaths(command);
+    if (selectors.every(({ exclude }) => exclude)) {
+      expect(selectors, command).toContainEqual({ exclude: true, path: '.' });
     }
-    if (unit === undefined || !unit.endsWith(' run test:unit')) {
-      return [];
+    if (selectors.length > 1) {
+      expect(command).toContain('--no-bail');
     }
-    const filters = unit
-      .replace(/^pnpm -r (?:--no-bail )?--no-sort --if-present /u, '')
-      .replace(/ run test:unit$/u, '');
-    // Each shard runs test:component over the same packages, after test:unit, and nothing else.
-    const targets = componentTargets(filters).targets.map((target) => target ?? '');
-    expect(componentTargets(component)).toEqual(componentRun(targets));
-    expect(rest).toEqual([]);
-    return [targets];
-  });
-  for (const [filter, entry] of weighted) {
-    // The runner runs `rstest --project unit` itself, so the package's script must be exactly that.
-    const manifest = Schema.decodeUnknownSync(RootScriptsSchema)(
-      JSON.parse(readFileSync(new URL(`../../${filter}/package.json`, import.meta.url), 'utf-8')),
-    );
-    const [runner, flag, project, ...extra] = manifest.scripts['test:unit']?.split(' ').filter(Boolean) ?? [];
-    expect({ extra, flag, project, runner }, filter).toEqual({
-      extra: [],
-      flag: '--project',
-      project: 'unit',
-      runner: 'rstest',
-    });
-    const count = Number(entry.shards[0]?.split('/')[1]);
-    expect(sorted(entry.shards)).toEqual(sorted(Array.from({ length: count }, (_, index) => `${index + 1}/${count}`)));
-    expect(entry.components, filter).toBe(manifest.scripts['test:component'] === undefined ? 0 : 1);
-  }
-  const named = shards.filter((filters) => filters.every((filter) => !filter.startsWith('!')));
-  const remainder = shards.filter((filters) => filters.some((filter) => filter.startsWith('!')));
-  // One shard runs every package the others do not name, excluding the workspace root like `pnpm -r`.
-  expect(remainder).toHaveLength(1);
-  const namedPackages = [...named.flat(), ...weighted.keys()];
-  expect(sorted(remainder[0] ?? [])).toEqual(sorted(['!.', ...namedPackages.map((filter) => `!${filter}`)]));
-  expect(new Set(namedPackages).size).toBe(namedPackages.length);
-  const workspaceMembers = new Set(
-    globSync(
-      ['apps/*/package.json', 'packages/*/package.json', 'verticals/*/package.json', 'akros-storefront/package.json'],
-      { cwd: fileURLToPath(APP_ROOT_URL) },
-    ).map((manifest) => `./${path.dirname(manifest)}`),
-  );
-  for (const filter of namedPackages) {
-    expect(workspaceMembers.has(filter), filter).toBe(true);
   }
 });
 

@@ -1,17 +1,19 @@
 // @rstest-environment happy-dom
-import { text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { text, unmountAll } from '@app/admin-ui/testing/module-ui';
 import {
   browserNetwork,
   networkIdle,
+  networkQuietExcept,
   pinTestDocument,
   serveApi,
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
-import { moduleChangeEvent, moduleWriteEvent } from '@app/shared-contracts/page-data';
+import { moduleChangeEvent, moduleWriteEvent, pageDataScopeKey } from '@app/shared-contracts/page-data';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Layer, Schema } from 'effect';
-import { afterEach, beforeEach, expect, it } from 'effect-rstest';
-import { createElement } from 'react';
+import { Deferred, Effect, Layer, ManagedRuntime, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
+import { beforeEach, expect, it, rstest } from 'effect-rstest';
+import { act, createElement } from 'react';
 import { RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
 import {
   firstOrdersPage,
@@ -22,6 +24,7 @@ import {
 } from '../../src/routes/[lang]/prodej/objednavky/orders-records.ts';
 import { firstProductPage, productListData } from '../../src/routes/[lang]/provoz/produkty/products-api.ts';
 import { useProductPage } from '../../src/routes/[lang]/provoz/produkty/product-list-page.ts';
+import { browserRuntime } from '../../src/runtime/browser-effect-runtime.ts';
 import { mountInRoute } from '../support/module-ui.ts';
 
 const context = { legalEntityId: 'company-1', principalId: 'principal-1', tenantId: 'tenant-1' };
@@ -74,26 +77,22 @@ const records = Schema.decodeSync(RecordsResponseSchema)({
   totalOrders: 1,
   totalProducts: 0,
 });
-const reads: string[] = [];
 const Api = RecordsApi.prefix('/merchandise-api');
-const network = browserNetwork(
-  shellGatewayIssuer({ merchandise: '/merchandise-api' }).application,
-  serveApi(
-    Api,
-    HttpApiBuilder.group(Api, 'records', (group) =>
-      group.handle('execute', ({ payload: { view } }) =>
-        Effect.sync(() => {
+const network = (read: (kind: 'orders' | 'products' | 'counts') => Effect.Effect<typeof records>) =>
+  browserNetwork(
+    shellGatewayIssuer({ merchandise: '/merchandise-api' }).application,
+    serveApi(
+      Api,
+      HttpApiBuilder.group(Api, 'records', (group) =>
+        group.handle('execute', ({ payload: { view } }) => {
           if (view?.limit === 0) {
-            reads.push(view.ordersLimit === 0 ? 'counts' : 'orders');
-          } else {
-            reads.push('products');
+            return read(view.ordersLimit === 0 ? 'counts' : 'orders');
           }
-          return records;
+          return read('products');
         }),
       ),
     ),
-  ),
-);
+  );
 const phases: string[] = [];
 const Orders = () => {
   const { state } = useOrders(context.legalEntityId, firstOrdersPage(50), context, { warm: false });
@@ -113,35 +112,83 @@ const Products = () => {
     state.status === 'ready' ? state.response.products.map((row) => row.name).join(',') : state.status,
   );
 };
-const idle = (seconds: number) => Effect.sleep(`${seconds} seconds`).pipe(Effect.andThen(networkIdle));
+// The stores fork their expiry timers on the browser runtime, outside the test fiber.
+const listRuntime = Effect.gen(function* listRuntime() {
+  const runtime = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      ManagedRuntime.make(Layer.merge(Layer.effectContext(browserRuntime.contextEffect), TestClock.layer())),
+    ),
+    (owned) => owned.disposeEffect,
+  );
+  const fork = yield* Effect.acquireRelease(
+    Effect.sync(() => rstest.spyOn(browserRuntime, 'runFork')),
+    (spy) => Effect.sync(() => spy.mockRestore()),
+  );
+  fork.mockImplementation(runtime.runFork);
+  return runtime;
+});
+const flushReact = Effect.promise(() => act(() => Promise.resolve()));
 const returnToList = (kind: 'orders' | 'products', event?: Event) =>
   Effect.gen(function* reopenList() {
-    yield* Layer.build(network);
+    const reads: string[] = [];
+    let listRecords = Effect.succeed(records);
+    yield* Layer.build(
+      network((view) =>
+        Effect.suspend(() => {
+          reads.push(view);
+          return view === kind ? listRecords : Effect.succeed(records);
+        }),
+      ),
+    );
+    const runtime = yield* listRuntime;
+    yield* Effect.addFinalizer(() => Effect.sync(unmountAll));
     yield* pinTestDocument;
-    const mount = () => mountInRoute(createElement(kind === 'orders' ? Orders : Products));
+    const input = { legalEntityId: context.legalEntityId, scope: pageDataScopeKey(context, 'demo.merchandise') };
+    const snapshot = () =>
+      kind === 'orders'
+        ? ordersPageData.snapshot({ ...input, query: firstOrdersPage(50) })
+        : productListData.snapshot({ ...input, query: firstProductPage(50) });
+    const row = kind === 'orders' ? 'ORD-1' : 'Cable';
+    const mount = () => mountInRoute(createElement(kind === 'orders' ? Orders : Products), { settle: flushReact });
     yield* mount();
     yield* networkIdle;
-    yield* waitUntil(() => text() === (kind === 'orders' ? 'ORD-1' : 'Cable'));
-    expect(text()).toBe(kind === 'orders' ? 'ORD-1' : 'Cable');
+    yield* flushReact;
+    expect(text()).toBe(row);
     unmountAll();
     yield* networkIdle;
-    yield* idle(30);
-    if (event !== undefined) {
-      window.dispatchEvent(event);
-    }
     reads.length = 0;
     phases.length = 0;
+    yield* Effect.promise(() => runtime.runPromise(TestClock.adjust('19999 millis')));
+    expect(snapshot().state).toBe('ready');
+    if (event === undefined) {
+      yield* Effect.promise(() => runtime.runPromise(TestClock.adjust('1 millis')));
+    } else {
+      window.dispatchEvent(event);
+    }
+    expect(snapshot().state).toBe('pending');
+    yield* networkIdle;
+    expect(reads).not.toContain(kind);
+
+    // Hold the answer so a fast refresh cannot hide what the returning reader actually sees.
+    const refresh = yield* Effect.acquireRelease(Deferred.make<typeof records>(), (gate) =>
+      Deferred.succeed(gate, records),
+    );
+    listRecords = Deferred.await(refresh);
     yield* mount();
+    yield* networkQuietExcept(1);
     expect(phases[0]).toBe(event === undefined ? 'ready' : 'loading');
     if (event === undefined) {
       expect(phases).not.toContain('loading');
-      expect(text()).toBe(kind === 'orders' ? 'ORD-1' : 'Cable');
+      expect(text()).toBe(row);
+    } else {
+      expect(text()).toBe('loading');
     }
-    yield* waitUntil(() => reads.filter((read) => read === kind).length === 1);
+    yield* Deferred.succeed(refresh, records);
     yield* networkIdle;
-    yield* waitUntil(() => text() === (kind === 'orders' ? 'ORD-1' : 'Cable'));
+    yield* flushReact;
     expect(reads.filter((read) => read === kind)).toHaveLength(1);
-    expect(text()).toBe(kind === 'orders' ? 'ORD-1' : 'Cable');
+    expect(snapshot().state).toBe('ready');
+    expect(text()).toBe(row);
   });
 beforeEach(() => {
   ordersPageData.invalidate();
@@ -149,34 +196,20 @@ beforeEach(() => {
   orderDetailData.invalidate();
   productListData.invalidate();
   window.dispatchEvent(new Event(moduleWriteEvent));
-  reads.length = 0;
   phases.length = 0;
 });
-afterEach(() => {
-  unmountAll();
-});
-it.live(
-  'returning to orders after thirty seconds immediately shows retained rows and refreshes once',
-  () => returnToList('orders'),
-  60_000,
+it.live('returning to orders at the 20-second boundary immediately shows retained rows and refreshes once', () =>
+  returnToList('orders'),
 );
-it.live(
-  'returning to products after thirty seconds immediately shows retained rows and refreshes once',
-  () => returnToList('products'),
-  60_000,
+it.live('returning to products at the 20-second boundary immediately shows retained rows and refreshes once', () =>
+  returnToList('products'),
 );
-it.live(
-  'a write while orders are closed prevents old rows on their first return render',
-  () => returnToList('orders', new Event(moduleWriteEvent)),
-  60_000,
+it.live('a write while orders are closed prevents old rows on their first return render', () =>
+  returnToList('orders', new Event(moduleWriteEvent)),
 );
-it.live(
-  'a write while products are closed prevents old rows on their first return render',
-  () => returnToList('products', new Event(moduleWriteEvent)),
-  60_000,
+it.live('a write while products are closed prevents old rows on their first return render', () =>
+  returnToList('products', new Event(moduleWriteEvent)),
 );
-it.live(
-  'a merchandise change while orders are closed prevents old rows on their first return render',
-  () => returnToList('orders', new CustomEvent(moduleChangeEvent, { detail: { apps: ['merchandise'] } })),
-  60_000,
+it.live('a merchandise change while orders are closed prevents old rows on their first return render', () =>
+  returnToList('orders', new CustomEvent(moduleChangeEvent, { detail: { apps: ['merchandise'] } })),
 );

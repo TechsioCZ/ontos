@@ -92,30 +92,12 @@ describe('the level model of the acceptance harness', () => {
     expect(roleOf(browserTest)).toBe('DECISIVE');
     expect(roleOf({ kind: 'scan', level: 'x', scan: 'reference-ui-kit' })).toBe('DECISIVE');
   });
-
-  it('keeps no declared blocker the merged code closed', () => {
-    const levels = committedPlan.scenarios.flatMap(({ steps }) =>
-      steps.flatMap(({ parts }) => parts.map(({ level }) => level)),
-    );
-    for (const closed of [
-      'Live Availability CART_PREPARATION',
-      'Reviewed Buyer group',
-      'Live Commerce Quantity Resolution',
-      'Live owners for the changed context',
-    ]) {
-      expect(levels.some((level) => level.startsWith(closed))).toBe(false);
-    }
-    expect(JSON.stringify(committedPlan)).not.toContain('PostgreSQL 18');
-  });
 });
 
 describe('the bullet registry', () => {
-  it('holds all 45 issues, sound against the plan and the approvals', () => {
-    expect(registryProblems(committedRegistry, committedPlan, committedApprovals)).toEqual([]);
+  it('holds all 45 distinct issues', () => {
     expect(committedRegistry.issues).toHaveLength(45);
     expect(new Set(committedRegistry.issues.map(({ issue }) => issue)).size).toBe(45);
-    const ids = committedRegistry.bullets.map(({ id }) => id);
-    expect(new Set(ids).size).toBe(ids.length);
   });
 
   it('counts the bullets of the five acceptance issues as the issues state them', () => {

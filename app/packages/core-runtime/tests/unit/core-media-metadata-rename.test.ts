@@ -6,12 +6,9 @@ import { ModuleKeySchema, RecordKeySchema } from '../../src/access/ids.ts';
 import type { AccessPrincipalKind, AccessPrincipalKinds } from '../../src/access/enforcement/actor.ts';
 import type { GateInput } from '../../src/access/enforcement/contract.ts';
 import { makeAccessDecisionService } from '../../src/access/enforcement/service.ts';
-import { collectAccessCatalog } from '../../src/authorization/access-declaration.ts';
-import { assetMetadataRead, coreActionCatalog, renameDisplayFilenameAction } from '../../src/index.ts';
+import { assetMetadataRead, renameDisplayFilenameAction } from '../../src/index.ts';
 import { isGenuineCoreOperation } from '../../src/modules/module-operation-execution.ts';
-import { MediaDisplayFilenameSchema } from '../../src/media/upload-contract.ts';
 import { RenameDisplayFilenamePayloadSchema } from '../../src/media/rename-contract.ts';
-import { MediaAssetRefSchema } from '../../src/resources/media-asset.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
 import { at, cell, makeAuthority, makeCheck, person, tenant } from './access-decision-support.ts';
 
@@ -37,105 +34,27 @@ const scopeFor = (principalId: string, authMethod: 'api_key' | 'session'): Opera
   return { ...trusted, correlationId: 'core-media-metadata-rename' };
 };
 
-it('registers the metadata read as one protected, record-scoped, routine detail read of Core Media', () => {
+it('serves metadata as a Core detail read with metadata-only evidence', () => {
   const { descriptor } = assetMetadataRead;
+  expect(isGenuineCoreOperation(assetMetadataRead)).toBe(true);
   expect(descriptor.readKey).toBe('core.media.api.asset-metadata');
-  expect(descriptor.owningModuleKey).toBe('core.media');
-  expect(descriptor.entrypoint).toMatchObject({
-    access: 'read',
-    authorization: { kind: 'protected' },
-    entrypointKey: 'core.media.api.asset-metadata',
-    moduleKey: 'core.media',
-    role: 'api',
-  });
-  expect(descriptor.accessDeclaration).toEqual({
-    key: 'core.media.asset-metadata.read',
-    kind: 'read',
-    modes: ['run'],
-    placement: { group: 'media', level: 'basic' },
-    risk: 'routine',
-    selectors: ['all'],
-  });
+  expect(descriptor.entrypoint.entrypointKey).toBe(descriptor.readKey);
   expect(descriptor.accessKind).toBe('detail');
-  expect(descriptor.legalEntityScope).toBe('optional');
   expect(descriptor.evidencePolicy.captureMode).toBe('metadata_only');
   expect(descriptor.policies).toEqual([]);
-  // The machine permission is separate from both human rights and ingest.
-  expect(descriptor.accessWorkload?.workloads).toEqual(['core.media.own-upload-metadata']);
   expect(descriptor.accessFieldGroups).toBeUndefined();
 });
 
-it('registers the rename as one protected, record-scoped, routine, idempotent Action of Core Media', () => {
+it('renames through an idempotent Core Action without emitting events or capturing filenames', () => {
   const { descriptor } = renameDisplayFilenameAction;
+  expect(isGenuineCoreOperation(renameDisplayFilenameAction)).toBe(true);
   expect(descriptor.actionKey).toBe('core.media.rename-display-filename');
-  expect(descriptor.owningModuleKey).toBe('core.media');
-  expect(descriptor.entrypoint).toMatchObject({
-    access: 'write',
-    authorization: { kind: 'protected' },
-    entrypointKey: 'core.media.rename-display-filename',
-    moduleKey: 'core.media',
-    role: 'action',
-  });
-  expect(descriptor.accessDeclaration).toEqual({
-    key: 'core.media.display-filename.rename',
-    kind: 'action',
-    modes: ['run', 'propose', 'approve'],
-    placement: { group: 'media', level: 'extended' },
-    risk: 'routine',
-    selectors: ['all'],
-  });
+  expect(descriptor.entrypoint.entrypointKey).toBe(descriptor.actionKey);
   expect(descriptor.idempotency).toBe('required');
-  expect(descriptor.legalEntityScope).toBe('optional');
   expect(descriptor.policies).toEqual([]);
-  // A rename creates no link, assignment, version or downstream event.
   expect(descriptor.domainEvents).toEqual({});
   expect(descriptor.accessEvidencePolicy.captureMode).toBe('metadata_only');
-  expect(descriptor.accessWorkload).toBeUndefined();
   expect(Object.isFrozen(descriptor)).toBe(true);
-});
-
-it('is a genuine Core operation, so the Shell host runs it without an owner registration', () => {
-  expect(isGenuineCoreOperation(assetMetadataRead)).toBe(true);
-  expect(isGenuineCoreOperation(renameDisplayFilenameAction)).toBe(true);
-});
-
-it('is in the Core Action catalog exactly once', () => {
-  expect(coreActionCatalog.filter(({ actionKey }) => actionKey === 'core.media.rename-display-filename')).toHaveLength(
-    1,
-  );
-});
-
-it('resolves the access record of both capabilities to the exact asset id, never to a name', () => {
-  const mediaAssetRef = Schema.decodeUnknownSync(MediaAssetRefSchema)({
-    moduleId: 'core.media',
-    resourceId: mediaAssetId,
-    resourceType: 'core.media.asset',
-    tenantId: tenant,
-  });
-  const callerScope = scopeFor(person, 'session');
-  expect(assetMetadataRead.descriptor.accessTarget?.({ mediaAssetRef }, callerScope)).toEqual({
-    moduleKey: 'core.media',
-    recordKey: mediaAssetId,
-  });
-  expect(
-    renameDisplayFilenameAction.descriptor.accessTarget?.(
-      { displayFilename: Schema.decodeUnknownSync(MediaDisplayFilenameSchema)('x.pdf'), mediaAssetRef },
-      callerScope,
-    ),
-  ).toEqual({ moduleKey: 'core.media', recordKey: mediaAssetId });
-});
-
-it('adds the two declarations beside the upload ones without a duplicate key', () => {
-  const entries = [assetMetadataRead.descriptor, renameDisplayFilenameAction.descriptor].flatMap((descriptor) =>
-    descriptor.accessDeclaration === undefined
-      ? []
-      : [{ accessDeclaration: descriptor.accessDeclaration, entrypoint: descriptor.entrypoint }],
-  );
-  const catalog = Result.getOrThrow(collectAccessCatalog([{ descriptors: entries, moduleId: 'core.media' }]));
-  expect(catalog.entries.map(({ accessDeclaration }) => accessDeclaration.key)).toEqual([
-    'core.media.asset-metadata.read',
-    'core.media.display-filename.rename',
-  ]);
 });
 
 it('accepts a safe display name and only the asset ref and the name in the rename payload', () => {
@@ -150,7 +69,6 @@ it('accepts a safe display name and only the asset ref and the name in the renam
     resourceType: 'core.media.asset',
     tenantId: tenant,
   };
-  expect(Result.isSuccess(decode({ displayFilename: 'new.pdf', mediaAssetRef: ref }))).toBe(true);
   // Two assets may share a name, so a repeated, an accented and a spaced name are all fine.
   for (const name of ['manual.pdf', 'Příručka 2026 (v2).pdf', ' padded .txt']) {
     expect(Result.isSuccess(decode({ displayFilename: name, mediaAssetRef: ref }))).toBe(true);

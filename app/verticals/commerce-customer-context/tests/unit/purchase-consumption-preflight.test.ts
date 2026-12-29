@@ -107,9 +107,7 @@ it.effect('observes the exact final owner before SQL and keeps legacy replay fre
         .pipe(Effect.provideService(PurchaseApprovalFinalBindingAuthority, authority)),
     ).toBeDefined();
     expect(calls).toBe(1);
-    const { finalBinding: ignoredBinding, revalidationRef: ignoredRef, ...legacy } = test.payload;
-    expect(ignoredBinding).toBeDefined();
-    expect(ignoredRef).toBeDefined();
+    const { finalBinding: _finalBinding, revalidationRef: _revalidationRef, ...legacy } = test.payload;
     expect(
       yield* test
         .preflight(legacy, test.context)

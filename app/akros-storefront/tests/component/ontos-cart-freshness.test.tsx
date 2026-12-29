@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { setTimeout } from "node:timers/promises";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, it } from "@rstest/core";
+import { afterEach, expect, it, rstest } from "@rstest/core";
 import { CartProvider } from "@/features/cart/cart-provider";
 import type { CartState } from "@/features/cart/cart-state";
 import { CartQuoteProvider, CartRevalidation, useCartQuote } from "@/ontos/cart-revalidation";
@@ -33,7 +32,6 @@ const Probe = () => {
   assert.ok(state !== null);
   return (
     <>
-      <data data-testid="status" value={state.status} />
       <data data-testid="continue" value={String(state.canContinue)} />
       <data data-testid="amount" value={state.quote?.totals?.totalMinor ?? "unverified"} />
     </>
@@ -41,6 +39,7 @@ const Probe = () => {
 };
 let network: Awaited<ReturnType<typeof serveHttp>> | null = null;
 afterEach(async () => {
+  rstest.useRealTimers();
   cleanup();
   await network?.idle();
   await network?.close();
@@ -136,6 +135,7 @@ it("keeps the verified amount on screen through a slow and a failed refresh, off
   );
   await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("amount").value).toBe("121"));
   expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("true");
+  rstest.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   try {
     mode = "hold";
     act(() => {
@@ -149,13 +149,13 @@ it("keeps the verified amount on screen through a slow and a failed refresh, off
     expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("false");
     await act(async () => {
       // Past the old 9.75 s lifetime and the old 8 s browser timeout, with no answer: a slow owner is no failure.
-      await setTimeout(10_200);
+      await rstest.advanceTimersByTimeAsync(10_200);
     });
     expect(screen.getByTestId<HTMLDataElement>("amount").value).toBe("121");
-    expect(screen.getByTestId<HTMLDataElement>("status").value).toBe("ready");
     expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("false");
     expect(screen.queryByRole("button")).toBeNull();
   } finally {
+    rstest.useRealTimers();
     held.resolve(null);
   }
   await network.idle();
@@ -195,6 +195,7 @@ it("takes the stock metadata an answer refreshed without asking OntOS about that
   });
   browserAt(network.origin);
   localStorage.setItem("akros-demo-cart-v3", JSON.stringify(cart));
+  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   render(
     <CartProvider>
       <CartQuoteProvider>
@@ -202,11 +203,10 @@ it("takes the stock metadata an answer refreshed without asking OntOS about that
       </CartQuoteProvider>
     </CartProvider>,
   );
-  await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("amount").value).toBe("121"));
-  expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("true");
-  await act(async () => {
-    await setTimeout(300);
-  });
+  await act(async () => await rstest.advanceTimersByTimeAsync(100));
+  await network.idle();
+  await act(async () => await rstest.advanceTimersByTimeAsync(300));
+  rstest.useRealTimers();
   await network.idle();
   // The answer is the refreshed cart's answer: a second check would only hold the shopper back.
   expect(network.requests).toHaveLength(1);

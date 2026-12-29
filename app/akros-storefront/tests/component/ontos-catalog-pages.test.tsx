@@ -159,17 +159,11 @@ const renderPage = async (page: () => Promise<ReactNode>) =>
   });
 
 describe("OntOS category and search pages", () => {
-  it("sends only supported category filters and keeps the default name order with paging and total", async () => {
+  it("shows the requested category page for a search in default name order", async () => {
     const document = await renderPage(() =>
       CategoryPage({
         params: Promise.resolve({ slug: "srouby" }),
-        searchParams: Promise.resolve({
-          availability: "in-stock",
-          min: "10",
-          page: "2",
-          q: "DIN",
-          sort: "price-asc",
-        }),
+        searchParams: Promise.resolve({ page: "2", q: "DIN" }),
       }),
     );
     expect(listingQueries).toContainEqual({
@@ -183,8 +177,8 @@ describe("OntOS category and search pages", () => {
       sort: "name",
       storefrontAppId: "akros-storefront",
     });
-    expect(document.querySelector("h1")).not.toBeNull();
-    expect(document.querySelectorAll(".sf-catalog-product-card").length).toBeGreaterThanOrEqual(3);
+    expect(document.querySelector("main h1")?.textContent).toMatch(/Šrouby/iu);
+    expect(document.querySelectorAll("main article").length).toBeGreaterThanOrEqual(3);
   });
   it("re-reads the last page when the requested page is past the end", async () => {
     answerListing = (query) => ({
@@ -197,7 +191,7 @@ describe("OntOS category and search pages", () => {
         searchParams: Promise.resolve({ page: "9" }),
       }),
     );
-    expect(listingQueries[1]).toMatchObject({ categorySlug: "srouby", page: 2 });
+    expect(listingQueries.map(({ page }) => page)).toEqual([9, 2]);
   });
   it("renders an empty listing when OntOS finds nothing for active filters", async () => {
     answerListing = () => ({ ...listingPage(0), products: [] });
@@ -207,8 +201,10 @@ describe("OntOS category and search pages", () => {
         searchParams: Promise.resolve({ q: "neexistuje" }),
       }),
     );
-    expect(document.querySelector(".sf-empty-state")).not.toBeNull();
-    expect(document.querySelector(".sf-catalog-product-card")).toBeNull();
+    expect(document.querySelector("main")?.textContent).toContain(
+      "Nenalezeny žádné produkty. Upravte nebo vymažte filtry.",
+    );
+    expect(document.querySelector("main article")).toBeNull();
   });
   it("searches through OntOS and skips the read for an empty query", async () => {
     answerListing = () => ({
@@ -238,7 +234,7 @@ describe("OntOS category and search pages", () => {
       q: "šroub",
       storefrontAppId: "akros-storefront",
     });
-    expect(document.querySelectorAll(".sf-catalog-product-card").length).toBeGreaterThanOrEqual(3);
+    expect(document.querySelectorAll("main article").length).toBeGreaterThanOrEqual(3);
     const readsBeforeEmpty = network.requests.length;
     const queriesBeforeEmpty = listingQueries.length;
     await renderPage(() => SearchPage({ searchParams: Promise.resolve({ q: "  " }) }));

@@ -69,7 +69,11 @@ const plan = (...changedPaths: readonly string[]) =>
   planCiChecks({ applyAffected: true, changedPaths, packages, templates });
 const names = (entries: readonly { readonly name: string }[]) => entries.map(({ name }) => name);
 const N1_TEST_COMMAND = 'pnpm --filter ./n1-storefront run test run --config "$PWD/scripts/ci/gate.mts"';
-const EVERY_OTHER_PACKAGE = 'Unit and Component Tests (every other package)';
+const akrosSuites = ['unit', 'component'].map(
+  (suite) => `pnpm --filter ./${AKROS} run test:${suite} --config "$PWD/scripts/ci/gate.mts"`,
+);
+const unitCommands = (selection: ReturnType<typeof plan>) =>
+  selection.unit.flatMap(({ commands }) => commands.split('\n').filter(Boolean));
 /** The typecheck row, which also typechecks the storefronts. */
 const TYPECHECK = 'Typecheck and OntOS API Boundary Rules';
 const ROOT_TOOLING_FILE = 'app/scripts/check-local.mts';
@@ -103,10 +107,8 @@ it('runs only the storefront scope for a change confined to the storefronts', ()
     expect(storefront.affectedPackages, directory).toEqual([directory]);
     // The typecheck, Rstest tooling and native tooling rows; no builds or integration jobs.
     expect(names(storefront.source), directory).toEqual([TYPECHECK, ...STAGE_ROWS]);
-    expect(names(storefront.unit), directory).toEqual([EVERY_OTHER_PACKAGE]);
-    expect(storefront.unit.find(({ name }) => name === EVERY_OTHER_PACKAGE)?.commands, directory).toContain(
-      `--filter ./${directory} run test:unit`,
-    );
+    expect(sorted(unitCommands(storefront)), directory).toEqual(directory === AKROS ? sorted(akrosSuites) : []);
+    expect(storefront.unit.every(({ setup }) => setup === undefined)).toBe(true);
     expect(
       [...storefront.source, ...storefront.unit]
         .flatMap(({ commands }) => commands.split('\n'))
@@ -116,20 +118,14 @@ it('runs only the storefront scope for a change confined to the storefronts', ()
     expect(storefront.source.find(({ name }) => name === TYPECHECK)?.setup, directory).toBeUndefined();
     // A storefront is in no unit build: no build, Node proof, service, database or browser job is paid for.
     expect(storefront.integration, directory).toEqual([]);
-    expect(storefront.expected, directory).toEqual(SCOPED_WITH_UNIT);
+    expect(storefront.expected, directory).toEqual(directory === AKROS ? SCOPED_WITH_UNIT : SCOPED);
   }
   const both = plan(`app/${AKROS}/src/lib/cart.ts`, `app/${N1}/src/catalog/view.tsx`, 'README.md');
   expect(both.mode).toBe('scoped');
   expect(both.affectedPackages).toEqual([AKROS, N1]);
   expect(both.source.find(({ name }) => name === TYPECHECK)?.commands).toContain(N1_TEST_COMMAND);
-  const commands = both.unit.find(({ name }) => name === EVERY_OTHER_PACKAGE)?.commands.split('\n');
-  for (const suite of ['unit', 'component']) {
-    expect(commands).toContainEqual(
-      expect.stringContaining(
-        `--filter ./${AKROS} --filter ./${N1} run test:${suite} --config "$PWD/scripts/ci/gate.mts"`,
-      ),
-    );
-  }
+  // Distinct matrix rows can start independently; neither waits for the other or an unrelated fixture.
+  expect(sorted(both.jobs.unitPlain.map(({ commands }) => commands.trim()))).toEqual(sorted(akrosSuites));
   // The generated catalogue a Merchandise script reads is outside the scope.
   expect(plan(`app/${AKROS}/src/catalog-import/generated/catalog.generated.json`).mode).toBe('affected');
 });
@@ -264,7 +260,7 @@ it('widens nothing from a storefront while still following the edge into it', ()
   const surface = plan('app/verticals/commerce-customer-context/vertical.runtime-declaration.ts');
   expect(surface.mode).toBe('affected');
   expect(surface.affectedPackages).toContain(N1);
-  expect(surface.unit.map(({ commands }) => commands).join('\n')).toContain(`--filter ./${N1} run test:unit`);
+  expect(surface.source.find(({ name }) => name === TYPECHECK)?.commands).toContain(N1_TEST_COMMAND);
   // A vertical N1 does not consume never selects it.
   expect(plan(`app/${FINANCE_DIRECTORY}/src/worker-host/entry.ts`).affectedPackages).not.toContain(N1);
 });
@@ -577,6 +573,7 @@ it('selects each newly collected owner integration task without running its neig
   expect(ownerTasks(workforce.integration)).toEqual(['./verticals/workforce']);
   // A package that has one selects exactly its own task, on the row that holds it.
   const invoices = plan(`app/${FINANCE_DIRECTORY}/src/services/invoice-totals.ts`);
+  expect(invoices.jobs.unitPlain.map(({ setup }) => setup?.trim())).toEqual(['mise exec -- pnpm provision:pohoda-xsd']);
   expect(ownerTasks(invoices.integration)).toEqual([`./${FINANCE_DIRECTORY}`]);
   expect(invoices.integration.filter(({ suite }) => suite === 'integration')).toHaveLength(1);
   expect(invoices.expected['service-integration']).toBe('success');

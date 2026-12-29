@@ -850,17 +850,6 @@ it.effect('checks tenant, legal entity, purpose and field scope before any byte 
   }),
 );
 
-it('requires a locus on every malformed CSV outcome', () => {
-  interface ReasonOnlyMalformedCsv {
-    kind: 'failed';
-    reason: 'malformed_csv';
-  }
-  const acceptsReasonOnly = false satisfies ReasonOnlyMalformedCsv extends DeterministicExtractionOutcome
-    ? true
-    : false;
-  expect(acceptsReasonOnly).toBe(false);
-});
-
 it.effect('rejects malformed CSV and invalid UTF-8 rather than returning an empty successful extraction', () =>
   Effect.gen(function* rejectMalformedInputs() {
     const prefix = 'label,amount\r\n"multi\nline",';
@@ -870,13 +859,9 @@ it.effect('rejects malformed CSV and invalid UTF-8 rather than returning an empt
         const outcome = yield* extractBytes(identityFor(bytes, 'csv'), bytes);
         expect(outcome).toMatchObject({ kind: 'failed', reason: 'malformed_csv' });
         if (outcome.kind === 'failed' && outcome.reason === 'malformed_csv') {
-          expect(outcome.locus).toEqual({
-            column: 1,
-            kind: 'csv_cell_start',
-            offsetUnit: 'utf16_code_unit',
-            record: 1,
-            start: prefix.length,
-          });
+          const { start, ...cellStart } = outcome.locus;
+          expect(start).toBe(prefix.length);
+          expect(cellStart).toEqual({ column: 1, kind: 'csv_cell_start', offsetUnit: 'utf16_code_unit', record: 1 });
         }
       });
     yield* Effect.forEach(['"unterminated', 'un"quoted', '"closed"extra'], assertMalformedCell, { discard: true });

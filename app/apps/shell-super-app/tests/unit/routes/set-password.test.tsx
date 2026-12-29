@@ -43,37 +43,13 @@ it.effect('renders no password field on the server, so nothing can be posted bef
 
 const fields = () => [...document.querySelectorAll<HTMLInputElement>('input[type="password"]')];
 
-it.effect('requires two labeled password fields and enables password-manager creation', () =>
-  Effect.gen(function* requiredFields() {
-    yield* renderShellRoute(setPasswordRouter(), czech);
-    yield* waitUntil(() => fields().length === 2);
-    for (const field of fields()) {
-      expect(field.required).toBe(true);
-      expect(field.autocomplete).toBe('new-password');
-      expect(field.labels).toHaveLength(1);
-    }
-  }),
-);
-
-const typePasswords = (password: string, confirmation: string) =>
-  waitUntil(() => fields().length === 2).pipe(
-    Effect.andThen(
-      Effect.promise(async () => {
-        const user = userEvent.setup();
-        const [first, second] = fields();
-        if (!first || !second) {
-          expect.unreachable('Both password inputs must hydrate');
-        }
-        await user.type(first, password);
-        await user.type(second, confirmation);
-        const submit = first.form?.querySelector<HTMLButtonElement>('button[type="submit"]');
-        if (!submit) {
-          expect.unreachable('Password creation must submit its own form');
-        }
-        await user.click(submit);
-      }),
-    ),
-  );
+const passwordForm = Effect.gen(function* hydratedPasswordForm() {
+  yield* waitUntil(() => fields().length === 2);
+  const password = screen.getByLabelText(/Nové heslo/u, { selector: 'input' });
+  const confirmation = screen.getByLabelText('Zopakujte nové heslo', { exact: false, selector: 'input' });
+  const submit = screen.getByRole('button', { name: 'Nastavit heslo' });
+  return { confirmation, password, submit };
+});
 
 /** The invitation endpoint on the test DOM's network; `bodies` records what the page sent it. */
 const invitationOrigin = () => {
@@ -96,28 +72,44 @@ it.effect('checks the password and its confirmation before anything is sent', ()
     yield* Effect.gen(function* typeInvalidPasswords() {
       yield* Layer.build(origin.browser);
       yield* renderShellRoute(setPasswordRouter(), czech);
-      yield* typePasswords('short', 'short');
-      yield* waitUntil(() => fields()[0]?.getAttribute('aria-invalid') === 'true');
+      const user = userEvent.setup();
+      const { confirmation, password, submit } = yield* passwordForm;
+      yield* Effect.promise(() => user.type(password, 'short'));
+      yield* Effect.promise(() => user.type(confirmation, 'short'));
+      yield* Effect.promise(() => user.click(submit));
+      yield* waitUntil(() => password.getAttribute('aria-invalid') === 'true');
       yield* networkIdle;
       expect(origin.bodies).toEqual([]);
-      cleanup();
-      yield* renderShellRoute(setPasswordRouter(), czech);
-      yield* typePasswords('long enough', 'different');
-      yield* waitUntil(() => fields()[1]?.getAttribute('aria-invalid') === 'true');
+      yield* Effect.promise(() => user.clear(password));
+      yield* Effect.promise(() => user.type(password, 'long enough'));
+      yield* Effect.promise(() => user.clear(confirmation));
+      yield* Effect.promise(() => user.type(confirmation, 'different'));
+      yield* Effect.promise(() => user.click(submit));
+      yield* waitUntil(() => confirmation.getAttribute('aria-invalid') === 'true');
+      expect(password.getAttribute('aria-invalid')).not.toBe('true');
       yield* networkIdle;
     }).pipe(Effect.scoped);
     expect(origin.bodies).toEqual([]);
   }),
 );
 
-it.effect('sets the password once and drops the one-use token from the address', () =>
+it.effect('offers two labeled password-manager fields, sets the password once and drops the one-use token', () =>
   Effect.gen(function* setsPassword() {
     const origin = invitationOrigin();
     window.history.replaceState(null, '', invitationUrl);
     yield* Effect.gen(function* submitPasswords() {
       yield* Layer.build(origin.browser);
       yield* renderShellRoute(setPasswordRouter(), czech);
-      yield* typePasswords('long enough', 'long enough');
+      const user = userEvent.setup();
+      const { confirmation, password, submit } = yield* passwordForm;
+      for (const field of fields()) {
+        expect(field.required).toBe(true);
+        expect(field.autocomplete).toBe('new-password');
+        expect(field.labels).toHaveLength(1);
+      }
+      yield* Effect.promise(() => user.type(password, 'long enough'));
+      yield* Effect.promise(() => user.type(confirmation, 'long enough'));
+      yield* Effect.promise(() => user.click(submit));
       const login = yield* Effect.promise(() => screen.findByRole('link'));
       expect(login.getAttribute('href')).toBe('/cs/login');
       expect(fields()).toEqual([]);

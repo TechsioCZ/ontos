@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import "../support/browser";
-import { setImmediate, setTimeout as sleep } from "node:timers/promises";
+import { setImmediate } from "node:timers/promises";
 import "next/dist/client/app-bootstrap";
 import { Schema } from "effect";
 import { defaultAkrosParcelSettings } from "@app/merchandise-storefront-contracts/akros-shipping";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { getCurrentAppRouterState } from "next/dist/client/components/app-router-instance";
 import { NextRouter, flightResponse } from "../support/router";
 import { browserAt, serveHttp } from "../support/http";
@@ -255,7 +255,7 @@ const continueReasons = () =>
     .map((id) => {
       const element = document.querySelector(`#${id}`);
       expect(element?.getAttribute("aria-live")).toBe("polite");
-      return element;
+      return element?.textContent;
     });
 /** Yields real I/O turns (virtual timers stand still) until the continue action is enabled or the turns run out. */
 const untilEnabled = async (turns: number): Promise<void> => {
@@ -361,10 +361,12 @@ describe("step 2 shipping and payment options", () => {
     await openCheckout("delivery");
     await shipping.call(0).arrived.promise;
     await waitFor(() =>
-      expect(continueReasons().map((reason) => reason?.id)).toEqual([
-        "delivery-methods-state",
-        "payment-methods-state",
-      ]),
+      expect(continueReasons()).toEqual(
+        expect.arrayContaining([
+          "Načítám způsoby dopravy z OntOS…",
+          "Načítám způsoby platby z OntOS…",
+        ]),
+      ),
     );
     expect(continueButton()?.disabled).toBe(true);
     shipping.call(0).reply.resolve(methodsPage([ppl]));
@@ -398,14 +400,16 @@ describe("step 2 shipping and payment options", () => {
     await network.idle();
     await waitFor(retryMethods);
     expect(continueButton()?.disabled).toBe(true);
-    expect(continueReasons().length).toBeGreaterThan(0);
+    expect(continueReasons().join(" ")).toContain(
+      "Možnosti dopravy a platby nyní nelze ověřit v OntOS.",
+    );
 
     shipping.call(1).reply.resolve(methodsPage([]));
     await act(async () => retryMethods().click());
     await network.idle();
     expect(screen.getByRole<HTMLInputElement>("radio").value).toBe("CASH_ON_DELIVERY");
     expect(continueButton()?.disabled).toBe(true);
-    expect(continueReasons().length).toBeGreaterThan(0);
+    expect(continueReasons().join(" ")).toContain("nenabízí žádnou dopravu");
   });
 });
 
@@ -465,7 +469,6 @@ describe("TOPTRANS freight terms", () => {
       .closest("[data-sf-checkout-method]")
       ?.querySelector<HTMLElement>("[data-sf-checkout-method-price]");
     expect(price?.textContent).toBe("od 240 Kč");
-    expect(price?.dataset.free).toBeUndefined();
     quotedShipping = 0;
     quotedShippingFrom = estimate.fromMinor;
     await user.click(freight);
@@ -473,13 +476,11 @@ describe("TOPTRANS freight terms", () => {
     expect(screen.queryByRole("radio", { name: /Platba kartou/u })).toBeNull();
     expect(continueButton()?.disabled).toBe(true);
     const cod = screen.getByRole("radio", { name: /Dobírka/u });
-    expect(
-      cod.closest("[data-sf-checkout-method]")?.querySelector("[data-sf-checkout-method-price]"),
-    ).toBeNull();
+    expect(screen.queryByText("40 Kč")).toBeNull();
     await user.click(cod);
     await waitFor(() => expect(continueButton()?.disabled).toBe(false));
     expect(estimateText()).toContain("od 240 Kč");
-    const summary = document.querySelector("[data-sf-checkout-summary]");
+    const summary = screen.getByRole("complementary", { name: "Shrnutí" });
     expect(summary?.textContent).toContain("potvrdíme dodatečně");
     expect(summary?.textContent).not.toContain("Celkem s DPH");
     quotedShipping = 13_000;
@@ -810,29 +811,28 @@ describe("an order this page is sending", () => {
       },
     ];
     shipping.call(1).reply.resolve(methodsPage([ppl]));
-    await act(async () => submitButton().click());
-    await act(async () => {
+    try {
+      await act(async () => submitButton().click());
       await arrived.promise;
-      // STABLE answers a normal order in 5 to 30 s: a slow answer is still an answer in progress.
-      await sleep(1500);
-    });
-    expect(confirmButton()).toBeNull();
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(document.querySelector('button[data-sf-checkout-action][type="submit"]')).toHaveProperty(
-      "disabled",
-      true,
-    );
-    expect(stepHeading("summary")).not.toBeNull();
-    expect(JSON.parse(sessionStorage.getItem(pendingKey) ?? "null").sent).toBe(true);
-    answer.resolve(
-      Response.json({
-        orderId: "order-1",
-        orderNumber: "OBJ-1",
-        outcome: "PLACED",
-        totalMinor: 13_021,
-        totalVatMinor: 21,
-      }),
-    );
+      rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await act(async () => await rstest.advanceTimersByTimeAsync(1500));
+      expect(confirmButton()).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(continueButton()?.disabled).toBe(true);
+      expect(stepHeading("summary")).not.toBeNull();
+      expect(JSON.parse(sessionStorage.getItem(pendingKey) ?? "null").sent).toBe(true);
+    } finally {
+      rstest.useRealTimers();
+      answer.resolve(
+        Response.json({
+          orderId: "order-1",
+          orderNumber: "OBJ-1",
+          outcome: "PLACED",
+          totalMinor: 13_021,
+          totalVatMinor: 21,
+        }),
+      );
+    }
     expect(confirmButton()).toBeNull();
     await waitFor(() => expect(route()).toBe("/cs/potvrzeni-objednavky?order=order-1"));
   });
