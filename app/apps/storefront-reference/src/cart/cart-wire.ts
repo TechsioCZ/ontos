@@ -9,7 +9,6 @@ import { Schema } from 'effect';
 const text = Schema.String;
 /** A public id: a UUID the owners issued, and nothing the screen makes up. */
 const id = StorefrontSelectorSchema;
-const Quantity = Schema.Struct({ amount: text, unitId: id });
 
 export const BlockerCodeSchema = Schema.Literals([
   'AUTHORITY',
@@ -32,53 +31,6 @@ export const WireBlockerSchema = Schema.Struct({
   outcome: Schema.Literals(['REJECTED', 'UNVERIFIABLE']),
 });
 export type WireBlocker = typeof WireBlockerSchema.Type;
-
-export const CartReadWireSchema = Schema.Union([
-  Schema.Struct({ state: Schema.Literal('NO_OPEN_CART') }),
-  Schema.Struct({ state: Schema.Literal('CART_EXPIRED') }),
-  Schema.Struct({
-    amounts: Schema.optionalKey(
-      Schema.Struct({
-        currencyCode: text,
-        displayMode: Schema.optionalKey(Schema.Literals(['GROSS', 'NET', 'NO_TAX_ADDED'])),
-        lines: Schema.Array(Schema.Struct({ amount: text, lineId: id })),
-        /** The Tax TAX verified for these very terms; absent when it did not, which is never a zero. */
-        tax: Schema.optionalKey(
-          Schema.Union([
-            Schema.Struct({ amount: text, currencyCode: text, kind: Schema.Literal('TAX_AMOUNT') }),
-            Schema.Struct({ kind: Schema.Literal('SELLER_NOT_VAT_PAYER') }),
-          ]),
-        ),
-        termsRef: text,
-        total: text,
-      }),
-    ),
-    cartId: id,
-    lines: Schema.Array(
-      Schema.Struct({
-        lineId: id,
-        preparation: Schema.optionalKey(
-          Schema.Struct({
-            changed: Schema.Boolean,
-            notice: Schema.Union([Schema.Literal('ROUNDED'), Schema.Null]),
-            requestedAmount: text,
-            resultingAmount: text,
-          }),
-        ),
-        productId: id,
-        quantity: Quantity,
-        variantId: id,
-      }),
-    ),
-    readiness: Schema.Struct({
-      blockers: Schema.Array(WireBlockerSchema),
-      state: Schema.Literals(['NOT_READY', 'READY', 'UNVERIFIABLE']),
-    }),
-    revision: Schema.Int,
-    state: Schema.Literal('OPEN_CART'),
-  }),
-]);
-export type CartReadWire = typeof CartReadWireSchema.Type;
 
 export const ChangeWireSchema = Schema.Struct({
   cartId: id,

@@ -268,9 +268,11 @@
       "goods": "Zboží před daní",
       "tax": "Daň",
       "voucher": "Voucher",
-      "voucherApplied": "Sleva",
+      "voucherApplied": {
+        "GROSS": "Sleva s DPH (již započtena)",
+        "NET_TAX_EXCLUSIVE": "Sleva bez DPH (již započtena)"
+      },
       "voucherNotApplied": "Voucher nebyl použit",
-      "voucherRejected": "Voucher nebyl přijat",
       "total": "Mezisoučet (bez dopravy)",
       "unknown": "Celkovou částku se nepodařilo ověřit, proto se nezobrazuje.",
       "shipping": "Doprava",

@@ -112,6 +112,7 @@ const LineView = ({
   pending,
   problem,
   revision,
+  showAmounts,
   words,
 }: {
   readonly actions: CartActions;
@@ -120,9 +121,11 @@ const LineView = ({
   readonly pending: boolean;
   readonly problem?: CartProblem | undefined;
   readonly revision: string;
+  readonly showAmounts: boolean;
   readonly words: CartWords;
 }) => {
   const lineWords = words.line;
+  const total = showAmounts ? (line.lineTotalBeforeTax ?? line.lineTotal) : undefined;
   // A line the storefront never named is said to be unnamed in the customer's own words, never given another's name.
   const title = line.title === '' ? lineWords.untitled : line.title;
   const shown = line.normalizedQuantity ?? line.requestedQuantity;
@@ -156,14 +159,11 @@ const LineView = ({
       <LineItem.Body>
         <LineItem.Heading>
           <LineItem.Title>{title}</LineItem.Title>
-          {line.lineTotalBeforeTax === undefined ? null : (
+          {total === undefined ? null : (
             <LineItem.Price>
-              {filled(lineWords.total, { amount: moneyOf(language, line.lineTotalBeforeTax) })}
-            </LineItem.Price>
-          )}
-          {line.lineTotal === undefined || line.lineTotalBeforeTax !== undefined ? null : (
-            <LineItem.Price>
-              {filled(lineWords.totalPlain, { amount: moneyOf(language, line.lineTotal) })}
+              {filled(line.lineTotalBeforeTax === undefined ? lineWords.totalPlain : lineWords.total, {
+                amount: moneyOf(language, total),
+              })}
             </LineItem.Price>
           )}
         </LineItem.Heading>
@@ -231,13 +231,15 @@ const voucherRows = (voucher: NonNullable<CartTotals['voucher']>, language: stri
   Match.value(voucher).pipe(
     Match.discriminatorsExhaustive('kind')({
       APPLIED: ({ discount }): readonly TotalsSummaryRow[] => [
-        { id: 'voucher', label: words.voucherApplied, severity: 'discount', value: `−${moneyOf(language, discount)}` },
+        {
+          id: 'voucher',
+          label: words.voucherApplied[discount.amountBasis],
+          severity: 'discount',
+          value: moneyOf(language, discount),
+        },
       ],
       NOT_APPLIED: (): readonly TotalsSummaryRow[] => [
         { id: 'voucher', label: words.voucher, value: words.voucherNotApplied },
-      ],
-      REJECTED: (): readonly TotalsSummaryRow[] => [
-        { id: 'voucher', label: words.voucher, value: words.voucherRejected },
       ],
     }),
   );
@@ -322,11 +324,13 @@ const BlockerList = ({ blockers, words }: { readonly blockers: readonly Blocker[
 /** The one problem over, or instead of, a Cart: what happened and what the customer can do about it. */
 const ProblemView = ({
   actions,
+  overCart = false,
   pending,
   problem,
   words,
 }: {
   readonly actions: CartActions;
+  readonly overCart?: boolean;
   readonly pending: boolean;
   readonly problem: CartProblem;
   readonly words: CartWords;
@@ -372,7 +376,11 @@ const ProblemView = ({
       REJECTED: ({ lineId, reason }) =>
         lineId === undefined ? <Notice status="error">{words.rejected[reason]}</Notice> : null,
       SELECTION_REQUIRED: () => <Notice status="warning">{words.selectionRequired}</Notice>,
-      UNAVAILABLE: ({ capability }) => <Notice status="error">{words.unavailable[capability]}</Notice>,
+      UNAVAILABLE: ({ capability }) => (
+        <Notice status="error">
+          {overCart && capability === 'CART' ? words.refreshUnavailable : words.unavailable[capability]}
+        </Notice>
+      ),
       UNCERTAIN_WRITE: ({ write }) => (
         <>
           <Notice status="warning">{words.uncertain}</Notice>
@@ -404,7 +412,9 @@ const Filled = ({
   readonly words: CartWords;
 }) => (
   <>
-    {problem === undefined ? null : <ProblemView actions={actions} pending={pending} problem={problem} words={words} />}
+    {problem === undefined ? null : (
+      <ProblemView actions={actions} overCart pending={pending} problem={problem} words={words} />
+    )}
     {freshness === 'STALE' ? (
       <>
         {problem === undefined ? (
@@ -427,12 +437,13 @@ const Filled = ({
             pending={pending}
             problem={problem}
             revision={view.revision}
+            showAmounts={!pending && freshness === 'VERIFIED'}
             words={words}
           />
         </li>
       ))}
     </ul>
-    <TotalsView language={language} view={view} words={words} />
+    {!pending && freshness === 'VERIFIED' ? <TotalsView language={language} view={view} words={words} /> : null}
     <BlockerList blockers={view.blockers} words={words} />
     {freshness === 'VERIFIED' &&
     (view.blockers.includes('UNVERIFIABLE') || view.blockers.includes('MERCHANDISE_TAX_UNKNOWN')) ? (
@@ -440,7 +451,7 @@ const Filled = ({
         {words.reverify}
       </Button>
     ) : null}
-    {view.blockers.length === 0 && freshness === 'VERIFIED' ? (
+    {!pending && view.blockers.length === 0 && freshness === 'VERIFIED' ? (
       <StatusText status="success">{words.ready}</StatusText>
     ) : null}
     {/* The button only mirrors the server: the Cart owner refuses the continuation whatever this button says. */}

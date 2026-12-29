@@ -1,8 +1,7 @@
 import { SHELL_DATABASE_IDENTITY_ENROLLMENT } from '../../api/database-identity-enrollment.ts';
 /*
- * A Voucher of one Seller in the case database, written by Promotion's own persistence (its test fixture: the draft, the
- * publication and the provision of the code) under a system job scope. Nothing here states a discount basis, which no
- * owner publishes in production wiring (E29 #1957, #1808).
+ * A Voucher of one Seller in the case database, written by Promotion's own persistence (draft, ranking, publication and
+ * code) under a system job scope. The purchase itself supplies the basis through Pricing and TAX.
  */
 import type { OperationalScope } from '@app/core-runtime';
 import { withFixtureStaffWriters } from '@app/core-runtime/testing/staff-writers';

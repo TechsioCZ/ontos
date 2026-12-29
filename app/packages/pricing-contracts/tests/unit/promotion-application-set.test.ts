@@ -1,3 +1,4 @@
+import { PurchasePurposeVoucherOutcomeSchema } from '@app/pricing-contracts/domain/purchase-purpose-pricing';
 import { Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -71,6 +72,22 @@ describe('Promotion application set consumed by Pricing', () => {
     // Dropping the first application leaves the line reduced by more than the set explains.
     expect(decodes({ ...set, applications: [cart] })).toBe(false);
     expect(decodes({ ...set, applications: [product, { ...cart, appliedBenefit: '0.05' }] })).toBe(false);
+    expect(decodes({ ...set, applications: [product, { ...cart, eligibleBasis: '0.044' }] })).toBe(false);
+    expect(
+      decodes({
+        ...set,
+        applications: [
+          product,
+          {
+            ...cart,
+            allocations: [
+              { amount: '0.04', eligibleBasis: '0.945', occurrenceId: 'a' },
+              { amount: '0.005', eligibleBasis: '0.945', occurrenceId: 'a' },
+            ],
+          },
+        ],
+      }),
+    ).toBe(false);
     expect(decodes({ ...set, applications: [product, cart, { ...cart, applicationId: voucherRef.resourceId }] })).toBe(
       false,
     );
@@ -81,6 +98,29 @@ describe('Promotion application set consumed by Pricing', () => {
     expect(decodes({ ...set, applications: [{ ...product, occurrenceId: 'b' }, cart] })).toBe(false);
     expect(decodes({ ...set, tenantId: voucherRef.resourceId })).toBe(false);
     expect(decodes({ ...set, outcome: 'PROVEN_NONE' })).toBe(false);
+  });
+
+  it('does not turn a zero benefit into an application or a foreign refusal into this tenant’s evidence', () => {
+    const zero = {
+      ...cart,
+      allocations: [{ amount: '0', eligibleBasis: '0.945', occurrenceId: 'a' }],
+      appliedBenefit: '0',
+    };
+    expect(
+      decodes({
+        ...set,
+        applications: [product, zero],
+        lines: [{ exactRemainingAmount: '0.945', inputAmount: '1.05', occurrenceId: 'a' }],
+      }),
+    ).toBe(false);
+    const refusal = { layer: 'CART', promotionRef, reason: 'LOST_ON_PRIORITY', voucherRef };
+    expect(decodes({ ...set, notApplicable: [refusal] })).toBe(true);
+    expect(
+      decodes({
+        ...set,
+        notApplicable: [{ ...refusal, voucherRef: { ...voucherRef, tenantId: promotionRef.resourceId } }],
+      }),
+    ).toBe(false);
   });
 
   it('requires the basis source and a ranking that explains the cart winner', () => {
@@ -147,5 +187,35 @@ describe('Promotion application set consumed by Pricing', () => {
         (basis) => basis.amountBasis,
       ),
     ).toStrictEqual(Option.some('NET_TAX_EXCLUSIVE'));
+  });
+});
+
+const accepts = (value: Schema.Json) =>
+  Option.isSome(Schema.decodeUnknownOption(PurchasePurposeVoucherOutcomeSchema, { onExcessProperty: 'error' })(value));
+
+describe('Purchase-purpose Voucher evidence', () => {
+  const applied = { outcome: 'APPLIED', slot: 'CART', voucherId: voucherRef.resourceId };
+  const discount = { amount: '0.100000000000000001', amountBasis: 'GROSS', currencyCode: 'CZK' };
+  it('requires a positive exact monetary benefit only on the applied CART slot', () => {
+    expect(accepts({ ...applied, discount })).toBe(true);
+    expect(accepts({ ...applied, discount: { ...discount, amountBasis: 'NET_TAX_EXCLUSIVE' } })).toBe(true);
+    expect(accepts(applied)).toBe(false);
+    for (const amount of ['0', '-1', '1.00', '1e2', '1.0000000000000000001', 'NaN']) {
+      expect(accepts({ ...applied, discount: { ...discount, amount } }), amount).toBe(false);
+    }
+    expect(accepts({ ...applied, discount: { ...discount, currencyCode: 'czk' } })).toBe(false);
+    expect(accepts({ ...applied, discount: { ...discount, amountBasis: 'GROSS_TAX_INCLUSIVE' } })).toBe(false);
+    expect(accepts({ ...applied, discount, occurrenceId: 'a' })).toBe(false);
+    expect(accepts({ ...applied, discount, voucherId: 'raw-code' })).toBe(false);
+    for (const other of [
+      { ...applied, occurrenceId: 'a', slot: 'PRODUCT' },
+      { ...applied, outcome: 'LOST_ON_PRIORITY' },
+      { ...applied, outcome: 'ZERO_BENEFIT' },
+      { ...applied, outcome: 'NO_POSITIVE_ELIGIBLE_BASIS' },
+      { ...applied, outcome: 'SHIPPING_NOT_EVALUATED', slot: 'SHIPPING' },
+    ]) {
+      expect(accepts(other)).toBe(true);
+      expect(accepts({ ...other, discount })).toBe(false);
+    }
   });
 });

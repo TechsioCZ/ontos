@@ -18,7 +18,6 @@ import {
 import type {
   CartChangeAcknowledgement,
   CartAmounts,
-  CartTaxStatement,
   CartChangeAuthority,
   CartChangeCandidateMaterial,
   CartCurrentRead,
@@ -37,6 +36,7 @@ import { choicesOfCandidate, projectCartChange, retainedOccurrence } from './car
 import type { CartChange, ProjectedOccurrence } from './cart-candidate.ts';
 import { ownersFromReceipt } from './cart-receipt-owners.ts';
 import {
+  cartAmountsOf,
   classifyReconfirmation,
   decideAdmission,
   decideCartReadiness,
@@ -117,19 +117,6 @@ const baseStillHolds = (
   held !== undefined &&
   held.cartRef.resourceId === base.cartRef.resourceId &&
   held.revisionRef.revision === base.revision;
-
-const amountsOf = (terms: PricingProposedTermsSnapshot, statement: CartTaxStatement | undefined): CartAmounts => {
-  const priced = {
-    currencyCode: terms.result.currencyCode,
-    lines: terms.result.lines.map((line) => ({
-      amount: line.publishedLineValue.amount,
-      occurrenceId: line.occurrenceId,
-    })),
-    termsRef: terms.termsRef,
-    total: terms.result.pricingNetCommercialTotal.amount,
-  };
-  return statement === undefined ? priced : { ...priced, displayMode: statement.displayMode, tax: statement.tax };
-};
 
 const holderOf = (authority: Pick<CartChangeAuthority, 'scope'>): CartHolderIdentity =>
   authority.scope.holder.kind === 'PRINCIPAL'
@@ -390,6 +377,7 @@ export const makeCartCustomerChange = Effect.fn('cartCustomerChange.make')(
       }
       const kept = yield* priceCandidate(owners, {
         candidateMaterial: context.candidateMaterial,
+        choices: cart.choices,
         contextRef: authority.contextRef,
         occurrences: cart.entries.map(retainedOccurrence),
         scope: authority.scope,
@@ -608,7 +596,7 @@ export const makeCartCustomerChange = Effect.fn('cartCustomerChange.make')(
         verdicts.push(...evaluation.verdicts);
         const assessedAt = DateTime.formatIso(yield* DateTime.now);
         reconfirmation = classifyReconfirmation(accepted, evaluation.terms, evaluation.materialChange, assessedAt);
-        amounts = evaluation.terms === undefined ? undefined : amountsOf(evaluation.terms, evaluation.taxStatement);
+        amounts = cartAmountsOf(evaluation);
         if (accepted === undefined && evaluation.terms !== undefined) {
           // Prices are proposed for a Cart that holds no accepted price: with no baseline its readiness is unproven until the
           // customer confirms the terms shown.

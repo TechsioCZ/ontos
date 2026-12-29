@@ -10,9 +10,8 @@ const REASON = 'E29 acceptance: a Voucher of a typed code';
 const id = () => globalThis.crypto.randomUUID();
 
 /**
- * One published Cart Voucher (10 percent) of the Seller for the Market, with the typed code provisioned for it, written by
- * Promotion's own persistence inside the transaction a composed world opens for its owner. No discount basis is stated:
- * none is published in production wiring (E29 #1957, #1808).
+ * One ranked, published Cart Voucher (10 percent) of the Seller for the Market, with the typed code provisioned for it.
+ * The world supplies no prices or discount basis here: Pricing and TAX decide them for the actual Cart.
  */
 export const seedCartVoucherOwner = Effect.fn('PromotionTest.seedCartVoucher')(function* seedCartVoucherOwner(
   transaction: ScopedTransactionExecutor,
@@ -38,6 +37,8 @@ export const seedCartVoucherOwner = Effect.fn('PromotionTest.seedCartVoucher')(f
   const draft = yield* createPromotionDraft({ meaning, promotionId }, at);
   const attribution = { actionInvocationId: id(), reason: REASON };
   yield* service.saveDraft(draft, undefined, attribution);
+  // Publication alone makes the code resolvable, not selectable. Even a single offer needs an explicit priority.
+  yield* service.setRanking('CART', [promotionId], 0, { actionInvocationId: id(), reason: REASON }, at);
   const published = yield* publishPromotion(draft, { expectedVersion: 1, operationAt: at });
   yield* service.savePublication(published, attribution);
   yield* service.provisionVoucher(

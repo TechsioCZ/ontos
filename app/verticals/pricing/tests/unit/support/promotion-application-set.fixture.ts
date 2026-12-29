@@ -4,6 +4,7 @@
  */
 import type { PricingDecision } from '@app/pricing-contracts/pricing-decision';
 import { subtractPricingExactDecimals } from '@app/pricing-contracts/domain/exact-decimal';
+import type { PromotionSetApplication } from '@app/pricing-contracts/domain/promotion-application-set';
 import { VerifiedPromotionApplicationSetSchema } from '@app/pricing-contracts/domain/promotion-application-set';
 import type { PricingPromotionReplay } from '@app/pricing-contracts/domain/promotion-composition';
 import { DateTime, Effect, Schema } from 'effect';
@@ -16,11 +17,18 @@ export const PROMOTION_PREDICATE_REF = 'commerce.promotion:predicate:fixture';
 
 export interface PromotionApplicationFixture {
   /** Benefit allocated to each original occurrence, as non-negative exact decimals. */
-  readonly allocations: readonly { readonly amount: string; readonly occurrenceId: string }[];
+  readonly allocations: readonly {
+    readonly amount: string;
+    readonly eligibleBasis?: string;
+    readonly occurrenceId: string;
+  }[];
   readonly applicationId: string;
   readonly appliedBenefit: string;
+  readonly configuredBenefit?: PromotionSetApplication['configuredBenefit'];
+  readonly eligibleBasis?: string;
   readonly layer: 'CART' | 'PRODUCT';
   readonly promotionId: string;
+  readonly voucherId?: string;
 }
 
 export interface PromotionOwnerFixtureInput {
@@ -43,8 +51,15 @@ const promotionRef = (resourceType: 'promotion' | 'voucher', resourceId: string,
 
 export const verifiedPromotionSet = Effect.fn('test.verifiedPromotionSet')(function* verifiedPromotionSet(
   input: PromotionOwnerFixtureInput,
-  { pricingBasis }: Pick<PricingPromotionReplay, 'pricingBasis'>,
-  decision: PricingDecision,
+  {
+    pricingBasis,
+  }: {
+    readonly pricingBasis: Pick<
+      PricingPromotionReplay['pricingBasis'],
+      'lines' | 'pricingCompositionRef' | 'purchaseRef'
+    >;
+  },
+  decision: Pick<PricingDecision, 'tenantId'>,
 ) {
   const { tenantId } = decision;
   const lines = yield* Effect.forEach(
@@ -71,31 +86,39 @@ export const verifiedPromotionSet = Effect.fn('test.verifiedPromotionSet')(funct
     applicationSet: {
       applications: input.applications.map((application) => {
         const common = {
-          allocations: application.allocations.map(({ amount, occurrenceId }) => ({
+          allocations: application.allocations.map(({ amount, eligibleBasis, occurrenceId }) => ({
             amount,
-            eligibleBasis: pricingBasis.lines.find((line) => line.occurrenceId === occurrenceId)?.amount ?? amount,
+            eligibleBasis:
+              eligibleBasis ?? pricingBasis.lines.find((line) => line.occurrenceId === occurrenceId)?.amount ?? amount,
             occurrenceId,
           })),
           applicationId: application.applicationId,
           appliedBenefit: application.appliedBenefit,
-          configuredBenefit: {
+          configuredBenefit: application.configuredBenefit ?? {
             amount: application.appliedBenefit,
             currencyCode: 'CZK',
             kind: 'FIXED_MONETARY_AMOUNT',
           },
           currencyCode: 'CZK',
-          eligibleBasis: application.appliedBenefit,
+          eligibleBasis: application.eligibleBasis ?? application.appliedBenefit,
           layer: application.layer,
           promotionRef: promotionRef('promotion', application.promotionId, tenantId),
         };
-        return application.layer === 'CART'
-          ? { ...common, activation: 'AUTOMATIC' }
-          : {
-              ...common,
-              activation: 'VOUCHER',
-              occurrenceId: application.allocations[0]?.occurrenceId,
-              voucherRef: promotionRef('voucher', application.applicationId, tenantId),
-            };
+        if (application.layer === 'CART') {
+          return application.voucherId === undefined
+            ? { ...common, activation: 'AUTOMATIC' }
+            : {
+                ...common,
+                activation: 'VOUCHER',
+                voucherRef: promotionRef('voucher', application.voucherId, tenantId),
+              };
+        }
+        return {
+          ...common,
+          activation: 'VOUCHER',
+          occurrenceId: application.allocations[0]?.occurrenceId,
+          voucherRef: promotionRef('voucher', application.voucherId ?? application.applicationId, tenantId),
+        };
       }),
       basisEvidenceRef: pricingBasis.pricingCompositionRef,
       basisMode: input.basisMode ?? 'NET_TAX_EXCLUSIVE',
@@ -138,6 +161,34 @@ export const verifiedPromotionSet = Effect.fn('test.verifiedPromotionSet')(funct
     verifiedAt: DateTime.formatIso(verifiedAt),
   });
 });
+
+/** One exact Cart application on a single line, or an explicitly empty answer. */
+export const cartSetFixture = (
+  tenantId: string,
+  occurrenceId: string,
+  winner: 'AUTOMATIC' | 'NONE' | { readonly voucherId: string },
+) => {
+  const application = {
+    allocations: [{ amount: '2', occurrenceId }],
+    applicationId: '00000000-0000-4000-8000-000000000912',
+    appliedBenefit: '2',
+    eligibleBasis: '21.99',
+    layer: 'CART',
+    promotionId: '00000000-0000-4000-8000-000000000922',
+  } as const;
+  const applications = winner === 'NONE' ? [] : [winner === 'AUTOMATIC' ? application : { ...application, ...winner }];
+  return verifiedPromotionSet(
+    { applications },
+    {
+      pricingBasis: {
+        lines: [{ amount: '21.99', occurrenceId }],
+        pricingCompositionRef: 'composition:cart',
+        purchaseRef: 'purchase:cart',
+      },
+    },
+    { tenantId },
+  ).pipe(Effect.map(({ applicationSet }) => applicationSet));
+};
 
 export const promotionOwnerFixture = (input: PromotionOwnerFixtureInput): PricingPromotionOwnerPort => ({
   ask: ({ pricingBasis }, decision) =>

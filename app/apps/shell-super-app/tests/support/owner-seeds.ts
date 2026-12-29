@@ -643,8 +643,8 @@ const PromotionRefResultSchema = Schema.Struct({ technicalVersion: Schema.Number
 
 /**
  * One published Cart Voucher (10 percent) of the Seller for the Market and its typed code, by Promotion's own Actions:
- * the draft, the Cart ranking that names it, its publication and the provision of the code. No discount basis is stated: none is published in production
- * wiring (#1957, #1808).
+ * the draft, the Cart ranking that names it, its publication and the provision of the code. Pricing and TAX supply
+ * the discount basis when the purchase is evaluated.
  */
 export const seedCartVoucherByActions = Effect.fn('OwnerSeeds.cartVoucher')(function* seedCartVoucherByActions(
   staff: OwnerActionStaff,

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 import { expect, test } from '@playwright/test';
 import type { Browser, BrowserContext, Page, Response } from '@playwright/test';
@@ -11,6 +11,14 @@ import {
   OUTPUT_VARIABLE,
   WORDS,
 } from '../support/storefront-acceptance/cart/browser-facts.ts';
+import {
+  expectedReply,
+  unknownVoucherCode,
+  voucherCode,
+  voucherReply,
+  voucherScreen,
+} from '../support/storefront-acceptance/cart/browser-voucher.ts';
+import type { VoucherStep } from '../support/storefront-acceptance/cart/browser-voucher.ts';
 import { BROWSER_ORIGIN } from '../support/storefront-acceptance/cart/browser-origin.ts';
 import type { Facts } from '../support/storefront-acceptance/cart/browser-facts.ts';
 
@@ -197,28 +205,131 @@ test('price.held-change', async ({ browser }) => {
   await context.close();
 });
 
-/** A Guest types a Voucher Code into the Cart: what the page says of it, with the owners as they are. */
-test('voucher.code', async ({ browser }) => {
-  const { context, page } = await guestWithLine(browser);
+// factsOfRun reports this journal even if Chromium never reaches record(). Only closed diagnostics go here.
+const voucherProgress = (
+  step: VoucherStep,
+  phase:
+    | 'visitor'
+    | 'product'
+    | 'cart'
+    | 'field'
+    | 'quantity'
+    | 'request'
+    | 'body'
+    | 'reply'
+    | 'settle'
+    | 'totals'
+    | 'money'
+    | 'controls'
+    | 'state',
+  facts?:
+    | ReturnType<typeof voucherReply>
+    | ReturnType<typeof voucherScreen>
+    | { readonly status: number }
+    | Readonly<Record<'cleared' | 'echoed' | 'enabled' | 'ready' | 'refused', boolean>>,
+) => {
+  mkdirSync(output, { recursive: true });
+  appendFileSync(`${output}/voucher.code.steps`, `${JSON.stringify({ phase, step, ...facts })}\n`);
+};
+
+const voucherAction = async (
+  page: Page,
+  step: VoucherStep,
+  matches: (response: Response) => boolean,
+  act: () => Promise<void>,
+) => {
+  voucherProgress(step, 'request');
+  const [response] = await Promise.all([page.waitForResponse(matches, SETTLE), act()]);
+  voucherProgress(step, 'body', { status: response.status() });
+  const reply = voucherReply(response.status(), await response.text());
+  voucherProgress(step, 'reply', reply);
+  expect(reply).toEqual(expectedReply(step));
+};
+
+const isChoice = (response: Response) =>
+  new URL(response.url()).pathname === '/_bff/carts/current/choices' && response.request().method() === 'POST';
+const isRead = (response: Response) =>
+  new URL(response.url()).pathname === '/_bff/carts/current' && response.request().method() === 'GET';
+
+/** Each price must belong to its own visible label. An error notice, a hidden old price or another line cannot stand in. */
+const voucherView = async (page: Page, step: VoucherStep) => {
+  voucherProgress(step, 'settle');
+  const cart = page.getByRole('region', { exact: true, name: 'Váš košík' });
+  await cart.and(page.locator('[aria-busy="false"]')).waitFor(SETTLE);
+  voucherProgress(step, 'totals');
+  const proof = voucherScreen(
+    step,
+    await cart.locator('dl dt:visible').allInnerTexts(),
+    await cart.locator('dl dt:visible + dd:visible').allInnerTexts(),
+    await cart.locator('[data-part="price"]:visible').allInnerTexts(),
+    await cart.getByRole('spinbutton', QUANTITY).inputValue(SETTLE),
+  );
+  voucherProgress(step, 'money', proof);
+  expect(proof.mismatch).toEqual([]);
+  voucherProgress(step, 'controls');
   const field = page.getByLabel('Kód voucheru');
-  const before = await text(page);
-  if ((await field.count()) === 0) {
-    record('voucher.code', { after: 'NO VOUCHER FIELD', before });
-    await context.close();
-    return;
-  }
-  await field.fill('JARO-2027');
-  const sent = page.waitForResponse((response) => response.url().includes('/choices'), SETTLE);
-  await page.getByRole('button', { name: 'Použít voucher' }).click();
-  const response = await sent;
-  await page.getByText('Ukládáme změnu').waitFor({ state: 'hidden', ...SETTLE });
-  await page.locator('section[aria-busy="false"]').first().waitFor(SETTLE);
-  record('voucher.code', {
-    after: await text(page),
-    before,
-    fieldKept: await field.inputValue(),
-    status: String(response.status()),
+  await field.waitFor(SETTLE);
+  const refused = cart.getByText('Kód se nepodařilo přijmout. Zkontrolujte ho; košík zůstal, jak byl.', {
+    exact: true,
   });
+  const shown = (await page.getByRole('main').textContent(SETTLE)) ?? '';
+  const controls = {
+    cleared: (await field.inputValue()) === '',
+    echoed: [voucherCode, unknownVoucherCode].some((code) => shown.includes(code) || page.url().includes(code)),
+    enabled: await cart.getByRole('button', CONTINUE).isEnabled(SETTLE),
+    ready: await cart.getByText(WORDS.ready).isVisible(),
+    refused: await refused.isVisible(),
+  };
+  voucherProgress(step, 'state', controls);
+  expect(controls).toEqual({ cleared: true, echoed: false, enabled: true, ready: true, refused: step === 'refuse' });
+  return JSON.stringify(proof.money);
+};
+
+const enterVoucher = async (page: Page, step: 'apply' | 'refuse') => {
+  voucherProgress(step, 'field');
+  await page.getByLabel('Kód voucheru').fill(step === 'apply' ? voucherCode : unknownVoucherCode);
+  await voucherAction(page, step, isChoice, () =>
+    page.getByRole('button', { exact: true, name: 'Použít voucher' }).click(),
+  );
+  return await voucherView(page, step);
+};
+
+const changeVoucherQuantity = async (page: Page, step: 'double' | 'restore') => {
+  voucherProgress(step, 'quantity');
+  await page.getByRole('spinbutton', QUANTITY).focus();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type(step === 'double' ? '2' : '1');
+  await voucherAction(page, step, isQuantityChange, () => page.keyboard.press('Tab'));
+  return await voucherView(page, step);
+};
+
+/** One real Guest and one Cart: a refused replacement must not erase the saving, nor can a reload apply it twice. */
+test('voucher.code', async ({ browser }) => {
+  voucherProgress('before', 'visitor');
+  const { context, page } = await visitor(browser);
+  const steps: Record<string, string> = {};
+  const reload = async () => {
+    await page.reload();
+  };
+  voucherProgress('before', 'product');
+  await page.goto(`${ORIGIN}${input.purchasable.path}?variant=${input.purchasable.variant}`);
+  await voucherAction(page, 'before', isAddPost, () => page.getByRole('button', { name: 'Přidat do košíku' }).click());
+  voucherProgress('before', 'cart');
+  await page.goto(`${ORIGIN}/cart`);
+  steps['before'] = await voucherView(page, 'before');
+  steps['apply'] = await enterVoucher(page, 'apply');
+  steps['refuse'] = await enterVoucher(page, 'refuse');
+  await voucherAction(page, 'reload', isRead, reload);
+  steps['reload'] = await voucherView(page, 'reload');
+  steps['double'] = await changeVoucherQuantity(page, 'double');
+  steps['restore'] = await changeVoucherQuantity(page, 'restore');
+  await voucherAction(page, 'remove', isChoice, () =>
+    page.getByRole('button', { exact: true, name: 'Odebrat voucher z košíku' }).click(),
+  );
+  steps['remove'] = await voucherView(page, 'remove');
+  await voucherAction(page, 'reopen', isRead, reload);
+  steps['reopen'] = await voucherView(page, 'reopen');
+  record('voucher.code', steps);
   await context.close();
 });
 

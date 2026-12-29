@@ -36,15 +36,18 @@ const CartLineSchema = Schema.Struct({
 export type CartLine = typeof CartLineSchema.Type;
 
 const VoucherStateSchema = Schema.Union([
-  Schema.Struct({ discount: MoneySchema, kind: Schema.Literal('APPLIED') }),
+  Schema.Struct({
+    discount: Schema.Struct({ ...MoneySchema.fields, amountBasis: Schema.Literals(['GROSS', 'NET_TAX_EXCLUSIVE']) }),
+    kind: Schema.Literal('APPLIED'),
+  }),
   Schema.Struct({ kind: Schema.Literal('NOT_APPLIED') }),
-  Schema.Struct({ kind: Schema.Literal('REJECTED') }),
 ]);
 
 /**
  * The sums the owners verified, each only where they stated it. `tax` is absent for a seller that is no VAT payer
  * (`NO_TAX_ADDED`): no zero is made of it. `displayMode` is how the owners show the merchandise: `GROSS` totals the
- * price with the Tax, `NET` and `NO_TAX_ADDED` total the goods. `voucher` is absent when the read states none.
+ * price with the Tax, `NET` and `NO_TAX_ADDED` total the goods. The voucher saving is already reflected in those
+ * amounts. Its own basis is independent of the display mode, and a refused change is not a voucher outcome.
  */
 const CartTotalsSchema = Schema.Struct({
   displayMode: Schema.optionalKey(Schema.Literals(['GROSS', 'NET', 'NO_TAX_ADDED'])),

@@ -142,7 +142,7 @@ export const projectCart = (view: CartCurrentRead): StorefrontCartReadResponse =
   if (view.amounts === undefined) {
     return stated;
   }
-  const { currencyCode, displayMode, lines, tax, termsRef, total } = view.amounts;
+  const { currencyCode, displayMode, lines, tax, termsRef, total, voucher } = view.amounts;
   const amounts: Types.Mutable<
     NonNullable<Extract<StorefrontCartReadResponse, { readonly state: 'OPEN_CART' }>['amounts']>
   > = {
@@ -156,6 +156,9 @@ export const projectCart = (view: CartCurrentRead): StorefrontCartReadResponse =
   }
   if (tax !== undefined) {
     amounts.tax = tax;
+  }
+  if (voucher !== undefined) {
+    amounts.voucher = voucher;
   }
   return { ...stated, amounts };
 };

@@ -1161,6 +1161,42 @@
           "required": false,
           "type": "string"
         },
+        "200.amounts.voucher": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.amounts.voucher.discount": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.amounts.voucher.discount.amount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.amounts.voucher.discount.amountBasis": {
+          "enum": [
+            "GROSS",
+            "NET_TAX_EXCLUSIVE"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.amounts.voucher.discount.currencyCode": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.amounts.voucher.kind": {
+          "enum": [
+            "APPLIED",
+            "NOT_APPLIED"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "200.cartId": {
           "enum": [],
           "required": false,

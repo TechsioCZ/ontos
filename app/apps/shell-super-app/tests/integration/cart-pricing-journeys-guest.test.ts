@@ -44,7 +44,7 @@ import { seedPurchasableByActions } from '../support/owner-seeds.ts';
  * SUBSTITUTED (as in the world): the stock (Inventory fixture) and the Assortment rule (Assortment fixture), the staff
  * admission of Pricing's Quantity Tier Action (a second role of the seller company). Not driven: a Set (Availability
  * answers no stated meaning for a Set, #1954), a valid Pricing Quotation (Pricing's Action asks for the Cart's own
- * pricing request, which no caller can build), a Voucher for a Guest (refused 403, #1957/#1808).
+ * pricing request, which no caller can build). This world omits Promotion; the enabled path runs in i3.guest-voucher.
  */
 
 const composed = {
@@ -224,7 +224,7 @@ const tierJourney = withAccessAdminCase((accessCase: AccessAdminCase) =>
       const stays = yield* guest.read;
       expect({ etag: stays.etag, termsRef: stays.termsRef }).toEqual({ etag: held.etag, termsRef: held.termsRef });
 
-      // A Guest's Voucher Code is refused before any owner is asked (#1957, #1808).
+      // Without Promotion installed the Guest cannot look up a Voucher Code (#1957, #1808).
       const code = yield* guest.post(
         CHOICES,
         { kind: 'ENTER_VOUCHER_CODE', target: { kind: 'CART' }, voucherCode: 'E29-NONE' },

@@ -45,7 +45,7 @@ export const CartPage = ({ language }: { readonly language: string }) => {
           onClearPaymentTerm={cart.handleClearPaymentTerm}
           onClearVoucher={cart.handleClearVoucher}
           onEnterVoucherCode={cart.handleEnterVoucherCode}
-          pending={cart.pending}
+          pending={cart.pending || state.freshness === 'STALE'}
           words={labels.cart}
         />
       ) : null}

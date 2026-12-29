@@ -12,6 +12,7 @@ import type { DateTime } from 'effect';
 import {
   PricingExactDecimalSchema,
   PricingExactNonNegativeDecimalSchema,
+  PricingExactPositiveDecimalSchema,
   comparePricingExactDecimals,
   decimalSumEquals,
 } from './exact-decimal.ts';
@@ -155,7 +156,7 @@ export const PromotionSetApplicationSchema = Schema.Struct({
   activation: Schema.Literals(['VOUCHER', 'AUTOMATIC']),
   allocations: Schema.Array(allocationSchema).check(Schema.isMinLength(1), Schema.isMaxLength(500)),
   applicationId: uuid,
-  appliedBenefit: PricingExactNonNegativeDecimalSchema,
+  appliedBenefit: PricingExactPositiveDecimalSchema,
   configuredBenefit: PromotionAppliedEffectSchema,
   currencyCode,
   eligibleBasis: PricingExactNonNegativeDecimalSchema,
@@ -210,6 +211,7 @@ const allocationsConserve = ({ applications, lines }: ApplicationSetMembers): bo
   return (
     applications.every(
       (application) =>
+        comparePricingExactDecimals(application.appliedBenefit, application.eligibleBasis) <= 0 &&
         distinct(application.allocations.map((allocation) => allocation.occurrenceId)) &&
         application.allocations.every(
           (allocation) =>
@@ -285,8 +287,10 @@ export const PromotionMerchandiseApplicationSetSchema = Schema.Struct({
       : 'The applied cart offer must have its explicit priority';
   }),
   Schema.makeFilter(({ applications, notApplicable, tenantId }) =>
-    [...applications, ...notApplicable].every((entry) => entry.promotionRef.tenantId === tenantId) &&
-    applications.every((application) => (application.voucherRef?.tenantId ?? tenantId) === tenantId)
+    [...applications, ...notApplicable].every(
+      ({ promotionRef, voucherRef }) =>
+        promotionRef.tenantId === tenantId && (voucherRef === undefined || voucherRef.tenantId === tenantId),
+    )
       ? undefined
       : 'Every application must belong to the purchase Tenant',
   ),

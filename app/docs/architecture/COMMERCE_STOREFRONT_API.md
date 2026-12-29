@@ -1006,6 +1006,11 @@ success; a rejected change is `ACTION_INVALID_INPUT` (`422`), which is also the 
 cannot take a held voucher choice. The routes are `blocked-on-owner` in the route table until Customer Context's Market
 eligibility and the Cart's checks with Assortment, Availability, Pricing and Tax are wired in production.
 
+For a held whole-Cart Voucher, `GET /carts/current` can return `amounts.voucher` separately from the choice
+identity. `APPLIED` states the exact positive discount and whether it includes Tax; `NOT_APPLIED` carries no
+amount. The priced lines, net total and Tax already include its effect. Neither the edge nor the storefront
+subtracts it a second time. Without a verified outcome, no saving is stated.
+
 #### Checkout of the current Cart
 
 A single public request represents one customer intent. `GET /checkouts/current` rechecks the held choices.

@@ -41,6 +41,7 @@ import type {
 import type { CartChoices } from '@app/commerce-cart-contracts/domain/cart-choices';
 import type {
   CartTaxStatement,
+  CartVoucherResult,
   CartChangeCandidateMaterial,
   CartOwnerKey,
   CartOwnerVerdict,
@@ -68,7 +69,10 @@ import type {
   PurchasePurposeTaxVerificationRequest,
   PurchasePurposeTaxVerificationResponse,
 } from '@app/tax-contracts/domain/purchase-purpose-tax-contracts';
-import { PurchasePurposePricingVerificationRequestSchema } from '@app/pricing-contracts/domain/purchase-purpose-pricing';
+import {
+  PurchasePurposePricingVerificationRequestSchema,
+  PurchasePurposeVoucherOutcomeSchema,
+} from '@app/pricing-contracts/domain/purchase-purpose-pricing';
 import { DateTime, Effect, Fiber, Match, Option, Schema } from 'effect';
 import { amountIsSame, choicesOfCandidate, projectCartChange, retainedOccurrence } from './cart-candidate.ts';
 import type { ProjectedOccurrence } from './cart-candidate.ts';
@@ -77,7 +81,7 @@ import type { CartCandidateAnswers, CartCandidateReceiptKey, CartReceiptBinding 
 import { catalogPreparationOf } from './cart-catalog-preparation.ts';
 import type { HistoricalSelectionCall } from './cart-historical-selection-port.ts';
 import { decideAdmission, evaluateCandidate } from './cart-evaluation.ts';
-import { subjectIsHolder } from './cart-owner-evidence.ts';
+import { isStillValid, subjectIsHolder } from './cart-owner-evidence.ts';
 import { evidenceVerifiers } from './cart-owner-evidence-verifiers.ts';
 import type {
   CartOwnerPortSet,
@@ -262,11 +266,51 @@ const decisionCoversCandidate = (
   );
 };
 
+type CurrentPricing = Extract<PurchasePurposePricingVerificationResponse, { status: 'CURRENT' }>;
+const isVoucherOutcome = Schema.is(PurchasePurposeVoucherOutcomeSchema);
+
+const issuedForCandidate = (
+  response: CurrentPricing,
+  asked: PurchasePurposePricingVerificationRequest,
+  scope: CartScope,
+) =>
+  response.candidateDigest === asked.candidateDigest &&
+  response.operation === asked.operation &&
+  subjectIsHolder(response.subject, scope);
+
+/** Retain only the price baseline. The CART benefit belongs to this verification, never to the next one. */
 const termsOf = (
-  response: Extract<PurchasePurposePricingVerificationResponse, { status: 'CURRENT' }>,
-): PricingProposedTermsSnapshot => {
-  const { promotion: _promotion, ...terms } = response.terms;
-  return terms;
+  response: CurrentPricing,
+  asked: PurchasePurposePricingVerificationRequest,
+  now: DateTime.DateTime,
+): { readonly terms: PricingProposedTermsSnapshot; readonly voucher?: CartVoucherResult } | undefined => {
+  const { authority, materialSnapshotId, promotion, result, termsRef } = response.terms;
+  if (
+    termsRef !== asked.termsRef ||
+    result.currencyCode !== asked.decision.currencyCode ||
+    !isStillValid(response.validUntil, now)
+  ) {
+    return undefined;
+  }
+  const terms = { authority, materialSnapshotId, result, termsRef };
+  const cartVoucherId = asked.decision.voucherChoices?.cartVoucherId;
+  const cart =
+    promotion.kind === 'APPLICATION_SET' ? promotion.voucherOutcomes.filter(({ slot }) => slot === 'CART') : [];
+  if (cartVoucherId === undefined) {
+    return cart.length === 0 ? { terms } : undefined;
+  }
+  const [only] = cart;
+  if (cart.length !== 1 || !isVoucherOutcome(only) || only.voucherId !== cartVoucherId) {
+    return undefined;
+  }
+  if (only.outcome !== 'APPLIED') {
+    return { terms, voucher: { kind: 'NOT_APPLIED' } };
+  }
+  if (only.discount === undefined || only.discount.currencyCode !== result.currencyCode) {
+    return undefined;
+  }
+  const { amount, amountBasis, currencyCode } = only.discount;
+  return { terms, voucher: { discount: { amount, amountBasis, currencyCode }, kind: 'APPLIED' } };
 };
 
 type CurrentTax = Extract<PurchasePurposeTaxVerificationResponse, { status: 'CURRENT' }>;
@@ -414,18 +458,18 @@ export const verifyingOwnerPorts = (
     if (response.status !== 'CURRENT') {
       return unavailable;
     }
-    if (
-      response.candidateDigest !== input.candidateDigest ||
-      response.operation !== input.operation ||
-      !subjectIsHolder(response.subject, input.scope)
-    ) {
+    if (!issuedForCandidate(response, asked, input.scope)) {
       // Terms Pricing issued to another holder, candidate or operation are no terms of this one.
       return { reason: 'CONTEXT_MISMATCH', status: 'REJECTED' } as const satisfies WholeCandidatePricingAnswer;
     }
+    const verified = termsOf(response, asked, yield* DateTime.now);
+    if (verified === undefined) {
+      return unavailable;
+    }
     narrow(epochOf(response.validUntil));
-    const terms = termsOf(response);
+    const { terms } = verified;
     const taxAnswer = yield* Fiber.join(tax);
-    const taxStatement = taxAnswer.pipe(Option.flatMap((verified) => verifiedTaxOf(verified, terms)));
+    const taxStatement = taxAnswer.pipe(Option.flatMap((currentTax) => verifiedTaxOf(currentTax, terms)));
     // Pricing's own classification of the change from the held terms, sealed only when it is about exactly these two.
     const { materialChange } = response;
     const classified =
@@ -434,10 +478,10 @@ export const verifyingOwnerPorts = (
       materialChange.previousSnapshotId === held.materialSnapshotId &&
       materialChange.currentSnapshotId === terms.materialSnapshotId;
     const priced = {
+      ...verified,
       coveredOccurrenceIds: terms.result.lines.map((line) => line.occurrenceId),
       currencyCode: terms.result.currencyCode,
       status: 'PRICED',
-      terms,
     } as const;
     const classifiedPriced = classified ? { ...priced, materialChange } : priced;
     return Option.match(taxStatement, {

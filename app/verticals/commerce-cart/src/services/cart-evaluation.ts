@@ -11,14 +11,16 @@
  * occurrence in one CZK result with owner-verified merchandise Tax has no price at all.
  */
 import type { CartChoices } from '@app/commerce-cart-contracts/domain/cart-choices';
-import { CartBlockerSchema } from '@app/commerce-cart-contracts/domain/cart-evaluation';
+import { CartBlockerSchema, CartVoucherResultSchema } from '@app/commerce-cart-contracts/domain/cart-evaluation';
 import type {
+  CartAmounts,
   CartBlocker,
   CartOwnerKey,
   CartOwnerVerdict,
   CartQuantityPreparation,
   CartReadiness,
   CartTaxStatement,
+  CartVoucherResult,
 } from '@app/commerce-cart-contracts/domain/cart-evaluation';
 import {
   PricingProposedTermsComparisonRequestSchema,
@@ -41,16 +43,39 @@ import type {
 const OCCURRENCE_OWNERS = ['CATALOG', 'QUANTITY_RESOLUTION', 'ASSORTMENT', 'AVAILABILITY'] as const;
 type OccurrenceOwner = (typeof OCCURRENCE_OWNERS)[number];
 
-export interface CandidateEvaluation {
+interface PricingJudgement {
   /** Pricing's classification of the change from the terms the customer accepted, when it compared them. */
   readonly materialChange?: PricingMaterialChangeClassification;
-  readonly preparations: ReadonlyMap<string, CartQuantityPreparation>;
   /** What TAX verified for the terms below; absent when it verified nothing. */
   readonly taxStatement?: CartTaxStatement | undefined;
   /** The Pricing terms of the whole candidate when it was priced; the baseline a later change is compared with. */
   readonly terms?: PricingProposedTermsSnapshot;
   readonly verdicts: readonly CartOwnerVerdict[];
+  readonly voucher?: CartVoucherResult;
 }
+
+export interface CandidateEvaluation extends PricingJudgement {
+  readonly preparations: ReadonlyMap<string, CartQuantityPreparation>;
+}
+
+/** The owner's published totals already include this benefit. State it separately without repricing. */
+export const cartAmountsOf = ({ taxStatement, terms, voucher }: CandidateEvaluation): CartAmounts | undefined => {
+  if (terms === undefined) {
+    return undefined;
+  }
+  const priced = {
+    currencyCode: terms.result.currencyCode,
+    lines: terms.result.lines.map((line) => ({
+      amount: line.publishedLineValue.amount,
+      occurrenceId: line.occurrenceId,
+    })),
+    termsRef: terms.termsRef,
+    total: terms.result.pricingNetCommercialTotal.amount,
+  };
+  const withTax =
+    taxStatement === undefined ? priced : { ...priced, displayMode: taxStatement.displayMode, tax: taxStatement.tax };
+  return voucher === undefined ? withTax : { ...withTax, voucher };
+};
 
 type RejectedVerdict = Extract<CartOwnerVerdict, { outcome: 'REJECTED' }>;
 type UnverifiableVerdict = Extract<CartOwnerVerdict, { outcome: 'UNVERIFIABLE' }>;
@@ -122,11 +147,17 @@ const heldChoiceVerdicts = Effect.fn('cartEvaluation.heldChoiceVerdicts')(functi
     return { resolvedCurrency: null, verdicts };
   }
   const currency = yield* ports.purchaseCurrency.verify(request);
-  verdicts.push(wholeVerdict('PURCHASE_CURRENCY', currency));
+  const currencyVerdict = wholeVerdict('PURCHASE_CURRENCY', currency);
+  const resolvedCurrency = currency.status === 'ANSWERED' ? (currency.currencyCode ?? null) : null;
+  verdicts.push(
+    currencyVerdict.outcome === 'CURRENT' && resolvedCurrency === null
+      ? unverifiable('PURCHASE_CURRENCY', 'EVIDENCE_MISSING')
+      : currencyVerdict,
+  );
   if (choices.paymentTerm !== undefined) {
     verdicts.push(wholeVerdict('PAYMENT_TERMS', yield* ports.paymentTerms.verify(request)));
   }
-  return { resolvedCurrency: currency.status === 'ANSWERED' ? (currency.currencyCode ?? null) : null, verdicts };
+  return { resolvedCurrency, verdicts };
 });
 
 /**
@@ -172,26 +203,24 @@ export interface EvaluateInput {
   readonly scope: CandidateRequest['scope'];
 }
 
-interface PricingJudgement {
-  readonly materialChange?: PricingMaterialChangeClassification;
-  readonly taxStatement?: CartTaxStatement | undefined;
-  readonly terms?: PricingProposedTermsSnapshot;
-  readonly verdicts: readonly CartOwnerVerdict[];
-}
+const isVoucherResult = Schema.is(CartVoucherResultSchema);
+const coversCartSlot = (choices: CartChoices | undefined, voucher: CartVoucherResult | undefined) =>
+  choices?.vouchers?.cartVoucherId === undefined ? voucher === undefined : isVoucherResult(voucher);
 
-const checkWholePricing = (answer: WholeCandidatePricingAnswer, ids: readonly string[]): PricingJudgement => {
+const checkWholePricing = (answer: WholeCandidatePricingAnswer, request: CandidateRequest): PricingJudgement => {
   if (answer.status === 'UNAVAILABLE') {
     return { verdicts: [unverifiable('PRICING', 'OWNER_UNAVAILABLE')] };
   }
   if (answer.status === 'REJECTED') {
     return { verdicts: [rejected('PRICING', answer.reason)] };
   }
-  const { terms } = answer;
-  if (terms === undefined) {
+  const { terms, voucher } = answer;
+  if (terms === undefined || !coversCartSlot(request.choices, voucher)) {
     // A price without the terms it rests on cannot be bound to this candidate, compared later or confirmed.
     return { verdicts: [unverifiable('PRICING', 'EVIDENCE_MISSING')] };
   }
   // The terms themselves, not the answer's own summary of them, say which occurrences are priced and in which currency.
+  const ids = request.occurrences.map(({ occurrenceId }) => occurrenceId);
   const covered = new Set(terms.result.lines.map((line) => line.occurrenceId));
   if (
     covered.size !== terms.result.lines.length ||
@@ -207,6 +236,7 @@ const checkWholePricing = (answer: WholeCandidatePricingAnswer, ids: readonly st
   const pricedIn = terms.result.currencyCode;
   if (
     answer.currencyCode !== pricedIn ||
+    (voucher?.kind === 'APPLIED' && voucher.discount.currencyCode !== pricedIn) ||
     terms.result.pricingNetCommercialTotal.currencyCode !== pricedIn ||
     terms.result.lines.some((line) => line.publishedLineValue.currencyCode !== pricedIn)
   ) {
@@ -215,10 +245,13 @@ const checkWholePricing = (answer: WholeCandidatePricingAnswer, ids: readonly st
   // Tax inputs the owner has not verified are not a refusal: the Cart cannot be continued, but it can be changed.
   const tax = answer.merchandiseTax === 'VERIFIED' ? current('TAX') : unverifiable('TAX', 'EVIDENCE_MISSING');
   const verdicts = [current('PRICING'), tax];
-  const statement = { taxStatement: tax.outcome === 'CURRENT' ? answer.taxStatement : undefined };
-  return answer.materialChange === undefined
-    ? { ...statement, terms, verdicts }
-    : { ...statement, materialChange: answer.materialChange, terms, verdicts };
+  const statement = {
+    taxStatement: tax.outcome === 'CURRENT' ? answer.taxStatement : undefined,
+    terms,
+    verdicts,
+  };
+  const priced = voucher === undefined ? statement : { ...statement, voucher };
+  return answer.materialChange === undefined ? priced : { ...priced, materialChange: answer.materialChange };
 };
 
 /**
@@ -297,10 +330,7 @@ export const evaluateCandidate = Effect.fn('cartEvaluation.evaluateCandidate')(f
     ],
     { concurrency: 4 },
   );
-  const whole = checkWholePricing(
-    priced,
-    occurrences.map(({ occurrenceId }) => occurrenceId),
-  );
+  const whole = checkWholePricing(priced, request);
   const verdicts = [
     ...catalogVerdicts,
     ...occurrenceVerdicts('QUANTITY_RESOLUTION', occurrences, resolved),
@@ -309,18 +339,13 @@ export const evaluateCandidate = Effect.fn('cartEvaluation.evaluateCandidate')(f
     ...whole.verdicts,
     ...currencyAgreesWithPricing(heldChoices.verdicts, heldChoices.resolvedCurrency, whole.terms?.result.currencyCode),
   ];
-  if (whole.terms === undefined) {
+  if (
+    whole.voucher !== undefined &&
+    !verdicts.some(({ outcome, owner }) => owner === 'PURCHASE_CURRENCY' && outcome === 'CURRENT')
+  ) {
     return { preparations, verdicts } satisfies CandidateEvaluation;
   }
-  return whole.materialChange === undefined
-    ? ({ preparations, taxStatement: whole.taxStatement, terms: whole.terms, verdicts } satisfies CandidateEvaluation)
-    : ({
-        materialChange: whole.materialChange,
-        preparations,
-        taxStatement: whole.taxStatement,
-        terms: whole.terms,
-        verdicts,
-      } satisfies CandidateEvaluation);
+  return { ...whole, preparations, verdicts } satisfies CandidateEvaluation;
 });
 
 /**
@@ -333,6 +358,7 @@ export const priceCandidate = Effect.fn('cartEvaluation.priceCandidate')(functio
 ) {
   const request: CandidateRequest = {
     candidateMaterial: input.candidateMaterial,
+    choices: input.choices,
     contextRef: input.contextRef,
     occurrences: input.occurrences.map((occurrence) => candidateOccurrence(occurrence, occurrence.preparation)),
     scope: input.scope,
@@ -340,10 +366,7 @@ export const priceCandidate = Effect.fn('cartEvaluation.priceCandidate')(functio
   const priced = yield* ports.pricing.evaluate(
     input.previousTerms === undefined ? request : { ...request, previousTerms: input.previousTerms },
   );
-  return checkWholePricing(
-    priced,
-    input.occurrences.map(({ occurrenceId }) => occurrenceId),
-  );
+  return checkWholePricing(priced, request);
 });
 
 /** The lines the customer already accepted a price for, and did not change, are still priced exactly as accepted. */

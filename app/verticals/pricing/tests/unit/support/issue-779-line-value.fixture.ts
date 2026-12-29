@@ -25,6 +25,7 @@ import type { ScheduledPricingCommercialFeeRevisionSchema } from '@app/pricing-c
 import type { PriceGroupRef } from '@app/price-group-catalog-contracts/resources/price-group';
 import type { PricingDiscountAudience } from '@app/pricing-contracts/domain/discount';
 
+import { composePricingDiscountFeeAllocations } from '../../../src/services/discount-fee-allocation-composition.service.ts';
 import { composePricingDiscounts } from '../../../src/services/discount-composition.service.ts';
 import { evaluatePricingLineValues } from '../../../src/services/line-value-calculation.service.ts';
 import { composePricingRawLines } from '../../../src/services/line-value-composition.service.ts';
@@ -32,6 +33,7 @@ import { calculatePricingUnitPrice } from '../../../src/services/unit-price-calc
 import {
   unitPriceCalculationAttempt,
   unitPriceFixtureEffectiveAt,
+  unitPriceFixtureMarketId,
   unitPriceFixtureTenantId,
 } from './unit-price-calculation.fixture.ts';
 
@@ -125,6 +127,7 @@ interface Issue779ScenarioOptions {
   readonly currencyCode?: 'CZK' | 'EUR';
   readonly discounts?: readonly [catalog: string, group: string, counterparty: string];
   readonly feeAmount?: string;
+  readonly marketId?: string;
   readonly occurrenceId?: string;
   readonly priceAmount?: string;
   readonly promotionAmount?: string;
@@ -156,6 +159,7 @@ export const makeIssue779Scenario: (
       yield* unitPriceCalculationAttempt({
         currencyCode,
         groupPath: true,
+        marketId: options?.marketId ?? unitPriceFixtureMarketId,
         occurrenceId: scenarioOccurrenceId,
         priceAmount,
         quantity: '1',
@@ -728,3 +732,63 @@ export const makeIssue779PreRoundScenario: (options?: Issue779ScenarioOptions) =
   }
   return { authorizationSet, fixture, preRound };
 });
+
+/** Two lines with NET bases 100 and 50; optionally bind them to a purchase-purpose context and held choices. */
+export const twoLinePromotionPurchase = (purchase?: CurrentPricingDecisionRequest['decision']) =>
+  Effect.gen(function* twoLinePrecursor() {
+    const context =
+      purchase === undefined
+        ? {}
+        : { marketId: purchase.commercialScope.marketId, purchasingContext: purchase.purchasingContext };
+    const noDiscount = { discounts: ['0', '0', '0'], feeAmount: '0' } as const;
+    const a = yield* makeIssue779Scenario({ ...context, ...noDiscount, occurrenceId: 'line-a', priceAmount: '100' });
+    const b = yield* makeIssue779Scenario({
+      ...context,
+      occurrenceId: 'line-b',
+      ...(purchase === undefined
+        ? { ...noDiscount, priceAmount: '50' }
+        : { discounts: ['5', '0', '0'] as const, priceAmount: '55' }),
+    });
+    const decision = {
+      ...(purchase ?? a.compositionRequest.decision),
+      lines: [...a.compositionRequest.decision.lines, ...b.compositionRequest.decision.lines],
+    };
+    const { request: first } = a.compositionRequest.discountComposition;
+    const { request: second } = b.compositionRequest.discountComposition;
+    const discountComposition = yield* composePricingDiscounts({
+      ...first,
+      candidates: second.candidates,
+      decision,
+      lineBases: [...first.lineBases, ...second.lineBases],
+    });
+    if (discountComposition.outcome !== 'DISCOUNT_COMPOSITION_READY') {
+      return yield* Effect.die('Expected a ready two-line Discount composition');
+    }
+    const feeResults = [...a.compositionRequest.feeResults, ...b.compositionRequest.feeResults].flatMap((fee) =>
+      fee.outcome === 'COMMERCIAL_FEES_APPLIED' ? [{ ...fee, input: { ...fee.input, decision } }] : [],
+    );
+    const allocation = yield* composePricingDiscountFeeAllocations({
+      discountComposition,
+      feeResults,
+      precision: {
+        allocationScale: 18,
+        amountPrecision: 76,
+        contractVersion: 'pricing-allocation-v1',
+        remainderRule: 'LARGEST_FRACTION_THEN_STABLE_OCCURRENCE_ID_ASC',
+      },
+      recipientClassifications: decision.lines.map((line) => ({
+        occurrenceId: line.occurrenceId,
+        recipientKind: 'MERCHANDISE',
+      })),
+    });
+    if (allocation.outcome !== 'ALLOCATION_COMPOSITION_READY') {
+      return yield* Effect.die('Expected a ready two-line allocation');
+    }
+    return {
+      allocation,
+      candidate: { candidateRef: 'candidate:1808', decision },
+      discountComposition,
+      feeResults,
+      unitPrices: [a.unitPrice, b.unitPrice],
+    };
+  });

@@ -165,6 +165,25 @@ describe('the payable of every launch buyer (#2133 H, #2284, #2397)', () => {
     });
   });
 
+  it('does not subtract the Cart voucher a second time from already discounted merchandise', () => {
+    const cart = openCart({ displayMode: 'GROSS', held: [{ amount: '90.00' }], tax: TAX('18.90') });
+    const delivery = grossShipping('121.00', '39.90', '21.00', '18.90');
+    const expected = composeCheckoutTerms(cart, delivery);
+    expect(expected).toMatchObject({ goods: '108.90', payable: '229.90' });
+    if (cart.amounts === undefined) {
+      throw new Error('Expected priced merchandise');
+    }
+    for (const discount of [
+      { amount: '12.1', amountBasis: 'GROSS', currencyCode: 'CZK' },
+      { amount: '10', amountBasis: 'NET_TAX_EXCLUSIVE', currencyCode: 'CZK' },
+    ] as const) {
+      const voucher = { discount, kind: 'APPLIED' } as const;
+      expect(composeCheckoutTerms({ ...cart, amounts: { ...cart.amounts, voucher } }, delivery)).toStrictEqual(
+        expected,
+      );
+    }
+  });
+
   it('shows a Guest, a Retail customer or a company that is no VAT payer 1 210 + 121 = 1 331, with the VAT inside the prices', () => {
     const cart = openCart({ displayMode: 'GROSS', held: [{ amount: '1000.00' }], tax: TAX('210.00') });
     expect(composeCheckoutTerms(cart, grossShipping('121.00', '231.00', '21.00', '210.00'))).toStrictEqual({

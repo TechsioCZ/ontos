@@ -4,6 +4,8 @@ import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { promotionStatementOf } from '../../src/services/purchase-purpose-pricing.service.ts';
+import { cartSetFixture } from './support/promotion-application-set.fixture.ts';
+import { unitPriceFixtureTenantId } from './support/unit-price-calculation.fixture.ts';
 
 /*
  * E29 #1957 H5: a Shipping voucher is not passed off as a resolved Shipping charge. Pricing states the held Shipping
@@ -19,13 +21,9 @@ describe('a held Shipping Voucher is not a resolved Shipping charge (#1957 H5)',
         product: [],
         shippingVoucherId: shippingVoucher,
       });
-      for (const applied of [[], [shippingVoucher]]) {
-        expect(
-          promotionStatementOf(
-            { appliedVoucherIds: applied, kind: 'ASKED', notApplicable: [], outcome: 'APPLIED' },
-            choices,
-          ),
-        ).toStrictEqual({
+      for (const winner of ['AUTOMATIC', { voucherId: shippingVoucher }] as const) {
+        const applicationSet = yield* cartSetFixture(unitPriceFixtureTenantId, 'a', winner);
+        expect(promotionStatementOf({ applicationSet, kind: 'ASKED' }, choices)).toStrictEqual({
           kind: 'APPLICATION_SET',
           voucherOutcomes: [{ outcome: 'SHIPPING_NOT_EVALUATED', slot: 'SHIPPING', voucherId: shippingVoucher }],
         });
@@ -33,7 +31,7 @@ describe('a held Shipping Voucher is not a resolved Shipping charge (#1957 H5)',
       // A candidate that holds a Shipping Voucher is never turned into "no applicable offer" either.
       expect(
         promotionStatementOf(
-          { appliedVoucherIds: [], kind: 'ASKED', notApplicable: [], outcome: 'PROVEN_NONE' },
+          { applicationSet: yield* cartSetFixture(unitPriceFixtureTenantId, 'a', 'NONE'), kind: 'ASKED' },
           choices,
         ),
       ).toMatchObject({ kind: 'APPLICATION_SET' });

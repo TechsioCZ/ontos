@@ -8,6 +8,7 @@ import {
   StorefrontCartLineChangeRequestSchema,
   StorefrontCartPriceConfirmationRequestSchema,
   StorefrontCartQuerySchema,
+  StorefrontCartReadResponseSchema,
 } from '../../src/carts.ts';
 import { StorefrontHeldCounterpartyPermissionSchema } from '../../src/counterparty-access-grant.ts';
 import { StorefrontApi } from '../../src/storefront-api.ts';
@@ -74,6 +75,40 @@ describe('the Cart routes', () => {
     expect(accepts({ kind: 'SET_PAYMENT_TERM', paymentTermId: id })).toBe(true);
     // a typed code is no identity
     expect(accepts({ kind: 'SET_CART_VOUCHER', voucherId: 'SPRING-2027' })).toBe(false);
+  });
+
+  it('distinguishes holding a Cart Voucher from its verified benefit on the public read', () => {
+    const open = {
+      cartId: id,
+      choices: { vouchers: { cartVoucherId: id, product: [] } },
+      lines: [],
+      readiness: { blockers: [], state: 'READY' },
+      revision: 1,
+      state: 'OPEN_CART',
+    };
+    const amounts = { currencyCode: 'CZK', lines: [], termsRef: 'pricing:terms:x', total: '90' };
+    const read = (voucher: Schema.JsonObject) => ({ ...open, amounts: { ...amounts, voucher } });
+    const decode = Schema.decodeUnknownSync(StorefrontCartReadResponseSchema);
+    const accepts = Schema.is(StorefrontCartReadResponseSchema);
+    expect(decode({ ...open, amounts })).toStrictEqual({ ...open, amounts });
+    expect(decode(read({ kind: 'NOT_APPLIED' }))).toStrictEqual(read({ kind: 'NOT_APPLIED' }));
+    const discount = { amount: '12.1', amountBasis: 'GROSS', currencyCode: 'CZK' };
+    const applied = (fields: Partial<typeof discount>) =>
+      read({ discount: { ...discount, ...fields }, kind: 'APPLIED' });
+    for (const fields of [
+      {},
+      { amount: '9'.repeat(58) },
+      { amount: '0.000000000000000001', amountBasis: 'NET_TAX_EXCLUSIVE' },
+    ]) {
+      expect(decode(applied(fields))).toStrictEqual(applied(fields));
+    }
+    expect(accepts(read({ kind: 'APPLIED' }))).toBe(false);
+    for (const amount of ['0', '0.0', '12.10', '9'.repeat(59), '0.01e2', '-1', '1.0000000000000000001', '01', 'NaN']) {
+      expect(accepts(applied({ amount })), amount).toBe(false);
+    }
+    expect(accepts(applied({ amountBasis: 'UNKNOWN' }))).toBe(false);
+    expect(accepts(applied({ currencyCode: 'EUR' }))).toBe(false);
+    expect(accepts({ ...applied({}), choices: { vouchers: { product: [], shippingVoucherId: id } } })).toBe(false);
   });
 
   it('states counterparty.cart.read to its holder without making it grantable or invitable', () => {

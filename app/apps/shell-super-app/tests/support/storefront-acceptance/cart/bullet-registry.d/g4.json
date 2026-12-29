@@ -735,12 +735,12 @@
         "class": "UPSTREAM_OTHER_EPIC",
         "issue": 2000,
         "owner": "Promotion and Customer Context (#1957, #1808)",
-        "text": "the four Voucher classes: a Guest's Voucher Code is refused 403 STOREFRONT_NOT_PERMITTED before any owner is asked; the GROSS Voucher path has owner tests only (owner issue #1957)"
+        "text": "i3.guest-voucher covers a Guest's applied GROSS Cart Voucher and an invalid code; it does not exercise a valid Voucher losing on priority or a zero benefit, or signed-in Voucher choices (#1957)"
       }
     ],
     "acceptedByRule": {
       "rule": "OUT_OF_SCOPE_OWNER",
-      "reason": "Proven at the strongest practical level: Price Reconfirmation up and down, opposite changes with the same sum, one line moving another's price or tier, a comparison that cannot be verified, an accepted Quotation that is no longer valid, and the held Voucher choices (composed pricing and confirmation journeys on real owners, owner tests on PostgreSQL). Not provable: a valid matching Quotation for a Guest Cart (Pricing's manage-quotation Action needs Customer Context's guestEvidenceRef and purchase context revision, which no caller can obtain, so no Quotation can be issued in the world; the owner test in Pricing covers the stored-Quotation rules) and the four Voucher classes for a Guest or a signed-in customer (a Guest Voucher Code is refused 403 STOREFRONT_NOT_PERMITTED before any owner is asked; the GROSS Voucher path awaits the publisher, #1957/#1808).",
+      "reason": "Proven at the strongest practical level: Price Reconfirmation up and down, opposite changes with the same sum, one line moving another's price or tier, a comparison that cannot be verified, an accepted Quotation that is no longer valid, and the held Voucher choices (composed pricing and confirmation journeys on real owners, owner tests on PostgreSQL). Not provable: a valid matching Quotation for a Guest Cart (Pricing's manage-quotation Action needs Customer Context's guestEvidenceRef and purchase context revision, which no caller can obtain, so no Quotation can be issued in the world; the owner test in Pricing covers the stored-Quotation rules) and all four Voucher classes through one composed journey (i3.guest-voucher tests applied and invalid codes; a separate world without Promotion returns 403, and signed-in choices remain disabled, #1957/#1808).",
       "owner": "Promotion and Customer Context (#1957, #1808) and Pricing Quotation (Guest evidence, #898)",
       "issue": 1957
     }
@@ -2887,7 +2887,7 @@
     ],
     "acceptedByRule": {
       "rule": "NO_TEST_POSSIBLE",
-      "reason": "This bullet states a property of the final acceptance table itself (every requirement traceable at its level, no mandatory FAIL, BLOCKED_UPSTREAM or NOT_RUN left). No test can assert the result of its own run; the table is the evidence and lists every bullet with its status. It is accepted by rule only as a statement of that traceability, not as proof that every journey passed: the open FAIL and BLOCKED_UPSTREAM parts of the scenario steps (the Guest price-change journeys i3.guest-price-change and i3.guest-held-cart-change, the Voucher journey i3.guest-voucher, the same-key journey i1.same-key-visits and the parts the plan declares as blocked) are named in the per-step report, and every bullet that cited them is evidenced by other tests."
+      "reason": "This bullet states a property of the final acceptance table itself (every requirement traceable at its level, no mandatory FAIL, BLOCKED_UPSTREAM or NOT_RUN left). No test can assert the result of its own run; the table is the evidence and lists every bullet with its status. It is accepted by rule only as a statement of that traceability, not as proof that every journey passed: any FAIL and BLOCKED_UPSTREAM parts of the scenario steps are named in the per-step report, and every bullet that cited them is evidenced by other tests."
     }
   },
   "2004.H3": {

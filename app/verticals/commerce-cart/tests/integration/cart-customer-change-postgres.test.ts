@@ -999,17 +999,21 @@ const choiceBoundPricing = (script: PricingScript): CartOwnerPortSet['pricing'] 
   return {
     evaluate: (request) =>
       base.evaluate(request).pipe(
-        Effect.map((answer) =>
-          answer.status !== 'PRICED' || answer.terms === undefined
-            ? answer
-            : {
-                ...answer,
-                terms: {
-                  ...answer.terms,
-                  termsRef: `${answer.terms.termsRef}:${JSON.stringify(request.choices ?? null)}`,
-                },
-              },
-        ),
+        Effect.map((answer) => {
+          if (answer.status !== 'PRICED' || answer.terms === undefined) {
+            return answer;
+          }
+          const priced = {
+            ...answer,
+            terms: {
+              ...answer.terms,
+              termsRef: `${answer.terms.termsRef}:${JSON.stringify(request.choices ?? null)}`,
+            },
+          };
+          return request.choices?.vouchers?.cartVoucherId === undefined
+            ? priced
+            : { ...priced, voucher: { kind: 'NOT_APPLIED' as const } };
+        }),
       ),
   };
 };

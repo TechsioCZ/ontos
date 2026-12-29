@@ -541,6 +541,19 @@ field, status, header or error code changes.
   as well as the order number. A previous attempt must belong to that order and match its currency and amount.
   The private attempt history is not part of the answer. A lookup never confirms payment.
 
+## Amendment, 29 December 2026: the Cart Voucher on the demo branch
+
+The requested Guest Cart fix needs one optional response field on the existing `GET /carts/current` route.
+The held `choices.vouchers.cartVoucherId` identifies a choice, not a saving. Only the freshly verified
+`amounts.voucher` states its effect: `NOT_APPLIED` or `APPLIED` with a positive exact `discount` (`amount`,
+`currencyCode` and `amountBasis`: `GROSS` or `NET_TAX_EXCLUSIVE`). The amount is the allocation for the
+whole-Cart Voucher alone. It is already reflected in the priced lines, total and applicable Tax. The storefront
+must neither deduct it again nor estimate it from successive Cart totals. No statement means no verified
+outcome, not a zero discount. No typed code or internal proof is returned.
+
+This addition is scoped to the demo branch. No route, request, existing field, role, error, signed-in
+Voucher switch or production rollout changes.
+
 ## Considered options
 
 1. **Keep the generator as the source.** Rejected: a route would be stated in command-line flags, the HttpApi it

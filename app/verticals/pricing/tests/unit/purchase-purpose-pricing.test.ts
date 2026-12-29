@@ -21,6 +21,20 @@ import { ReadHandlerUnavailable } from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { TestClock } from 'effect/testing';
+import { PRICING_CZK_PUBLICATION_PROFILE_VERSION } from '@app/pricing-contracts/domain/exact-decimal';
+import { purchasePurposeEvaluationOf } from '../../src/api/purchase-purpose-pricing-services.ts';
+import { projectPricingCommercialTotal } from '../../src/services/commercial-total-projection.service.ts';
+import { calculatePricingCommercialTotals } from '../../src/services/commercial-totals.service.ts';
+import { evaluatePricingLineValues } from '../../src/services/line-value-calculation.service.ts';
+import { composePricingRawLines } from '../../src/services/line-value-composition.service.ts';
+import { publishPricingLineValues } from '../../src/services/line-value-publication.service.ts';
+import { PricingGrossBasisEvidenceService } from '../../src/services/pricing-gross-basis-evidence.ts';
+import { PricingVoucherChoicesAdmitted } from '../../src/services/pricing-voucher-choices-admitted.ts';
+import { evaluatePricingPromotion } from '../../src/services/promotion-application.service.ts';
+import { authorizationSetFor, twoLinePromotionPurchase } from './support/issue-779-line-value.fixture.ts';
+import { cartSetFixture, promotionOwnerFixture } from './support/promotion-application-set.fixture.ts';
+import type { PromotionOwnerFixtureInput } from './support/promotion-application-set.fixture.ts';
 import { PurchasePurposeContextVerifierUnavailable } from '../../src/integrations/purchase-purpose-context-verifier.ts';
 import {
   issuePurchasePurposePricing,
@@ -216,6 +230,24 @@ const projectionFor = (input: PurchasePurposePricingRequest, amount: string) =>
     },
   });
 
+const promotionRef = {
+  moduleId: 'commerce.promotion',
+  resourceId: '00000000-0000-4000-8000-000000000923',
+  resourceType: 'commerce.promotion.promotion',
+  tenantId: unitPriceFixtureTenantId,
+} as const;
+const voucherRef = { ...promotionRef, resourceId: voucherA, resourceType: 'commerce.promotion.voucher' } as const;
+const cartApplied = (voucherId: string, occurrenceId = 'line-778-a') =>
+  cartSetFixture(unitPriceFixtureTenantId, occurrenceId, { voucherId }).pipe(
+    Effect.map((applicationSet) => ({ applicationSet, kind: 'ASKED' as const })),
+  );
+const cartOutcome = {
+  discount: { amount: '2', amountBasis: 'NET_TAX_EXCLUSIVE', currencyCode: 'CZK' },
+  outcome: 'APPLIED',
+  slot: 'CART',
+  voucherId: voucherA,
+};
+
 const promotionNotAsked: PurchasePurposePromotionView = { kind: 'NOT_ASKED' };
 
 const resolvedFor = (input: PurchasePurposePricingRequest, amount: string, promotion?: PurchasePurposePromotionView) =>
@@ -334,6 +366,287 @@ const issuedAtAmount =
 
 const choicesOf = (value: typeof PricingVoucherChoicesSchema.Encoded) =>
   Schema.decodeUnknownEffect(PricingVoucherChoicesSchema)(value);
+
+const authorizationForLine = (line: Parameters<typeof authorizationSetFor>[0]) => ({
+  authorizationSet: authorizationSetFor(line),
+  occurrenceId: line.occurrenceId,
+});
+
+/** Substitute the owner response, not the application, publication, commercial total or purchase-purpose projection. */
+const voucherPurchase = (applications: PromotionOwnerFixtureInput['applications'], gross: boolean) =>
+  Effect.gen(function* purchase() {
+    yield* TestClock.setTime(Date.parse(verifiedAt));
+    const base = yield* requestFixture();
+    const voucherChoices = {
+      cartVoucherId: voucherA,
+      product: applications.flatMap(({ layer }) =>
+        layer === 'PRODUCT' ? [{ occurrenceId: 'line-a', voucherId: voucherB }] : [],
+      ),
+    };
+    const { allocation, candidate, discountComposition, feeResults, unitPrices } = yield* twoLinePromotionPurchase({
+      ...base.decision,
+      voucherChoices,
+    });
+    const basis = {
+      ...grossEvidenceFor(base.candidateDigest),
+      lines: [
+        { amount: '121', netAmount: '100', occurrenceId: 'line-a', taxAmount: '21' },
+        { amount: '60.5', netAmount: '50', occurrenceId: 'line-b', taxAmount: '10.5' },
+      ],
+    };
+    const request = { ...base, decision: candidate.decision };
+    const input = yield* Schema.decodeUnknownEffect(Schema.toType(PurchasePurposePricingRequestSchema))(
+      gross ? { ...request, grossBasis: basis } : request,
+    );
+    const owner = promotionOwnerFixture({
+      applications,
+      basisMode: gross ? 'GROSS_TAX_INCLUSIVE' : 'NET_TAX_EXCLUSIVE',
+    });
+    const ports: PurchasePurposePricingPorts = {
+      ...makePorts(input, { verify: verifiedFor(input) }).ports,
+      evaluate: ({ decision, purchasePurpose }) =>
+        Effect.gen(function* evaluate() {
+          expect(purchasePurpose.admitVoucherChoices).toBe(true);
+          const evaluateOwner = evaluatePricingPromotion({
+            allocation,
+            candidate: { ...candidate, decision },
+            owner,
+          }).pipe(Effect.provideService(PricingVoucherChoicesAdmitted, true));
+          const promotionComposition = yield* purchasePurpose.grossBasis === undefined
+            ? evaluateOwner
+            : evaluateOwner.pipe(Effect.provideService(PricingGrossBasisEvidenceService, purchasePurpose.grossBasis));
+          const composition = yield* composePricingRawLines({
+            ...candidate,
+            decision,
+            discountComposition,
+            feeResults,
+            promotionComposition,
+            unitPrices,
+          });
+          if (composition.outcome !== 'RAW_COMPOSITION_READY') {
+            return yield* Effect.die(composition.failure);
+          }
+          const preRound = yield* evaluatePricingLineValues({
+            authorizationSets: composition.lines.map(authorizationForLine),
+            composition,
+          });
+          if (!('outcome' in preRound) || preRound.outcome !== 'PRE_ROUND_LINE_VALUES_READY') {
+            return yield* Effect.die('Expected guarded Voucher lines');
+          }
+          const publication = yield* publishPricingLineValues({
+            ...candidate,
+            decision,
+            preRound,
+            publicationProfileVersion: PRICING_CZK_PUBLICATION_PROFILE_VERSION,
+          });
+          if (publication.outcome !== 'LINE_VALUES_PUBLISHED') {
+            return yield* Effect.die(publication.failure);
+          }
+          const commercialTotal = yield* calculatePricingCommercialTotals({
+            ...candidate,
+            decision,
+            preRound,
+            publishedLines: publication.publishedLines,
+          });
+          if (commercialTotal.outcome !== 'COMMERCIAL_TOTAL_READY') {
+            return yield* Effect.die(commercialTotal.failure);
+          }
+          return purchasePurposeEvaluationOf({
+            commercialTotal,
+            kind: 'PRICE_RESOLVED',
+            materialEvidence: makeIssue788MaterialEvidence(commercialTotal, validatedAt),
+            projection: yield* projectPricingCommercialTotal(commercialTotal),
+          });
+        }).pipe(Effect.orDie),
+    };
+    return { input, ports };
+  });
+
+const grossCartBasis = { first: '121', second: '60.5', total: '181.5' };
+const cartApplication = (first: string, second: string, appliedBenefit: string, basis: typeof grossCartBasis) =>
+  ({
+    allocations: [
+      { amount: first, eligibleBasis: basis.first, occurrenceId: 'line-a' },
+      { amount: second, eligibleBasis: basis.second, occurrenceId: 'line-b' },
+    ],
+    applicationId: '00000000-0000-4000-8000-000000000912',
+    appliedBenefit,
+    configuredBenefit: { kind: 'PERCENTAGE', percentage: '10' },
+    eligibleBasis: basis.total,
+    layer: 'CART',
+    promotionId: '00000000-0000-4000-8000-000000000922',
+    voucherId: voucherA,
+  }) as const;
+
+describe('Guest Cart Voucher evidence from the verified Promotion composition', () => {
+  it.effect(
+    'states the exact GROSS benefit on issue and verification without deducting it from NET a second time',
+    () =>
+      Effect.gen(function* grossVoucher() {
+        const { input, ports } = yield* voucherPurchase(
+          [cartApplication('12.1', '6.05', '18.15', grossCartBasis)],
+          true,
+        );
+        const issued = yield* pricedOrDie(yield* issuePurchasePurposePricing(input, ports));
+        const expected = {
+          kind: 'APPLICATION_SET',
+          voucherOutcomes: [
+            {
+              ...cartOutcome,
+              discount: { amount: '18.15', amountBasis: 'GROSS', currencyCode: 'CZK' },
+            },
+          ],
+        };
+        expect(issued.terms.promotion).toStrictEqual(expected);
+        expect(issued.terms.result.pricingNetCommercialTotal.amount).toBe('135');
+        expect(
+          issued.terms.contributions
+            .filter(({ contributionFamily }) => contributionFamily === 'PROMOTION_ALLOCATION')
+            .map(({ amount }) => amount.amount),
+        ).toEqual(['-10', '-5']);
+        const current = yield* verifyPurchasePurposePricing({ ...input, termsRef: issued.evidenceRef }, ports);
+        expect(current).toMatchObject({ status: 'CURRENT', terms: issued.terms });
+        expect(
+          yield* Schema.decodeUnknownEffect(PurchasePurposePricingResponseSchema, { onExcessProperty: 'error' })(
+            issued,
+          ),
+        ).toStrictEqual(issued);
+        expect(
+          yield* Schema.decodeUnknownEffect(PurchasePurposePricingVerificationResponseSchema, {
+            onExcessProperty: 'error',
+          })(current),
+        ).toStrictEqual(current);
+      }),
+  );
+  it.effect('binds the unrounded owner benefit even when publication and every NET contribution stay identical', () =>
+    Effect.gen(function* preciseReplay() {
+      const original = cartApplication('12.1', '6.05', '18.15', grossCartBasis);
+      const { input, ports } = yield* voucherPurchase([original], true);
+      const issued = yield* pricedOrDie(yield* issuePurchasePurposePricing(input, ports));
+      const request = { ...input, termsRef: issued.evidenceRef };
+      const reissued = yield* voucherPurchase([{ ...original, applicationId: otherUuid }], true);
+      expect(yield* verifyPurchasePurposePricing(request, reissued.ports)).toMatchObject({ status: 'CURRENT' });
+      const amount = '18.150000000000000001';
+      const changed = yield* voucherPurchase(
+        [
+          {
+            ...cartApplication('12.100000000000000001', '6.05', amount, grossCartBasis),
+            configuredBenefit: { amount, currencyCode: 'CZK', kind: 'FIXED_MONETARY_AMOUNT' },
+          },
+        ],
+        true,
+      );
+      const previousTerms = { result: issued.terms.result, termsRef: issued.evidenceRef };
+      const again = yield* pricedOrDie(yield* issuePurchasePurposePricing({ ...input, previousTerms }, changed.ports));
+      expect(again.terms.result).toStrictEqual(issued.terms.result);
+      expect(again.terms.contributions).toStrictEqual(issued.terms.contributions);
+      expect(again.terms.promotion).toMatchObject({
+        voucherOutcomes: [{ discount: { amount, amountBasis: 'GROSS' } }],
+      });
+      expect(again.evidenceRef).not.toBe(issued.evidenceRef);
+      expect(again.termsChange).toMatchObject({ kind: 'PRICING_TERMS_UNCHANGED', reconfirmationRequired: false });
+      expect(yield* verifyPurchasePurposePricing({ ...request, previousTerms }, changed.ports)).toMatchObject({
+        currentTermsRef: again.evidenceRef,
+        status: 'STALE',
+      });
+    }),
+  );
+
+  it.effect('refuses missing, contradictory, misbound and non-conserving owner evidence on both reads', () =>
+    Effect.gen(function* malformed() {
+      const input = yield* requestFixture({ voucherChoices: { cartVoucherId: voucherA, product: [] } });
+      const valid = yield* cartApplied(voucherA);
+      const set = valid.applicationSet;
+      const application = yield* Effect.fromNullishOr(set.applications[0]);
+      const portsFor = (promotion: PurchasePurposePromotionView) =>
+        resolvedFor(input, '19.99', promotion).pipe(
+          Effect.map((evaluation) => makePorts(input, { evaluation, verify: verifiedFor(input) }).ports),
+        );
+      const issued = yield* pricedOrDie(yield* issuePurchasePurposePricing(input, yield* portsFor(valid)));
+      const ref = { ...input, termsRef: issued.evidenceRef };
+      // A replacement Voucher with equal money is not the one the original terms named.
+      const replacement = yield* requestFixture({ voucherChoices: { cartVoucherId: voucherB, product: [] } });
+      const replaced = yield* verifyPurchasePurposePricing(
+        { ...replacement, termsRef: issued.evidenceRef },
+        yield* portsFor(yield* cartApplied(voucherB)),
+      );
+      expect(replaced.status).toBe('STALE');
+      const invalid: readonly PurchasePurposePromotionView[] = [
+        { kind: 'NOT_ASKED' },
+        yield* cartApplied(voucherA, 'other-line'),
+        { ...valid, applicationSet: yield* cartSetFixture(otherUuid, 'line-778-a', { voucherId: voucherA }) },
+        { ...valid, applicationSet: { ...set, basisMode: 'GROSS_TAX_INCLUSIVE' } },
+        { ...valid, applicationSet: { ...set, applications: [{ ...application, appliedBenefit: '2.01' }] } },
+        { ...valid, applicationSet: { ...set, applications: [{ ...application, allocations: [] }] } },
+        { ...valid, applicationSet: { ...set, applications: [{ ...application, activation: 'AUTOMATIC' }] } },
+        {
+          ...valid,
+          applicationSet: { ...set, applications: [{ ...application, layer: 'PRODUCT', occurrenceId: 'line-778-a' }] },
+        },
+        {
+          ...valid,
+          applicationSet: {
+            ...set,
+            notApplicable: [{ layer: 'CART', promotionRef, reason: 'ZERO_BENEFIT', voucherRef }],
+          },
+        },
+      ];
+      for (const promotion of invalid) {
+        const ports = yield* portsFor(promotion);
+        const unavailable = { reason: 'PROMOTION_UNVERIFIABLE', retryable: true, status: 'UNAVAILABLE' };
+        expect(yield* issuePurchasePurposePricing(input, ports)).toMatchObject(unavailable);
+        expect(yield* verifyPurchasePurposePricing(ref, ports)).toMatchObject(unavailable);
+      }
+      const accepts = Schema.is(PurchasePurposePricingResponseSchema);
+      const pricedWith = (voucherOutcomes: readonly unknown[]) => ({
+        ...issued,
+        terms: { ...issued.terms, promotion: { kind: 'APPLICATION_SET', voucherOutcomes } },
+      });
+      expect(accepts(pricedWith([cartOutcome, cartOutcome]))).toBe(false);
+      expect(
+        accepts(pricedWith([{ ...cartOutcome, discount: { ...cartOutcome.discount, currencyCode: 'EUR' } }])),
+      ).toBe(false);
+    }),
+  );
+
+  it.effect('isolates the NET Cart allocation from a Product Voucher and a Pricing discount on the same purchase', () =>
+    Effect.gen(function* netVoucher() {
+      const { input, ports } = yield* voucherPurchase(
+        [
+          {
+            allocations: [{ amount: '10', occurrenceId: 'line-a' }],
+            applicationId: '00000000-0000-4000-8000-000000000911',
+            appliedBenefit: '10',
+            eligibleBasis: '100',
+            layer: 'PRODUCT',
+            promotionId: '00000000-0000-4000-8000-000000000921',
+            voucherId: voucherB,
+          },
+          cartApplication('9', '5', '14', { first: '90', second: '50', total: '140' }),
+        ],
+        false,
+      );
+      const issued = yield* pricedOrDie(yield* issuePurchasePurposePricing(input, ports));
+      expect(issued.terms.promotion).toStrictEqual({
+        kind: 'APPLICATION_SET',
+        voucherOutcomes: [
+          { occurrenceId: 'line-a', outcome: 'APPLIED', slot: 'PRODUCT', voucherId: voucherB },
+          { ...cartOutcome, discount: { amount: '14', amountBasis: 'NET_TAX_EXCLUSIVE', currencyCode: 'CZK' } },
+        ],
+      });
+      expect(issued.terms.contributions).toContainEqual({
+        amount: { amount: '-5', currencyCode: 'CZK' },
+        contributionFamily: 'PRICING_DISCOUNT',
+        occurrenceId: 'line-b',
+      });
+      expect(issued.terms.result.pricingNetCommercialTotal.amount).toBe('126');
+      expect(yield* verifyPurchasePurposePricing({ ...input, termsRef: issued.evidenceRef }, ports)).toMatchObject({
+        status: 'CURRENT',
+        terms: issued.terms,
+      });
+    }),
+  );
+});
 
 describe('Purchase-purpose Pricing (#898)', () => {
   it.effect('prices the exact candidate once for the verified Guest and issues terms bound to it', () =>
@@ -588,7 +901,7 @@ describe('Purchase-purpose Pricing (#898)', () => {
   it.effect('carries a Guest Voucher choice to Promotion for the Storefront workload only', () =>
     Effect.gen(function* admission() {
       const input = yield* requestFixture({ voucherChoices: { cartVoucherId: voucherA, product: [] } });
-      const resolved = yield* resolvedFor(input, '19.99');
+      const resolved = yield* resolvedFor(input, '19.99', yield* cartApplied(voucherA));
       const observed: boolean[] = [];
       yield* issuePurchasePurposePricing(input, {
         ...makePorts(input, { verify: verifiedFor(input) }).ports,
@@ -604,23 +917,35 @@ describe('Purchase-purpose Pricing (#898)', () => {
   it.effect('states a valid Voucher that lost on priority apart from an invalid, a zero and an applied one', () =>
     Effect.gen(function* lostOnPriority() {
       const choices = yield* choicesOf({ cartVoucherId: voucherA, product: [] });
-      const lost = {
-        appliedVoucherIds: [],
-        kind: 'ASKED' as const,
-        notApplicable: [
-          { layer: 'CART' as const, reason: 'LOST_ON_PRIORITY' as const, voucherRef: { resourceId: voucherA } },
-        ],
-        outcome: 'APPLIED' as const,
-      };
-      expect(promotionStatementOf(lost, choices)).toStrictEqual({
+      const winner = yield* cartSetFixture(unitPriceFixtureTenantId, 'a', 'AUTOMATIC');
+      const loser = { layer: 'CART', promotionRef, reason: 'LOST_ON_PRIORITY' } as const;
+      const stated = (notApplicable: typeof winner.notApplicable) =>
+        promotionStatementOf({ applicationSet: { ...winner, notApplicable }, kind: 'ASKED' }, choices);
+      expect(stated([{ ...loser, voucherRef }])).toStrictEqual({
         kind: 'APPLICATION_SET',
         voucherOutcomes: [{ outcome: 'LOST_ON_PRIORITY', slot: 'CART', voucherId: voucherA }],
       });
-      // A non-benefit that names another Voucher, or none, is not this held choice's: nothing is guessed for it.
-      const unattributed = { layer: 'CART' as const, reason: 'LOST_ON_PRIORITY' as const };
-      for (const entry of [{ ...unattributed, voucherRef: { resourceId: voucherB } }, unattributed]) {
-        const other = { ...lost, notApplicable: [entry] };
-        expect(promotionStatementOf(other, choices)).toBeUndefined();
+      // An automatic winner is no Voucher benefit. A foreign, absent or ambiguous explanation is not this choice's.
+      expect(stated([])).toBeUndefined();
+      expect(stated([loser])).toBeUndefined();
+      expect(stated([{ ...loser, voucherRef: { ...voucherRef, resourceId: voucherB } }])).toBeUndefined();
+      expect(
+        stated([
+          { ...loser, voucherRef },
+          { ...loser, reason: 'ZERO_BENEFIT', voucherRef },
+        ]),
+      ).toBeUndefined();
+      const empty = yield* cartSetFixture(unitPriceFixtureTenantId, 'a', 'NONE');
+      for (const reason of ['ZERO_BENEFIT', 'NO_POSITIVE_ELIGIBLE_BASIS'] as const) {
+        expect(
+          promotionStatementOf(
+            { applicationSet: { ...empty, notApplicable: [{ ...loser, reason, voucherRef }] }, kind: 'ASKED' },
+            choices,
+          ),
+        ).toStrictEqual({
+          kind: 'APPLICATION_SET',
+          voucherOutcomes: [{ outcome: reason, slot: 'CART', voucherId: voucherA }],
+        });
       }
     }),
   );
@@ -628,40 +953,28 @@ describe('Purchase-purpose Pricing (#898)', () => {
   it.effect('reads what Promotion stated about each held choice and states nothing it did not', () =>
     Effect.gen(function* statements() {
       const occurrenceId = 'occurrence-1';
-      expect(
-        promotionStatementOf({ appliedVoucherIds: [], kind: 'ASKED', notApplicable: [], outcome: 'PROVEN_NONE' }),
-      ).toStrictEqual({ kind: 'NO_APPLICABLE_OFFER' });
+      const empty = yield* cartSetFixture(unitPriceFixtureTenantId, occurrenceId, 'NONE');
+      expect(promotionStatementOf({ applicationSet: empty, kind: 'ASKED' })).toStrictEqual({
+        kind: 'NO_APPLICABLE_OFFER',
+      });
       const choices = yield* choicesOf({ cartVoucherId: voucherA, product: [{ occurrenceId, voucherId: voucherB }] });
+      const applied = yield* cartApplied(voucherA, occurrenceId);
+      expect(promotionStatementOf(applied, choices)).toBeUndefined();
+      const product = { layer: 'PRODUCT', occurrenceId, promotionRef, reason: 'ZERO_BENEFIT' } as const;
       expect(
         promotionStatementOf(
-          { appliedVoucherIds: [voucherA], kind: 'ASKED', notApplicable: [], outcome: 'APPLIED' },
-          choices,
-        ),
-      ).toBeUndefined();
-      expect(
-        promotionStatementOf(
-          {
-            appliedVoucherIds: [voucherA],
-            kind: 'ASKED',
-            notApplicable: [{ layer: 'PRODUCT', occurrenceId, reason: 'ZERO_BENEFIT' }],
-            outcome: 'APPLIED',
-          },
+          { ...applied, applicationSet: { ...applied.applicationSet, notApplicable: [product] } },
           choices,
         ),
       ).toStrictEqual({
         kind: 'APPLICATION_SET',
-        voucherOutcomes: [
-          { occurrenceId, outcome: 'ZERO_BENEFIT', slot: 'PRODUCT', voucherId: voucherB },
-          { outcome: 'APPLIED', slot: 'CART', voucherId: voucherA },
-        ],
+        voucherOutcomes: [{ occurrenceId, outcome: 'ZERO_BENEFIT', slot: 'PRODUCT', voucherId: voucherB }, cartOutcome],
       });
       expect(
         promotionStatementOf(
           {
-            appliedVoucherIds: [],
+            applicationSet: { ...empty, notApplicable: [{ ...product, reason: 'NO_POSITIVE_ELIGIBLE_BASIS' }] },
             kind: 'ASKED',
-            notApplicable: [{ layer: 'PRODUCT', occurrenceId, reason: 'NO_POSITIVE_ELIGIBLE_BASIS' }],
-            outcome: 'PROVEN_NONE',
           },
           yield* choicesOf({ product: [{ occurrenceId, voucherId: voucherB }] }),
         ),
@@ -791,7 +1104,7 @@ describe('Purchase-purpose Pricing binds what the owner verified (#898)', () => 
           Effect.gen(function* run() {
             const input = yield* requestFixture({ ...options, voucherChoices: choices });
             const observed: boolean[] = [];
-            const resolved = yield* resolvedFor(input, '19.99');
+            const resolved = yield* resolvedFor(input, '19.99', yield* cartApplied(voucherA));
             const answer = yield* issuePurchasePurposePricing(input, {
               ...makePorts(input, {
                 trustedScope: { principalId: customerPrincipalId, storefrontWorkload },
@@ -822,16 +1135,11 @@ describe('Purchase-purpose Pricing binds what the owner verified (#898)', () => 
     Effect.gen(function* unexplained() {
       const input = yield* requestFixture({ voucherChoices: { cartVoucherId: voucherA, product: [] } });
       const verify = verifiedFor(input);
-      const asked = (applied: readonly string[]) =>
-        resolvedFor(input, '19.99', {
-          appliedVoucherIds: applied,
-          kind: 'ASKED',
-          notApplicable: [],
-          outcome: 'APPLIED',
-        });
+      const asked = (voucherId: string) =>
+        cartApplied(voucherId).pipe(Effect.flatMap((promotion) => resolvedFor(input, '19.99', promotion)));
       const unexplainedAnswer = yield* issuePurchasePurposePricing(
         input,
-        makePorts(input, { evaluation: yield* asked([voucherB]), verify }).ports,
+        makePorts(input, { evaluation: yield* asked(voucherB), verify }).ports,
       );
       expect(unexplainedAnswer).toStrictEqual({
         candidateDigest,
@@ -843,19 +1151,19 @@ describe('Purchase-purpose Pricing binds what the owner verified (#898)', () => 
       const issued = yield* pricedOrDie(
         yield* issuePurchasePurposePricing(
           input,
-          makePorts(input, { evaluation: yield* asked([voucherA]), verify }).ports,
+          makePorts(input, { evaluation: yield* asked(voucherA), verify }).ports,
         ),
       );
       expect(issued.terms.promotion).toStrictEqual({
         kind: 'APPLICATION_SET',
-        voucherOutcomes: [{ outcome: 'APPLIED', slot: 'CART', voucherId: voucherA }],
+        voucherOutcomes: [cartOutcome],
       });
       // The same holds when the terms are verified.
       const verification = yield* verificationOf(input, issued.evidenceRef);
       expect(
         yield* verifyPurchasePurposePricing(
           verification,
-          makePorts(input, { evaluation: yield* asked([voucherB]), verify }).ports,
+          makePorts(input, { evaluation: yield* asked(voucherB), verify }).ports,
         ),
       ).toMatchObject({ reason: 'PROMOTION_UNVERIFIABLE', status: 'UNAVAILABLE' });
     }),
@@ -948,7 +1256,7 @@ describe('Purchase-purpose Pricing prices a signed-in customer only for the cust
     () =>
       Effect.gen(function* carried() {
         const input = yield* requestFixture({ profile: {}, voucherChoices: { cartVoucherId: voucherA, product: [] } });
-        const resolved = yield* resolvedFor(input, '19.99');
+        const resolved = yield* resolvedFor(input, '19.99', yield* cartApplied(voucherA));
         const observed: boolean[] = [];
         const made = makePorts(input, {
           trustedScope: { principalId: workloadPrincipalId },
@@ -1002,7 +1310,7 @@ describe('Purchase-purpose Pricing prices a signed-in customer only for the cust
   it.effect('asks the admission in verification too when the candidate holds a choice, and only then', () =>
     Effect.gen(function* verification() {
       const held = yield* requestFixture({ profile: {}, voucherChoices: { cartVoucherId: voucherA, product: [] } });
-      const evaluation = yield* resolvedFor(held, '19.99');
+      const evaluation = yield* resolvedFor(held, '19.99', yield* cartApplied(voucherA));
       const issued = yield* pricedOrDie(
         yield* issuePurchasePurposePricing(
           held,
@@ -1341,7 +1649,17 @@ describe('Purchase-purpose Pricing respects a valid Quotation it stores itself (
       });
       // A candidate that holds a Voucher choice is judged by its ordinary evaluation.
       const withVoucher = yield* quotedCandidate({ voucher: true });
-      const voucherAnswer = yield* issueWith(withVoucher.input, moved, [withVoucher.quotation]);
+      const held = withVoucher.input;
+      const voucherAnswer = yield* pricedOrDie(
+        yield* issuePurchasePurposePricing(
+          held,
+          makePorts(held, {
+            evaluation: yield* resolvedFor(held, moved, yield* cartApplied(voucherA, 'line-779')),
+            quotations: [withVoucher.quotation],
+            verify: verifiedFor(held),
+          }).ports,
+        ),
+      );
       expect(voucherAnswer.terms.authority).toStrictEqual({ kind: 'ORDINARY_CURRENT' });
     }),
   );
