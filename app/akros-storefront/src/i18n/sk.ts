@@ -151,7 +151,7 @@ export const sk: Dictionary = {
           "counterparty.approval_hierarchy.manage": "Správa schvaľovacej hierarchie",
           "counterparty.approval.decide": "Schválenie objednávky",
           "counterparty.approval.request.manage": "Správa žiadostí o schválenie",
-          "counterparty.cart.read": "Zobrazenie košíka",
+          "counterparty.cart.read": "Čítanie košíka",
           "counterparty.history.read_all": "História všetkých objednávok",
           "counterparty.history.read_own": "História vlastných objednávok",
           "counterparty.profile.read": "Čítanie profilu",

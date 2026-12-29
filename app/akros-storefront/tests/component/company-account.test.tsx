@@ -169,7 +169,10 @@ describe("company account UI", () => {
       />,
     );
     expect(screen.getByText("Aktivní")).toBeTruthy();
-    expect(screen.getByText("Zobrazení košíku")).toBeTruthy();
+    expect(screen.getByText("Čtení košíku")).toBeTruthy();
+    expect(
+      document.querySelector("#company-invitation-permission-counterparty.profile.read"),
+    ).not.toBeNull();
     expect(
       document.querySelector("#company-invitation-permission-counterparty.cart.read"),
     ).toBeNull();
