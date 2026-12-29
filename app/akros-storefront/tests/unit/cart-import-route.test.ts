@@ -1,6 +1,7 @@
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
+import { proxy } from "@/proxy";
 import { POST } from "@/app/api/ontos/cart/import/route";
 import { parseCartImportResolution } from "@/features/cart/cart-import-resolution";
 import { clearSharedReads } from "@/ontos/shared-read";
@@ -114,11 +115,39 @@ const decodeCatalogQuery = Schema.decodeUnknownSync(
 
 describe("POST /api/ontos/cart/import", () => {
   const searches: string[] = [];
+  const cookie = "commerce-portal.session_token=synthetic";
+  const subject = {
+    counterpartyId: crypto.randomUUID(),
+    permissions: ["counterparty.profile.read"],
+    profileId: crypto.randomUUID(),
+    state: "ACTIVE",
+  };
+  let approved = true;
+  const channels = {
+    ...activeMarketCatalog,
+    associations: [
+      ...activeMarketCatalog.associations,
+      ...activeMarketCatalog.associations.map((entry) => ({
+        ...entry,
+        channel: "B2B",
+        storefrontRef: { ...entry.storefrontRef, appId: "akros-b2b" },
+      })),
+    ],
+  };
   const owners = storefrontApiDouble(
-    () => Response.json({ state: "anonymous" }),
+    (call, request) => {
+      if (
+        call.path === "/me" &&
+        call.cookie === cookie &&
+        request.headers.get("ontos-channel") === "B2B"
+      ) {
+        return Response.json({ counterparties: approved ? [subject] : [] });
+      }
+      return Response.json({ state: "anonymous" });
+    },
     ownerDouble((owner) => {
       if (owner.owner === "commerce-market-catalog") {
-        return Response.json(activeMarketCatalog);
+        return Response.json(channels);
       }
       if (owner.owner === "merchandise" && owner.readName !== undefined) {
         const query = decodeCatalogQuery(owner.query).view.storefrontCatalog;
@@ -161,11 +190,13 @@ describe("POST /api/ontos/cart/import", () => {
   const request = (
     body: { rows: { code: string; quantity: number; row: number }[] },
     origin?: string,
+    signedIn = true,
   ) =>
     fetch(`${network.origin}/api/ontos/cart/import`, {
       body: JSON.stringify(body),
       headers: {
         "content-type": "application/json",
+        cookie: signedIn ? cookie : "",
         [MARKET_LOCALE_HEADER]: "cs",
         origin: origin ?? network.origin,
       },
@@ -174,6 +205,7 @@ describe("POST /api/ontos/cart/import", () => {
 
   beforeEach(async () => {
     clearSharedReads();
+    approved = true;
     searches.length = 0;
     network = await serveHttp(async (incoming) => {
       if (new URL(incoming.url).pathname === "/api/ontos/cart/import") {
@@ -183,7 +215,12 @@ describe("POST /api/ontos/cart/import", () => {
           method: incoming.method,
         });
         try {
-          return await context.run(() => POST(context.request));
+          return await context.run(async () => {
+            const admission = await proxy(context.request);
+            return admission.headers.get("x-middleware-next") === "1"
+              ? await POST(context.request)
+              : admission;
+          });
         } finally {
           await context.close();
         }
@@ -192,6 +229,9 @@ describe("POST /api/ontos/cart/import", () => {
     });
     rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
     stubStorefrontClient();
+    rstest.stubEnv("AKROS_B2B_CLIENT_ID", "business");
+    rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "test-only");
+    rstest.stubEnv("AKROS_B2B_HOSTS", new URL(network.origin).hostname);
   });
 
   afterEach(async () => {
@@ -200,6 +240,27 @@ describe("POST /api/ontos/cart/import", () => {
     } finally {
       rstest.unstubAllEnvs();
     }
+  });
+
+  it("rejects retail previews before reading the catalogue, even for signed-in shoppers", async () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
+    rstest.stubEnv("AKROS_B2B_HOSTS", "");
+    const body = { rows: [{ code: "SKU-A", quantity: 1, row: 1 }] };
+    await expect(request(body, undefined, false)).resolves.toHaveProperty("status", 404);
+    await expect(request(body)).resolves.toHaveProperty("status", 404);
+    expect(searches).toEqual([]);
+  });
+
+  it("checks company access again on each preview, even for the same file", async () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
+    const body = { rows: [{ code: "SKU-A", quantity: 1, row: 1 }] };
+    await expect(request(body, undefined, false)).resolves.toHaveProperty("status", 401);
+    expect(searches).toEqual([]);
+    await expect(request(body)).resolves.toHaveProperty("status", 200);
+    expect(searches).toEqual(["SKU-A"]);
+    approved = false;
+    await expect(request(body)).resolves.toHaveProperty("status", 403);
+    expect(searches).toEqual(["SKU-A"]);
   });
 
   it("combines AKROS imports before rounding up, reprices the whole line and allows empty shelves", async () => {
@@ -250,6 +311,7 @@ describe("POST /api/ontos/cart/import", () => {
 
   it("previews only stocked items for the stock-limited shop", async () => {
     rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
+    rstest.stubEnv("AKROS_B2B_HOSTS", "");
     const response = await request({
       rows: [
         { code: "sku-a", quantity: 95, row: 2 },
@@ -300,6 +362,7 @@ describe("POST /api/ontos/cart/import", () => {
 
   it("reports adjustments and keeps the stock limit for the stock-limited shop", async () => {
     rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
+    rstest.stubEnv("AKROS_B2B_HOSTS", "");
     const minimumResponse = await request({ rows: [{ code: "SKU-C", quantity: 5, row: 2 }] });
     const minimum = parseCartImportResolution(await minimumResponse.json());
     expect(minimum?.rows).toMatchObject([

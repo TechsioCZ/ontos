@@ -35,8 +35,14 @@ const downloadXlsx = async (
 export const CartFileActions = () => {
   const cs = useDictionary();
   const { locale } = useMoney();
-  const template = useMarket()?.brand === "akros" ? "akros" : cs.cart.file.header;
-  const { cart } = useCart();
+  const market = useMarket();
+  const { accountBacked, activeCartId, cart, ready } = useCart();
+  const akros = market?.brand === "akros";
+  // The B2B proxy checks company membership on the page and on each preview request.
+  if (!ready || !market?.brand || (akros && (market.business !== true || !accountBacked))) {
+    return null;
+  }
+  const template = akros ? "akros" : cs.cart.file.header;
   return (
     <div className="flex flex-wrap gap-(--dimension-8)" data-sf-cart-file-actions>
       {cart.lines.length > 0 && (
@@ -69,7 +75,7 @@ export const CartFileActions = () => {
           </Button>
         </>
       )}
-      <CartImportDialog />
+      <CartImportDialog akros={akros} key={activeCartId} />
     </div>
   );
 };

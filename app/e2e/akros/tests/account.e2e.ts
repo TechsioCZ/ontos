@@ -1,6 +1,7 @@
 import { launch } from '@e2e-dev/core';
-import { type Browser, web } from '@e2e-dev/web';
+import { web } from '@e2e-dev/web';
 
+import { withDraft } from '../lib/cart-draft.ts';
 import { CATALOG, CZ_MARKET } from '../lib/data.ts';
 import { required, shopUrl, STABLE_SHOP_URL } from '../lib/env.ts';
 import { expect, test } from '../lib/fixtures.ts';
@@ -30,72 +31,6 @@ test('an unknown customer is refused at sign-in', async ({ shop, me }) => {
   expect(refused.status, 'sign-in of an unknown customer').toBeGreaterThanOrEqual(400);
   expect(refused.body.outcome, 'no session for an unknown customer').not.toBe('SESSION_CREATED');
 });
-
-/** Only touch our own draft. The active choice is shared by all sessions of the test account. */
-async function withDraft(shop: Shop, browser: Browser, token: string, run: (name: string) => Promise<void>) {
-  const name = `AKROS-E2E-${token}`;
-  // Observe the actual snapshot used to hydrate the selector, not a second, possibly newer revision.
-  const [snapshot] = await Promise.all([
-    browser.waitForResponse({ method: 'GET', url: /\/api\/ontos\/carts$/u }, { timeout: 30_000 }),
-    shop.open('/cs/kosik'),
-  ]);
-  expect(snapshot.status, 'read the original account cart').toBe(200);
-  const { collection } = JSON.parse(await snapshot.text()) as { collection?: { activeCartId: string } };
-  const original = collection?.activeCartId ?? 'default';
-  const selector = browser.locator('body').getByRole('region', 'Vaše košíky');
-  await selector.waitFor({ timeout: 30_000 });
-  await selector.getByRole('button', 'Přidat košík').click();
-  const field = browser.locator('#new-cart-name');
-  await field.fill(name);
-  const saved = browser.waitForResponse({ method: 'POST', url: /\/api\/ontos\/carts$/u }, { timeout: 30_000 });
-  const failures: unknown[] = [];
-  try {
-    await field.press('Enter');
-    expect((await saved).status, 'create the test cart').toBe(200);
-    const active = await browser.evaluate(async (name: string) => {
-      const response = await fetch('/api/ontos/carts', { headers: { 'x-akros-market-locale': 'cs' } });
-      if (!response.ok) throw new Error(`Cannot verify the test cart: HTTP ${response.status}`);
-      const { collection } = await response.json();
-      return collection?.carts.some(
-        (cart: { id: string; name: string }) => cart.id === collection.activeCartId && cart.name === name,
-      );
-    }, name);
-    expect(active, 'only exercise the named draft after the server selected it').toBe(true);
-    await run(name);
-  } catch (error) {
-    failures.push(error);
-  }
-  try {
-    const removed = await browser.evaluate(
-      async ({ name, original }: { name: string; original: string }) => {
-        const headers = { 'content-type': 'application/json', 'x-akros-market-locale': 'cs' };
-        const current = await fetch('/api/ontos/carts', { headers });
-        if (!current.ok) return current.status;
-        const { collection, customerAccountId, marketId, revision } = await current.json();
-        const draft = collection.carts.find((entry: { name: string }) => entry.name === name);
-        if (!draft) throw new Error('The saved test cart is absent from the account');
-        collection.carts = collection.carts.filter((entry: { id: string }) => entry.id !== draft.id);
-        if (collection.activeCartId === draft.id) collection.activeCartId = original;
-        return (
-          await fetch('/api/ontos/carts', {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              command: { _tag: 'SaveCustomerCarts', collection, customerAccountId, marketId },
-              expectedRevision: revision,
-            }),
-          })
-        ).status;
-      },
-      { name, original },
-    );
-    expect(removed, 'remove only the test cart').toBe(200);
-  } catch (error) {
-    failures.push(error);
-  }
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) throw new AggregateError(failures, failures.map(String).join('\nCleanup: '));
-}
 
 async function createVerifiedSession(shop: Shop, options?: { transferGuestCart?: boolean }) {
   const signedIn = await shop.signIn(required('AKROS_CUSTOMER_EMAIL'), required('AKROS_CUSTOMER_PASSWORD'), options);

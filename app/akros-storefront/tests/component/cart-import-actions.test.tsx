@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import type { CartCollection } from "@/features/cart/cart-collection";
 import { CART_FILE_MAX_ROWS, parseCsv } from "@/features/cart/cart-file";
 import type { CartFileRow } from "@/features/cart/cart-file";
-import { CartImportDialog } from "@/features/cart/cart-import-dialog";
+import { CartFileActions } from "@/features/cart/cart-file-actions";
 import { prepareAkrosCartImport } from "@/features/cart/cart-import-resolution";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import { getLineNet } from "@/features/cart/cart-state";
@@ -90,7 +90,7 @@ const Probe = () => {
       >
         Edit
       </button>
-      <CartImportDialog />
+      <CartFileActions />
     </>
   );
 };
@@ -329,13 +329,18 @@ describe("AKROS active cart import", () => {
     },
   );
 
-  it("does not offer AKROS imports to guests or retail customers", async () => {
-    await showCart(true, false);
-    expect(screen.queryByRole("button", { name: /Importovat/u })).toBeNull();
-    cleanup();
-    await showCart(false, true);
-    expect(screen.queryByRole("button", { name: /Importovat/u })).toBeNull();
-  });
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+  ])(
+    "hides every AKROS file action for business=%s and accountBacked=%s",
+    async (business, accountBacked) => {
+      await showCart(business, accountBacked);
+      expect(screen.queryByRole("button", { name: /Importovat|Stáhnout košík/u })).toBeNull();
+      expect(document.querySelector("[data-sf-cart-file-actions]")).toBeNull();
+    },
+  );
 
   it("leaves the other storefront's file-only merge unchanged", async () => {
     await showCart(false, false, "sroubshop");

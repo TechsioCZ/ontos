@@ -65,6 +65,7 @@ const SUMMARY = '[aria-labelledby="checkout-summary-title"]';
 
 export class Shop {
   private customer = false;
+  private businessOrigin?: string;
 
   constructor(private readonly ctx: ShopCtx) {}
 
@@ -72,7 +73,11 @@ export class Shop {
 
   /** Opens a path and waits until React owns the page (the header search form carries data-sf-hydrated once it does). */
   async open(path: string): Promise<void> {
-    await this.ctx.app.open(path);
+    if (this.businessOrigin) {
+      await this.ctx.browser.goto(new URL(path, this.businessOrigin).href, { waitUntil: 'domcontentloaded' });
+    } else {
+      await this.ctx.app.open(path);
+    }
     await this.waitHydrated();
   }
 
@@ -527,6 +532,22 @@ export class Shop {
     ]);
     if (merged) expect(merged.status, 'the account acknowledged the guest cart').toBe(200);
     return { status: answer.status, body: JSON.parse(await answer.text()) as Record<string, unknown> };
+  }
+
+  /** The company host has its own admission page, not retail registration or enrollment. */
+  async signInCompany(origin: string, email: string, password: string): Promise<void> {
+    const { browser } = this.ctx;
+    await browser.goto(new URL(LABELS.login, origin).href, { waitUntil: 'domcontentloaded' });
+    expect(await browser.evaluate(() => location.origin)).toBe(new URL(origin).origin);
+    const login = 'form[action="/api/ontos/account"]';
+    await browser.locator(`${login} input[name="email"]`).fill(email);
+    await browser.locator(`${login} input[name="password"]`).fill(password);
+    await browser.locator(login).getByRole('button', 'Přihlásit se').click();
+    await browser.waitForURL(/\/cs\/?$/u, { timeout: 30_000 });
+    await this.waitHydrated();
+    this.businessOrigin = origin;
+    await this.open('/cs/muj-ucet');
+    await this.waitForReturningAccount();
   }
 
   /** Only for the enrolled fixture. Incomplete registrations belong on the enrollment page. */

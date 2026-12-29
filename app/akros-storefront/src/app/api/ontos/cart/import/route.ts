@@ -2,6 +2,8 @@ import { isStockQuantity } from "@app/merchandise-storefront-contracts/order-qua
 import { Option, Schema } from "effect";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
+import { getBrandId } from "@/brand/market-policy";
+import { channelFor } from "@/ontos/channel";
 import { CART_FILE_MAX_ROWS } from "@/features/cart/cart-file";
 import { resolveCartImport } from "@/ontos/cart-import";
 import {
@@ -41,6 +43,10 @@ export const POST = async (request: Request) => {
     guard(request, t);
     if (request.headers.get("origin") !== requestOrigin(request)) {
       throw new RequestError(403, t.server.request.foreignOrigin);
+    }
+    // The proxy admits only active company members on B2B. The public retail host has no import endpoint.
+    if (getBrandId() === "akros" && channelFor(request.headers.get("host") ?? "") !== "B2B") {
+      return new Response(null, { headers: noStore, status: 404 });
     }
     const input = Option.getOrUndefined(decodeImportRequest(await jsonBody(request, t, lifetime)));
     if (input === undefined) {

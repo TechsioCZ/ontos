@@ -4,10 +4,11 @@ import { fireEvent, render } from "@testing-library/react";
 import { createElement } from "react";
 import { CART_FILE_MAX_ROWS, decodeCartFile, parseCsv, toCsv } from "@/features/cart/cart-file";
 import { CartFileActions } from "@/features/cart/cart-file-actions";
-import { CartProvider } from "@/features/cart/cart-provider";
+import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import { readCartXlsx } from "@/features/cart/cart-xlsx";
 import { cs } from "@/i18n/cs";
 import { MarketProvider } from "@/ontos/market-context";
+import { browserAt, serveHttp } from "../support/http";
 import { testMarket } from "../support/market-fixture";
 
 // Read the browser's blob during the click, before the storefront revokes its object URL.
@@ -35,6 +36,16 @@ const download = async (button: HTMLElement) => {
   }
 };
 
+const Downloads = () => {
+  const { selectCart } = useCart();
+  return createElement(
+    "section",
+    null,
+    createElement(CartFileActions),
+    createElement("button", { onClick: () => selectCart("other"), type: "button" }, "Dílna"),
+  );
+};
+
 describe("active cart downloads", () => {
   const line = {
     dealerDiscount: { baseNetMinor: 900, bps: 2500 },
@@ -59,35 +70,61 @@ describe("active cart downloads", () => {
   it.each(["akros", "sroubshop"] as const)(
     "exports only the active %s cart in both formats",
     async (brand) => {
-      localStorage.setItem(
-        "akros-demo-cart-v3:other",
-        JSON.stringify({ lines: [{ ...line, sku: "C" }], version: 3 }),
-      );
-      localStorage.setItem(
-        "akros-demo-cart-v3:active",
-        JSON.stringify({
-          lines: [
-            line,
-            {
-              ...line,
-              ean: "0000000000017",
-              quantity: 500,
-              sku: "00Ž-B",
-              unit: "ks",
-              variantId: "b",
-            },
-          ],
-          version: 3,
-        }),
-      );
-      const cart = { children: createElement(CartFileActions), storageScope: "active" };
+      const active = {
+        lines: [
+          line,
+          {
+            ...line,
+            ean: "0000000000017",
+            quantity: 500,
+            sku: "00Ž-B",
+            unit: "ks",
+            variantId: "b",
+          },
+        ],
+        version: 3,
+      };
+      const other = { lines: [{ ...line, sku: "C", variantId: "c" }], version: 3 };
+      const business = brand === "akros";
+      const server = await serveHttp((request) => {
+        if (new URL(request.url).pathname !== "/api/ontos/carts") {
+          return new Response(null, { status: 404 });
+        }
+        if (request.method === "POST") {
+          return Response.json({ revision: 1 });
+        }
+        return Response.json({
+          collection: {
+            activeCartId: "active",
+            carts: [
+              { cart: active, id: "active", name: "Montáž" },
+              { cart: other, id: "other", name: "Dílna" },
+            ],
+          },
+          customerAccountId: "fixture",
+          marketId: testMarket.marketId,
+          revision: 0,
+        });
+      });
+      browserAt(server.origin);
+      if (!business) {
+        localStorage.setItem("akros-demo-cart-v3:other", JSON.stringify(other));
+        localStorage.setItem("akros-demo-cart-v3:active", JSON.stringify(active));
+      }
+      const cart = {
+        accountBacked: business,
+        children: createElement(Downloads),
+        storageScope: "active",
+      };
       const storefront = {
         children: createElement(CartProvider, cart),
-        market: { ...testMarket, brand, live: [] },
+        market: { ...testMarket, brand, business, live: [] },
       };
       const view = render(createElement(MarketProvider, storefront));
       try {
-        const csv = await download(view.getByRole("button", { name: cs.cart.file.exportCsv }));
+        const csv = await download(
+          await view.findByRole("button", { name: cs.cart.file.exportCsv }),
+        );
         const xlsx = await download(view.getByRole("button", { name: cs.cart.file.exportXlsx }));
         const rows =
           brand === "akros"
@@ -104,8 +141,27 @@ describe("active cart downloads", () => {
         expect(decodeCartFile(csv)).toBe(`${rows.map((row) => row.join(";")).join("\r\n")}\r\n`);
         const sheet = readCartXlsx(new Uint8Array(xlsx));
         expect(sheet.kind === "read" && sheet.records.map(({ cells }) => cells)).toEqual(rows);
+        if (business) {
+          fireEvent.click(view.getByRole("button", { name: "Dílna" }));
+          const otherCsv = await download(
+            view.getByRole("button", { name: cs.cart.file.exportCsv }),
+          );
+          const otherSheet = readCartXlsx(
+            new Uint8Array(
+              await download(view.getByRole("button", { name: cs.cart.file.exportXlsx })),
+            ),
+          );
+          expect(decodeCartFile(otherCsv)).toBe("kód;počet\r\nC;2\r\n");
+          expect(
+            otherSheet.kind === "read" && otherSheet.records.map(({ cells }) => cells),
+          ).toEqual([
+            ["kód", "počet"],
+            ["C", "2"],
+          ]);
+        }
       } finally {
         view.unmount();
+        await server.close();
       }
     },
   );

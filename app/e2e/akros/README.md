@@ -116,6 +116,7 @@ earlier results remain in `ledger.sqlite`. Joint approvals come last and are inv
 | `AKROS_URL`                                       | STABLE storefront         | AKROS storefront under test                                |
 | `AKROS_BLOOD_URL`                                 | required for `run:parity` | Distinct Blood AKROS storefront origin                     |
 | `AKROS_B2B_URL`                                   | required for `akros-next` | Host of the gated company storefront                       |
+| `AKROS_B2B_TEST_EMAIL`, `AKROS_B2B_TEST_PASSWORD` | B2B file checks only      | dedicated, enrolled and company-approved test buyer        |
 | `AKROS_STAFF_URL`                                 | STABLE back office        | OntOS back office of the same environment                  |
 | `AKROS_N1_URL`                                    | STABLE N1 storefront      | N1 storefront of the same environment                      |
 | `AKROS_STAFF_EMAIL`                               | `eshop@akros.demo`        | edits AKROS articles                                       |
@@ -151,8 +152,12 @@ these features. To run just these guest checks without credentials:
 
 ```sh
 AKROS_URL=https://ontos-akros.web-revolution.cz AKROS_STAFF_URL=https://ontos.web-revolution.cz \
-  npx e2e run tests/requirements.e2e.ts tests/files.e2e.ts tests/public.e2e.ts tests/vies.e2e.ts --target desktop
+  npx e2e run tests/requirements.e2e.ts tests/public.e2e.ts tests/vies.e2e.ts --target desktop
 ```
+
+For the guest file restriction alone, select `tests/files.e2e.ts --grep '^KOS-11 '`. The CSV/XLSX and unknown-code
+checks in that file use the B2B host and a separate approved synthetic test buyer. Run them serially only in an
+isolated acceptance environment: they create, verify and remove their own named draft, not the retail fixture's cart.
 
 Both targets run every test. The mobile target is a 390×844 viewport with an iPhone user agent (the web engine has no
 touch emulation): it checks the narrow layout, not touch.

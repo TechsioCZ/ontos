@@ -8,7 +8,7 @@ import { Dialog } from "@techsio/ui-kit/molecules/dialog";
 import { toaster } from "@techsio/ui-kit/molecules/toast";
 import type { Dictionary } from "@/i18n";
 import type { CartImportStatus } from "@/ontos/cart-import";
-import { useDictionary, useMarket, useMoney } from "@/ontos/market-context";
+import { useDictionary, useMoney } from "@/ontos/market-context";
 import {
   CART_FILE_MAX_ROWS,
   XLSX_MAX_ROWS,
@@ -174,7 +174,7 @@ const reviewImport = (
   return { canApply, proposed, valid };
 };
 
-const ImportDialog = ({ akros }: { akros: boolean }) => {
+export const CartImportDialog = ({ akros }: { akros: boolean }) => {
   const cs = useDictionary();
   const copy = cs.cart.file;
   const { activeCartId, cart, carts, dispatch, ready } = useCart();
@@ -413,15 +413,4 @@ const ImportDialog = ({ akros }: { akros: boolean }) => {
       </Dialog>
     </>
   );
-};
-
-export const CartImportDialog = () => {
-  const market = useMarket();
-  const { accountBacked, activeCartId } = useCart();
-  const akros = market?.brand === "akros";
-  // The B2B proxy admits the page and each request. Never offer these actions on a retail or guest cart.
-  if (akros && (market.business !== true || !accountBacked)) {
-    return null;
-  }
-  return <ImportDialog akros={akros} key={activeCartId} />;
 };
