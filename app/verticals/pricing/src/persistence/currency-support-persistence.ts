@@ -144,12 +144,10 @@ const ReadCurrentPayloadSchema = Schema.Struct({
   supportId: PricingCurrencySupportRootIdSchema,
 }).check(
   Schema.makeFilter((value) => {
-    if (
-      !(
-        (value.evaluationMode === 'CURRENT_WITH_REVALIDATION' && value.revalidatedAt !== undefined) ||
-        (value.evaluationMode === 'HISTORICAL_AS_OF' && value.revalidatedAt === undefined)
-      )
-    ) {
+    if (!(
+      (value.evaluationMode === 'CURRENT_WITH_REVALIDATION' && value.revalidatedAt !== undefined) ||
+      (value.evaluationMode === 'HISTORICAL_AS_OF' && value.revalidatedAt === undefined)
+    )) {
       return 'Currency Support read evidence does not match its evaluation mode';
     }
     return storedRevisionSummaryMatches(value.current, value.schedule.current) &&

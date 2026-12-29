@@ -4,6 +4,7 @@ import { connect } from 'node:net';
 import path from 'node:path';
 
 import { NodeHttpServer, NodeServices, NodeSocket, NodeSocketServer } from '@effect/platform-node';
+import { getGlobalDispatcher, setGlobalDispatcher } from '@effect/platform-node/Undici';
 import {
   Clock,
   Console,
@@ -46,7 +47,9 @@ import {
   takeoverClosesAt,
 } from '../zerops/supersede-drain.mts';
 import type { DrainPeer, SupersedeDrain } from '../zerops/supersede-drain.mts';
-import { PROCESS_PORT_STRIDE, balanceProcesses } from '../zerops/http-processes.mts';
+import { routingUnitCalls } from '../zerops/unit-call-routing.mts';
+import { SHELL_PORT } from '../zerops/hosted-units.mts';
+import { PROCESS_PORT_STRIDE, balanceProcesses, processPort } from '../zerops/http-processes.mts';
 
 /** The unit port whose first process listens on `port`: the host relays to that process (`processPort`). */
 const unitServedOn = (port: number): number => port - PROCESS_PORT_STRIDE;
@@ -483,6 +486,50 @@ it.effect('discovery spans a probe plus DNS TTL, then remains recoverable even a
       yield* TestClock.adjust('500 millis');
       expect(yield* Fiber.join(waiting)).toEqual(delay === 15 ? [peer] : []);
       expect(yield* drain.refresh).toEqual([peer]);
+    }
+  }),
+);
+
+it.live('the public host relays browser telemetry POSTs intact to the Shell', () =>
+  Effect.gen(function* telemetryRelay() {
+    const scope = yield* Effect.scope;
+    const shellPort = yield* serveOn(
+      Effect.gen(function* echo() {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        return HttpServerResponse.text(`${request.method} ${request.url} ${yield* request.text}`, {
+          headers: {
+            'x-browser-origin': request.headers['origin'] ?? '',
+            'x-session': request.headers['cookie'] ?? '',
+          },
+          status: 201,
+        });
+      }),
+      scope,
+    );
+    // Route just the selected Shell process to our ephemeral listener, leaving all other origins alone.
+    const previous = getGlobalDispatcher();
+    const redirect = routingUnitCalls((port) => (port === processPort(SHELL_PORT, 0) ? shellPort : port));
+    yield* Effect.acquireRelease(
+      Effect.sync(() => setGlobalDispatcher(previous.compose(redirect))),
+      () => Effect.sync(() => setGlobalDispatcher(previous)),
+    );
+    const host = hostApplication(
+      new Map(),
+      yield* Ref.make(true),
+      Effect.succeed(Option.none<string>()),
+      makeHostRefusalLog(),
+      makeSupersedeDrain(),
+      oneProcessEach(),
+    );
+    const port = yield* serveOn(host, scope);
+    const headers = { cookie: 'session=example', host: 'stage.test', origin: 'https://stage.test' };
+    for (const suffix of ['enabled', 'v1/logs', 'v1/metrics', 'v1/traces']) {
+      const pathname = `/shell-super-app-api/telemetry/${suffix}`;
+      const answer = yield* send(port, pathname, { body: Buffer.from('{}'), headers, method: 'POST' });
+      expect(answer.status, pathname).toBe(201);
+      expect(answer.headers['x-browser-origin']).toBe(headers.origin);
+      expect(answer.headers['x-session']).toBe(headers.cookie);
+      expect(answer.body).toBe(`POST ${pathname} {}`);
     }
   }),
 );

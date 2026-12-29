@@ -81,7 +81,7 @@ export const NotificationPreferenceSchema = Schema.Struct({
   /** Also send notifications by e-mail (real SMTP via the demo e-mail dispatcher once a provider is configured). */
   emailOptIn: Schema.Boolean,
   /** Optional categories also e-mailed (ASSIGNED and OVERDUE are always e-mailed). Missing = every optional one. */
-  emailCategories: Schema.optionalKey(Schema.Array(NotificationCategorySchema)),
+  emailCategories: NotificationCategorySchema.pipe(Schema.Array, Schema.optionalKey),
   /** When e-mail was switched on; only notifications created afterwards are e-mailed. */
   emailSince: Schema.optionalKey(Schema.DateTimeUtcFromString),
   updatedAt: Schema.DateTimeUtcFromString,
@@ -90,9 +90,9 @@ export type NotificationPreference = typeof NotificationPreferenceSchema.Type;
 
 export const AgendaStateSchema = Schema.Struct({
   events: Schema.Array(CalendarEventSchema),
-  exports: Schema.optionalKey(Schema.Array(ExportRecordSchema)),
-  notifications: Schema.optionalKey(Schema.Array(NotificationSchema)),
-  preferences: Schema.optionalKey(Schema.Array(NotificationPreferenceSchema)),
+  exports: ExportRecordSchema.pipe(Schema.Array, Schema.optionalKey),
+  notifications: NotificationSchema.pipe(Schema.Array, Schema.optionalKey),
+  preferences: NotificationPreferenceSchema.pipe(Schema.Array, Schema.optionalKey),
 });
 export type AgendaState = typeof AgendaStateSchema.Type;
 export type AgendaStateEncoded = typeof AgendaStateSchema.Encoded;

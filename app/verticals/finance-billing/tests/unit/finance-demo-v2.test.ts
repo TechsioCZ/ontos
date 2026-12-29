@@ -483,7 +483,7 @@ describe('Finance wire compatibility', () => {
       const state: FinanceState = { ...empty, invoices: [invoice('wire-invoice')] };
       const encoded = yield* Schema.encodeEffect(FinanceStateSchema)(state);
       const json = yield* Schema.encodeEffect(Schema.fromJsonString(FinanceStateSchema))(state);
-      const wire = yield* Schema.decodeEffect(Schema.fromJsonString(Schema.toEncoded(FinanceStateSchema)))(json);
+      const wire = yield* Schema.decodeEffect(FinanceStateSchema.pipe(Schema.toEncoded, Schema.fromJsonString))(json);
       expect(wire).toEqual(encoded);
       expect(wire.invoices[0]?.createdAt).toBe('2026-10-20T08:00:00.000Z');
       expect(wire.invoices[0]?.issueDate).toBe('2026-10-01');

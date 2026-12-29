@@ -67,6 +67,8 @@ import {
 } from '../../src/persistence/variant-axis-persistence.ts';
 import { variantPersistenceForScope } from '../../src/persistence/variant-persistence.ts';
 
+import type { HistoricalSelectionReference } from '@app/catalog-selection-contracts/catalog-historical-selection';
+import { catalogHistoricalSelectionForScope } from '../../src/persistence/catalog-historical-selection.ts';
 import { packagePersistenceForScope } from '../../src/persistence/package-persistence.ts';
 import { packageContentBasisForTransaction } from '../../src/persistence/package-content-basis.ts';
 import { packageActivationPersistenceForScope } from '../../src/persistence/package-activation-persistence.ts';
@@ -723,6 +725,10 @@ export const makeRetiredSiblingFixture = Effect.fn('RetiredSibling.makeFixture')
         catalogSelectionEvidenceForScope(transaction, scope).assess({ purpose: 'PRICING', selection }),
       )
       .pipe(Effect.provideContext(fixtureContext));
+  const nativeHistorical = (reference: HistoricalSelectionReference) =>
+    fixture
+      .prepareOwner((transaction, scope) => catalogHistoricalSelectionForScope(transaction, scope).resolve(reference))
+      .pipe(Effect.provideContext(fixtureContext));
   const initial = yield* nativeRead();
   yield* demand(
     'status' in initial.evidence && initial.evidence.status === 'VALID',
@@ -896,6 +902,7 @@ export const makeRetiredSiblingFixture = Effect.fn('RetiredSibling.makeFixture')
     deniedAccess,
     fixture,
     nativeFetch,
+    nativeHistorical,
     nativeRead,
     noDirectProduct,
     observeHistory,

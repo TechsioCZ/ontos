@@ -1,4 +1,8 @@
 {
+  "commerce.cart.execute-privacy-measure": {
+    "payloadSchemaSha256": "ddf4dcf6d73a3bf7d4c5646370eab4c8a252a89c306dc460953d895e196e8137",
+    "topic": "privacy.measure.dispatched"
+  },
   "commerce.channel-publication.build-revision": {
     "payloadSchemaSha256": "d9c7516ad92beec85a9ddc1f2057942971378e507cee8d80834f0bd56b3bb235",
     "topic": "commerce.channel-publication.refresh-admitted.v1"

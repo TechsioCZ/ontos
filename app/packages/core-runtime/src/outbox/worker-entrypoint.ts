@@ -54,6 +54,7 @@ export { OperationContextUnavailable } from '../operations/operation-context-una
 // demo divergence) need the same guard module the worker's ActionRuntime marks with.
 export { declaredEvidenceCallInsideTransaction } from '../db/transaction-io-guard.ts';
 export type { DeclaredEvidenceCall } from '../db/transaction-io-guard.ts';
+export { OperationContextDenied } from '../operations/operation-context-denied.ts';
 export { defineVerticalRuntimeRegistration } from '../modules/runtime-registration.ts';
 export {
   ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,

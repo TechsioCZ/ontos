@@ -51,11 +51,15 @@ import { financeStates } from '../../verticals/finance-billing/src/database/sche
 import { MerchandiseCommandPayloadSchema } from '../../verticals/merchandise/shared/actions/apply-command.ts';
 import { RecordsResponseSchema } from '../../verticals/merchandise/shared/apis/records.ts';
 import type { RecordsRequestEncoded } from '../../verticals/merchandise/shared/apis/records.ts';
-import { grossUnitPriceMinor } from '../../verticals/merchandise/shared/domain/merchandise-model.ts';
 import { recordsRead } from '../../verticals/merchandise/src/api/records.read.ts';
 import { merchandiseRelations } from '../../verticals/merchandise/src/database/schema.ts';
 import { persistenceService } from '../../verticals/merchandise/src/services/persistence.service.ts';
 import { merchandiseRegistration } from '../../verticals/merchandise/vertical.registration.ts';
+
+// Calculate the expected gross independently of the serving implementation. Before classifications,
+// unit VAT was rounded half-up to a whole minor unit, even for the held 10% rate.
+const expectedGrossMinor = (netMinor: number, vatRate: number) =>
+  netMinor + Math.floor((netMinor * vatRate + 50) / 100);
 
 const FixtureSchema = Schema.Struct({
   after: Schema.Record(Schema.String, Schema.Json),
@@ -504,7 +508,7 @@ it.live('the old release keeps reading and writing whole while the new release m
       finalRates.set(id, rate);
       yield* apply({ _tag: 'RecordStockMovement', delta: 10, productId: id, reason: 'RECEIPT' });
       yield* apply({ _tag: 'ChangePrice', id, priceMinor: 1100 + day });
-      priced.set(id, { gross: grossUnitPriceMinor(1100 + day, rate), net: 1100 + day });
+      priced.set(id, { gross: expectedGrossMinor(1100 + day, rate), net: 1100 + day });
       // Now and then a rate moves both ways: a 10 % product to 21 % (its hold ends), a 21 % product to 10 % (held).
       const moving = [...finalRates].find(([, held]) => held === (day % 2 === 0 ? 10 : 21));
       if (day % 4 === 3 && moving !== undefined) {
@@ -576,9 +580,9 @@ it.live('the old release keeps reading and writing whole while the new release m
         },
         orderId,
         products: [
-          { gross: grossUnitPriceMinor(2000, 21), id: standardId, net: 2000, vatRate: 21 },
-          { gross: grossUnitPriceMinor(30_000, 10), id: heldId, net: 30_000, vatRate: 10 },
-          { gross: grossUnitPriceMinor(70, 21), id: 'p2', net: 70, vatRate: 21 },
+          { gross: expectedGrossMinor(2000, 21), id: standardId, net: 2000, vatRate: 21 },
+          { gross: expectedGrossMinor(30_000, 10), id: heldId, net: 30_000, vatRate: 10 },
+          { gross: expectedGrossMinor(70, 21), id: 'p2', net: 70, vatRate: 21 },
           { id: 'p3', vatRate: 12 },
         ],
         tenantId,

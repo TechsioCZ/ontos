@@ -3,11 +3,11 @@ import { CustomerConfigurationIdSchema } from '@app/inventory/launch-scope';
 import { Config, Effect, Option, Schema } from 'effect';
 
 const TenantIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('TenantId'));
-const customerConfigurations = Config.schema(
-  Schema.fromJsonString(
-    Schema.Array(Schema.Struct({ customerConfigurationId: CustomerConfigurationIdSchema, tenantId: TenantIdSchema })),
-  ),
-  'ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS',
+const customerConfigurations = Schema.Struct({
+  customerConfigurationId: CustomerConfigurationIdSchema,
+  tenantId: TenantIdSchema,
+}).pipe(Schema.Array, Schema.fromJsonString, (input) =>
+  Config.schema(input, 'ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS'),
 );
 
 /** Exactly one Customer Configuration per Tenant; none or two is no configuration, never a guess. */

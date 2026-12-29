@@ -39,8 +39,8 @@ export type LocalizedNames = typeof LocalizedNamesSchema.Type;
  * no other record is given one of them while it is here.
  */
 export const FormerSlugsSchema = Schema.Struct({
-  en: Schema.optionalKey(Schema.Array(LocalizedSlugSchema)),
-  sk: Schema.optionalKey(Schema.Array(LocalizedSlugSchema)),
+  en: LocalizedSlugSchema.pipe(Schema.Array, Schema.optionalKey),
+  sk: LocalizedSlugSchema.pipe(Schema.Array, Schema.optionalKey),
 });
 export type FormerSlugs = typeof FormerSlugsSchema.Type;
 

@@ -206,7 +206,7 @@ export const prepareReactivationServices = Effect.fn('ReactivateCustomerProfile.
             return write;
           }
           return withPreparedCounterpartyRoleCurrent(observation.role, write).pipe(
-            Effect.catchTag('ProfilePersistenceDependencyFailure', (cause) => Effect.fail(indeterminate(cause))),
+            Effect.catchTag('ProfilePersistenceDependencyFailure', (cause) => cause.pipe(indeterminate, Effect.fail)),
           );
         },
       } satisfies ReactivateCustomerProfileServices;

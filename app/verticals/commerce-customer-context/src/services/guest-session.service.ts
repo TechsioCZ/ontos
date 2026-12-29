@@ -5,6 +5,7 @@
  */
 import { Config, DateTime, Duration, Effect, Option, Schema } from 'effect';
 
+import { GuestSessionRefSchema, guestSessionIdOf } from '../../shared/domain/guest-session.ts';
 import type { GuestSessionRecord } from '../persistence/guest-session-persistence.ts';
 
 class GuestSessionLifetimeInvalid extends Schema.TaggedError<GuestSessionLifetimeInvalid>()(
@@ -31,3 +32,43 @@ export const currentGuestSession = <Failure>(read: Effect.Effect<Option.Option<G
       record.pipe(Option.filter((found) => isCurrentGuestSession(found, DateTime.toEpochMillis(now)))),
     ),
   );
+
+export type GuestContinuityVerification =
+  | { readonly outcome: 'NONE_PRESENTED' }
+  | { readonly outcome: 'NOT_CURRENT' }
+  | {
+      readonly guestSessionId: string;
+      readonly outcome: 'CURRENT';
+      readonly record: GuestSessionRecord;
+    };
+
+/**
+ * Verifies a presented Guest session reference against the owner's record for exactly this Storefront. A reference
+ * that is malformed, unknown, expired, revoked or recorded for another Storefront is `NOT_CURRENT`; an unreadable
+ * record is the reader's failure and never a `NOT_CURRENT` answer, so an unavailable owner issues nothing new.
+ */
+export const verifyPresentedGuestSession = <Failure>(input: {
+  readonly presentedGuestSessionRef: string | undefined;
+  readonly read: (query: {
+    readonly guestSessionId: string;
+    readonly storefrontAppId: string;
+  }) => Effect.Effect<Option.Option<GuestSessionRecord>, Failure>;
+  readonly storefrontAppId: string;
+}): Effect.Effect<GuestContinuityVerification, Failure> => {
+  const { presentedGuestSessionRef, read, storefrontAppId } = input;
+  if (presentedGuestSessionRef === undefined) {
+    return Effect.succeed({ outcome: 'NONE_PRESENTED' });
+  }
+  if (!Schema.is(GuestSessionRefSchema)(presentedGuestSessionRef)) {
+    return Effect.succeed({ outcome: 'NOT_CURRENT' });
+  }
+  const guestSessionId = guestSessionIdOf(presentedGuestSessionRef);
+  return currentGuestSession(read({ guestSessionId, storefrontAppId })).pipe(
+    Effect.map(
+      Option.match({
+        onNone: (): GuestContinuityVerification => ({ outcome: 'NOT_CURRENT' }),
+        onSome: (record): GuestContinuityVerification => ({ guestSessionId, outcome: 'CURRENT', record }),
+      }),
+    ),
+  );
+};

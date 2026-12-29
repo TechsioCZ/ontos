@@ -1,3 +1,4 @@
+import { asStorefrontClientCaller } from '../support/storefront-client-scope.ts';
 import { expect, it } from 'effect-rstest';
 import { Effect, Schema } from 'effect';
 import { getReadOwnerFactsResolver } from '../../../../packages/core-runtime/src/reads/definition.ts';
@@ -643,6 +644,32 @@ it('declares one scope-wide capability and names the subject record for the owne
       scope,
     ),
   ).toEqual({ counterpartyId: counterpartyRef.resourceId, storefrontId: scope.trustedStorefrontId });
+});
+
+it('publishes no owner record of a person for the storefront client on a candidate, and keeps it for any other caller', () => {
+  const ownerFacts = getReadOwnerFactsResolver(purchaseCurrencyResolutionRead);
+  const { request } = baseResolution();
+  const person = {
+    authMethod: 'session' as const,
+    correlationId: 'purchase-currency-storefront-client',
+    legalEntityId: sellingLegalEntityId,
+    principalId: supportRootId,
+    tenantId,
+    trustedStorefrontId: purchasingContext.storefrontId,
+  };
+  const client = asStorefrontClientCaller(person);
+  const bound = { ...request, purchasingContext: { ...request.purchasingContext, candidateDigest: 'e'.repeat(64) } };
+  const retail = { ...bound, subject: retailSubject };
+  expect(ownerFacts?.(retail, client)).toEqual({});
+  expect(ownerFacts?.(retail, person)).toEqual({
+    retailPermission: 'retail.profile.read',
+    retailProfileId: profileRef.resourceId,
+  });
+  // Without a candidate there is no context to stand for the holder: the owner rule keeps its record.
+  expect(ownerFacts?.({ ...request, subject: retailSubject }, client)).toEqual({
+    retailPermission: 'retail.profile.read',
+    retailProfileId: profileRef.resourceId,
+  });
 });
 
 it.effect('loads Current policy and pricing for the observed tenant and time', () =>

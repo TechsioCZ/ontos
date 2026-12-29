@@ -72,6 +72,52 @@ const verification = Effect.gen(function* verifyAvailabilityDatabase() {
   if (gateway?.valid !== true) {
     return yield* failure('Gateway assertion redemption shape, replay identity, expiry index or privileges mismatch');
   }
+  const [evidence] = yield* client
+    .unsafe<{ readonly valid: boolean }>(`select (
+  (select count(*) = 1 from pg_catalog.pg_class relation join pg_catalog.pg_namespace ns on ns.oid=relation.relnamespace
+    where ns.nspname='availability' and relation.relname='cart_evidence_bindings' and relation.relkind='r'
+      and relation.relrowsecurity and relation.relforcerowsecurity)
+  and (select count(*) = 4 from pg_catalog.pg_policies
+    where schemaname='availability' and tablename='cart_evidence_bindings' and roles = '{ontos_runtime}')
+  and (select count(*) = 1 from pg_catalog.pg_trigger trigger join pg_catalog.pg_class t on t.oid=trigger.tgrelid
+    join pg_catalog.pg_namespace ns on ns.oid=t.relnamespace
+    where ns.nspname='availability' and t.relname='cart_evidence_bindings' and not trigger.tgisinternal
+      and trigger.tgname='cart_evidence_bindings_append_only' and trigger.tgenabled='O')
+  and has_table_privilege('ontos_runtime','availability.cart_evidence_bindings','SELECT')
+  and has_table_privilege('ontos_runtime','availability.cart_evidence_bindings','INSERT')
+  and not has_table_privilege('ontos_runtime','availability.cart_evidence_bindings','UPDATE')
+  and not has_table_privilege('ontos_runtime','availability.cart_evidence_bindings','DELETE')
+  and not has_table_privilege('ontos_runtime','availability.cart_evidence_bindings','TRUNCATE')
+  and not exists(select 1 from pg_catalog.pg_class t join pg_catalog.pg_namespace ns on ns.oid=t.relnamespace,
+    lateral pg_catalog.aclexplode(coalesce(t.relacl,pg_catalog.acldefault('r',t.relowner))) acl
+    where ns.nspname='availability' and t.relname='cart_evidence_bindings' and acl.grantee=0)
+) as valid`)
+    .pipe(Effect.mapError(() => failure('Unable to inspect Availability cart evidence binding infrastructure')));
+  if (evidence?.valid !== true) {
+    return yield* failure('Cart evidence binding row security, append-only trigger or privileges mismatch');
+  }
+  const [admissions] = yield* client
+    .unsafe<{ readonly valid: boolean }>(`select (
+  (select count(*) = 1 from pg_catalog.pg_class relation join pg_catalog.pg_namespace ns on ns.oid=relation.relnamespace
+    where ns.nspname='availability' and relation.relname='purchase_admissions' and relation.relkind='r'
+      and relation.relrowsecurity and relation.relforcerowsecurity)
+  and (select count(*) = 4 from pg_catalog.pg_policies
+    where schemaname='availability' and tablename='purchase_admissions' and roles = '{ontos_runtime}')
+  and has_table_privilege('ontos_runtime','availability.purchase_admissions','SELECT')
+  and has_table_privilege('ontos_runtime','availability.purchase_admissions','INSERT')
+  and has_column_privilege('ontos_runtime','availability.purchase_admissions','expires_at','UPDATE')
+  and not has_column_privilege('ontos_runtime','availability.purchase_admissions','principal_id','UPDATE')
+  and not has_column_privilege('ontos_runtime','availability.purchase_admissions','candidate_digest','UPDATE')
+  and not has_table_privilege('ontos_runtime','availability.purchase_admissions','DELETE')
+  and not has_table_privilege('ontos_runtime','availability.purchase_admissions','TRUNCATE')
+  and not exists(select 1 from pg_catalog.pg_class t join pg_catalog.pg_namespace ns on ns.oid=t.relnamespace,
+    lateral pg_catalog.aclexplode(coalesce(t.relacl,pg_catalog.acldefault('r',t.relowner))) acl
+    where ns.nspname='availability' and t.relname='purchase_admissions' and acl.grantee=0)
+) as valid`)
+    .pipe(Effect.mapError(() => failure('Unable to inspect Availability purchase admission infrastructure')));
+  if (admissions?.valid !== true) {
+    return yield* failure('Purchase admission row security or privileges mismatch');
+  }
   return yield* Console.log('Availability database schema verified');
 });
 

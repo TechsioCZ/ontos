@@ -48,7 +48,7 @@ const OwnerPermissionContractSchema = Schema.Struct({
   targetResourceType: ownerPermissionIdentifier,
 });
 const OwnerPermissionTargetMetadataSchema = Schema.Struct({
-  alternativeObjectIds: Schema.optionalKey(Schema.Array(OwnerPermissionObjectIdSchema)),
+  alternativeObjectIds: OwnerPermissionObjectIdSchema.pipe(Schema.Array, Schema.optionalKey),
   contract: OwnerPermissionContractSchema,
   definition: BusinessPermissionDescriptorSchema,
   key: ownerPermissionIdentifier,

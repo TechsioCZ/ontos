@@ -1,5 +1,4 @@
 import type { OperationalScope } from '@app/core-runtime';
-import { executeCustomerPriceGroupResolutionWithAuthorization } from '@app/commerce-customer-context/api/customer-price-group-resolution/client';
 import {
   PriceGroupAssignmentResolutionRequestSchema,
   PriceGroupAssignmentResolutionResponseSchema,
@@ -8,36 +7,25 @@ import type {
   PriceGroupAssignmentResolutionRequest,
   PriceGroupAssignmentResolutionResponse,
 } from '@app/pricing-contracts/domain/price-group-interpretation';
-import { Deferred, Effect, Redacted, Schema } from 'effect';
+import type { Redacted } from 'effect';
+import { Deferred, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { PriceGroupInterpretationDependencyFailure } from '../services/price-group-interpretation.service.ts';
 import type { CommercePriceGroupResolutionPort } from '../services/price-group-interpretation.service.ts';
+import { executePriceGroupResolution } from './purchase-price-group-resolution.ts';
+import type { PriceGroupClientFailure } from './purchase-price-group-resolution.ts';
 import { acquireOwnerGatewayConnection } from './owner-gateway-connection.ts';
 import type { OwnerGatewayConnectionAcquire } from './owner-gateway-connection.ts';
 
-type CommerceResolutionClientEffect = ReturnType<typeof executeCustomerPriceGroupResolutionWithAuthorization>;
-type CommerceResolutionClientFailure =
-  CommerceResolutionClientEffect extends Effect.Effect<unknown, infer Failure, unknown> ? Failure : never;
 type CommerceResolutionExecutor = (
   payload: PriceGroupAssignmentResolutionRequest,
   credential: Redacted.Redacted,
   requestCorrelation: string,
   options: { readonly baseUrl: URL; readonly compositionRevision: string },
-) => Effect.Effect<unknown, CommerceResolutionClientFailure>;
+) => Effect.Effect<unknown, PriceGroupClientFailure>;
 
-export const executeAuthorizedCommerceResolution: CommerceResolutionExecutor = (
-  payload,
-  credential,
-  requestCorrelation,
-  options,
-) =>
-  executeCustomerPriceGroupResolutionWithAuthorization(
-    payload,
-    Redacted.value(credential),
-    requestCorrelation,
-    options,
-  );
+export const executeAuthorizedCommerceResolution: CommerceResolutionExecutor = executePriceGroupResolution;
 
 const failure = (
   kind: 'UNAVAILABLE' | 'UNVERIFIABLE',

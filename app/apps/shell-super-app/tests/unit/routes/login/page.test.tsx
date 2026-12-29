@@ -232,27 +232,17 @@ it.effect('the back link resolves Czech from the same canonical target', () =>
   }),
 );
 
-/**
- * Spies on the browser runtime the page hands its navigation home to; `navigation` resolves with
- * that run as soon as the page starts it, once the sign-in the form submitted has been answered.
- */
+/** Follow the page's actual runtime result, including any unexpected rejection. */
 const observePageRuns = () => {
-  const started = Promise.withResolvers<Promise<unknown>>();
+  const navigation = Promise.withResolvers<unknown>();
   const run = browserRuntime.runPromise.bind(browserRuntime);
   const runs = rstest.spyOn(browserRuntime, 'runPromise').mockImplementation((effect, options) => {
     const running = run(effect, options);
-    started.resolve(running);
+    navigation.resolve(running);
     return running;
   });
-  return { navigation: started.promise, runs };
+  return { navigation: Effect.promise(() => navigation.promise), runs };
 };
-
-/** The sign-in the form submitted, answered, and the navigation home the page started, settled. */
-const signInSettled = (navigation: Promise<Promise<unknown>>) =>
-  Effect.promise(() => navigation).pipe(
-    Effect.flatMap((running) => Effect.promise(() => Promise.allSettled([running]))),
-    Effect.andThen(networkIdle),
-  );
 
 /**
  * Renders the login route and submits the given values. The page's own Effects are observed, so a
@@ -394,7 +384,7 @@ it.effect.each(validationCases)(
         // Only a complete submission reaches the authentication client.
         yield* answered.open;
         if (valid) {
-          yield* signInSettled(navigation);
+          yield* navigation;
         }
         expect(bff.requests).toHaveLength(valid ? 1 : 0);
       }).pipe(Effect.provide(bff.browser));
@@ -414,7 +404,7 @@ it.effect('clears stale errors after both fields are corrected', () =>
       expect(getLogin().getAttribute('aria-invalid')).toBeNull();
       expect(getPassword().getAttribute('aria-invalid')).toBeNull();
       yield* answered.open;
-      yield* signInSettled(navigation);
+      yield* navigation;
       expect(bff.requests.map((received) => received.endpoint)).toEqual(['signIn']);
     }).pipe(Effect.provide(bff.browser));
   }),
@@ -440,7 +430,7 @@ it.effect('submits valid values through the Shell authentication client and navi
     const invalidations = rstest.spyOn(router, 'invalidate');
     const navigations = rstest.spyOn(router, 'navigate');
     const { navigation, runs } = yield* submitLogin('admin', 'secret', router);
-    yield* signInSettled(navigation);
+    yield* navigation;
 
     expect(runs).toHaveBeenCalledTimes(1);
     expect(bff.requests).toHaveLength(1);
@@ -470,7 +460,7 @@ it.effect('says the app is opening while the next page loads after a successful 
     expect(submit.hasAttribute('disabled')).toBe(true);
 
     pageLoad.resolve(null);
-    yield* signInSettled(navigation);
+    yield* navigation;
     yield* Effect.promise(() => waitFor(() => expect(getSubmit().hasAttribute('disabled')).toBe(false)));
   }).pipe(Effect.provide(bff.browser));
 });
@@ -509,7 +499,7 @@ it.effect('returns to the protected page that sent the visitor to sign-in, with 
     const clearCache = rstest.spyOn(router, 'clearCache');
     const navigations = rstest.spyOn(router, 'navigate');
     const { navigation } = yield* submitLogin('admin', 'secret', router);
-    yield* signInSettled(navigation);
+    yield* navigation;
 
     expect(clearCache).toHaveBeenCalledTimes(1);
     expect(navigations).toHaveBeenCalledWith({ href: '/en/prehledy/statistiky?group=month' });
@@ -534,7 +524,7 @@ it.effect.each(['cs', 'en'] as const)('opens Home when the saved return page no 
     yield* Effect.promise(() => user.type(getLogin(), 'admin'));
     yield* Effect.promise(() => user.type(getPassword(), 'secret'));
     yield* Effect.promise(() => user.click(getSubmit()));
-    yield* signInSettled(navigation);
+    yield* navigation;
 
     expect(navigations).toHaveBeenNthCalledWith(1, { href: `/${language}/retired-dashboard` });
     expect(navigations).toHaveBeenNthCalledWith(2, { replace: true, to: `/${language}/` });
@@ -550,7 +540,7 @@ it.effect.each(['resolved', 'forbidden', 'unavailable'])(
       const router = returnRouter('en', 'returnTo=%2Fen%2Fprehledy%2Fstatistiky', 'prehledy/statistiky', state);
       const navigations = rstest.spyOn(router, 'navigate');
       const { navigation } = yield* submitLogin('admin', 'secret', router);
-      yield* signInSettled(navigation);
+      yield* navigation;
 
       expect(getSubmit().hasAttribute('disabled')).toBe(false);
       expect(navigations).toHaveBeenCalledTimes(1);
@@ -566,7 +556,7 @@ it.effect('ignores a return target outside the application and goes home', () =>
     const router = returnRouter('en', 'returnTo=%2F%2Fevil.example%2Fen%2F', 'prehledy/statistiky', 'resolved');
     const navigations = rstest.spyOn(router, 'navigate');
     const { navigation } = yield* submitLogin('admin', 'secret', router);
-    yield* signInSettled(navigation);
+    yield* navigation;
 
     expect(navigations).toHaveBeenCalledWith({ to: '/en/' });
     expect(router.state.location.pathname).toBe('/en');
@@ -599,7 +589,7 @@ it.effect('reports navigation failure and restores the login form after authenti
     const router = loginRouter();
     const navigations = rstest.spyOn(router, 'navigate').mockRejectedValueOnce('Navigation failed');
     const { navigation } = yield* submitLogin('admin', 'secret', router);
-    yield* signInSettled(navigation);
+    yield* navigation;
 
     expect(navigations).toHaveBeenCalledWith(expect.objectContaining({ to: '/en/' }));
     expect(router.state.location.pathname).toBe('/en/login');
@@ -620,7 +610,7 @@ it.effect('keeps navigation on the login route when auth cache refresh fails', (
     const invalidations = rstest.spyOn(router, 'invalidate').mockRejectedValueOnce('Route refresh failed');
     const navigations = rstest.spyOn(router, 'navigate');
     const { navigation } = yield* submitLogin('admin', 'secret', router);
-    yield* signInSettled(navigation);
+    yield* navigation;
 
     expect(invalidations).toHaveBeenCalledWith({ sync: true });
     expect(navigations).not.toHaveBeenCalled();
@@ -667,7 +657,7 @@ it.effect('keeps an unavailable explanation in the form after toast notification
     expect(formAlert()).not.toBeNull();
     yield* Effect.promise(() => user.type(getPassword(), 'secret'));
     yield* Effect.promise(() => user.click(getSubmit()));
-    yield* signInSettled(navigation);
+    yield* navigation;
     expect(formAlert()).toBeNull();
     expect(navigations).toHaveBeenCalledWith({ to: '/en/' });
     expect(bff.requests.map((received) => received.endpoint)).toEqual(['signIn', 'signIn']);

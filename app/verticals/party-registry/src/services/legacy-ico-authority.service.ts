@@ -43,7 +43,7 @@ const unavailable = (cause?: unknown) =>
   );
 const conflict = (reason: string) => new LegacyIcoAuthorityConflict({ code: 'legacy_ico_authority_conflict', reason });
 const encodeFingerprint = Schema.encodeResult(Schema.fromJsonString(Schema.Json));
-const canonicalBytes = (value: Schema.Json) => utf8ToBytes(Result.getOrThrow(encodeFingerprint(value)));
+const canonicalBytes = (value: Schema.Json) => encodeFingerprint(value).pipe(Result.getOrThrow, utf8ToBytes);
 const digest = (value: Schema.Json) => Hex.encode(sha256(canonicalBytes(value)));
 export { PartyLegacyIcoPrivacy } from './legacy-ico-privacy.service.ts';
 

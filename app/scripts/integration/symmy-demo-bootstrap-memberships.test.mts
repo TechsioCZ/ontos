@@ -176,7 +176,7 @@ const seedPreviousRelease = Effect.fn('SymmyDemoMemberships.seedPreviousRelease'
       values(${companyIds.companyBindingId},${companyIds.companyIncarnation},${tenantId},${ids.bindingId},
         ${legalEntityId},'active')`;
   }
-  // The customers route as an earlier release enrolled it, before its organization plan needed the Party name update.
+  // The historical prefix predates both the Party name update and the TAX buyer VAT handoff.
   const customers = (yield* buildSymmyDemoCustomerRoutes(integrationId, [])).find(
     ({ routeKey }) => routeKey === 'customersBatch',
   );
@@ -186,7 +186,7 @@ const seedPreviousRelease = Effect.fn('SymmyDemoMemberships.seedPreviousRelease'
     ...current,
     items: current.items.map((item) => ({
       ...item,
-      effects: item.effects.filter(({ operation }) => operation.entrypointKey !== 'party.registry.update-party'),
+      effects: item.effects.slice(0, 7),
     })),
   };
   yield* admin`insert into symmy_integration.job_routes

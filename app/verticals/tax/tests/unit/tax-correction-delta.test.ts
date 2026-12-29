@@ -27,13 +27,13 @@ import { DeclaredTaxPurposeOutcomeSchema } from '../../shared/domain/tax-kernel/
 import { TaxNonSuccessOutcomeSchema } from '../../src/domain/tax-non-success-outcome.ts';
 import { SellerNotVatPayerTreatmentSchema, TaxableTreatmentSchema } from '../../src/domain/tax-treatment.ts';
 import { allocateShippingTaxableBasis, grossLineValueWeight } from '../../src/domain/shipping-allocation.ts';
-import { ShippingAllocationInputSchema } from '../../shared/domain/tax-kernel/shipping-allocation.ts';
-import { LineCommercialValueBasisSchema } from '../../shared/domain/tax-kernel/taxable-basis.ts';
+import { ShippingAllocationInputSchema } from '@app/tax-contracts/domain/tax-kernel/shipping-allocation';
+import { LineCommercialValueBasisSchema } from '@app/tax-contracts/domain/tax-kernel/taxable-basis';
 import {
   ZERO_TAX_EXACT_RATIONAL,
   subtractTaxExactRationals,
-} from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
-import type { TaxExactRational } from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
+import type { TaxExactRational } from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
 import { acceptedTaxTerms, acceptedTaxTermsInput, unitIdOf } from './tax-correction-fixtures.ts';
 import type { OriginalUnitInput } from './tax-correction-fixtures.ts';
 import { exactDecimal, shippingSourceRefInput } from './tax-domain-fixtures.ts';
@@ -1106,4 +1106,29 @@ describe('Tax Correction Delta', () => {
       isOutcome({ _tag: TAX_HISTORICAL_INPUT_UNRESOLVED, unresolved: { _tag: 'HISTORY_OWNER_UNAVAILABLE' } }),
     ).toBe(false);
   });
+});
+
+it('keeps the original 17.18 VAT when only goods are returned and reverses exactly those hellers for delivery', () => {
+  const terms = acceptedTaxTerms([{ lineValue: '100.02', occurrenceId: 'o-1', quantity: '1', shipping: '99' }]);
+  const goods = deltaOf(correct(terms, [unitRequest('o-1', quantity('-1'))]));
+  expect(goods.correctionTaxDelta.amount).toBe('-21.00');
+  expect(goods.units[0].proposedNext.remainingPublishedTax.amount).toBe('17.18');
+  const shipping = deltaOf(
+    correct(terms, [unitRequest('o-1', fullReversal(exactDecimal('99')), acceptedAs(goods, 'goods-return'))]),
+  );
+  expect(shipping.correctionTaxDelta.amount).toBe('-17.18');
+  expect(shipping.units[0].proposedNext.remainingPublishedTax.amount).toBe('0.00');
+});
+
+it('keeps the assigned shipping heller on a half reversal and clears it on the final reversal', () => {
+  const terms = acceptedTaxTerms([
+    { lineValue: '100', occurrenceId: 'o-1', quantity: '1', shipping: '0.03' },
+    { lineValue: '100', occurrenceId: 'o-2', quantity: '1', shipping: '0.03' },
+  ]);
+  const half = fullReversal(exactDecimal('0.015'));
+  const partial = deltaOf(correct(terms, [unitRequest('o-1', half)]));
+  expect(partial.units[0].proposedNext.remainingPublishedTax.amount).toBe('21.01');
+  const end = deltaOf(correct(terms, [unitRequest('o-1', half, acceptedAs(partial, 'half-return'))]));
+  expect(end.correctionTaxDelta.amount).toBe('-0.01');
+  expect(end.units[0].proposedNext.remainingPublishedTax.amount).toBe('21.00');
 });

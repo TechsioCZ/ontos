@@ -28,6 +28,7 @@ import {
   channelRouteLimits,
 } from '../../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
 
+const outboxWorker = 'outbox-worker-host';
 const zeropsImportPath = new URL('../../zerops-import.yaml', import.meta.url);
 const ZeropsYamlSchema = Schema.Struct({
   zerops: Schema.Array(Schema.Struct({ run: Schema.Struct({ base: Schema.String }), setup: Schema.String })),
@@ -330,6 +331,26 @@ it('declares no runtime variable that references its own name', () => {
   expect(selfReferences).toEqual([]);
 });
 
+it('places relay settings only on their declared owner processes (#2379)', () => {
+  for (const [variable, owner, shared] of [
+    ['COMMERCE_PORTAL_AUTH_TRUSTED_TENANT_ID', 'commerce-customer-context', true],
+    ['ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOK_ENABLED', 'communications', false],
+    ['ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS', 'privacy', false],
+    ['ONTOS_TAX_BUYER_VAT_STATUS_SOURCES', 'tax', false],
+  ] as const) {
+    const declarations = OWNER_RUNTIME_CONFIGURATIONS.filter(
+      ({ credentialVariables, requestServiceCredentialVariables = [], workerCredentialVariables = [] }) =>
+        [...credentialVariables, ...requestServiceCredentialVariables, ...workerCredentialVariables].includes(variable),
+    );
+    expect(declarations.map(({ unitId }) => unitId)).toEqual([owner]);
+    const data = { [owner]: { [variable]: variable } };
+    const holders = OWNER_RUNTIME_CONFIGURATIONS.flatMap(({ unitId }) => [[unitId], [outboxWorker, unitId]]).filter(
+      (units) => processEnvironment(units, data, {}).environment[variable] === variable,
+    );
+    expect(holders).toEqual(shared ? [[owner], [outboxWorker, owner]] : [[owner]]);
+  }
+});
+
 it('gives each owner its shared values in both processes and restricts worker-only and request-only values', () => {
   for (const {
     credentialVariables,
@@ -353,7 +374,7 @@ it('gives each owner its shared values in both processes and restricts worker-on
       ),
     };
     const request = processEnvironment([unitId], data, {}).environment;
-    const host = processEnvironment(['outbox-worker-host', unitId], data, {}).environment;
+    const host = processEnvironment([outboxWorker, unitId], data, {}).environment;
     for (const key of shared) {
       expect(request[key]).toBe(key);
       expect(host[key]).toBe(key);

@@ -119,9 +119,9 @@ export const ImportBatchSchema = Schema.Struct({
   /** Status changes applied to existing orders. */
   updated: Schema.optionalKey(Schema.Int),
   /** Rows kept but flagged "vyžaduje kontrolu" (out-of-order event, cross-source duplicate). */
-  results: Schema.optionalKey(Schema.Array(ImportRowResultSchema)),
+  results: ImportRowResultSchema.pipe(Schema.Array, Schema.optionalKey),
   review: Schema.optionalKey(Schema.Int),
-  unknownColumns: Schema.optionalKey(Schema.Array(ShortTextSchema)),
+  unknownColumns: ShortTextSchema.pipe(Schema.Array, Schema.optionalKey),
   /** New orders without an approved customer link. */
   unpaired: Schema.optionalKey(Schema.Int),
 });
@@ -184,17 +184,17 @@ export const ImportedOrderSchema = Schema.Struct({
   currency: Schema.optionalKey(ShortTextSchema),
   customerName: Schema.optionalKey(ShortTextSchema),
   /** Another order this one duplicates across sources (kept out of confirmed totals). */
-  candidates: Schema.optionalKey(Schema.Array(PairingCandidateSchema)),
+  candidates: PairingCandidateSchema.pipe(Schema.Array, Schema.optionalKey),
   customerEmail: Schema.optionalKey(ShortTextSchema),
   customerRegNo: Schema.optionalKey(ShortTextSchema),
-  decisions: Schema.optionalKey(Schema.Array(OrderDecisionSchema)),
+  decisions: OrderDecisionSchema.pipe(Schema.Array, Schema.optionalKey),
   duplicateOf: Schema.optionalKey(EntityIdSchema),
   externalCustomerId: Schema.optionalKey(ShortTextSchema),
   externalId: ShortTextSchema,
   id: EntityIdSchema,
   lastEventAt: Schema.optionalKey(IsoTimeSchema),
   /** Present only when the source really sends lines (never invented). */
-  lines: Schema.optionalKey(Schema.Array(OrderLineSchema)),
+  lines: OrderLineSchema.pipe(Schema.Array, Schema.optionalKey),
   number: Schema.optionalKey(ShortTextSchema),
   orderedAt: Schema.optionalKey(OrderDateSchema),
   pairing: PairingStateSchema,

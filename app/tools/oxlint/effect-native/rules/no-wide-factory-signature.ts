@@ -65,18 +65,18 @@ interface RuleOptions {
 
 function readOptions(raw: unknown): RuleOptions {
   const given = (raw ?? {}) as Record<string, unknown>;
-  const includePaths = stringList(given.includePaths, DEFAULT_INCLUDE_PATHS);
+  const includePaths = stringList(given['includePaths'], DEFAULT_INCLUDE_PATHS);
   return {
-    factoryNamePattern: compile(given.factoryNamePattern, DEFAULT_FACTORY_NAME_PATTERN),
-    flagOptionBags: booleanOption(given.flagOptionBags, true),
-    ignore: stringList(given.ignore, DEFAULT_IGNORE),
-    ignoreNames: new Set(stringList(given.ignoreNames, DEFAULT_IGNORE_NAMES)),
+    factoryNamePattern: compile(given['factoryNamePattern'], DEFAULT_FACTORY_NAME_PATTERN),
+    flagOptionBags: booleanOption(given['flagOptionBags'], true),
+    ignore: stringList(given['ignore'], DEFAULT_IGNORE),
+    ignoreNames: new Set(stringList(given['ignoreNames'], DEFAULT_IGNORE_NAMES)),
     includePaths: includePaths.length > 0 ? includePaths : DEFAULT_INCLUDE_PATHS,
-    includeScripts: booleanOption(given.includeScripts, false),
-    includeTests: booleanOption(given.includeTests, false),
-    includeTypeSignatures: booleanOption(given.includeTypeSignatures, true),
-    maxPositionalParams: positiveInteger(given.maxPositionalParams, DEFAULT_MAX_POSITIONAL_PARAMS, 0),
-    optionBagTypePattern: compile(given.optionBagTypePattern, DEFAULT_OPTION_BAG_TYPE_PATTERN),
+    includeScripts: booleanOption(given['includeScripts'], false),
+    includeTests: booleanOption(given['includeTests'], false),
+    includeTypeSignatures: booleanOption(given['includeTypeSignatures'], true),
+    maxPositionalParams: positiveInteger(given['maxPositionalParams'], DEFAULT_MAX_POSITIONAL_PARAMS, 0),
+    optionBagTypePattern: compile(given['optionBagTypePattern'], DEFAULT_OPTION_BAG_TYPE_PATTERN),
   };
 }
 

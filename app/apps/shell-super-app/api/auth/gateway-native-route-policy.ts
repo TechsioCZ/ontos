@@ -32,6 +32,7 @@ export interface NativeRoutePolicy {
   ) => PolicyDecision<{
     readonly destinationModuleId: string;
     readonly entrypointKey: string;
+    readonly membershipProfile?: true;
     readonly originalWorkloadKey: string;
     readonly routeRequest: RouteRequest;
     readonly schemaVersion: string;

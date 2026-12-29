@@ -51,7 +51,7 @@ const freshness = (validUntil: number, now: number) => Math.min(now + SNAPSHOT_C
 const readKey = (url: URL, token: Option.Option<Redacted.Redacted>) =>
   Option.match(token, {
     onNone: () => url.href,
-    onSome: (secret) => `${url.href}#${String(Hash.string(Redacted.value(secret)))}`,
+    onSome: (secret) => `${url.href}#${secret.pipe(Redacted.value, Hash.string, String)}`,
   });
 
 const requestHeaders = (held: SharedSnapshotRead | undefined, token: Option.Option<Redacted.Redacted>) => {

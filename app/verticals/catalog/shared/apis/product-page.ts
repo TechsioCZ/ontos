@@ -138,17 +138,13 @@ export type ProductPageCategory = typeof ProductPageCategorySchema.Type;
  * Category of the Tenant by name, whatever the search or page.
  */
 export const ProductPageResponseSchema = Schema.Struct({
-  categories: Schema.optionalKey(Schema.Array(ProductPageCategorySchema)),
+  categories: ProductPageCategorySchema.pipe(Schema.Array, Schema.optionalKey),
   /** Only the paths of this exact page's assigned Categories. No staff counts or other branches. */
-  branches: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        categoryId: ProductCategoryRefSchema.fields.resourceId,
-        name: Schema.NonEmptyString,
-        parentId: Schema.optionalKey(ProductCategoryRefSchema.fields.resourceId),
-      }),
-    ),
-  ),
+  branches: Schema.Struct({
+    categoryId: ProductCategoryRefSchema.fields.resourceId,
+    name: Schema.NonEmptyString,
+    parentId: Schema.optionalKey(ProductCategoryRefSchema.fields.resourceId),
+  }).pipe(Schema.Array, Schema.optionalKey),
   count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   items: Schema.Array(ProductPageItemSchema),
 });

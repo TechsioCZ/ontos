@@ -119,15 +119,15 @@ type RuleOptions = Readonly<ReturnType<typeof readOptions>>;
 function readOptions(context: Context) {
   const record = optionRecord(context.options?.[0]);
   return {
-    tagProperties: stringArray(record.tagProperties, DEFAULT_TAG_PROPERTIES),
-    discriminantProperties: stringArray(record.discriminantProperties, DEFAULT_DISCRIMINANT_PROPERTIES),
-    minLiteralCases: positiveInteger(record.minLiteralCases, DEFAULT_MIN_LITERAL_CASES),
-    allowExhaustive: record.allowExhaustive === true,
-    exhaustiveHelpers: stringArray(record.exhaustiveHelpers, DEFAULT_EXHAUSTIVE_HELPERS),
-    adtTags: stringArray(record.adtTags, DEFAULT_ADT_TAGS),
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    ignoreTests: record.ignoreTests === true,
+    tagProperties: stringArray(record['tagProperties'], DEFAULT_TAG_PROPERTIES),
+    discriminantProperties: stringArray(record['discriminantProperties'], DEFAULT_DISCRIMINANT_PROPERTIES),
+    minLiteralCases: positiveInteger(record['minLiteralCases'], DEFAULT_MIN_LITERAL_CASES),
+    allowExhaustive: record['allowExhaustive'] === true,
+    exhaustiveHelpers: stringArray(record['exhaustiveHelpers'], DEFAULT_EXHAUSTIVE_HELPERS),
+    adtTags: stringArray(record['adtTags'], DEFAULT_ADT_TAGS),
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    ignoreTests: record['ignoreTests'] === true,
   };
 }
 

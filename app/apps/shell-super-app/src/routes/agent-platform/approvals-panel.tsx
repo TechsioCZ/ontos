@@ -841,9 +841,9 @@ const ApprovalsQueue = ({
 
 export const ApprovalsPanel = () => {
   const searchStr = useRouterState({ select: (routerState) => routerState.location.searchStr });
-  const search = Option.getOrElse(
-    Schema.decodeOption(AgentReviewSearchQuerySchema)(Url.urlParams(new URL(searchStr, 'https://shell.invalid/'))),
-    () => ({}),
+  const search = Url.urlParams(new URL(searchStr, 'https://shell.invalid/')).pipe(
+    Schema.decodeOption(AgentReviewSearchQuerySchema),
+    Option.getOrElse(() => ({})),
   );
   // The queue's filter and notes outlive the queue's loading states, which unmount their controls.
   return (

@@ -2,6 +2,7 @@ import { Option, Schema, Struct } from 'effect';
 import type { HttpApiGroup } from 'effect/http-api';
 
 import { readStorefrontEndpoints } from './annotations.ts';
+import { CART_COMPOSITION_OCCURRENCES } from './carts.ts';
 import type { StorefrontEndpoint } from './annotations.ts';
 import { MAXIMUM_ADDRESS_ALTERNATES } from './host-bindings.ts';
 import { StorefrontApi } from './storefront-api.ts';
@@ -60,6 +61,16 @@ export const routingOwnerAttempts = (alternates: boolean) =>
  * A Content read asks Assortment, for the Products it names, as often as its listings need: one call is the Content
  * read itself and the rest are the declared owner calls but one.
  */
+/**
+ * A Cart route asks Catalog, Assortment and Availability once for each occurrence of its candidate, so beside the declared
+ * owner calls (one each) it makes two more of each for every occurrence after the first. The first read of the Cart, which
+ * learns its revision, is verified by the Cart as the storefront workload before it is read, which is one more call; a
+ * transfer reads both Carts that way and issues a context for each side. A candidate that holds a Voucher choice is priced
+ * twice, the second Pricing hop being one more attempt of the same declared operation.
+ */
+const cartOwnerAttempts = (ownerCalls: number, further = 2) =>
+  ownerCalls + 3 * (CART_COMPOSITION_OCCURRENCES - 1) + further;
+
 const contentOwnerAttempts = (ownerCalls: number) => ownerCalls - 1 + CONTENT_VISIBILITY_BATCH_BUDGET;
 
 /** The most Markets one Market list answers: Customer Context decides the display currency of each in its own call. */
@@ -70,6 +81,22 @@ export const STOREFRONT_MARKETS_BUDGET = 10;
  * not a fact of the definition, so it stays here; a route without an entry makes one attempt per declared owner call.
  */
 const ownerAttemptsOf = {
+  'cart-changes.add': cartOwnerAttempts,
+  'cart-changes.change': cartOwnerAttempts,
+  'cart-changes.confirm-price': cartOwnerAttempts,
+  'cart-changes.remove': cartOwnerAttempts,
+  'cart-changes.repeat-order': (ownerCalls) => cartOwnerAttempts(ownerCalls, 3),
+  // A signed-in typed Voucher Code asks Promotion's admission twice: for the candidate it is read against, then for the changed one.
+  'cart-changes.set-choice': (ownerCalls) => cartOwnerAttempts(ownerCalls, 4),
+  'cart-changes.transfer': (ownerCalls) => cartOwnerAttempts(ownerCalls, 5),
+  'carts.checkout-entry': cartOwnerAttempts,
+  'carts.read': cartOwnerAttempts,
+  // Checkout rests on the same verified Cart read, then asks the Cart's one `checkout` Action.
+  'checkout-changes.consent-price': cartOwnerAttempts,
+  'checkout-changes.review': cartOwnerAttempts,
+  // A submission first reads the Cart on its scope alone, to tell the named open Cart from a closed one.
+  'checkout-changes.submit': (ownerCalls) => cartOwnerAttempts(ownerCalls, 5),
+  'checkout.read': cartOwnerAttempts,
   'contents.article-image': contentOwnerAttempts,
   'contents.changes': contentOwnerAttempts,
   'contents.list': () => routingOwnerAttempts(false),
@@ -102,6 +129,20 @@ const declared = (key: ChannelRouteKey) => Option.getOrThrow(Option.fromNullishO
 export const channelEndpoints: Readonly<Record<ChannelRouteKey, StorefrontEndpoint>> = Option.getOrThrow(
   Option.liftPredicate(
     {
+      'cart-changes.add': declared('cart-changes.add'),
+      'cart-changes.change': declared('cart-changes.change'),
+      'cart-changes.confirm-price': declared('cart-changes.confirm-price'),
+      'cart-changes.remove': declared('cart-changes.remove'),
+      'cart-changes.repeat-order': declared('cart-changes.repeat-order'),
+      'cart-changes.set-choice': declared('cart-changes.set-choice'),
+      'cart-changes.transfer': declared('cart-changes.transfer'),
+      'carts.checkout-entry': declared('carts.checkout-entry'),
+      'carts.read': declared('carts.read'),
+      'checkout-changes.consent-price': declared('checkout-changes.consent-price'),
+      'checkout-changes.review': declared('checkout-changes.review'),
+      'checkout-changes.submit': declared('checkout-changes.submit'),
+      'checkout.read': declared('checkout.read'),
+      'checkout.submission': declared('checkout.submission'),
       'contents.article-image': declared('contents.article-image'),
       'contents.changes': declared('contents.changes'),
       'contents.list': declared('contents.list'),

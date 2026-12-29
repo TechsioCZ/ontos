@@ -8,6 +8,7 @@ import { Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { parseCiMatrices } from '../ci/ci-matrices.mts';
+import { demoRelayExceptions, recordIntegrationLaunches } from './support/integration-launches.mts';
 
 const shell = './apps/shell-super-app';
 const matrices = Result.getOrThrow(
@@ -19,7 +20,8 @@ const matrices = Result.getOrThrow(
 const owners = matrices.integration.filter(({ suite }) => suite === 'integration');
 
 it('keeps complete, small Shell batches and separates the former straggler files', () => {
-  const shellTasks = owners.flatMap(({ tasks }) => tasks ?? []).filter((task) => task.startsWith(`${shell}#`));
+  const tasks = owners.flatMap((owner) => owner.tasks ?? []);
+  const shellTasks = tasks.filter((task) => task.startsWith(`${shell}#`));
   const count = Number(shellTasks[0]?.split('/').at(-1));
   expect(Number.isSafeInteger(count)).toBe(true);
   expect(count).toBeGreaterThan(0);
@@ -30,28 +32,45 @@ it('keeps complete, small Shell batches and separates the former straggler files
   const directory = mkdtempSync(path.join(tmpdir(), 'ontos-shell-batches-'));
   try {
     const listing = path.join(directory, 'files.json');
-    const list = (shard?: string) => {
+    const cwd = fileURLToPath(new URL('../../apps/shell-super-app/', import.meta.url));
+    const list = (args: readonly string[]) => {
       execFileSync(
         fileURLToPath(new URL('../../node_modules/.bin/rstest', import.meta.url)),
-        [
-          'list',
-          '--project',
-          'integration',
-          '--filesOnly',
-          '--json',
-          listing,
-          ...(shard === undefined ? [] : ['--shard', shard]),
-        ],
-        { cwd: fileURLToPath(new URL('../../apps/shell-super-app/', import.meta.url)), stdio: 'pipe' },
+        ['list', '--project', 'integration', '--filesOnly', '--json', listing, ...args],
+        { cwd, stdio: 'pipe' },
       );
       return Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.Struct({ file: Schema.String }))))(
         readFileSync(listing, 'utf-8'),
-      ).map(({ file }) => file);
+      ).map(({ file }) => path.relative(cwd, file));
     };
-    const files = list();
+    const files = list([]);
     expect(files.length).toBeGreaterThan(0);
-    const batches = shellTasks.map((task) => list(task.slice(`${shell}#`.length)));
-    expect(batches.flat().toSorted()).toEqual(files.toSorted());
+    // Rstest applies the executor's exclusions before sharding. A bare --shard would deal the whole worlds twice.
+    const executor = readFileSync(new URL('../ci/run-integration-suites.sh', import.meta.url), 'utf-8');
+    const prefix = ['exec', '--', 'pnpm', '--filter', shell, 'run', 'test:integration'];
+    const batches = recordIntegrationLaunches(executor, shellTasks).map(({ status, task, tokens }) => {
+      expect(status, task).toBe(17);
+      const start = [...prefix, '--pool.maxWorkers', '1'];
+      expect(tokens.slice(0, start.length), task).toEqual(start);
+      const args = tokens.slice(start.length);
+      expect(args.slice(0, 2), task).toEqual(['--shard', task.slice(`${shell}#`.length)]);
+      return list(args);
+    });
+    // Count each independently run file once, including price cases split across several whole tasks.
+    const wholeTasks = tasks.filter((task) => task.startsWith('whole:'));
+    const separate = new Set<string>();
+    for (const { status, task, tokens } of recordIntegrationLaunches(executor, wholeTasks)) {
+      if (prefix.every((token, index) => tokens[index] === token)) {
+        expect(status, task).toBe(17);
+        for (const file of tokens.slice(prefix.length)) {
+          if (file.startsWith('--')) {
+            break;
+          }
+          separate.add(file);
+        }
+      }
+    }
+    expect([...batches.flat(), ...separate, ...demoRelayExceptions].toSorted()).toEqual(files.toSorted());
     // Keep the Demo batches small as new Shell suites arrive.
     for (const batch of batches) {
       expect(batch.length).toBeGreaterThan(0);

@@ -22,9 +22,11 @@ const sortedTableInventory = EffectArray.sort(COMMERCE_ORDER_TABLE_INVENTORY, Or
 const expectedTriggers = [
   'order_attempt_no_delete',
   'order_attempt_path',
+  'order_attempt_submission',
   'order_attempt_transition',
   'order_bundles_immutable',
   'order_cancellations_immutable',
+  'order_commit_deadline',
   'order_commit_path',
   'order_consumption_no_delete',
   'order_consumption_transition',
@@ -35,6 +37,8 @@ const expectedTriggers = [
   'order_invoices_no_delete',
   'order_number_sequences_no_delete',
   'order_orders_immutable',
+  'order_submission_no_delete',
+  'order_submission_transition',
 ];
 const verify = Effect.gen(function* verifyOrderSchema() {
   const client = yield* PgClient.PgClient;
@@ -138,7 +142,7 @@ const verify = Effect.gen(function* verifyOrderSchema() {
     infrastructure.journal !== 1 ||
     !infrastructure.safe_role ||
     !infrastructure.safe_schema ||
-    infrastructure.policies !== 36 ||
+    infrastructure.policies !== 40 ||
     infrastructure.approval_unique !== 1 ||
     infrastructure.foreign_keys !== 7
   ) {

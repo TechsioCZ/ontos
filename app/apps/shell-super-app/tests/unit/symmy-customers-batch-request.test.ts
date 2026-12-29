@@ -1,6 +1,7 @@
 import { Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { mapSymmyCustomersBatchRequest } from '../../api/symmy/customers-batch-public-contract.ts';
 import { SymmyCustomersBatchRequestSchema } from '../../api/symmy/customers-batch-request-contract.ts';
 
 type Body = typeof Schema.Json.Type;
@@ -18,6 +19,16 @@ const withContacts = (contacts: Body) => withCustomer({ ...person, contacts });
 const withAddresses = (addresses: Body) => withCustomer({ ...organization, addresses });
 
 describe('Symmy customers batch request: customers', () => {
+  it('keeps omission, false and true distinct alongside an explicit discount reset', () => {
+    const decode = Schema.decodeUnknownSync(SymmyCustomersBatchRequestSchema, { onExcessProperty: 'error' });
+    for (const stated of [{}, { vatPayer: false }, { vatPayer: true }]) {
+      const customer = { ...organization, dealerDiscountBps: 0, ...stated };
+      expect(mapSymmyCustomersBatchRequest(decode(withCustomer(customer)))).toStrictEqual([
+        { ...customer, addresses: [], contacts: [], officialIdentifiers: [] },
+      ]);
+    }
+  });
+
   it('rejects non-boolean VAT status and any VAT status on a person', () => {
     expect(accepts(withCustomer({ ...organization, vatPayer: null }))).toBe(false);
     expect(accepts(withCustomer({ ...organization, vatPayer: 'false' }))).toBe(false);

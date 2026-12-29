@@ -87,8 +87,8 @@ export const FinanceRecordsViewSchema = Schema.Struct({
   ),
   revision: Schema.Finite,
   state: Schema.Struct({
-    budgets: Schema.optionalKey(Schema.Array(FinanceBudgetLineViewSchema)),
-    documents: Schema.optionalKey(Schema.Array(FinanceFileViewSchema)),
+    budgets: FinanceBudgetLineViewSchema.pipe(Schema.Array, Schema.optionalKey),
+    documents: FinanceFileViewSchema.pipe(Schema.Array, Schema.optionalKey),
     invoices: Schema.Array(FinanceInvoiceViewSchema),
   }),
 });

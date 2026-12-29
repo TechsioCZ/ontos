@@ -23,6 +23,7 @@ const expectedColumns = EffectArray.sort(
   typedTables.flatMap((t) => t.columns.map((c) => `${t.name}.${c.name}`)),
   Order.String,
 );
+const shortLivedTables = new Set(['purchase_candidate_admissions', 'voucher_choice_confirmations']);
 const immutableTables = new Set([
   'published_promotions',
   'lifecycle_facts',
@@ -69,14 +70,15 @@ const program = Effect.gen(function* verifyPromotion() {
     const mutable = ['promotion_drafts', 'tenant_generations', 'selection_policies', 'basis_policies'].includes(
       table.name,
     );
+    const shortLived = shortLivedTables.has(table.name);
     if (
       table.enabled !== !auth ||
       table.forced !== !auth ||
       table.can_create ||
       !table.can_select ||
       !table.can_insert ||
-      table.can_update !== mutable ||
-      table.can_delete !== auth ||
+      table.can_update !== (mutable || shortLived) ||
+      table.can_delete !== (auth || shortLived) ||
       (immutableTables.has(table.name) && table.can_update)
     ) {
       return yield* failed();

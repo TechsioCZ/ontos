@@ -10,6 +10,7 @@ import { CodeSmith, GeneratorCore } from '@modern-js/codesmith';
 import { Cause, Effect, Fiber, FileSystem, Schema } from 'effect';
 import { afterEach, expect, it, rs } from 'effect-rstest';
 
+import workspacePackage from '../../../package.json' with { type: 'json' };
 import { runScaffoldEffect, ScaffoldingError } from '../cli.mts';
 import { applyMutationPlanEffect } from '../shared.mts';
 import { snapshotTree, write } from './fixture-files.mts';
@@ -60,7 +61,7 @@ const createFixture = (): Effect.Effect<string, unknown> =>
       root,
       verticalPackagePath,
       json({
-        dependencies: { effect: '4.0.0-beta.107' },
+        dependencies: { effect: workspacePackage.devDependencies.effect },
         exports: { '.': coreIndexEntry },
         modernjs: {
           apiRuntime: 'effect',
@@ -377,7 +378,7 @@ export const reference = (value: typeof RentalUnitRefSchema.Type): RentalUnitRef
             include: ['resource-consumer.ts', verticalManifestPath],
           }),
         );
-        const compilation = spawnSync(effectCompilerPath, ['tsrs@7.1.0-beta.tsrs3', '-p', fixtureTsconfig], {
+        const compilation = spawnSync(effectCompilerPath, ['tsrs@7.1.0', '-p', fixtureTsconfig], {
           cwd: root,
           encoding: 'utf-8',
         });

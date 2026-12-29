@@ -74,7 +74,6 @@ import {
 
 // <generated-governed-http-handler-imports>
 import { acceptedOrdersReadApiLive } from './accepted-orders-read-server.ts';
-import { orderSummariesReadApiLive } from './order-summaries-read-server.ts';
 import { buyerInvoicesReadApiLive } from './buyer-invoices-read-server.ts';
 import { cancelOrderCommitmentActionApiLive } from './cancel-order-commitment-action-server.ts';
 import { commitOrderActionApiLive } from './commit-order-action-server.ts';
@@ -86,9 +85,11 @@ import { marketAffectedUseReadApiLive } from './market-affected-use-read-server.
 import { orderCommitmentStateReadApiLive } from './order-commitment-state-read-server.ts';
 import { orderDetailReadApiLive } from './order-detail-read-server.ts';
 import { orderFinalizationWorkReadApiLive } from './order-finalization-work-read-server.ts';
+import { orderSummariesReadApiLive } from './order-summaries-read-server.ts';
 import { preparedOrderApprovalBindingReadApiLive } from './prepared-order-approval-binding-read-server.ts';
 import { preparedOrderPricingBindingReadApiLive } from './prepared-order-pricing-binding-read-server.ts';
 import { prepareOrderCommitmentActionApiLive } from './prepare-order-commitment-action-server.ts';
+import { receiveOrderSubmissionActionApiLive } from './receive-order-submission-action-server.ts';
 import { reconcileOrderApprovalActionApiLive } from './reconcile-order-approval-action-server.ts';
 import { recordOrderProofSetActionApiLive } from './record-order-proof-set-action-server.ts';
 import { recordPrecommitFailureActionApiLive } from './record-precommit-failure-action-server.ts';
@@ -234,7 +235,6 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   ),
   // <generated-governed-http-handler-layers>
   acceptedOrdersReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-  orderSummariesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   buyerInvoicesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   cancelOrderCommitmentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   commitOrderActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -246,9 +246,11 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   orderCommitmentStateReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   orderDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   orderFinalizationWorkReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  orderSummariesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   preparedOrderApprovalBindingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   preparedOrderPricingBindingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   prepareOrderCommitmentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  receiveOrderSubmissionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   reconcileOrderApprovalActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   recordOrderProofSetActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   recordPrecommitFailureActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -257,9 +259,6 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   // </generated-governed-http-handler-layers>
 ).pipe(
   // <generated-governed-http-handler-support-layers>
-  GovernedReadLayer.provide(
-    GovernedReadLayer.mergeAll(GovernedActionPrincipalVerifierLive, GovernedGatewayAssertionRedemptionLive),
-  ),
   GovernedReadLayer.provide(
     GovernedReadLayer.mergeAll(
       GovernedActionPrincipalVerifierLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

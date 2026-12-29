@@ -64,9 +64,11 @@ const cli = Command.make(
   }),
 );
 const adminPg = Config.Redacted('DATABASE_ADMIN_URL').pipe(Effect.flatMap((url) => PgClient.makeClient({ url })));
-const mainLive = Layer.effectDiscard(
-  Command.run(cli.pipe(Command.provideEffect(PgClient.PgClient, adminPg)), { version: '1.0.0' }),
-).pipe(
+const mainLive = cli.pipe(
+  Command.provideEffect(PgClient.PgClient, adminPg),
+  Command.run({ version: '1.0.0' }),
+  Layer.effectDiscard,
   Layer.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer, ConfigProvider.layer(ConfigProvider.fromEnv()))),
 );
-NodeRuntime.runMain(Effect.scoped(Layer.build(mainLive)));
+const scopedProgram = mainLive.pipe(Layer.build, Effect.scoped);
+NodeRuntime.runMain(scopedProgram);

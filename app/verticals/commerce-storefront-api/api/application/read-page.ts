@@ -5,6 +5,7 @@ import {
 } from '@app/storefront-url-contracts/consumer';
 import type { StorefrontApplicationHostsResponse } from '@app/storefront-registry-contracts/storefront-application-hosts';
 import { executeStorefrontApplicationHostsWithAuthorization } from '@app/storefront-registry-contracts/storefront-application-hosts/client';
+import { storefrontNotice } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontProblem, StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import {
@@ -35,6 +36,7 @@ import {
   withContentLinks,
   withProductLinks,
 } from './read-content.ts';
+import type { RefusedContentContexts } from './read-content.ts';
 import { withField } from '../ingress/content-withholding.ts';
 import { contentTargetOf } from '../ingress/content-scope.ts';
 import type { StorefrontContent } from '@app/commerce-storefront-api-contracts/product-content';
@@ -46,7 +48,7 @@ import { Hex } from 'effect/encoding';
 import { isLanguageTag } from '@app/storefront-registry-contracts/storefront-host';
 import { purchaseContextFor, issuedPriceContext } from '../ingress/purchasing-context.ts';
 import { readProductAvailability } from '../ingress/product-availability.ts';
-import { readOptionalPrice } from '../ingress/product-price.ts';
+import { readOptionalPrice, remainingUntil } from '../ingress/product-price.ts';
 import {
   projectProductPrice,
   projectProductAvailabilityAnswer,
@@ -193,6 +195,7 @@ interface StorefrontAddressQuery {
   readonly marketId?: string;
   readonly operationKey?: 'contents.product-read';
   readonly path?: string;
+  readonly refused?: RefusedContentContexts;
   readonly resource?: string;
   readonly uses: readonly (typeof homepageUse.Type)[];
   readonly variantId?: string;
@@ -256,7 +259,7 @@ const maskPath = Effect.fn('Storefront.maskPath')(function* maskPath(
 const verifyContent = Effect.fn('Storefront.verifyContent')(function* verifyContentPage(
   channel: StorefrontChannelRequestContext,
   resource: Extract<Found['target'], { kind: 'CONTENT' }>,
-  query: Pick<StorefrontAddressQuery, 'marketId' | 'verifiedContent'>,
+  query: Pick<StorefrontAddressQuery, 'marketId' | 'refused' | 'verifiedContent'>,
   language: string,
 ) {
   const { contentId, contentScope, productId, useKey } = resource;
@@ -274,8 +277,8 @@ const verifyContent = Effect.fn('Storefront.verifyContent')(function* verifyCont
     verified?.language === language
       ? verified
       : yield* productId === undefined
-          ? answerRead({ params: { useKey }, query: decoded.value }, channel)
-          : answerProductRead({ params: { productId, useKey }, query: decoded.value }, channel);
+          ? answerRead({ params: { useKey }, query: decoded.value }, channel, query.refused)
+          : answerProductRead({ params: { productId, useKey }, query: decoded.value }, channel, query.refused);
   const { subject } = content;
   if (
     content.contentId !== contentId ||
@@ -287,9 +290,6 @@ const verifyContent = Effect.fn('Storefront.verifyContent')(function* verifyCont
   }
   return ['PAGE', 'ARTICLE', 'SERVICE_PAGE', 'LEGAL_PAGE'].includes(content.kind) ? content : undefined;
 });
-
-const marketMatches = (requested: string | undefined, verified: string) =>
-  requested === undefined || requested === verified;
 
 const discloseAddress = Effect.fn('Storefront.disclose')(function* disclose(
   channel: StorefrontChannelRequestContext,
@@ -305,21 +305,14 @@ const discloseAddress = Effect.fn('Storefront.disclose')(function* disclose(
   }
   if (resource.kind === 'PRODUCT') {
     const verified = query.verifiedProduct;
-    const { marketId: verifiedMarket, product } =
+    const { product } =
       verified?.product.locale === route.catalogLocale
         ? verified
-        : yield* readVisibleProduct(channel, {
-            ...market,
-            locale: route.catalogLocale,
-            productId: resource.productId,
-          });
-    if (
-      !marketMatches(marketId, verifiedMarket) ||
-      product.productId !== resource.productId ||
-      product.locale !== route.catalogLocale
-    ) {
-      return yield* channel.refuse(unavailable);
-    }
+        : yield* readVisibleProduct(
+            channel,
+            { ...market, locale: route.catalogLocale, productId: resource.productId },
+            'AUTHORIZATION_UNAVAILABLE',
+          );
     if (product.translationStatus !== 'PRESENT' || product.name === undefined) {
       return yield* maskPath(channel, query, route, 'PRODUCT');
     }
@@ -348,6 +341,7 @@ const discloseAddress = Effect.fn('Storefront.disclose')(function* disclose(
         const content = yield* answerRead(
           { params: { useKey }, query: { ...market, contentScope, language } },
           channel,
+          query.refused,
         );
         if (content.language !== language || content.useKey !== useKey || content.subject !== undefined) {
           return yield* channel.refuse(unavailable);
@@ -569,15 +563,22 @@ const routeForPath = (languages: readonly AddressRoute[], path: string) => {
   return { language: fallback.language, path };
 };
 
-// The primary already proved product visibility. Optional notes cannot make a missing translation public.
+/**
+ * The page with the optional notes its owners could prove. The primary already proved product visibility, and a note
+ * cannot make a missing translation public. A note answered as not found or not translated is left out; that includes
+ * a configuration conflict and Content's 422, which reach the edge as `CONTENT_NOT_FOUND`. Any other failure does not say
+ * the note is absent, so the Product states that optional Content is unavailable (#1422).
+ */
 const readProductTexts = Effect.fn('Storefront.productTexts')(function* productTexts(
   page: Found,
   uses: StorefrontAddressQuery['uses'],
+  refused: RefusedContentContexts,
   marketId: string,
   channel: StorefrontChannelRequestContext,
+  finishBy: number | undefined,
 ) {
-  if (page.target.kind !== 'PRODUCT' || page.product === undefined || uses.length === 0) {
-    return page.texts;
+  if (page.target.kind !== 'PRODUCT' || page.product === undefined || uses.length === 0 || finishBy === undefined) {
+    return page;
   }
   const product = {
     marketId,
@@ -586,22 +587,44 @@ const readProductTexts = Effect.fn('Storefront.productTexts')(function* productT
   };
   const notes = yield* Effect.forEach(
     uses,
-    ({ contentScope, useKey }) =>
-      readVisibleProductText(channel, { contentScope, language: page.language, marketId }, product, useKey).pipe(
-        Effect.map((content) =>
-          content.language === page.language &&
-          content.useKey === useKey &&
-          content.subject !== undefined &&
-          'productId' in content.subject &&
-          content.subject.productId === product.productId
-            ? [{ content, contentScope }]
-            : [],
-        ),
-        Effect.orElseSucceed(() => []),
-      ),
+    Effect.fnUntraced(function* note({ contentScope, useKey }) {
+      const remaining = yield* remainingUntil(finishBy);
+      if (remaining === 0 || refused.has(contentScope)) {
+        return Option.none();
+      }
+      return yield* readVisibleProductText(
+        channel,
+        { contentScope, language: page.language, marketId },
+        product,
+        useKey,
+      ).pipe(
+        Effect.map((content) => Option.some([{ content, contentScope }])),
+        Effect.catch((error) => {
+          if (Predicate.isTagged(error, 'ContentContextRefused')) {
+            error.recordIn(refused);
+            return Effect.succeedNone;
+          }
+          return Effect.succeed(hidden(error) ? Option.some([]) : Option.none());
+        }),
+        Effect.timeoutOrElse({ duration: remaining, orElse: () => Effect.succeedNone }),
+      );
+    }),
     { concurrency: 2 },
   );
-  return notes.flat();
+  // A refusal also invalidates texts that completed before it or were still in flight.
+  const texts = notes.flatMap((note) =>
+    Option.getOrElse(note, () => []).filter(({ contentScope }) => !refused.has(contentScope)),
+  );
+  return notes.every(Option.isSome)
+    ? { ...page, texts }
+    : {
+        ...page,
+        product: {
+          ...page.product,
+          notices: [...page.product.notices, storefrontNotice('OPTIONAL_CONTENT_UNAVAILABLE')],
+        },
+        texts,
+      };
 });
 const resourceServices = {
   currentBinding,
@@ -625,6 +648,7 @@ const identifierAddress = Effect.fn('Storefront.identifierAddress')(function* id
     readonly locale?: string;
     readonly marketId?: string;
     readonly operationKey?: 'contents.product-read';
+    readonly refused?: RefusedContentContexts;
     readonly resource: string;
     readonly verifiedContent?: StorefrontContent;
     readonly verifiedProduct?: NonNullable<StorefrontAddressQuery['verifiedProduct']>;
@@ -672,13 +696,6 @@ export const readIdentifierProduct = Effect.fn('Storefront.readIdentifierProduct
   channel: StorefrontChannelRequestContext,
 ) {
   const verifiedProduct = yield* readVisibleProduct(channel, { ...query, productId: params.productId });
-  if (
-    verifiedProduct.product.productId !== params.productId ||
-    verifiedProduct.product.locale !== query.locale ||
-    !marketMatches(query.marketId, verifiedProduct.marketId)
-  ) {
-    return yield* channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' });
-  }
   const product = yield* publicDetail(channel, verifiedProduct.product);
   // A product with no requested translation is still the existing noticed answer, never a public destination.
   if (verifiedProduct.product.translationStatus !== 'PRESENT' || verifiedProduct.product.name === undefined) {
@@ -724,9 +741,11 @@ export const withArticleMetadata = Effect.fn('Storefront.articleMetadata')(funct
   if (Option.isNone(target)) {
     return yield* channel.refuse(unavailable);
   }
+  const refused: RefusedContentContexts = new Map();
   const selection = {
     kind: 'CONTENT' as const,
     language: query.language,
+    refused,
     resource: encodeTargetReference(target.value),
     verifiedContent: content,
   };
@@ -735,6 +754,10 @@ export const withArticleMetadata = Effect.fn('Storefront.articleMetadata')(funct
   const metadata = Option.getOrUndefined(
     yield* identifierAddress(withField(operation, 'marketId', query.marketId), channel),
   );
+  // Content refused this text's own context while its alternatives were read, so the text is no longer permitted.
+  if (refused.has(contentScope)) {
+    return yield* channel.refuse({ code: 'STOREFRONT_NOT_PERMITTED' });
+  }
   const linked = yield* withProductLinks(content, channel, metadata?.alternates.revision);
   return metadata === undefined ? linked : { ...linked, ...metadata };
 });
@@ -822,6 +845,43 @@ const withPurchase = Effect.fn('Storefront.withPurchase')(function* withPurchase
   };
 });
 
+const optionalHomepage = Effect.fn('Storefront.optionalHomepage')(function* optionalHomepage(
+  primary: Found,
+  requested: StorefrontPageQuery['includeHomepage'],
+  query: Pick<Parameters<typeof resolveAddress>[0], 'bindingSnapshot' | 'host' | 'marketId' | 'refused' | 'uses'>,
+  channel: StorefrontChannelRequestContext,
+  finishBy: number | undefined,
+) {
+  if (requested !== 'true' || finishBy === undefined) {
+    return null;
+  }
+  const remaining = yield* remainingUntil(finishBy);
+  if (remaining === 0) {
+    return null;
+  }
+  const services = yield* ResourceServices;
+  const home = yield* services
+    .resolveAddress(
+      { ...query, kind: 'HOMEPAGE', language: primary.language, primaryOnly: true, resource: 'homepage' },
+      channel,
+    )
+    .pipe(
+      Effect.timeout(remaining),
+      Effect.orElseSucceed(() => unknownAddress),
+    );
+  return Predicate.isTagged(home, 'FOUND') &&
+    home.target.kind === 'HOMEPAGE' &&
+    home.disposition === 'CANONICAL' &&
+    home.revision === primary.revision &&
+    home.language === primary.language
+    ? { host: home.host, path: home.path }
+    : null;
+});
+
+const requiredTextRefused = (page: Found, refused: RefusedContentContexts) =>
+  (page.target.kind === 'CONTENT' && refused.has(page.target.contentScope)) ||
+  (page.target.kind === 'HOMEPAGE' && page.texts?.some(({ contentScope }) => refused.has(contentScope)) === true);
+
 const readResource = Effect.fn('Storefront.readResource')(function* readResource(
   kind: keyof typeof operations,
   query: StorefrontPageQuery,
@@ -851,58 +911,50 @@ const readResource = Effect.fn('Storefront.readResource')(function* readResource
   if (route === null || context.market === undefined) {
     return { ...scope, page: unknownAddress };
   }
+  // The Tenant, seller, Channel and application are fixed for this page, so the scope identifies the exact context.
+  const refused: RefusedContentContexts = new Map();
+  const pageContext = {
+    bindingSnapshot: routing.bindingSnapshot,
+    host,
+    marketId: context.market.marketId,
+    refused,
+    uses: uses.homepage,
+  };
   const resolved: StorefrontAddressResponse = yield* services.resolveAddress(
-    {
-      ...query,
-      ...route,
-      bindingSnapshot: routing.bindingSnapshot,
-      host,
-      kind,
-      marketId: context.market.marketId,
-      uses: uses.homepage,
-    },
+    { ...query, ...route, ...pageContext, kind },
     channel,
   );
   if (!Predicate.isTagged(resolved, 'FOUND')) {
     return { ...scope, page: resolved };
   }
   const primary = yield* withPurchase(resolved, context.market.marketId, query.quantity, channel);
+  const finishBy =
+    primary.target.kind === 'HOMEPAGE'
+      ? undefined
+      : yield* finishByOf(operations[kind], channel.startedAtMillis).pipe(Effect.orElseSucceed(() => 0));
+  const homepage = yield* optionalHomepage(primary, query.includeHomepage, pageContext, channel, finishBy);
+  if (requiredTextRefused(primary, refused)) {
+    return yield* channel.refuse({ code: 'STOREFRONT_NOT_PERMITTED' });
+  }
+  const noted: Found = yield* services.readProductTexts(
+    primary,
+    uses.product,
+    refused,
+    context.market.marketId,
+    channel,
+    finishBy,
+  );
   const page =
-    query.includeHomepage === 'true' && primary.target.kind !== 'HOMEPAGE'
-      ? yield* services
-          .resolveAddress(
-            {
-              bindingSnapshot: routing.bindingSnapshot,
-              host,
-              kind: 'HOMEPAGE',
-              language: primary.language,
-              marketId: context.market.marketId,
-              primaryOnly: true,
-              resource: 'homepage',
-              uses: uses.homepage,
-            },
-            channel,
-          )
-          .pipe(
-            Effect.map((home) =>
-              Predicate.isTagged(home, 'FOUND') &&
-              home.target.kind === 'HOMEPAGE' &&
-              home.disposition === 'CANONICAL' &&
-              home.revision === primary.revision &&
-              home.language === primary.language
-                ? { ...primary, homepage: { host: home.host, path: home.path } }
-                : primary,
-            ),
-            Effect.orElseSucceed(() => primary),
-          )
-      : primary;
+    homepage !== null && !uses.homepage.some(({ contentScope }) => refused.has(contentScope))
+      ? { ...noted, homepage }
+      : noted;
   if (page.content !== undefined) {
     return {
       ...scope,
       page: { ...page, content: yield* services.withProductLinks(page.content, channel, page.revision) },
     };
   }
-  const entries = yield* services.readProductTexts(page, uses.product, context.market.marketId, channel);
+  const { texts: entries } = page;
   if (entries === undefined) {
     return { ...scope, page };
   }
@@ -910,6 +962,7 @@ const readResource = Effect.fn('Storefront.readResource')(function* readResource
     entries.map(({ content }) => content),
     channel,
     page.revision,
+    finishBy,
   );
   const texts = entries.map((entry, index) => ({ ...entry, content: linked[index] ?? entry.content }));
   return { ...scope, page: { ...page, texts } };

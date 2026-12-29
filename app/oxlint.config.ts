@@ -14,7 +14,6 @@ const selectedJsPlugins = selectJsPlugins(['github', 'sonarjs', 'react-doctor'])
 // SonarJS 4.2.3 removed the filename guards. Keep 4.2.2's two scopes and Ultracite's severities.
 const {
   'sonarjs/no-debug-commands-in-ui-tests': noDebugCommands,
-  'sonarjs/no-empty-test-file': noEmptyTestFile,
   'sonarjs/no-fixed-wait-in-tests': noFixedWait,
   'sonarjs/prefer-cypress-should': preferCypressShould,
   ...globalJsRules
@@ -369,7 +368,7 @@ export default defineConfig({
     },
     {
       files: ['**/*.{test,spec,cy}.{js,mjs,cjs,jsx,vue,ts,mts,cts,tsx}'],
-      rules: { 'sonarjs/no-empty-test-file': noEmptyTestFile },
+      rules: { 'sonarjs/no-empty-test-file': 'error' },
     },
     {
       files: ['**/*.{test,spec,cy,e2e,mock}.{js,mjs,cjs,jsx,vue,ts,mts,cts,tsx}', '**/{__tests__,__mocks__}/**/*'],
@@ -1784,6 +1783,11 @@ export default defineConfig({
     'no-unused-vars': 'error',
     'no-use-before-define': 'error',
     'react-doctor/no-barrel-import': 'error',
+    // Keep the regex checks and the test-only empty-file check that Ultracite 8.3.2 stopped enabling.
+    'sonarjs/comment-regex': 'error',
+    'sonarjs/concise-regex': 'error',
+    'sonarjs/no-invalid-regexp': 'error',
+    'sonarjs/no-regex-spaces': 'error',
     'sonarjs/fixme-tag': 'error',
     // Sonar 4.2.0 defaulted to 4; 4.2.2 defaults to 5. Preserve the actual limit, not just the severity.
     'sonarjs/no-nested-functions': ['error', { threshold: 4 }],

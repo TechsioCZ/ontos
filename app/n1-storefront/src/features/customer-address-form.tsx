@@ -9,6 +9,8 @@ import { countryName } from "@/i18n/country-name";
 import type { CustomerAddress, CustomerAddressCommand } from "@/ontos/customer-addresses";
 import { FormInput } from "./form-controls";
 
+const nonBlankPattern = String.raw`.*\S.*`;
+
 type PostalCommand = Extract<CustomerAddressCommand, { operation: "add" | "update" }>;
 interface OptionalPostalFields {
   addressLine2?: string;
@@ -103,7 +105,7 @@ export const CustomerAddressForm = ({
             label={d.checkout.street}
             maxLength={300}
             name="addressLine1"
-            pattern={String.raw`.*\S.*`}
+            pattern={nonBlankPattern}
             required
           />
         </div>
@@ -122,7 +124,7 @@ export const CustomerAddressForm = ({
           label={d.checkout.city}
           maxLength={300}
           name="city"
-          pattern={String.raw`.*\S.*`}
+          pattern={nonBlankPattern}
           required
         />
         <Select
@@ -163,7 +165,7 @@ export const CustomerAddressForm = ({
           label={d.checkout.postalCode}
           maxLength={300}
           name="postalCode"
-          pattern={String.raw`.*\S.*`}
+          pattern={nonBlankPattern}
           required
         />
       </fieldset>

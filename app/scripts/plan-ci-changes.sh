@@ -89,6 +89,33 @@ elif [[ "${FORCE_FULL:-false}" != true &&
   fi
 fi
 
+# Force changes the selected jobs, not which added lines the typecheck must cover. A candidate
+# compares with its landed merge base even after fix commits. An absent comparison must not
+# silently turn the required check into a global-only run or change the unit seed selection.
+typecheck_base="$compared"
+case "${GITHUB_EVENT_NAME:-}" in
+  push)
+    # No green ancestor: the commit before the push may itself be red or cancelled.
+    # Check all additions since the first-parent root, without seeding from that commit.
+    if [[ -z "$typecheck_base" && "$mode" == full && "${HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] &&
+      [[ "$(git rev-parse HEAD)" == "$HEAD_SHA" && "$(git rev-parse --is-shallow-repository)" == false ]]; then
+      root="$(git rev-list --first-parent --max-parents=0 "$HEAD_SHA")"
+      if [[ "$root" =~ ^[0-9a-f]{40}$ && "$root" != "$HEAD_SHA" ]]; then
+        typecheck_base="$root"
+      fi
+    fi
+    ;;
+  schedule | workflow_dispatch)
+    if [[ "${CANDIDATE_DISPATCH:-false}" == true ]]; then
+      if [[ "${BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$BASE_SHA" HEAD 2>/dev/null; then
+        typecheck_base="$BASE_SHA"
+      fi
+    else
+      typecheck_base="$(git rev-parse --verify --quiet 'HEAD^1^{commit}')" || typecheck_base=''
+    fi
+    ;;
+esac
+printf 'typecheck-base=%s\n' "$typecheck_base" >>"$GITHUB_OUTPUT"
 printf 'mode=%s\n' "$mode" >>"$GITHUB_OUTPUT"
 printf 'reason=%s\n' "$reason" >>"$GITHUB_OUTPUT"
 printf 'base=%s\n' "$compared" >>"$GITHUB_OUTPUT"

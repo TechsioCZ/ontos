@@ -87,7 +87,7 @@ const SymmyStockSourceApi = HttpApi.make('ErpOfferSymmyApi').add(
     HttpApiEndpoint.post('read', '/reads/symmy-company-stock-source', {
       payload: EmptyPayloadSchema,
       success: Schema.Struct({
-        customerConfigurationIds: Schema.Array(Schema.toEncoded(StockCustomerConfigurationIdSchema)),
+        customerConfigurationIds: StockCustomerConfigurationIdSchema.pipe(Schema.toEncoded, Schema.Array),
       }),
     }),
   ),

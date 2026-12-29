@@ -438,11 +438,12 @@ const bulkStep = (task: Task, command: BulkWorkCommand, now: DateTime.Utc): Resu
         ...Struct.omit(task, ['ownerPrincipalRef', 'assignmentNeedsReassignment', 'assignmentWithoutLogin']),
         updatedAt: now,
       };
-      return Result.succeed(
-        Option.match(ownerPrincipalRef, {
+      return ownerPrincipalRef.pipe(
+        Option.match({
           onNone: () => withoutAssignee,
           onSome: (principalRef) => ({ ...withoutAssignee, ownerPrincipalRef: principalRef }),
         }),
+        Result.succeed,
       );
     }),
     Match.exhaustive,

@@ -165,7 +165,7 @@ it.effect('never renews a worker that declares no bound: its stalled handler los
     // The late handler is not stopped, and what it did settles nothing: the delivery is no longer its own.
     expect(running.pollUnsafe()).toBeUndefined();
     yield* Deferred.succeed(woken, null);
-    expect(Schema.is(OutboxClaimLostError)(yield* Effect.flip(Fiber.join(running)))).toBe(true);
+    expect(Schema.is(OutboxClaimLostError)(yield* running.pipe(Fiber.join, Effect.flip))).toBe(true);
     expect(settlements).toEqual(['complete']);
   }),
 );
@@ -181,7 +181,7 @@ it.effect('stops a hung handler at its bound, when another worker can take the d
     expect((yield* Ref.get(delivery)).expiresAtMs).toBe(MAX_CLAIM_MS);
     yield* TestClock.adjust('1 millis');
 
-    expect(Schema.is(OutboxClaimLostError)(yield* Effect.flip(Fiber.join(running)))).toBe(true);
+    expect(Schema.is(OutboxClaimLostError)(yield* running.pipe(Fiber.join, Effect.flip))).toBe(true);
     expect(yield* Ref.get(stopped)).toBe(true);
     expect(settlements).toEqual([]);
     expect(yield* competitorClaims(repository)).toBe(1);
@@ -273,7 +273,7 @@ it.effect('interrupts the handler when a renewal finds the claim taken, and sett
     expect(yield* Ref.get(stopped)).toBe(false);
     yield* TestClock.adjust('1 millis');
 
-    expect(Schema.is(OutboxClaimLostError)(yield* Effect.flip(Fiber.join(running)))).toBe(true);
+    expect(Schema.is(OutboxClaimLostError)(yield* running.pipe(Fiber.join, Effect.flip))).toBe(true);
     expect(yield* Ref.get(stopped)).toBe(true);
     expect(settlements).toEqual([]);
     expect((yield* Ref.get(delivery)).claimedBy).toBe('competitor:2');

@@ -31,24 +31,25 @@ export const makeTestDatabase = (
   execute: (sql: string, params: readonly unknown[]) => Effect.Effect<readonly object[], SqlError>,
   options: ScriptedDatabaseRoleOptions = {},
 ) =>
-  Effect.scoped(
-    Effect.flatMap(Effect.service(PgClient.PgClient), (client) =>
+  PgClient.PgClient.pipe(
+    Effect.service,
+    Effect.flatMap((client) =>
       makeWithDefaults({ relations: coreRelations }).pipe(
         Effect.provideService(PgClient.PgClient, guardPoolAcquisition(client)),
       ),
-    ).pipe(
-      Effect.provide(
-        scriptedPgClientLayer(
-          Effect.succeed(
-            testSqlConnection((statement, params) =>
-              statement === 'select current_user::text as role' && options.currentRole !== null
-                ? Effect.succeed([{ role: options.currentRole ?? 'ontos_runtime' }])
-                : execute(statement, params),
-            ),
-          ),
-        ).pipe(Layer.provideMerge(Reactivity.layer)),
-      ),
     ),
+    Effect.provide(
+      scriptedPgClientLayer(
+        Effect.succeed(
+          testSqlConnection((statement, params) =>
+            statement === 'select current_user::text as role' && options.currentRole !== null
+              ? Effect.succeed([{ role: options.currentRole ?? 'ontos_runtime' }])
+              : execute(statement, params),
+          ),
+        ),
+      ).pipe(Layer.provideMerge(Reactivity.layer)),
+    ),
+    Effect.scoped,
   );
 
 /** The caller owns the client and keeps its scope open until its tests finish. */

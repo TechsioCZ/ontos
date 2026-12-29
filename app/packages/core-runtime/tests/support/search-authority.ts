@@ -7,8 +7,9 @@ import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 export const installSearchTestAuthority = Effect.fn('SearchTests.installAuthority')(
   function* installSearchAuthorityFixture() {
     const connections = yield* loadDatabaseConnectionPair();
-    const services = yield* Layer.build(
-      PgClient.layerFrom(PgClient.makeClient({ url: Redacted.make(connections.admin.connectionString) })),
+    const services = yield* PgClient.makeClient({ url: Redacted.make(connections.admin.connectionString) }).pipe(
+      PgClient.layerFrom,
+      Layer.build,
     );
     const session = Context.get(services, PgClient.PgClient);
     yield* session.unsafe("select pg_advisory_lock(hashtextextended('ontos.search-test-authority', 0))");

@@ -12,7 +12,6 @@ import { OwnerRateLimitedError } from '../resolution/owner-rate-limited-error.ts
 import { OwnerResponseMismatchError } from '../resolution/owner-response-mismatch-error.ts';
 import { OwnerUnavailableError } from '../resolution/owner-unavailable-error.ts';
 import type { OwnerFactsError, OwnerRefusal } from '../resolution/owner-answer.ts';
-import { OwnerUnavailableRetryError } from './owner-unavailable-retry-error.ts';
 
 /** The Storefront API operations this application reads. Each is named as the OpenAPI document names it. */
 export const D24_OPERATIONS = [
@@ -24,6 +23,9 @@ export const D24_OPERATIONS = [
   'markets.list',
   'me.read',
   'products.availability',
+  'products.b2b-availability',
+  'products.b2b-detail',
+  'products.b2b-price',
   'products.detail',
   'products.list',
   'products.price',
@@ -116,6 +118,7 @@ export const DISPOSITION_OF_CODE = {
   SAVED_ADDRESS_RECONCILIATION_REQUIRED: failed('INDETERMINATE'),
   SEARCH_RESTART_REQUIRED: failed('MISMATCH'),
   SEARCH_UNAVAILABLE: failed('UNAVAILABLE'),
+  SELECTION_REQUIRED: refused('SELECTION_REQUIRED'),
   STOREFRONT_AUTHENTICATION_FAILED: failed('CONFIGURATION'),
   STOREFRONT_CHANNEL_FORBIDDEN: failed('CONFIGURATION'),
   STOREFRONT_CONFIGURATION_UNAVAILABLE: failed('CONFIGURATION'),
@@ -185,10 +188,9 @@ export const failureOf = (
       'RATE_LIMITED',
       () => new OwnerRateLimitedError(withOptional(stated, 'retryAfterSeconds', refusal.retryAfterSeconds)),
     ),
-    Match.when('UNAVAILABLE', () =>
-      refusal.retryAfterSeconds === undefined
-        ? new OwnerUnavailableError(stated)
-        : new OwnerUnavailableRetryError({ ...stated, retryAfterSeconds: refusal.retryAfterSeconds }),
+    Match.when(
+      'UNAVAILABLE',
+      () => new OwnerUnavailableError(withOptional(stated, 'retryAfterSeconds', refusal.retryAfterSeconds)),
     ),
     Match.exhaustive,
   );

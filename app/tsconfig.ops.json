@@ -1,0 +1,13 @@
+{
+  // The release tests load the app's locked tools via createRequire(new URL('../../app/package.json', ...)).
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "checkJs": true,
+    "customConditions": ["node"],
+    "paths": {
+      "oxc-parser": ["./node_modules/oxc-parser"],
+      "yaml": ["./node_modules/yaml"]
+    }
+  },
+  "include": ["../ops/**/*.mjs"]
+}

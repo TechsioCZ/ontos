@@ -144,7 +144,7 @@ const runScopedSearch = (
     }),
   );
 const failureFor = <Value, Failure>(exit: Exit.Exit<Value, Failure>) =>
-  Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
+  Exit.isFailure(exit) ? exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined) : undefined;
 it.layer(NodeCrypto.layer)('canonical owner-scoped search', (suite) => {
   suite.effect('preserves the exact original LIST declaration and selected-company scope', () =>
     Effect.gen(function* allowed() {

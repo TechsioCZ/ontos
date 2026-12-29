@@ -32,7 +32,7 @@ import { EstablishStockPositionActionApi } from './apis/establish-stock-position
 import { EstablishStockSharingEligibilityActionApi } from './apis/establish-stock-sharing-eligibility-action.ts';
 import { GrantStaffStockSourceAuthorityActionApi } from './apis/grant-staff-stock-source-authority-action.ts';
 import { ImportSourceAssertionActionApi } from './apis/import-source-assertion-action.ts';
-import { InventoryBackendConfigurationCurrentApi } from './apis/inventory-backend-configuration-current.ts';
+import { InventoryBackendConfigurationCurrentApi } from '@app/inventory-contracts/inventory-backend-configuration-current';
 import { InventoryEffectOutcomeApi } from './apis/inventory-effect-outcome.ts';
 import { InventoryReconciliationEvidenceApi } from './apis/inventory-reconciliation-evidence.ts';
 import { InventoryReservationDetailApi } from './apis/inventory-reservation-detail.ts';

@@ -10,7 +10,7 @@ import { Config, Effect, Option, Redacted, Schema } from 'effect';
  */
 export const PAYMENT_NOTIFICATION_RELAY_CREDENTIALS_VARIABLE = 'ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS';
 
-const RelayCredentialDocumentSchema = Schema.fromJsonString(Schema.Array(Schema.Json));
+const RelayCredentialDocumentSchema = Schema.Json.pipe(Schema.Array, Schema.fromJsonString);
 const RelayApiKeySchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000), Schema.isTrimmed()).pipe(
   Schema.brand('PaymentNotificationRelayApiKey'),
 );
@@ -30,7 +30,9 @@ export const resolveNotificationRelayCredential = Effect.fn('PaymentRelayCredent
   if (Option.isNone(configured)) {
     return Option.none<Redacted.Redacted>();
   }
-  const entries = yield* decodeDocument(Redacted.value(configured.value)).pipe(
+  const entries = yield* configured.value.pipe(
+    Redacted.value,
+    decodeDocument,
     Effect.catchTag('SchemaError', () => Effect.succeed([])),
   );
   const keys = entries.flatMap((entry) =>

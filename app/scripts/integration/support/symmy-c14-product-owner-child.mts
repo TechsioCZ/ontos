@@ -2,7 +2,11 @@ import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 
 import { OntosDeploymentIdentitySchema } from '@app/core-runtime';
-import { NodeCrypto, NodeHttpServer, NodeRuntime, NodeServices } from '@effect/platform-node';
+// The platform barrel also loads Redis and its command modules in every fresh owner process.
+import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+import { layer as nodeHttpServerLayer } from '@effect/platform-node/NodeHttpServer';
+import { runMain } from '@effect/platform-node/NodeRuntime';
+import { layer as nodeServicesLayer } from '@effect/platform-node/NodeServices';
 import { dispatchEffectBffRequest } from '@modern-js/bff-effect/effect-edge';
 import type { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Config, Effect, FileSystem, Layer, Option, Predicate, Ref, Schema } from 'effect';
@@ -44,7 +48,18 @@ const AssortmentStaleFactBodySchema = Schema.Union([
 ]);
 const committedResponseLost = 'committed-response-lost';
 const originalResponseRecovered = 'original-response-recovered';
+const currentOutcome = Schema.Struct({ _tag: Schema.Literals(['ABSENT', 'CustomerProfileSourceForbiddenProblem']) });
 const outputSchema = Schema.Union([
+  Schema.Struct({ path: Schema.String, type: Schema.Literal('owner-read') }),
+  Schema.Struct({
+    type: Schema.Literals([
+      'customer-admission',
+      'subject-admission',
+      'customer-eligibility',
+      'ABSENT',
+      'CustomerProfileSourceForbiddenProblem',
+    ]),
+  }),
   Schema.Struct({
     path: Schema.String,
     state: Schema.Literals(['ARCHIVED', 'NOT_CURRENT']),
@@ -67,6 +82,36 @@ const outputSchema = Schema.Union([
 const sendOutput = Effect.fn('SymmyC14ProductOwnerChild.output')(function* sendOutput(value: typeof outputSchema.Type) {
   const line = yield* Schema.encodeEffect(Schema.fromJsonString(outputSchema))(value);
   yield* Effect.sync(() => process.stdout.write(`${line}\n`));
+});
+
+const observeCustomerRequest = Effect.fn('SymmyC14ProductOwnerChild.customerRequest')(function* customerRequest(
+  traceProblems: boolean,
+  path: string,
+) {
+  if (traceProblems) {
+    if (path.endsWith('/actions/admit-symmy-job')) {
+      yield* sendOutput({ type: 'customer-admission' });
+    } else if (path.endsWith('/actions/admit-source-processing-subjects')) {
+      yield* sendOutput({ type: 'subject-admission' });
+    } else if (path.endsWith('/reads/source-processing-eligibility')) {
+      yield* sendOutput({ type: 'customer-eligibility' });
+    }
+  }
+});
+const observeCustomerCurrent = Effect.fn('SymmyC14ProductOwnerChild.customerCurrent')(function* customerCurrent(
+  traceProblems: boolean,
+  path: string,
+  response: Response,
+) {
+  if (traceProblems && path.endsWith('/reads/customer-profile-source')) {
+    const outcome = yield* Effect.tryPromise({
+      catch: unavailable,
+      try: async () => await Schema.decodeUnknownPromise(currentOutcome)(await response.clone().json()),
+    }).pipe(Effect.option);
+    if (Option.isSome(outcome)) {
+      yield* sendOutput({ type: outcome.value._tag });
+    }
+  }
 });
 
 const observeAssortmentStaleFact = Effect.fn('SymmyC14ProductOwnerChild.observeAssortmentFact')(
@@ -93,7 +138,7 @@ const observeAssortmentStaleFact = Effect.fn('SymmyC14ProductOwnerChild.observeA
   },
 );
 
-const serve = Effect.scoped(
+const receiver = Layer.effectDiscard(
   Effect.gen(function* serveActualOwner() {
     const artifact = yield* Config.String('ONTOS_C14_OWNER_ARTIFACT');
     const prefix = yield* Config.schema(
@@ -231,6 +276,11 @@ const serve = Effect.scoped(
     const application = Effect.gen(function* actualOwnerRequest() {
       const request = yield* HttpServerRequest.toWeb(yield* HttpServerRequest.HttpServerRequest);
       const path = new URL(request.url).pathname;
+      // Every read this owner is asked for, so a test can show that a step asked it for none.
+      if (path.includes('/reads/')) {
+        yield* sendOutput({ path, type: 'owner-read' });
+      }
+      yield* observeCustomerRequest(traceProblems, path);
       if (yield* blocksProvisioningReceipt(path)) {
         return HttpServerResponse.empty({ status: 503 });
       }
@@ -246,6 +296,7 @@ const serve = Effect.scoped(
           await dispatchEffectBffRequest(async (mounted) => await app.handler(mounted), request, { prefix }),
       });
       yield* observeAssortmentStaleFact(traceAssortmentFacts, path, response);
+      yield* observeCustomerCurrent(traceProblems, path, response);
       if (traceProblems && response.status >= 400) {
         const problem = yield* Effect.tryPromise({
           catch: unavailable,
@@ -282,14 +333,13 @@ const serve = Effect.scoped(
     });
     yield* (yield* HttpServer.HttpServer).serve(application);
     yield* sendOutput({ marker: owner.marker, port, type: 'ready' });
-    return yield* Effect.never;
   }),
 );
 
 const serverLayer = Layer.unwrap(
   Effect.gen(function* ownerServer() {
     const port = yield* Config.Number('ONTOS_C14_OWNER_PORT');
-    return NodeHttpServer.layer(createServer, { host: '127.0.0.1', port });
+    return nodeHttpServerLayer(createServer, { host: '127.0.0.1', port });
   }),
 );
-NodeRuntime.runMain(serve.pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, serverLayer))));
+runMain(receiver.pipe(Layer.provide(Layer.mergeAll(nodeServicesLayer, nodeCryptoLayer, serverLayer)), Layer.launch));

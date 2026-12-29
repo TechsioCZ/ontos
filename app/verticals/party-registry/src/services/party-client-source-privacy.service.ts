@@ -109,10 +109,13 @@ export const partyOrganizationPrivacyRequirementKey = (entrypointKey: string) =>
 export const withPartyClientSourcePrivacyRequirement =
   (entrypointKey: string) =>
   <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
-    Effect.flatMap(Effect.service(CurrentPartyBulkItem), (item) =>
-      effect.pipe(
-        Effect.updateService(PartyPrivacyRequirement, () =>
-          partySourcePrivacyRequirementKey(item?.entrypointKey ?? entrypointKey),
+    CurrentPartyBulkItem.pipe(
+      Effect.service,
+      Effect.flatMap((item) =>
+        effect.pipe(
+          Effect.updateService(PartyPrivacyRequirement, () =>
+            partySourcePrivacyRequirementKey(item?.entrypointKey ?? entrypointKey),
+          ),
         ),
       ),
     );

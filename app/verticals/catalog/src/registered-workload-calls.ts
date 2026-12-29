@@ -3,7 +3,7 @@ import type { OntosRegisteredWorkloadCallInput } from '@app/core-runtime';
 const integrationSymmyExecuteSymmyJob = 'integration.symmy.execute-symmy-job';
 const commerceCatalogSymmyProductImport = 'commerce.catalog.symmy-product-import';
 export const commerceCartOpenSelectionPopulationRead = 'commerce.cart.open-selection-population-read';
-export const catalogOpenSelectionPopulationDeclarationKey = 'commerce.cart.open-selection-population.read';
+export const catalogOpenSelectionPopulationDeclarationKey = 'commerce.cart.open-selection-population-v2.read';
 export const catalogOpenSelectionPopulationRequirementKey =
   'commerce.catalog.requirement.govern-variant-axes-open-selection-population';
 
@@ -16,7 +16,7 @@ export const catalogRegisteredWorkloadCalls = [
   {
     audience: 'commerce-cart',
     declarationKey: catalogOpenSelectionPopulationDeclarationKey,
-    entrypointKey: 'commerce.cart.api.open-selection-population',
+    entrypointKey: 'commerce.cart.api.open-selection-population-v2',
     jobKey: integrationSymmyExecuteSymmyJob,
     legalEntityScope: 'forbidden',
     schemaVersion: '1',

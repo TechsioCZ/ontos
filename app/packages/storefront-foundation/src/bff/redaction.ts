@@ -13,6 +13,7 @@ export const REDACTED_HEADER_NAMES: readonly string[] = [
   'authorization',
   'cookie',
   'ontos-customer-session',
+  'ontos-guest-session',
   'proxy-authorization',
   'set-cookie',
   'x-api-key',
@@ -22,7 +23,7 @@ export const REDACTED_HEADER_NAMES: readonly string[] = [
 const SENSITIVE_HEADERS: ReadonlySet<string> = new Set(REDACTED_HEADER_NAMES);
 
 const SENSITIVE_QUERY_NAMES =
-  'access_token|api[-_]?key|client[-_]?secret|code|id_token|password|refresh_token|secret|session|sig|signature|token';
+  'access_token|api[-_]?key|client[-_]?secret|code|guest[-_]?(?:session|evidence)(?:[-_]?(?:ref|id))?|id_token|password|refresh_token|secret|session|sig|signature|token|voucher(?:[-_]?(?:code|ref))?';
 const SENSITIVE_QUERY = new RegExp(`^(?:${SENSITIVE_QUERY_NAMES})$`, 'iu');
 
 /**
@@ -42,6 +43,37 @@ const SCHEME_CREDENTIAL = /\b(?<scheme>Bearer|Basic)\s+(?:[\w.~+/=-]{8,}|(?=[\w.
 
 /** A token or secret member of a quoted answer of a token issuer, however many times its quotes were escaped. */
 const TOKEN_MEMBER = /(?<name>(?:access_token|client_secret|id_token|refresh_token)\\*"\s*:\s*\\*")[^"\\]+/giu;
+
+/** The member names of a quoted Cart request or answer that carry a Guest reference, a Guest session or a voucher code. */
+const CART_SECRET_NAMES =
+  'guest[-_]?(?:session|evidence)(?:[-_]?(?:ref|id))?|voucher[-_]?(?:code|ref)|ontos-(?:guest|customer)-session|password';
+
+/**
+ * Every Guest reference the Customer Context owner issues, wherever it appears (a header value, a member, a sentence): the
+ * reference is `ccc:guest-session:<uuid>` or `ccc:guest-evidence:<uuid>` and the uuid is the same secret in both. The
+ * Guest cookie of the application's own backend holds it percent-encoded, so that form is withheld as well.
+ */
+const GUEST_REFERENCE = /ccc(?::|%3A)guest-(?:session|evidence)(?::|%3A)[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/giu;
+
+/**
+ * A Guest reference, session or voucher code member of a quoted Cart request or answer: the name stays, the value goes. A
+ * value that holds an escaped quote is withheld whole; a log line that quotes a line that was JSON escapes the quotes of
+ * both its names and its values, and the value ends at the quote that is escaped as often as the name's.
+ */
+const CART_SECRET_MEMBER = new RegExp(
+  `(?<name>(?:${CART_SECRET_NAMES})(?<quote>\\\\*)"\\s*:\\s*\\k<quote>")(?:(?!(?<!\\\\)\\k<quote>")[\\s\\S])*`,
+  'giu',
+);
+
+/** The voucher codes of a Cart request or answer (`"voucherCodes":["A","B"]`) and the code of a nested voucher. */
+const VOUCHER_CODES_MEMBER = /(?<name>voucher[-_]?codes\\*"\s*:\s*)\[[^\]]*\]/giu;
+const NESTED_VOUCHER_CODE = /(?<name>voucher\\*"\s*:\s*\{\s*\\*"code\\*"\s*:\s*\\*")[^"\\]+/giu;
+
+/** A session header written as `name: value` or `name=value` in free text. */
+const SESSION_HEADER_TEXT = /(?<name>ontos-(?:guest|customer)-session\s*[:=]\s*)[^\s,;"']+/giu;
+
+/** A session cookie as free text: the portal's `<realm>.session_token` and the storefront's own `__Host-ontos-session`. */
+const SESSION_COOKIE_TEXT = /(?<name>(?:session_token|__Host-ontos-session)=)[^\s;,"']+/giu;
 
 /** Headers whose value is a URL, so it is redacted as one: a referrer or an origin carries the page a visitor came from. */
 const URL_HEADERS: ReadonlySet<string> = new Set(['content-location', 'location', 'origin', 'referer']);
@@ -116,7 +148,13 @@ const redactLooseCredentials = (text: string): string =>
   text
     .replaceAll(QUERY_CREDENTIAL, `$<name>${WITHHELD}`)
     .replaceAll(SCHEME_CREDENTIAL, `$<scheme> ${WITHHELD}`)
-    .replaceAll(TOKEN_MEMBER, `$<name>${WITHHELD}`);
+    .replaceAll(TOKEN_MEMBER, `$<name>${WITHHELD}`)
+    .replaceAll(CART_SECRET_MEMBER, `$<name>${WITHHELD}`)
+    .replaceAll(VOUCHER_CODES_MEMBER, `$<name>["${WITHHELD}"]`)
+    .replaceAll(NESTED_VOUCHER_CODE, `$<name>${WITHHELD}`)
+    .replaceAll(SESSION_HEADER_TEXT, `$<name>${WITHHELD}`)
+    .replaceAll(SESSION_COOKIE_TEXT, `$<name>${WITHHELD}`)
+    .replaceAll(GUEST_REFERENCE, WITHHELD);
 
 const jsonEscaped = (text: string): string => text.replaceAll('\\', String.raw`\\`).replaceAll('"', String.raw`\"`);
 

@@ -12,7 +12,7 @@
     "start": "next start --hostname 127.0.0.1 --port 3071",
     "typecheck": "next typegen && pnpm --dir .. exec ultramodern-create ultramodern typecheck --project n1-storefront/tsconfig.json",
     "test": "rstest --pool.maxWorkers 1",
-    "lint": "pnpm --dir .. exec effect-tsgo --tsrs-lint=7.1.0-beta.tsrs3 oxlint --config oxlint.config.ts --disable-nested-config n1-storefront",
+    "lint": "pnpm --dir .. exec effect-tsgo --tsrs-lint=7.1.0 oxlint --config oxlint.config.ts --disable-nested-config n1-storefront",
     "format:check": "oxfmt --check ."
   },
   "dependencies": {
@@ -36,13 +36,13 @@
   "devDependencies": {
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
     "@tailwindcss/postcss": "4.3.3",
-    "@types/node": "^26.4.1",
+    "@types/node": "26.6.12",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "effect-rstest": "1.0.0",
-    "oxfmt": "0.79.0",
-    "oxlint": "1.94.0",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.99.0",
     "tailwindcss": "4.3.3",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   }
 }

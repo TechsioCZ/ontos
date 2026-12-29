@@ -178,7 +178,11 @@ const useImportPanel = ({
   });
   const fileError =
     AsyncResult.isFailure(result) && !result.waiting
-      ? Option.getOrUndefined(Option.map(AsyncResult.error(result), (unusable) => unusable.reason))
+      ? result.pipe(
+          AsyncResult.error,
+          Option.map((unusable) => unusable.reason),
+          Option.getOrUndefined,
+        )
       : undefined;
   const takeText = (text: ImportDraft) => read({ text });
 

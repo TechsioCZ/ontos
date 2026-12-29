@@ -18,7 +18,7 @@ import {
 } from '../../shared/browser-api.ts';
 import en from '../../locales/en/shell.json';
 import { appNavigation, contextSwitch, contextSwitchPanel, showApp } from '../support/shell-frame-page.ts';
-import { CompositionFixtureMetadataSchema, createAuthenticationFixture } from './auth-fixture.ts';
+import { authenticationFixtures, CompositionFixtureMetadataSchema } from './auth-fixture.ts';
 import type { AuthenticationFixture } from './auth-fixture.ts';
 import { onOwnConnection } from './own-connection.ts';
 
@@ -101,14 +101,6 @@ const expectedAuthenticatedSession = (
   state: 'authenticated',
 });
 
-// Only this real Playwright worker fixture runs Effect. Each worker owns its
-// identities; Playwright still gives every test an independent browser context.
-//
-// Playwright's setup timeout abandons the callback before `use` and skips its teardown.
-// Let Effect own the acquisition deadline and finish scoped cleanup instead; test-body
-// timeouts stay enabled. Foreign operations retain their real server deadlines.
-const workerFixtureAcquisitionTimeout = '25 seconds';
-
 // One shared listener for both browser failure channels; Playwright retains stderr per test.
 const reportBrowserError = (event: ConsoleMessage | Error) => {
   if (Predicate.isError(event)) {
@@ -120,23 +112,7 @@ const reportBrowserError = (event: ConsoleMessage | Error) => {
 };
 
 const test = base.extend<object, { authentication: AuthenticationFixture }>({
-  authentication: [
-    async ({ browserName: _browserName }, use, workerInfo) => {
-      await Effect.runPromise(
-        Effect.gen(function* useAuthenticationFixture() {
-          const fixture = yield* Effect.timeout(
-            createAuthenticationFixture(
-              Schema.decodeUnknownSync(CompositionFixtureMetadataSchema)(workerInfo.config.metadata)
-                .activeApplicationCompositionUrl.href,
-            ),
-            workerFixtureAcquisitionTimeout,
-          );
-          yield* Effect.tryPromise(async () => await use(fixture));
-        }).pipe(Effect.scoped),
-      );
-    },
-    { scope: 'worker', timeout: 0 },
-  ],
+  ...authenticationFixtures,
   page: async ({ page }, runTest) => {
     page.on('console', reportBrowserError);
     page.on('pageerror', reportBrowserError);

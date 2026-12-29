@@ -99,13 +99,11 @@ const proofFixture = Effect.fn('CatchUpProof.fixture')(function* proofFixture() 
   const memory: Store[] = [];
   const fixture = yield* structuredFixture({
     makeCoreSearchProjectionStoreLive: (registrations) =>
-      Layer.effectContext(
-        Layer.build(
-          Layer.merge(
-            makeCoreSearchProjectionStoreLive(observeCheckpoints(liveCheckpoints, registrations)),
-            makeCoreSearchCatchUpLive(observeCheckpoints(liveCheckpoints, registrations)),
-          ),
-        ).pipe(Effect.tap((services) => Effect.sync(() => live.push(Context.get(services, CoreSearchCatchUpStore))))),
+      makeCoreSearchProjectionStoreLive(observeCheckpoints(liveCheckpoints, registrations)).pipe(
+        Layer.merge(makeCoreSearchCatchUpLive(observeCheckpoints(liveCheckpoints, registrations))),
+        Layer.build,
+        Effect.tap((services) => Effect.sync(() => live.push(Context.get(services, CoreSearchCatchUpStore)))),
+        Layer.effectContext,
       ),
     makeCoreSearchStructuredStoreLive,
     makeInMemoryCoreSearchProjectionStore: (registrations) =>
@@ -356,7 +354,7 @@ const proveRefusedPromotion = Effect.fn('CatchUpProof.refusedPromotion')(functio
   yield* live.projectionStore.invalidate({ ...unit, changeKey: lateKey }, context);
   const invalidated = yield* generationOf(fixture)(live);
   yield* release(pause);
-  expect(yield* Effect.flip(Fiber.join(promoting))).toBeInstanceOf(CoreSearchProjectionInvalid);
+  expect(yield* promoting.pipe(Fiber.join, Effect.flip)).toBeInstanceOf(CoreSearchProjectionInvalid);
   expect(yield* generationOf(fixture)(live)).toEqual(invalidated);
   expect(invalidated.activeGenerationKey).toBe(generationOne);
   expect(yield* Effect.flip(pageOf(fixture)(live))).toBeInstanceOf(CoreSearchProjectionUnavailable);
@@ -366,7 +364,7 @@ const proveRefusedPromotion = Effect.fn('CatchUpProof.refusedPromotion')(functio
   expect({ hits: reopened.hits, total: reopened.total }).toEqual({ hits: served.hits, total: served.total });
 });
 
-const UnitLockKeySchema = Schema.fromJsonString(Schema.Array(Schema.String));
+const UnitLockKeySchema = Schema.String.pipe(Schema.Array, Schema.fromJsonString);
 /** The advisory lock key every writer, invalidation and retirement of the unit takes. */
 const unitLockKey = ({ moduleId, projection, resourceType, tenantId }: StructuredFixture['unit']) =>
   Schema.encodeSync(UnitLockKeySchema)([

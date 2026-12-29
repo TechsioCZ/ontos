@@ -165,9 +165,19 @@ const selectNativeReadReceiver = Effect.fn('GatewayNativeEvidence.selectNativeRe
   );
 });
 
+// The selected-group transport also carries contact and assignment plans. Only the exact enrolled
+// Membership operation needs Commerce's profile proof, both when signing and at the live recheck.
+const enrollsMembershipWrite = (route: Route) =>
+  route.allowedOwnerOperations.some(
+    ({ entrypointKey, moduleId, schemaVersion }) =>
+      moduleId === 'commerce.customer-context' &&
+      entrypointKey === 'commerce.customer-context.apply-customer-group-membership-source' &&
+      schemaVersion === '1',
+  );
+
 /** The intake handoff uses the same current native enrollment proof, never an invocation-shaped substitute. */
 export const selectSymmyIntakePrivacyReceiver = Effect.fn('SymmyRouteScope.selectIntakePrivacyReceiver')(
-  function* selectIntakePrivacyReceiver(proof: SymmyRouteScopeProof) {
+  function* selectIntakePrivacyReceiver(proof: SymmyRouteScopeProof, membershipProfile?: true) {
     const facts = yield* proofFacts(proof);
     if (
       facts.sourcePurpose !== 'admit' ||
@@ -175,7 +185,27 @@ export const selectSymmyIntakePrivacyReceiver = Effect.fn('SymmyRouteScope.selec
     ) {
       return yield* delegationForbidden('symmy_route_not_admitted')();
     }
-    return yield* selectNativeReadReceiver(facts, yield* readSymmyRouteScope(proof), symmyIntakeReadWorkload);
+    const route = yield* readSymmyRouteScope(proof);
+    const privacy = yield* selectNativeReadReceiver(facts, route, symmyIntakeReadWorkload);
+    if (membershipProfile !== true) {
+      return privacy;
+    }
+    if (
+      facts.routeKey !== 'customerGroupCustomersBatch' ||
+      facts.routeCode === undefined ||
+      !enrollsMembershipWrite(route) ||
+      route.legalEntityId === undefined
+    ) {
+      return yield* delegationForbidden('symmy_route_not_admitted')();
+    }
+    const receiver = yield* selectNativeReadReceiver(facts, route, 'commerce.customer-context.source-profile-proof');
+    if (
+      privacy.originalWorkloadKey !== receiver.originalWorkloadKey ||
+      privacy.originalWorkloadBindingIncarnation !== receiver.originalWorkloadBindingIncarnation
+    ) {
+      return yield* delegationForbidden('workload_binding_not_active')();
+    }
+    return receiver;
   },
 );
 /**
@@ -324,6 +354,13 @@ const customerExportInitialMappingMatches = (
     operationCount === 1 &&
     mapped[0]?.workloadKey === customerExportNativeWorkload);
 
+const signedMembershipRoute = (audience: string, facts: RouteScopeFacts, route: Route) =>
+  audience === symmyAudience &&
+  facts.sourcePurpose === 'admit' &&
+  facts.routeKey === 'customerGroupCustomersBatch' &&
+  route.replayIdempotencyDigest === undefined &&
+  enrollsMembershipWrite(route);
+
 /** Derive the exact signing inputs from an authenticated, enrolled route proof. */
 export const prepareSymmyRouteScopeAssertion = Effect.fn('SymmyRouteScope.prepareAssertion')(function* prepare(
   proof: SymmyRouteScopeProof,
@@ -359,6 +396,9 @@ export const prepareSymmyRouteScopeAssertion = Effect.fn('SymmyRouteScope.prepar
   };
   if (facts.routeCode !== undefined) {
     Object.assign(routeScopeInput, { routeCode: facts.routeCode });
+    if (signedMembershipRoute(input.audience, facts, route)) {
+      Object.assign(routeScopeInput, { membershipWriteEnrolled: true });
+    }
   }
   if (input.legalEntityId !== undefined) {
     Object.assign(routeScopeInput, { legalEntityId: input.legalEntityId });

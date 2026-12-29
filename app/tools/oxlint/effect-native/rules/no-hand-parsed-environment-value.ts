@@ -212,15 +212,15 @@ interface RuleOptions {
 
 function readOptions(raw: unknown): RuleOptions {
   const given = optionRecord(raw);
-  const includePaths = stringArray(given.includePaths, DEFAULT_INCLUDE_PATHS);
-  const identifiers = given.environmentIdentifiers;
+  const includePaths = stringArray(given['includePaths'], DEFAULT_INCLUDE_PATHS);
+  const identifiers = given['environmentIdentifiers'];
   return {
-    allowPaths: stringArray(given.allowPaths, []),
-    ignoreTestFiles: given.ignoreTestFiles === true,
+    allowPaths: stringArray(given['allowPaths'], []),
+    ignoreTestFiles: given['ignoreTestFiles'] === true,
     includePaths: includePaths.length > 0 ? includePaths : DEFAULT_INCLUDE_PATHS,
     environmentIdentifiers:
       typeof identifiers === 'string' && identifiers.length > 0 ? identifiers : DEFAULT_ENVIRONMENT_IDENTIFIERS,
-    environmentReaders: stringArray(given.environmentReaders, DEFAULT_ENVIRONMENT_READERS),
+    environmentReaders: stringArray(given['environmentReaders'], DEFAULT_ENVIRONMENT_READERS),
   };
 }
 

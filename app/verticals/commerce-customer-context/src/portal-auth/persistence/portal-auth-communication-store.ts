@@ -17,6 +17,7 @@ import {
   CommercePortalAuthCommunicationStore,
   IssuanceSettlementSchema,
 } from '../../portal-auth/communications/communication-store.ts';
+import type { CommercePortalAuthDatabaseTransaction } from '../audit/audit-transaction.ts';
 import { CommercePortalAuthDatabase } from './portal-auth-database-service.ts';
 import type { CommercePortalAuthDatabaseExecutor } from './portal-auth-database-types.ts';
 import { communicationIssuance, communicationRequestOutbox } from './portal-auth-tables.ts';
@@ -104,7 +105,7 @@ const endedRow = (outcome: Option.Option<string>, state: string, now: Date) => (
 
 /** Clears the issuance's protected value: nothing can complete its slot any more. */
 const clearProtectedValue = (
-  transaction: CommercePortalAuthDatabaseExecutor,
+  transaction: CommercePortalAuthDatabaseTransaction,
   issuanceRef: PortalAuthIssuanceRef,
   now: Date,
 ) =>
@@ -310,7 +311,7 @@ export const makeCommercePortalAuthCommunicationStore = (
 
   const claimDue: PortalAuthCommunicationStoreService['claimDue'] = (input) => {
     const now = dateOf(input.now);
-    const leaseExpiresAt = dateOf(DateTime.add(input.now, { milliseconds: input.leaseMillis }));
+    const leaseExpiresAt = input.now.pipe(DateTime.add({ milliseconds: input.leaseMillis }), dateOf);
     return database
       .transaction(
         Effect.fn('CommercePortalAuthCommunicationStore.claimDue.transaction')(function* claimTransaction(transaction) {

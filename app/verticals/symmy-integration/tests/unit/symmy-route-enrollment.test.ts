@@ -1,11 +1,12 @@
 import { projectOntosModuleOperationContracts } from '@app/core-runtime';
-import { Array as EffectArray, Option, Result, Schema, pipe } from 'effect';
+import { Array as EffectArray, Option, Result, Schema, Struct, pipe } from 'effect';
 import { assert, describe, expect, it } from 'effect-rstest';
 
 import type { symmyJobRoutes } from '../../src/db/schema.ts';
 import {
   addAddressOperation,
   addContactOperation,
+  buyerVatOperation,
   counterpartyProfileOperation,
   createPartyOperation,
   onboardOperation,
@@ -45,6 +46,7 @@ import {
   symmyRouteEnrollmentLockKey,
   symmyRouteInventoryOf,
   symmyRouteRequestRefusals,
+  symmyRuntimePrerequisites,
 } from '../../src/ops/symmy-route-enrollment.ts';
 import type {
   SymmyEnrollmentRouteKey,
@@ -52,6 +54,7 @@ import type {
   SymmyRouteEnrollmentRequest,
   SymmyRouteInventory,
 } from '../../src/ops/symmy-route-enrollment.ts';
+import { isSymmyCustomerIntakeRoute } from '../../shared/domain/symmy-job-identities.ts';
 import { SymmyJobRetentionPolicySchema } from '../../shared/domain/symmy-job-retention.ts';
 
 it('offers the job poll and the external export original for enrollment, without advertising a registered call', () => {
@@ -280,20 +283,8 @@ const valid = {
     },
   }),
 } satisfies Record<Enrollable, () => RouteFields>;
-const enrollable: readonly Enrollable[] = [
-  'adminCustomerExport',
-  'adminCustomers',
-  'adminProducts',
-  'adminRegions',
-  'customerGroupCustomersBatch',
-  'customerGroupsBatch',
-  'customersBatch',
-  'inventoryStockBatch',
-  'priceListPricesBatch',
-  'priceLists',
-  'priceListsBatchUpsert',
-  'productsBatch',
-];
+/** Every route kind `valid` holds: its type demands one of each, so a new route kind is iterated without a list here. */
+const enrollable = Struct.keys(valid);
 /** A copy without the named keys: an absent optional key, never one set to undefined. */
 const without = <Value extends object>(value: Value, keys: readonly (keyof Value)[]) =>
   Object.fromEntries(Object.entries(value).filter(([key]) => !keys.some((omitted) => omitted === key)));
@@ -444,6 +435,31 @@ describe('Symmy route inventories', () => {
     expect(symmyRouteInventoryOf('sellerVatDeclarationsFixtureBatch')).toEqual(Option.none());
   });
 
+  it('needs the Privacy intake check and subject admission exactly on the routes the runtime admits through it', () => {
+    for (const routeKey of enrollable) {
+      const { admission, admissionOperations = [] } = inventoryOf(routeKey);
+      const intake = isSymmyCustomerIntakeRoute(routeKey);
+      for (const expected of [
+        operation('privacy.core', 'privacy.core.api.source-processing-eligibility', '2'),
+        operation('privacy.core', 'privacy.core.admit-source-processing-subjects'),
+      ]) {
+        const matches = admissionOperations.filter(
+          ({ entrypointKey, moduleId }) => moduleId === expected.moduleId && entrypointKey === expected.entrypointKey,
+        );
+        expect(matches, routeKey).toEqual(intake ? [expect.objectContaining(expected)] : []);
+      }
+      expect(inventoryOf(routeKey).admissionOperations ?? []).toEqual(admissionOperations);
+      expect(!intake || admission === 'job', routeKey).toBe(true);
+    }
+    expect(enrollable.filter((routeKey) => isSymmyCustomerIntakeRoute(routeKey))).not.toEqual([]);
+  });
+
+  it('needs no personal data admission for stock, which is resolved and written by a synchronous admission', () => {
+    const { admission, admissionOperations } = inventoryOf('inventoryStockBatch');
+    expect(admission).toBe('sync');
+    expect(admissionOperations).toBeUndefined();
+  });
+
   it('resolves every executor operation and adapter read to exactly one call Symmy registers in its mode', () => {
     for (const routeKey of enrollable) {
       const inventory = inventoryOf(routeKey);
@@ -506,6 +522,7 @@ describe('Symmy route inventories', () => {
       ['customersBatch', createPartyOperation, undefined],
       ['customersBatch', updateOrganizationNameOperation, undefined],
       ['customersBatch', onboardOperation, undefined],
+      ['customersBatch', buyerVatOperation, undefined],
       ['customersBatch', addContactOperation, undefined],
       ['customersBatch', retailProfileOperation, undefined],
       ['customersBatch', counterpartyProfileOperation, undefined],
@@ -733,6 +750,26 @@ describe('Symmy route request refusals', () => {
         }),
       ),
     ).toEqual([]);
+  });
+
+  it('requires the TAX handover only for an explicitly enrolled buyer VAT worker operation', () => {
+    const vat = operation('commerce.tax', 'commerce.tax.import-buyer-vat-status');
+    const enrollment = withConfiguration('customersBatch', {
+      items: [item('CUSTOMER', [createParty, updateOrganizationNameOperation, onboard, counterpartyProfile, vat])],
+    });
+    expect(codes(enrollment)).toEqual([]);
+    const prerequisite = expect.objectContaining({
+      configuration: 'ONTOS_TAX_BUYER_VAT_STATUS_SOURCES',
+      runtime: 'tax',
+      sourceRouteId: enrollment.routeId,
+    });
+    expect(symmyRuntimePrerequisites(enrollment)).toContainEqual(prerequisite);
+    expect(symmyRuntimePrerequisites(request('customersBatch'))).toEqual([]);
+    expect(
+      symmyIntegrationManifest.requirements?.operations
+        .filter(({ provider }) => provider.entrypointKey === vat.entrypointKey)
+        .map(({ entrypointKey }) => entrypointKey),
+    ).toEqual(['integration.symmy.execute-symmy-job']);
   });
 
   it('refuses mixed source identities and a write route without a lifecycle policy', () => {

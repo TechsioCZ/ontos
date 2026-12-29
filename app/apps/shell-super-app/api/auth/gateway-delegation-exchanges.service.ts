@@ -74,8 +74,10 @@ export const makeGatewayDelegationExchangeLedger = (
       .insert(gatewayRelayExchanges)
       .values({
         exchangeId: decoded.exchangeId,
-        expiresAt: DateTime.toDateUtc(
-          DateTime.makeUnsafe(Duration.toMillis(Duration.seconds(decoded.expiresAtEpochSeconds))),
+        expiresAt: Duration.seconds(decoded.expiresAtEpochSeconds).pipe(
+          Duration.toMillis,
+          DateTime.makeUnsafe,
+          DateTime.toDateUtc,
         ),
         requestFingerprint: decoded.requestFingerprint,
         sourceJti: decoded.sourceJti,

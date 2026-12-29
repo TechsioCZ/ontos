@@ -68,7 +68,7 @@ process.stdout.write(JSON.stringify(run));
         nodePath.dirname(createRequire(import.meta.url).resolve('@effect/tsgo/package.json')),
         'dist/effect-tsgo.cjs',
       ),
-      '--tsrs-lint=7.1.0-beta.tsrs3',
+      '--tsrs-lint=7.1.0',
       'oxlint',
     ]);
     expect(args?.includes(input)).toBe(true);

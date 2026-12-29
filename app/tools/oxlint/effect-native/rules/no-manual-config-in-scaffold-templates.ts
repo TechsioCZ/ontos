@@ -114,10 +114,10 @@ interface RuleOptions {
 const readOptions = (context: Context): RuleOptions => {
   const record = optionRecord(context.options?.[0]);
   return {
-    exclude: stringArray(record.exclude, DEFAULT_EXCLUDE),
-    ignoreTestFiles: booleanOption(record.ignoreTestFiles, true),
-    patterns: stringArray(record.patterns, DEFAULT_PATTERNS),
-    templatePaths: stringArray(record.templatePaths, DEFAULT_TEMPLATE_PATHS),
+    templatePaths: stringArray(record['templatePaths'], DEFAULT_TEMPLATE_PATHS),
+    patterns: stringArray(record['patterns'], DEFAULT_PATTERNS),
+    exclude: stringArray(record['exclude'], DEFAULT_EXCLUDE),
+    ignoreTestFiles: booleanOption(record['ignoreTestFiles'], true),
   };
 };
 

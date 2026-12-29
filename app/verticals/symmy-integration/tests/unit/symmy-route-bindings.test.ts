@@ -188,6 +188,7 @@ const priceGroups = contract('price-group-catalog', 'pricing.price-group-catalog
 });
 
 /** The Privacy source processing check Commerce customer context makes for a membership write, as main registers it. */
+const privacyIntake = 'privacy.core.source-processing-intake';
 const privacyCheck = {
   audience: 'privacy',
   declarationKey: 'privacy.core.source-processing-eligibility.read',
@@ -395,13 +396,13 @@ describe('Symmy route bindings', () => {
       operationContracts: [
         carrier(
           privacyCheck.entrypointKey,
-          [privacyCheck.workloadKey],
+          [privacyCheck.workloadKey, privacyIntake],
           privacyCheck.declarationKey,
           privacyCheck.schemaVersion,
         ),
         carrier(
           'privacy.core.admit-source-processing-subjects',
-          [privacyCheck.workloadKey],
+          [privacyCheck.workloadKey, privacyIntake],
           'privacy.core.source-processing-subject.admit',
         ),
       ],
@@ -535,13 +536,13 @@ describe('Symmy route bindings', () => {
         operationContracts: [
           carrier(
             privacyCheck.entrypointKey,
-            [privacyCheck.workloadKey],
+            [privacyCheck.workloadKey, privacyIntake],
             privacyCheck.declarationKey,
             privacyCheck.schemaVersion,
           ),
           carrier(
             'privacy.core.admit-source-processing-subjects',
-            [privacyCheck.workloadKey],
+            [privacyCheck.workloadKey, privacyIntake],
             'privacy.core.source-processing-subject.admit',
           ),
         ],
@@ -553,7 +554,14 @@ describe('Symmy route bindings', () => {
     expect(
       deriveSymmyRouteBindings({
         companyScoped: true,
-        contracts: [symmy, customerContext, privacy],
+        contracts: [
+          symmy,
+          customerContext,
+          privacy,
+          contract('party-registry', 'party.registry', {
+            operationContracts: [carrier(organizationParty.provider.entrypointKey, ['party.registry.source-read'])],
+          }),
+        ],
         enrolled: membership.operations,
         inventory: membership,
       }).refusals,
@@ -669,6 +677,80 @@ describe('Symmy route bindings', () => {
     expect(tenantWide.bindings.filter(({ companyScoped }) => companyScoped)).toEqual([]);
     // import-source-assertion takes an optional company since 392ade5d25 (the staff ERP stock path runs with one).
     expect(stock(true).refusals).toEqual([]);
+  });
+
+  it('checks nested customer page receivers without granting their workloads to the integration principal', () => {
+    const page = 'commerce.customer-context.api.customer-profile-source-page';
+    const party = 'party.registry.api.source-person-admission';
+    const proof = 'commerce.customer-context.api.source-profile-subject';
+    const eligibility = privacyCheck.entrypointKey;
+    const customerRead = 'commerce.customer-context.source-read';
+    const nested = (
+      entrypointKey: string,
+      moduleId: string,
+      provider: string,
+      extra: Partial<Requirement> = {},
+    ): Requirement => ({
+      entrypointKey,
+      key: `${entrypointKey}.requirement.${provider}`,
+      provider: { entrypointKey: provider, moduleId, schemaVersion: provider === eligibility ? '2' : '1' },
+      ...extra,
+    });
+    const customers = (requirements: readonly Requirement[]) =>
+      contract(
+        'commerce-customer-context',
+        'commerce.customer-context',
+        { operationContracts: [carrier(page, [customerRead]), carrier(proof, ['profile-proof'])] },
+        [],
+        requirements,
+      );
+    const parties = contract('party-registry', 'party.registry', {
+      operationContracts: [carrier(party, ['party.registry.source-read']), carrier('party.unrelated', ['unrelated'])],
+    });
+    const privacy = contract(
+      'privacy',
+      'privacy.core',
+      { operationContracts: [carrier(eligibility, [privacyCheck.workloadKey], undefined, '2')] },
+      [],
+      // The proof of the profile leads back to Commerce: the walk ends on what it already reached.
+      [nested(eligibility, 'commerce.customer-context', proof), nested(eligibility, 'commerce.customer-context', page)],
+    );
+    const inventory = inventoryOf('adminCustomers');
+    const read = (requirements: readonly Requirement[], contracts = [parties, privacy]) =>
+      deriveSymmyRouteBindings({
+        companyScoped: true,
+        contracts: [symmy, customers(requirements), ...contracts],
+        enrolled: enrolledOf('adminCustomers', [page]),
+        inventory,
+      });
+    const requirements = [
+      nested(page, 'privacy.core', eligibility),
+      nested(page, 'party.registry', party, { callers: [{ kind: 'person' }] }),
+      // Neither a call the owner makes only as a registered workload nor one of another operation is relayed.
+      nested(page, 'party.registry', 'party.unrelated', { callers: [{ kind: 'registered' }] }),
+      nested('commerce.customer-context.api.other', 'party.registry', 'party.unrelated'),
+      nested(page, 'core.access', 'core.access.api.in-process'),
+    ];
+    const plan = read(requirements);
+    expect(plan.refusals).toEqual([]);
+    expect(plan.moduleKeys).toEqual([
+      'commerce.customer-context',
+      'integration.symmy',
+      'party.registry',
+      'privacy.core',
+    ]);
+    expect(workloadsOf(plan.bindings, 'integration')).toEqual([`${admit} | ${poll}`]);
+    expect(plan.customerReadWorkloads).toEqual([
+      customerRead,
+      privacyCheck.workloadKey,
+      'party.registry.source-read',
+      'profile-proof',
+    ]);
+    // A read route has no executor, whoever its owners relay.
+    expect(workloadsOf(plan.bindings, 'executor')).toEqual([]);
+    expect(read(requirements, [parties]).refusals).toEqual([
+      { code: 'operation_not_published', detail: `${eligibility}@2 is not published by privacy.core` },
+    ]);
   });
 
   it('refuses a company-scoped call on a route that passes no company to it', () => {

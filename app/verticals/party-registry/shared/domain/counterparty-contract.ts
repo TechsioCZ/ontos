@@ -51,7 +51,7 @@ export const CounterpartyCreationProvenanceSchema = Schema.Struct({
 
 /** Bounded provenance explicitly admitted to the Core success audit collector. */
 export const CounterpartyAuditEvidenceSchema = Schema.Struct({
-  evidenceReference: Schema.toEncoded(Schema.OptionFromNullOr(CounterpartyTextSchema)),
+  evidenceReference: CounterpartyTextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   provenanceMethod: CounterpartyTextSchema,
   provenanceReason: CounterpartyTextSchema,
   provenanceSource: CounterpartyTextSchema,
@@ -75,14 +75,14 @@ export type CounterpartyRoleType = typeof CounterpartyRoleTypeSchema.Type;
 const CounterpartyRoleStateSchema = Schema.Literals(['ACTIVE', 'ENDED', 'SUPERSEDED', 'RETRACTED', 'DISPUTED']);
 
 export const CounterpartyRolePeriodSchema = Schema.Struct({
-  endProvenance: Schema.toEncoded(Schema.OptionFromOptionalNullOr(CounterpartyProvenanceSchema)),
+  endProvenance: CounterpartyProvenanceSchema.pipe(Schema.OptionFromOptionalNullOr, Schema.toEncoded),
   provenance: CounterpartyProvenanceSchema,
   recordedAt: CounterpartyIsoTimestampSchema,
   rolePeriodRef: CounterpartyRolePeriodRefSchema,
   roleType: CounterpartyRoleTypeSchema,
   state: CounterpartyRoleStateSchema,
   validFrom: CounterpartyIsoTimestampSchema,
-  validTo: Schema.toEncoded(Schema.OptionFromNullOr(CounterpartyInstantSchema)),
+  validTo: CounterpartyInstantSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 }).check(
   Schema.makeFilter((period) =>
     period.validTo === null || period.validTo >= period.validFrom
@@ -95,7 +95,7 @@ export type CounterpartyRolePeriod = typeof CounterpartyRolePeriodSchema.Type;
 export const CounterpartyPartyProjectionSchema = Schema.Struct({
   archived: Schema.Boolean,
   canonicalPartyRef: PartyRefSchema,
-  displayName: Schema.toEncoded(Schema.OptionFromNullOr(CounterpartyTextSchema)),
+  displayName: CounterpartyTextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   partyType: Schema.Literals(['PERSON', 'ORGANIZATION', 'UNRESOLVED']),
   storedPartyRef: PartyRefSchema,
 });

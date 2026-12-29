@@ -47,16 +47,19 @@ const isRead = (method: RecordedSpiceDbMethod) => !method.startsWith('Write');
 
 /** The gRPC status a call ended with, as the caller sees it: OK (0), or the code and details of its failure. */
 const statusOf = (exit: Exit.Exit<void, SpiceDbRpcError>) =>
-  Option.match(Exit.findErrorOption(exit), {
-    onNone: () => ({ code: Exit.isSuccess(exit) ? 0 : null, details: null }),
-    onSome: (failure) => ({
-      code: Option.getOrNull(failure.code),
-      details:
-        Predicate.hasProperty(failure.cause, 'details') && Predicate.isString(failure.cause.details)
-          ? failure.cause.details
-          : null,
+  exit.pipe(
+    Exit.findErrorOption,
+    Option.match({
+      onNone: () => ({ code: Exit.isSuccess(exit) ? 0 : null, details: null }),
+      onSome: (failure) => ({
+        code: Option.getOrNull(failure.code),
+        details:
+          Predicate.hasProperty(failure.cause, 'details') && Predicate.isString(failure.cause.details)
+            ? failure.cause.details
+            : null,
+      }),
     }),
-  });
+  );
 
 /**
  * Sends `call` in the event-loop turn in which SpiceDB's GOAWAY is on the wire but not yet read: the client queues
@@ -123,9 +126,9 @@ it.live(
         ),
       );
       const rpc = yield* openRpc(spiceDb, 200);
-      const [elapsed, exit] = yield* Effect.timed(
-        Effect.exit(rpc.checkPermission(v1.CheckPermissionRequest.create({}))),
-      );
+      const [elapsed, exit] = yield* rpc
+        .checkPermission(v1.CheckPermissionRequest.create({}))
+        .pipe(Effect.exit, Effect.timed);
       expect(Exit.isFailure(exit)).toBe(true);
       expect(Duration.toMillis(elapsed)).toBeLessThan(400);
       expect(spiceDb.received).toEqual(['CheckPermission', 'CheckPermission']);

@@ -96,7 +96,7 @@ export const AgentProposalQueueRowSchema = Schema.Struct({
 export type AgentProposalQueueRow = typeof AgentProposalQueueRowSchema.Type;
 
 export const AgentProposalQueueRequestSchema = Schema.Struct({
-  batchKey: Schema.optionalKey(Schema.toEncoded(BatchKey)),
+  batchKey: BatchKey.pipe(Schema.toEncoded, Schema.optionalKey),
   cursor: Schema.optionalKey(
     Schema.Struct({
       at: Schema.String.check(
@@ -111,7 +111,7 @@ export const AgentProposalQueueRequestSchema = Schema.Struct({
       id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(400)),
     }),
   ),
-  moduleKey: Schema.optionalKey(Schema.toEncoded(ModuleKey)),
+  moduleKey: ModuleKey.pipe(Schema.toEncoded, Schema.optionalKey),
   pendingOnly: Schema.optionalKey(Schema.Boolean),
 });
 
@@ -140,7 +140,7 @@ export const AgentProposalCommandRecoverySchema = Schema.Union([
 export type AgentProposalCommandRecovery = typeof AgentProposalCommandRecoverySchema.Type;
 export const AgentProposalReservationSchema = Schema.Struct({
   operation: Schema.Literals(['claim-approval', 'claim-batch-revert']),
-  proposalIds: Schema.Array(Schema.toEncoded(Uuid.pipe(Schema.brand('AgentProposalId')))).check(
+  proposalIds: Uuid.pipe(Schema.brand('AgentProposalId'), Schema.toEncoded, Schema.Array).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(50),
   ),
@@ -163,7 +163,7 @@ export const AgentProposalQueueInputSchema = Schema.Union([
   }),
   // The target is data, never the deciding identity. Only a current human administrator may enumerate it.
   Schema.Struct({
-    afterBatchId: Schema.optionalKey(Schema.toEncoded(BatchId)),
+    afterBatchId: BatchId.pipe(Schema.toEncoded, Schema.optionalKey),
     agentPrincipalId: Schema.toEncoded(PrincipalId),
     mode: Schema.Literal('withdrawal-batches'),
   }),
@@ -181,10 +181,10 @@ export const AgentProposalQueueResultSchema = Schema.Struct({
   reservations: Schema.optionalKey(Schema.Array(AgentProposalReservationSchema).check(Schema.isMaxLength(51))),
   withdrawalBatches: Schema.optionalKey(
     Schema.Struct({
-      batchIds: Schema.Array(Schema.toEncoded(BatchId)).check(
+      batchIds: BatchId.pipe(Schema.toEncoded, Schema.Array).check(
         Schema.isMaxLength(AGENT_PROPOSAL_WITHDRAWAL_BATCH_LIMIT),
       ),
-      nextAfterBatchId: Schema.optionalKey(Schema.toEncoded(BatchId)),
+      nextAfterBatchId: BatchId.pipe(Schema.toEncoded, Schema.optionalKey),
     }),
   ),
 });

@@ -497,6 +497,14 @@ const registered = (id: string): ScenarioDefinition => {
 const productPage = '/cs/cs-product/a-product';
 const blocked = { blocked: true, evidence: { detail: 'declared', kind: 'DECLARED' } } as const;
 
+/** What `verifyReport` says of one registry row that passed on these exchanges. */
+const forgedRow = (directory: string, id: string, artifacts: readonly Artifact[]) => {
+  const row = registered(id);
+  return problemsOf(directory, [
+    { definition: row, outcome: passed(artifacts, held, substitutionsOfFixtures(row.fixtures)) },
+  ]);
+};
+
 it.effect('a Product page cannot be passed by a static file of an unrelated host', () =>
   withDirectory((directory) =>
     Effect.gen(function* unrelated() {
@@ -530,11 +538,25 @@ it.effect('a Product page cannot be passed by a static file of an unrelated host
         }),
       );
       const page = yield* storeExchange(directory, 'E1-01', { path: productPage, sequence: 3 });
-      expect(
-        yield* problemsOf(directory, [
-          { definition: row, outcome: passed([page], held, substitutionsOfFixtures(row.fixtures)) },
-        ]),
-      ).toEqual([]);
+      const selected = yield* storeExchange(directory, 'E1-01', { path: `${productPage}?variant=v1`, sequence: 4 });
+      const detail = yield* storeExchange(directory, 'E1-01', {
+        origin: 'EDGE',
+        path: '/commerce-storefront-api-api/storefront/v1/products/%2Fcs%2Fproduct?host=shop.example.test&variantId=v1&quantity=1',
+        sequence: 5,
+      });
+      expect(yield* forgedRow(directory, 'E1-01', [page, selected])).toContainEqual(
+        expect.objectContaining({
+          code: 'missing_evidence',
+          expectation: expect.objectContaining({ kind: 'EXCHANGE', origin: 'EDGE' }),
+        }),
+      );
+      expect(yield* forgedRow(directory, 'E1-01', [page, detail])).toContainEqual(
+        expect.objectContaining({
+          code: 'missing_evidence',
+          expectation: expect.objectContaining({ kind: 'EXCHANGE', label: 'the selected Variant page of the Guest' }),
+        }),
+      );
+      expect(yield* forgedRow(directory, 'E1-01', [page, selected, detail])).toEqual([]);
     }),
   ),
 );
@@ -710,14 +732,6 @@ it.effect('a refusal expectation is met only by a host the deployment does not a
   ),
 );
 
-/** What `verifyReport` says of one registry row that passed on these exchanges. */
-const forgedRow = (directory: string, id: string, artifacts: readonly Artifact[]) => {
-  const row = registered(id);
-  return problemsOf(directory, [
-    { definition: row, outcome: passed(artifacts, held, substitutionsOfFixtures(row.fixtures)) },
-  ]);
-};
-
 it.effect('a page cannot be passed by an empty answer, a redirect to nowhere or a file that is not one', () =>
   withDirectory((directory) =>
     Effect.gen(function* hollow() {
@@ -873,6 +887,20 @@ it.effect('rejects JSON in place of a page and accepts plain text health checks'
   ),
 );
 
+it.effect('a masked page cannot prove an admissible customer refusal', () =>
+  withDirectory((directory) =>
+    Effect.gen(function* customerRefusal() {
+      const masked = yield* storeExchange(directory, 'E1-13', { path: productPage, status: 404 });
+      expect(yield* forgedRow(directory, 'E1-13', [masked])).toContainEqual(
+        expect.objectContaining({
+          code: 'missing_evidence',
+          expectation: expect.objectContaining({ kind: 'EXCHANGE', statuses: [403] }),
+        }),
+      );
+    }),
+  ),
+);
+
 it.effect('takes neither a health answer nor an API answer for a page', () =>
   withDirectory((directory) =>
     Effect.gen(function* apiIsNoPage() {
@@ -884,6 +912,13 @@ it.effect('takes neither a health answer nor an API answer for a page', () =>
         expect.objectContaining({
           code: 'missing_evidence',
           expectation: expect.objectContaining({ kind: 'EXCHANGE', origin: 'DEPLOYMENT' }),
+        }),
+      );
+      const homepage = yield* storeExchange(directory, 'E1-15.positive', { path: '/', sequence: 3 });
+      expect(yield* forgedRow(directory, 'E1-15.positive', [homepage])).toContainEqual(
+        expect.objectContaining({
+          code: 'missing_evidence',
+          expectation: expect.objectContaining({ label: 'the public B2B Product page with its Variant price' }),
         }),
       );
       const answer = yield* storeExchange(directory, 'E1-15.positive', {

@@ -31,7 +31,7 @@ const SubjectQuerySchema = Schema.Union([
   Schema.Array(EmailDeliveryViewSchema.fields.subjectId),
 ]);
 export const EmailDeliveryReceiptsQuerySchema = Schema.Struct({
-  recipient: Schema.optionalKey(Schema.RedactedFromValue(QueryValueSchema)),
+  recipient: QueryValueSchema.pipe(Schema.RedactedFromValue, Schema.optionalKey),
   source: Schema.optionalKey(QueryValueSchema),
   subjectId: Schema.optionalKey(SubjectQuerySchema),
   subjectNumber: Schema.optionalKey(QueryValueSchema),

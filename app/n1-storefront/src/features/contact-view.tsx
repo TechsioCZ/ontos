@@ -18,6 +18,9 @@ import { inquiryGuardKey, readInquiryBarrier, submitGuardedInquiry } from "./inq
 import { contactActionFeedback } from "./action-feedback";
 import type { ContactFeedbackState } from "./action-feedback";
 
+const nonBlankPattern = String.raw`.*\S.*`;
+const emailPattern = String.raw`[^\s@]+@[^\s@]+\.[^\s@]+`;
+
 type ContactState = ContactFeedbackState;
 type ContactField = "email" | "message" | "name";
 type BarrierState = "loading" | "clear" | "blocked" | "unavailable";
@@ -237,7 +240,7 @@ export const ContactView = ({
                 name="name"
                 onChange={() => editField("name")}
                 onInvalid={() => invalidField("name")}
-                pattern={String.raw`.*\S.*`}
+                pattern={nonBlankPattern}
                 required
                 size="md"
               />
@@ -264,7 +267,7 @@ export const ContactView = ({
                 name="email"
                 onChange={() => editField("email")}
                 onInvalid={() => invalidField("email")}
-                pattern={String.raw`[^\s@]+@[^\s@]+\.[^\s@]+`}
+                pattern={emailPattern}
                 required
                 size="md"
                 type="email"

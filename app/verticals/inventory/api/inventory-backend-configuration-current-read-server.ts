@@ -14,8 +14,8 @@ import {
   InventoryBackendConfigurationCurrentPolicyConflictProblemSchema,
   InventoryBackendConfigurationCurrentPolicyProblemSchema,
   InventoryBackendConfigurationCurrentUnavailableProblemSchema,
-} from '../shared/apis/inventory-backend-configuration-current.ts';
-import type { InventoryBackendConfigurationCurrentDomainUnavailableProblem } from '../shared/apis/inventory-backend-configuration-current.ts';
+} from '@app/inventory-contracts/inventory-backend-configuration-current';
+import type { InventoryBackendConfigurationCurrentDomainUnavailableProblem } from '@app/inventory-contracts/inventory-backend-configuration-current';
 import { InventoryBackendConfigurationPersistenceUnavailable } from '../shared/domain/inventory-backend-configuration-persistence-unavailable.ts';
 import { inventoryBackendConfigurationCurrentRead } from '../src/api/inventory-backend-configuration-current.read.ts';
 import type { InventoryBackendConfigurationCurrentDomainError } from '../src/api/inventory-backend-configuration-current.read.ts';

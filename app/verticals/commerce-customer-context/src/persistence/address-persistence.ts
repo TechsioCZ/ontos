@@ -125,13 +125,13 @@ type AddSavedAddressResult = typeof AddSavedAddressResultSchema.Type;
 type ClearAddressDefaultResult = typeof ClearAddressDefaultResultSchema.Type;
 
 const AddressReconciliationRowSchema = Schema.Struct({
-  after_facts_sha256: Schema.optional(Schema.OptionFromNullOr(Schema.String)),
-  before_facts_sha256: Schema.optional(Schema.OptionFromNullOr(Schema.String)),
+  after_facts_sha256: Schema.String.pipe(Schema.OptionFromNullOr, Schema.optional),
+  before_facts_sha256: Schema.String.pipe(Schema.OptionFromNullOr, Schema.optional),
   correlation_ref: Schema.OptionFromNullOr(Schema.String),
   evidence_ref: Schema.OptionFromNullOr(Schema.String),
   outcome: Schema.Literals(['CONFLICT', 'NOT_FOUND', 'OWNER_UNAVAILABLE', 'VERIFIED']),
-  postcondition_sha256: Schema.optional(Schema.OptionFromNullOr(Schema.String)),
-  receipt_id: Schema.optional(Schema.OptionFromNullOr(Schema.String)),
+  postcondition_sha256: Schema.String.pipe(Schema.OptionFromNullOr, Schema.optional),
+  receipt_id: Schema.String.pipe(Schema.OptionFromNullOr, Schema.optional),
   status: Schema.OptionFromNullOr(Schema.Literals(['NOT_APPLICABLE', 'RESOLVED'])),
 });
 

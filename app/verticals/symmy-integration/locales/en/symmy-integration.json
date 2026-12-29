@@ -43,6 +43,7 @@
         "enrollExecutor": "Enroll the system workload {{workloadKey}} of module {{moduleKey}} in the tenant (Symmy's job writer)",
         "registerWorkloads": "Register these workloads for the integration in this company:"
       },
+      "buyerVatHandover": "Customer route saved. The TAX handover was not checked. Before importing buyer VAT status, ask the TAX administrator to verify the ERP_VIA_SYMMY entry in {{configuration}} for source route {{sourceRouteId}}.",
       "retryFailed": "The confirmed writes went through, but repeating the route change failed.",
       "prerequisiteFailed": "This write could not be confirmed; it may or may not have happened:",
       "prerequisitesDone": "Already written:",

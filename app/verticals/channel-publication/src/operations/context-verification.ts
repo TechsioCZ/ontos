@@ -63,24 +63,33 @@ const confirmationsOf = (context: PublicationContext) =>
     }),
   );
 
-/** The owner evidence that verifies the context now; refused or unavailable otherwise. */
-export const verifyDeclaredContext = Effect.fn('ContextVerification.verify')(function* verifyDeclaredContext(
+/** What the owners state about the context now. Evidence is kept beside an owner that gave no answer. */
+export const observeDeclaredContext = Effect.fn('ContextVerification.observe')(function* observeDeclaredContext(
   context: PublicationContext,
 ) {
   // The Registry states the application, Channel and audience in one statement: one confirmation asks it once, and the
   // next confirmation, which is of a later moment, asks again.
   const outcomes = yield* withReadScope(confirmationsOf(context));
-  if (
-    outcomes.some((outcome) => Predicate.isTagged(outcome, 'OwnerRefused') || Predicate.isTagged(outcome, 'Absent'))
-  ) {
-    return yield* new PublicationContextRefused({ code: 'publication_context_refused' });
-  }
   const evidence = outcomes.flatMap((outcome) => Option.toArray(toContextEvidence(outcome)));
   const verification = verifyContext(context, evidence, yield* DateTime.now);
-  if (verification.conflicting.length > 0) {
+  const refused = outcomes.some(
+    (outcome) => Predicate.isTagged(outcome, 'OwnerRefused') || Predicate.isTagged(outcome, 'Absent'),
+  );
+  if (refused || verification.conflicting.length > 0) {
+    return { evidence, state: 'REFUSED' } as const;
+  }
+  return { evidence, state: verification.verified ? 'VERIFIED' : 'UNAVAILABLE' } as const;
+});
+
+/** The owner evidence that verifies the context now; refused or unavailable otherwise. */
+export const verifyDeclaredContext = Effect.fn('ContextVerification.verify')(function* verifyDeclaredContext(
+  context: PublicationContext,
+) {
+  const { evidence, state } = yield* observeDeclaredContext(context);
+  if (state === 'REFUSED') {
     return yield* new PublicationContextRefused({ code: 'publication_context_refused' });
   }
-  if (!verification.verified) {
+  if (state === 'UNAVAILABLE') {
     return yield* new ContextVerificationUnavailable({ code: 'context_verification_unavailable' });
   }
   return evidence;

@@ -1,6 +1,6 @@
 // fallow-ignore-file code-duplication -- Owner-local protocol code intentionally mirrors its peer owner while preserving separate deployment and persistence authority.
 /* jscpd:ignore-start -- Owner-local protocol code intentionally mirrors its peer owner while preserving separate deployment and persistence authority. */
-import { executeRecordOwnerExecutionOutcomeWithAuthorization } from '@app/privacy/api/client';
+import { executeRecordOwnerExecutionOutcomeWithAuthorization } from '@app/privacy/api/record-owner-execution-outcome-action/client';
 import type { OwnerExecutionOutcome, PrivacyMeasureHandoff } from '@app/privacy/domain/privacy-measure-handoff';
 import { OwnerExecutionOutcomeSchema } from '@app/privacy/domain/privacy-measure-handoff';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';

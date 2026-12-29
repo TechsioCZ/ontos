@@ -24,7 +24,7 @@ export const RetailPortalPermissionMutationPayloadSchema = Schema.Struct({
   /** The activation the caller decided about: a revoked and recovered binding is a new one. */
   expectedBindingRevision: RetailPortalRevisionSchema,
   /** `null` explicitly means this activation never held the code. */
-  expectedGrantRevision: Schema.toEncoded(Schema.OptionFromNullOr(RetailPortalRevisionSchema)),
+  expectedGrantRevision: RetailPortalRevisionSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   permissionCode: RetailPortalPermissionCodeSchema,
   reason: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
 });

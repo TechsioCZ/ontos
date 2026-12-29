@@ -82,7 +82,7 @@ const forwardModuleRequest = Effect.fnUntraced(function* forwardModuleRequest(
   }).pipe(Effect.withSpan('http.client', { kind: 'client', parent }));
 });
 
-const dispatchApprovedModuleApiRequest = Effect.fn('ModuleApi.dispatchApprovedRequest')(
+export const dispatchApprovedModuleApiRequest = Effect.fn('ModuleApi.dispatchApprovedRequest')(
   function* dispatchApprovedRequest(request: Request, authority: ActiveApplicationCompositionServiceContract) {
     const snapshot = yield* loadActiveApplicationComposition(authority);
     const target = yield* admitModuleApiRequest(request, snapshot.composition);

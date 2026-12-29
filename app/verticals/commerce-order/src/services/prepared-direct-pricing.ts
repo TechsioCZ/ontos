@@ -101,6 +101,7 @@ export const readPreparedDirectPricing = Effect.fn('Order.readPreparedDirectPric
         resourceType: 'commerce.cart.final-cart-candidate',
         tenantId,
       },
+      currentDecision: frozen.currentDecision,
       legalEntityId,
       observedAt,
       provenance: 'commerce.order.prepared-pricing-binding.v2',

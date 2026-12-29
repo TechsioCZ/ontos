@@ -7,6 +7,7 @@ import {
   readVerifiedGatewayWorkload,
   readVerifiedGatewayActor,
   readVerifiedGatewayRouteScope,
+  readVerifiedGatewayScopeAssertion,
   readVerifiedGatewayPrivacyDispatch,
   readVerifiedGatewayOrganizationGovernanceRead,
 } from '../../auth/system-principal-context-provenance.ts';
@@ -854,7 +855,9 @@ const finiteWorkloadCarrierMatches = (input: ExactGatewayCarrierInput): boolean 
 };
 
 const registeredRouteCarrierMatches = (input: ExactGatewayCarrierInput): boolean => {
-  const routeScope = readVerifiedGatewayRouteScope(input.scope);
+  // A prerequisite restricts the carrier too, but never supplies company authority to the scope resolver.
+  const routeScope =
+    readVerifiedGatewayRouteScope(input.scope) ?? readVerifiedGatewayScopeAssertion(input.scope)?.prerequisiteRoute;
   if (
     routeScope?.nativeReadReceiver !== undefined &&
     (input.carrier.accessDeclaration?.kind !== 'read' ||

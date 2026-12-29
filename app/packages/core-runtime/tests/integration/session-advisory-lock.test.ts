@@ -14,7 +14,7 @@ const connection = Config.Redacted('DATABASE_URL').parse(ConfigProvider.fromEnv(
 const fixture = Effect.gen(function* sessionLockFixture() {
   const crypto = yield* SecureRandom.SecureRandom;
   const url = yield* connection;
-  const observer = yield* makeTestPgClient(Redacted.value(url));
+  const observer = yield* url.pipe(Redacted.value, makeTestPgClient);
   const lockKey = `session-lock-test:${yield* crypto.uuidV4()}`;
   const lock = <Value, Failure, Requirements>(operation: Effect.Effect<Value, Failure, Requirements>) =>
     withPostgresSessionAdvisoryLock(url, lockKey, operation);

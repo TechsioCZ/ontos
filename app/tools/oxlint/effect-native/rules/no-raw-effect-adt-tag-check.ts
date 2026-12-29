@@ -94,12 +94,12 @@ interface RuleOptions {
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    adtTags: stringArray(record.adtTags, DEFAULT_ADT_TAGS),
-    requireEffectImport: record.requireEffectImport !== false,
-    ignoreTests: record.ignoreTests === true,
-    reexportModules: stringArray(record.reexportModules, DEFAULT_REEXPORT_MODULES),
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    adtTags: stringArray(record['adtTags'], DEFAULT_ADT_TAGS),
+    requireEffectImport: record['requireEffectImport'] !== false,
+    ignoreTests: record['ignoreTests'] === true,
+    reexportModules: stringArray(record['reexportModules'], DEFAULT_REEXPORT_MODULES),
   };
 }
 

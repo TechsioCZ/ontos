@@ -69,8 +69,8 @@ export const customerOwnConsentRead = defineRead(
       );
       yield* readDirectCustomerParty(scope).pipe(Effect.mapError(consentUnavailable));
       const choice = yield* readDemoNewsletterChoice(scope);
-      const projected = yield* Schema.decodeEffect(CustomerOwnConsentSchema)(
-        Option.match(choice, {
+      const projected = yield* choice.pipe(
+        Option.match({
           onNone: () => ({ decision: 'ABSENT' as const, notice: DEMO_NEWSLETTER_NOTICE, revision: 0 }),
           onSome: (stored) => ({
             decision: stored.decision,
@@ -78,7 +78,9 @@ export const customerOwnConsentRead = defineRead(
             revision: stored.revision,
           }),
         }),
-      ).pipe(Effect.mapError(consentUnavailable));
+        Schema.decodeEffect(CustomerOwnConsentSchema),
+        Effect.mapError(consentUnavailable),
+      );
       return { evidence: { resultCount: 1 }, result: projected };
     }),
     load: () => Effect.void,

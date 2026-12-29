@@ -132,20 +132,20 @@ interface RuleOptions {
 
 const readOptions = (context: Context): RuleOptions => {
   const record = optionRecord(context.options?.[0]);
-  const minimum = record.minJustificationLength;
-  const pattern = record.expiryPattern;
+  const minimum = record['minJustificationLength'];
+  const pattern = record['expiryPattern'];
   return {
-    effectSeamRules: stringArray(record.effectSeamRules, DEFAULT_EFFECT_SEAM_RULES),
-    effectSeamRulesAlwaysReport: boolean(record.effectSeamRulesAlwaysReport, true),
+    effectSeamRules: stringArray(record['effectSeamRules'], DEFAULT_EFFECT_SEAM_RULES),
+    effectSeamRulesAlwaysReport: boolean(record['effectSeamRulesAlwaysReport'], true),
     expiryPattern: Predicate.isString(pattern) ? pattern : DEFAULT_EXPIRY_PATTERN,
-    ignorePaths: stringArray(record.ignorePaths, DEFAULT_IGNORE_PATHS),
-    includeEffectDiagnosticsDirectives: boolean(record.includeEffectDiagnosticsDirectives, true),
-    includeTsNocheck: boolean(record.includeTsNocheck, true),
+    ignorePaths: stringArray(record['ignorePaths'], DEFAULT_IGNORE_PATHS),
+    includeEffectDiagnosticsDirectives: boolean(record['includeEffectDiagnosticsDirectives'], true),
+    includeTsNocheck: boolean(record['includeTsNocheck'], true),
     minJustificationLength:
       Predicate.isNumber(minimum) && Number.isFinite(minimum) && minimum >= 0
         ? minimum
         : DEFAULT_MIN_JUSTIFICATION_LENGTH,
-    paths: stringArray(record.paths, DEFAULT_PATHS),
+    paths: stringArray(record['paths'], DEFAULT_PATHS),
   };
 };
 
@@ -206,7 +206,7 @@ const parseDirective = (value: string): Directive | null => {
   if (match === null) {
     return null;
   }
-  const rest = match.groups?.rest ?? '';
+  const rest = match.groups?.['rest'] ?? '';
   // `-disable-next-line`, `-disable-line` and any other `-disable-…` suffix are not file-wide.
   if (rest.startsWith('-')) {
     return null;
@@ -246,7 +246,7 @@ const unboundedRules = (directive: Directive, laterComments: readonly Comment[])
     if (enable === null) {
       continue;
     }
-    const rules = parseRuleList(splitDescription(enable.groups?.rest ?? '').head);
+    const rules = parseRuleList(splitDescription(enable.groups?.['rest'] ?? '').head);
     if (rules.length === 0) {
       return null;
     }
@@ -278,7 +278,7 @@ export const rule = defineRule({
       if (!options.includeEffectDiagnosticsDirectives) {
         return;
       }
-      const body = effectDiagnostics.groups?.rest ?? '';
+      const body = effectDiagnostics.groups?.['rest'] ?? '';
       const parsed = splitDescription(body);
       const silenced = parseRuleList(parsed.head).filter((token) =>
         SILENCED_SEVERITY.has((token.split(':')[1] ?? '').toLowerCase()),

@@ -37,8 +37,8 @@ import {
   CommandReferenceValidators,
   prepareApplyCommandServices,
 } from '../../verticals/finance-billing/src/actions/apply-command.action.ts';
+import { FinanceStateSchema } from '../../verticals/finance-billing/shared/apis/records.ts';
 import { financeStates } from '../../verticals/finance-billing/src/database/schema.ts';
-import { decodeFinanceState } from '../../verticals/finance-billing/src/services/finance-state-repository.ts';
 import { MerchandiseCommandPayloadSchema } from '../../verticals/merchandise/shared/actions/apply-command.ts';
 import { merchandiseRelations } from '../../verticals/merchandise/src/database/schema.ts';
 import { readSnapshot } from '../../verticals/merchandise/src/services/merchandise-store.ts';
@@ -281,7 +281,8 @@ it.live(
         'select revision, state from finance_billing.finance_states where tenant_id = $1 and legal_entity_id = $2',
         [tenantId, companyId],
       );
-      const { state: ledger } = yield* decodeFinanceState(row);
+      expect(row?.revision).toBe(revision);
+      const ledger = yield* Schema.decodeUnknownEffect(FinanceStateSchema)(row?.state);
       const [invoice] = ledger.invoices;
       expect({
         subtotalMinor: invoice?.subtotalMinor,

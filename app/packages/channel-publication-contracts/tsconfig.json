@@ -18,5 +18,10 @@
     "tests",
     "package.json",
     "*.config.ts"
+  ],
+  "references": [
+    { "path": "../core-runtime" },
+    { "path": "../shared-contracts" },
+    { "path": "../storefront-url-contracts" }
   ]
 }

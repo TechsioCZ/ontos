@@ -204,7 +204,7 @@ const readCoreErrorDiagnostic = (error: ReadCoreError) =>
   );
 
 const bearerChallenge = HttpEffect.appendPreResponseHandler((_request, response) =>
-  Effect.succeed(HttpServerResponse.setHeader(response, 'www-authenticate', 'Bearer')),
+  response.pipe(HttpServerResponse.setHeader('www-authenticate', 'Bearer'), Effect.succeed),
 );
 
 /*
@@ -214,7 +214,7 @@ const bearerChallenge = HttpEffect.appendPreResponseHandler((_request, response)
 const omitServedRequestLine = Effect.flatMap(Effect.context<HttpServerRequest.HttpServerRequest>(), (context) =>
   HttpEffect.appendPreResponseHandler((_request, response) =>
     response.status < 400
-      ? HttpMiddleware.withLoggerDisabled(Effect.succeed(response)).pipe(Effect.provideContext(context))
+      ? response.pipe(Effect.succeed, HttpMiddleware.withLoggerDisabled, Effect.provideContext(context))
       : Effect.succeed(response),
   ),
 );

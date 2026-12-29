@@ -43,6 +43,7 @@
         "enrollExecutor": "Zapsat do tenanta systémový workload {{workloadKey}} modulu {{moduleKey}} (zapisovač úloh Symmy)",
         "registerWorkloads": "Zaregistrovat integraci v této firmě workloady:"
       },
+      "buyerVatHandover": "Trasa zákazníků byla uložena. Nastavení v modulu TAX se neověřovalo. Před importem údajů o plátcovství DPH požádejte správce modulu TAX o kontrolu záznamu ERP_VIA_SYMMY v {{configuration}} pro zdrojovou trasu {{sourceRouteId}}.",
       "retryFailed": "Potvrzené zápisy proběhly, ale opakovaná změna tras se nezdařila.",
       "prerequisiteFailed": "Tento zápis se nepodařilo potvrdit; mohl, ale nemusel proběhnout:",
       "prerequisitesDone": "Už zapsáno:",

@@ -119,11 +119,13 @@ const verifyCompensationBasis = Effect.fn('RequestPaymentRefund.verifyCompensati
     aggregate: PaymentAggregateRecord,
     basis: PaymentFailedCommitmentCompensationBasis,
     scope: PaymentOwnerScope,
+    operationScope: OperationalScope,
   ) {
     const commitmentOutcome = yield* CommitmentOutcomePort;
     const outcome = yield* commitmentOutcome
       .verifyTerminalNonCommit({
         attemptRef: basis.attemptRef,
+        operationScope,
         purchaseCorrelationId: aggregate.payment.purchaseCorrelationId,
         scope,
         terminalNonCommitEvidenceRef: basis.terminalNonCommitEvidenceRef,
@@ -234,7 +236,8 @@ const handleRequestPaymentRefund = Effect.fn('RequestPaymentRefund.handle')(func
     basisKind: basis._tag,
   }).pipe(Effect.mapError(refundFailureOf));
   yield* Match.valueTags(basis, {
-    FAILED_COMMITMENT_COMPENSATION: (compensation) => verifyCompensationBasis(aggregate, compensation, scope),
+    FAILED_COMMITMENT_COMPENSATION: (compensation) =>
+      verifyCompensationBasis(aggregate, compensation, scope, context.scope),
     REFUNDABLE_ITEMS: (items) => verifyItemsBasis(aggregate, items, payload.amount, scope),
   });
   const route = yield* resolveExecutionRoute(aggregate, routeCandidates);

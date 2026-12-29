@@ -904,7 +904,7 @@ export const PriceChangeDialog = (props: PriceChangeDialogProps) => {
  */
 const categoryForm = FormReact.make(
   FormBuilder.empty
-    .addField('category', Schema.OptionFromNullOr(Schema.toType(CategoryTrailSchema)))
+    .addField('category', CategoryTrailSchema.pipe(Schema.toType, Schema.OptionFromNullOr))
     .addField('label', Schema.String),
   {
     fields: { category: unrenderedField<CategoryTrail | null>(), label: TextField },

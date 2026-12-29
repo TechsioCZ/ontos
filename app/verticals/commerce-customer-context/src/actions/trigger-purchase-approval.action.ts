@@ -285,7 +285,7 @@ const preparedTriggerUnavailable = (cause: unknown) =>
   );
 
 const preparedTriggerRoleUnavailable = (cause: ProfilePersistenceDependencyFailure) =>
-  Effect.fail(preparedTriggerUnavailable(cause));
+  cause.pipe(preparedTriggerUnavailable, Effect.fail);
 
 const prepareTriggerServices = Effect.fn('TriggerPurchaseApproval.prepareServices')(function* prepareServices(
   payload: TriggerPurchaseApprovalPayload,

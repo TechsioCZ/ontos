@@ -214,7 +214,7 @@ export const prepareSubmitCommunicationRequestServices = Effect.fn('SubmitCommun
       );
     let prepared: Services['prepared'];
     if (snapshot.kind === 'failed') {
-      prepared = Option.some(Result.fail(snapshot.failure));
+      prepared = snapshot.failure.pipe(Result.fail, Option.some);
     } else if (snapshot.kind === 'stored') {
       prepared = Option.none();
     } else {

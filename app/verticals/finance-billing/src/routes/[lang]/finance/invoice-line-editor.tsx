@@ -38,8 +38,10 @@ export const DraftLineSchema = Schema.Struct({
   discountValue: Schema.optionalKey(Schema.Number),
   key: Schema.String,
   kind: DraftLineKindSchema,
-  priceListItemId: Schema.optionalKey(
-    Schema.OptionFromNullOr(Schema.String.pipe(Schema.brand('FinanceDraftPriceListItemId'))),
+  priceListItemId: Schema.String.pipe(
+    Schema.brand('FinanceDraftPriceListItemId'),
+    Schema.OptionFromNullOr,
+    Schema.optionalKey,
   ),
   productId: Schema.OptionFromNullOr(Schema.String.pipe(Schema.brand('FinanceDraftProductId'))),
   quantity: Schema.Number,

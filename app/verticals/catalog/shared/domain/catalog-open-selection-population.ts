@@ -33,6 +33,10 @@ export type CartOpenSelectionReference = typeof CartOpenSelectionReferenceSchema
  * The Cart owner's attestation that this is the complete durable open-selection population for
  * the Tenant at `observedAt`. Catalog treats an absent, failing, or partial population as a typed
  * unavailable outcome and never manufactures an empty population from DRAFT/WIP/unavailable data.
+ *
+ * Owner decision (#1804, 2026-12-10): a recent snapshot is enough, not a lease through commit.
+ * Cart Actions can commit after the last page and before Catalog opens its write transaction.
+ * Core serializes the writes on the Tenant row, not the preflight. There is no later Cart re-check.
  */
 export const CartOpenSelectionPopulationEvidenceSchema = Schema.Struct({
   complete: Schema.Literal(true),

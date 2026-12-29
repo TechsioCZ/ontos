@@ -27,6 +27,8 @@ type CustomerAdmin = Pick<AccessAdminCase, 'admin'>;
  */
 
 export const PORTAL_TRUSTED_ORIGIN = 'https://shop.example.test';
+/** The storefront origins the realm trusts and the world's Storefront application registers (E29 #1998, enrollment). */
+export const STOREFRONT_ORIGINS = [PORTAL_TRUSTED_ORIGIN, 'https://shop.ontos.test', 'https://b2b.ontos.test'] as const;
 /** Fresh per run, so no credential is written down. */
 export const PORTAL_PASSWORD = `${randomUUID()}-${randomUUID()}`;
 const VERIFY_OPERATION = 'commerce-portal-authentication.verify-external-authentication.v1';
@@ -110,7 +112,8 @@ export const portalRealmEnvironment = (input: {
 }) => ({
   COMMERCE_PORTAL_AUTH_DATABASE_URL: input.databaseUrl,
   COMMERCE_PORTAL_AUTH_SECRET: 'commerce-storefront-composed-portal-secret-'.padEnd(64, 'p'),
-  COMMERCE_PORTAL_AUTH_TRUSTED_ORIGINS: PORTAL_TRUSTED_ORIGIN,
+  // The storefront origins of the browser journeys (the sign-in page's BFF presents the origin of its deployment).
+  COMMERCE_PORTAL_AUTH_TRUSTED_ORIGINS: STOREFRONT_ORIGINS.join(','),
   COMMERCE_PORTAL_AUTH_URL: input.origin,
   COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS: JSON.stringify({
     grants: input.workloads.map(({ principalId, tenantId }) => ({
@@ -123,10 +126,6 @@ export const portalRealmEnvironment = (input: {
     })),
     providerEndpointAudience: OWNER_AUDIENCE,
   }),
-  // Sign-in delivers no mail; the transport is a required operator value of the realm.
-  RESEND_API_KEY: 're_commerce_storefront_composed',
-  RESEND_API_URL: 'https://127.0.0.1:9/emails',
-  RESEND_FROM_EMAIL: 'no-reply@commerce.example.test',
 });
 
 /** A binding read names only the Portal namespace; customer admission also names a target audience. */
@@ -147,7 +146,24 @@ export const externalIdentityGrant = (
   return operation === 'read' ? grant : { ...grant, targetAudience };
 };
 
-/** The Shell's external identity provider deployment, as an operator would configure it for this flow. */
+/**
+ * One operator grant of the service credential Customer Context presents to Core's identity API: an operation on the
+ * Principal Auth Bindings of the Commerce Portal namespace, which names no target audience.
+ */
+export const coreIdentityGrant = (
+  operation: 'activate' | 'read' | 'reserve' | 'resolve' | 'status',
+  principalId: string,
+  tenantId: string,
+) => ({
+  operation,
+  receivingAudience: OWNER_AUDIENCE,
+  targetAuthenticationNamespaceId: PORTAL_NAMESPACE,
+  tenantId,
+  workloadAuthenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+  workloadPrincipalId: principalId,
+});
+
+/** The Shell's Commerce external-identity deployment, as an operator would configure it for this flow. */
 export const externalIdentityDeployment = (input: {
   /** Further operator grants of the case, such as those of customer delegation. */
   readonly additionalGrants?: CommerceDeployment['grants'];
@@ -164,7 +180,7 @@ export const externalIdentityDeployment = (input: {
   providerEndpointAudience: OWNER_AUDIENCE,
 });
 
-const ResourceIdSchema = Schema.String.pipe(Schema.brand('ResourceId'));
+export const ResourceIdSchema = Schema.String.pipe(Schema.brand('ResourceId'));
 const BoundSchema = Schema.Struct({ bindingRef: Schema.Struct({ resourceId: ResourceIdSchema }) });
 const EnsuredSchema = Schema.Struct({ profileRef: Schema.Struct({ resourceId: ResourceIdSchema }) });
 

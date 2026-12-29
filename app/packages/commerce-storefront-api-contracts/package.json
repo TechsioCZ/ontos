@@ -49,6 +49,10 @@
     "./counterparty-invitation-detail": "./src/counterparty-invitation-detail.ts",
     "./invitation-acceptance": "./src/invitation-acceptance.ts",
     "./invoices": "./src/invoices.ts",
+    "./carts": "./src/carts.ts",
+    "./cart-changes": "./src/cart-changes.ts",
+    "./checkout": "./src/checkout.ts",
+    "./checkout-changes": "./src/checkout-changes.ts",
     "./product-content": "./src/product-content.ts",
     "./retail-consent-change": "./src/retail-consent-change.ts",
     "./retail-consents": "./src/retail-consents.ts",
@@ -73,7 +77,7 @@
   },
   "devDependencies": {
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
-    "@types/node": "^26.6.6",
+    "@types/node": "26.6.12",
     "effect-rstest": "1.0.0"
   },
   "ultramodern": {

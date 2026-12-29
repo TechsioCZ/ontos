@@ -64,7 +64,7 @@ export const AntiResurrectionAttemptSchema = Schema.Struct({
   tenantId: Schema.toEncoded(Ref.pipe(Schema.brand('PrivacyTenantId'))),
   /** Only a separately proven new source may start lawful new processing. */
   sourceInputIsNew: Schema.Boolean,
-  sourceInputRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  sourceInputRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 });
 export type AntiResurrectionAttempt = typeof AntiResurrectionAttemptSchema.Type;
 

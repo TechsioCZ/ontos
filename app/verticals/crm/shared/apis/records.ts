@@ -17,8 +17,9 @@ export const RecordsRequestSchema = Schema.Struct({
   agentHistory: Schema.optionalKey(AgentHistoryRequestSchema),
   clientId: Schema.optionalKey(EntityIdSchema),
   /** Distinguishes an explicit fresh read from the shell's URL/body read cache; never persisted. */
-  refreshToken: Schema.optionalKey(
-    Schema.RedactedFromValue(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  refreshToken: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)).pipe(
+    Schema.RedactedFromValue,
+    Schema.optionalKey,
   ),
 });
 export type RecordsRequest = typeof RecordsRequestSchema.Type;
@@ -40,17 +41,13 @@ export const RecordsResponseSchema = Schema.Struct({
   assignmentCandidates: Schema.Array(RecordsAssignmentCandidateSchema),
   departedPrincipalIds: Schema.Array(PrincipalIdSchema),
   /** Company-wide seed samples; supplied only to viewers authorized to import orders. Never persisted. */
-  importSamples: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        csv: Schema.String,
-        description: Schema.String,
-        fileName: Schema.String,
-        key: Schema.String,
-        title: Schema.String,
-      }),
-    ),
-  ),
+  importSamples: Schema.Struct({
+    csv: Schema.String,
+    description: Schema.String,
+    fileName: Schema.String,
+    key: Schema.String,
+    title: Schema.String,
+  }).pipe(Schema.Array, Schema.optionalKey),
   /** Server time of the read (ISO). */
   now: IsoTimeSchema,
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),

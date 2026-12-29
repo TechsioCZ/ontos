@@ -80,12 +80,18 @@ const refusingOperationKey = (
  * evidence call lifts the remote refusals, never the pool refusal: its transaction still holds its connection.
  */
 export const refuseInsideDatabaseTransaction = (io: TransactionIo, target: string): Effect.Effect<void> =>
-  Effect.flatMap(Effect.service(OpenDatabaseTransaction), (open) =>
-    Effect.flatMap(Effect.service(DeclaredEvidenceCallTransaction), (suspended) =>
-      Option.match(refusingOperationKey(io, open, suspended), {
-        onNone: () => Effect.void,
-        onSome: (operationKey) => Effect.die(new IoInsideDatabaseTransaction({ io, operationKey, target })),
-      }),
+  OpenDatabaseTransaction.pipe(
+    Effect.service,
+    Effect.flatMap((open) =>
+      DeclaredEvidenceCallTransaction.pipe(
+        Effect.service,
+        Effect.flatMap((suspended) =>
+          Option.match(refusingOperationKey(io, open, suspended), {
+            onNone: () => Effect.void,
+            onSome: (operationKey) => Effect.die(new IoInsideDatabaseTransaction({ io, operationKey, target })),
+          }),
+        ),
+      ),
     ),
   );
 
@@ -137,16 +143,22 @@ export const insideDatabaseTransaction =
   <Value, Failure, Requirements>(
     effect: Effect.Effect<Value, Failure, Requirements>,
   ): Effect.Effect<Value, Failure, Requirements> =>
-    Effect.flatMap(Effect.service(OpenDatabaseTransaction), (outer) =>
-      Effect.flatMap(Effect.service(FetchHttpClient.Fetch), (currentFetch) =>
-        runMarked(
-          {
-            operationKey,
-            // A nested mark keeps the outermost original, never an outer mark's refusing fetch.
-            originalFetch: Option.isSome(outer) ? outer.value.originalFetch : currentFetch,
-            refusedFetches: [],
-          },
-          effect,
+    OpenDatabaseTransaction.pipe(
+      Effect.service,
+      Effect.flatMap((outer) =>
+        FetchHttpClient.Fetch.pipe(
+          Effect.service,
+          Effect.flatMap((currentFetch) =>
+            runMarked(
+              {
+                operationKey,
+                // A nested mark keeps the outermost original, never an outer mark's refusing fetch.
+                originalFetch: Option.isSome(outer) ? outer.value.originalFetch : currentFetch,
+                refusedFetches: [],
+              },
+              effect,
+            ),
+          ),
         ),
       ),
     );
@@ -162,16 +174,19 @@ export const declaredEvidenceCallInsideTransaction =
   <Value, Failure, Requirements>(
     effect: Effect.Effect<Value, Failure, Requirements>,
   ): Effect.Effect<Value, Failure, Requirements> =>
-    Effect.flatMap(Effect.service(OpenDatabaseTransaction), (open) =>
-      Option.isNone(open)
-        ? effect
-        : effect.pipe(
-            Effect.updateService(FetchHttpClient.Fetch, () => open.value.originalFetch),
-            Effect.updateService(OpenDatabaseTransaction, () => Option.none()),
-            Effect.updateService(DeclaredEvidenceCallTransaction, () =>
-              Option.some({ declaration, transaction: open.value }),
+    OpenDatabaseTransaction.pipe(
+      Effect.service,
+      Effect.flatMap((open) =>
+        Option.isNone(open)
+          ? effect
+          : effect.pipe(
+              Effect.updateService(FetchHttpClient.Fetch, () => open.value.originalFetch),
+              Effect.updateService(OpenDatabaseTransaction, () => Option.none()),
+              Effect.updateService(DeclaredEvidenceCallTransaction, () =>
+                Option.some({ declaration, transaction: open.value }),
+              ),
             ),
-          ),
+      ),
     );
 
 /** A statement that borrows its connection (no scoped lease) when it runs outside a transaction. */
@@ -235,9 +250,12 @@ export const beforePoolAcquisition = <Client extends PgClient.PgClient>(
 export const guardPoolAcquisition = <Client extends PgClient.PgClient>(client: Client): Client =>
   beforePoolAcquisition(
     client,
-    Effect.flatMap(Effect.serviceOption(client.transactionService), (connection) =>
-      Option.isSome(connection)
-        ? Effect.void
-        : refuseInsideDatabaseTransaction(POOL_ACQUISITION, 'PostgreSQL connection pool'),
+    client.transactionService.pipe(
+      Effect.serviceOption,
+      Effect.flatMap((connection) =>
+        Option.isSome(connection)
+          ? Effect.void
+          : refuseInsideDatabaseTransaction(POOL_ACQUISITION, 'PostgreSQL connection pool'),
+      ),
     ),
   );

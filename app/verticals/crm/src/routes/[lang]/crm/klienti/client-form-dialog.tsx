@@ -372,9 +372,9 @@ const useClientForm = ({ busy, client, mode, onClose, onSaved, records, submit }
   // The values the panel opens with; the form reads them once, when it starts.
   const opened = valuesOf(draftOf(client, defaultOwner), mode === 'create' ? [0] : []);
   const [ready, setReady] = useState(false);
-  const values = Option.getOrElse(
-    Option.filter(useAtomValue(form.values), () => ready),
-    () => opened,
+  const values = useAtomValue(form.values).pipe(
+    Option.filter(() => ready),
+    Option.getOrElse(() => opened),
   );
   const setValues = useAtomSet(form.setValues);
   const validate = useAtomSet(form.validate);

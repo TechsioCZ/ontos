@@ -120,12 +120,12 @@ type AnyNode = Record<string, unknown> & { readonly type: string };
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    includeTests: record.includeTests === true,
-    members: stringArray(record.members, DEFAULT_MEMBERS),
-    flagMemberReferences: record.flagMemberReferences === true,
-    effectModules: stringArray(record.effectModules, DEFAULT_EFFECT_MODULES),
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    includeTests: record['includeTests'] === true,
+    members: stringArray(record['members'], DEFAULT_MEMBERS),
+    flagMemberReferences: record['flagMemberReferences'] === true,
+    effectModules: stringArray(record['effectModules'], DEFAULT_EFFECT_MODULES),
   };
 }
 
@@ -180,7 +180,7 @@ function selectedProperty(property: unknown, key: string): { value: unknown } | 
 
 /** Resolve the last statically selected object property, including method shorthand. */
 function objectProperty(object: AnyNode, key: string): unknown {
-  const properties = Array.isArray(object.properties) ? object.properties : [];
+  const properties = Array.isArray(object['properties']) ? object['properties'] : [];
   for (const property of [...properties].reverse()) {
     const selected = selectedProperty(property, key);
     if (selected !== null) return selected.value;
@@ -222,17 +222,17 @@ function firstParameterName(parameters: readonly unknown[]): {
   const first = unwrap(parameters[0]);
   if (first === null) return { name: null, pattern: false };
   let target: AnyNode | null = first;
-  if (target.type === 'AssignmentPattern') target = unwrap(target.left);
+  if (target.type === 'AssignmentPattern') target = unwrap(target['left']);
   if (target === null) return { name: null, pattern: true };
-  if (target.type === 'TSParameterProperty') target = unwrap(target.parameter);
+  if (target.type === 'TSParameterProperty') target = unwrap(target['parameter']);
   if (target === null) return { name: null, pattern: true };
-  if (target.type === 'Identifier') return { name: String(target.name), pattern: false };
+  if (target.type === 'Identifier') return { name: String(target['name']), pattern: false };
   // ObjectPattern / ArrayPattern / RestElement all read the failure.
   return { name: null, pattern: true };
 }
 
 function classifyFunction(context: Context, fn: AnyNode): Classification {
-  const parameters = Array.isArray(fn.params) ? fn.params : [];
+  const parameters = Array.isArray(fn['params']) ? fn['params'] : [];
   if (parameters.length === 0) return 'zeroArity';
   const { name, pattern } = firstParameterName(parameters);
   if (pattern || name === null) return 'uses';
@@ -323,7 +323,7 @@ function reportFunction(
 ): void {
   const classification = classifyFunction(context, definition);
   const node = callback as unknown as ESTree.Node;
-  const name = String(callback.name);
+  const name = String(callback['name']);
   if (classification === 'zeroArity') {
     context.report({
       node,
@@ -333,7 +333,7 @@ function reportFunction(
     return;
   }
   if (classification !== 'unusedParameter') return;
-  const parameter = firstParameterName(Array.isArray(definition.params) ? definition.params : []).name;
+  const parameter = firstParameterName(Array.isArray(definition['params']) ? definition['params'] : []).name;
   context.report({
     node,
     messageId: indirect ? 'indirectUnusedParameter' : 'unusedParameter',
@@ -443,7 +443,7 @@ export const rule = defineRule({
         const origin = effectOrigin(context, node.callee, options.effectModules);
         const member = origin?.length === 2 && origin[0] === 'Effect' ? origin[1]! : null;
         if (member === null || !options.members.includes(member)) return;
-        const argumentsList = Array.isArray(raw.arguments) ? raw.arguments : [];
+        const argumentsList = Array.isArray(raw['arguments']) ? raw['arguments'] : [];
         const callback = errorCallback(context, member, argumentsList);
         if (callback === null) return;
 

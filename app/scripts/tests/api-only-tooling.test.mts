@@ -620,8 +620,8 @@ it.live(
       const root = yield* Schema.decodeUnknownEffect(GeneratedRootPackageSchema)(
         generator.createRootPackageJson('fixture', packageSource),
       );
-      expect(root.devDependencies['@effect/tsgo'], moduleFormat).toBe('0.78.0');
-      expect(root.devDependencies['tsrs'], moduleFormat).toBe('7.1.0-rc.3');
+      expect(root.devDependencies['@effect/tsgo'], moduleFormat).toBe('0.80.0');
+      expect(root.devDependencies['tsrs'], moduleFormat).toBe('7.1.0');
       // Assert the published generator contract, not a compiler command: validation/architecture.js
       // resolves @typescript/native/{ast,sync} from fresh scaffolds. tsrs exposes different subpaths.
       expect(root.devDependencies['typescript'], moduleFormat).toBe('7.1.2');
@@ -632,6 +632,7 @@ it.live(
         'ultramodern-create ultramodern skills install --postinstall',
       );
       const shared = generator.createSharedPackage('fixture', 'shared-contracts', 'fixture contracts', packageSource);
+      expect(shared.dependencies['@modern-js/plugin-bff'], moduleFormat).toBe('catalog:ultramodern');
       expect(shared.dependencies['effect'], moduleFormat).toBe(effectReleaseVersion);
       expect(shared.dependencies['@effect/opentelemetry'], moduleFormat).toBe(effectReleaseVersion);
     }
@@ -1970,14 +1971,10 @@ it.live(
       extends: '../../../tsconfig.base.json',
       include: ['api/**/*.ts', 'shared/**/*.ts'],
     });
-    execFileSync(
-      path.join(workspaceRoot, 'node_modules/.bin/effect-tsgo'),
-      ['tsrs@7.1.0-beta.tsrs3', '-p', tsconfigFile],
-      {
-        cwd: fixture,
-        encoding: 'utf-8',
-      },
-    );
+    execFileSync(path.join(workspaceRoot, 'node_modules/.bin/effect-tsgo'), ['tsrs@7.1.0', '-p', tsconfigFile], {
+      cwd: fixture,
+      encoding: 'utf-8',
+    });
     yield* writeText(
       fixture,
       'runtime-proof.mjs',
@@ -2574,7 +2571,7 @@ it.live(
           });
           const typecheck = spawnSync(
             path.join(workspaceRoot, 'node_modules/.bin/effect-tsgo'),
-            ['tsrs@7.1.0-beta.tsrs3', '-p', ownerRoot],
+            ['tsrs@7.1.0', '-p', ownerRoot],
             { cwd: workspaceRoot, encoding: 'utf-8' },
           );
           expect(typecheck.status, `${typecheck.stdout}\n${typecheck.stderr}`).toBe(0);

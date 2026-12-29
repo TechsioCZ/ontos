@@ -22,15 +22,31 @@ const BROWSER_OFF =
 const WAITING: readonly (readonly [string, string])[] = [
   [
     'E1-06.listing-page',
-    'the reference application serves no Product listing page: none is among the route targets of #1569, so no request of the served application can produce one. E1-06.listing observes the list of the Storefront API alone, which is no composed PASS of the application (E1-F01)',
+    'E1-06.listing exercises the D24 list and Product detail. No runner checks the separate listing HTML or its incomplete-page response (#2373).',
+  ],
+  [
+    'E1-07.media',
+    'No granted Content image or Core Media byte request in this world. Repeat grant, render, anonymous GET and revocation together (#2293, #2357).',
+  ],
+  [
+    'E1-10.media',
+    'No granted image fixture checks og:image and JSON-LD against a public id and its withdrawal. Rendering a Content image alone cannot establish metadata (#2369).',
   ],
   [
     'DS-1695',
-    'the composed run installs no commerce-search deployment and no Search hit, so it asks no reverse lookup as Search. Search installs the lookup (#2233) and its hand-off is proven by the commerce-search tests (storefront-link-attach, storefront-addresses-lookup, storefront-address-lookup-runtime), which are no composed PASS',
+    'This world has no commerce-search deployment. Follow a real Search hit for the same target and language through to first HTML (#2367) and compare the issued sitemap (#2374).',
   ],
   [
     'E1-13',
-    'the 403 of the row needs a signed-in customer an owner refuses: the reference application has no sign-in (#869), so no request of this world can produce it. E1-13.guest observes the 200, 404, 410 and 503 of the row',
+    'Search has sign-in, but no approved example permits disclosing a 403 on a served page to an authenticated customer. PO and Identity must specify one within scope (#2377, #869 stays deferred). Hidden targets remain masked.',
+  ],
+  [
+    'E1-15.positive',
+    'The E1 deployments use B2C. D24 b2b-products serves a public B2B channel. Exercise it separately from protected buyer data and the Retail session in E1-15.',
+  ],
+  [
+    'E1-16.availability',
+    'This world omits Availability and Inventory. Repeat with owner evidence for the selected quantity and unit (#2354). INDETERMINATE establishes no stock level.',
   ],
 ];
 

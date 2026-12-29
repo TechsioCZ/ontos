@@ -14,7 +14,7 @@ import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.t
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { FinalizeOrderTaxPayloadSchema } from '../../shared/actions/order-tax-finalization.ts';
 import { DeclareSellerVatRegimePayloadSchema } from '../../shared/actions/seller-vat-regime-declaration.ts';
-import { CreateTaxRulePayloadSchema } from '../../shared/actions/tax-governance.ts';
+import { CreateTaxRulePayloadSchema } from '@app/tax-contracts/actions/tax-governance';
 import { TaxPrivacyOwnerCoverageRequestSchema } from '../../shared/apis/tax-privacy-owner-coverage.ts';
 import type {
   TaxPrivacyOwnerCoverageResponse,

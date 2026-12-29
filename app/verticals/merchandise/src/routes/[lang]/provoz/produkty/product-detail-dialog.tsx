@@ -160,7 +160,7 @@ const PriceHistory = ({ product }: { readonly product: ProductRecord }) => {
             <Table.Cell align="end" className="tabular-nums">
               {formatMoney(entry.priceMinor)}
             </Table.Cell>
-            <Table.Cell>{formatDate(DateTime.formatIso(entry.effectiveFrom))}</Table.Cell>
+            <Table.Cell>{entry.effectiveFrom.pipe(DateTime.formatIso, formatDate)}</Table.Cell>
           </Table.Row>
         ))}
       </Table.Body>

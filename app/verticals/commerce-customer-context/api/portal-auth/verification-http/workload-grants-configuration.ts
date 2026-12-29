@@ -18,16 +18,16 @@ const noGrants: CommercePortalAuthVerificationWorkloadGrants = Object.freeze({
   providerEndpointAudience: commerceCustomerContextApiContract.ownerId,
 });
 
-export const commercePortalAuthVerificationWorkloadGrantsLive = Layer.effect(
-  CommercePortalAuthVerificationWorkloadGrantConfiguration,
-  Config.option(
-    Config.schema(Schema.fromJsonString(CommercePortalAuthVerificationWorkloadGrantsSchema), GRANTS_VARIABLE),
-  ).pipe(
-    Effect.map(Option.getOrElse(() => noGrants)),
-    Effect.catchTag('ConfigError', () =>
-      Effect.logWarning('Commerce portal verification grants are unreadable; no workload is granted').pipe(
-        Effect.as(noGrants),
-      ),
+export const commercePortalAuthVerificationWorkloadGrantsLive = Config.schema(
+  Schema.fromJsonString(CommercePortalAuthVerificationWorkloadGrantsSchema),
+  GRANTS_VARIABLE,
+).pipe(
+  Config.option,
+  Effect.map(Option.getOrElse(() => noGrants)),
+  Effect.catchTag('ConfigError', () =>
+    Effect.logWarning('Commerce portal verification grants are unreadable; no workload is granted').pipe(
+      Effect.as(noGrants),
     ),
   ),
+  Layer.effect(CommercePortalAuthVerificationWorkloadGrantConfiguration),
 );

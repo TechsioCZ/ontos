@@ -246,7 +246,7 @@ it.layer(Layer.mergeAll(pricingCommitmentAlgorithmFactoriesLive, NodeCrypto.laye
     suite.effect('records verification use with trusted operation time and separate effective time', () =>
       Effect.gen(function* verificationAudit() {
         const trustedOperationAt = '2026-10-01T12:00:00.000Z';
-        yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(trustedOperationAt)));
+        yield* DateTime.makeUnsafe(trustedOperationAt).pipe(DateTime.toEpochMillis, TestClock.setTime);
         const total = yield* makeIssue788CommercialTotal();
         const quotation = makeIssue788Quotation(total);
         const confirmation = makeIssue788IssuedConfirmation(total, { quotation });
@@ -455,7 +455,7 @@ it.layer(Layer.mergeAll(pricingCommitmentAlgorithmFactoriesLive, NodeCrypto.laye
     suite.effect('rolls back an unavailable owner read and retries the same open Action invocation', () =>
       Effect.gen(function* retryOpenInvocation() {
         const trustedRuntimeAt = '2026-09-28T12:00:01.000Z';
-        yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(trustedRuntimeAt)));
+        yield* DateTime.makeUnsafe(trustedRuntimeAt).pipe(DateTime.toEpochMillis, TestClock.setTime);
         const total = yield* makeIssue788CommercialTotal();
         const binding = makeIssue788Binding(total);
         const quotation = makeIssue788Quotation(total);
@@ -607,7 +607,7 @@ it.layer(Layer.mergeAll(pricingCommitmentAlgorithmFactoriesLive, NodeCrypto.laye
     suite.effect('persists standard Action evidence for successful Quotation issuance and Current verification', () =>
       Effect.gen(function* realActionRuntime() {
         const trustedRuntimeAt = '2026-09-28T12:00:01.000Z';
-        yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(trustedRuntimeAt)));
+        yield* DateTime.makeUnsafe(trustedRuntimeAt).pipe(DateTime.toEpochMillis, TestClock.setTime);
         const total = yield* makeIssue788CommercialTotal();
         const binding = makeIssue788Binding(total);
         const quotation = makeIssue788Quotation(total);

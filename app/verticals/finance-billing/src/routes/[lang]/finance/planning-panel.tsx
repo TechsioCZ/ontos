@@ -39,7 +39,7 @@ import { objectSummary } from './object-fields.tsx';
 import { BudgetEditor, OpeningBalanceEditor } from './planning-forms.tsx';
 import { PlanItemsSection } from './plan-items-section.tsx';
 
-const at = (value: DateTime.Utc) => formatDateTime(DateTime.formatIso(value));
+const at = (value: DateTime.Utc) => value.pipe(DateTime.formatIso, formatDateTime);
 const wholeKc = (minor: number) => formatMoney(Math.round(minor / 100) * 100);
 const axisFormat = new Intl.NumberFormat('cs-CZ', { maximumFractionDigits: 3, notation: 'compact' });
 const percentFormat = new Intl.NumberFormat('cs-CZ', { maximumFractionDigits: 1 });

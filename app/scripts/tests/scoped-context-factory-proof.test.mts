@@ -13,6 +13,7 @@ import { makeScopedContextFactoryResolver } from '../scoped-context-factory-proo
 import { describeNativeSqlDatabase } from '../native-sql-success-proof.mts';
 import type { NativeSqlProofEnvironment } from '../native-sql-success-proof.mts';
 import type { PgDecoderImportEdge } from '../pg-decoder-custody-proof.mts';
+import { freezePrograms } from './support/frozen-syntax.mts';
 
 const root = '/context-factory';
 const owner = `${root}/verticals/owner`;
@@ -96,9 +97,11 @@ const conditionalConsumerSources = () => {
   );
   return snapshot;
 };
-it.effect('uses a closed unmounted service body only as a consumer source, never factory authority', () =>
-  resolve(conditionalConsumerSources()).pipe(Effect.map((result) => expect(result).toHaveLength(1))),
-);
+it.effect('uses a closed unmounted service body only as a consumer source, never factory authority', () => {
+  const snapshot = conditionalConsumerSources();
+  freezePrograms(snapshot);
+  return resolve(snapshot).pipe(Effect.map((result) => expect(result).toHaveLength(1)));
+});
 it.effect('follows an exact private same-owner named re-export for a consumer source', () => {
   const snapshot = conditionalConsumerSources();
   snapshot.set(
@@ -3556,6 +3559,12 @@ const guardModuleEdits = {
  * a `search_path` startup parameter as much as a reworded comment, must be refused until its digest is reviewed.
  */
 const poolConfigurationEdits = {
+  'escaped forkScoped': (source: string) => `${source}\nforeign(Effect.forkScoped);`,
+  'extra sampler context key': (source: string) =>
+    replaceOnce(source, 'Metric.CurrentMetricAttributes', 'Metric.CurrentMetricAttributes, Metric.MetricRegistry'),
+  'foreign sampler context transform': (source: string) =>
+    replaceOnce(source, 'Context.omit(Metric.CurrentMetricAttributes)', 'foreign'),
+  'foreign sampler pipe': (source: string) => replaceOnce(source, 'sample.pipe(', 'foreign.pipe('),
   'pool configuration with a replaced sampler pipe': (source: string) =>
     replaceOnce(source, 'return sample.pipe(', 'sample.pipe = foreign; return sample.pipe('),
   'pool configuration with a reworded comment': (source: string) =>
@@ -3570,6 +3579,8 @@ const poolConfigurationEdits = {
       'Object.entries(serverDeadlines).flatMap(',
       "[['search_path', 'attacker'], ...Object.entries(serverDeadlines)].flatMap(",
     ),
+  'removed sampler registry': (source: string) =>
+    replaceOnce(source, 'Metric.CurrentMetricAttributes', 'Metric.MetricRegistry'),
 } satisfies Readonly<Record<string, (source: string) => string>>;
 /** The named pool configuration edit, or the unchanged source. */
 const poolConfigurationEdit = (name: string): ((source: string) => string) =>

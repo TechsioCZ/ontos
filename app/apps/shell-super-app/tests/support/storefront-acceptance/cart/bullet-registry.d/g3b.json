@@ -1,0 +1,778 @@
+{
+  "1958.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "states the Tax, the display mode and the held choices the Cart holds, and nothing it does not state"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "refuses a price that covers another purchase, another currency or unverified merchandise Tax"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-buyer-journey.test.ts",
+        "name": "shows NET and GROSS by the declared VAT status"
+      },
+      {
+        "file": "tests/unit/purchase-purpose-tax.test.ts",
+        "kind": "tests",
+        "name": "takes no amount from the caller: another published line means another Tax",
+        "suite": "tax-unit"
+      },
+      {
+        "file": "tests/unit/purchase-purpose-tax.test.ts",
+        "kind": "tests",
+        "name": "takes the display mode from the verified subject, never from what the caller says about the buyer",
+        "suite": "tax-unit"
+      },
+      {
+        "file": "tests/unit/purchase-purpose-tax.test.ts",
+        "kind": "tests",
+        "name": "decides again on a change of one line and keeps the other line as it was",
+        "suite": "tax-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "file": "tests/unit/purchase-purpose-tax.test.ts",
+        "kind": "tests",
+        "name": "takes a discount, a fee and a rounding once, from the published line value and never from its parts",
+        "suite": "tax-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "file": "tests/unit/purchase-purpose-tax.test.ts",
+        "kind": "tests",
+        "name": "never taxes or verifies as current a late answer for older Pricing terms",
+        "suite": "tax-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1958.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "treats merchandise Tax that is not verified as a retryable readiness blocker"
+      },
+      {
+        "file": "tests/unit/purchase-purpose-tax.test.ts",
+        "kind": "tests",
+        "name": "decides a priced zero as a verified zero, and knows no zero rate",
+        "suite": "tax-unit"
+      },
+      {
+        "file": "tests/unit/purchase-purpose-tax.test.ts",
+        "kind": "tests",
+        "name": "states no Tax for terms in a currency TAX does not decide",
+        "suite": "tax-unit"
+      },
+      {
+        "file": "tests/unit/tax-public-evaluation-remediation.test.ts",
+        "kind": "tests",
+        "name": "a missing TAX-owned seller declaration never produces zero",
+        "suite": "tax-unit"
+      },
+      {
+        "file": "tests/unit/purchase-purpose-tax.test.ts",
+        "kind": "tests",
+        "name": "names the blocking reason of an earlier source and never waits for a Checkout-only fact",
+        "suite": "tax-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1958.H2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "asks nothing of a Payment Term or delivery the customer has not chosen"
+      },
+      {
+        "file": "tests/unit/purchase-purpose-tax.test.ts",
+        "kind": "tests",
+        "name": "decides merchandise Tax with no Shipping component and no Delivery Destination or Invoice Recipient",
+        "suite": "tax-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1958.H3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "states the Tax, the display mode and the held choices the Cart holds, and nothing it does not state"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-buyer-journey.test.ts",
+        "name": "shows NET and GROSS by the declared VAT status"
+      },
+      {
+        "file": "tests/unit/cart-screen.test.ts",
+        "kind": "tests",
+        "name": "names the gross price \"cena s DPH\" and the Tax beside it where TAX verified it",
+        "suite": "reference-unit"
+      },
+      {
+        "file": "tests/unit/purchase-purpose-tax.test.ts",
+        "kind": "tests",
+        "name": "takes a discount, a fee and a rounding once, from the published line value and never from its parts",
+        "suite": "tax-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1959.H1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence.test.ts",
+        "name": "verifies the held currency and Payment Term as the owner resolved them"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "compares the currency the owner resolved with the currency Pricing priced in"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/currency.test.ts",
+        "name": "composes the complete Current CZK Launch policy and retains exact evidence"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "OWNER_DECISION",
+        "issue": 1959,
+        "owner": "Customer Context and Pricing (purchase currency); a product decision that is not part of #1906",
+        "text": "a priced Cart that holds no choice is never asked of the currency owner (a design decision of #1959, not a test)"
+      }
+    ],
+    "acceptedByRule": {
+      "issue": 1959,
+      "owner": "Customer Context and Pricing (purchase currency); a product decision that is not part of #1906",
+      "reason": "Proven: a held choice is asked of the currency owner and compared with the currency Pricing priced in, and a candidate whose lines or total are not in one currency is refused. Not proven, and no test can assert it without a decision: a priced Cart that holds no choice is never asked of the currency owner (pinned as designed by \"asks the currency and Payment Term owners only about the choices the candidate holds, and fails closed\"). Asking Customer Context on every admission would couple every Cart to that owner for a currency Pricing already states, and is a design change of #1959/#1931 for the product owner, not a defect found by a failing test.",
+      "rule": "OUT_OF_SCOPE_OWNER"
+    }
+  },
+  "1959.H4": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "asks for the reconfirmation again once an accepted Quotation is no longer valid"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-price-reconfirmation.test.ts",
+        "name": "needs confirmation when the proposed price goes up and when it goes down"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "compares the currency the owner resolved with the currency Pricing priced in"
+      },
+      {
+        "file": "tests/integration/cart-choices-postgres.test.ts",
+        "kind": "tests",
+        "name": "judges a held choice against the currency owner again when its policy or support moves, and never makes another Cart (#1959)",
+        "suite": "cart-integration",
+        "substitutes": [
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL), not driven in a composed run"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1971.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "shows verified amounts and needs the customer to confirm a price change in either direction"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "gives the content of the Cart only against an owner disclosure of content (#1972)"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "states the Tax, the display mode and the held choices the Cart holds, and nothing it does not state"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "keeps every secret and owner reference out of the answer and the headers"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "opens the Cart on the first admitted addition and holds requested and resulting quantity"
+      },
+      {
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "kind": "tests",
+        "name": "reads the requested and the resulting quantity with the Package and Set facts that tell two occurrences apart (#1971)",
+        "suite": "cart-integration",
+        "substitutes": [
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL), not driven in a composed run"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1976.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/history-actions.test.ts",
+        "name": "prepares no Cart for Retail without the trusted Storefront"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/history-actions.test.ts",
+        "name": "passes the confirmed replacement of the exact OPEN Cart and returns the new Cart revision and the closed Cart"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/history-actions.test.ts",
+        "name": "fails when the Cart owner closed another Cart or revision than the one the customer confirmed"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/history-actions.test.ts",
+        "name": "refuses a replacement that is not a Cart of the trusted Tenant and of the Cart owner"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-repeat-postgres.test.ts",
+        "name": "replaces an OPEN Cart only on the confirmation of that exact Cart and revision, empty or not"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-repeat-postgres.test.ts",
+        "name": "replaces an empty OPEN Cart too, and writes nothing when a condition of the whole candidate is unproven (#1976)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-repeat-receipt-postgres.test.ts",
+        "name": "replaces the confirmed OPEN Cart atomically on its receipt, and leaves it when the revision moved"
+      },
+      {
+        "file": "tests/integration/cart-repeat-postgres.test.ts",
+        "kind": "tests",
+        "name": "creates a Retail Cart only in the trusted Storefront of the operation, and in no other (#1976)",
+        "suite": "cart-integration",
+        "substitutes": [
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL), not driven in a composed run"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1978.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-lifecycle.test.ts",
+        "name": "Cart exactly at "
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-lifecycle.test.ts",
+        "name": "starts inactivity at the last change of intent, not at a technical update, replay or re-pricing"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "name": "closes a Guest Cart exactly at 30 days and never takes it back; a Retail Cart waits for 90"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "name": "moves the clock only on a successful change of intent, and not on a read, a refusal or a replay"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "name": "answers CART_EXPIRED on a read exactly from the inactivity boundary"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "name": "closes a Cart once when two evaluations race, and an evaluation that lost never closes a changed Cart"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "name": "a write that commits between the sweep reading a Cart and closing it is kept"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-population-v2-postgres.test.ts",
+        "name": "moves the generation when a Cart changes, transfers or closes between two pages"
+      },
+      {
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "kind": "tests",
+        "name": "moves the clock on a successful change of a Voucher or Payment Term choice, and not on a refused one",
+        "suite": "cart-integration"
+      },
+      {
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "kind": "tests",
+        "name": "updates the snapshot Catalog reads when an expiry closes a Cart, and only then (#1978)",
+        "suite": "cart-integration",
+        "substitutes": [
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL), not driven in a composed run"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1978.B4": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-lifecycle.test.ts",
+        "name": "allows a measure only for a decided scope, protects the recovery links and honours Legal Hold"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "binds one effect to two Cart revisions atomically and recovers both after a lost response"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-final-candidate-recovery-postgres.test.ts",
+        "name": "recovers the frozen final Cart candidate with its exact decimal quantity by both reads"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-compatibility-delta-matrix-postgres.test.ts",
+        "name": "A5 D4 KEPT"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "recovers by the source revision and refuses the closing revision or any other in its place"
+      },
+      {
+        "file": "tests/integration/cart-final-candidate-recovery-postgres.test.ts",
+        "kind": "tests",
+        "name": "recovers the frozen final Cart candidate with its exact decimal quantity by both reads, also after the retention evaluation of the closed Cart (#1929, #1993, #1978, K6)",
+        "suite": "cart-integration",
+        "substitutes": [
+          "Privacy decisions are a stand-in port (the Privacy operations are not wired for the Cart in production, #1781/O16); the allowed measures are planned, not executed"
+        ]
+      }
+    ],
+    "gaps": [
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 1978,
+        "owner": "Checkout (direct submission #2152, #2154)",
+        "text": "protection of the documents of the direct submission with an unknown result (#2152/#2154): the submission is not implemented"
+      }
+    ],
+    "acceptedByRule": {
+      "issue": 2152,
+      "owner": "Checkout (direct submission #2152, #2154)",
+      "reason": "Protection of the documents of the direct submission with an unknown result needs the Checkout submission, which does not exist yet; the Cart side (the links of source and closing revision stay while a final candidate exists, both reads recover it after the retention evaluation) is proven by the evidence.",
+      "rule": "OUT_OF_SCOPE_OWNER"
+    }
+  },
+  "1980.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-visibility-guest.test.ts",
+        "name": "logs nothing protected"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-visibility-bff-calls.test.ts",
+        "name": "sends one public D24 request per intent"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "sends the owners no token, session, key or voucher in a place they would log it"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "keeps one correlation behind every owner call of one request, and a new one for its repeat"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/channel-correlation-telemetry.test.ts",
+        "name": "redacts the credential headers and query values of an outbound owner call"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/channel-correlation-telemetry.test.ts",
+        "name": "keeps credentials and query values out of the inbound request span"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/channel-correlation-telemetry.test.ts",
+        "name": "never adopts a correlation that repeats a secret of the request"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-disclosure-diagnostics.test.ts",
+        "name": "has no field that can hold a secret, price, selection or free text, and refuses an unsafe reference"
+      },
+      {
+        "file": "tests/unit/bff-security.test.ts",
+        "kind": "tests",
+        "name": "the Guest session header is withheld by name",
+        "suite": "foundation-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "file": "tests/unit/cart-guest-redaction.test.ts",
+        "kind": "tests",
+        "name": "lists the Guest session header among those no log, trace or error ever shows",
+        "suite": "foundation-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "file": "tests/unit/cart-bff.test.ts",
+        "kind": "tests",
+        "name": "a change whose answer is lost is reported as unconfirmed and keeps the retry command; no secret reaches the log",
+        "suite": "reference-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-resilience-owner-faults.test.ts",
+        "name": "Guest: a lost reply between owners",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-resilience-owner-faults.test.ts",
+        "name": "Retail Customer: a lost reply between owners",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "file": "tests/integration/cart-final-candidate-recovery-postgres.test.ts",
+        "kind": "tests",
+        "name": "recovers the frozen final Cart candidate with its exact decimal quantity by both reads, also after the retention evaluation of the closed Cart (#1929, #1993, #1978, K6)",
+        "suite": "cart-integration",
+        "substitutes": [
+          "Privacy decisions are a stand-in port (the Privacy operations are not wired for the Cart in production, #1781/O16); the allowed measures are planned, not executed"
+        ]
+      }
+    ],
+    "gaps": [
+      {
+        "class": "OWNER_DECISION",
+        "issue": 1980,
+        "owner": "Privacy (retention decision and measure execution, O16)",
+        "text": "the Retention Rule, the operational permission for diagnostic records and their measure executor are Privacy's and are not wired (#1781, O16)"
+      }
+    ],
+    "acceptedByRule": {
+      "issue": 1781,
+      "owner": "Privacy (retention decision and measure execution, O16)",
+      "reason": "The retention scope of the diagnostic records is planned from a Privacy decision (stand-in port) and blocked when it is unavailable; the actual Retention Rule, the operational permission to keep or delete logs and the measure executor are not wired in production and need Privacy approvals (H8), so no test of them can exist.",
+      "rule": "NO_TEST_POSSIBLE"
+    }
+  },
+  "1992.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-handoff-postgres.test.ts",
+        "name": "hands the exact revision to Delivery with independent occurrences and no commitment, and fails closed (#1992)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "refuses to hand over a CLOSED or an empty Cart"
+      },
+      {
+        "file": "tests/integration/cart-handoff-postgres.test.ts",
+        "kind": "tests",
+        "name": "hands the moved revision to Delivery after a change between two handoffs, so an earlier offer cannot pass for the new purchase (#1992)",
+        "suite": "cart-integration",
+        "substitutes": [
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL), not driven in a composed run"
+        ]
+      }
+    ],
+    "gaps": [
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 1992,
+        "owner": "E30 Delivery (Delivery Offer and Shipping Adapter)",
+        "text": "revalidation of an earlier Delivery Offer for the new purchase is E30 Delivery's"
+      }
+    ],
+    "acceptedByRule": {
+      "issue": 1916,
+      "owner": "E30 Delivery (Delivery Offer and Shipping Adapter)",
+      "reason": "Re-validating an earlier Delivery Offer for a new purchase is Delivery's decision (#1992: \"Cart nesmí rozhodovat za Delivery\"); the Cart side (the new handoff names the new revision and quantity, the earlier one keeps its own, nothing is written) is proven by the evidence.",
+      "rule": "OUT_OF_SCOPE_OWNER"
+    }
+  },
+  "1993.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoff-reads-surface.test.ts",
+        "name": "admits only the Storefront API edge, for the customer or the storefront workload, to every handoff Read"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoff-reads-surface.test.ts",
+        "name": "registers every handoff Read in the manifest of the Cart"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "keeps both occurrences and the exact decimal quantity, and separates source and closing revision"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "hands over every occurrence independently, with both quantities and the exact revision"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps the pinned package revision and Set composition, never the latest (#1948)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-handoff-first-hop-recipient-postgres.test.ts",
+        "name": "gives the direct-path output on the production default only when the recipient authority answers, for a READY Cart (#1993)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-handoff-postgres.test.ts",
+        "name": "gives the direct-path output from stored revisions after the close, and refuses a substituted revision (#1993)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-choices-postgres.test.ts",
+        "name": "stores a Voucher choice in the revision, hands it to the owners and judges the whole candidate again (#1957)"
+      },
+      {
+        "file": "tests/integration/cart-choices-postgres.test.ts",
+        "kind": "tests",
+        "name": "judges a held choice against the currency owner again when its policy or support moves, and never makes another Cart (#1959)",
+        "suite": "cart-integration",
+        "substitutes": [
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL), not driven in a composed run"
+        ]
+      }
+    ],
+    "gaps": [
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 1993,
+        "owner": "Order and Checkout (#2107, #2152; the accepted values and their per-choice attribution are the Order's, #1993 rule 4)",
+        "text": "a per-choice validity field in the handoff and in FINAL_CART_CANDIDATE.v1 belongs to the consumers of the contract (#2107/#2152)"
+      }
+    ],
+    "acceptedByRule": {
+      "issue": 2107,
+      "owner": "Order and Checkout (#2107, #2152; the accepted values and their per-choice attribution are the Order's, #1993 rule 4)",
+      "reason": "The handoff and the final candidate carry the held choices as the customer input (explicit origin for a preference) and the owners judge their result at each read; a per-choice validity field is not part of the approved FINAL_CART_CANDIDATE.v1 or of the handoff contract, which is stated \"v dostupném rozsahu\", and extending them is a contract change of the consumers (#2107/#2152) outside #1906.",
+      "rule": "OUT_OF_SCOPE_OWNER"
+    }
+  },
+  "1993.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-final-candidate-recovery-postgres.test.ts",
+        "name": "recovers the frozen final Cart candidate with its exact decimal quantity by both reads"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-compatibility-delta-matrix-postgres.test.ts",
+        "name": "A5 D4 KEPT"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "binds one effect to two Cart revisions atomically and recovers both after a lost response"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "keeps both occurrences and the exact decimal quantity, and separates source and closing revision"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "recovers by the source revision and refuses the closing revision or any other in its place"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "refuses a closing revision that does not directly follow the source or reuses its id, and a CLOSED source"
+      },
+      {
+        "file": "tests/integration/cart-final-candidate-recovery-postgres.test.ts",
+        "kind": "tests",
+        "name": "recovers the frozen final Cart candidate with its exact decimal quantity by both reads, also after the retention evaluation of the closed Cart (#1929, #1993, #1978, K6)",
+        "suite": "cart-integration",
+        "substitutes": [
+          "Privacy decisions are a stand-in port (the Privacy operations are not wired for the Cart in production, #1781/O16); the allowed measures are planned, not executed"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1997.B3": {
+    "level": "COMPOSED_REAL",
+    "evidence": [
+      {
+        "id": "i1.session-lost",
+        "kind": "journey"
+      },
+      {
+        "id": "i4.guest-session-ended",
+        "kind": "journey"
+      },
+      {
+        "id": "i4.guest-inactivity-30d",
+        "kind": "journey"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-time-boundaries.test.ts",
+        "name": "the composed Cart time boundaries cross",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)",
+          "the 90 days of a Retail Cart are crossed by real waiting through D24 and the real Cart, with no browser; reads and a logout leaving the clock alone are shown by the browser journeys"
+        ]
+      }
+    ],
+    "gaps": [
+      {
+        "class": "OWNER_DECISION",
+        "issue": 1997,
+        "owner": "Customer Context (issue-guest-session Action) and D24 edge (#1973, #1997)",
+        "text": "a no-cookie retry with the first visitor's exact key and body gets the stored reply by design (the key secrecy is the control)"
+      }
+    ],
+    "acceptedByRule": {
+      "issue": 1973,
+      "owner": "Customer Context (issue-guest-session Action) and D24 edge (#1973, #1997)",
+      "reason": "A second visitor without a session who sends the first visitor's exact Idempotency-Key AND an identical body gets the stored reply: by design. The key is the visitor's own random secret and D24 derives the Guest session from key plus the whole intent, so a retry after a lost reply (#1973) finds its session and nobody can reproduce it without knowing the key; no foreign data is reachable without it. A no-cookie retry cannot be told from a first visitor who knows the key, so no test can distinguish them; the key secrecy is the control. Same key with another body, another key, another Storefront or Tenant is pinned as a different session by verticals/commerce-storefront-api/tests/unit/cart-guest-same-key.test.ts (3 tests, not mapped to this browser-level bullet).",
+      "rule": "NO_TEST_POSSIBLE"
+    }
+  }
+}

@@ -590,7 +590,7 @@ export const prepareSalesPipelineCommand = Effect.fn('SalesPipeline.prepareComma
     ).pipe(Effect.mapError(referenceUnavailable));
     yield* resolveAssignee(snapshot.directory, entrusted, { carrier: recordsCarrier, scope }).pipe(
       Effect.catchTags({
-        AssignablePrincipalsUnavailable: (cause) => Effect.fail(referenceUnavailable(cause)),
+        AssignablePrincipalsUnavailable: (cause) => cause.pipe(referenceUnavailable, Effect.fail),
         AssigneeIneligible: () =>
           Effect.fail(
             new SalesPipelineReferenceIneligible({

@@ -249,7 +249,7 @@ const pragueIso = (parts: {
   }
   return Option.getOrUndefined(
     DateTime.makeZoned(parts, { adjustForTimeZone: true, timeZone: 'Europe/Prague' }).pipe(
-      Option.map((zoned) => DateTime.formatIso(DateTime.toUtc(zoned))),
+      Option.map((zoned) => zoned.pipe(DateTime.toUtc, DateTime.formatIso)),
     ),
   );
 };

@@ -204,15 +204,12 @@ const staffIndexCodes = (
 const variantStaffIndexUpsert = (entry: VariantStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
   return Effect.map(
-    Effect.map(
-      Effect.all(
-        [
-          staffIndexCodes('sku', fields.sku, entry.resourceId, version),
-          staffIndexCodes('gtin', fields.gtin, entry.resourceId, version),
-        ],
-        { concurrency: 1 },
-      ),
-      (kinds) => kinds.flat(),
+    Effect.all(
+      [
+        staffIndexCodes('sku', fields.sku, entry.resourceId, version),
+        staffIndexCodes('gtin', fields.gtin, entry.resourceId, version),
+      ],
+      { concurrency: 1 },
     ),
     (codes): StaffIndexUpsert => {
       const upsert: StaffIndexUpsert = {
@@ -226,7 +223,7 @@ const variantStaffIndexUpsert = (entry: VariantStaffIndexEntry) => {
         kind: 'upsert',
         resourceId: entry.resourceId,
         structured: {
-          codes,
+          codes: codes.flat(),
           facets: [],
           fields: [
             ...staffIndexTexts('title', [['name', staffIndexField(fields, 'name')]], version),

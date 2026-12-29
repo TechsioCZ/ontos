@@ -427,6 +427,7 @@ it.effect('enrolls a complete PERSON and ORGANIZATION plan with real contact/add
       'commerce.customer-context.add-saved-address',
       'commerce.customer-context.change-organization-customer-profile-ico',
       'party.registry.update-party',
+      'commerce.tax.import-buyer-vat-status',
     ]);
     for (const route of routes) {
       const inventory = symmyRouteInventoryOf(route.routeKey);
@@ -470,6 +471,7 @@ const symmyCustomerBodies = {
           { type: 'ICO', value: '25596641' },
           { type: 'CZ_DIC', value: 'CZ25596641' },
         ],
+        vatPayer: false,
       },
     ],
   },

@@ -186,7 +186,7 @@ const seedCustomers = Effect.fn('PartyRegistrySalesDemo.seedCustomers')(function
 
   /** Customers join roughly every three weeks, oldest first, so list ordering looks organic. */
   const customerSince = (index: number): Date =>
-    DateTime.toDateUtc(DateTime.add(FIRST_CUSTOMER_AT, { days: index * 21, hours: (index * 37) % 9 }));
+    FIRST_CUSTOMER_AT.pipe(DateTime.add({ days: index * 21, hours: (index * 37) % 9 }), DateTime.toDateUtc);
 
   const seedIds = (customer: SalesDemoCustomerFixture) => salesDemoSeedIds(customer, demoId);
 
@@ -636,21 +636,23 @@ const command = Command.make(
   },
   ({ fixture, roleHandoff, salesDemo }) =>
     salesDemo
-      ? Layer.build(
-          Layer.effectDiscard(seedCustomers(fixture, roleHandoff)).pipe(
-            Layer.provide(PartyDatabaseLive.pipe(Layer.provide(AdminDatabaseConfigLive))),
-          ),
-        ).pipe(
+      ? seedCustomers(fixture, roleHandoff).pipe(
+          Layer.effectDiscard,
+          Layer.provide(PartyDatabaseLive.pipe(Layer.provide(AdminDatabaseConfigLive))),
+          Layer.build,
           Effect.scoped,
           Effect.asVoid,
           Effect.tapError((failure) => Console.error(`party-registry sales-demo seed failed: ${failure._tag}`)),
         )
       : Effect.fail(new SalesDemoSeedError({ reason: 'Run through `pnpm demo:reset:sales` (missing --sales-demo)' })),
 );
-const runtimeLive = Layer.effectDiscard(Command.run(command, { version: '1.0.0' })).pipe(
+const runtimeLive = command.pipe(
+  Command.run({ version: '1.0.0' }),
+  Layer.effectDiscard,
   Layer.provide(NodeServices.layer),
   Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
 );
 if (import.meta.main) {
-  NodeRuntime.runMain(Effect.scoped(Layer.build(runtimeLive)));
+  const scopedProgram = runtimeLive.pipe(Layer.build, Effect.scoped);
+  NodeRuntime.runMain(scopedProgram);
 }

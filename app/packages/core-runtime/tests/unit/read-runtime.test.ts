@@ -378,22 +378,18 @@ const makeHarness = Effect.fn(function* makeHarness(
     }
     return query(text, values);
   };
-  const client = yield* Layer.build(
-    scriptedPgClientLayer(
-      Effect.acquireRelease(
-        Effect.sync(() => {
-          checkedOutConnections += 1;
-          options.onCheckout?.(checkedOutConnections);
-          return testSqlConnection(executeSql);
-        }),
-        () =>
-          Effect.sync(() => {
-            checkedOutConnections -= 1;
-            options.onCheckout?.(checkedOutConnections);
-          }),
-      ),
-    ).pipe(Layer.provide(Reactivity.layer)),
-  );
+  const client = yield* Effect.acquireRelease(
+    Effect.sync(() => {
+      checkedOutConnections += 1;
+      options.onCheckout?.(checkedOutConnections);
+      return testSqlConnection(executeSql);
+    }),
+    () =>
+      Effect.sync(() => {
+        checkedOutConnections -= 1;
+        options.onCheckout?.(checkedOutConnections);
+      }),
+  ).pipe(scriptedPgClientLayer, Layer.provide(Reactivity.layer), Layer.build);
   const database = {
     executor: yield* makeTestDatabaseFromClient(
       guardPoolAcquisition(Context.get(client, PgClient.PgClient)),
@@ -809,7 +805,7 @@ for (const verified of [false, true]) {
           if (control.endsWith('interrupted')) {
             expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true);
           } else {
-            const error = Option.getOrThrow(Cause.findErrorOption(exit.cause));
+            const error = exit.cause.pipe(Cause.findErrorOption, Option.getOrThrow);
             expect(
               Predicate.isTagged(
                 error,

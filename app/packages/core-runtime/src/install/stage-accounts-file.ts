@@ -71,14 +71,10 @@ const StageTenantSchema = Schema.Struct({
    * bootstrap writes the binding through Core's own registry, so a workload Action admits exactly
    * the principals the operator declared and nothing else.
    */
-  workloads: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        principalId: PrincipalIdSchema,
-        workloadKey: WorkloadKeySchema,
-      }),
-    ),
-  ),
+  workloads: Schema.Struct({
+    principalId: PrincipalIdSchema,
+    workloadKey: WorkloadKeySchema,
+  }).pipe(Schema.Array, Schema.optionalKey),
 });
 
 /** A former stage Tenant whose authority ends and whose Core rows are archived. */
@@ -118,9 +114,9 @@ const StageRetiredPrincipalSchema = Schema.Struct({
  * The number of Tenants and accounts, their identifiers, and their grants are all data.
  */
 const StageAccountsFileSchema = Schema.Struct({
-  attachedLogins: Schema.optionalKey(Schema.Array(StageAttachedLoginSchema)),
+  attachedLogins: StageAttachedLoginSchema.pipe(Schema.Array, Schema.optionalKey),
   retiredAccountEmails: Schema.Array(AccountEmailSchema),
-  retiredPrincipals: Schema.optionalKey(Schema.Array(StageRetiredPrincipalSchema)),
+  retiredPrincipals: StageRetiredPrincipalSchema.pipe(Schema.Array, Schema.optionalKey),
   retiredTenants: Schema.Array(StageRetiredTenantSchema),
   schemaVersion: Schema.Literal(2),
   tenants: Schema.Array(StageTenantSchema),

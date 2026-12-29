@@ -34,15 +34,15 @@ export const RentTermsSchema = Schema.Struct({
 });
 export type RentTerms = typeof RentTermsSchema.Type;
 export const OccupancySchema = Schema.Struct({
-  contractRef: Schema.toEncoded(Schema.OptionFromNullOr(ContractRefSchema)),
-  customerCounterpartyRef: Schema.toEncoded(Schema.OptionFromNullOr(CounterpartyRefSchema)),
-  endDate: Schema.toEncoded(Schema.OptionFromNullOr(DemoDateSchema)),
-  externalBookingCorrelation: Schema.toEncoded(Schema.OptionFromNullOr(TextSchema)),
-  guestPartyRef: Schema.toEncoded(Schema.OptionFromNullOr(PartyRefSchema)),
+  contractRef: ContractRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  customerCounterpartyRef: CounterpartyRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  endDate: DemoDateSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  externalBookingCorrelation: TextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  guestPartyRef: PartyRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   kind: Schema.Literals(['LONG_TERM_LEASE', 'SHORT_STAY']),
-  note: Schema.toEncoded(Schema.OptionFromNullOr(TextSchema)),
+  note: TextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   occupancyRef: OccupancyRefSchema,
-  peopleCount: Schema.toEncoded(Schema.OptionFromNullOr(Schema.Int.check(Schema.isGreaterThan(0)))),
+  peopleCount: Schema.Int.check(Schema.isGreaterThan(0)).pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   rentTerms: Schema.optionalKey(RentTermsSchema),
   startDate: DemoDateSchema,
   state: Schema.Literals(['DRAFT', 'CONFIRMED', 'ACTIVE', 'COMPLETED', 'CANCELLED']),
@@ -151,17 +151,19 @@ export const PreparedNoticeSchema = Schema.Struct({
 export type PreparedNotice = typeof PreparedNoticeSchema.Type;
 export const OccupancyStateSchema = Schema.Struct({
   occupancies: Schema.Array(OccupancySchema),
-  occupancyHistory: Schema.optionalKey(Schema.Array(OccupancyHistoryEntrySchema)),
-  preparedNotices: Schema.optionalKey(Schema.Array(PreparedNoticeSchema)),
-  registrationSheets: Schema.optionalKey(Schema.Array(RegistrationSheetSchema)),
-  tenantDossiers: Schema.optionalKey(Schema.Array(TenantDossierSchema)),
+  occupancyHistory: OccupancyHistoryEntrySchema.pipe(Schema.Array, Schema.optionalKey),
+  preparedNotices: PreparedNoticeSchema.pipe(Schema.Array, Schema.optionalKey),
+  registrationSheets: RegistrationSheetSchema.pipe(Schema.Array, Schema.optionalKey),
+  tenantDossiers: TenantDossierSchema.pipe(Schema.Array, Schema.optionalKey),
 });
 export type OccupancyState = typeof OccupancyStateSchema.Type;
 export const RecordsRequestSchema = Schema.Struct({
   fromDate: Schema.optionalKey(DemoDateSchema),
   kind: Schema.optionalKey(OccupancySchema.fields.kind),
-  resourceId: Schema.optionalKey(
-    Schema.toEncoded(Schema.String.check(Schema.isUUID()).pipe(Schema.brand('ResourceId'))),
+  resourceId: Schema.String.check(Schema.isUUID()).pipe(
+    Schema.brand('ResourceId'),
+    Schema.toEncoded,
+    Schema.optionalKey,
   ),
   state: Schema.optionalKey(OccupancySchema.fields.state),
   toDate: Schema.optionalKey(DemoDateSchema),

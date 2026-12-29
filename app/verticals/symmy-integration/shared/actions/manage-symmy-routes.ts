@@ -153,12 +153,23 @@ export const SymmyExecutorWorkloadChangeSchema = Schema.Struct({
 });
 export type SymmyExecutorWorkloadChange = typeof SymmyExecutorWorkloadChangeSchema.Type;
 
+/** Only TAX can check the handover for this tenant and logical source route. */
+export const SymmyRuntimePrerequisiteSchema = Schema.Struct({
+  checked: Schema.Literal('not_checked'),
+  configuration: Schema.Literal('ONTOS_TAX_BUYER_VAT_STATUS_SOURCES'),
+  runtime: Schema.Literal('tax'),
+  sourceRouteId: SymmyLifecycleRouteIdSchema,
+  whenMissing: Schema.String,
+});
+export type SymmyRuntimePrerequisite = typeof SymmyRuntimePrerequisiteSchema.Type;
+
 export const SymmyManagedRouteOutcomeSchema = Schema.Struct({
   changeToken,
   outcome: Schema.Literals(['deactivated', 'enrolled', 'replaced', 'unchanged']),
   routeCode: Schema.optionalKey(routeCode),
   routeId: SymmyLifecycleRouteIdSchema,
   routeKey: SymmyManagedRouteKeySchema,
+  runtimePrerequisites: SymmyRuntimePrerequisiteSchema.pipe(Schema.NonEmptyArray, Schema.optionalKey),
 });
 export const ManageSymmyRoutesResultSchema = Schema.Struct({
   /**
@@ -181,7 +192,7 @@ export const ManageSymmyRoutesRefusalSchema = Schema.Struct({
    * `core.identity.change-system-workload-enrollment`, then repeat the change, which grants the executor every other
    * workload it needs.
    */
-  workloads: Schema.optionalKey(Schema.NonEmptyArray(Schema.String)),
+  workloads: Schema.String.pipe(Schema.NonEmptyArray, Schema.optionalKey),
 });
 
 /** Every refusal of the run, so the administrator sees the whole list at once; nothing was written. */

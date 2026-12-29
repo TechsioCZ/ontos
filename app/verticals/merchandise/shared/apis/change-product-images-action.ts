@@ -38,7 +38,7 @@ export const ChangeProductImagesActionForbiddenProblemSchema = makeProblemDetail
       'merchandise_permission_denied',
       'merchandise_scope_mismatch',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const ChangeProductImagesActionNotFoundProblemSchema = makeProblemDetailsSchema(

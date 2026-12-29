@@ -181,7 +181,7 @@ export interface OpportunityRelatedInput {
   readonly revision: number;
   readonly scope: string;
 }
-const RelatedKeySchema = Schema.fromJsonString(Schema.Array(Schema.String));
+const RelatedKeySchema = Schema.String.pipe(Schema.Array, Schema.fromJsonString);
 const relatedKey = ({ counterpartyId, opportunity, revision, scope }: OpportunityRelatedInput): string =>
   Result.getOrThrow(
     Schema.encodeResult(RelatedKeySchema)([

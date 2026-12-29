@@ -72,8 +72,9 @@ export const SymmyInternalProductsProjectionSchema = Schema.Struct({
       variantSources: Schema.Array(
         Schema.Struct({
           id: SymmyQualifiedReadIdSchema,
-          localizedNames: Schema.optionalKey(
-            Schema.Array(Schema.Struct({ locale: Schema.String, name: Schema.String })),
+          localizedNames: Schema.Struct({ locale: Schema.String, name: Schema.String }).pipe(
+            Schema.Array,
+            Schema.optionalKey,
           ),
           sku: Schema.optionalKey(AssignSkuPayloadSchema.fields.code),
           source_record_id: CatalogSourceCorrelationSchema.fields.recordId,

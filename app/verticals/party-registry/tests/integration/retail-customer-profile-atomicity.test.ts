@@ -339,7 +339,7 @@ it.layer(services, { excludeTestServices: true })((suite) => {
       for each row execute function party.reject_late_profile_phone()`,
         'objects',
       );
-      yield* fixture
+      const failure = yield* fixture
         .update(yield* nextId, {
           ...before.profile,
           contactEmail: 'after@example.test',
@@ -347,6 +347,7 @@ it.layer(services, { excludeTestServices: true })((suite) => {
           phone: '+420777999888',
         })
         .pipe(Effect.flip);
+      expect(Predicate.isTagged(failure, 'PartyContactPointPersistenceUnavailable')).toBe(true);
       expect(yield* fixture.rows()).toEqual(beforeRows);
       expect(yield* fixture.read()).toEqual(before);
       const after = yield* fixture.evidence();

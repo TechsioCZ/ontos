@@ -51,23 +51,23 @@ type AnyNode = ESTree.Node & { readonly parent?: ESTree.Node | null };
 function readOptions(context: Context) {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    includeTests: boolean(record.includeTests, false),
-    includeTsx: boolean(record.includeTsx, false),
-    exportedOnly: boolean(record.exportedOnly, true),
-    includeReturnTypeAliases: boolean(record.includeReturnTypeAliases, true),
-    includePromiseMembers: boolean(record.includePromiseMembers, true),
-    allowLayerConstruction: boolean(record.allowLayerConstruction, true),
-    requireTagPerContract: boolean(record.requireTagPerContract, true),
-    serviceNamePattern: stringOption(record.serviceNamePattern, DEFAULT_SERVICE_NAME_PATTERN, false),
-    dataTypePattern: stringOption(record.dataTypePattern, DEFAULT_DATA_TYPE_PATTERN, false),
-    effectTypes: stringArray(record.effectTypes, DEFAULT_EFFECT_TYPES),
-    promiseTypes: stringArray(record.promiseTypes, DEFAULT_PROMISE_TYPES),
-    tagMembers: stringArray(record.tagMembers, DEFAULT_TAG_MEMBERS),
-    tagNamespaces: stringArray(record.tagNamespaces, DEFAULT_TAG_NAMESPACES),
-    layerMembers: stringArray(record.layerMembers, DEFAULT_LAYER_MEMBERS),
-    allowNames: stringArray(record.allowNames, []),
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    includeTests: boolean(record['includeTests'], false),
+    includeTsx: boolean(record['includeTsx'], false),
+    exportedOnly: boolean(record['exportedOnly'], true),
+    includeReturnTypeAliases: boolean(record['includeReturnTypeAliases'], true),
+    includePromiseMembers: boolean(record['includePromiseMembers'], true),
+    allowLayerConstruction: boolean(record['allowLayerConstruction'], true),
+    requireTagPerContract: boolean(record['requireTagPerContract'], true),
+    serviceNamePattern: stringOption(record['serviceNamePattern'], DEFAULT_SERVICE_NAME_PATTERN, false),
+    dataTypePattern: stringOption(record['dataTypePattern'], DEFAULT_DATA_TYPE_PATTERN, false),
+    effectTypes: stringArray(record['effectTypes'], DEFAULT_EFFECT_TYPES),
+    promiseTypes: stringArray(record['promiseTypes'], DEFAULT_PROMISE_TYPES),
+    tagMembers: stringArray(record['tagMembers'], DEFAULT_TAG_MEMBERS),
+    tagNamespaces: stringArray(record['tagNamespaces'], DEFAULT_TAG_NAMESPACES),
+    layerMembers: stringArray(record['layerMembers'], DEFAULT_LAYER_MEMBERS),
+    allowNames: stringArray(record['allowNames'], []),
   };
 }
 
@@ -306,13 +306,13 @@ export const rule = defineRule({
       if (depth > MAX_TYPE_DEPTH || node === null || typeof node !== 'object') return null;
       if (Array.isArray(node)) return firstResult(node, (entry) => returnTypeIsEffectful(entry, depth + 1));
       const record = node as Record<string, unknown>;
-      if (typeof record.type !== 'string') return null;
-      if (['TSFunctionType', 'TSConstructorType'].includes(record.type))
-        return returnTypeIsEffectful(record.returnType, depth + 1);
-      if (record.type === 'TSTypeReference') {
+      if (typeof record['type'] !== 'string') return null;
+      if (['TSFunctionType', 'TSConstructorType'].includes(record['type']))
+        return returnTypeIsEffectful(record['returnType'], depth + 1);
+      if (record['type'] === 'TSTypeReference') {
         const found = effectfulReference(node as ESTree.TSTypeReference);
         if (found !== null) return found;
-        const alias = localAlias(record.typeName);
+        const alias = localAlias(record['typeName']);
         if (alias) return returnTypeIsEffectful(alias, depth + 1);
       }
       return returnChildrenAreEffectful(record, depth);

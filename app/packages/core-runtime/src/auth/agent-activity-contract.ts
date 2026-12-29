@@ -54,7 +54,7 @@ export const AGENT_ACTIVITY_CANDIDATE_LIMIT = 31;
 
 /** Native read input, independent of the Shell's HTTP codecs. */
 export const AgentActivityRequestSchema = Schema.Struct({
-  agentPrincipalId: Schema.optionalKey(Schema.toEncoded(PrincipalId)),
+  agentPrincipalId: PrincipalId.pipe(Schema.toEncoded, Schema.optionalKey),
   cursor: Schema.optionalKey(
     Schema.Struct({
       at: Schema.String.check(
@@ -73,7 +73,7 @@ export const AgentActivityRequestSchema = Schema.Struct({
   ),
   kind: Schema.optionalKey(Schema.Literals(['read', 'write', 'denied', 'failed', 'proposal', 'decision'])),
   limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 30, minimum: 1 }))),
-  moduleKey: Schema.optionalKey(Schema.toEncoded(ModuleKey)),
+  moduleKey: ModuleKey.pipe(Schema.toEncoded, Schema.optionalKey),
 });
 
 /** Persisted nulls decode to native Options; the Shell alone restores its existing mapper representation. */
@@ -122,7 +122,7 @@ export const AgentActivityActorsResultSchema = Schema.Struct({
 /** visibleModules only narrows the Core-checked executable modules; it never establishes authority. */
 export const AgentActivityInputSchema = Schema.Struct({
   request: AgentActivityRequestSchema,
-  visibleModules: Schema.Array(Schema.toEncoded(ModuleKey)).check(Schema.isMaxLength(1000)),
+  visibleModules: ModuleKey.pipe(Schema.toEncoded, Schema.Array).check(Schema.isMaxLength(1000)),
 });
 const actor = {
   displayName: Schema.String,

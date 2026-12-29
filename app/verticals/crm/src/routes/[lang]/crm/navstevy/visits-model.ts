@@ -16,20 +16,27 @@ export const visitKindMeta = {
 
 const pad = (value: number) => String(value).padStart(2, '0');
 
-const zoned = (iso: DateTime.Utc) => Option.map(DateTime.make(iso), (value) => DateTime.setZone(value, pragueZone));
+const zoned = (iso: DateTime.Utc) =>
+  iso.pipe(
+    DateTime.make,
+    Option.map((value) => DateTime.setZone(value, pragueZone)),
+  );
 
 /** ISO instant → { date: 'YYYY-MM-DD', time: 'HH:MM' } in Prague time (for form inputs). */
 export const localInputs = (iso: DateTime.Utc) =>
-  Option.match(zoned(iso), {
-    onNone: () => ({ date: '', time: '' }),
-    onSome: (value) => {
-      const parts = DateTime.toParts(value);
-      return {
-        date: `${parts.year}-${pad(parts.month)}-${pad(parts.day)}`,
-        time: `${pad(parts.hour)}:${pad(parts.minute)}`,
-      };
-    },
-  });
+  iso.pipe(
+    zoned,
+    Option.match({
+      onNone: () => ({ date: '', time: '' }),
+      onSome: (value) => {
+        const parts = DateTime.toParts(value);
+        return {
+          date: `${parts.year}-${pad(parts.month)}-${pad(parts.day)}`,
+          time: `${pad(parts.hour)}:${pad(parts.minute)}`,
+        };
+      },
+    }),
+  );
 
 /** Prague-local date + time inputs → ISO instant, or undefined when incomplete. */
 export const isoFromLocal = (date: string, time: string): string | undefined => {
@@ -38,20 +45,18 @@ export const isoFromLocal = (date: string, time: string): string | undefined => 
   if (dateMatch === null || timeMatch === null) {
     return undefined;
   }
-  return Option.getOrUndefined(
-    Option.map(
-      DateTime.makeZoned(
-        {
-          day: Number(dateMatch[3]),
-          hour: Number(timeMatch[1]),
-          minute: Number(timeMatch[2]),
-          month: Number(dateMatch[2]),
-          year: Number(dateMatch[1]),
-        },
-        { adjustForTimeZone: true, timeZone: pragueZone },
-      ),
-      (value) => DateTime.formatIso(DateTime.toUtc(value)),
-    ),
+  return DateTime.makeZoned(
+    {
+      day: Number(dateMatch[3]),
+      hour: Number(timeMatch[1]),
+      minute: Number(timeMatch[2]),
+      month: Number(dateMatch[2]),
+      year: Number(dateMatch[1]),
+    },
+    { adjustForTimeZone: true, timeZone: pragueZone },
+  ).pipe(
+    Option.map((value) => value.pipe(DateTime.toUtc, DateTime.formatIso)),
+    Option.getOrUndefined,
   );
 };
 
@@ -60,9 +65,9 @@ export const localDay = (iso: DateTime.Utc) => localInputs(iso).date;
 
 /** Calendar day shifted by whole days (YYYY-MM-DD in, YYYY-MM-DD out). */
 export const shiftDay = (day: string, days: number) =>
-  Option.getOrElse(
-    Option.map(DateTime.make(`${day}T12:00:00.000Z`), (value) => DateTime.formatIsoDate(DateTime.add(value, { days }))),
-    () => day,
+  DateTime.make(`${day}T12:00:00.000Z`).pipe(
+    Option.map((value) => value.pipe(DateTime.add({ days }), DateTime.formatIsoDate)),
+    Option.getOrElse(() => day),
   );
 
 /** Whole days from `fromDay` to `toDay` (both YYYY-MM-DD). */
@@ -89,9 +94,9 @@ const shortDayFormat = new Intl.DateTimeFormat('cs-CZ', {
 const timeFormat = new Intl.DateTimeFormat('cs-CZ', { hour: '2-digit', minute: '2-digit', timeZone: pragueTimeZone });
 const monthFormat = new Intl.DateTimeFormat('cs-CZ', { month: 'long', timeZone: pragueTimeZone, year: 'numeric' });
 
-const epoch = (iso: DateTime.Utc) => Option.getOrUndefined(Option.map(DateTime.make(iso), DateTime.toEpochMillis));
+const epoch = (iso: DateTime.Utc) => iso.pipe(DateTime.make, Option.map(DateTime.toEpochMillis), Option.getOrUndefined);
 const dayEpoch = (day: string) =>
-  Option.getOrUndefined(Option.map(DateTime.make(`${day}T12:00:00.000Z`), DateTime.toEpochMillis));
+  DateTime.make(`${day}T12:00:00.000Z`).pipe(Option.map(DateTime.toEpochMillis), Option.getOrUndefined);
 
 const fmt = (format: Intl.DateTimeFormat, ms: number | undefined) => (ms === undefined ? '—' : format.format(ms));
 

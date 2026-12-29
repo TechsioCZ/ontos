@@ -134,18 +134,19 @@ const AdminDatabaseConfigLive = Layer.effect(
   }),
 );
 const command = Command.make('demo-fixture', { fixture: Flag.String('fixture') }, ({ fixture }) =>
-  Layer.build(
-    Layer.effectDiscard(main(fixture)).pipe(
-      Layer.provide(PartyDatabaseLive.pipe(Layer.provide(AdminDatabaseConfigLive))),
-    ),
-  ).pipe(
+  main(fixture).pipe(
+    Layer.effectDiscard,
+    Layer.provide(PartyDatabaseLive.pipe(Layer.provide(AdminDatabaseConfigLive))),
+    Layer.build,
     Effect.scoped,
     Effect.asVoid,
     Effect.tapError((failure) => Console.error(`Fixture port failed: ${failure._tag}`)),
   ),
 );
-const runtimeLive = Layer.effectDiscard(Command.run(command, { version: '1.0.0' })).pipe(
+const runtimeLive = command.pipe(
+  Command.run({ version: '1.0.0' }),
+  Layer.effectDiscard,
   Layer.provide(NodeServices.layer),
   Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
 );
-await Effect.runPromise(Effect.scoped(Layer.build(runtimeLive)));
+await runtimeLive.pipe(Layer.build, Effect.scoped, Effect.runPromise);

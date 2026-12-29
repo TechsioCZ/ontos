@@ -378,9 +378,9 @@ afterEach(async () => {
 });
 
 const clientRequestId = "sf-12345678-1234-4234-8234-123456789abc";
-const comgateMethods = async (code: string) => {
+const comgateMethods = async (code: string, offered = true) => {
   currency = code;
-  onlinePayment = true;
+  onlinePayment = offered;
   rstest.stubEnv("AKROS_COMGATE_MERCHANT", "fixture");
   rstest.stubEnv("AKROS_COMGATE_SECRET", "fixture");
   rstest.stubEnv("AKROS_COMGATE_TEST", "true");
@@ -631,6 +631,14 @@ describe("real order boundary", () => {
     expect(await comgateMethods(code)).toContainEqual(
       expect.objectContaining({ id: "ONLINE_GATEWAY" }),
     );
+  });
+  it("does not add card payment when Merchandise omits it despite a configured gateway", async () => {
+    expect(await comgateMethods("CZK", false)).toEqual([
+      expect.objectContaining({ id: "CASH_ON_DELIVERY" }),
+    ]);
+    const rejected = await submit("Company", "PPL", { paymentMethodId: "ONLINE_GATEWAY" });
+    expect(rejected.status).toBe(400);
+    expect(await actions()).toHaveLength(0);
   });
   it("hides Comgate for USD and rejects a forged selection before placement", async () => {
     const paymentMethods = await comgateMethods("USD");

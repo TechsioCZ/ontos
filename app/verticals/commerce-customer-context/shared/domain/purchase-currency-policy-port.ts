@@ -8,7 +8,10 @@ import type {
   PurchaseCurrencySubject,
 } from './purchase-currency-resolution.ts';
 
-export type PurchaseCurrencyPolicyContext = Omit<PurchaseCurrencyCurrentFacts['purchasingContext'], 'cartId'>;
+export type PurchaseCurrencyPolicyContext = Omit<
+  PurchaseCurrencyCurrentFacts['purchasingContext'],
+  'candidateDigest' | 'cartId'
+>;
 
 export interface PurchaseCurrencyPolicyPortService {
   readonly resolveCurrent: (input: {

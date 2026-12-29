@@ -7,3 +7,9 @@ it.live(
   () => runOrganizationConformance('membership'),
   1_200_000,
 );
+
+it.live(
+  'the businessName-only public import completes under exact create, onboard and profile decisions',
+  () => runOrganizationConformance('public'),
+  1_200_000,
+);

@@ -50,7 +50,7 @@ const ContractProvidersSchema = Schema.fromJsonString(
   Schema.Struct({
     manifest: Schema.Struct({
       publicSurface: Schema.Struct({
-        externalIdentityProviders: Schema.optionalKey(Schema.Array(OntosExternalIdentityProviderSchema)),
+        externalIdentityProviders: OntosExternalIdentityProviderSchema.pipe(Schema.Array, Schema.optionalKey),
       }),
     }),
   }),

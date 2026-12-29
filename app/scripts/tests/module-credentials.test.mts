@@ -144,7 +144,14 @@ describe('declared delegated callers', () => {
   );
 
   it('keys no module that only receives calls', () => {
-    expect(installedCallersOf([{ deployment: { appId: 'tax' } }, { deployment: { appId: 'crm' } }])).toEqual(['crm']);
+    // TAX now asks Catalog for purchase tax facts. Storefront Registry remains a receiver only.
+    expect(
+      installedCallersOf([
+        { deployment: { appId: 'storefront-registry' } },
+        { deployment: { appId: 'tax' } },
+        { deployment: { appId: 'crm' } },
+      ]),
+    ).toEqual(['tax', 'crm']);
   });
 });
 

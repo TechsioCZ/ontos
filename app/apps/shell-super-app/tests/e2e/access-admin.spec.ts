@@ -1,9 +1,8 @@
 import { expect, test as base } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { Effect, Schema } from 'effect';
 
 import { appNavigation, showApp } from '../support/shell-frame-page.ts';
-import { CompositionFixtureMetadataSchema, createAuthenticationFixture } from './auth-fixture.ts';
+import { authenticationFixtures } from './auth-fixture.ts';
 import type { AuthenticationFixture } from './auth-fixture.ts';
 
 const administrationPages = {
@@ -49,26 +48,7 @@ const signIn = async (page: Page, language: Language, credentials: Authenticatio
   await page.locator('input[name="login"]').waitFor({ state: 'detached' });
 };
 
-/** The browser person this suite drives: the E2E login fixture's own human, in its own tenant. */
-const test = base.extend<object, { authentication: AuthenticationFixture }>({
-  authentication: [
-    async ({ browserName: _browserName }, use, workerInfo) => {
-      await Effect.runPromise(
-        Effect.gen(function* useAuthenticationFixture() {
-          const fixture = yield* Effect.timeout(
-            createAuthenticationFixture(
-              Schema.decodeUnknownSync(CompositionFixtureMetadataSchema)(workerInfo.config.metadata)
-                .activeApplicationCompositionUrl.href,
-            ),
-            '25 seconds',
-          );
-          yield* Effect.tryPromise(async () => await use(fixture));
-        }).pipe(Effect.scoped),
-      );
-    },
-    { scope: 'worker', timeout: 0 },
-  ],
-});
+const test = base.extend<object, { authentication: AuthenticationFixture }>(authenticationFixtures);
 
 for (const language of languages) {
   test(`shows the access administration navigation to the person (${language})`, async ({ authentication, page }) => {

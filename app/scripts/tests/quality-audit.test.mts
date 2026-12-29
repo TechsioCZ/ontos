@@ -19,7 +19,7 @@ import { expect, it } from 'effect-rstest';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
 import { KnipConfigSchema } from '../../quality-audit/knip-model.mts';
-import { auditSteps, runQualityAudit, validateReport } from '../quality-audit.mts';
+import { auditSteps, readAnalyzerBanner, runQualityAudit, validateReport } from '../quality-audit.mts';
 import { collectToolingProcess } from './tooling-process-fixture.mts';
 
 const NATIVE_GIT = '/usr/bin/git';
@@ -207,6 +207,26 @@ it.effect(
       validateReport(FALLOW_FILES, yield* encodeReport({ file_count: 2, files: ['a.ts'] })),
     );
     expect(Predicate.isTagged(fileCountError, 'QualityAuditError')).toBe(true);
+  }),
+);
+
+it.effect('retains the Fallow inventory count, not parse warnings or extra diagnostics', () =>
+  Effect.gen(function* checkInventoryBanner() {
+    const listing = ['a', 'b', 'c', 'd', 'e'].map((name) => `src/${name}.ts (0.5 MB)`).join(', ');
+    const banner = `   0.230124113s  WARN fallow: discovered 20911 files; largest: ${listing}, and 7 more. If analysis stalls or runs out of memory, exclude large generated files via ignorePatterns or --max-file-size.\n`;
+    const warning = '0.201s  WARN fallow: could not parse src/b.ts';
+    for (const step of auditSteps('/app', '/output', 'all')) {
+      if (step.tool === 'fallow' && step.name !== FALLOW_FILES) {
+        expect(yield* readAnalyzerBanner(step, banner)).toBe(20_911);
+      } else {
+        const issue = yield* Effect.flip(readAnalyzerBanner(step, banner));
+        expect(Predicate.isTagged(issue, 'QualityAuditError')).toBe(true);
+      }
+      for (const message of [warning, banner + warning, banner.replace('src/d.ts', 'parse failed')]) {
+        const issue = yield* Effect.flip(readAnalyzerBanner(step, message));
+        expect(Predicate.isTagged(issue, 'QualityAuditError')).toBe(true);
+      }
+    }
   }),
 );
 

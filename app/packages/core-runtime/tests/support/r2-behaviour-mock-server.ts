@@ -28,6 +28,7 @@ const program = Effect.gen(function* serve() {
     'export CORE_MEDIA_S3_REGION=auto',
     'export CORE_MEDIA_S3_ADDRESSING_STYLE=path',
     'export CORE_MEDIA_S3_CONDITIONAL_CREATE=supported',
+    'export CORE_MEDIA_S3_ETAG_IDENTITY=content-md5',
     `export CORE_MEDIA_S3_ACCESS_KEY_ID=${Redacted.value(mock.credentials.accessKeyId)}`,
     `export CORE_MEDIA_S3_SECRET_ACCESS_KEY=${Redacted.value(mock.credentials.secretAccessKey)}`,
     '',

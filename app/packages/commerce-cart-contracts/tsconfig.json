@@ -19,13 +19,16 @@
   ],
   "references": [
     {
+      "path": "../core-runtime"
+    },
+    {
       "path": "../catalog-selection-contracts"
     },
     {
       "path": "../shared-contracts"
     },
     {
-      "path": "../core-runtime"
+      "path": "../tax-contracts"
     }
   ]
 }

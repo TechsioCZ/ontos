@@ -194,7 +194,7 @@ import { guestVisibilityFixture } from '../../../verticals/assortment/tests/supp
 import { inventoryRegistration } from '../../../verticals/inventory/vertical.registration.ts';
 import { seedStorefrontStock } from '../../../verticals/inventory/tests/support/storefront-stock.fixture.ts';
 import { inventoryBackendConfigurationCurrentRead } from '../../../verticals/inventory/src/api/inventory-backend-configuration-current.read.ts';
-import { InventoryBackendConfigurationCurrentResponseSchema } from '../../../verticals/inventory/shared/apis/inventory-backend-configuration-current.ts';
+import { InventoryBackendConfigurationCurrentResponseSchema } from '@app/inventory-contracts/inventory-backend-configuration-current';
 import { catalogToStockBindingResolutionRead } from '../../../verticals/inventory/src/api/catalog-to-stock-binding-resolution.read.ts';
 import { CatalogToStockBindingResolutionResponseSchema } from '../../../verticals/inventory/shared/apis/catalog-to-stock-binding-resolution.ts';
 import { currentRelevantStockPositionSetRead } from '../../../verticals/inventory/src/api/current-relevant-stock-position-set.read.ts';
@@ -1506,6 +1506,7 @@ export const servePeers = Effect.fn('E2E.peers')(function* servePeers(
   w: World,
   asked: Ref.Ref<readonly Asked[]>,
   routes?: PeerRoutes,
+  onDelegationForbidden?: (payload: typeof GatewayDelegatedContextRequestSchema.Type) => Effect.Effect<void>,
 ) {
   // built at the first request, after the environment names the composition source this peer serves
   let publicationApi: ReturnType<ReturnType<typeof makeChannelPublicationApiRuntime>['createHandler']> | undefined;
@@ -1617,6 +1618,11 @@ export const servePeers = Effect.fn('E2E.peers')(function* servePeers(
             Effect.provide(w.issuance),
             Effect.provideService(ConfigProvider.ConfigProvider, w.shellConfiguration),
             Effect.provide(NodeCrypto.layer),
+            Effect.tapErrorTag('GatewayDelegationError', ({ code }) =>
+              code === 'forbidden' && onDelegationForbidden !== undefined
+                ? onDelegationForbidden(payload)
+                : Effect.void,
+            ),
           );
           return yield* gatewayContextAnswer(w, issued, payload.audience);
         }

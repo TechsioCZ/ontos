@@ -641,7 +641,7 @@ export const listCustomerRecords = Effect.fn('CustomerListPersistenceService.lis
     );
 
     // Whole-register tiles: independent of the current page, search and status filter, but not of list access.
-    const threshold = DateTime.toDateUtc(DateTime.subtractDuration(nowInstant, NEW_CUSTOMER_WINDOW));
+    const threshold = nowInstant.pipe(DateTime.subtractDuration(NEW_CUSTOMER_WINDOW), DateTime.toDateUtc);
     const tiles =
       query.stats === false ? {} : { stats: yield* customerListStats(transaction, scopeWhere, threshold, now) };
     const filteredWhere = customerListFilterWhere({

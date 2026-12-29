@@ -116,7 +116,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom), { exclud
           ]);
           expect(
             Exit.isFailure(
-              yield* Effect.exit(scoped(admin.unsafe('update finance_billing.finance_states set revision=0'))),
+              yield* admin.unsafe('update finance_billing.finance_states set revision=0').pipe(scoped, Effect.exit),
             ),
           ).toBe(true);
           const [source] = company.state.invoices;

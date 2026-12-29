@@ -488,7 +488,7 @@ const acknowledgementChannelForScope = (
       };
       return Option.isSome(existing) ? { ...fact, retainedProvision: existing.value } : fact;
     },
-    Effect.catchTag('PrivacyNoticeAcknowledgementError', (cause) => Effect.fail(provisionAuthorityFailure(cause))),
+    Effect.catchTag('PrivacyNoticeAcknowledgementError', (cause) => cause.pipe(provisionAuthorityFailure, Effect.fail)),
   ),
 });
 const acknowledgedProvisionSnapshot = Effect.fn('PrivacyNotice.acknowledgedProvisionSnapshot')(function* snapshot(

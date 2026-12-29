@@ -31,6 +31,9 @@ import type { CheckoutPostalDraft } from "./checkout-saved-address";
 import { saveCheckoutFields, useCheckoutDraft } from "./checkout-draft";
 import type { CheckoutContactField } from "./checkout-draft";
 
+const emailPattern = String.raw`[^\s@]+@[^\s@]+\.[^\s@]+`;
+const nonBlankPattern = String.raw`.*\S.*`;
+
 type Field = keyof typeof checkoutFieldAttributes;
 type FieldErrors = Partial<Record<Field | "country", string | null>>;
 type ContactField = CheckoutContactField;
@@ -325,7 +328,7 @@ export const CheckoutFields = ({
     const error = errors[field] ?? undefined;
     const errorId = `${id}-${field}-error`;
     // The dotted-domain constraint matches the existing public checkout contact schema.
-    const pattern = field === "email" ? String.raw`[^\s@]+@[^\s@]+\.[^\s@]+` : String.raw`.*\S.*`;
+    const pattern = field === "email" ? emailPattern : nonBlankPattern;
     return (
       <div className="flex min-w-0 flex-col gap-1">
         <FormInput

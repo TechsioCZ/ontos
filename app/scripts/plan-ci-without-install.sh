@@ -8,6 +8,16 @@
 # runs this script against broken inputs and holds its verdicts to the Effect decode's.
 # Usage: plan-ci-without-install.sh --paths-file <NUL-separated paths> [--full] [--apply-affected]
 set -euo pipefail
+
+# Workspace discovery skips directories without a manifest. Git's index includes even the files
+# omitted by sparse checkout, so a missing consumer must fail before we select any gates.
+git ls-files -z -- ':(glob)**/package.json' | while IFS= read -r -d '' manifest; do
+  if [[ ! -f "$manifest" ]]; then
+    printf 'Missing tracked manifest: %s\n' "$manifest" >&2
+    exit 1
+  fi
+done
+
 node --input-type=module - "$@" <<'JS'
 import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';

@@ -75,7 +75,7 @@ const legacyOwner = Effect.gen(function* serveLegacyOwner() {
     ONTOS_GATEWAY_ISSUER: 'https://shell.test',
     ONTOS_GATEWAY_PRIVATE_JWK: JSON.stringify({ ...privateJwk, alg: 'EdDSA', kid: 'legacy-queue', use: 'sig' }),
   });
-  const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('http').createServer(), {
+  const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('node:http').createServer(), {
     host: '127.0.0.1',
     port: 0,
   });

@@ -347,6 +347,7 @@ interface VerifiedGatewayPrincipal {
   readonly operation?: GatewayOperation | undefined;
   readonly organizationGovernanceRead?: RegisteredGatewayOrganizationGovernanceRead | undefined;
   readonly originalAdmissionCustody: GatewayOriginalAdmissionCustody | undefined;
+  readonly prerequisiteRoute?: RegisteredGatewayRouteScope | undefined;
   readonly principal: TrustedPrincipalContext;
   readonly privacyDispatch?: RegisteredGatewayPrivacyDispatch | undefined;
   /** Set only for a storefront search read, the one assertion accepted more than once within its life. */
@@ -612,6 +613,7 @@ const makeAuthenticatedTokenVerifier = Effect.fn('GatewayPrincipalVerifier.makeA
       let actor: VerifiedGatewayActor | undefined;
       let workload: RegisteredGatewayWorkload | undefined;
       let routeScope: RegisteredGatewayRouteScope | undefined;
+      let prerequisiteRoute: RegisteredGatewayRouteScope | undefined;
       let operation: GatewayOperation | undefined;
       let organizationGovernanceRead: RegisteredGatewayOrganizationGovernanceRead | undefined;
       let privacyDispatch: RegisteredGatewayPrivacyDispatch | undefined;
@@ -717,7 +719,7 @@ const makeAuthenticatedTokenVerifier = Effect.fn('GatewayPrincipalVerifier.makeA
         }
         yield* refuseExpiredStorefrontSearchRead(claims, now);
         principalFromClaims = claims.principal;
-        ({ readUse } = claims);
+        ({ membershipAdmission: prerequisiteRoute, readUse } = claims);
         actor = {
           appId: claims.act.appId,
           buildMarker: claims.act.buildMarker,
@@ -737,6 +739,7 @@ const makeAuthenticatedTokenVerifier = Effect.fn('GatewayPrincipalVerifier.makeA
         operation,
         organizationGovernanceRead,
         originalAdmissionCustody: originalAdmissionCustodyFromClaims(claims),
+        prerequisiteRoute,
         principal: principalFromClaims,
         privacyDispatch,
         readUse,
@@ -1025,6 +1028,7 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
           jti,
           organizationGovernanceRead,
           originalAdmissionCustody,
+          prerequisiteRoute,
           principal,
           privacyDispatch,
           readUse,
@@ -1034,7 +1038,9 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
           const trusted = trustVerifiedGatewayPrincipalContext(
             principal,
             compositionRevision,
-            { assertion, audience: expectedAudience },
+            prerequisiteRoute === undefined
+              ? { assertion, audience: expectedAudience }
+              : { assertion, audience: expectedAudience, prerequisiteRoute },
             actor,
             workload,
             routeScope,

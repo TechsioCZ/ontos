@@ -31,7 +31,7 @@ export const FinalizeCartCandidateActionForbiddenProblemSchema = makeProblemDeta
       'operation_context_invalid',
       'cart_permission_denied',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const FinalizeCartCandidateActionNotFoundProblemSchema = makeProblemDetailsSchema(

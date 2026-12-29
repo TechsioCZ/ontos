@@ -562,7 +562,7 @@ export const persistenceService = Effect.fn('FacilityOperations.persistenceServi
       }
       const now = DateTime.toDateUtc(yield* DateTime.now);
       const fresh = yield* Schema.encodeEffect(
-        Schema.fromJsonString(Schema.toEncoded(ChangeLogStateSchema.fields.entries)),
+        ChangeLogStateSchema.fields.entries.pipe(Schema.toEncoded, Schema.fromJsonString),
       )(entries).pipe(Effect.mapError(unavailable));
       yield* transaction
         .insert(agendaStates)
@@ -639,7 +639,7 @@ export const persistenceService = Effect.fn('FacilityOperations.persistenceServi
       // The reducer always runs against the CURRENT state, so every business rule sees the latest data.
       const change = yield* definition
         .dispatch(snapshot.state, command, { actor, now, resourceId })
-        .pipe(Effect.catchTag('SchemaError', (cause) => Effect.fail(unavailable(cause))));
+        .pipe(Effect.catchTag('SchemaError', (cause) => cause.pipe(unavailable, Effect.fail)));
       if (stale && baseUpdatedAt !== undefined && touchedSince(snapshot.raw, change.entityIds, baseUpdatedAt)) {
         return yield* revisionConflict();
       }

@@ -313,7 +313,7 @@ export const afterAgentCursor = (entry: AgentPageCursor, cursor: AgentPageCursor
   cursor === undefined || compareAgentPage(entry, cursor) > 0;
 
 export const AgentQueueResponseSchema = Schema.Struct({
-  modules: Schema.optionalKey(Schema.Array(Schema.Struct({ label: Schema.String, moduleKey: ModuleKey }))),
+  modules: Schema.Struct({ label: Schema.String, moduleKey: ModuleKey }).pipe(Schema.Array, Schema.optionalKey),
   nextCursor: Schema.optionalKey(AgentPageCursorSchema),
   /** Newest batch first. */
   batches: Schema.Array(AgentQueueBatchSchema),
@@ -388,7 +388,7 @@ export const AgentActivityEntrySchema = Schema.Struct({
   agentPath: Schema.optionalKey(Schema.String),
   agentPrincipalId: AgentPrincipalIdSchema,
   detail: Schema.optionalKey(Schema.String),
-  grants: Schema.optionalKey(Schema.Array(Schema.Struct({ label: Schema.String, path: Schema.String }))),
+  grants: Schema.Struct({ label: Schema.String, path: Schema.String }).pipe(Schema.Array, Schema.optionalKey),
   id: AgentActivityIdSchema,
   kind: AgentActivityKindSchema,
   moduleKey: Schema.OptionFromNullOr(AgentModuleKeySchema),

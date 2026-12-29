@@ -259,7 +259,13 @@
     "./testing/customer-group-source-observation": "./src/testing/customer-group-source-observation.ts",
     "./testing/customer-profile-source-authority": "./src/testing/customer-profile-source-authority.ts",
     "./api/change-organization-customer-profile-ico-action": "./shared/apis/change-organization-customer-profile-ico-action.ts",
-    "./api/migrate-organization-customer-profile-ico-action": "./shared/apis/migrate-organization-customer-profile-ico-action.ts"
+    "./api/migrate-organization-customer-profile-ico-action": "./shared/apis/migrate-organization-customer-profile-ico-action.ts",
+    "./api/purchase-price-group-resolution": "./shared/apis/purchase-price-group-resolution.ts",
+    "./api/purchase-price-group-resolution/client": "./src/api/purchase-price-group-resolution-client.ts",
+    "./api/purchase-customer-group-membership-set": "./shared/apis/purchase-customer-group-membership-set.ts",
+    "./api/purchase-customer-group-membership-set/client": "./src/api/purchase-customer-group-membership-set-client.ts",
+    "./api/purchase-purpose-purchasing-context": "./shared/apis/purchase-purpose-purchasing-context.ts",
+    "./api/purchase-purpose-purchasing-context/client": "./src/api/purchase-purpose-purchasing-context-client.ts"
   },
   "scripts": {
     "build": "modern build --deploy-target node && node ../../scripts/generate-ontos-module-contract.mts --vertical commerce-customer-context --target dist && ultramodern-create ultramodern public-surface --app commerce-customer-context --target dist && modern deploy --skip-build --deploy-target node",
@@ -323,7 +329,12 @@
     "@app/commerce-cart-finalization-contracts": "workspace:*",
     "@app/storefront-registry-contracts": "workspace:*",
     "@app/catalog-selection-contracts": "workspace:*",
-    "@app/consent-authority-contracts": "workspace:*"
+    "@app/consent-authority-contracts": "workspace:*",
+    "@app/assortment-contracts": "workspace:*",
+    "@app/availability-contracts": "workspace:*",
+    "@app/inventory-contracts": "workspace:*",
+    "@app/promotion-contracts": "workspace:*",
+    "@app/tax-contracts": "workspace:*"
   },
   "devDependencies": {
     "@app/commerce-cart": "workspace:*",
@@ -332,9 +343,9 @@
     "@modern-js/plugin-bff-build-extensions": "catalog:ultramodern",
     "@modern-js/ultramodern-app-tools": "catalog:ultramodern",
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
-    "@types/node": "^26.4.1",
+    "@types/node": "26.6.12",
     "@types/pg": "8.20.0",
-    "bun-types": "1.4.0",
+    "bun-types": "1.5.0",
     "drizzle-kit": "1.0.0-rc.5-ab785fc",
     "effect-rstest": "1.0.0",
     "typescript": "7.1.2",
@@ -357,9 +368,6 @@
       "moduleId": "commerce.customer-context",
       "registration": "./vertical.registration.ts",
       "schemaVersion": 2
-    },
-    "backendFederation": {
-      "containerMinify": "whitespace-syntax"
     }
   },
   "zephyr:dependencies": {},

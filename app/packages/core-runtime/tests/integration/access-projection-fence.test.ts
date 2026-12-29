@@ -488,7 +488,7 @@ it.layer(nativeServices, { concurrent: true, excludeTestServices: true })('the t
           const scope = yield* bootstrapTenant(tenantId);
           yield* Ref.set(gate.armed, true);
           // A failed expectation must never leave the held write waiting: it is uninterruptible by design.
-          yield* Effect.addFinalizer(letGoOf(gate.letGo));
+          yield* gate.letGo.pipe(letGoOf, Effect.addFinalizer);
           const writer = yield* AccessProjectionWriter;
           const fiber = yield* writer.reconcileTenant({ scope }).pipe(Effect.forkChild);
           yield* Deferred.await(gate.entered);
@@ -574,7 +574,7 @@ it.layer(nativeServices, { concurrent: true, excludeTestServices: true })('the t
           const scope = yield* bootstrapTenant(tenantId);
           yield* Ref.set(gate.armed, true);
           // A failed expectation must never leave the held write waiting: it is uninterruptible by design.
-          yield* Effect.addFinalizer(letGoOf(gate.letGo));
+          yield* gate.letGo.pipe(letGoOf, Effect.addFinalizer);
           const writer = yield* AccessProjectionWriter;
           const holder = yield* writer.reconcileTenant({ scope }).pipe(Effect.forkChild);
           yield* Deferred.await(gate.entered);
@@ -762,7 +762,7 @@ it.layer(nativeServices, { concurrent: true, excludeTestServices: true })('the t
           Effect.gen(function* holdTakenMidWrite() {
             const scope = yield* bootstrapTenant(tenantId);
             yield* Ref.set(gate.armed, true);
-            yield* Effect.addFinalizer(letGoOf(gate.letGo));
+            yield* gate.letGo.pipe(letGoOf, Effect.addFinalizer);
             // The holder runs on a test clock, so its renewals and its own sense of time move only when told.
             const clock = yield* Layer.build(TestClock.layer());
             yield* TestClock.setTime(yield* Clock.currentTimeMillis).pipe(Effect.provide(clock));
@@ -774,7 +774,7 @@ it.layer(nativeServices, { concurrent: true, excludeTestServices: true })('the t
             yield* plantDeadHolder(admin, tenantId, { journalAge: '1 second', lease: '5 minutes' });
             yield* TestClock.adjust('95 seconds').pipe(Effect.provide(clock));
             yield* Deferred.succeed(gate.letGo, true);
-            expect(yield* Effect.flip(Fiber.join(holder))).toMatchObject({
+            expect(yield* holder.pipe(Fiber.join, Effect.flip)).toMatchObject({
               code: 'access_projection_write_unavailable',
             });
             expect(yield* Ref.get(gate.wroteAfterLoss)).toBe(false);
@@ -864,8 +864,8 @@ it.layer(nativeServices, { concurrent: true, excludeTestServices: true })('the t
               const scope = yield* bootstrapTenant(tenantId);
               yield* observeFenceTake(admin);
               yield* Ref.set(gate.armed, true);
-              yield* Effect.addFinalizer(letGoOf(gate.letGo));
-              yield* Effect.addFinalizer(letGoOf(lock.release));
+              yield* gate.letGo.pipe(letGoOf, Effect.addFinalizer);
+              yield* lock.release.pipe(letGoOf, Effect.addFinalizer);
               yield* Effect.addFinalizer(renewalsRestored(admin));
               const clock = yield* Layer.build(TestClock.layer());
               yield* TestClock.setTime(yield* Clock.currentTimeMillis).pipe(Effect.provide(clock));
@@ -884,7 +884,7 @@ it.layer(nativeServices, { concurrent: true, excludeTestServices: true })('the t
               yield* renewalsFail(admin, true);
               yield* TestClock.adjust('35 seconds').pipe(Effect.provide(clock));
               yield* Deferred.succeed(gate.letGo, true);
-              expect(yield* Effect.flip(Fiber.join(holder))).toMatchObject({
+              expect(yield* holder.pipe(Fiber.join, Effect.flip)).toMatchObject({
                 code: 'access_projection_write_unavailable',
               });
               expect(yield* Ref.get(gate.wroteAfterLoss)).toBe(false);
@@ -1075,7 +1075,7 @@ it.layer(nativeServices, { concurrent: true, excludeTestServices: true })('the t
       yield* withProjectionTenant({ activeModules: [MODULE] }, (tenantId, admin) =>
         Effect.gen(function* migrateUnderLiveAction() {
           yield* bootstrapTenant(tenantId);
-          yield* Effect.addFinalizer(letGoOf(lock.release));
+          yield* lock.release.pipe(letGoOf, Effect.addFinalizer);
           const statements = yield* migrationStatements('20261112024527_scope-fence-lease');
           yield* beforeFenceMigrations(admin);
           // An Action of the release still serving holds the fence's shared lock.

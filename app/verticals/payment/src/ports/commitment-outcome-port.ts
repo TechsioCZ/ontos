@@ -1,3 +1,4 @@
+import type { OperationalScope } from '@app/core-runtime';
 import { Context, Effect, Schema } from 'effect';
 
 import {
@@ -33,6 +34,8 @@ export type PaymentCommitmentOutcome = typeof PaymentCommitmentOutcomeSchema.Typ
 export interface PaymentCommitmentOutcomeService {
   readonly verifyTerminalNonCommit: (input: {
     readonly attemptRef: string;
+    /** The trusted Core scope of the calling Payment operation; the owner question is asked as it. */
+    readonly operationScope?: OperationalScope | undefined;
     readonly purchaseCorrelationId: string;
     readonly scope: PaymentOwnerScope;
     readonly terminalNonCommitEvidenceRef: string;

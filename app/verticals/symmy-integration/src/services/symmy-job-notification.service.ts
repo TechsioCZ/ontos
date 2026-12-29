@@ -168,12 +168,11 @@ export const makeSymmyJobNotificationService = (
 });
 
 export const symmyJobNotificationService = () =>
-  Config.option(
-    Config.schema(
-      Schema.fromJsonString(Schema.Array(SymmyJobNotificationPolicySchema)),
-      'ONTOS_SYMMY_JOB_NOTIFICATION_POLICIES',
-    ),
-  ).pipe(
+  SymmyJobNotificationPolicySchema.pipe(
+    Schema.Array,
+    Schema.fromJsonString,
+    (input) => Config.schema(input, 'ONTOS_SYMMY_JOB_NOTIFICATION_POLICIES'),
+    Config.option,
     Effect.map((value) => makeSymmyJobNotificationService(Option.getOrElse(value, () => []))),
     Effect.catchTag('ConfigError', () => Effect.fail(failure('notification_configuration_unavailable'))),
   );

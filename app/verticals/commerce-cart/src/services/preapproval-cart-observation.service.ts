@@ -25,8 +25,10 @@ const unavailable = (cause?: unknown) =>
   );
 
 /** A Cart is observed only for its actual buyer; a calling module acts for that buyer and holds no rights of its own. */
-export const preapprovalCartBuyerIsSubject = (buyer: string, subject: Pick<OperationalScope, 'principalId'>): boolean =>
-  buyer === subject.principalId;
+export const preapprovalCartBuyerIsSubject = (
+  buyer: string | null,
+  subject: Pick<OperationalScope, 'principalId'>,
+): boolean => buyer !== null && buyer === subject.principalId;
 
 /** Full owner head and quantities; never an approval or monetary decision. */
 export const preapprovalCartObservationService = (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>

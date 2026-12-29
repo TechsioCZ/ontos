@@ -232,21 +232,17 @@ export const AkrosOrderInputSchema = Schema.Struct({
   /** What the ERP reported: its documents, each e-mailed once when its PDF arrives. */
   erpState: Schema.optionalKey(
     Schema.Struct({
-      documents: Schema.optionalKey(Schema.Array(AkrosOrderDocumentSchema)),
+      documents: AkrosOrderDocumentSchema.pipe(Schema.Array, Schema.optionalKey),
       observedAt: Schema.DateTimeUtcFromString,
     }),
   ),
-  history: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        after: Schema.optionalKey(Schema.String),
-        at: Schema.DateTimeUtcFromString,
-        before: Schema.optionalKey(Schema.String),
-        kind: Schema.String,
-        reason: Schema.optionalKey(Schema.String),
-      }),
-    ),
-  ),
+  history: Schema.Struct({
+    after: Schema.optionalKey(Schema.String),
+    at: Schema.DateTimeUtcFromString,
+    before: Schema.optionalKey(Schema.String),
+    kind: Schema.String,
+    reason: Schema.optionalKey(Schema.String),
+  }).pipe(Schema.Array, Schema.optionalKey),
   id: Schema.String.pipe(Schema.brand('EmailOrderId')),
   lines: Schema.Array(
     Schema.Struct({
@@ -348,7 +344,7 @@ export type AgendaNotificationInput = typeof AgendaNotificationInputSchema.Encod
 
 /** Optional keys preserve older persisted preference snapshots. */
 export const AgendaPreferenceInputSchema = Schema.Struct({
-  emailCategories: Schema.optionalKey(Schema.Array(AgendaNotificationCategorySchema)),
+  emailCategories: AgendaNotificationCategorySchema.pipe(Schema.Array, Schema.optionalKey),
   emailOptIn: Schema.Boolean,
   emailSince: Schema.optionalKey(Schema.DateTimeUtcFromString),
   updatedAt: Schema.DateTimeUtcFromString,
@@ -356,7 +352,7 @@ export const AgendaPreferenceInputSchema = Schema.Struct({
 export type AgendaPreferenceInput = typeof AgendaPreferenceInputSchema.Encoded;
 
 export const AgendaRecipientInputSchema = Schema.Struct({
-  email: Schema.OptionFromNullOr(Schema.RedactedFromValue(Schema.String)),
+  email: Schema.String.pipe(Schema.RedactedFromValue, Schema.OptionFromNullOr),
   legalEntityId: LegalEntityIdSchema,
   legalName: Schema.OptionFromNullOr(Schema.String),
   notifications: Schema.Array(AgendaNotificationInputSchema),

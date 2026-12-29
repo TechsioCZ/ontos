@@ -547,7 +547,7 @@ const openAgentConnection = Effect.fn('OAuthConnectService.openAgentConnection')
   grant: GrantRow,
   authority: AgentConsentAuthority,
 ) {
-  const validUntil = DateTime.toDateUtc(DateTime.add(yield* DateTime.now, { days: AGENT_CONNECTION_DAYS }));
+  const validUntil = (yield* DateTime.now).pipe(DateTime.add({ days: AGENT_CONNECTION_DAYS }), DateTime.toDateUtc);
   yield* (yield* AgentConnectionStore)
     .open(session.scope, {
       agentId: AgentIdSchema.make(grant.actingPrincipalId),

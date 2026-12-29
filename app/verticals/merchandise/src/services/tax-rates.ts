@@ -648,7 +648,9 @@ const answerAfter = (
     return kept;
   }
   const after =
-    kept.retry === undefined ? TAX_RETRY_FIRST : Duration.min(Duration.times(kept.retry.after, 2), TAX_RATE_FRESHNESS);
+    kept.retry === undefined
+      ? TAX_RETRY_FIRST
+      : kept.retry.after.pipe(Duration.times(2), Duration.min(TAX_RATE_FRESHNESS));
   const retry = { after, attemptedAt: at };
   return kept.fetched === undefined
     ? { refused: kept.refused, retry }
@@ -756,10 +758,10 @@ const refreshOf = (scope: OperationalScope, explicit = false) =>
       if (joined !== undefined) {
         return joined;
       }
-      yield* Effect.forkDetach(
-        Effect.interruptible(runRefresh(scope, created, explicit)).pipe(
-          Effect.onExit((exit) => settleRefresh(key, created, Exit.isSuccess(exit), explicit)),
-        ),
+      yield* runRefresh(scope, created, explicit).pipe(
+        Effect.interruptible,
+        Effect.onExit((exit) => settleRefresh(key, created, Exit.isSuccess(exit), explicit)),
+        Effect.forkDetach,
       );
       return created;
     }),

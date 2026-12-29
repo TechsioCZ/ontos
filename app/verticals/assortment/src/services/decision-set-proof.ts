@@ -3,7 +3,7 @@ import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { defineScopedRoutine } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
-import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import { AssortmentPolicyPersistenceUnavailable } from '../../shared/domain/policy-errors.ts';
 import { canonicalJson, CanonicalJsonSchema } from '../../shared/domain/policy-fingerprint.ts';
 
@@ -83,7 +83,7 @@ export const readDecisionSetFenceTokenFromQuery = (readFence: DecisionSetFenceQu
   );
 
 /** Read and lock the owner fence under the Core-installed tenant scope. */
-export const readDecisionSetFenceToken = (transaction: Pick<ScopedTransactionExecutor, 'invoke'>) =>
+export const readDecisionSetFenceToken = (transaction: ScopedRoutineInvoker) =>
   readDecisionSetFenceTokenFromQuery(() =>
     transaction.invoke(lockDecisionSetFence, []).pipe(
       Effect.mapError((cause) => {

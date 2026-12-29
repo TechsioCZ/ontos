@@ -7,17 +7,13 @@ import { makePartyDatabase } from '../../src/db/client.ts';
 
 it.effect('keeps Party Registry client configuration failure in the typed error channel', () =>
   Effect.gen(function* testScenario1() {
-    const error = yield* Effect.flip(
-      Effect.scoped(
-        makePartyDatabase(
-          {
-            connectionString: 'postgresql://party_registry_runtime:test@localhost:5433/ontos?statement_timeout=1',
-            expectedRole: 'party_registry_runtime',
-          },
-          DATABASE_POOLS.ownerPrivate,
-        ),
-      ),
-    );
+    const error = yield* makePartyDatabase(
+      {
+        connectionString: 'postgresql://party_registry_runtime:test@localhost:5433/ontos?statement_timeout=1',
+        expectedRole: 'party_registry_runtime',
+      },
+      DATABASE_POOLS.ownerPrivate,
+    ).pipe(Effect.scoped, Effect.flip);
     expect(Predicate.isTagged(error, 'PartyDatabaseConnectionError')).toBe(true);
   }),
 );

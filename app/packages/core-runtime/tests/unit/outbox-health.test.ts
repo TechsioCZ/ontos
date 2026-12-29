@@ -104,7 +104,10 @@ it.live('a health port already in use produces a typed server startup failure', 
   Effect.gen(function* occupiedPort() {
     const health = yield* createOutboxWorkerHealth({ staleAfterMs: 5000 });
     const server = yield* serveOutboxWorkerHealth(health, { port: 0, status });
-    const failure = yield* Effect.flip(Effect.scoped(serveOutboxWorkerHealth(health, { port: server.port, status })));
+    const failure = yield* serveOutboxWorkerHealth(health, { port: server.port, status }).pipe(
+      Effect.scoped,
+      Effect.flip,
+    );
     expect(Predicate.isTagged(failure, 'ServeError')).toBe(true);
   }),
 );

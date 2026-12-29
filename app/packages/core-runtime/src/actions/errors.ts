@@ -49,7 +49,7 @@ export { ActionIdempotencyKeyRequiredValue as ActionIdempotencyKeyRequired };
 const ActionPermissionDeniedValue = actionErrorSchema('ActionPermissionDenied', {
   code: Schema.Literals(['action_approval_required', 'action_permission_denied']),
   ...safeReason,
-  reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+  reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
 });
 export type ActionPermissionDenied = InstanceType<typeof ActionPermissionDeniedValue>;
 export { ActionPermissionDeniedValue as ActionPermissionDenied };

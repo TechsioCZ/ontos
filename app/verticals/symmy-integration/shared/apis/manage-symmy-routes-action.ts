@@ -32,7 +32,7 @@ export const ManageSymmyRoutesActionForbiddenProblemSchema = makeProblemDetailsS
       'operation_context_denied',
       'operation_context_invalid',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const ManageSymmyRoutesActionNotFoundProblemSchema = makeProblemDetailsSchema(
@@ -51,7 +51,7 @@ export const ManageSymmyRoutesActionIneligibleProblemSchema = makeProblemDetails
   {
     code: Schema.Literals(['action_policy_denied', 'route_enrollment_refused']),
     /** Every refusal of a refused route change, so the administrator sees the whole list at once. */
-    refusals: Schema.optionalKey(Schema.Array(ManageSymmyRoutesRefusalSchema)),
+    refusals: ManageSymmyRoutesRefusalSchema.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const ManageSymmyRoutesActionPreconditionProblemSchema = makeProblemDetailsSchema(

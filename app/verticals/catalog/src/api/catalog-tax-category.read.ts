@@ -6,6 +6,7 @@ import {
   defineTenantModuleEntrypoint,
 } from '@app/core-runtime';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
   readVerifiedGatewayActor,
   readVerifiedGatewayWorkload,
@@ -22,16 +23,30 @@ const MODULE_KEY = 'commerce.catalog';
 const channelPublicationAppId = 'channel-publication';
 const channelPublicationOwnerReadsWorkload = 'commerce.channel-publication.owner-reads';
 const storefrontEdgeAppId = 'commerce-storefront-api';
+const taxAppId = 'tax';
 const storefrontClientWorkload = 'commerce.storefront-client';
 
 /**
+ * TAX asking the category of a selection of a purchase candidate for the Storefront application's own workload (#892,
+ * #1958): the subject is the managed storefront client (an API-key subject in the staff namespace) TAX relays, never a
+ * signed-in customer's session and never a machine key of TAX's own.
+ */
+const isTaxActingForStorefrontWorkload = (scope: OperationalScope): boolean =>
+  readVerifiedGatewayActor(scope)?.appId === taxAppId &&
+  scope.authMethod === 'api_key' &&
+  scope.authenticationNamespaceId === STAFF_AUTHENTICATION_NAMESPACE_ID;
+
+/**
  * A delivered workload is admitted only as Channel Publication's enrolled worker. Without a delivery, only a person's
- * session or a call the storefront edge relays reaches the category; a machine key of its own reads nothing here.
+ * session, a call the storefront edge relays or TAX acting for the storefront workload reaches the category; a machine
+ * key of its own reads nothing here.
  */
 const admits = (scope: OperationalScope): boolean => {
   const workload = readVerifiedGatewayWorkload(scope);
   return workload === undefined
-    ? scope.authMethod === 'session' || readVerifiedGatewayActor(scope)?.appId === storefrontEdgeAppId
+    ? scope.authMethod === 'session' ||
+        readVerifiedGatewayActor(scope)?.appId === storefrontEdgeAppId ||
+        isTaxActingForStorefrontWorkload(scope)
     : workload.workloadKey === channelPublicationOwnerReadsWorkload &&
         workload.sourceAppId === channelPublicationAppId &&
         workload.sourceMode === 'worker' &&
@@ -83,9 +98,9 @@ const catalogTaxCategoryEntrypoint = defineTenantModuleEntrypoint({
 export const catalogTaxCategoryRead = defineRead(
   {
     accessActor: {
-      callers: [channelPublicationAppId, storefrontEdgeAppId],
+      callers: [channelPublicationAppId, storefrontEdgeAppId, taxAppId],
       reason:
-        "Channel Publication reads the category of an offer it publishes, and the Commerce Storefront API edge of the offer it shows with tax, under each one's own workload or the person's own rights.",
+        "Channel Publication reads the category of an offer it publishes, and the Commerce Storefront API edge of the offer it shows with tax, under each one's own workload or the person's own rights; TAX reads the category of each selection of a purchase candidate it decides the merchandise Tax of, acting for the storefront workload.",
       subject: 'rights',
       subjectWorkloads: [channelPublicationOwnerReadsWorkload, storefrontClientWorkload],
     },

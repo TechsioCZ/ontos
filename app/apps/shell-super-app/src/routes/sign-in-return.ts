@@ -64,11 +64,9 @@ export interface SignInShellState {
 
 /** The sign-in notice to show, read from the login page URL or path; unknown values are ignored. */
 export const signInReason = (href: string): SignInReason | undefined =>
-  Option.getOrUndefined(
-    Option.flatMap(
-      UrlParams.getFirst(Url.urlParams(new URL(href, 'http://localhost')), 'reason'),
-      Schema.decodeUnknownOption(SignInReasonSchema),
-    ),
+  UrlParams.getFirst(Url.urlParams(new URL(href, 'http://localhost')), 'reason').pipe(
+    Option.flatMap(Schema.decodeUnknownOption(SignInReasonSchema)),
+    Option.getOrUndefined,
   );
 
 /** The page to open after sign-in, read from the login page URL when it is safe to follow. */

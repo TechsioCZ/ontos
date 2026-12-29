@@ -37,7 +37,7 @@ export const ProductHistoricalLocalizedRevisionSchema = Schema.Struct({
 });
 export const ProductHistoryResponseSchema = Schema.Struct({
   history: ProductHistorySchema,
-  localizedRevisions: Schema.optionalKey(Schema.Array(ProductHistoricalLocalizedRevisionSchema)),
+  localizedRevisions: ProductHistoricalLocalizedRevisionSchema.pipe(Schema.Array, Schema.optionalKey),
   lookup: Schema.optionalKey(CatalogRevisionLookupResultSchema),
 });
 export type ProductHistoryResponse = typeof ProductHistoryResponseSchema.Type;

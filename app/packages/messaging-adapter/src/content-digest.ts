@@ -82,5 +82,5 @@ export const contentDigestOf = (
     String(tagEntries.length),
     ...tagEntries.flat(),
   ];
-  return `hmac-sha256:${bytesToHex(hmac(sha256, utf8ToBytes(Redacted.value(key)), concatBytes(...fields.map(field))))}`;
+  return `hmac-sha256:${bytesToHex(hmac(sha256, key.pipe(Redacted.value, utf8ToBytes), concatBytes(...fields.map(field))))}`;
 };

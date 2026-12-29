@@ -44,7 +44,7 @@ const makeOAuthEndpointGuards = Effect.fn('OAuthEndpointGuards.make')(function* 
   const sessions = yield* OAuthGuardSessions;
   const refreshTokenStatus = Effect.fn('OAuthEndpointGuards.refreshTokenStatus')(
     function* checkRefreshToken(refreshToken: Redacted.Redacted, options: { readonly revokeOnReuse: boolean }) {
-      const row = yield* data.loadRefresh(refreshTokenStorageKey(Redacted.value(refreshToken)));
+      const row = yield* refreshToken.pipe(Redacted.value, refreshTokenStorageKey, (input) => data.loadRefresh(input));
       const verdict = classifyRefreshToken(Option.getOrUndefined(row), yield* Clock.currentTimeMillis);
       if (verdict === 'reused' && Option.isSome(row) && options.revokeOnReuse) {
         const { grant } = row.value;

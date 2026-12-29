@@ -90,6 +90,8 @@ export interface ObjectStat {
   /** Provider-advertised at-rest encryption. Absence says nothing about whether the object is encrypted. */
   readonly advertisesAtRestEncryption?: true;
   readonly byteSize: number;
+  /** Only a stat qualified by the adapter for this store and upload mode can vouch for the pin without a read. */
+  readonly identifiesContent?: true;
   readonly versionRef?: string;
 }
 
@@ -108,7 +110,7 @@ export interface PutObjectRequest<BodyError> {
 }
 
 export interface ObjectBody {
-  /** A premature close fails the stream; it never looks like a clean end. */
+  /** Fail on a premature close or before forwarding a chunk that exceeds the advertised length. */
   readonly body: Stream.Stream<Uint8Array, ObjectStorageFailure>;
   readonly stat: ObjectStat;
 }

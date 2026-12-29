@@ -29,10 +29,12 @@ import {
   assortmentDiscoveryRequirements,
   discoveryDisclosureRequirementKeys,
 } from '../../src/adapters/discovery-disclosure-calls.ts';
+import { admitPurchaseCandidateRead } from '../../src/api/admit-purchase-candidate.read.ts';
 import { configurationRead } from '../../src/api/configuration.read.ts';
 import { decideGuestDiscoveryNowRead } from '../../src/api/decide-guest-discovery-now.read.ts';
 import { decisionExplanationRead } from '../../src/api/decision-explanation.read.ts';
 import { discoveryDisclosureRead } from '../../src/api/discovery-disclosure.read.ts';
+import { issuePurchaseEligibilityRead } from '../../src/api/issue-purchase-eligibility.read.ts';
 import { publicationDisclosureRead } from '../../src/api/publication-disclosure.read.ts';
 import { purchaseRead } from '../../src/api/purchase.read.ts';
 import { storefrontPurchaseEligibilityRead } from '../../src/api/storefront-purchase-eligibility.read.ts';
@@ -40,6 +42,7 @@ import { visibilityRead } from '../../src/api/visibility.read.ts';
 import { verifyCounterpartyDiscoveryCoverageRead } from '../../src/api/verify-counterparty-discovery-coverage.read.ts';
 import { verifyGuestDiscoveryCoverageRead } from '../../src/api/verify-guest-discovery-coverage.read.ts';
 import { sealCounterpartyDiscoveryCoverageRead } from '../../src/api/seal-counterparty-discovery-coverage.read.ts';
+import { verifyPurchaseEvidenceRead } from '../../src/api/verify-purchase-evidence.read.ts';
 import { sealGuestDiscoveryCoverageRead } from '../../src/api/seal-guest-discovery-coverage.read.ts';
 import { storefrontDefaultsRead } from '../../src/api/storefront-defaults.read.ts';
 import { storefrontProductListingRead } from '../../src/api/storefront-product-listing.read.ts';
@@ -164,10 +167,12 @@ it('publishes exactly the governed Assortment reads, seller-scoped except the pu
   const reads = [
     applicabilityBindingDetailRead,
     closedAssortmentBoundaryDetailRead,
+    admitPurchaseCandidateRead,
     configurationRead,
     decideGuestDiscoveryNowRead,
     decisionExplanationRead,
     discoveryDisclosureRead,
+    issuePurchaseEligibilityRead,
     publicationDisclosureRead,
     purchaseRead,
     ruleRevisionDetailRead,
@@ -180,6 +185,7 @@ it('publishes exactly the governed Assortment reads, seller-scoped except the pu
     storefrontPurchaseEligibilityRead,
     verifyCounterpartyDiscoveryCoverageRead,
     verifyGuestDiscoveryCoverageRead,
+    verifyPurchaseEvidenceRead,
     visibilityRead,
   ];
   // Exactly these reads, in this order, are what the governed runtime registers.
@@ -188,10 +194,12 @@ it('publishes exactly the governed Assortment reads, seller-scoped except the pu
     [
       'commerce.assortment.api.applicability-binding-detail',
       'commerce.assortment.api.closed-assortment-boundary-detail',
+      'commerce.assortment.api.admit-purchase-candidate',
       'commerce.assortment.api.configuration',
       'commerce.assortment.api.decide-guest-discovery-now',
       'commerce.assortment.api.decision-explanation',
       'commerce.assortment.api.discovery-disclosure',
+      'commerce.assortment.api.issue-purchase-eligibility',
       'commerce.assortment.api.publication-disclosure',
       'commerce.assortment.api.purchase',
       'commerce.assortment.api.rule-revision-detail',
@@ -204,6 +212,7 @@ it('publishes exactly the governed Assortment reads, seller-scoped except the pu
       'commerce.assortment.api.storefront-purchase-eligibility',
       'commerce.assortment.api.verify-counterparty-discovery-coverage',
       'commerce.assortment.api.verify-guest-discovery-coverage',
+      'commerce.assortment.api.verify-purchase-evidence',
       'commerce.assortment.api.visibility',
     ].map((readKey) => [
       readKey,
@@ -213,6 +222,7 @@ it('publishes exactly the governed Assortment reads, seller-scoped except the pu
   );
   const { api, operationContracts } = assortmentManifest.publicSurface;
   expect(Object.keys(api)).toStrictEqual([
+    'admit-purchase-candidate',
     'applicability-binding-detail',
     'closed-assortment-boundary-detail',
     'configuration',
@@ -220,6 +230,7 @@ it('publishes exactly the governed Assortment reads, seller-scoped except the pu
     'decision-explanation',
     'discovery-disclosure',
     'import-symmy-rule-action',
+    'issue-purchase-eligibility',
     // Demo divergence: the demo's owner Action approvals (0d392e6f2c).
     'owner-action-approvals',
     'publication-disclosure',
@@ -235,14 +246,17 @@ it('publishes exactly the governed Assortment reads, seller-scoped except the pu
     'storefront-purchase-eligibility',
     'verify-counterparty-discovery-coverage',
     'verify-guest-discovery-coverage',
+    'verify-purchase-evidence',
     'visibility',
   ]);
   expect(operationContracts.map(({ apiKey, registration }) => [apiKey, registration])).toStrictEqual([
     ['applicability-binding-detail', applicabilityBindingDetailRead],
     ['closed-assortment-boundary-detail', closedAssortmentBoundaryDetailRead],
     ['decide-guest-discovery-now', decideGuestDiscoveryNowRead],
+    ['admit-purchase-candidate', admitPurchaseCandidateRead],
     ['discovery-disclosure', discoveryDisclosureRead],
     ['import-symmy-rule-action', importSymmyRuleAction],
+    ['issue-purchase-eligibility', issuePurchaseEligibilityRead],
     ['publication-disclosure', publicationDisclosureRead],
     ['rule-revision-detail', ruleRevisionDetailRead],
     ['seal-counterparty-discovery-coverage', sealCounterpartyDiscoveryCoverageRead],
@@ -255,6 +269,7 @@ it('publishes exactly the governed Assortment reads, seller-scoped except the pu
     ['storefront-purchase-eligibility', storefrontPurchaseEligibilityRead],
     ['verify-counterparty-discovery-coverage', verifyCounterpartyDiscoveryCoverageRead],
     ['verify-guest-discovery-coverage', verifyGuestDiscoveryCoverageRead],
+    ['verify-purchase-evidence', verifyPurchaseEvidenceRead],
   ]);
 });
 

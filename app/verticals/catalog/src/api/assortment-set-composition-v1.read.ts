@@ -66,6 +66,13 @@ export const readAssortmentSetCompositionV1 = (
 
 export const assortmentSetCompositionV1Read = defineRead(
   {
+    accessActor: {
+      callers: ['assortment', 'commerce-storefront-api'],
+      reason:
+        'Assortment asks Catalog for the pinned composition of one Set before it decides each constituent of a purchase, and the Storefront API edge asks it for the same pinned required components to state them to Assortment for one Cart candidate; the answer is buyer-independent and relays no customer.',
+      subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
+    },
     accessDeclaration: {
       key: 'commerce.catalog.assortment-set-composition-v1.read',
       kind: 'read',

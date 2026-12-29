@@ -1,5 +1,9 @@
 import { HttpApi } from 'effect/http-api';
 
+import { CartChangesChannelApi } from './cart-changes.ts';
+import { CartsChannelApi } from './carts.ts';
+import { CheckoutChangesChannelApi } from './checkout-changes.ts';
+import { CheckoutChannelApi } from './checkout.ts';
 import { ContextChannelApi } from './context.ts';
 import { CustomerEnrollmentDetailChannelApi } from './customer-enrollment-detail.ts';
 import { CustomerEnrollmentsChannelApi } from './customer-enrollments.ts';
@@ -70,7 +74,11 @@ export type StorefrontGroups =
   | GroupsOf<typeof CustomerEnrollmentsChannelApi>
   | GroupsOf<typeof CustomerEnrollmentDetailChannelApi>
   | GroupsOf<typeof PortalAccountChannelApi>
-  | GroupsOf<typeof PortalAccountChangesChannelApi>;
+  | GroupsOf<typeof PortalAccountChangesChannelApi>
+  | GroupsOf<typeof CartsChannelApi>
+  | GroupsOf<typeof CartChangesChannelApi>
+  | GroupsOf<typeof CheckoutChannelApi>
+  | GroupsOf<typeof CheckoutChangesChannelApi>;
 
 /**
  * The whole Storefront API v1: every group the edge mounts, as one HttpApi. The edge composes the same groups beside
@@ -108,4 +116,8 @@ export const StorefrontApi: HttpApi.HttpApi<'StorefrontApi', StorefrontGroups> =
   .addHttpApi(InvoicesChannelApi)
   // Demo divergence: the demo storefronts' Commerce Portal realm routes (`portal-realm.ts`).
   .addHttpApi(PortalAccountChannelApi)
-  .addHttpApi(PortalAccountChangesChannelApi);
+  .addHttpApi(PortalAccountChangesChannelApi)
+  .addHttpApi(CartsChannelApi)
+  .addHttpApi(CartChangesChannelApi)
+  .addHttpApi(CheckoutChannelApi)
+  .addHttpApi(CheckoutChangesChannelApi);

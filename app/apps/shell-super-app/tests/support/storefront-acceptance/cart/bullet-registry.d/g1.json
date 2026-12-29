@@ -1,0 +1,1794 @@
+{
+  "1925.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "isolates independent Buyers, Guest sessions, Storefronts and Markets"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-scope.test.ts",
+        "name": "keys a Cart Scope by every stable dimension and by nothing else"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-scope.test.ts",
+        "name": "does not let the Guest evidence reference, which rotates, change the Guest scope"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "name": "restores the own Cart on a second device and after a lost Guest continuity"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "holds the Cart of each Buyer of one company apart"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-buyer-journey.test.ts",
+        "name": "separates the second Buyer"
+      },
+      {
+        "file": "tests/unit/cart-scope.test.ts",
+        "kind": "tests",
+        "name": "does not let the language, the currency, the operation time or a price change which Cart a customer holds (#1925, #1930)",
+        "suite": "cart-unit"
+      }
+    ],
+    "gaps": []
+  },
+  "1925.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "keeps the unscoped legacy draft path working"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-compatibility-delta-matrix-postgres.test.ts",
+        "name": "A5 D1 KEPT"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-compatibility-delta-matrix-postgres.test.ts",
+        "name": "A5 D2 EXTENDED"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-sweep-authority.test.ts",
+        "name": "judges a Cart without a stored scope key by the Retail boundary"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-scope.test.ts",
+        "name": "reads the inactivity class of a stored Cart Scope key and falls back to Retail"
+      },
+      {
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "kind": "tests",
+        "name": "does not take over a Cart stored before the scope key existed, and keeps it readable by its creator (#1925)",
+        "suite": "cart-integration"
+      }
+    ],
+    "gaps": []
+  },
+  "1926.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "applies a retried invocation once and rejects a stale revision without a new revision"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "name": "moves the clock only on a successful change of intent, and not on a read, a refusal or a replay (#1978)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-lifecycle.test.ts",
+        "name": "starts inactivity at the last change of intent, not at a technical update, replay or re-pricing"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-read-asks-again-postgres.test.ts",
+        "name": "asks every owner again on each read, also when nothing changed, and never moves the revision (#1971)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "keeps the Cart and its revision when a later addition is refused (#1946)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "conflicts a stale change and lets exactly one racing first addition open the Cart (#1973)"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "REAL_TEST_MISSING",
+        "issue": 1926,
+        "owner": "Shell and Customer Context session owners",
+        "text": "sign-out of a customer session: no Cart operation observes it, so no test can show that it makes no revision"
+      }
+    ],
+    "acceptedByRule": {
+      "reason": "Logout is an event of the customer session (Shell/Customer Context). The Cart has no logout input, handler or hook, so there is nothing of the Cart a test could drive. What is testable is tested: conflict, refusal, read, re-pricing and replay make no revision and do not move the inactivity clock (the cited owner tests); the absence of a logout effect follows from the absence of any such input.",
+      "rule": "NO_TEST_POSSIBLE"
+    }
+  },
+  "1926.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "binds one effect to two Cart revisions atomically and recovers both after a lost response"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "replaces the Cart of one scope by closing it at its exact revision and opening a fresh one in one effect"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "moves a Guest Cart into a missing Retail Cart as one effect and closes the source (#1934)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-recovery-after-window-postgres.test.ts",
+        "name": "finds the original result of an invocation eight days after it, not today"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-population-v2-postgres.test.ts",
+        "name": "moves the generation when a Cart changes, transfers or closes between two pages (#1929)"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-lost-reply-guest.test.ts",
+        "name": "answers the repeat of a change and of a removal from the stored reply after the Cart moved on"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-lost-reply-retail.test.ts",
+        "name": "answers the repeat of a change and of a removal from the stored reply"
+      },
+      {
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "kind": "tests",
+        "name": "holds the Tenant and Action invocation uniqueness of revisions and Catalog history as database constraints (#1926)",
+        "suite": "cart-integration"
+      }
+    ],
+    "gaps": []
+  },
+  "1926.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "lets a READY, authorized, exact revision in and leaves the Cart OPEN"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-handoff-postgres.test.ts",
+        "name": "enters Checkout only on the exact READY revision, leaves the Cart OPEN and stops on a moved revision (#1995)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-handoff-postgres.test.ts",
+        "name": "gives the direct-path output from stored revisions after the close, and refuses a substituted revision (#1993)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "refuses a closing revision that does not directly follow the source or reuses its id, and a CLOSED source"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "recovers by the source revision and refuses the closing revision or any other in its place"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-lifecycle.test.ts",
+        "name": "never reopens a CLOSED Cart, even with valid access and a fresh inactivity clock"
+      },
+      {
+        "file": "tests/integration/cart-handoff-postgres.test.ts",
+        "kind": "tests",
+        "name": "keeps the recoverable closed source and a Cart opened after the close apart (#1926)",
+        "suite": "cart-integration"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 1926,
+        "owner": "E33/E34 Order and Checkout owners (#2107, #2152, #2154)",
+        "text": "the direct submissions #2107/#2152, the close coordination of E33/E34 and the offer of a new purchase only after late acceptance is excluded and payments and stock are settled (#2154)"
+      }
+    ],
+    "acceptedByRule": {
+      "reason": "The Cart side is tested: the final submission closes the exact source once, the frozen candidate is recovered by its source revision, and a Cart opened meanwhile is neither overwritten nor closed by the recovery. The submission itself, late acceptance and payment/stock settlement are Order and Checkout behaviour of other epics; a test needs their code, which this epic does not hold.",
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "owner": "E33/E34 Order and Checkout (direct submission, late acceptance, settlement)",
+      "issue": 2154
+    }
+  },
+  "1926.H4": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "keeps the same OPEN Cart after the last removal and closes finally, freeing the scope"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-lifecycle.test.ts",
+        "name": "never reopens a CLOSED Cart, even with valid access and a fresh inactivity clock"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "name": "restores by authority, keeps a CLOSED Cart closed and a foreign CartRef unfound"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "REAL_TEST_MISSING",
+        "issue": 1926,
+        "owner": "Shell and Customer Context session owners",
+        "text": "logout does not close the Cart: no Cart operation observes a logout"
+      }
+    ],
+    "acceptedByRule": {
+      "reason": "Logout is a customer-session event the Cart never observes; there is no input to drive. CLOSED never being edited or reopened is tested (cart-lifecycle tests), and the closing is only by final submission, transfer, repeat or inactivity.",
+      "rule": "NO_TEST_POSSIBLE"
+    }
+  },
+  "1927.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "changes quantity into a new occurrence without touching the others (#1927)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps unrelated occurrence identities and judges only the new one (#1946)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "raises one unambiguous match and keeps every other occurrence identity (ADD and RETAIN)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps the pinned package revision and Set composition, never the latest (#1948)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-read-asks-again-postgres.test.ts",
+        "name": "asks every owner again on each read, also when nothing changed, and never moves the revision (#1971)"
+      },
+      {
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "kind": "tests",
+        "name": "keeps the held identity and gives a new one to an addition of another package revision, composition revision or configuration choice (#1927)",
+        "suite": "cart-unit"
+      },
+      {
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "kind": "tests",
+        "name": "gives a changed Quantity, Unit, package, composition or configuration of an occurrence a new identity and leaves the others (#1927)",
+        "suite": "cart-unit"
+      },
+      {
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "kind": "tests",
+        "name": "adds the same selection in another Unit as a new occurrence and never merges across Units (#1927)",
+        "suite": "cart-unit"
+      },
+      {
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "kind": "tests",
+        "name": "gives a re-addition after a removal a new identity, and does not let the position of an occurrence stand for it (#1927)",
+        "suite": "cart-unit"
+      }
+    ],
+    "gaps": []
+  },
+  "1927.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "hands over every occurrence independently, with both quantities and the exact revision"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "keeps both occurrences and the exact decimal quantity, and separates source and closing revision"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-handoff-postgres.test.ts",
+        "name": "hands the exact revision to Delivery with independent occurrences and no commitment, and fails closed (#1992)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence.test.ts",
+        "name": "takes Availability over the summed demand of the occurrences of one Selection, and nothing else"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence.test.ts",
+        "name": "sums decimal demand exactly and matches an Assortment Selection only by its exact references"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-choices-postgres.test.ts",
+        "name": "never carries a Product Voucher choice to another occurrence, and clears a slot on request (#1957)"
+      },
+      {
+        "file": "tests/unit/pricing-owner-contract-issue-890-acceptance.test.ts",
+        "kind": "tests",
+        "name": "rejects an extra split output line and preserves one result for each original occurrence",
+        "suite": "pricing-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "file": "tests/unit/availability-cart-preparation.test.ts",
+        "kind": "tests",
+        "name": "evaluates the whole summed quantity of independent occurrences and never each of them alone",
+        "suite": "availability-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "file": "tests/unit/inventory-owner-contract-acceptance.test.ts",
+        "kind": "tests",
+        "name": "preserves exact occurrence-to-Requirement identity and exact 6/4 multi-Position allocation on retry",
+        "suite": "inventory-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "file": "tests/unit/purchase-binding.test.ts",
+        "kind": "tests",
+        "name": "#937 F16 rejects a binding that collapses two occurrences into one identity",
+        "suite": "tax-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "file": "tests/unit/promotion-voucher-choices-1957.test.ts",
+        "kind": "tests",
+        "name": "refuses a choice for a foreign occurrence, a second product slot and an empty statement",
+        "suite": "pricing-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "file": "tests/integration/cart-handoff-postgres.test.ts",
+        "kind": "tests",
+        "name": "gives Pricing, Availability, Assortment, Quantity and the Checkout handoff the same exact occurrence identities (#1927)",
+        "suite": "cart-integration"
+      }
+    ],
+    "gaps": []
+  },
+  "1927.H3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "raises one unambiguous match and keeps every other occurrence identity (ADD and RETAIN)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "changes quantity into a new occurrence without touching the others (#1927)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-read-asks-again-postgres.test.ts",
+        "name": "asks every owner again on each read, also when nothing changed, and never moves the revision (#1971)"
+      },
+      {
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "kind": "tests",
+        "name": "keeps the held identity and gives a new one to an addition of another package revision, composition revision or configuration choice (#1927)",
+        "suite": "cart-unit"
+      },
+      {
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "kind": "tests",
+        "name": "gives a changed Quantity, Unit, package, composition or configuration of an occurrence a new identity and leaves the others (#1927)",
+        "suite": "cart-unit"
+      },
+      {
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "kind": "tests",
+        "name": "adds the same selection in another Unit as a new occurrence and never merges across Units (#1927)",
+        "suite": "cart-unit"
+      },
+      {
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "kind": "tests",
+        "name": "gives a re-addition after a removal a new identity, and does not let the position of an occurrence stand for it (#1927)",
+        "suite": "cart-unit"
+      }
+    ],
+    "gaps": []
+  },
+  "1927.H4": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "hands over every occurrence independently, with both quantities and the exact revision"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-handoff-postgres.test.ts",
+        "name": "hands the exact revision to Delivery with independent occurrences and no commitment, and fails closed (#1992)"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "asks Availability for the quantity Catalog resulted in, never the one that was asked"
+      },
+      {
+        "file": "tests/unit/pricing-owner-contract-issue-890-acceptance.test.ts",
+        "kind": "tests",
+        "name": "rejects an extra split output line and preserves one result for each original occurrence",
+        "suite": "pricing-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "file": "tests/unit/purchase-binding.test.ts",
+        "kind": "tests",
+        "name": "#937 F7 array position is not identity",
+        "suite": "tax-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "file": "tests/unit/inventory-owner-contract-acceptance.test.ts",
+        "kind": "tests",
+        "name": "preserves exact occurrence-to-Requirement identity and exact 6/4 multi-Position allocation on retry",
+        "suite": "inventory-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "file": "tests/integration/cart-handoff-postgres.test.ts",
+        "kind": "tests",
+        "name": "gives Pricing, Availability, Assortment, Quantity and the Checkout handoff the same exact occurrence identities (#1927)",
+        "suite": "cart-integration"
+      }
+    ],
+    "gaps": []
+  },
+  "1929.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-compatibility-delta-matrix-postgres.test.ts",
+        "name": "A5 D2 EXTENDED"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-compatibility-delta-matrix-postgres.test.ts",
+        "name": "A5 B2 RULE"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "holds a Guest Cart without any Principal and keeps it out of the Catalog population"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-scope.test.ts",
+        "name": "holds a Cart Draft by exactly one Principal or one Guest continuity, never by a synthetic Principal"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-population-v2-postgres.test.ts",
+        "name": "holds 1,001 entries where V1 fails closed and V2 stays complete (#1929)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "answers a complete population at 1,000 entries and an explicit unavailability at 1,001"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/pricing-purchase-context-owner-authority.test.ts",
+        "name": "rejects a synthetic Principal field from the Guest business contract"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 1929,
+        "owner": "Catalog (consumer of the population) and the frozen v1 contract",
+        "text": "the two mandatory identities of the published v1 population wire stay Principal-only; Guest travels in V2"
+      }
+    ],
+    "acceptedByRule": {
+      "reason": "A Guest Cart has no Principal anywhere in the Cart, its stored revisions and the V2 Catalog population copy (tested). The published v1 wire is frozen (contract-baseline test) and Principal-only by design, so a test cannot show it Guest-free without breaking the frozen interface.",
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "owner": "Catalog population consumer; published interface frozen by ADR-0041 alignment"
+    }
+  },
+  "1929.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-population-v2-postgres.test.ts",
+        "name": "holds exactly 1,000 entries, Guest and Principal Carts mixed, without leaking a Guest secret (#1929)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-population-v2-postgres.test.ts",
+        "name": "holds 1,001 entries where V1 fails closed and V2 stays complete (#1929)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-population-v2-postgres.test.ts",
+        "name": "keeps a population above 2 MiB complete across pages, each page within 2 MiB (#1929)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-population-v2-postgres.test.ts",
+        "name": "moves the generation when a Cart changes, transfers or closes between two pages (#1929)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "releases a population of exactly 2 MiB and refuses one byte-wise above it with fewer entries"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-compatibility-delta-matrix-postgres.test.ts",
+        "name": "A5 B2 RULE"
+      },
+      {
+        "file": "scripts/integration/catalog-cart-population-currentness.test.mts",
+        "kind": "tests",
+        "name": "holds a Cart Action until a material Variant change commits, though the Cart service alone is not held",
+        "suite": "workspace-integration",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      }
+    ],
+    "gaps": [
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 1929,
+        "owner": "Catalog",
+        "text": "Catalog itself verifying a 1,000/1,001/2 MiB V2 snapshot with Guest Carts"
+      }
+    ],
+    "acceptedByRule": {
+      "reason": "The Cart side is tested on V2 (1,000 and 1,001 entries, above 2 MiB complete across pages, generation moves on change, transfer and close, which is how an expiry closes) and on V1 (exactly 2 MiB released, one byte above refused with fewer entries). The Catalog verifying a V2 snapshot with Guest Carts is Catalog behaviour.",
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "owner": "Catalog (population consumer)"
+    }
+  },
+  "1929.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-preapproval-observation-postgres.test.ts",
+        "name": "observes the exact held decimal request and keeps one hash per revision (#1929, #1993, K6)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-final-candidate-recovery-postgres.test.ts",
+        "name": "recovers the frozen final Cart candidate with its exact decimal quantity by both reads, also after the retention evaluation of the closed Cart (#1929, #1993, #1978, K6)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-compatibility-delta-matrix-postgres.test.ts",
+        "name": "A5 D3 KEPT"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-compatibility-delta-matrix-postgres.test.ts",
+        "name": "A5 D4 KEPT"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-compatibility-delta-matrix-postgres.test.ts",
+        "name": "A5 B3 RULE"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/preapproval-cart-observation.test.ts",
+        "name": "observes a Cart only for its actual buyer as the acting subject"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 1929,
+        "owner": "E33 approval finalizer (#2107)",
+        "text": "the integer restriction of the approval finalizer and the hand-over of the exact intent to #2107"
+      }
+    ],
+    "acceptedByRule": {
+      "reason": "The Cart keeps a decimal Quantity in the preapproval Cart Observation (tested). The integer restriction belongs to the approval finalizer and the hand-over to #2107 to the direct path; both are other epics' code and have no Cart-side test to write.",
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "owner": "E33 approval finalizer and direct path",
+      "issue": 2107
+    }
+  },
+  "1929.H1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-compatibility-delta-matrix-postgres.test.ts",
+        "name": "A5 D1 KEPT"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-compatibility-delta-matrix-postgres.test.ts",
+        "name": "A5 D2 EXTENDED"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-compatibility-delta-matrix-postgres.test.ts",
+        "name": "A5 B2 RULE"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-compatibility-delta-matrix-postgres.test.ts",
+        "name": "A5 D3 KEPT"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-compatibility-delta-matrix-postgres.test.ts",
+        "name": "A5 D4 KEPT"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-compatibility-delta-matrix-postgres.test.ts",
+        "name": "A5 B3 RULE"
+      },
+      {
+        "file": "tests/unit/contract-baseline.test.ts",
+        "kind": "tests",
+        "name": "keeps the complete published interface frozen during ADR-0041 alignment",
+        "suite": "edge-unit"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "REAL_TEST_MISSING",
+        "issue": 1929,
+        "owner": "owner of the issue",
+        "text": "the delta matrix as a document (existing / missing / downstream) is prose; only its rows are tested"
+      }
+    ],
+    "acceptedByRule": {
+      "reason": "The matrix is a document. Its rows are proven by the A5 D1-D4 tests of cart-compatibility-delta-matrix-postgres and by the contract-baseline test; whether the document states them against current main is a reading, not a test.",
+      "rule": "NO_TEST_POSSIBLE"
+    }
+  },
+  "1929.H5": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "creates no approval, commitment, reservation or time, and states shipping as not determined"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-transfer-repeat.test.ts",
+        "name": "has no result shape that can carry a price, discount, address, permission or approval"
+      }
+    ],
+    "gaps": []
+  },
+  "1930.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/purchase-currency-purchase-purpose-context.test.ts",
+        "name": "verifies the context of a candidate with no Cart and returns the claimed facts"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-native-integration",
+        "file": "tests/integration/purchase-candidate-evidence-postgres.test.ts",
+        "name": "keeps candidate-bound evidence append-only and verifies it only for its candidate, operation, holder and rules (#1950, #1959, #1960)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-candidate-receipt-postgres.test.ts",
+        "name": "writes the first addition on a valid receipt with the occurrence identity the receipt was sealed for"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-candidate-receipt-postgres.test.ts",
+        "name": "admits an add on the receipt the real verification sealed from CURRENT owners, with the TAX it verified"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/purchase-purpose-context.test.ts",
+        "name": "opens neither a display reference, a forged or altered reference, nor an expired one"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-admission.test.ts",
+        "name": "is refused without the capability and admitted with it at all four owners"
+      },
+      {
+        "file": "tests/unit/purchase-purpose-pricing.test.ts",
+        "kind": "tests",
+        "name": "prices the exact candidate once for the verified Guest and issues terms bound to it",
+        "suite": "pricing-unit"
+      },
+      {
+        "file": "tests/unit/purchase-purpose-pricing.test.ts",
+        "kind": "tests",
+        "name": "never prices when the owner refuses, cannot answer or answers for another candidate",
+        "suite": "pricing-unit"
+      }
+    ],
+    "gaps": []
+  },
+  "1930.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-admission.test.ts",
+        "name": "is refused without the capability and admitted with it at all four owners"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "asks each owner in its own call with its own credential, verifies as the workload, then acts as the customer"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "gives a signed-in add exactly one customer credential each at Customer Context, the Cart and the four admitting owners"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "sends the customer credential to an owner that decides a fact only for its admission"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/purchase-context-verification-surface.test.ts",
+        "name": "pins exactly the owners admitted to verify, in the Read and in the verifier set"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/purchase-context-verifier-mode.test.ts",
+        "name": "never treats a relayed customer session or a call without a verified actor as a verifier"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/verify-purchase-candidate-surface.test.ts",
+        "name": "relays the storefront workload of the request, and never calls as a registered workload"
+      },
+      {
+        "file": "tests/unit/promotion-voucher-choices-1957.test.ts",
+        "kind": "tests",
+        "name": "names the display pair and ADR-0035, and not the sign-off as the gate of a Voucher choice",
+        "suite": "pricing-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      }
+    ],
+    "gaps": [
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 1930,
+        "owner": "Pricing/Promotion security review (#1808) and Customer Context production verification (#1803, #1959)",
+        "text": "the Pricing to Promotion pair sign-off (#1808), a chained call refused as such, and production verification of profile, Guest, Party and currency"
+      }
+    ],
+    "acceptedByRule": {
+      "reason": "The Cart side is tested: one credential per owner, the pinned verifier set, the workload relay. The Pricing to Promotion display pair awaits the #1808 security sign-off and the production verification of profile, Guest, Party and currency (#1803, #1959) is the owner's blocker; neither can have a Cart test.",
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "owner": "Pricing/Promotion security review and Customer Context production verification",
+      "issue": 1808
+    }
+  },
+  "1930.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/market-bootstrap-resolution.test.ts",
+        "name": "returns MARKET_SELECTION_REQUIRED for a complete multi-Market set without policy"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/market-bootstrap-resolution.test.ts",
+        "name": "uses SOLE_ELIGIBLE for one complete tuple when no bootstrap policy exists"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/guest-projection-basis.test.ts",
+        "name": "requires both owners to answer for the exact requested tuple at the evaluation instant"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/context-projection.test.ts",
+        "name": "asks for a selection with the owner choices and no default Market"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "refuses with SELECTION_REQUIRED, never a guess, when the person holds several subjects"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "isolates independent Buyers, Guest sessions, Storefronts and Markets"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-browser-market.test.ts",
+        "name": "a Guest of a Storefront that states no Market chooses one by keyboard"
+      },
+      {
+        "file": "tests/unit/cart-scope.test.ts",
+        "kind": "tests",
+        "name": "does not let the language, the currency, the operation time or a price change which Cart a customer holds (#1925, #1930)",
+        "suite": "cart-unit"
+      },
+      {
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "kind": "tests",
+        "name": "keeps a Cart of another seller, Channel or Market apart from the Cart of the same Principal (#1930, #1925)",
+        "suite": "cart-integration"
+      }
+    ],
+    "gaps": []
+  },
+  "1930.PO": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-admission.test.ts",
+        "name": "is refused without the capability and admitted with it at all four owners"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "gives a signed-in add exactly one customer credential each at Customer Context, the Cart and the four admitting owners"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "asks no owner for any credential when the customer session is unusable"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "stops a signed-in add at the owner that refuses the context"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/purchase-purpose-context.test.ts",
+        "name": "opens neither a display reference, a forged or altered reference, nor an expired one"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/purchase-purpose-context.test.ts",
+        "name": "ends with the revoked right: the issued context no longer verifies, and a retry does not revive it"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/purchase-purpose-context.test.ts",
+        "name": "refuses an actor, candidate, operation, Market or Storefront other than the one it was issued for"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/purchase-context-verifier-mode.test.ts",
+        "name": "never treats a relayed customer session or a call without a verified actor as a verifier"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/storefront-purchasing-context.test.ts",
+        "name": "names an anonymous display context as display-only, never as a Guest session or owner proof"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 1930,
+        "owner": "Core delegation owner (ADR-0035/0041) and the #1808 security sign-off",
+        "text": "rejection of a second delegation hop as a chained call; the display-only Pricing to Promotion pair for the Cart"
+      }
+    ],
+    "acceptedByRule": {
+      "reason": "The Cart calls each owner with one credential and as the workload (tested at the edge and in the composed admission). Refusing a second delegation hop is the delegation mechanism of Core (verifier-mode and credential-count tests); a chained call needs a new delegation pair, which this epic must not add, and the display pair awaits #1808.",
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "owner": "Core delegation (ADR-0035/0041) and Pricing/Promotion security review",
+      "issue": 1808
+    }
+  },
+  "1930.H2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-scope.test.ts",
+        "name": "keys a Cart Scope by every stable dimension and by nothing else"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "raises one unambiguous match and keeps every other occurrence identity (ADD and RETAIN)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-scope.test.ts",
+        "name": "does not let the Guest evidence reference, which rotates, change the Guest scope"
+      },
+      {
+        "file": "tests/unit/cart-scope.test.ts",
+        "kind": "tests",
+        "name": "does not let the language, the currency, the operation time or a price change which Cart a customer holds (#1925, #1930)",
+        "suite": "cart-unit"
+      }
+    ],
+    "gaps": []
+  },
+  "1931.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "issues the Guest continuity inside the first add: one request, no preparatory call"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/storefront-rest-conventions.test.ts",
+        "name": "states every endpoint fully, with 67 operations whose answers all decode"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-integration",
+        "file": "tests/integration/guest-session-action-postgres.test.ts",
+        "name": "issues, verifies, replaces and replays a Guest session through the Action runtime without inventing a Principal"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/guest-session-continuity.test.ts",
+        "name": "does not accept an expired, revoked, foreign, unknown or malformed reference as continuity"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "moves nothing, and asks no owner, when no Guest session is presented"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-journey.test.ts",
+        "name": "Guest session issued, candidate priced and verified"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-visibility-guest.test.ts",
+        "name": "discloses by the read and prepare matrix, replays safely, restores by continuity"
+      }
+    ],
+    "gaps": []
+  },
+  "1931.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "names the Guest session by the whole intent, never by the Idempotency-Key alone"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "gives two visitors two receipts of their own"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "answers no stored reply to a retry once the Guest session is no longer Current"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-retry-identity.test.ts",
+        "name": "gives a Guest addition one fingerprint across a new evidence reference, never across another Guest session"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "never replays the effect of one Guest session to another Guest session (#1973)"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-integration",
+        "file": "tests/integration/guest-session-action-postgres.test.ts",
+        "name": "issues, verifies, replaces and replays a Guest session through the Action runtime without inventing a Principal"
+      }
+    ],
+    "gaps": []
+  },
+  "1931.H3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "answers a retried invocation from what it committed, without judging again or a second effect (#1973)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "applies a retried invocation once and rejects a stale revision without a new revision"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "holds a Guest Cart without any Principal and keeps it out of the Catalog population"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-scope.test.ts",
+        "name": "holds a Cart Draft by exactly one Principal or one Guest continuity, never by a synthetic Principal"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-integration",
+        "file": "tests/integration/guest-session-action-postgres.test.ts",
+        "name": "issues, verifies, replaces and replays a Guest session through the Action runtime without inventing a Principal"
+      }
+    ],
+    "gaps": []
+  },
+  "1931.H4": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-lifecycle.test.ts",
+        "name": "keeps Guest session validity, Cart inactivity and Core availability apart"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "name": "closes a Guest Cart exactly at 30 days and never takes it back; a Retail Cart waits for 90 (#1978)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "name": "runs the retention sequence of a Cart closed by its inactivity, on the lazy close and on the sweep (#1978)"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-integration",
+        "file": "tests/integration/guest-session-boundary-postgres.test.ts",
+        "name": "accepts a Guest purchase just before the session ends and refuses it once the session has ended, context still unexpired"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "REAL_TEST_MISSING",
+        "issue": 1931,
+        "owner": "owner of the issue",
+        "text": "closing a browser has no event of its own; retention values of Cart content await the Privacy approval H8"
+      }
+    ],
+    "acceptedByRule": {
+      "reason": "A closed browser sends nothing, so there is no event to drive; what it must not do is shown by testing the three clocks apart (session validity, Cart inactivity, Core availability) and the Guest boundary tests. The retention values await the Privacy approval H8: with the decision unavailable (as in production) nothing is erased, which is tested.",
+      "rule": "NO_TEST_POSSIBLE"
+    }
+  },
+  "1932.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-real-roles-retail.test.ts",
+        "name": "refuses add, change, removal and price confirmation without the prepare right"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-visibility-retail.test.ts",
+        "name": "reads and prepares with the rights"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/retail-purchasing-subject-current-v1.test.ts",
+        "name": "derives principal from trusted scope and verifies the exact profile binding at a fresh observation"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/owner-authorization-overlay.test.ts",
+        "name": "denies a Retail capability whose profile fact or retail permission is missing"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "name": "restores the own Cart on a second device and after a lost Guest continuity"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "isolates independent Buyers, Guest sessions, Storefronts and Markets"
+      }
+    ],
+    "gaps": []
+  },
+  "1932.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "context-engine-integration",
+        "file": "tests/integration/retail-portal-permission-grant-postgres.test.ts",
+        "name": "grants and revokes one Retail Portal Permission through one Binding, on the next request"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-native-integration",
+        "file": "tests/integration/retail-cart-permission-catalog-v2-postgres.test.ts",
+        "name": "keeps a pre-v2 Binding at its grants, gives a new Binding all ten codes and its successor none it never held"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/cart-permission-catalog.test.ts",
+        "name": "adds the Retail Cart codes in a new catalog revision and leaves the earlier Self-Service set unchanged"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/cart-permission-catalog.test.ts",
+        "name": "writes no grant for an existing Binding: its migration only widens the code check and the bootstrap"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/cart-permission-catalog.test.ts",
+        "name": "publishes the codes the Cart authority rule names, in the owner catalogs"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/retail-portal-permission-grant.test.ts",
+        "name": "decides each code from its own current grant, not from the binding"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-real-roles-retail.test.ts",
+        "name": "refuses the read without the read right, and holds no role after the binding is revoked"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-fixtures.test.ts",
+        "name": "holds the Retail and Counterparty Cart grants through the owners"
+      },
+      {
+        "file": "tests/unit/cart-authority.test.ts",
+        "kind": "tests",
+        "name": "names one separate permission per audience and operation",
+        "suite": "context-contracts-unit"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "OWNER_DECISION",
+        "issue": 1932,
+        "owner": "Customer Context owner",
+        "text": "the owner approval of the #332 catalog revision is a decision, not a test"
+      }
+    ],
+    "acceptedByRule": {
+      "reason": "Whether the owner approves the #332 catalog revision is a decision. What the revision does is tested: the codes are added in a new revision, an existing Binding keeps its grants, a new Binding gets all ten codes and a successor none it never held.",
+      "rule": "NO_TEST_POSSIBLE"
+    }
+  },
+  "1932.H2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "name": "restores the own Cart on a second device and after a lost Guest continuity"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-visibility-retail.test.ts",
+        "name": "reads and prepares with the rights"
+      }
+    ],
+    "gaps": []
+  },
+  "1933.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/permission-catalog-conformance.test.ts",
+        "name": "names every Counterparty-governed entrypoint under exactly one Permission"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/permission-catalog-conformance.test.ts",
+        "name": "lists exactly the entrypoints that require each code"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/cart-permission-catalog.test.ts",
+        "name": "keeps the existing meaning of counterparty.purchase.prepare and adds read as its own atomic permission"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/cart-journey-portal-roles.test.ts",
+        "name": "opens the Cart read apart from its changes and leaves the staff operations out"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/purchase-purpose-context.test.ts",
+        "name": "verifies a Counterparty Buyer from counterparty.purchase.prepare and counterparty.cart.read separately"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-integration",
+        "file": "tests/integration/counterparty-cart-read-grant-postgres.test.ts",
+        "name": "answers the Cart read right from real Counterparty grants, scope union and revocation on PostgreSQL"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-fixtures.test.ts",
+        "name": "holds the Retail and Counterparty Cart grants through the owners"
+      },
+      {
+        "file": "tests/unit/cart-authority.test.ts",
+        "kind": "tests",
+        "name": "names one separate permission per audience and operation",
+        "suite": "context-contracts-unit"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 1933,
+        "owner": "E32 submission authority (#2114)",
+        "text": "the submit authority #2114 and a direct purchase without E32"
+      }
+    ],
+    "acceptedByRule": {
+      "reason": "The Cart operations map to their own atomic permissions under exactly one context (tested, including the catalog conformance). The submit authority and a direct purchase without E32 are another epic's operations; a test needs their code.",
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "owner": "E32 submission authority",
+      "issue": 2114
+    }
+  },
+  "1933.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "context-integration",
+        "file": "tests/integration/counterparty-cart-read-grant-postgres.test.ts",
+        "name": "answers the Cart read right from real Counterparty grants, scope union and revocation on PostgreSQL"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/owner-authorization-overlay.test.ts",
+        "name": "admits a grant for the trusted Storefront, and no other, on Storefront-context reads (#328)"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/owner-authorization-overlay.test.ts",
+        "name": "keeps records without a Storefront of their own to Counterparty-wide grants (#328)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "isolates independent Buyers, Guest sessions, Storefronts and Markets"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-disclosure-diagnostics.test.ts",
+        "name": "follows a revocation after the write: the replay is decided by the grants that hold now"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-buyer-journey.test.ts",
+        "name": "separates the second Buyer"
+      }
+    ],
+    "gaps": []
+  },
+  "1933.H3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "context-integration",
+        "file": "tests/integration/counterparty-cart-read-grant-postgres.test.ts",
+        "name": "answers the Cart read right from real Counterparty grants, scope union and revocation on PostgreSQL"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/owner-authorization-overlay.test.ts",
+        "name": "admits a grant for the trusted Storefront, and no other, on Storefront-context reads (#328)"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/owner-authorization-overlay.test.ts",
+        "name": "keeps records without a Storefront of their own to Counterparty-wide grants (#328)"
+      }
+    ],
+    "gaps": []
+  },
+  "1933.H5": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "context-integration",
+        "file": "tests/integration/counterparty-cart-read-grant-postgres.test.ts",
+        "name": "answers the Cart read right from real Counterparty grants, scope union and revocation on PostgreSQL"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/cart-permission-catalog.test.ts",
+        "name": "keeps the existing meaning of counterparty.purchase.prepare and adds read as its own atomic permission"
+      }
+    ],
+    "gaps": []
+  },
+  "1934.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "lets exactly one of two racing transfers win"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "moves a Guest Cart into a missing Retail Cart"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-receipt-postgres.test.ts",
+        "name": "writes and closes nothing on no receipt"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "binds one effect to two Cart revisions atomically and recovers both after a lost response"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-wave2b-fixes-postgres.test.ts",
+        "name": "settles an expired Cart before the transfer"
+      },
+      {
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "kind": "tests",
+        "name": "publishes no half of a transfer when the write fails midway and completes it as one effect on the retry (#1934)",
+        "suite": "cart-integration"
+      }
+    ],
+    "gaps": []
+  },
+  "1934.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "writes nothing when an owner refuses or cannot verify the content"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "keeps the price the Guest accepted as the baseline"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-wave2b-fixes-postgres.test.ts",
+        "name": "does not carry a Guest Quotation into the Retail Cart"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-receipt-postgres.test.ts",
+        "name": "moves the Guest Cart on the receipt of the real verification"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "asks both authorities, every owner about the content"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-retail-journey.test.ts",
+        "name": "*"
+      },
+      {
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "kind": "tests",
+        "name": "keeps the price the Guest accepted as the baseline so a changed Retail price needs confirmation (#1934)",
+        "suite": "cart-integration"
+      },
+      {
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "kind": "tests",
+        "name": "writes nothing when an owner refuses or cannot verify the content, or a revision is stale (#1934)",
+        "suite": "cart-integration"
+      }
+    ],
+    "gaps": []
+  },
+  "1935.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/inventory-qualified-context-read.test.ts",
+        "name": "states the slice of a verified context from Inventory"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/inventory-qualified-context-read.test.ts",
+        "name": "is unavailable, never positive, for unanswered, foreign, conflicting or not yet selected statements"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-integration",
+        "file": "tests/integration/inventory-qualified-context-postgres.test.ts",
+        "name": "*"
+      },
+      {
+        "file": "tests/unit/customer-context-qualified-context-compatibility.test.ts",
+        "kind": "tests",
+        "name": "states the slice in the field names of Inventory's trusted Current Commerce Purchasing Context",
+        "suite": "inventory-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "file": "tests/unit/customer-context-qualified-context-compatibility.test.ts",
+        "kind": "tests",
+        "name": "never lets a refusal or an unavailable slice decode as a trusted Current context",
+        "suite": "inventory-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      }
+    ],
+    "gaps": [
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 1935,
+        "owner": "Inventory E34 (#877), approval H6",
+        "text": "the real Commerce producer passed into Inventory's receiving port"
+      }
+    ],
+    "acceptedByRule": {
+      "reason": "The Commerce-side producer states the slice in the field names of Inventory's trusted Current Commerce Purchasing Context and fails closed (owner tests on both sides). Inventory's receiving operation and the choice between operation now and contract compatibility until #877 (approval H6) belong to Inventory/E34; the receiving operation is not built.",
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "owner": "Inventory E34",
+      "issue": 877
+    }
+  },
+  "1935.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-handoff-postgres.test.ts",
+        "name": "gives the Order commitment context only with the producer evidence"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-commitment-evidence-postgres.test.ts",
+        "name": "only on Current, scope-bound producer evidence and creates nothing"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "fails closed without the #1935 producer evidence and invents none"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 1935,
+        "owner": "Inventory E34 (#877)",
+        "text": "the context reaching Inventory's receiving operation; the Reservation and its backend"
+      }
+    ],
+    "acceptedByRule": {
+      "reason": "The Cart hands the context over only with producer evidence and fails closed without it (tested). Its arrival at Inventory's receiving operation, the Reservation and the backend are #877 (E34).",
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "owner": "Inventory E34",
+      "issue": 877
+    }
+  },
+  "1935.H1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/inventory-qualified-context.test.ts",
+        "name": "states the slice of a verified intent"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/inventory-qualified-context-read.test.ts",
+        "name": "states the slice of a verified context from Inventory"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-integration",
+        "file": "tests/integration/inventory-qualified-context-postgres.test.ts",
+        "name": "*"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "REAL_TEST_MISSING",
+        "issue": 1935,
+        "owner": "owner of the issue",
+        "text": "the documented owner/provenance/currentness text is prose"
+      }
+    ],
+    "acceptedByRule": {
+      "reason": "The producer exists and is tested (the cited tests state the slice of a verified intent and of a verified context from Inventory); that the document names its owner, provenance and currentness is a reading, not a test.",
+      "rule": "NO_TEST_POSSIBLE"
+    }
+  },
+  "1935.H2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/inventory-qualified-context-read.test.ts",
+        "name": "is unavailable, never positive, for unanswered, foreign, conflicting or not yet selected statements"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/inventory-qualified-context-read.test.ts",
+        "name": "refuses a context that is not the verified one"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/inventory-qualified-context-read.test.ts",
+        "name": "is unavailable, never verified, while the Market owner cannot answer"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/inventory-qualified-context.test.ts",
+        "name": "is unavailable, never positive, without an owner statement of the Customer Configuration"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/inventory-qualified-context.test.ts",
+        "name": "refuses another intent or a revoked right"
+      },
+      {
+        "file": "tests/unit/inventory-qualified-context-read.test.ts",
+        "kind": "tests",
+        "name": "refuses a context reference past its lifetime and never states a positive slice from it (#1935)",
+        "suite": "context-unit"
+      }
+    ],
+    "gaps": []
+  },
+  "1935.H3": {
+    "evidence": [
+      {
+        "file": "tests/unit/customer-context-qualified-context-compatibility.test.ts",
+        "kind": "tests",
+        "name": "states the slice in the field names of Inventory's trusted Current Commerce Purchasing Context",
+        "suite": "inventory-unit"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "REAL_TEST_MISSING",
+        "issue": 1935,
+        "owner": "owner of the issue",
+        "text": "the hand-off to #877 with contract/version/source evidence is documentation"
+      }
+    ],
+    "acceptedByRule": {
+      "reason": "The #1286 receiving port stays as it is and its owner-level evidence passes (the compatibility test); the hand-off note to #877 is documentation.",
+      "rule": "NO_TEST_POSSIBLE"
+    }
+  }
+}

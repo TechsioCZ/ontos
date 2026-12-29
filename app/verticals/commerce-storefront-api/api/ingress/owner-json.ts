@@ -65,7 +65,7 @@ export const ownerJson = Effect.fnUntraced(function* ownerJson<Answer>(
     Effect.map(
       HttpClientRequest.setHeaders(
         Record.getSomes({
-          authorization: Option.some(Redacted.value(delegation.authorization)),
+          authorization: delegation.authorization.pipe(Redacted.value, Option.some),
           cookie: Option.map(Option.fromNullishOr(call.shopper), ({ cookie }) => Redacted.value(cookie)),
           'idempotency-key': Option.fromNullishOr(call.idempotencyKey),
           origin: Option.flatMap(Option.fromNullishOr(call.shopper), ({ origin }) => Option.fromNullishOr(origin)),

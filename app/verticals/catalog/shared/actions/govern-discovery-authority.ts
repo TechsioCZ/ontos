@@ -48,7 +48,7 @@ const parseWireInstant = (text: string): Option.Option<DateTime.Utc> => {
     year,
   });
   const offset = Number(parts['offsetHour'] ?? 0) * 60 + Number(parts['offsetMinute'] ?? 0);
-  return Option.some(DateTime.add(civil, { minutes: parts['sign'] === '-' ? offset : -offset }));
+  return civil.pipe(DateTime.add({ minutes: parts['sign'] === '-' ? offset : -offset }), Option.some);
 };
 
 const writableInstant = Schema.String.pipe(
@@ -67,7 +67,7 @@ const writableInstant = Schema.String.pipe(
             ),
           onSome: Effect.succeed,
         }),
-      encode: (instant) => Effect.succeed(DateTime.formatIso(instant)),
+      encode: (instant) => instant.pipe(DateTime.formatIso, Effect.succeed),
     }),
   ),
 ).check(

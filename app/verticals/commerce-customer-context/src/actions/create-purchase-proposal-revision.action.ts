@@ -247,8 +247,9 @@ const handleCreatePurchaseProposalRevision = Effect.fn('CreatePurchaseProposalRe
 });
 
 const proposalRoleUnavailable = (cause: ProfilePersistenceDependencyFailure) =>
-  Effect.fail(
-    rejectWithCause('CURRENT_STATE_INDETERMINATE', 'Prepared Counterparty role expired or is unavailable', true)(cause),
+  cause.pipe(
+    rejectWithCause('CURRENT_STATE_INDETERMINATE', 'Prepared Counterparty role expired or is unavailable', true),
+    Effect.fail,
   );
 
 const prepareProposalRevisionServices = Effect.fn('CreatePurchaseProposalRevisionAction.prepareServices')(

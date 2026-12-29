@@ -69,7 +69,7 @@ import { UpdateProjectPayloadSchema } from '../../verticals/projects/shared/acti
 import { executeArchiveProjectWithAuthorization } from '../../verticals/projects/src/api/archive-project-action-client.ts';
 import { executeCreateProjectWithAuthorization } from '../../verticals/projects/src/api/create-project-action-client.ts';
 import { executeUpdateProjectWithAuthorization } from '../../verticals/projects/src/api/update-project-action-client.ts';
-import { CreateTaxRulePayloadSchema } from '../../verticals/tax/shared/actions/tax-governance.ts';
+import { CreateTaxRulePayloadSchema } from '../../packages/tax-contracts/src/actions/tax-governance.ts';
 import { executeCreateTaxRuleWithAuthorization } from '../../verticals/tax/src/api/create-tax-rule-action-client.ts';
 import { missingCapability } from './capabilities.mts';
 import type { SearchLocalCapabilityKey } from './capabilities.mts';

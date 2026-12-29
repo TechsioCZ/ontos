@@ -29,7 +29,7 @@ export const ImportSymmyRuleActionForbiddenProblemSchema = makeProblemDetailsSch
       'operation_context_invalid',
       'assortment_symmy_fixture_access_denied',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const ImportSymmyRuleActionNotFoundProblemSchema = makeProblemDetailsSchema(

@@ -154,11 +154,11 @@ export const PipelineDetailBody = ({ context, lookups, opportunity, revision }: 
             { label: t('sales-pipeline.detail.closeDate'), value: formatDate(opportunity.expectedCloseDate) },
             {
               label: t('sales-pipeline.detail.createdAt'),
-              value: formatDateTime(DateTime.formatIso(opportunity.createdAt)),
+              value: opportunity.createdAt.pipe(DateTime.formatIso, formatDateTime),
             },
             {
               label: t('sales-pipeline.detail.updatedAt'),
-              value: formatDateTime(DateTime.formatIso(opportunity.updatedAt)),
+              value: opportunity.updatedAt.pipe(DateTime.formatIso, formatDateTime),
             },
             ...(opportunity.note === undefined || opportunity.note === ''
               ? []
@@ -275,7 +275,9 @@ export const PipelineDetailBody = ({ context, lookups, opportunity, revision }: 
               (entry) => `${entry.stage}:${DateTime.toEpochMillis(entry.at)}`,
             ).map(({ item: entry, key }) => (
               <li className="flex flex-wrap items-center gap-100" key={key}>
-                <span className="text-fg-secondary tabular-nums">{formatDateTime(DateTime.formatIso(entry.at))}</span>
+                <span className="text-fg-secondary tabular-nums">
+                  {entry.at.pipe(DateTime.formatIso, formatDateTime)}
+                </span>
                 <StatusBadge kind="opportunity" value={entry.stage} />
               </li>
             ))}

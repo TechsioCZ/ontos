@@ -48,6 +48,12 @@ export const productRef = (world: World, productId: string) => ({
   tenantId: world.tenantA,
 });
 
+/** A recorded Variant of a Product as Content states it: its own subject, never the Product's. */
+export const variantRef = (world: World, variantId: string) => ({
+  ...productRef(world, variantId),
+  resourceType: 'commerce.catalog.variant',
+});
+
 export const paragraph = (blockId: string, text: string) => ({
   blockId,
   spans: [{ text, type: 'text' }],

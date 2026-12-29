@@ -21,6 +21,7 @@ import { CustomerOwnProfileReadApi, CustomerOwnProfileUpdateApi } from './portal
 // <generated-governed-http-api-imports>
 import { AcceptCounterpartyAccessInvitationApi } from './invitation-acceptance/acceptance-api.ts';
 import { AddSavedAddressActionApi } from './apis/add-saved-address-action.ts';
+import { AdministerCommerceQuantityRuleActionApi } from './apis/administer-commerce-quantity-rule-action.ts';
 import { AdministerPurchaseCurrencyPolicyActionApi } from './apis/administer-purchase-currency-policy-action.ts';
 import { AdmitCustomerGroupMembershipSnapshotActionApi } from './apis/admit-customer-group-membership-snapshot-action.ts';
 import { ApplyCustomerGroupMembershipSourceActionApi } from './apis/apply-customer-group-membership-source-action.ts';
@@ -110,9 +111,11 @@ import { GuestAttributionStatusApi } from './apis/guest-attribution-status.ts';
 import { GuestDiscoverySliceBasisApi } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
 import { GuestPaymentTermsResolutionApi } from './apis/guest-payment-terms-resolution.ts';
 import { GuestStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import { InventoryQualifiedContextApi } from '@app/commerce-customer-context-contracts/inventory-qualified-context';
 import { InvoiceRecipientResolutionApi } from './apis/invoice-recipient-resolution.ts';
 import { IssueGuestSessionActionApi } from './apis/issue-guest-session-action.ts';
 import { IssueStorefrontDiscoveryProofApi } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
+import { IssuePurchasePurposeContextApi } from '@app/commerce-customer-context-contracts/issue-purchase-purpose-context';
 import { MarketAffectedUseAssessmentApi } from '@app/customer-market-retirement-contracts/market-affected-use-assessment';
 import { MarketBootstrapPolicyCurrentApi } from './apis/market-bootstrap-policy-current.ts';
 import { MarketBootstrapResolutionApi } from './apis/market-bootstrap-resolution.ts';
@@ -142,9 +145,12 @@ import { ProfileReconciliationReadApi } from './apis/profile-reconciliation-read
 import { PublicMinimumQuantityApi } from '@app/commerce-customer-context-contracts/public-minimum-quantity';
 import { PurchaseCurrencyPolicyCurrentApi } from './apis/purchase-currency-policy-current.ts';
 import { PurchaseCurrencyResolutionApi } from './apis/purchase-currency-resolution.ts';
+import { PurchaseCustomerGroupMembershipSetApi } from './apis/purchase-customer-group-membership-set.ts';
 import { PurchaseLimitEvaluationApi } from './apis/purchase-limit-evaluation.ts';
 import { PurchaseLimitPolicyReadApi } from './apis/purchase-limit-policy-read.ts';
+import { PurchasePriceGroupResolutionApi } from './apis/purchase-price-group-resolution.ts';
 import { PurchaseProposalBasisApi } from './apis/purchase-proposal-basis.ts';
+import { PurchasePurposePurchasingContextApi } from './apis/purchase-purpose-purchasing-context.ts';
 import { PurchasingContextResolutionApi } from '@app/commerce-customer-context-contracts/purchasing-context-resolution';
 import { ReactivateCustomerGroupActionApi } from './apis/reactivate-customer-group-action.ts';
 import { ReactivateCustomerProfileActionApi } from './apis/reactivate-customer-profile-action.ts';
@@ -200,7 +206,11 @@ import { TerminatePortalEnrollmentActionApi } from './apis/terminate-portal-enro
 import { TriggerPurchaseApprovalActionApi } from './apis/trigger-purchase-approval-action.ts';
 import { UpdateCustomerGroupActionApi } from './apis/update-customer-group-action.ts';
 import { UpdateSavedAddressActionApi } from './apis/update-saved-address-action.ts';
+import { VerifyCurrencyEvidenceApi } from '@app/commerce-customer-context-contracts/verify-currency-evidence';
 import { VerifyEffectiveCustomerGroupMembershipSetV1Api } from './apis/verify-effective-customer-group-membership-set-v1.ts';
+import { VerifyPaymentTermsEvidenceApi } from '@app/commerce-customer-context-contracts/verify-payment-terms-evidence';
+import { VerifyPurchasePurposeContextApi } from '@app/commerce-customer-context-contracts/verify-purchase-purpose-context';
+import { VerifyQuantityEvidenceApi } from '@app/commerce-customer-context-contracts/verify-quantity-evidence';
 import { VerifyRetailPurchasingSubjectCurrentV1Api } from './apis/verify-retail-purchasing-subject-current-v1.ts';
 // </generated-governed-http-api-imports>
 
@@ -332,6 +342,7 @@ export type {
 type GroupsOf<Api> = Api extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
 
 type CommerceCustomerContextApiGroups = GroupsOf<
+  | typeof IssuePurchasePurposeContextApi
   | typeof OrganizationCustomerProfileIcoApi
   | typeof OrganizationCustomerProfileIcoMigrationApi
   | typeof CustomerProfileOrganizationIcoFactsApi
@@ -342,6 +353,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof CommercePortalAuthStepUpApi
   | typeof CommercePortalAuthEnrollmentApi
   | typeof AddSavedAddressActionApi
+  | typeof AdministerCommerceQuantityRuleActionApi
   | typeof AdministerPurchaseCurrencyPolicyActionApi
   | typeof AdmitCustomerGroupMembershipSnapshotActionApi
   | typeof ApplyCustomerGroupMembershipSourceActionApi
@@ -433,6 +445,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof GuestStorefrontDiscoveryContextApi
   | typeof IssueStorefrontDiscoveryProofApi
   | typeof SignedInStorefrontDiscoveryContextApi
+  | typeof InventoryQualifiedContextApi
   | typeof InvoiceRecipientResolutionApi
   | typeof IssueGuestSessionActionApi
   | typeof MarketAffectedUseAssessmentApi
@@ -463,6 +476,9 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof PurchaseCurrencyPolicyCurrentApi
   | typeof PurchasingContextResolutionApi
   | typeof PurchaseCurrencyResolutionApi
+  | typeof PurchasePriceGroupResolutionApi
+  | typeof PurchaseCustomerGroupMembershipSetApi
+  | typeof PurchasePurposePurchasingContextApi
   | typeof PurchaseLimitEvaluationApi
   | typeof PurchaseLimitPolicyReadApi
   | typeof PurchaseProposalBasisApi
@@ -519,6 +535,10 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof UpdateCustomerGroupActionApi
   | typeof UpdateSavedAddressActionApi
   | typeof VerifyEffectiveCustomerGroupMembershipSetV1Api
+  | typeof VerifyCurrencyEvidenceApi
+  | typeof VerifyPaymentTermsEvidenceApi
+  | typeof VerifyPurchasePurposeContextApi
+  | typeof VerifyQuantityEvidenceApi
   | typeof VerifyRetailPurchasingSubjectCurrentV1Api
   | typeof EnrollmentCommandRecoveryApi
   | typeof CommercePortalAuthVerificationApi
@@ -550,6 +570,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   // <generated-governed-http-api-additions>
   .addHttpApi(AcceptCounterpartyAccessInvitationApi)
   .addHttpApi(AddSavedAddressActionApi)
+  .addHttpApi(AdministerCommerceQuantityRuleActionApi)
   .addHttpApi(AdministerPurchaseCurrencyPolicyActionApi)
   .addHttpApi(AdmitCustomerGroupMembershipSnapshotActionApi)
   .addHttpApi(ApplyCustomerGroupMembershipSourceActionApi)
@@ -639,9 +660,11 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(GuestDiscoverySliceBasisApi)
   .addHttpApi(GuestPaymentTermsResolutionApi)
   .addHttpApi(GuestStorefrontDiscoveryContextApi)
+  .addHttpApi(InventoryQualifiedContextApi)
   .addHttpApi(InvoiceRecipientResolutionApi)
   .addHttpApi(IssueGuestSessionActionApi)
   .addHttpApi(IssueStorefrontDiscoveryProofApi)
+  .addHttpApi(IssuePurchasePurposeContextApi)
   .addHttpApi(MarketAffectedUseAssessmentApi)
   .addHttpApi(MarketBootstrapPolicyCurrentApi)
   .addHttpApi(MarketBootstrapResolutionApi)
@@ -671,9 +694,12 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(PublicMinimumQuantityApi)
   .addHttpApi(PurchaseCurrencyPolicyCurrentApi)
   .addHttpApi(PurchaseCurrencyResolutionApi)
+  .addHttpApi(PurchaseCustomerGroupMembershipSetApi)
   .addHttpApi(PurchaseLimitEvaluationApi)
   .addHttpApi(PurchaseLimitPolicyReadApi)
+  .addHttpApi(PurchasePriceGroupResolutionApi)
   .addHttpApi(PurchaseProposalBasisApi)
+  .addHttpApi(PurchasePurposePurchasingContextApi)
   .addHttpApi(PurchasingContextResolutionApi)
   .addHttpApi(ReactivateCustomerGroupActionApi)
   .addHttpApi(ReactivateCustomerProfileActionApi)
@@ -729,7 +755,11 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(TriggerPurchaseApprovalActionApi)
   .addHttpApi(UpdateCustomerGroupActionApi)
   .addHttpApi(UpdateSavedAddressActionApi)
+  .addHttpApi(VerifyCurrencyEvidenceApi)
   .addHttpApi(VerifyEffectiveCustomerGroupMembershipSetV1Api)
+  .addHttpApi(VerifyPaymentTermsEvidenceApi)
+  .addHttpApi(VerifyPurchasePurposeContextApi)
+  .addHttpApi(VerifyQuantityEvidenceApi)
   .addHttpApi(VerifyRetailPurchasingSubjectCurrentV1Api)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })

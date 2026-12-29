@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { Result } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { knownTask, taskDirectory } from '../ci/ci-matrices-rules.mts';
+import { knownTask, SHELL_CART_WORLDS, taskDirectory } from '../ci/ci-matrices-rules.mts';
 import { parseCiMatrices } from '../ci/ci-matrices.mts';
 import type { CiWorkspacePackage } from '../plan-ci-checks.mts';
 import { planCiChecks } from '../plan-ci-checks.mts';
@@ -269,6 +269,14 @@ it('widens nothing from a storefront while still following the edge into it', ()
   expect(plan(`app/${FINANCE_DIRECTORY}/src/worker-host/entry.ts`).affectedPackages).not.toContain(N1);
 });
 
+it('runs the Retail profile rollback proof once for Party changes and not for unrelated owners', () => {
+  const task = 'whole:retail-profile-atomicity';
+  const affected = plan('app/verticals/party-registry/tests/integration/retail-customer-profile-atomicity.test.ts');
+  expect(affected.mode).toBe('affected');
+  expect(ownerTasks(affected.integration).filter((candidate) => candidate === task)).toEqual([task]);
+  expect(ownerTasks(plan(`app/${FINANCE_DIRECTORY}/src/internal.ts`).integration)).not.toContain(task);
+});
+
 it('keeps the fixed reviewed role proof in affected Shell plans and full plans', () => {
   const task = 'whole:reviewed-people-apply';
   expect(knownTask(task)).toBe(true);
@@ -333,6 +341,7 @@ it('selects the whole Shell replay exactly once whenever Shell is affected, and 
 
 it('selects each Shell storefront whole task exactly once whenever Shell is affected, and never otherwise', () => {
   const storefrontTasks = [
+    ...SHELL_CART_WORLDS.map((world) => `whole:shell-${world}`),
     'whole:storefront-acceptance',
     'whole:storefront-price-markets',
     'whole:storefront-price-availability',
@@ -348,6 +357,7 @@ it('selects each Shell storefront whole task exactly once whenever Shell is affe
   for (const changedPath of [
     'app/apps/shell-super-app/tests/integration/storefront-e0-acceptance.test.ts',
     'app/apps/shell-super-app/tests/integration/commerce-storefront-price.test.ts',
+    'app/apps/shell-super-app/tests/integration/cart-pricing-journeys-lines.test.ts',
     'app/apps/shell-super-app/src/internal.ts',
   ]) {
     const selected = ownerTasks(plan(changedPath).integration);
@@ -377,6 +387,7 @@ it('selects the root suites for a change confined to app/scripts and keeps the r
   expect(scripts.integration.filter(({ suite }) => suite === 'browser')).toEqual([]);
   const selected = ownerTasks(scripts.integration);
   expect(selected).toEqual(expect.arrayContaining(rootTasks));
+  expect(selected.filter((task) => task === 'whole:retail-search-metrics')).toHaveLength(1);
   expect(selected.every((task) => task.startsWith('root:') || task.startsWith('whole:'))).toBe(true);
   expect(selected.some((task) => task.startsWith('whole:privacy') || task === 'whole:pricing')).toBe(false);
   // The root package is in no unit row (`--filter '!.'`), and app/scripts/check-ci-gates.sh requires the workspace
@@ -508,6 +519,7 @@ const ROOT_TASKS = [
   'whole:organization',
   'whole:organization-identity',
   'whole:pricing-routes',
+  'whole:retail-search-metrics',
 ];
 const MIGRATION_PROOF_TASKS = [
   'whole:migrator-owner-access',

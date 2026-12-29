@@ -272,7 +272,7 @@ export const withStaffVat = (record: ProductRecord, rates: SellableVatRates, hel
  */
 const decodePageTaxRates = (scope: StoreScope, stored: (typeof catalogHeads.$inferSelect)['taxRates']) =>
   stored === null
-    ? Effect.succeed(Option.getOrUndefined(Option.none<CompanyTaxRates>()))
+    ? Option.none<CompanyTaxRates>().pipe(Option.getOrUndefined, Effect.succeed)
     : Schema.decodeUnknownEffect(CompanyTaxRatesSchema)(stored).pipe(
         Effect.tapError(storedDocumentUndecodable(scope, 'catalog_heads.tax_rates')),
         Effect.mapError(storedRowsFailure),
@@ -1556,7 +1556,7 @@ const orderErpImportFilter = (view: RecordsView, now: DateTime.Utc): SQL | undef
             waitingForErp(),
             lt(
               erpReadyAt,
-              sql`${DateTime.formatIso(DateTime.subtractDuration(now, ERP_IMPORT_OVERDUE_AFTER))}::timestamptz`,
+              sql`${now.pipe(DateTime.subtractDuration(ERP_IMPORT_OVERDUE_AFTER), DateTime.formatIso)}::timestamptz`,
             ),
           ),
         ),

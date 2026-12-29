@@ -93,12 +93,15 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
             Layer.provideMerge(Reactivity.layer),
           ),
         );
-        const redemption = makeGatewayAssertionRedemption(Context.get(redemptionContext, PgClient.PgClient));
+        const redemption = redemptionContext.pipe(Context.get(PgClient.PgClient), makeGatewayAssertionRedemption);
         const registrar = makeGatewayScopeGrantRegistrar(
           Context.get(issuerContext, PgClient.PgClient),
           PARTY_REGISTRY_DATABASE_IDENTITY_ENROLLMENT,
         );
-        const compositionContext = yield* Layer.build(makeActiveApplicationCompositionLayer(Effect.succeed(snapshot)));
+        const compositionContext = yield* Effect.succeed(snapshot).pipe(
+          makeActiveApplicationCompositionLayer,
+          Layer.build,
+        );
         const pair = yield* Effect.tryPromise(() => generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true }));
         const publicJwk = yield* Effect.tryPromise(() => exportJWK(pair.publicKey));
         const issuer = 'https://tenant-party-native.ontos.test';
@@ -106,8 +109,10 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
         const verifier = bindGatewayPrincipalVerifier('party-registry', ultramodernApiMarker);
         const deniedAccess = makePartyDeniedAccess();
         // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
-        const context = yield* Layer.build(
-          Layer.merge(fixture.layer.pipe(Layer.provide(deniedAccess.layer)), UnrecordedPartyStaffWritersLive),
+        const context = yield* fixture.layer.pipe(
+          Layer.provide(deniedAccess.layer),
+          Layer.merge(UnrecordedPartyStaffWritersLive),
+          Layer.build,
         );
         const runtime = yield* ReadRuntime.pipe(Effect.provideContext(context));
         const crypto = yield* SecureRandom.SecureRandom;

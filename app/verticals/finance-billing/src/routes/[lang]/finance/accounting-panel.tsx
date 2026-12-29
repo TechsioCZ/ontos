@@ -31,7 +31,7 @@ import { AccountingSetupForm, ISSUER_FIELDS, SETUP_FIELDS } from './accounting-s
 import { ExportConfirmationForm, ExportFailureForm } from './accounting-decision-forms.tsx';
 import type { SetupKey } from './accounting-setup-form.tsx';
 
-const at = (value: DateTime.Utc) => formatDateTime(DateTime.formatIso(value));
+const at = (value: DateTime.Utc) => value.pipe(DateTime.formatIso, formatDateTime);
 
 /**
  * What the next package takes: the file format, whether only invoices not yet handed over are listed, and the selected

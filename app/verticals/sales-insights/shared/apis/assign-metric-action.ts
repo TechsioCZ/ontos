@@ -29,7 +29,7 @@ export const AssignMetricActionForbiddenProblemSchema = makeProblemDetailsSchema
       'sales_insights_permission_denied',
       'sales_insights_scope_mismatch',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const AssignMetricActionNotFoundProblemSchema = makeProblemDetailsSchema(

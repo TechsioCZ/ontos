@@ -518,7 +518,7 @@ it.layer(DeliveryTestLive, { excludeTestServices: true })(
           const since = activation?.value ?? '';
           const served = DateTime.makeUnsafe(since);
           expect(DateTime.isGreaterThan(served, DateTime.makeUnsafe('2026-10-22T06:00:00.000Z'))).toBe(true);
-          const later = DateTime.formatIso(DateTime.add(served, { seconds: 1 }));
+          const later = served.pipe(DateTime.add({ seconds: 1 }), DateTime.formatIso);
           const payment = {
             method: 'ONLINE_GATEWAY',
             provider: 'COMGATE',
@@ -583,7 +583,7 @@ it.layer(DeliveryTestLive, { excludeTestServices: true })(
           });
           expect(unserved).toEqual({ deliveries: [], orderEmailsSince: null });
 
-          const paymentsSince = DateTime.formatIso(DateTime.add(served, { seconds: 2 }));
+          const paymentsSince = served.pipe(DateTime.add({ seconds: 2 }), DateTime.formatIso);
           const paymentsKey = `akros_payments_since:${scopeB.legalEntityId}`;
           yield* admin`insert into demo_email.settings (key, value) values (${paymentsKey}, ${paymentsSince})`;
           yield* insertOrder({ ...storefrontOrder('before', 'OBJ-BEFORE', later), payment });

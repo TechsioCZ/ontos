@@ -10,8 +10,8 @@ import {
   multiplyTaxExactRationals,
   subtractTaxExactRationals,
   taxExactRationalFromMinorUnits,
-} from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
-import type { TaxExactRational } from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
+import type { TaxExactRational } from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
 import { amountInBasis, exactTaxOfAmounts } from './tax-rounding.ts';
 import { TAX_HISTORICAL_INPUT_UNRESOLVED } from '../../shared/domain/tax-kernel/tax-historical-input-outcome.ts';
 import {
@@ -19,9 +19,10 @@ import {
   publishedTaxAmountRoundedHalfUp,
   signedTaxMonetaryAmountFromMinorUnits,
   signedTaxMonetaryAmountMinorUnits,
+  sumTaxMonetaryAmounts,
   taxMonetaryAmountMinorUnits,
-} from '../../shared/domain/tax-kernel/tax-monetary-amount.ts';
-import type { TaxMonetaryAmount } from '../../shared/domain/tax-kernel/tax-monetary-amount.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-monetary-amount';
+import type { TaxMonetaryAmount } from '@app/tax-contracts/domain/tax-kernel/tax-monetary-amount';
 import { correctionComponentOf, isUnresolvedUnit } from '../../shared/domain/tax-kernel/tax-correction-delta.ts';
 import type {
   AcceptedCumulativeCorrectionState,
@@ -62,14 +63,22 @@ const isAtMost = (value: TaxExactRational, limit: TaxExactRational) =>
   isNonNegativeTaxExactRational(subtractTaxExactRationals(limit, value));
 
 /**
- * Published Tax of a remaining basis at the original unit's own treatment and the original single per-unit
- * boundary: the sum, never rounded before this boundary, of the exact § 37 písm. b) VAT of the remaining Line
- * Commercial Value and of the remaining Shipping share, each at its own recorded amount basis, NET or GROSS
- * (#948 F18, F21; #935 F12-F22; 907-Q07). A unit without a recorded Shipping component has no Shipping share; its
- * remaining Shipping is 0 by `followsFromOriginalRecord` and the out-of-bounds check. Corrections use the same
- * `exactTaxOfAmounts` as the original sale, so any later change to exact VAT arithmetic reaches corrections
- * automatically (Unit 12 B1).
+ * Revision 2 freezes each unit's allocated shipping hellers. A goods-only correction preserves them exactly.
+ * A partial shipping reversal uses the remaining fraction of that original allocation, so it cannot move a
+ * heller to another unit. A full reversal removes the recorded amount, including any allocated remainder.
  */
+const remainingShippingVat = (baseline: OriginalUnitBaseline, shipping: TaxExactRational) => {
+  const original = baseline.originalShippingTax;
+  if (original === undefined || baseline.originalShippingBasis.numerator === '0') {
+    return original;
+  }
+  const remaining = Option.getOrThrow(divideTaxExactRationals(shipping, baseline.originalShippingBasis));
+  return publishedTaxAmountRoundedHalfUp(
+    NonNegativeTaxExactRationalSchema.make(multiplyTaxExactRationals(exactValueOf(original), remaining)),
+  );
+};
+
+/** Keep raw contributions for the audit adjustment. Revision 1 retains the original combined rounding. */
 const publishedTaxOf = (baseline: OriginalUnitBaseline, line: TaxExactRational, shipping: TaxExactRational) => {
   const lineAmount = { amount: NonNegativeTaxExactRationalSchema.make(line), amountBasis: baseline.lineAmountBasis };
   const exact = exactTaxOfAmounts(
@@ -81,7 +90,14 @@ const publishedTaxOf = (baseline: OriginalUnitBaseline, line: TaxExactRational, 
         ],
     baseline.treatment,
   );
-  const published = publishedTaxAmountRoundedHalfUp(exact);
+  const shippingVat = remainingShippingVat(baseline, shipping);
+  const published =
+    shippingVat === undefined
+      ? publishedTaxAmountRoundedHalfUp(exact)
+      : sumTaxMonetaryAmounts([
+          publishedTaxAmountRoundedHalfUp(exactTaxOfAmounts([lineAmount], baseline.treatment)),
+          shippingVat,
+        ]);
   return { adjustment: subtractTaxExactRationals(exactValueOf(published), exact), exact, published };
 };
 
@@ -269,7 +285,7 @@ const byUnitId = Order.mapInput(
 /**
  * Calculates the next Tax Correction Delta of a supported return/correction from the Authoritative Original Accepted
  * Record and each unit's Accepted Cumulative Correction State only. Per unit, the new cumulative published Tax is
- * ROUND_HALF_UP of the new exact remaining basis at the original rate, and the delta is that minus the previous
+ * calculated under the recorded rounding revision, and the delta is that minus the previous
  * Accepted published Tax, so partial corrections never drift and full exhaustion of the original basis leaves exactly
  * 0.00 CZK. Units are calculated independently: no remainder or balancing amount crosses units. Pure and
  * order-independent; it consumes no Accepted state (#948 F17-F24, #946 F16, F19, #907 F186-F192).

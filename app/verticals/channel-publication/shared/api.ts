@@ -14,6 +14,7 @@ import { AdmitScheduledRefreshActionApi } from './apis/admit-scheduled-refresh-a
 import { AttestRegistrationReleaseActionApi } from './apis/attest-registration-release-action.ts';
 import { ChangeExclusionActionApi } from './apis/change-exclusion-action.ts';
 import { CreateTargetActionApi } from './apis/create-target-action.ts';
+import { CurrentSitemapTargetsApi } from '@app/channel-publication-contracts/current-sitemap-targets';
 import { DeactivateFeedActionApi } from './apis/deactivate-feed-action.ts';
 import { IssueRevisionActionApi } from './apis/issue-revision-action.ts';
 import { ItemExplanationApi } from './apis/item-explanation.ts';
@@ -64,6 +65,7 @@ export const channelPublicationApi = HttpApi.make('ChannelPublicationApi')
   .addHttpApi(AttestRegistrationReleaseActionApi)
   .addHttpApi(ChangeExclusionActionApi)
   .addHttpApi(CreateTargetActionApi)
+  .addHttpApi(CurrentSitemapTargetsApi)
   .addHttpApi(DeactivateFeedActionApi)
   .addHttpApi(IssueRevisionActionApi)
   .addHttpApi(ItemExplanationApi)

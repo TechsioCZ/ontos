@@ -5,7 +5,7 @@ import { useSyncExternalStore } from 'react';
 const recentAppsKey = (principalId: string): string => `ontos.shell.recent-apps.v1:${principalId}`;
 const recentAppsLimit = 8;
 const changeEvent = 'ontos:shell-recent-apps-change';
-const recentAppsSchema = Schema.fromJsonString(Schema.Array(Schema.String));
+const recentAppsSchema = Schema.String.pipe(Schema.Array, Schema.fromJsonString);
 
 /** Storage can be unavailable in private or restricted browser contexts; the Shell then remembers no app. */
 const readKey = (key: string): string | null => {

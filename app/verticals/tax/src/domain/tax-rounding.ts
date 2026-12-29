@@ -1,11 +1,11 @@
-import { Array as Arr, Match, Option, pipe } from 'effect';
+import { Array as Arr, Match, Option, Predicate, pipe } from 'effect';
 import type { NonEmptyReadonlyArray } from 'effect/Array';
 
 import type {
   TaxDecision,
   TaxDecisionUnit,
   TaxableBasisInterpretation,
-} from '../../shared/domain/tax-kernel/tax-decision.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-decision';
 import {
   NonNegativeTaxExactRationalSchema,
   ONE_TAX_EXACT_RATIONAL,
@@ -16,16 +16,19 @@ import {
   subtractTaxExactRationals,
   sumTaxExactRationals,
   taxExactFractionOfPercent,
-} from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
 import type {
   NonNegativeTaxExactRational,
   TaxExactRational,
-} from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
-import type { TaxAmountBasis } from '../../shared/domain/tax-kernel/taxable-basis.ts';
-import { publishedTaxAmountRoundedHalfUp } from '../../shared/domain/tax-kernel/tax-monetary-amount.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
+import type { TaxAmountBasis } from '@app/tax-contracts/domain/tax-kernel/taxable-basis';
+import {
+  publishedTaxAmountRoundedHalfUp,
+  sumTaxMonetaryAmounts,
+} from '@app/tax-contracts/domain/tax-kernel/tax-monetary-amount';
 import type { TaxDecisionTreatment } from './tax-treatment.ts';
-import { exactValueOf } from '../../shared/domain/tax-kernel/tax-rounding.ts';
-import type { TaxRoundingPolicy, TaxUnitRoundingEvidence } from '../../shared/domain/tax-kernel/tax-rounding.ts';
+import { allocateShippingVat, exactValueOf } from '@app/tax-contracts/domain/tax-kernel/tax-rounding';
+import type { TaxRoundingPolicy, TaxUnitRoundingEvidence } from '@app/tax-contracts/domain/tax-kernel/tax-rounding';
 
 /**
  * Exact § 37 písm. b) VAT of one amount at the given rate, respecting its explicit amount basis (PO decision D3 on
@@ -102,15 +105,18 @@ export const amountInBasis = (
     Match.exhaustive,
   );
 
-export { TaxRoundingPolicySchema, TaxUnitRoundingEvidenceSchema } from '../../shared/domain/tax-kernel/tax-rounding.ts';
-export type { TaxRoundingPolicy, TaxUnitRoundingEvidence } from '../../shared/domain/tax-kernel/tax-rounding.ts';
+export {
+  TaxRoundingPolicySchema,
+  TaxUnitRoundingEvidenceSchema,
+} from '@app/tax-contracts/domain/tax-kernel/tax-rounding';
+export type { TaxRoundingPolicy, TaxUnitRoundingEvidence } from '@app/tax-contracts/domain/tax-kernel/tax-rounding';
 
-/** Launch CZ Tax Rounding policy revision 1: 0.01 CZK, ROUND_HALF_UP, once per Taxable Supply Unit (#935 F20-F24). */
+/** ADR-0029 revision 2: goods per unit, shipping VAT separately at 0.01 CZK per rate. */
 export const LAUNCH_CZK_TAX_ROUNDING_POLICY: TaxRoundingPolicy = {
   currency: 'CZK',
   mode: 'ROUND_HALF_UP',
   precision: '0.01',
-  revision: 1,
+  revision: 2,
 };
 
 /**
@@ -123,35 +129,64 @@ export const exactTaxContribution = (
   treatment: TaxDecisionTreatment,
 ): NonNegativeTaxExactRational => exactTaxOfAmounts(basis.components, treatment);
 
-/**
- * Calculates one Taxable Supply Unit exactly once and applies the final Tax rounding boundary to its exact
- * contribution, keeping `published - exact` as Tax rounding evidence (#935 F7, F12, F18-F25, F35-F36, F53-F55;
- * #907 F97-F100, F106).
- */
-export const finalizeTaxableSupplyUnitTax = (
+type ShippingTax = NonNullable<TaxUnitRoundingEvidence['shippingTax']>;
+
+const shippingTaxes = (units: readonly TaxDecisionUnit[]) =>
+  allocateShippingVat(
+    units.flatMap(({ taxableBasisInterpretation, taxableSupplyUnit, treatment }) => {
+      const component = taxableBasisInterpretation.components.find(Predicate.isTagged('SHIPPING_ALLOCATION'));
+      if (component === undefined || !Predicate.isTagged(treatment, 'TAXABLE')) {
+        return [];
+      }
+      return [
+        {
+          exact: exactTaxOfAmounts([component], treatment),
+          id: taxableSupplyUnit.unitId,
+          ratePercent: treatment.ratePercent,
+        },
+      ];
+    }),
+  );
+
+const publishUnit = (
   unit: TaxDecisionUnit,
   policy: TaxRoundingPolicy,
+  shippingTax: ShippingTax | undefined,
 ): TaxUnitRoundingEvidence => {
   const exact = exactTaxContribution(unit.taxableBasisInterpretation, unit.treatment);
-  const publishedTaxAmount = publishedTaxAmountRoundedHalfUp(exact);
-  return {
+  // Retain the unrounded contribution for audit. Only the allocated whole hellers enter published VAT.
+  const publishedTaxAmount =
+    shippingTax === undefined
+      ? publishedTaxAmountRoundedHalfUp(exact)
+      : sumTaxMonetaryAmounts([
+          publishedTaxAmountRoundedHalfUp(
+            NonNegativeTaxExactRationalSchema.make(subtractTaxExactRationals(exact, shippingTax.exact)),
+          ),
+          shippingTax.published,
+        ]);
+  const evidence = {
     exactTaxContribution: exact,
     publishedTaxAmount,
     taxableSupplyUnitId: unit.taxableSupplyUnit.unitId,
     taxRoundingAdjustment: subtractTaxExactRationals(exactValueOf(publishedTaxAmount), exact),
     taxRoundingPolicy: policy,
   };
+  return shippingTax === undefined ? evidence : { ...evidence, shippingTax };
 };
 
-/**
- * Finalizes every unit of a Decision independently, even with equal rates or values; units are never merged into a
- * rate bucket or rounding group (#935 F20, F26, F31-F34; #907 F73, F98).
- */
 export const finalizeTaxDecisionUnits = (
-  decision: TaxDecision,
+  decision: Pick<TaxDecision, 'units'>,
   policy: TaxRoundingPolicy,
-): NonEmptyReadonlyArray<TaxUnitRoundingEvidence> =>
-  pipe(
+): NonEmptyReadonlyArray<TaxUnitRoundingEvidence> => {
+  const shipping = policy.revision === 2 ? shippingTaxes(decision.units) : undefined;
+  return pipe(
     decision.units,
-    Arr.map((unit) => finalizeTaxableSupplyUnitTax(unit, policy)),
+    Arr.map((unit) => publishUnit(unit, policy, shipping?.get(unit.taxableSupplyUnit.unitId))),
   );
+};
+
+/** A single-unit decision is also the single-rate, single-share case. */
+export const finalizeTaxableSupplyUnitTax = (
+  unit: TaxDecisionUnit,
+  policy: TaxRoundingPolicy,
+): TaxUnitRoundingEvidence => finalizeTaxDecisionUnits({ units: [unit] }, policy)[0];

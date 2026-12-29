@@ -63,11 +63,11 @@ export const SingleWorkCommandSchema = Schema.Union([
     ...editableFields,
     contextRefs: Schema.optionalKey(Schema.Array(ContextRefSchema).check(Schema.isMaxLength(12))),
     // Wire `null` clears the assignee; an absent key preserves the current assignment.
-    ownerPrincipalRef: Schema.optionalKey(Schema.OptionFromNullOr(PrincipalRefSchema)),
-    plannedHours: Schema.optionalKey(Schema.OptionFromNullOr(PlannedHoursSchema)),
-    projectId: Schema.optionalKey(Schema.OptionFromNullOr(ProjectIdSchema)),
+    ownerPrincipalRef: PrincipalRefSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
+    plannedHours: PlannedHoursSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
+    projectId: ProjectIdSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
     // Wire `null` removes the due date (None in the decoded model); an absent key keeps it.
-    dueDate: Schema.optionalKey(Schema.OptionFromNullOr(DueDateSchema)),
+    dueDate: DueDateSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
     taskRef: TaskRefSchema,
     title: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
   }),
@@ -123,7 +123,7 @@ export const BulkTaskResultSchema = Schema.Struct({
 export type BulkTaskResult = typeof BulkTaskResultSchema.Type;
 export const ApplyCommandResultSchema = Schema.Struct({
   project: Schema.optionalKey(ProjectSchema),
-  results: Schema.optionalKey(Schema.Array(BulkTaskResultSchema)),
+  results: BulkTaskResultSchema.pipe(Schema.Array, Schema.optionalKey),
   revision: Schema.Int,
   task: Schema.optionalKey(TaskSchema),
 });

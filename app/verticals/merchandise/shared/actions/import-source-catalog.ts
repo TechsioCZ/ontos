@@ -41,7 +41,7 @@ export type ImportedNativeRow = typeof ImportedNativeRowSchema.Type;
 export const ImportSourceCatalogResultSchema = Schema.Struct({
   ...ApplyCommandResultSchema.fields,
   /** ImportNativeRows: the saved rows in request order; fewer than were sent when a later row was not saved. */
-  rows: Schema.optionalKey(Schema.Array(ImportedNativeRowSchema)),
+  rows: ImportedNativeRowSchema.pipe(Schema.Array, Schema.optionalKey),
 });
 export { QUANTITY_DECIMAL_PLACES } from '@app/merchandise-storefront-contracts/order-quantity';
 export { ImportNativeRowSchema } from './apply-command.ts';

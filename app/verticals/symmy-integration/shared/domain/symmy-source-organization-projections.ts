@@ -11,7 +11,7 @@ import {
   OrganizationProfileSourceCreateTemplateSchema,
   fingerprintOrganizationProfileSourceCreateTemplate,
 } from '@app/commerce-customer-context/domain/organization-profile-source';
-import { Effect, Match, Option, Schema } from 'effect';
+import { Effect, Match, Option, Predicate, Schema } from 'effect';
 import { SymmyPinnedEffectSchema } from './symmy-job-execution.ts';
 import type { SymmyPinnedEffect, SymmyPinnedJobPlan } from './symmy-job-execution.ts';
 import { SymmyPartyCommerceIntentSchema } from './symmy-party-commerce-intents.ts';
@@ -136,6 +136,7 @@ const nameUpdateProjection: (
   'SymmyOrganizationAccepted.nameUpdate',
 )(function* nameUpdateProjection(plan, effect) {
   if (
+    effect.dependsOn?.length !== 1 ||
     !operationMatches(effect, partyModule, 'party.registry.update-party') ||
     effect.ref.originalTarget !== undefined
   ) {
@@ -156,10 +157,13 @@ const nameUpdateProjection: (
     return Option.none();
   }
   const parentProjection = yield* baseProjection(parent.value);
+  if (Option.isNone(parentProjection)) {
+    return Option.none();
+  }
   const encoded = yield* Schema.encodeEffect(OrganizationBusinessNameUpdateTemplateSchema)(template.value).pipe(
     Effect.option,
   );
-  if (Option.isNone(parentProjection) || Option.isNone(encoded)) {
+  if (Option.isNone(encoded)) {
     return Option.none();
   }
   const projection = yield* organizationBusinessNameUpdateTemplateDigest(encoded.value).pipe(Effect.option);
@@ -271,3 +275,42 @@ export const projectSymmyOrganizationAcceptedEffect: (
       : Option.none();
   },
 );
+
+/** At public intake, the separate name occurrence must repeat the original assertion. A later
+ * authorized name edit is its own operation and need not repeat the name of the original Party. */
+export const repeatsSymmyOrganizationName = Effect.fn('SymmyOrganizationAccepted.repeatsName')(function* repeatsName(
+  plan: SymmyPinnedJobPlan,
+  effect: SymmyPinnedEffect,
+) {
+  const { intent } = effect;
+  if (!Predicate.isTagged(intent, 'UpdateOrganizationNameFromParty')) {
+    return false;
+  }
+  const parent = namedParent(plan, effect, intent.fromPartyEffect);
+  if (Option.isNone(parent)) {
+    return false;
+  }
+  const parentProjection = yield* baseProjection(parent.value);
+  if (Option.isNone(parentProjection)) {
+    return false;
+  }
+  const originalIntent = parent.value.intent;
+  if (!Predicate.isTagged(originalIntent, 'PartyCreate') && !Predicate.isTagged(originalIntent, 'PartyMatch')) {
+    return false;
+  }
+  const { businessName, provenanceMethod, provenanceSource, subjectEvidence, validFrom } = intent.payload;
+  const [assertion] = subjectEvidence;
+  const repeated = yield* organizationBusinessSourceInputDigest({
+    operation: Predicate.isTagged(originalIntent, 'PartyCreate') ? 'CREATE' : 'MATCH',
+    payload: {
+      candidate: {
+        ...originalIntent.payload.candidate,
+        businessName,
+        provenance: { method: provenanceMethod, source: provenanceSource },
+        subjectEvidence: [{ ...assertion, occurrenceId: parentProjection.value.sourceReference.occurrenceId }],
+        validFrom,
+      },
+    },
+  }).pipe(Effect.option);
+  return Option.isSome(repeated) && repeated.value.inputDigest === parentProjection.value.inputDigest;
+});

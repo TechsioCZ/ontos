@@ -4,6 +4,7 @@ import { DateTime, Effect, Match, Option, Schema } from 'effect';
 
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
+import { pinnedRevisionNotCurrentReason } from '../../shared/domain/catalog-selection-assessment.ts';
 import {
   packageContentRevisions,
   packageDefinitions,
@@ -232,10 +233,12 @@ const assessRole = (
   if (
     definition.lifecycleState !== 'ACTIVE' ||
     definition.optionState !== 'ACTIVE' ||
-    effectiveRevision !== contentRevision ||
     !revisionValid(definition.currentOptionRevision)
   ) {
     return fail('INVALID', 'Selected Package Option is not Current');
+  }
+  if (effectiveRevision !== contentRevision) {
+    return fail('INVALID', pinnedRevisionNotCurrentReason('PACKAGE_CONTENT'));
   }
   if (role === undefined) {
     return fail('INDETERMINATE', 'Current Package Option role proof is missing');

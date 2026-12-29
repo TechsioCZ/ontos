@@ -3,7 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Schema, Struct } from 'effect';
 
 import type { DirectBundle } from '../../shared/domain/direct-order.ts';
-import { DirectOrderSchema, validCommitAuthority, validDirectPurchase } from '../../shared/domain/direct-order.ts';
+import { DirectOrderSchema, validCommitAuthority, verifyDirectPurchase } from '../../shared/domain/direct-order.ts';
 import {
   CommittedOrderSchema,
   OrderAcceptanceBundleSchema,
@@ -111,6 +111,7 @@ const invalid = () =>
     code: 'order_commitment_unavailable',
     reason: 'Accepted Order binding is unavailable',
   });
+const invalidBy = (cause: unknown) => Object.defineProperty(invalid(), 'cause', { value: cause });
 
 const mismatchedProofs = (row: StoredAcceptedOrder, commit: typeof LegacyCommitSchema.Type) => {
   const { approvalIssuer, approvalProof, binding, commitmentCorrelationId, pricingProof } = commit;
@@ -218,7 +219,8 @@ export const acceptedOrderOf = Effect.fn('AcceptedOrder.read')(function* accepte
     !Schema.toEquivalence(OrderRefSchema)(commit.orderRef, orderRef) ||
     binding.tenantId !== row.tenantId ||
     binding.legalEntityId !== row.legalEntityId ||
-    !validDirectPurchase(bundle, binding) ||
+    // A stored Order keeps the rules it was accepted under and is never recomputed (#2394, #2183).
+    !(yield* verifyDirectPurchase(bundle, binding, 'RETAINED').pipe(Effect.mapError(invalidBy))) ||
     binding.attemptId !== row.attemptId ||
     binding.bundleHash !== row.bundleHash ||
     binding.bundleId !== row.bundleId

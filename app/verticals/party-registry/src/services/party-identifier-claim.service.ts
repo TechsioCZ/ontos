@@ -36,15 +36,18 @@ const HeldTenantIdentityWrites = Context.Reference<string | null>('@app/party-re
 });
 
 export const lockTenantIdentityWrites = (transaction: Pick<PartyTransaction, 'select'>, tenantId: string) =>
-  Effect.flatMap(Effect.service(HeldTenantIdentityWrites), (held) =>
-    held === tenantId
-      ? Effect.void
-      : transaction
-          .select({
-            lock: sql`pg_advisory_xact_lock(hashtextextended(${tenantIdentityWriteLockKey(tenantId)}, 0))`,
-          })
-          .from(sql`(values (1)) as party_identity_lock_anchor(value)`)
-          .pipe(Effect.mapError(unavailable), Effect.asVoid),
+  HeldTenantIdentityWrites.pipe(
+    Effect.service,
+    Effect.flatMap((held) =>
+      held === tenantId
+        ? Effect.void
+        : transaction
+            .select({
+              lock: sql`pg_advisory_xact_lock(hashtextextended(${tenantIdentityWriteLockKey(tenantId)}, 0))`,
+            })
+            .from(sql`(values (1)) as party_identity_lock_anchor(value)`)
+            .pipe(Effect.mapError(unavailable), Effect.asVoid),
+    ),
   );
 
 /**

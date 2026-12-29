@@ -55,7 +55,9 @@ const main = (fixturePath: string) =>
 const command = Command.make('demo-fixture', { fixture: Flag.String('fixture') }, ({ fixture }) =>
   main(fixture).pipe(Effect.tapError((failure) => Console.error(`Fixture port failed: ${failure._tag}`))),
 );
-const runtimeLive = Layer.effectDiscard(Command.run(command, { version: '1.0.0' })).pipe(
+const runtimeLive = command.pipe(
+  Command.run({ version: '1.0.0' }),
+  Layer.effectDiscard,
   Layer.provide(
     Layer.mergeAll(
       NodeServices.layer,
@@ -63,4 +65,4 @@ const runtimeLive = Layer.effectDiscard(Command.run(command, { version: '1.0.0' 
     ),
   ),
 );
-await Effect.runPromise(Effect.scoped(Layer.build(runtimeLive)));
+await runtimeLive.pipe(Layer.build, Effect.scoped, Effect.runPromise);

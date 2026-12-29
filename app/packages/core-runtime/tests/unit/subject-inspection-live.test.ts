@@ -76,9 +76,9 @@ const live = Effect.fn('SubjectInspectionTest.live')(function* live(snapshot: Ac
             return Effect.succeed(Option.some({ principalStatus: 'active', tenantStatus: 'active' }));
           },
         }),
-        Layer.succeed(
-          ActiveApplicationCompositionService,
-          makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+        Effect.succeed(snapshot).pipe(
+          makeActiveApplicationCompositionService,
+          Layer.succeed(ActiveApplicationCompositionService),
         ),
       ),
     ),
@@ -126,7 +126,7 @@ it.effect('rejects an expired approved composition before subject or Action insp
   Effect.gen(function* expiredComposition() {
     const snapshot = yield* makeApplicationCompositionSnapshotFixture();
     const service = yield* live(snapshot);
-    yield* TestClock.setTime(DateTime.toEpochMillis(snapshot.validUntil));
+    yield* snapshot.validUntil.pipe(DateTime.toEpochMillis, TestClock.setTime);
     const result = yield* Effect.result(service.actions({ ...base, actionKeys: ['core.identity.invite-person'] }));
     expect(Result.isFailure(result) && Schema.is(SubjectInspectionUnavailable)(result.failure)).toBe(true);
   }),

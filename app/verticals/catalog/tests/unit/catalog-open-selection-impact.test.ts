@@ -104,7 +104,15 @@ describe('Catalog open-selection impact', () => {
       }),
       correlationId: 'open-selection-test',
     };
-    expect(assertionScope(cartOpenSelectionPopulationDelegationSubject(humanScope, { tenantId }))).toBe(humanScope);
+    expect(
+      assertionScope(
+        cartOpenSelectionPopulationDelegationSubject(humanScope, {
+          after: Option.none(),
+          pageSize: Option.none(),
+          tenantId,
+        }),
+      ),
+    ).toBe(humanScope);
     const workloadPrincipal = trustVerifiedGatewayPrincipalContext(
       Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
         authContextRef: 'job:integration.symmy.execute-symmy-job:run:open-selection-workload',
@@ -138,9 +146,13 @@ describe('Catalog open-selection impact', () => {
       ...workloadPrincipal,
       correlationId: 'open-selection-test',
     });
-    const forwarded = cartOpenSelectionPopulationDelegationSubject(workloadScope, { tenantId });
+    const forwarded = cartOpenSelectionPopulationDelegationSubject(workloadScope, {
+      after: Option.none(),
+      pageSize: Option.none(),
+      tenantId,
+    });
     expect(registeredAssertionFields(forwarded)).toMatchObject({
-      declarationKey: 'commerce.cart.open-selection-population.read',
+      declarationKey: 'commerce.cart.open-selection-population-v2.read',
       operationRequirementKey: 'commerce.catalog.requirement.govern-variant-axes-open-selection-population',
       scope: workloadScope,
     });
@@ -312,7 +324,7 @@ it.effect('does not release Catalog evidence on an unavailable Cart material has
       owner: 'commerce.cart',
       protocol: 'CART_OPEN_SELECTION_POPULATION.v1',
       revisionToken: `cart:v1:${tenantId}:1:${digest}`,
-      scope: 'TENANT_ALL_DURABLE_OPEN_CART_SELECTIONS',
+      scope: 'TENANT_ALL_DURABLE_OPEN_PRINCIPAL_CART_SELECTIONS',
       selectionCount: 0,
       tenantId,
     });

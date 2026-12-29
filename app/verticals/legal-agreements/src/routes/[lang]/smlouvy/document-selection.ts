@@ -41,7 +41,7 @@ const RawAgreementSearchSchema = Schema.Struct({
   documentId: Schema.optionalKey(ResourceIdSchema),
   resourceId: Schema.optionalKey(ResourceIdSchema),
 });
-const agreementSearchCodec = Schema.toCodecJson(Schema.fromURLSearchParams(RawAgreementSearchSchema));
+const agreementSearchCodec = RawAgreementSearchSchema.pipe(Schema.fromURLSearchParams, Schema.toCodecJson);
 
 /**
  * Reads the owner selector from a raw search string. A malformed or conflicting value is invalid rather than an

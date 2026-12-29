@@ -121,9 +121,10 @@ required by the operation, resolves trusted Commerce Purchasing Context, and exp
 approved public owner reads and Actions. The Storefront Application owns its browser-facing boundary.
 Each owner retains its canonical facts and business effects. The edge owns no durable business workflows.
 
-**Medusa Store Compatibility Facade** — Optional legacy translation surface described by ADR-0017.
-The approved native Commerce Storefront API excludes this facade. Its public contract and
-versioning apply to native OntOS operations.
+**Medusa Store Compatibility Facade** — Historical term. A legacy translation surface ADR-0017 once
+permitted and [ADR-0034](../../adr/0034-commerce-storefront-api-edge.md) excludes: no OntOS surface
+offers it. The **Commerce Storefront API** has native OntOS operations only.
+_Avoid_: compatibility route, Medusa-shaped contract as a current option.
 
 **Commerce Operations** — Commerce-specific staff capabilities presented in the existing OntOS
 Admin over public owner contracts. They retain the existing staff authentication and authorization
@@ -1093,12 +1094,13 @@ components not already included there, such as Delivery's customer-charged Shipp
 It adds only the VAT attributable to NET-basis amounts; VAT already included in a GROSS amount is
 never added again. Source amounts and their bases, derived taxable bases, exact Tax components,
 published Purchase Tax Total and final payable are distinct values with retained owner provenance.
-TAX owns the Tax calculation and exact components; Checkout owns payable composition and its final
-cent rounding under [ADR-0029](../../adr/0029-tax-launch-seller-regime-and-shipping-basis.md).
-When no amount is GROSS, add the published Purchase Tax Total. When a GROSS amount is present, use
-exact VAT components for NET-basis amounts and apply the accepted Checkout rounding boundary. TAX
-rounds line and Shipping VAT together per Taxable Supply Unit; it publishes no separate rounded line
-VAT to add or subtract as a shortcut.
+Under [ADR-0029](../../adr/0029-tax-launch-seller-regime-and-shipping-basis.md) revision 2,
+TAX rounds goods VAT per Taxable Supply Unit and Shipping VAT separately per rate, HALF_UP to
+0.01 CZK. Checkout composes the payable and Order checks it using the same published amounts.
+For NET Shipping add the Purchase Tax Total. For GROSS Shipping deduct the published Shipping
+VAT from that total before adding it. Exact contributions remain evidence for verification.
+The displayed basis never changes the source calculation. Free Shipping leaves merchandise VAT
+unchanged. Retained orders preserve the calculation in force at acceptance.
 
 The accepted examples use two NET lines, 100.00 @ 21% and 100.00 @ 12%: Shipping 99.00 NET gives
 `200.00 + 99.00 + 49.51 = 348.51`, using published Tax rather than exact `49.507…`; Shipping 99.00
@@ -1404,14 +1406,24 @@ never opens a shared cross-module business transaction, silently modifies custom
 recomputes the Bundle's commitment-time Tax Decision/Result; an edited purchase uses a new Bundle and
 new commitment.
 
-**Order Commitment Reconciliation** — Owner-governed recovery that first proves whether Order commit
-occurred, then converges the exact Attempt's proof/preparation state and provisional
-reservation/Payment effects without duplicating Orders or provider operations. Definite pre-commit
-failure permits compensation or replacement only once the absence of an **Order** is proven and
-late commitment of the original Attempt is ruled out. A timeout alone proves neither condition.
-A proven committed **Order** survives recovery. Where the issuing owner permits renewal, a renewed
-proof preserves the Attempt's Bundle identity. The Inventory **Reservation Confirmation**
-cannot be renewed in Launch.
+**Order Commitment Reconciliation** — Owner-governed recovery of one confirmed purchase that first
+establishes whether Order acceptance has occurred. Before an **Order Commitment Attempt** exists,
+recovery follows the original **Final Cart Candidate**, its submission identity and **Order Commitment
+Time**, preserving the original confirmed terms and any finalized Tax result. Definitive closure of
+that submission before its first Attempt and creation of that Attempt are mutually exclusive. If
+closure succeeds, late work cannot create an Attempt for that submission. If Attempt creation
+succeeds, recovery follows its permanent **Order Acceptance Decision Bundle** binding.
+
+Recovery converges the original preparation state and provisional reservation/Payment effects
+without duplicating Orders or provider operations. Definite pre-commit failure permits compensation
+or replacement only once the absence of an **Order** is proven and late commitment of the original
+submission or Attempt is ruled out. Replacement also requires safe reconciliation of blocking
+owner effects. A timeout or the absence of an observable Attempt alone proves neither absence of an
+Order nor definitive closure. A proven committed **Order** survives recovery. Where the issuing
+owner permits renewal, a renewed proof preserves the Attempt's Bundle identity. The Inventory
+**Reservation Confirmation** cannot be renewed in Launch.
+_Avoid_: creating an Attempt merely to recover a submission, treating Cart closure as proof of
+non-commit, or using a new request key to bypass an unresolved or definitively closed submission.
 
 ## History, archive, and repeat purchase
 

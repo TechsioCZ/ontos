@@ -157,7 +157,8 @@ const productOf = (
     name,
   };
   if (categoryIds.length === 1) {
-    [product.categoryId] = categoryIds;
+    const [categoryId] = categoryIds;
+    product.categoryId = categoryId;
   }
   if (description !== undefined) {
     product.description = description;

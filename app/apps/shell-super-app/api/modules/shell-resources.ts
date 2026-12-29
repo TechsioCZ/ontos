@@ -803,7 +803,11 @@ export const makeShellSearch = (...[dependencies, gateway]: ShellSearchArguments
         (provider) => {
           const module = catalog.composition.modules.find(({ deployment }) => deployment.appId === provider.appId);
           if (module === undefined) {
-            return captureSearch(Effect.fail(unavailable())).pipe(Effect.map((result) => ({ provider, result })));
+            return unavailable().pipe(
+              Effect.fail,
+              captureSearch,
+              Effect.map((result) => ({ provider, result })),
+            );
           }
           return Effect.suspend(() =>
             dependencies.issueAssertion({

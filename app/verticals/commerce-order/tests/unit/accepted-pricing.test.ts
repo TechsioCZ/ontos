@@ -1,7 +1,7 @@
 import { DirectBindingSchema, DirectBundleSchema } from '../../shared/domain/direct-order.ts';
 import { PreparedOrderPricingBindingResponseSchema } from '@app/commerce-order-contracts/prepared-order-pricing-binding';
 import { PricingAcceptedOrderHandoffWireSchema } from '@app/pricing-contracts/domain/accepted-order-handoff';
-import { Option, Schema } from 'effect';
+import { DateTime, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   preparedPricingOf,
@@ -298,5 +298,138 @@ it('binds prepared pricing to the exact market, channel and configured choices',
   ]) {
     const changed = { ...length, ...change };
     expect(match([changed, { ...finish, definition: changed.definition }])).toBeUndefined();
+  }
+});
+
+it('binds prepared pricing to the exact package content, set composition, quantity and unit', () => {
+  const { bundle } = quotedOrder();
+  const { preparedPricing, purchase } = bundle;
+  const [line] = purchase.lines;
+  const [item] = preparedPricing.purchase.lines;
+  if (!item) {
+    throw new Error('Expected a quoted line');
+  }
+  const packageId = '44444444-4444-4444-8444-444444444444';
+  const setId = '55555555-5555-4555-8555-555555555555';
+  const owned = (resourceType: string, resourceId: string) => ({
+    ...item.selection.productRef,
+    resourceId,
+    resourceType,
+  });
+  const frozen = Schema.decodeUnknownSync(PreparedPricingSchema)({
+    ...preparedPricing,
+    purchase: {
+      ...preparedPricing.purchase,
+      lines: [
+        {
+          ...item,
+          selection: {
+            ...item.selection,
+            packageOption: {
+              contentRevision: { resourceRef: owned('commerce.catalog.package-definition', packageId), revision: 3 },
+              optionRef: owned('commerce.catalog.package-definition', packageId),
+            },
+            setComposition: { resourceRef: owned('commerce.catalog.set-composition', setId), revision: 4 },
+          },
+        },
+      ],
+    },
+  });
+  const catalog = <K extends string>(kind: K, id: string, revision: number) => ({
+    ...line.product,
+    id,
+    kind,
+    revision,
+  });
+  const packageOption = {
+    content: catalog('PackageContent', 'content-1', 3),
+    option: catalog('PackageOption', packageId, 2),
+    quantity: '10',
+    unit: 'pcs',
+  };
+  const component = {
+    membership: line.membership,
+    product: line.product,
+    quantity: '1',
+    unit: line.unit,
+    variant: line.variant,
+  };
+  const set = { components: [component], composition: catalog('SetComposition', setId, 4) };
+  const unpacked = { ...line, set };
+  const packed = { ...unpacked, packageOption };
+  const match = (selected: typeof unpacked & Partial<Pick<typeof packed, 'packageOption'>>) =>
+    preparedPricingOf({
+      ...bundle,
+      preparedPricing: frozen,
+      purchase: Schema.decodeUnknownSync(Schema.toType(AcceptedPurchaseSchema))({ ...purchase, lines: [selected] }),
+    });
+  expect(match(packed)).toBe(frozen);
+  for (const selected of [
+    // A new Catalog content revision (10 -> 8 pieces) is not the confirmed package.
+    { ...packed, packageOption: { ...packageOption, content: { ...packageOption.content, revision: 2 } } },
+    { ...packed, packageOption: { ...packageOption, option: { ...packageOption.option, id: 'other' } } },
+    // Loose pieces are not the confirmed package, and a later Set composition is not the pinned one.
+    unpacked,
+    { ...packed, set: { ...set, composition: { ...set.composition, revision: 5 } } },
+    { ...packed, set: { ...set, composition: { ...set.composition, id: 'other' } } },
+    { ...packed, quantity: '2' },
+    { ...packed, unit: 'other' },
+  ]) {
+    expect(match(selected)).toBeUndefined();
+  }
+});
+
+it('retains the exact Guest Current request through a bundle round trip and rejects conflicting evidence', () => {
+  const { bundle, handoff } = quotedOrder();
+  const { buyer } = acceptedPurchase('GUEST');
+  if (buyer.kind !== 'GUEST') {
+    throw new Error('Expected guest buyer');
+  }
+  const subject = { guestEvidenceRef: buyer.guestEvidenceRef.id, guestSessionRef: buyer.guestId, kind: buyer.kind };
+  const { decision } = handoff.terms;
+  const purchasingContext = { ...decision.purchasingContext, actor: subject, subject };
+  const currentDecision = { decision: { ...decision, purchasingContext }, subject };
+  const candidate = bundle.preparedPricing.purchase;
+  const frozen = Schema.decodeUnknownSync(PreparedPricingSchema)({
+    cartCandidateHash: bundle.candidateHash,
+    currentDecision,
+    purchase: { ...candidate, subject: { ...subject, purchaseContext: candidate.subject.purchaseContext } },
+    validUntil: bundle.preparedPricing.validUntil,
+  });
+  const guest = {
+    ...bundle,
+    preparedPricing: frozen,
+    purchase: { ...bundle.purchase, buyer, operationTime: DateTime.makeUnsafe(bundle.orderCommitmentTime) },
+  };
+  const codec = Schema.fromJsonString(DirectBundleSchema);
+  const retained = Schema.decodeSync(codec)(Schema.encodeSync(codec)(guest));
+  expect(preparedPricingOf(retained)?.currentDecision).toEqual(currentDecision);
+  const reviewed = {
+    ...currentDecision,
+    decision: {
+      ...currentDecision.decision,
+      operationTime: new Date(Date.parse(bundle.orderCommitmentTime) - 1000).toISOString(),
+    },
+  };
+  expect(
+    preparedPricingOf({ ...guest, preparedPricing: { ...frozen, currentDecision: reviewed } })?.currentDecision,
+  ).toEqual(reviewed);
+  expect(preparedPricingOf({ ...guest, preparedPricing: { ...frozen, quotationRef: 'quote' } })).toBeUndefined();
+  for (const change of [
+    { operationTime: '2026-09-28T12:00:01.000Z' },
+    {
+      commercialScope: {
+        ...decision.commercialScope,
+        channelId: decision.commercialScope.channelId === 'B2C' ? 'B2B' : 'B2C',
+      },
+    },
+    { purchasingContext: { ...purchasingContext, contextRevision: 'other' } },
+    { lines: decision.lines.map((line) => ({ ...line, occurrenceId: 'different' })) },
+  ]) {
+    const preparedPricing = Schema.decodeUnknownSync(PreparedPricingSchema)({
+      ...frozen,
+      currentDecision: { decision: { ...currentDecision.decision, ...change }, subject },
+    });
+    expect(preparedPricingOf({ ...guest, preparedPricing })).toBeUndefined();
   }
 });

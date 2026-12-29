@@ -397,11 +397,15 @@ const registryTargetOf = (route: RouteTarget, tenantId: string) => {
   );
 };
 
-const addressEvidence = (revision: number, observedAt: DateTime.Utc): OwnerEvidence => ({
+/** Names both revisions: a language or host rule changes the profile alone and is another arrangement of addresses too. */
+const addressEvidence = (
+  { profileRevision, revision }: Pick<RegistryProfile, 'profileRevision' | 'revision'>,
+  observedAt: DateTime.Utc,
+): OwnerEvidence => ({
   contractVersion: '1',
   observedAt,
   owner: 'STOREFRONT_ADDRESSES',
-  reference: `commerce.storefront-registry.api.storefront-addresses:${revision}`,
+  reference: `commerce.storefront-registry.api.storefront-addresses:profile:${profileRevision}:addresses:${revision}`,
 });
 
 const asRegistrySchemaConflict =
@@ -547,7 +551,7 @@ export const registrySiteScopesPortWith = (acquire?: OwnerCallAcquirer) => {
       { concurrency: 1 },
     );
     const value = entries.flatMap(Option.toArray);
-    return { evidence: addressEvidence(stated.revision, yield* DateTime.now), stated, value };
+    return { evidence: addressEvidence(stated, yield* DateTime.now), stated, value };
   });
   return Layer.succeed(SiteScopesPort, {
     addressInventory: (application, area, cursor) =>
@@ -639,7 +643,7 @@ export const registrySiteScopesPortWith = (acquire?: OwnerCallAcquirer) => {
           { concurrency: 1 },
         );
         const items = entries.flatMap(Option.toArray);
-        const proof = addressEvidence(answer.revision, yield* DateTime.now);
+        const proof = addressEvidence(before, yield* DateTime.now);
         if (Predicate.isTagged(answer, 'COMPLETE')) {
           return {
             _tag: 'FinalPage' as const,
@@ -700,7 +704,7 @@ export const registrySiteScopesPortWith = (acquire?: OwnerCallAcquirer) => {
           ),
         );
         const answer = yield* ask(application, query.query);
-        const proof = addressEvidence(current.revision, yield* DateTime.now);
+        const proof = addressEvidence(current, yield* DateTime.now);
         const absent = { _tag: 'Absent' as const, evidence: proof, reason: 'NOT_PUBLIC' as const };
         if (
           (!Predicate.isTagged(answer, 'FOUND') && !Predicate.isTagged(answer, 'UNKNOWN')) ||
@@ -757,7 +761,7 @@ export const registrySiteScopesPortWith = (acquire?: OwnerCallAcquirer) => {
     confirmLanguage: (application, language) =>
       Effect.gen(function* confirmLanguage() {
         const current = yield* profile(application);
-        const proof = addressEvidence(current.revision, yield* DateTime.now);
+        const proof = addressEvidence(current, yield* DateTime.now);
         return registryLanguageIsEnabled(current, language)
           ? {
               _tag: 'Usable' as const,
@@ -834,12 +838,7 @@ export const registryAddressChangesWith =
         );
       }
       const observedAt = yield* DateTime.now;
-      const evidence: OwnerEvidence = {
-        contractVersion: '1',
-        observedAt,
-        owner: 'STOREFRONT_ADDRESSES',
-        reference: `commerce.storefront-registry.api.storefront-addresses:profile:${answer.profileRevision}:addresses:${answer.revision}`,
-      };
+      const evidence = addressEvidence(answer, observedAt);
       const snapshot = {
         application: read.application,
         channel: read.channel,

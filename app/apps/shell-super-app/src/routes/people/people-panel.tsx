@@ -61,8 +61,9 @@ interface MembershipValues {
 const membershipDraftFrom = (values: MembershipValues): Option.Option<MembershipDraft> =>
   Schema.decodeUnknownOption(MembershipChoiceSchema)(values);
 const sameMembershipValues = (left: MembershipValues, right: MembershipValues): boolean =>
-  Option.getOrElse(Option.zipWith(membershipDraftFrom(left), membershipDraftFrom(right), sameMembershipDraft), () =>
-    Equal.equals(left, right),
+  membershipDraftFrom(left).pipe(
+    Option.zipWith(membershipDraftFrom(right), sameMembershipDraft),
+    Option.getOrElse(() => Equal.equals(left, right)),
   );
 
 /**
@@ -140,7 +141,10 @@ const PeopleEditor = ({
     onSaved: onCommitted,
     opened,
     valid: (values) =>
-      Option.isSome(Option.flatMap(membershipDraftFrom(values), (draft) => membershipEditOf(draft, base))),
+      membershipDraftFrom(values).pipe(
+        Option.flatMap((draft) => membershipEditOf(draft, base)),
+        Option.isSome,
+      ),
   });
   const reset = useAtomSet(membershipForm.reset);
   const handleReloadLatest = () => reset();

@@ -37,7 +37,10 @@ import { and, eq, inArray, isNull, ne, notExists, sql } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
-import { SymmyExecutorWorkloadChangeSchema } from '../../shared/actions/manage-symmy-routes.ts';
+import {
+  SymmyExecutorWorkloadChangeSchema,
+  SymmyRuntimePrerequisiteSchema,
+} from '../../shared/actions/manage-symmy-routes.ts';
 import type { SymmyExecutorWorkloadChange } from '../../shared/actions/manage-symmy-routes.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import { symmyCustomerExportHops } from '../../shared/domain/symmy-route-workload-policy.ts';
@@ -60,6 +63,7 @@ import { prepareSymmyVariantGtinFeature } from './symmy-variant-gtin-feature.ts'
 import {
   SymmyRequiredBindingSchema,
   SYMMY_JOB_KEY,
+  checkSymmyCustomerReadReceivers,
   checkSymmyRouteBindings,
   deriveSymmyRouteBindings,
   symmyBindingWorkloads,
@@ -70,6 +74,7 @@ import type { SymmyRouteEnrollmentRefusal } from './symmy-route-enrollment-refus
 import { SymmyRouteEnrollmentUnavailable } from './symmy-route-enrollment-unavailable.ts';
 import {
   SYMMY_RETENTION_ACTION,
+  symmyRuntimePrerequisites,
   SymmyOutstandingWorkSchema,
   SymmyRouteEnrollmentRequestSchema,
   SymmyStrandedWorkSchema,
@@ -117,6 +122,7 @@ export const SymmyRouteEnrollmentReceiptSchema = Schema.Struct({
   requiredBindings: Schema.Array(SymmyRequiredBindingSchema),
   routeId: SymmyRouteEnrollmentRequestSchema.fields.routeId,
   routeKey: SymmyRouteEnrollmentRequestSchema.fields.routeKey,
+  runtimePrerequisites: SymmyRuntimePrerequisiteSchema.pipe(Schema.NonEmptyArray, Schema.optionalKey),
   /** The enrolled routes of the same source whose logical source identity this route matches. */
   sourcePeers: Schema.Array(
     Schema.Struct({
@@ -180,7 +186,7 @@ const coreRefusals = Effect.fn('SymmyRouteEnrollment.coreRefusals')(function* co
       .pipe(
         Effect.as(true),
         Effect.catchTag('LegalEntityContextUnavailableError', (cause) =>
-          Effect.fail(unavailable('The company could not be read')(cause)),
+          cause.pipe(unavailable('The company could not be read'), Effect.fail),
         ),
         Effect.orElseSucceed(() => false),
       ));
@@ -406,7 +412,10 @@ const recordChange = (
     .values({ ...recorded, reason: attribution.reason, statedOperatorRef: attribution.operatorRef })
     .pipe(Effect.mapError(unavailable('The route change could not be recorded')));
 
-type RouteCheckPlan = Pick<SymmyRouteBindingPlan, 'bindings' | 'moduleKeys' | 'nativeReadReceivers'>;
+type RouteCheckPlan = Pick<
+  SymmyRouteBindingPlan,
+  'bindings' | 'moduleKeys' | 'nativeReadReceivers' | 'customerReadWorkloads'
+>;
 const checkCustomerExportNativeReceivers = Effect.fn('SymmyRouteEnrollment.checkNativeReadReceivers')(
   function* checkNativeReadReceivers(
     transaction: ScopedTransactionExecutor,
@@ -470,12 +479,13 @@ const routeChecks = Effect.fn('SymmyRouteEnrollment.routeChecks')(function* rout
   const core = yield* coreRefusals(transaction, request, plan.moduleKeys);
   // A workload some company-scoped call runs under is read with the route's company, so Core reports whether each
   // holder's binding is registered for it; a tenant-only call needs no registration.
-  const companyScoped = new Set(
-    plan.bindings.flatMap(({ companyScoped: scoped, workloads }) => (scoped ? workloads : [])),
-  );
+  const companyScoped = new Set([
+    ...(plan.customerReadWorkloads ?? []),
+    ...plan.bindings.flatMap(({ companyScoped: scoped, workloads }) => (scoped ? workloads : [])),
+  ]);
   const holders = new Map(
     yield* Effect.forEach(
-      symmyBindingWorkloads(plan.bindings),
+      new Set([...symmyBindingWorkloads(plan.bindings), ...(plan.customerReadWorkloads ?? [])]),
       (workloadKey) =>
         readActiveWorkloadBindingHolders(
           transaction,
@@ -495,7 +505,10 @@ const routeChecks = Effect.fn('SymmyRouteEnrollment.routeChecks')(function* rout
     legalEntityId: request.legalEntityId,
     principalId: request.principalId,
   });
-  const nativeReadRefusals = yield* checkCustomerExportNativeReceivers(transaction, request, plan);
+  const nativeReadRefusals = [
+    ...checkSymmyCustomerReadReceivers(plan.customerReadWorkloads ?? [], holders, request),
+    ...(yield* checkCustomerExportNativeReceivers(transaction, request, plan)),
+  ];
   const related = symmyRelatedRouteRefusals(request, inventory, yield* readRelatedRoutes(transaction, request));
   return {
     executors: [...bindings.executors].map(([workloadKey, principalId]) => ({ principalId, workloadKey })),
@@ -580,8 +593,9 @@ export const applySymmyRouteEnrollment = Effect.fn('SymmyRouteEnrollment.apply')
     { concurrency: 1 },
   );
   yield* refused(checked.refusals);
-  const receipt = (outcome: SymmyRouteEnrollmentReceipt['outcome'], changeToken: number) =>
-    decodeReceipt({
+  const prerequisites = symmyRuntimePrerequisites(request);
+  const receipt = (outcome: SymmyRouteEnrollmentReceipt['outcome'], changeToken: number) => {
+    const base = {
       changeToken,
       executors: checked.executors,
       executorWorkloads,
@@ -590,11 +604,18 @@ export const applySymmyRouteEnrollment = Effect.fn('SymmyRouteEnrollment.apply')
       routeId: request.routeId,
       routeKey: request.routeKey,
       sourcePeers: checked.peers,
-    }).pipe(Effect.mapError(unavailable('The enrollment receipt could not be built')));
+    };
+    return decodeReceipt(prerequisites.length === 0 ? base : { ...base, runtimePrerequisites: prerequisites }).pipe(
+      Effect.mapError(unavailable('The enrollment receipt could not be built')),
+    );
+  };
   const settings = writeRouteSettings(transaction, request, input);
   if (decision.kind === 'unchanged') {
     yield* settings;
-    const stored = Option.getOrThrow(Option.orElse(bySelector, () => byRouteId));
+    const stored = bySelector.pipe(
+      Option.orElse(() => byRouteId),
+      Option.getOrThrow,
+    );
     return yield* receipt('unchanged', stored.changeToken);
   }
   if (decision.kind === 'replace') {

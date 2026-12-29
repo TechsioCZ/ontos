@@ -101,7 +101,7 @@ const payCell: Json = {
   selector: { _tag: 'all' },
 };
 const cellsJson = (cells: readonly Json[]) =>
-  Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.Json)))(cells);
+  Schema.encodeSync(Schema.Json.pipe(Schema.Array, Schema.fromJsonString))(cells);
 const cellJson = (value: Json) => Schema.encodeSync(Schema.fromJsonString(Schema.Json))(value);
 /** One published catalog entry; only PAY moves money, so only PAY declares an amount input. */
 const entryJson = (key: CapabilityKey, kind: string, extra: Readonly<Record<string, Json>> = {}) =>

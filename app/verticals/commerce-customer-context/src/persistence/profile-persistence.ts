@@ -109,7 +109,7 @@ import {
   CommerceCustomerProfileSubjectSchema,
   ReconciliationOwnerSchema,
   ReconciliationOwnerOutcomeSchema,
-  RETAIL_PORTAL_SELF_SERVICE_BASELINE,
+  RETAIL_PORTAL_SELF_SERVICE_BASELINE_V1,
   RetailPortalBindingAuthorizationOperationSchema,
   RetailPortalBindingStateSchema,
   RetailPortalPermissionCodeSchema,
@@ -352,7 +352,7 @@ const BindingPayloadSchema = Schema.Struct({
   bindingId: Schema.String,
   createdAt: Schema.String,
   enrollmentEvidenceRef: Schema.String,
-  grantedPermissions: Schema.optionalKey(Schema.Array(RetailPortalPermissionCodeSchema)),
+  grantedPermissions: RetailPortalPermissionCodeSchema.pipe(Schema.Array, Schema.optionalKey),
   principalId: Schema.String,
   profileId: Schema.String,
   reason: Schema.String,
@@ -363,7 +363,7 @@ const BindingPayloadSchema = Schema.Struct({
 });
 const PrincipalPayloadSchema = Schema.Struct({
   bindingId: Schema.optionalKey(Schema.String),
-  caseId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  caseId: Schema.String.pipe(Schema.NullOr, Schema.optionalKey),
   observedAt: Schema.String,
   profileId: Schema.String,
   revision: IntegerSchema,
@@ -1270,9 +1270,11 @@ export const retailEnrollmentBindingIsCurrentForPrincipal = Effect.fn('ProfilePe
     ) {
       return false;
     }
-    // A partly granted bootstrap is never reported as complete portal access (#325).
+    // A partly granted bootstrap is never reported as complete portal access (#325). The Cart codes of catalog
+    // revision v2 are not part of that completeness: a Binding enrolled before them is complete without them, and
+    // holds one only by an explicit grant (#1932).
     const granted = new Set(binding.grantedPermissions);
-    return RETAIL_PORTAL_SELF_SERVICE_BASELINE.every((permission) => granted.has(permission));
+    return RETAIL_PORTAL_SELF_SERVICE_BASELINE_V1.every((permission) => granted.has(permission));
   },
 );
 

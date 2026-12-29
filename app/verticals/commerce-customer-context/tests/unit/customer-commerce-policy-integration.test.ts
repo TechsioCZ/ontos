@@ -775,7 +775,7 @@ describe('Customer Commerce Policy integration', () => {
         },
       });
       expect(yield* attempt(true, keyed, wrongSeller)).toMatchObject({
-        code: 'purchase_currency_subject_scope_mismatch',
+        code: 'SCOPE_MISMATCH',
         status: 403,
       });
       expect(harness.snapshot().committed).toHaveLength(0);

@@ -50,7 +50,7 @@ const forwardSetCookieHeaders = (headers: readonly string[]) =>
       );
 
 const noStore = HttpEffect.appendPreResponseHandler((_request, response) =>
-  Effect.succeed(HttpServerResponse.setHeader(response, 'cache-control', 'no-store')),
+  response.pipe(HttpServerResponse.setHeader('cache-control', 'no-store'), Effect.succeed),
 );
 
 type ConnectError = ConnectionForbidden | ConnectionInvalid | ConnectionUnauthorized | ConnectionUnavailable;
@@ -207,7 +207,7 @@ const run = Effect.fn('OAuthConnect.run')(
       return yield* handler(session);
     }).pipe(
       Effect.matchEffect({
-        onFailure: (error) => Effect.flatMap(toProblem(error), Effect.fail),
+        onFailure: (error) => error.pipe(toProblem, Effect.flatMap(Effect.fail)),
         onSuccess: Effect.succeed,
       }),
     ),

@@ -160,9 +160,7 @@ const staffIndexCodes = (
 const marketStaffIndexUpsert = (entry: MarketStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
   return Effect.map(
-    Effect.map(Effect.all([staffIndexCodes('market-code', fields.marketCode, entry.resourceId, version)]), (kinds) =>
-      kinds.flat(),
-    ),
+    Effect.all([staffIndexCodes('market-code', fields.marketCode, entry.resourceId, version)]),
     (codes): StaffIndexUpsert => {
       const upsert: StaffIndexUpsert = {
         columns: {
@@ -176,7 +174,7 @@ const marketStaffIndexUpsert = (entry: MarketStaffIndexEntry) => {
         kind: 'upsert',
         resourceId: entry.resourceId,
         structured: {
-          codes,
+          codes: codes.flat(),
           facets: [],
           fields: [
             ...staffIndexTexts('title', [['purpose', staffIndexField(fields, 'purpose')]], version),

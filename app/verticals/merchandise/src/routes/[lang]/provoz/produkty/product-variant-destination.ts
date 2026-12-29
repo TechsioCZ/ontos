@@ -25,7 +25,7 @@ export const productVariantIdFromSearch = (search: string): string | undefined =
     query = `?${query}`;
   }
   const params = Url.urlParams(new URL(query, 'https://product.invalid'));
-  const value = Option.getOrUndefined(UrlParams.getFirst(params, 'variantId'));
+  const value = params.pipe(UrlParams.getFirst('variantId'), Option.getOrUndefined);
   if (value === undefined) {
     return undefined;
   }

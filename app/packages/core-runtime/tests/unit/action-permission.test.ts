@@ -157,7 +157,7 @@ it.effect('losslessly maps Action keys and exact principal identities using full
       objectType: SPICEDB_ACTION_OBJECT_TYPE,
     });
     expect(Buffer.from(toSpiceDbActionObjectId(input).slice(3), 'base64url').toString('utf-8')).toBe(
-      yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)))([
+      yield* Schema.encodeEffect(Schema.String.pipe(Schema.Array, Schema.fromJsonString))([
         input.tenantId,
         input.legalEntityId,
         input.actionKey,
@@ -299,15 +299,15 @@ it.effect('turns missing live configuration into a fail-closed permission servic
 it.effect('finalizes an acquired client even when its scoped use fails', () =>
   Effect.gen(function* finalizesAnAcquiredClientEvenWhenItsScoped() {
     let finalized = false;
-    const failure = yield* Effect.flip(
-      Effect.scoped(
-        acquirePermissionClientResource(() => ({
-          checkPermission: () => Effect.fail(spiceDbPermissionClientError(new Error('unavailable'))),
-          close: () => {
-            finalized = true;
-          },
-        })).pipe(Effect.flatMap(() => Effect.fail('test-failure'))),
-      ),
+    const failure = yield* acquirePermissionClientResource(() => ({
+      checkPermission: () => Effect.fail(spiceDbPermissionClientError(new Error('unavailable'))),
+      close: () => {
+        finalized = true;
+      },
+    })).pipe(
+      Effect.flatMap(() => Effect.fail('test-failure')),
+      Effect.scoped,
+      Effect.flip,
     );
 
     expect(failure).toBe('test-failure');

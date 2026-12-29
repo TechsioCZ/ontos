@@ -640,6 +640,23 @@ describe('Manual disposition process contract', () => {
     }
   });
 
+  it('a completed local removal leaves the provider copy open on the same measure (#2382)', () => {
+    const local = intentRef('a');
+    const external = 'step-22-provider:provider-a';
+    const outcome = evaluate({
+      coverage: coverageOf(allComplete({ PROVIDER_COPY_WORKING_COPY_PROTECTION: { foundContentRefs: [external] } })),
+      enforcement: enforcementOf(measureOf({ targetContentRefs: [local] })),
+      evidence: [evidenceOf({ results: [{ contentRef: local, result: 'REMOVED' }] })],
+      measure: measureOf({ targetContentRefs: [local, external] }),
+    });
+    expect(outcome).toMatchObject({
+      affectedContentRefs: [local],
+      remainingContentRefs: [external],
+      status: 'PARTIAL',
+    });
+    expect(isOpenObligation(outcome)).toBe(true);
+  });
+
   it('keeps a measure on an external provider copy pending: a provider API request is not provider-side disposition', () => {
     const providerRef = 'step-22-provider:provider-a';
     const outcome = evaluateCommunicationsOwnerMeasure({

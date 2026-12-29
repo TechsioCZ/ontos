@@ -94,7 +94,7 @@ const McpModuleCallSchema = Schema.Struct({
   body: Schema.Json,
   options: Schema.Struct({
     idempotencyKey: ActionTransportMetadataSchema.fields.idempotencyKey,
-    referenceAudiences: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+    referenceAudiences: Schema.NonEmptyString.pipe(Schema.Array, Schema.optionalKey),
   }),
   path: Schema.String.check(Schema.isPattern(/^\/(?!\/)/u)).pipe(Schema.brand('McpModulePath')),
 });

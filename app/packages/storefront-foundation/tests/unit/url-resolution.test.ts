@@ -1,11 +1,13 @@
 import { expect, it } from 'effect-rstest';
 
+import { LocalizedProductResponseSchema } from '@app/commerce-storefront-api-contracts/host-bindings';
+import { STOREFRONT_PRODUCT_VARIANT_MAXIMUM } from '@app/commerce-storefront-api-contracts/products';
 import { OwnerIndeterminateError, OwnerUnavailableError } from '@app/storefront-foundation/resolution';
-import { Effect, Redacted } from 'effect';
+import { Effect, Redacted, Schema } from 'effect';
 
 import { singleLanguageProfile } from './support/host-fixtures.ts';
 
-import { aliasRow, canonicalRow, czechHost, slovakHost, world, choices } from './support/url-world.ts';
+import { aliasRow, canonicalRow, czechHost, slovakHost, world, choices, resolvedMarket } from './support/url-world.ts';
 import {
   content,
   contentTarget,
@@ -252,6 +254,64 @@ it.effect('answers an exact Variant link the Product does not list with a 404 an
       expect(invalid.diagnostic?.reason).toBe('INVALID_SELECTION');
     }
   }),
+);
+
+/** The authenticated localized answer the server prepares before resolving the URL. */
+const preparedProduct = (fields: Partial<Extract<typeof LocalizedProductResponseSchema.Encoded, { _tag: 'FOUND' }>>) =>
+  world({
+    response: Schema.decodeUnknownSync(LocalizedProductResponseSchema)({
+      _tag: 'FOUND',
+      alternates: { entries: [], revision: 1, status: 'COMPLETE' },
+      canonicalUrl: `https://${czechHost}${productPath}`,
+      context: { channel: 'B2C', choices: [], ...resolvedMarket },
+      disposition: 'CANONICAL',
+      host: czechHost,
+      hostRevision: 1,
+      indexable: true,
+      language: 'cs',
+      path: productPath,
+      product: detail(10, [20, 21]),
+      revision: 1,
+      ...fields,
+    }),
+  });
+
+it.effect.each(['PERMANENT', 'TEMPORARY'] as const)(
+  'never redirects a %s alias on contradictory Variant evidence',
+  (disposition) =>
+    Effect.gen(function* contradictory() {
+      const capped = Array.from({ length: STOREFRONT_PRODUCT_VARIANT_MAXIMUM }, (_, index) => 1000 + index);
+      for (const fields of [
+        {},
+        { variantId: uuid(21) },
+        { product: detail(10, [21]), variantId: uuid(20) },
+        { product: detail(10, capped), variantId: uuid(20) },
+      ]) {
+        const w = preparedProduct({ disposition, ...fields });
+        const answered = yield* w.resolve({ rawPath: '/cs/produkt/old', rawQuery: `variant=${uuid(20)}` });
+        expect(answered.publicOutcome).toEqual({ outcome: 'UNAVAILABLE', reason: 'INDETERMINATE' });
+        expect(answered.diagnostic?.reason).toBe('OWNER_RESPONSE_MISMATCH');
+        expect(w.calls.addresses).toHaveLength(0);
+        expect(w.calls.product).toHaveLength(0);
+      }
+    }),
+);
+
+it.effect.each(['APPLIED', 'NOT_APPLIED'] as const)(
+  'keeps a %s navigation hint separate from an exact choice',
+  (navigationHint) =>
+    Effect.gen(function* hinted() {
+      const w = preparedProduct({ navigationHint });
+      const { publicOutcome } = yield* w.resolve({ rawPath: productPath });
+      expect(publicOutcome).toMatchObject({ navigationHint, outcome: 'OK' });
+      expect(publicOutcome).not.toHaveProperty('selection');
+      const invalid = yield* w.resolve({ rawPath: productPath, rawQuery: 'variant=' });
+      expect(invalid.publicOutcome).toEqual({
+        canonicalProduct: `https://${czechHost}${productPath}`,
+        outcome: 'NOT_FOUND',
+        reason: 'VARIANT_INVALID',
+      });
+    }),
 );
 
 // carried (a2): the Product detail lists at most 200 Variants, so an exact Variant beyond them cannot be told invalid

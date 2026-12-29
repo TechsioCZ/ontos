@@ -203,7 +203,6 @@ function isInsidePartial(node: AnyNode): boolean {
     if (name === 'Partial') return true;
     current = parent;
   }
-  return false;
 }
 
 /** Return only an unambiguous import binding; local declarations remain shadowing. */
@@ -241,6 +240,7 @@ function isImportedEnvQuery(variable: Variable, segments: readonly string[]): bo
 }
 
 function isGlobalEnvQuery(segments: readonly string[]): boolean {
+  if (segments[0] === undefined || segments[1] === undefined) return false;
   if (segments.length === 2) return ENV_HOSTS.has(segments[0]) && segments[1] === 'env';
   return (
     segments.length === 3 && CONTAINER_GLOBALS.has(segments[0]) && ENV_HOSTS.has(segments[1]) && segments[2] === 'env'
@@ -268,7 +268,13 @@ function isStringValue(node: AnyNode | undefined): boolean {
 
 function isEnvironmentRecord(node: AnyNode): boolean {
   const args = typeArgumentsOf(node);
-  if (args.length !== 2 || unwrapParens(args[0]).type !== 'TSStringKeyword') return false;
+  if (
+    args.length !== 2 ||
+    args[0] === undefined ||
+    args[1] === undefined ||
+    unwrapParens(args[0]).type !== 'TSStringKeyword'
+  )
+    return false;
   const value = args[1];
   return isOptionalStringUnion(value) || (unwrapParens(value).type === 'TSStringKeyword' && isInsidePartial(node));
 }
@@ -344,6 +350,7 @@ export const rule = defineRule({
       const name = typeReferenceName(node);
       if (!name) return null;
       const [root, ...rest] = name.split('.');
+      if (root === undefined) return null;
       const variable = resolveVariable(context, root, node);
       if (!variable || variable.defs.length === 0) return name;
       return importedRecordName(variable, bindings.namespaces.get(root), rest);
@@ -352,6 +359,7 @@ export const rule = defineRule({
       const name = dottedTypeName(expression);
       if (!name) return false;
       const segments = (indexed ? `${name}.env` : name).split('.');
+      if (segments[0] === undefined) return false;
       const variable = resolveVariable(context, segments[0], expression);
       return variable && variable.defs.length > 0 ? isImportedEnvQuery(variable, segments) : isGlobalEnvQuery(segments);
     };

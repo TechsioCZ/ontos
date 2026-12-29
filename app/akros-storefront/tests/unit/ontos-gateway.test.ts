@@ -1,4 +1,5 @@
-import { Option, Schema } from "effect";
+import { Effect, Fiber, Option, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import { spawn } from "node:child_process";
 import { fileURLToPath, URL as NodeURL } from "node:url";
 import { build } from "esbuild";
@@ -7,6 +8,7 @@ import {
   createOperation,
   OntosError,
   portalRoute,
+  retryRead,
   storefrontAction,
   storefrontRead,
 } from "@/ontos/gateway";
@@ -186,7 +188,7 @@ let context: ReturnType<typeof nextRequest>;
 let relayed = 0;
 let responses: Response[];
 let actionFailure: Response | null;
-let always: (() => Response) | null;
+let always: (() => Response | Promise<Response>) | null;
 let blockedTree: ReturnType<typeof deferred> | null;
 let pendingRenders: ReturnType<typeof deferred> | null;
 
@@ -218,7 +220,7 @@ const ownerOf = async (request: Request) => {
 /** The edge as the storefront meets it: a relay request (portal) or a governed route, answered as scripted. */
 const edge = async (request: Request): Promise<Response> => {
   if (always !== null) {
-    return always();
+    return await always();
   }
   const queued = responses.shift();
   if (queued !== undefined) {
@@ -242,7 +244,7 @@ const edge = async (request: Request): Promise<Response> => {
   return ownerAnswer({ n: relayed, query: owner.body ?? null });
 };
 
-beforeEach(async () => {
+const openEdge = async () => {
   relayed = 0;
   responses = [];
   actionFailure = null;
@@ -262,14 +264,14 @@ beforeEach(async () => {
   rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");
   context = nextRequest();
-});
-afterEach(async () => {
+};
+const closeEdge = async () => {
   blockedTree?.resolve(null);
   pendingRenders?.resolve(null);
   await context.close();
   await network.close();
   rstest.unstubAllEnvs();
-});
+};
 const read = (query: Schema.JsonObject = {}, options: OperationOptions = {}) =>
   context.run(() => storefrontRead("/currency-aware/merchandise/records", query, options));
 const action = async (payload: Schema.JsonObject, idempotencyKey: string) =>
@@ -308,7 +310,44 @@ const refusal = async (pending: Promise<Schema.Json>): Promise<OntosError> => {
   throw new Error("Expected the gateway to refuse the request");
 };
 
+const retryableProblem = {
+  retryable: true,
+  type: "https://ontos.dev/problems/gateway-unavailable",
+};
+
+it("ends a 50ms total operation during 400ms backoff without starting another request", async () => {
+  await storefrontRuntime.runPromise(
+    Effect.gen(function* readBackoff() {
+      const clock = yield* TestClock.testClockWith(Effect.succeed);
+      const operation = yield* createOperation({ timeoutMs: 50 });
+      let attempts = 0;
+      const attempt = Effect.suspend(() => {
+        attempts += 1;
+        return Effect.fail(
+          new OntosError("Unavailable", 503, undefined, undefined, retryableProblem),
+        );
+      });
+      try {
+        const result = yield* Effect.forkChild(Effect.flip(retryRead(operation, attempt)));
+        yield* TestClock.adjust("49 millis");
+        expect(clock.stateUnsafe().sleeps.map(([at]) => at)).toEqual([50, 400]);
+        expect(result.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust("1 millis");
+        expect(result.pollUnsafe()).toBeDefined();
+        expect(yield* Fiber.join(result)).toMatchObject({ kind: "deadline" });
+        expect(clock.stateUnsafe().sleeps).toHaveLength(0);
+        expect(attempts).toBe(1);
+      } finally {
+        operation.dispose();
+      }
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+});
+
 describe("OntOS owner requests through the Storefront API edge", () => {
+  beforeEach(openEdge);
+  afterEach(closeEdge);
+
   it("keeps JSON.stringify omission and array-null behavior in the relayed body", async () => {
     const optional: OptionalValue = {};
     await context.run(() =>
@@ -445,12 +484,7 @@ describe("OntOS owner requests through the Storefront API edge", () => {
   );
   it("recovers within the allowed read-admission attempts during a deploy handoff", async () => {
     for (let index = 0; index < 2; index += 1) {
-      responses.push(
-        ownerAnswer(
-          { retryable: true, type: "https://ontos.dev/problems/gateway-unavailable" },
-          { status: 503 },
-        ),
-      );
+      responses.push(ownerAnswer(retryableProblem, { status: 503 }));
     }
     expect(await read({ slug: "during-deploy" })).toMatchObject({
       query: { slug: "during-deploy" },
@@ -458,10 +492,7 @@ describe("OntOS owner requests through the Storefront API edge", () => {
     await network.idle();
     expect(relays()).toHaveLength(3);
   });
-  it.each<Schema.Json>([
-    { retryable: true, type: "https://ontos.dev/problems/gateway-unavailable" },
-    { code: "read_handler_unavailable" },
-  ])(
+  it.each<Schema.Json>([retryableProblem, { code: "read_handler_unavailable" }])(
     "stops after three explicitly recoverable read-admission refusals (%j)",
     async (body: Schema.Json) => {
       always = () => ownerAnswer(body, { status: 503 });
@@ -479,20 +510,26 @@ describe("OntOS owner requests through the Storefront API edge", () => {
       expect(relays()).toHaveLength(1);
     },
   );
-  it("ends a 50ms total operation during 400ms backoff without starting another request", async () => {
-    always = () =>
-      ownerAnswer(
-        { retryable: true, type: "https://ontos.dev/problems/gateway-unavailable" },
-        { status: 503 },
-      );
-    const operation = await storefrontRuntime.runPromise(createOperation({ timeoutMs: 50 }));
-    try {
-      await expect(read({}, { operation })).rejects.toMatchObject({ kind: "deadline" });
-      await network.idle();
-      expect(relays()).toHaveLength(1);
-    } finally {
-      operation.dispose();
-    }
+  it("does not replay a read when the caller's deadline expires at the edge", async () => {
+    await storefrontRuntime.runPromise(
+      Effect.gen(function* callerDeadline() {
+        const clock = yield* TestClock.testClockWith(Effect.succeed);
+        const operation = yield* createOperation({ timeoutMs: 50 });
+        always = async () => {
+          await storefrontRuntime.runPromise(clock.adjust("50 millis"));
+          return ownerAnswer(retryableProblem, { status: 503 });
+        };
+        try {
+          yield* Effect.promise(() =>
+            expect(read({}, { operation })).rejects.toMatchObject({ kind: "deadline" }),
+          );
+        } finally {
+          operation.dispose();
+        }
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+    await network.idle();
+    expect(relays()).toHaveLength(1);
   });
   it("never retries an Action after a refusal", async () => {
     actionFailure = ownerAnswer({ code: "assertion_rejected" }, { status: 403 });

@@ -270,32 +270,27 @@ const runEntry = Effect.fn('TestCoreOutbox.runEntry')(function* runEntry(options
       Layer.succeed(OutboxRuntime, observedRuntime),
       lifecycle,
       projector,
-      Layer.succeed(
-        ActiveApplicationCompositionService,
-        makeActiveApplicationCompositionService(
-          Effect.suspend(() => {
-            expect(openTransactions).toBe(0);
-            authorityLoads += 1;
-            if (authorityLoads > 1 && options.authority === 'unavailable') {
-              return Effect.fail(new ActiveApplicationCompositionUnavailableError({ reason: 'Source unavailable' }));
-            }
-            if (authorityLoads > 1 && options.authority === 'expired') {
-              return DateTime.now.pipe(
-                Effect.map((now) => ({
-                  composition,
-                  observedAt: DateTime.subtract(now, { seconds: 2 }),
-                  validUntil: DateTime.subtract(now, { seconds: 1 }),
-                })),
-              );
-            }
-            return freshOutboxWorkerCompositionSnapshot(
-              authorityLoads > 1 && options.authority === 'revision-changed'
-                ? makeOutboxWorkerComposition([{ appId: 'other-worker', moduleId: 'worker.other' }])
-                : composition,
-            );
-          }),
-        ),
-      ),
+      Effect.suspend(() => {
+        expect(openTransactions).toBe(0);
+        authorityLoads += 1;
+        if (authorityLoads > 1 && options.authority === 'unavailable') {
+          return Effect.fail(new ActiveApplicationCompositionUnavailableError({ reason: 'Source unavailable' }));
+        }
+        if (authorityLoads > 1 && options.authority === 'expired') {
+          return DateTime.now.pipe(
+            Effect.map((now) => ({
+              composition,
+              observedAt: DateTime.subtract(now, { seconds: 2 }),
+              validUntil: DateTime.subtract(now, { seconds: 1 }),
+            })),
+          );
+        }
+        return freshOutboxWorkerCompositionSnapshot(
+          authorityLoads > 1 && options.authority === 'revision-changed'
+            ? makeOutboxWorkerComposition([{ appId: 'other-worker', moduleId: 'worker.other' }])
+            : composition,
+        );
+      }).pipe(makeActiveApplicationCompositionService, Layer.succeed(ActiveApplicationCompositionService)),
     ),
     registrations: options.registrations ?? workers,
     subscriptions: CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,

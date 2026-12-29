@@ -57,7 +57,7 @@ const relationshipCall =
       Effect.orDie,
       Effect.flatMap((request) => {
         reads.push(request);
-        return Schema.decodeUnknownEffect(callOkSchema(Schema.toType(RelationshipReadResponseSchema)))({
+        return Schema.decodeUnknownEffect(RelationshipReadResponseSchema.pipe(Schema.toType, callOkSchema))({
           _tag: 'Ok',
           value: {
             edges: edges.filter(

@@ -3,7 +3,15 @@
  * and only erasable types, so the plan job runs it on the hosted runner's Node before anything is installed
  * (scripts/plan-ci-without-install.sh reads the files and writes the outputs).
  */
-import { CI_TEXT, CI_TEXTS, knownTask, optionalField, requiredField, taskDirectory } from './ci/ci-matrices-rules.mts';
+import {
+  CI_TEXT,
+  CI_TEXTS,
+  knownTask,
+  optionalField,
+  requiredField,
+  SHELL_CART_WORLDS,
+  taskDirectory,
+} from './ci/ci-matrices-rules.mts';
 import type {
   CiAuthoredFields,
   CiAuthoredValue,
@@ -229,6 +237,7 @@ const migrationProofExclusions = ['app/**/node_modules/**', 'app/tools/**'];
 const migrationProofInput = (changedPath: string) =>
   migrationProofInputs.some((glob) => pathGlobMatcher(glob).test(changedPath)) &&
   !migrationProofExclusions.some((glob) => pathGlobMatcher(glob).test(changedPath));
+const partyDirectory = 'verticals/party-registry';
 /**
  * The tasks of scripts/ci/run-integration-suites.sh that run the migration and recovery proofs, each on a freshly reset
  * lane database, by their owner's directory. A migration proof input selects all of them; an owner selects its own.
@@ -239,7 +248,7 @@ const migrationProofTasks = new Map([
   ['whole:vat-deploy-sequence', '.'],
   ['whole:core-runtime-migrations', 'packages/core-runtime'],
   ['whole:customer-context-migrations', 'verticals/commerce-customer-context'],
-  ['whole:party-migrations', 'verticals/party-registry'],
+  ['whole:party-migrations', partyDirectory],
 ]);
 
 /** The workspace directories whose browser suites the browser checks run. */
@@ -370,17 +379,21 @@ const rootWholeTasks = new Set([
   'whole:customer-readback',
   'whole:customer-roundtrip',
   'whole:pricing-routes',
+  'whole:retail-search-metrics',
 ]);
 /** The whole-owner tasks that run one file or project of a package's suite, by that package's directory. */
 const packageWholeTasks = new Map([
-  ['whole:party-worker', 'verticals/party-registry'],
+  ['whole:party-worker', partyDirectory],
+  ['whole:retail-profile-atomicity', partyDirectory],
   ['whole:pricing', 'verticals/pricing'],
   ['whole:privacy', 'verticals/privacy'],
   ['whole:privacy-recovery', 'verticals/privacy'],
   ['whole:shell-agent-entities-replay', shellDirectory],
+  ...SHELL_CART_WORLDS.map((world) => [`whole:shell-${world}`, shellDirectory] as const),
   ['whole:shell-hosted-native', shellDirectory],
   ['whole:reviewed-people-apply', shellDirectory],
   ['whole:storefront-acceptance', shellDirectory],
+  ['whole:storefront-sitemap', shellDirectory],
   ['whole:storefront-price-availability', shellDirectory],
   ['whole:storefront-price-markets', shellDirectory],
   ['whole:storefront-price-outcomes', shellDirectory],

@@ -18,7 +18,7 @@ import {
   isMediaIntegrityFinding,
   MediaVerifiedReadInterrupted,
   openVerifiedMediaStream,
-  statReadyMediaAsset,
+  statMediaAssetForRestore,
   verifyReadyMediaAsset,
 } from '../../src/media/verified-read.ts';
 import type { MediaVerifiableAsset } from '../../src/media/verified-read.ts';
@@ -308,9 +308,9 @@ it.effect('withholds a disposed asset before it asks the provider anything, what
     for (const processingStatus of ['ready', 'uploaded', 'failed'] as const) {
       const asset = readyAsset({ contentDisposalRequestedAt, processingStatus });
       expect(yield* verify(storage.service, asset)).toEqual(refused);
-      expect(yield* statReadyMediaAsset(asset).pipe(Effect.provideService(ObjectStorage, storage.service))).toEqual(
-        refused,
-      );
+      expect(
+        yield* statMediaAssetForRestore(asset).pipe(Effect.provideService(ObjectStorage, storage.service)),
+      ).toEqual(refused);
       const opened = yield* openVerifiedMediaStream(asset).pipe(
         Effect.provideService(ObjectStorage, storage.service),
         Effect.flip,
@@ -410,7 +410,10 @@ it.effect('never releases the last chunk before the verdict: corrupt bytes never
     };
     const opened = yield* openVerifiedMediaStream(readyAsset()).pipe(Effect.provideService(ObjectStorage, chunked));
     const received: Uint8Array[] = [];
-    const exit = yield* Effect.exit(Stream.runForEach(opened.body, (chunk) => Effect.sync(() => received.push(chunk))));
+    const exit = yield* opened.body.pipe(
+      Stream.runForEach((chunk) => Effect.sync(() => received.push(chunk))),
+      Effect.exit,
+    );
     expect(Exit.isFailure(exit)).toBe(true);
     // The two chunks before the last were delivered; the last one was held back, so the body is short.
     expect(received.map((chunk) => chunk.byteLength)).toEqual([10, 10]);
@@ -446,7 +449,10 @@ it.effect('an empty trailing chunk never releases the real last chunk before the
     };
     const opened = yield* openVerifiedMediaStream(readyAsset()).pipe(Effect.provideService(ObjectStorage, chunked));
     const received: Uint8Array[] = [];
-    const exit = yield* Effect.exit(Stream.runForEach(opened.body, (chunk) => Effect.sync(() => received.push(chunk))));
+    const exit = yield* opened.body.pipe(
+      Stream.runForEach((chunk) => Effect.sync(() => received.push(chunk))),
+      Effect.exit,
+    );
     expect(Exit.isFailure(exit)).toBe(true);
     // Only the first chunk was released: the last real chunk waited for a verdict that never came.
     expect(received.map((chunk) => chunk.byteLength)).toEqual([16]);
@@ -473,7 +479,7 @@ it.effect('pulls the provider lazily: one chunk taken is one chunk read, nothing
         }),
     };
     const opened = yield* openVerifiedMediaStream(readyAsset()).pipe(Effect.provideService(ObjectStorage, counting));
-    const first = yield* Stream.runCollect(Stream.take(opened.body, 1));
+    const first = yield* opened.body.pipe(Stream.take(1), Stream.runCollect);
     expect(first).toHaveLength(1);
     expect(pulls).toBeLessThan(3);
   }),
@@ -485,8 +491,8 @@ it.effect('ends a stream of corrupt bytes with the typed finding, and a dropped 
     const opened = yield* openVerifiedMediaStream(readyAsset()).pipe(
       Effect.provideService(ObjectStorage, tampered.service),
     );
-    const exit = yield* Effect.exit(Stream.runDrain(opened.body));
-    const failure = Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
+    const exit = yield* opened.body.pipe(Stream.runDrain, Effect.exit);
+    const failure = Exit.isFailure(exit) ? exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined) : undefined;
     expect(Schema.is(MediaVerifiedReadInterrupted)(failure)).toBe(true);
     expect(failure?.read.outcome).toBe('integrity_failed');
     const storage = yield* withStored(content);
@@ -499,9 +505,9 @@ it.effect('ends a stream of corrupt bytes with the typed finding, and a dropped 
         }),
     };
     const reopened = yield* openVerifiedMediaStream(readyAsset()).pipe(Effect.provideService(ObjectStorage, dropped));
-    const droppedExit = yield* Effect.exit(Stream.runDrain(reopened.body));
+    const droppedExit = yield* reopened.body.pipe(Stream.runDrain, Effect.exit);
     const droppedFailure = Exit.isFailure(droppedExit)
-      ? Option.getOrUndefined(Cause.findErrorOption(droppedExit.cause))
+      ? droppedExit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined)
       : undefined;
     expect(droppedFailure?.read).toMatchObject({ outcome: 'unavailable', reason: 'provider_failure' });
   }),
@@ -514,7 +520,7 @@ it.effect('refuses before the first byte when the provider cannot even open the 
     const exit = yield* Effect.exit(
       openVerifiedMediaStream(readyAsset()).pipe(Effect.provideService(ObjectStorage, faulty)),
     );
-    const failure = Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
+    const failure = Exit.isFailure(exit) ? exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined) : undefined;
     expect(failure?.read).toMatchObject({ outcome: 'unavailable', reason: 'provider_failure' });
   }),
 );
@@ -550,8 +556,8 @@ it.live('the digest step guard the stream was opened under still applies when th
           Effect.provideService(ObjectStorage, storage.service),
           Effect.provideService(DigestStepTimeout, Duration.millis(40)),
         );
-        const [elapsed, exit] = yield* Effect.timed(Effect.exit(Stream.runDrain(opened.body)));
-        expect(Exit.isFailure(exit) && Option.getOrUndefined(Cause.findErrorOption(exit.cause))).toMatchObject({
+        const [elapsed, exit] = yield* opened.body.pipe(Stream.runDrain, Effect.exit, Effect.timed);
+        expect(Exit.isFailure(exit) && exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined)).toMatchObject({
           read: { outcome: 'unavailable', reason: 'digest_unanswered' },
         });
         expect(Duration.toMillis(elapsed)).toBeLessThan(2000);

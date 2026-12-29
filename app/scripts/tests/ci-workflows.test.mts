@@ -19,7 +19,7 @@ import { Array as EffectArray, Config, Effect, Order, Result, Schema } from 'eff
 import { expect, it } from 'effect-rstest';
 import { parse } from 'yaml';
 
-import { taskDirectory } from '../ci/ci-matrices-rules.mts';
+import { SHELL_CART_WORLDS, taskDirectory } from '../ci/ci-matrices-rules.mts';
 import { parseCiMatrices } from '../ci/ci-matrices.mts';
 import {
   allowsNativeScriptImport,
@@ -248,6 +248,7 @@ const GATE_JOBS = [
   STAGE_UNITS_JOB,
   STAGE_RUNTIME_JOB,
   'storefront-build',
+  'whole-repo-typecheck',
 ] as const;
 const GatedJobsSchema = Schema.Struct({
   env: Schema.Record(Schema.String, Schema.String),
@@ -320,7 +321,8 @@ it('requires the exact CI plan and rejects missing, failed or unplanned skipped 
   expect(passes(needs('full', passed, 'failure'))).toBe(false);
   const affected = needs('affected', passed);
   expect(passes(affected)).toBe(true);
-  for (const job of [STAGE_RUNTIME_JOB, 'storefront-build']) {
+  for (const job of [STAGE_RUNTIME_JOB, 'storefront-build', 'whole-repo-typecheck']) {
+    expect(passes({ ...affected, [job]: { result: 'failure' } }), job).toBe(false);
     expect(passes({ ...affected, [job]: { result: 'skipped' } }), job).toBe(false);
   }
   // A job that runs a planned row list passes only as planned: run and green with rows, skipped without.
@@ -912,10 +914,12 @@ const integrationFiles = (directory: string, suffix: string): readonly string[] 
 /** Whole-owner files excluded from their family's shards, which run alone as whole tasks. */
 const WHOLE_FILES = {
   './apps/shell-super-app': [
+    'apps/shell-super-app/tests/integration/channel-publication-sitemap.test.ts',
     'apps/shell-super-app/tests/integration/agent-entities-replay.test.ts',
     'apps/shell-super-app/tests/integration/agent-entities-replay-authority.test.ts',
     'apps/shell-super-app/tests/integration/agent-entities-replay-targets.test.ts',
     'apps/shell-super-app/tests/integration/agent-entities-replay-withdrawal.test.ts',
+    ...SHELL_CART_WORLDS.map((world) => `apps/shell-super-app/tests/integration/${world}.test.ts`),
     'apps/shell-super-app/tests/integration/reviewed-people-apply.test.ts',
     'apps/shell-super-app/tests/integration/server-owner-relay-native.test.ts',
     'apps/shell-super-app/tests/integration/crm-party-intake-workload-native.test.ts',
@@ -934,6 +938,7 @@ const WHOLE_FILES = {
   ],
   './verticals/party-registry': [
     'verticals/party-registry/tests/integration/party-identity-runtime.test.ts',
+    'verticals/party-registry/tests/integration/retail-customer-profile-atomicity.test.ts',
     'verticals/party-registry/tests/integration/official-identifier-original-input-migration.test.ts',
     'verticals/party-registry/tests/integration/verification-removal-migration.test.ts',
   ],
@@ -945,6 +950,7 @@ const WHOLE_FILES = {
     'scripts/integration/symmy-c14-customer-owner-conformance.test.mts',
     'scripts/integration/symmy-c14-customer-roundtrip-conformance.test.mts',
     'scripts/integration/symmy-c14-pricing-routes-conformance.test.mts',
+    'scripts/integration/commerce-search-metrics.test.mts',
     'scripts/integration/migrator-runtime-owner-access.test.mts',
     'scripts/integration/stage-recovery-lifecycle.test.mts',
     'scripts/integration/vat-deploy-sequence.test.mts',
@@ -998,10 +1004,14 @@ const MIGRATION_PROOFS = [
 const WHOLE_PROOFS = [
   ...NATIVE_TOPOLOGY_PROOFS,
   ...MIGRATION_PROOFS,
+  'whole:storefront-sitemap',
   'whole:party-worker',
+  'whole:retail-profile-atomicity',
   'whole:shell-agent-entities-replay',
+  ...SHELL_CART_WORLDS.map((world) => `whole:shell-${world}`),
   'whole:shell-hosted-native',
   'whole:reviewed-people-apply',
+  'whole:retail-search-metrics',
 ];
 /** These tasks start `serve-units` on the checked-in topology ports and cannot share a runner with each other. */
 const HOSTED_PORT_PROOFS = new Set([

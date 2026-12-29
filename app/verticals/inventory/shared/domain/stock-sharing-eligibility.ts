@@ -83,7 +83,7 @@ export type StockSharingCommerceValidation = typeof StockSharingCommerceValidati
 
 export const StockSharingEligibilityEffectivePeriodSchema = Schema.Struct({
   from: StockSharingEligibilityInstantSchema,
-  to: Schema.toEncoded(Schema.OptionFromNullOr(StockSharingEligibilityInstantSchema)),
+  to: StockSharingEligibilityInstantSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 }).check(
   Schema.makeFilter(({ from, to }) =>
     to === null || from < to ? undefined : 'Stock Sharing Eligibility Effective Period must be non-empty',

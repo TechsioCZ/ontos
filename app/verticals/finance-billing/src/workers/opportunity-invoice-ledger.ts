@@ -238,7 +238,10 @@ export const recordOpportunityVatNotReadyInScope = Effect.fn('Finance.recordOppo
     const awaiting = state.opportunitiesAwaitingVat ?? [];
     const recorded = awaiting.find((record) => record.opportunityId === opportunityId);
     if (recorded !== undefined) {
-      const over = Duration.isGreaterThanOrEqualTo(DateTime.distance(recorded.firstNotReadyAt, now), NOT_READY_WINDOW);
+      const over = recorded.firstNotReadyAt.pipe(
+        DateTime.distance(now),
+        Duration.isGreaterThanOrEqualTo(NOT_READY_WINDOW),
+      );
       if (over) {
         yield* saveLedger(scope, ledger.value, {
           ...state,

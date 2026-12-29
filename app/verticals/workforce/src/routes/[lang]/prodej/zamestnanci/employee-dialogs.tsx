@@ -106,13 +106,13 @@ const EmployeeSearchQuerySchema = Schema.RecordFromUrlParams.pipe(
 
 /** The native query selection of the page (`?employeeId=`); an invalid value is explicit, never a fallback. */
 export const employeeSearchTargetFromSearchStr = (searchStr: string): EmployeeSearchTarget =>
-  Option.match(
-    Schema.decodeOption(EmployeeSearchQuerySchema)(Url.urlParams(new URL(searchStr, 'https://workforce.invalid/'))),
-    {
+  Url.urlParams(new URL(searchStr, 'https://workforce.invalid/')).pipe(
+    Schema.decodeOption(EmployeeSearchQuerySchema),
+    Option.match({
       onNone: (): EmployeeSearchTarget => ({ kind: 'invalid' }),
       onSome: ({ employeeId }): EmployeeSearchTarget =>
         employeeId === undefined ? { kind: 'absent' } : { id: employeeId, kind: 'id' },
-    },
+    }),
   );
 
 const EmployeeSearchLoadStatusSchema = Schema.Literals(['error', 'forbidden', 'loading', 'ready']);
@@ -741,9 +741,9 @@ const EmployeeCreateDialog = ({
   const setValues = useAtomSet(employeeForm.setValues);
   const choices = principalChoicesOf(availablePrincipals, null);
   const principals = principalRefsOf(choices);
-  const draft = Option.match(
-    Option.filter(useAtomValue(employeeForm.values), () => ready),
-    { onNone: () => emptyDraft, onSome: (shown) => draftOfValues(shown, principals, emptyDraft) },
+  const draft = useAtomValue(employeeForm.values).pipe(
+    Option.filter(() => ready),
+    Option.match({ onNone: () => emptyDraft, onSome: (shown) => draftOfValues(shown, principals, emptyDraft) }),
   );
   const create = useDraftSave<EmployeeDraft, never>({
     equals: sameDraft,
@@ -1016,9 +1016,9 @@ export const BulkDepartmentDialog = ({
 }) => {
   const { language, t } = useModernI18n();
   const [ready, setReady] = useState(false);
-  const department = Option.match(
-    Option.filter(useAtomValue(bulkDepartmentForm.values), () => ready),
-    { onNone: () => '', onSome: (values) => values.department },
+  const department = useAtomValue(bulkDepartmentForm.values).pipe(
+    Option.filter(() => ready),
+    Option.match({ onNone: () => '', onSome: (values) => values.department }),
   );
   const bulk = useBulkSave({
     commit,
@@ -1103,9 +1103,9 @@ export const BulkRoleDialog = ({
 }) => {
   const { t } = useModernI18n();
   const [ready, setReady] = useState(false);
-  const role = Option.match(
-    Option.filter(useAtomValue(bulkRoleForm.values), () => ready),
-    { onNone: () => openingRole, onSome: (values) => roleFromValue(values.role) },
+  const role = useAtomValue(bulkRoleForm.values).pipe(
+    Option.filter(() => ready),
+    Option.match({ onNone: () => openingRole, onSome: (values) => roleFromValue(values.role) }),
   );
   const bulk = useBulkSave<EmployeeRole | null>({
     commit,

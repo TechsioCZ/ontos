@@ -261,14 +261,10 @@ const preloadTasks = (input: TasksInput) =>
   );
 
 /** Decodes a raw query string (`?partyId=…`, the shape the Shell passes as `search`); none when the filter is invalid. */
-const taskSearchCodec = Schema.toCodecJson(
-  Schema.fromURLSearchParams(
-    Schema.Struct({
-      partyId: Schema.optional(PartyIdSchema),
-      resourceId: Schema.optional(TaskRefSchema.fields.resourceId),
-    }),
-  ),
-);
+const taskSearchCodec = Schema.Struct({
+  partyId: Schema.optional(PartyIdSchema),
+  resourceId: Schema.optional(TaskRefSchema.fields.resourceId),
+}).pipe(Schema.fromURLSearchParams, Schema.toCodecJson);
 const requestedSearch = Schema.decodeOption(taskSearchCodec);
 
 export const preloadPage = modulePagePreload((props) =>

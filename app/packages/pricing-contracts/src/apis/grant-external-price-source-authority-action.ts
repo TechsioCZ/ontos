@@ -33,7 +33,7 @@ export const GrantExternalPriceSourceAuthorityActionForbiddenProblemSchema = mak
       'operation_context_invalid',
       'external_price_source_authority_scope_mismatch',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const GrantExternalPriceSourceAuthorityActionNotFoundProblemSchema = makeProblemDetailsSchema(

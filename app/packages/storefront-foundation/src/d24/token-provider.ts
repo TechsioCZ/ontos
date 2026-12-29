@@ -130,6 +130,10 @@ const make = Effect.fn('StorefrontTokenProvider.make')(function* makeProvider<R>
 export class StorefrontTokenProvider extends Context.Service<StorefrontTokenProvider, StorefrontTokenProviderService>()(
   '@app/storefront-foundation/d24/token-provider/StorefrontTokenProvider',
 ) {
-  static readonly connectionLayer = Layer.effect(StorefrontTokenProvider, make(Effect.service(StorefrontConnection)));
-  static readonly layer = Layer.effect(StorefrontTokenProvider, make(Effect.service(StorefrontDeployment)));
+  static readonly connectionLayer = StorefrontConnection.pipe(
+    Effect.service,
+    make,
+    Layer.effect(StorefrontTokenProvider),
+  );
+  static readonly layer = StorefrontDeployment.pipe(Effect.service, make, Layer.effect(StorefrontTokenProvider));
 }

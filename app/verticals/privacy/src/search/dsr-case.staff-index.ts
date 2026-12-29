@@ -158,9 +158,7 @@ const staffIndexCodes = (
 const dsrCaseStaffIndexUpsert = (entry: DsrCaseStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
   return Effect.map(
-    Effect.map(Effect.all([staffIndexCodes('case-code', fields.caseCode, entry.resourceId, version)]), (kinds) =>
-      kinds.flat(),
-    ),
+    Effect.all([staffIndexCodes('case-code', fields.caseCode, entry.resourceId, version)]),
     (codes): StaffIndexUpsert => {
       const upsert: StaffIndexUpsert = {
         columns: {
@@ -174,7 +172,7 @@ const dsrCaseStaffIndexUpsert = (entry: DsrCaseStaffIndexEntry) => {
         kind: 'upsert',
         resourceId: entry.resourceId,
         structured: {
-          codes,
+          codes: codes.flat(),
           facets: [],
           fields: [
             ...staffIndexTexts('title', [['case-ref', staffIndexField(fields, 'caseRef')]], version),

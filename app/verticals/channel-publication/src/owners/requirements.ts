@@ -215,3 +215,9 @@ export const ownerReadOperationRequirements = destinations.map((call) => ({
   key: call.operationRequirementKey,
   provider: call.provider,
 })) satisfies readonly (typeof OntosOperationRequirementSchema.Encoded)[];
+
+/** The storefront client retains its signed seller and application on both Registry calls. */
+export const sitemapRequirementKeys = {
+  addresses: 'commerce.channel-publication.requirement.sitemap-profile',
+  application: 'commerce.channel-publication.requirement.sitemap-application',
+} as const;

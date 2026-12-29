@@ -104,7 +104,7 @@ const NativeWorkloadControlStageSchema = Schema.Literals([
 export class NativeWorkloadBindingControlError extends Schema.TaggedError<NativeWorkloadBindingControlError>()(
   'NativeWorkloadBindingControlError',
   {
-    cause: Schema.optionalKey(Schema.Redacted(Schema.Defect())),
+    cause: Schema.Defect().pipe(Schema.Redacted, Schema.optionalKey),
     reason: Schema.String,
     stage: NativeWorkloadControlStageSchema,
   },

@@ -2,7 +2,7 @@ import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runt
 import type { PricingMaterialEvidenceReady } from '@app/pricing-contracts/domain/material-evidence';
 import type { PricingInstantSchema } from '@app/pricing-contracts/domain/currency-support';
 import { Effect } from 'effect';
-import type { PricingOwnerMaterialEvidenceFenceGatewayUnavailable } from './material-evidence-owner-final-fence.ts';
+import type { PricingOwnerMaterialEvidenceFenceGatewayFailure } from './material-evidence-owner-final-fence.ts';
 import type { PricingMaterialEvidenceOwnerFenceFailure } from '../services/material-evidence-final-validation.service.ts';
 import { preparedPricingOwnerEvidenceChecks } from '../services/material-evidence-final-validation.service.ts';
 import { pricingCurrentDecisionPricingOwnerFinalFenceGatewayForScope } from './current-pricing-decision-owner-final-fence.ts';
@@ -22,7 +22,7 @@ export const revalidatePreparedPricingOwnerEvidence = Effect.fn('PricingMaterial
   ): Effect.fn.Return<
     void,
     | PricingMaterialEvidenceOwnerFenceFailure
-    | PricingOwnerMaterialEvidenceFenceGatewayUnavailable
+    | PricingOwnerMaterialEvidenceFenceGatewayFailure
     | Effect.Error<ReturnType<typeof pricingCurrentDecisionPricingOwnerFinalFenceGatewayForScope>>
   > {
     const { compositionRevision, material, now, scope } = admission;

@@ -26,7 +26,9 @@
     "tests/fixtures/**/*.json",
     "*.config.ts"
   ],
-  "exclude": ["scripts/reset-demo.mts"],
+  "exclude": [
+    "scripts/reset-demo.mts"
+  ],
   "references": [
     {
       "path": "../../packages/shared-contracts"
@@ -42,6 +44,9 @@
     },
     {
       "path": "../../tsconfig.federation-shared.json"
+    },
+    {
+      "path": "../../packages/tax-contracts"
     }
   ]
 }

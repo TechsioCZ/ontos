@@ -4,9 +4,11 @@
 import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { availabilityManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
+import { admitPurchaseCandidateRead } from './src/api/admit-purchase-candidate.read.ts';
 import { currentAvailabilityRead } from './src/api/current-availability.read.ts';
 import { publicationAvailabilityRead } from './src/api/publication-availability.read.ts';
 import { currentAvailabilitySetRead } from './src/api/current-availability-set.read.ts';
+import { verifyCartAvailabilityEvidenceRead } from './src/api/verify-cart-availability-evidence.read.ts';
 // </generated-module-registration-imports>
 
 export const availabilityRegistration = defineVerticalRuntimeRegistration({
@@ -17,9 +19,12 @@ export const availabilityRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'admit-purchase-candidate': () => import('@app/availability-contracts/admit-purchase-candidate/client'),
       'current-availability': () => import('@app/availability-contracts/current-availability/client'),
       'current-availability-set': () => import('@app/availability-contracts/current-availability-set/client'),
       'publication-availability': () => import('@app/availability-contracts/publication-availability/client'),
+      'verify-cart-availability-evidence': () =>
+        import('@app/availability-contracts/verify-cart-availability-evidence/client'),
       // </generated-module-registration-apis>
     },
     components: {
@@ -46,9 +51,11 @@ export const availabilityRegistration = defineVerticalRuntimeRegistration({
   ],
   reads: [
     // <generated-module-registration-reads>
+    admitPurchaseCandidateRead,
     currentAvailabilityRead,
     publicationAvailabilityRead,
     currentAvailabilitySetRead,
+    verifyCartAvailabilityEvidenceRead,
     // </generated-module-registration-reads>
   ],
 });

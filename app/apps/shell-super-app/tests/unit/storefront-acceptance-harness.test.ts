@@ -31,7 +31,7 @@ import { appDirectory } from '../support/storefront-acceptance/repository.ts';
 import { declaredContentIds, resourceAnswer } from '../support/storefront-acceptance/runners/page-answer.ts';
 import { scenarioRegistry } from '../support/storefront-acceptance/scenarios.ts';
 
-const net = process.getBuiltinModule('net');
+const net = process.getBuiltinModule('node:net');
 const { join } = path;
 
 const identity = {
@@ -348,6 +348,37 @@ it.effect('records no cookie, only a digest by which two different ones are told
     expect(second.request.cookieSha256).not.toBe(first.request.cookieSha256);
     expect((yield* recorded({})).request.cookieSha256).toBeUndefined();
   }),
+);
+
+// #1980: a real recorded exchange, written by the recorder to its file, holds no Guest session in a header or a body
+it.effect('withholds the ontos-guest-session header and every Guest reference from a recorded exchange file', () =>
+  Effect.gen(function* guestSession() {
+    const directory = temporaryDirectory();
+    const reference = 'ccc:guest-session:0b9f1c2e-5d4a-4e8b-9a37-1f2e3d4c5b6a';
+    const body = JSON.stringify({ guestSessionRef: reference });
+    const recorder = yield* openRecorder(directory, [], new Map([[1, 'own-client']]), () => []);
+    const artifact = yield* recorder.recordRaw(
+      'E1-13.guest',
+      { headers: { 'Ontos-Guest-Session': reference }, host: 'shop-cs.localhost:1', path: '/cart', port: 1 },
+      {
+        body,
+        bytes: new TextEncoder().encode(body),
+        chunks: [],
+        endAtMs: 1,
+        firstByteAtMs: 1,
+        headers: [['ontos-guest-session', reference]],
+        status: 200,
+        statusText: 'OK',
+      },
+      { caller: 'the harness', note: 'a Guest read' },
+    );
+    const text = yield* (yield* FileSystem.FileSystem).readFileString(join(directory, artifact.file));
+    const exchange = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ExchangeSchema))(text);
+    expect(text).not.toContain('0b9f1c2e');
+    expect(exchange.request.headers).toEqual([['Ontos-Guest-Session', '[redacted]']]);
+    expect(exchange.response.headers).toEqual([['ontos-guest-session', '[redacted]']]);
+    expect(exchange.response.bodyExcerpt).toBe('{"guestSessionRef":"[guest-reference]"}');
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 /** One owner call carrying the given authorization. */

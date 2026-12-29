@@ -44,15 +44,15 @@ export const admitsWorkloadKey = (
 ): boolean =>
   record !== undefined &&
   isPlatformKeyOwner(record.referenceId) &&
-  Option.exists(
-    Option.flatMap(Option.fromNullishOr(record.metadata), (metadata) =>
-      Schema.decodeOption(WorkloadCredentialAttestationJson)(metadata),
+  Option.fromNullishOr(record.metadata).pipe(
+    Option.flatMap((metadata) => Schema.decodeOption(WorkloadCredentialAttestationJson)(metadata)),
+    Option.exists(
+      (attestation) =>
+        attestation.principalId === input.principalId &&
+        attestation.tenantId === input.tenantId &&
+        (input.legalEntityId === null || attestation.legalEntityId === input.legalEntityId) &&
+        attestation.compositionRevision === release.compositionRevision &&
+        release.buildMarkers[attestation.appId] !== undefined &&
+        attestation.buildMarker === release.buildMarkers[attestation.appId],
     ),
-    (attestation) =>
-      attestation.principalId === input.principalId &&
-      attestation.tenantId === input.tenantId &&
-      (input.legalEntityId === null || attestation.legalEntityId === input.legalEntityId) &&
-      attestation.compositionRevision === release.compositionRevision &&
-      release.buildMarkers[attestation.appId] !== undefined &&
-      attestation.buildMarker === release.buildMarkers[attestation.appId],
   );

@@ -7,10 +7,14 @@ import {
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { makeGatewayPrincipalVerifierLayer } from '@app/gateway-principal-verifier/server';
 import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-registry-contracts/current-storefront-application';
-import { EXTERNAL_GATEWAY_ASSERTION_VERSION, STOREFRONT_ACCESS_TOKEN_USE } from '@app/shared-contracts';
+import {
+  EXTERNAL_GATEWAY_ASSERTION_VERSION,
+  GATEWAY_ASSERTION_TTL_SECONDS,
+  STOREFRONT_ACCESS_TOKEN_USE,
+} from '@app/shared-contracts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
-import { ConfigProvider, Effect, Layer, Redacted, Schema, Struct } from 'effect';
+import { Clock, ConfigProvider, Effect, Layer, Redacted, Schema, Struct } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
@@ -65,6 +69,7 @@ export const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.
 const decodeAsk = Schema.decodeUnknownSync(
   Schema.Struct({
     audience: Schema.optionalKey(Schema.String),
+    legalEntityScope: Schema.optionalKey(Schema.String),
     subject: Schema.optionalKey(Schema.Struct({ sourceAssertion: Schema.String })),
   }),
 );
@@ -142,9 +147,57 @@ const routeLimitsOf = (deadlineMillis: number, addressAttempts?: number) =>
 interface WireOptions {
   readonly addressAttempts?: number;
   readonly deadlineMillis?: number;
+  /** More deployment configuration of the edge, beside the fixed one (an operator switch of a route). */
+  readonly environment?: Readonly<Record<string, string>>;
+  readonly exchange?: (audience: string, legalEntityScope: string | undefined) => Response | null;
+  /** The storefront application the access token names; a Cart scope needs its Storefront id to be a UUID. */
+  readonly holder?: typeof client;
   /** The Channels the Registry states as published to anyone; it states none by default. */
   readonly publicPublicationChannels?: readonly ('B2B' | 'B2C')[];
 }
+
+export const makeWireSigner = Effect.fnUntraced(function* makeWireSigner(compositionRevision: string) {
+  const { privateKey, publicKey } = yield* Effect.promise(async () => await generateKeyPair('Ed25519'));
+  const jwk = {
+    ...(yield* Effect.promise(async () => await exportJWK(publicKey))),
+    alg: 'EdDSA',
+    kid: 'edge',
+    use: 'sig',
+  };
+  const bearerFor = Effect.fnUntraced(function* bearerFor(holder: typeof client, jti: string) {
+    // The verifier requires the exact TTL even if signing crosses a second boundary.
+    const issuedAt = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+    return yield* Effect.promise(
+      async () =>
+        await new SignJWT({
+          compositionRevision,
+          principal: {
+            authBindingId: '30000000-0000-4000-8000-000000000001',
+            authContextRef: 'storefront-key',
+            authenticationNamespaceId: 'ontos.identity.better-auth.v1',
+            authMethod: 'api_key',
+            legalEntityId: holder.sellingLegalEntityId,
+            principalId: holder.principalId,
+            tenantId: holder.tenantId,
+            trustedStorefrontId: holder.storefrontAppId,
+            trustedStorefrontResourceId: '80000000-0000-4000-8000-000000000001',
+          },
+          targetBuildMarker: ultramodernApiMarker.buildMarker,
+          tokenUse: STOREFRONT_ACCESS_TOKEN_USE,
+          ver: EXTERNAL_GATEWAY_ASSERTION_VERSION,
+        })
+          .setProtectedHeader({ alg: 'EdDSA', kid: 'edge', typ: 'JWT' })
+          .setIssuer(issuer)
+          .setAudience('commerce-storefront-api')
+          .setSubject(holder.principalId)
+          .setIssuedAt(issuedAt)
+          .setExpirationTime(issuedAt + GATEWAY_ASSERTION_TTL_SECONDS)
+          .setJti(jti)
+          .sign(privateKey),
+    );
+  });
+  return { bearerFor, jwk };
+});
 
 /** The real edge runtime over a signing Shell, the portal session read and the owners the test scripts. */
 export const makeWire = Effect.fnUntraced(function* makeWire(
@@ -157,13 +210,7 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
     [storefrontEdgeApp],
     ultramodernApiMarker.buildMarker,
   );
-  const { privateKey, publicKey } = yield* Effect.promise(async () => await generateKeyPair('Ed25519'));
-  const jwk = {
-    ...(yield* Effect.promise(async () => await exportJWK(publicKey))),
-    alg: 'EdDSA',
-    kid: 'edge',
-    use: 'sig',
-  };
+  const { bearerFor, jwk } = yield* makeWireSigner(composition.composition.revision);
   const hostLive = Layer.mergeAll(
     ModuleStateGateLive.pipe(
       Layer.provide(
@@ -187,36 +234,7 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
     ),
     nodeCryptoLayer,
   );
-  const bearerFor = (holder: typeof client, jti: string) =>
-    Effect.promise(
-      async () =>
-        await new SignJWT({
-          compositionRevision: composition.composition.revision,
-          principal: {
-            authBindingId: '30000000-0000-4000-8000-000000000001',
-            authContextRef: 'storefront-key',
-            authenticationNamespaceId: 'ontos.identity.better-auth.v1',
-            authMethod: 'api_key',
-            legalEntityId: holder.sellingLegalEntityId,
-            principalId: holder.principalId,
-            tenantId: holder.tenantId,
-            trustedStorefrontId: holder.storefrontAppId,
-            trustedStorefrontResourceId: '80000000-0000-4000-8000-000000000001',
-          },
-          targetBuildMarker: ultramodernApiMarker.buildMarker,
-          tokenUse: STOREFRONT_ACCESS_TOKEN_USE,
-          ver: EXTERNAL_GATEWAY_ASSERTION_VERSION,
-        })
-          .setProtectedHeader({ alg: 'EdDSA', kid: 'edge', typ: 'JWT' })
-          .setIssuer(issuer)
-          .setAudience('commerce-storefront-api')
-          .setSubject(holder.principalId)
-          .setIssuedAt()
-          .setExpirationTime('5m')
-          .setJti(jti)
-          .sign(privateKey),
-    );
-  const bearer = yield* bearerFor(client, '60000000-0000-4000-8000-000000000001');
+  const bearer = yield* bearerFor(options.holder ?? client, '60000000-0000-4000-8000-000000000001');
 
   const calls: OwnerRequest[] = [];
   const telemetryBodies: string[] = [];
@@ -233,10 +251,13 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
     }
     const body = text === '' ? undefined : decodeJson(text);
     if (pathname.endsWith('/gateway-context')) {
-      // Shell issues every credential, the workload's and the customer's, for the audience asked.
       delegations.push(body ?? null);
       const asked = decodeAsk(body);
       const audience = asked.audience ?? 'unknown';
+      const failure = options.exchange?.(audience, asked.legalEntityScope) ?? null;
+      if (failure !== null) {
+        return failure;
+      }
       // Shell binds a credential to the Tenant of the verified assertion it was asked about, as the real Shell does.
       const tenantId = asked.subject === undefined ? client.tenantId : tenantOfAssertion(asked.subject.sourceAssertion);
       return json(200, {
@@ -278,6 +299,7 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
 
   const runtime = makeRuntime(hostLive);
   const environment = ConfigProvider.fromUnknown({
+    ...options.environment,
     ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: portalBaseUrl,
     ONTOS_SHELL_GATEWAY_BASE_URL: shellBaseUrl,
     ONTOS_STOREFRONT_CURSOR_KEY: Buffer.alloc(32, 9).toString('base64'),

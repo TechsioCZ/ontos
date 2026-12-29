@@ -54,14 +54,15 @@
     "@module-federation/runtime": "npm:@bleedingdev/mf-runtime@2.9.5",
     "@noble/hashes": "2.2.0",
     "drizzle-orm": "1.0.0-rc.5-ab785fc",
-    "effect": "4.2.2"
+    "effect": "4.2.2",
+    "@app/tax-contracts": "workspace:*"
   },
   "devDependencies": {
     "@modern-js/app-tools": "catalog:ultramodern",
     "@modern-js/app-tools-extensions": "catalog:ultramodern",
     "@modern-js/plugin-bff-build-extensions": "catalog:ultramodern",
     "@modern-js/ultramodern-app-tools": "catalog:ultramodern",
-    "@types/node": "^26.4.1",
+    "@types/node": "26.6.12",
     "typescript": "7.1.2",
     "drizzle-kit": "1.0.0-rc.5-ab785fc",
     "rsbuild-plugin-dts": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz"

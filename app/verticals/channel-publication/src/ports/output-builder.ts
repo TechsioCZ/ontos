@@ -134,9 +134,9 @@ export type ReportOmitted = typeof OmittedSchema.Type;
  * the evaluation of this module's own record categories, which is bounded by their number.
  */
 export const BuildReportSchema = Schema.Struct({
-  collisions: Schema.optionalKey(entriesOf(ItemNoteSchema)),
-  ended: Schema.optionalKey(entriesOf(EndedItemSchema)),
-  fieldNotes: Schema.optionalKey(entriesOf(ItemNoteSchema)),
+  collisions: ItemNoteSchema.pipe(entriesOf, Schema.optionalKey),
+  ended: EndedItemSchema.pipe(entriesOf, Schema.optionalKey),
+  fieldNotes: ItemNoteSchema.pipe(entriesOf, Schema.optionalKey),
   ineligible: entriesOf(ItemNoteSchema),
   missing: entriesOf(ItemNoteSchema),
   omitted: Schema.optionalKey(OmittedSchema),
@@ -148,8 +148,8 @@ export const BuildReportSchema = Schema.Struct({
   /** The source this document replaces at the recipient as a whole, so a registration change before issuance is found. */
   registrationScopeKey: Schema.optionalKey(noteText(2000)),
   retention: Schema.optionalKey(RetentionAssessmentSchema),
-  unmatchedRules: Schema.optionalKey(entriesOf(ItemNoteSchema)),
-  withheld: Schema.optionalKey(entriesOf(ItemNoteSchema)),
+  unmatchedRules: ItemNoteSchema.pipe(entriesOf, Schema.optionalKey),
+  withheld: ItemNoteSchema.pipe(entriesOf, Schema.optionalKey),
   withoutLastmod: entriesOf(ItemNoteSchema),
 });
 export type BuildReport = typeof BuildReportSchema.Type;

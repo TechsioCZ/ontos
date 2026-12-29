@@ -73,7 +73,7 @@ export const securityCommandSchemas = [
   }),
   Schema.TaggedStruct('SecurityDeviceUpdate', {
     ...deviceFields,
-    clear: Schema.optionalKey(Schema.Array(ClearableDeviceFieldSchema)),
+    clear: ClearableDeviceFieldSchema.pipe(Schema.Array, Schema.optionalKey),
     deviceId: SecurityDeviceIdSchema,
     deviceType: Schema.optionalKey(SecurityDeviceTypeSchema),
     name: Schema.optionalKey(TextSchema(200)),

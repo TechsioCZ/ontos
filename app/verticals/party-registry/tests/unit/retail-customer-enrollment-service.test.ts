@@ -224,8 +224,10 @@ const makeOwnerStore = (invocationId: string, input: OwnerStoreOptions = {}) =>
             ),
           );
       });
-    const services = yield* Layer.build(
-      scriptedPgClientLayer(Effect.succeed(testSqlConnection(execute))).pipe(Layer.provideMerge(Reactivity.layer)),
+    const services = yield* Effect.succeed(testSqlConnection(execute)).pipe(
+      scriptedPgClientLayer,
+      Layer.provideMerge(Reactivity.layer),
+      Layer.build,
     );
     const database = yield* makeWithDefaults({ relations: partyRelations }).pipe(Effect.provideContext(services));
     return { database, queries };

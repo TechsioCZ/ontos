@@ -7,6 +7,7 @@ import type { PaymentProviderReplayGuarantee } from '../../../shared/domain/evid
 import { PaymentOperationIdSchema } from '../../../shared/domain/payment-identifiers.ts';
 import { paymentUnavailable } from '../../../shared/domain/payment-unavailable.ts';
 import { pspProviderDispatches } from '../../database/schema.ts';
+import { collectionDeadlineMs } from '../../domain/gateway-collection-window.ts';
 import type {
   PaymentProviderReplayEvidenceRequest,
   PaymentProviderReplayEvidenceReader,
@@ -49,12 +50,27 @@ const guaranteeOf = (
   request: PaymentProviderReplayEvidenceRequest,
   nowMs: number,
 ): Option.Option<PaymentProviderReplayGuarantee> => {
-  if (!sameLineage(row, request) || row.requestBody === null || row.requestHeaders === null) {
+  if (
+    !sameLineage(row, request) ||
+    row.requestBody === null ||
+    row.requestHeaders === null ||
+    row.preparedAt === null ||
+    row.replayExpiresAt === null
+  ) {
     return Option.none();
   }
+  const deadline =
+    row.operationKind === 'COLLECT'
+      ? collectionDeadlineMs(
+          row.preparedAt.getTime(),
+          row.replayExpiresAt.getTime(),
+          row.providerFamily,
+          row.requestBody,
+        )
+      : row.replayExpiresAt.getTime();
   return Option.all({
     endpointRef: Option.fromNullOr(row.endpointRef),
-    expiresAt: Option.fromNullOr(row.replayExpiresAt),
+    expiresAt: Option.some(deadline),
     keyHash: Option.fromNullOr(row.idempotencyKeyHash),
     operationId: Schema.decodeUnknownOption(PaymentOperationIdSchema)(row.operationId),
     requestHash: Option.fromNullOr(row.requestHash),
@@ -62,13 +78,13 @@ const guaranteeOf = (
   }).pipe(
     Option.filter(
       ({ expiresAt, keyHash, operationId, startsAt }) =>
-        keyHashMatches(operationId, keyHash) && startsAt.getTime() <= nowMs && nowMs < expiresAt.getTime(),
+        keyHashMatches(operationId, keyHash) && startsAt.getTime() <= nowMs && nowMs < expiresAt,
     ),
     Option.flatMap(({ endpointRef, expiresAt, keyHash, requestHash, startsAt }) =>
       decodeGuarantee({
         binding: request.binding,
         endpointRef,
-        expiresAtEpochMs: expiresAt.getTime(),
+        expiresAtEpochMs: expiresAt,
         legalEntityId: row.legalEntityId,
         materialHash: row.materialHash,
         operationId: row.operationId,

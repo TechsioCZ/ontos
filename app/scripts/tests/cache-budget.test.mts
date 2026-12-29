@@ -41,6 +41,7 @@ const WorkflowSchema = Schema.Struct({
 const ActionSchema = Schema.Struct({ runs: Schema.Struct({ steps: Schema.Array(StepSchema) }) });
 
 interface CacheStep {
+  readonly job: string;
   readonly key: string;
   readonly label: string;
   readonly save: boolean;
@@ -94,11 +95,13 @@ const cacheSteps = Effect.gen(function* readCacheSteps() {
           ([job, { steps }]) => [job, steps ?? []] as const,
         );
     for (const [job, steps] of jobs) {
+      const owner = `${path.basename(source)} ${job}`;
       for (const step of steps.filter(({ uses }) => CACHE_ACTION.test(uses ?? ''))) {
         const raw = [step.with?.['key'], step.with?.['restore-keys']].map((value) => String(value ?? '')).join('\n');
         found.push({
+          job: owner,
           key: resolveKey(raw, steps, installApp),
-          label: `${path.basename(source)} ${job} › ${step.name ?? step.uses ?? ''}`,
+          label: `${owner} › ${step.name ?? step.uses ?? ''}`,
           save: (step.uses ?? '').startsWith('actions/cache/save@'),
           step,
         });
@@ -148,35 +151,44 @@ const SAVE_CLAUSE = /^steps\.[\w-]+\.outputs\.(?:cache-hit != 'true'|key != '')$
  * store and installed nothing, so it has no store to save. A lockfile change misses that workspace (its key holds the
  * lockfile), so the trunk job that installs it saves the store under its exact key.
  */
-const STORE_SAVE = { clause: "steps.restored.outputs.usable != 'true'", label: 'install-app › Save the pnpm store' };
+const STORE_REQUIRED = "steps.restored.outputs.usable != 'true'";
 // The checkout proof provisions a browser in only the tooling shard that collects it. Its cache save must
 // follow exactly the restore's selection, not an extra condition on what that shard happened to build.
-const CHECKOUT_BROWSER_SAVE = {
-  clause: "steps.checkout-browser.outputs.required == 'true'",
-  label:
-    "ultramodern-workspace-gates.yml workspace-gate › Save the checkout proof's pinned Chromium and system-library packages",
-  restore:
-    "ultramodern-workspace-gates.yml workspace-gate › Restore the checkout proof's pinned Chromium and system-library packages",
-};
+const CHECKOUT_REQUIRED = "steps.checkout-browser.outputs.required == 'true'";
 
 const clauses = (step: CacheStep | undefined) => step?.step.if?.split('&&').map((clause) => clause.trim()) ?? [];
+const primaryKeyOf = (id: string) => `\${{ steps.${id}.outputs.cache-primary-key }}`;
 
 it.effect('makes every content-keyed save depend only on its exact entry not being restored', () =>
   Effect.gen(function* saveClauses() {
     const steps = yield* cacheSteps;
     const saves = steps.filter(({ key, save }) => save && allowedFor(key) === undefined);
-    const restore = steps.find(({ label }) => label === CHECKOUT_BROWSER_SAVE.restore);
-    const save = saves.find(({ label }) => label === CHECKOUT_BROWSER_SAVE.label);
-    expect(clauses(restore)).toHaveLength(1);
-    expect(clauses(save).filter((clause) => clauses(restore).includes(clause))).toEqual(clauses(restore));
+    const checkout = steps.filter(({ job }) => job === 'ultramodern-workspace-gates.yml workspace-gate');
+    const restores = checkout.filter(
+      ({ step }) => step.id === 'checkout-chromium-cache' && (step.uses ?? '').startsWith('actions/cache/restore@'),
+    );
+    const writes = checkout.filter(
+      ({ save, step }) => save && step.with?.['key'] === primaryKeyOf('checkout-chromium-cache'),
+    );
+    expect(restores).toHaveLength(1);
+    expect(writes).toHaveLength(1);
+    expect(clauses(restores[0])).toEqual([CHECKOUT_REQUIRED]);
+    expect(
+      clauses(writes[0])
+        .filter((clause) => clause.includes('steps.'))
+        .toSorted(),
+    ).toEqual([CHECKOUT_REQUIRED, "steps.checkout-chromium-cache.outputs.cache-hit != 'true'"]);
+    const store = saves.find(
+      ({ job, step }) => job === 'action.yml install-app' && step.with?.['key'] === primaryKeyOf('restore'),
+    );
     const offenders = saves.flatMap(({ label, step }) =>
       (step.if ?? '')
         .split('&&')
         .map((clause) => clause.trim())
         // Which runs may write (an input, the ref) is policy; what a step produced may only be the exact hit and key.
         .filter((clause) => clause.includes('steps.') && !SAVE_CLAUSE.test(clause))
-        .filter((clause) => !(label.endsWith(STORE_SAVE.label) && clause === STORE_SAVE.clause))
-        .filter((clause) => !(label === CHECKOUT_BROWSER_SAVE.label && clause === CHECKOUT_BROWSER_SAVE.clause))
+        .filter((clause) => !(step === store?.step && clause === STORE_REQUIRED))
+        .filter((clause) => !(step === writes[0]?.step && clause === CHECKOUT_REQUIRED))
         .map((clause) => `${label}: ${clause}`),
     );
     expect(offenders).toEqual([]);

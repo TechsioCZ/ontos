@@ -20,6 +20,7 @@ for (const owner of [CUSTOMER_CONTEXT_VERTICAL_PATH]) {
           `${owner}/src`,
           'packages',
           'verticals/commerce-market-catalog',
+          'verticals/inventory',
           'verticals/party-registry',
           'verticals/privacy',
         ].map((folder) => readPricingSourceTree(root, folder)),

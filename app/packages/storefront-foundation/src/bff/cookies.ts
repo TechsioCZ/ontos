@@ -1,6 +1,6 @@
 import '../d24/server-only.ts';
-import { Duration, Redacted, Result } from 'effect';
-import { Cookies } from 'effect/http';
+import { Duration, Effect, Option, Redacted, Result } from 'effect';
+import { Cookies, HttpServerResponse } from 'effect/http';
 
 import { withOptional } from '../optional-key.ts';
 
@@ -102,3 +102,21 @@ export const readCookies = (header: string | null): ReadonlyMap<string, Redacted
   }
   return once;
 };
+
+/**
+ * A response with one more cookie, serialized where every cookie is; none (the response is not answered) where the cookie
+ * cannot be written.
+ */
+export const withCookie = (
+  response: Response,
+  name: string,
+  value: string,
+  options: Omit<typeof cookieAttributes, 'httpOnly'> & {
+    readonly httpOnly: boolean;
+    readonly maxAge?: Duration.Duration;
+  },
+): Effect.Effect<Option.Option<Response>> =>
+  HttpServerResponse.setCookie(HttpServerResponse.fromWeb(response), name, value, options).pipe(
+    Effect.map((written) => written.pipe(HttpServerResponse.toWeb, Option.some)),
+    Effect.orElseSucceed(() => Option.none<Response>()),
+  );

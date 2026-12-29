@@ -176,7 +176,8 @@ const failure = (response: Response, body: Schema.Json | undefined, path: string
     body,
   );
 };
-const retryRead = <A, E>(
+/** Bound every attempt and the intervening backoff to the same read operation. */
+export const retryRead = <A, E>(
   operation: Operation,
   attempt: Effect.Effect<A, E>,
 ): Effect.Effect<A, E | OperationError> =>

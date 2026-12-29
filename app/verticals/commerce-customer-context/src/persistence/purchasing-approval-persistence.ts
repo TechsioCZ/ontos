@@ -342,7 +342,7 @@ const mapRoutineFailure = (
   routine: ApprovalRoutine,
   failure: ScopedRoutineInvocationError,
 ): PurchasingApprovalRejected => {
-  const constraintFailure = mapRoutineConstraintFailure(Option.getOrUndefined(failure.constraint));
+  const constraintFailure = failure.constraint.pipe(Option.getOrUndefined, mapRoutineConstraintFailure);
   if (constraintFailure !== undefined) {
     return constraintFailure;
   }

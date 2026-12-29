@@ -206,10 +206,6 @@
       "count": 2
     },
     {
-      "file": "verticals/commerce-customer-context/tests/unit/profile-actions-contract.test.ts",
-      "count": 2
-    },
-    {
       "file": "verticals/commerce-customer-context/tests/unit/verifier-routine-order.test.ts",
       "count": 1
     },

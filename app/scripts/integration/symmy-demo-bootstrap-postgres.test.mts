@@ -152,7 +152,7 @@ const seedRoutes = Effect.fn('SymmyDemoBootstrap.seedRoutes')(function* seedRout
       values (${tenantId},${company},${principalId},${routeId},${routeKey},${revision},${revision},
         array['source-template'],${admin.json(plan)},true)`;
   }
-  // The customers route as the bootstrap enrolled it before its organization plan needed the Party name update.
+  // The customers route as the bootstrap enrolled it before the Party name update and the TAX buyer VAT handoff.
   const customers = (yield* buildSymmyDemoCustomerRoutes(principalId, [])).find(
     ({ routeKey }) => routeKey === 'customersBatch',
   );
@@ -164,7 +164,7 @@ const seedRoutes = Effect.fn('SymmyDemoBootstrap.seedRoutes')(function* seedRout
     ...current,
     items: current.items.map((item) => ({
       ...item,
-      effects: item.effects.filter(({ operation }) => operation.entrypointKey !== 'party.registry.update-party'),
+      effects: item.effects.slice(0, 7),
     })),
   };
   yield* admin`insert into symmy_integration.job_routes
@@ -273,6 +273,14 @@ it.live('bootstraps AKROS twice under a prebuilt admin database and preserves na
       expect(customersRoute?.['effects']).toContainEqual({
         effectKey: 'operation-7',
         operation: { entrypointKey: 'party.registry.update-party', moduleId: 'party.registry', schemaVersion: '1' },
+      });
+      expect(customersRoute?.['effects']).toContainEqual({
+        effectKey: 'operation-8',
+        operation: {
+          entrypointKey: 'commerce.tax.import-buyer-vat-status',
+          moduleId: 'commerce.tax',
+          schemaVersion: '1',
+        },
       });
       expect(
         yield* admin`select change, stated_operator_ref as "operator" from symmy_integration.route_enrollment_records

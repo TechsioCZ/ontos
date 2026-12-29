@@ -73,38 +73,45 @@ export const partyBulkItemsForTransaction = (
   entrypointKey: string,
   decisions: ReadonlyMap<string, PreparedPartySourceDecisions>,
 ): Effect.Effect<RunPartyBulkItems, never, PartyItemSavepoints> =>
-  Effect.map(Effect.service(PartyItemSavepoints), (savepoints): RunPartyBulkItems =>
-    Effect.fn('PartyBulkItems.run')(function* runItems<
-      Payload,
-      RefusalSchema extends Schema.Constraint,
-      Value,
-      Failure,
-      Requirements,
-    >(
-      input: PartyBulkItemsInput<Payload, RefusalSchema>,
-      attempt: (item: PartyBulkItemInput<Payload>) => Effect.Effect<Value, Failure, Requirements>,
-    ) {
-      const ended = yield* savepoints
-        .attemptEach(input.items, ({ itemKey, payload }) =>
-          attempt({
-            actionInvocationId: partyBulkItemInvocationId(input.actionInvocationId, itemKey),
-            itemKey,
-            payload,
-          }).pipe(
-            withPreparedPartySourceDecisions(decisions.get(itemKey) ?? new Map()),
-            withPartyBulkItem({ entrypointKey, itemKey }),
-          ),
-        )
-        .pipe(holdingTenantIdentityWrites(transaction, scope.tenantId));
-      const answers = yield* Effect.forEach(
-        EffectArray.zip(input.items, ended),
-        ([{ itemKey }, end]) => answerItem(itemKey, end, input.refusals),
-        { concurrency: 1 },
-      );
-      const [first] = ended;
-      if (first !== undefined && Result.isFailure(first) && answers.every(({ outcome }) => outcome === 'UNAVAILABLE')) {
-        return yield* Effect.fail(first.failure);
-      }
-      return answers;
-    }),
+  PartyItemSavepoints.pipe(
+    Effect.service,
+    Effect.map((savepoints): RunPartyBulkItems =>
+      Effect.fn('PartyBulkItems.run')(function* runItems<
+        Payload,
+        RefusalSchema extends Schema.Constraint,
+        Value,
+        Failure,
+        Requirements,
+      >(
+        input: PartyBulkItemsInput<Payload, RefusalSchema>,
+        attempt: (item: PartyBulkItemInput<Payload>) => Effect.Effect<Value, Failure, Requirements>,
+      ) {
+        const ended = yield* savepoints
+          .attemptEach(input.items, ({ itemKey, payload }) =>
+            attempt({
+              actionInvocationId: partyBulkItemInvocationId(input.actionInvocationId, itemKey),
+              itemKey,
+              payload,
+            }).pipe(
+              withPreparedPartySourceDecisions(decisions.get(itemKey) ?? new Map()),
+              withPartyBulkItem({ entrypointKey, itemKey }),
+            ),
+          )
+          .pipe(holdingTenantIdentityWrites(transaction, scope.tenantId));
+        const answers = yield* Effect.forEach(
+          EffectArray.zip(input.items, ended),
+          ([{ itemKey }, end]) => answerItem(itemKey, end, input.refusals),
+          { concurrency: 1 },
+        );
+        const [first] = ended;
+        if (
+          first !== undefined &&
+          Result.isFailure(first) &&
+          answers.every(({ outcome }) => outcome === 'UNAVAILABLE')
+        ) {
+          return yield* Effect.fail(first.failure);
+        }
+        return answers;
+      }),
+    ),
   );

@@ -178,7 +178,7 @@ const failFastProcess = Effect.gen(function* failFastProcessEffect() {
   expect(payload).toContain('"name":"worker.job"');
   expect(payload).toContain('outbox-poll');
   expect(payload).not.toMatch(/fixture loop defect|synthetic-key/u);
-  expect(errors).toContain('Defect');
+  expect(errors).toMatch(/^Outbox Worker host failed: .*Defect/mu);
   expect(errors).not.toMatch(/fixture loop defect/u);
 });
 

@@ -132,6 +132,7 @@ export const PortalEnrollmentApi = HttpApi.make('PortalEnrollmentApi').add(
           PortalEnrollmentNotFoundProblemSchema,
           PortalEnrollmentUnavailableProblemSchema,
         ],
+        headers: Schema.Struct({ cookie: Schema.optionalKey(Schema.String) }),
         params: Schema.Struct({ attemptId }),
         success: PortalEnrollmentAttemptViewSchema,
       }),

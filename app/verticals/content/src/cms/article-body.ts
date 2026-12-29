@@ -75,11 +75,9 @@ const readInline = (node: JSONContent): Spans =>
       return [Option.getOrThrow(referenceOf(part.attrs?.['span']))];
     }
     const text = part.text ?? '';
-    const url = externalUrl(
-      Option.getOrNull(
-        Schema.decodeUnknownOption(Schema.String)(part.marks?.find((mark) => mark.type === 'link')?.attrs?.['href']),
-      ),
-    );
+    const url = Schema.decodeUnknownOption(Schema.String)(
+      part.marks?.find((mark) => mark.type === 'link')?.attrs?.['href'],
+    ).pipe(Option.getOrNull, externalUrl);
     if (url !== null && text.trim() !== '') {
       const before = text.slice(0, text.length - text.trimStart().length);
       const after = text.slice(text.trimEnd().length);

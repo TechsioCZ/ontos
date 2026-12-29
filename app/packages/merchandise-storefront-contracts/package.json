@@ -28,7 +28,7 @@
     "effect": "4.2.2"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6"
+    "@types/node": "26.6.12"
   },
   "ontosContractOwner": {
     "appId": "merchandise",

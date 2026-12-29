@@ -15,6 +15,8 @@ import { clientRuntime } from "@/ontos/client-runtime";
 import { profileActionFeedback } from "./action-feedback";
 import type { ProfileFeedbackState } from "./action-feedback";
 
+const nonBlankPattern = String.raw`.*\S.*`;
+
 const updateProfile = (fields: FormData, profile: CustomerProfile) =>
   Schema.decodeUnknownEffect(CustomerProfileUpdateSchema)({
     contactEmail: profile.contactEmail,
@@ -138,7 +140,7 @@ export const CustomerProfileForm = ({
         onBlur={(event) => validate(event.currentTarget)}
         onChange={(event) => onDraftChange?.("displayName", event.currentTarget.value)}
         onInvalid={(event) => validate(event.currentTarget)}
-        pattern={String.raw`.*\S.*`}
+        pattern={nonBlankPattern}
         required
         size="md"
         validateStatus={invalid.includes("displayName") ? "error" : "default"}

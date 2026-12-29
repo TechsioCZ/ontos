@@ -232,59 +232,96 @@ const executable = (directory: string, name: string, content: string) => {
   chmodSync(file, 0o755);
 };
 
-it.effect('installs Chromium only after its dependencies succeed and propagates apt failure', () =>
-  Effect.gen(function* chromiumDiagnostics() {
+it.effect('proves the pinned Chromium on the runner itself, without the apt mirror, and fails closed', () =>
+  Effect.gen(function* chromiumSetup() {
     const inherited = yield* childEnvironment;
-    const directory = mkdtempSync(path.join(tmpdir(), 'chromium-diagnostics-'));
-    const home = path.join(directory, 'home');
-    const cache = path.join(home, '.cache/playwright-apt-debs');
-    mkdirSync(cache, { recursive: true });
-    writeFileSync(path.join(cache, 'libcache_1.0_amd64.deb'), 'fixture');
-    executable(directory, 'sudo', 'exit 0');
-    executable(directory, 'find', `if [[ "$1" == /var/cache/apt/archives ]]; then exit 0; fi; exec /usr/bin/find "$@"`);
-    executable(directory, 'dpkg-deb', `printf 'libcache:amd64\\t1.0\\n'`);
-    executable(
-      directory,
-      'dpkg-query',
-      `printf 'existing:amd64\\t1.0\\n'
-      if [[ -e "$RUNNER_TEMP/installed" ]]; then printf 'libcache:amd64\\t1.0\\nlibnetwork:amd64\\t2.0\\n'; fi`,
-    );
+    const directory = mkdtempSync(path.join(tmpdir(), 'chromium-setup-'));
+    // The setup's own probe runs in real Node and resolves the module from the package directory, as pnpm exec does.
+    for (const [location, name] of [
+      ['shell', '@playwright/test'],
+      ['root', 'playwright-core'],
+    ] as const) {
+      const probe = `import { appendFileSync } from 'node:fs';
+      const record = (event) => appendFileSync(process.env.RUNNER_TEMP + '/events', event + '\\n');
+      export const chromium = { launch: async () => {
+        if (process.env.MISSING_LIBRARY) throw new Error(process.env.MISSING_LIBRARY + ': cannot open shared object file');
+        record('launch ${name}');
+        return {
+          close: async () => record('close'),
+          newPage: async () => ({ screenshot: async () => { record('paint'); return Buffer.from('png'); }, setContent: async () => {} }),
+          version: () => 'fixture',
+        };
+      } };`;
+      const module = path.join(directory, location, 'node_modules', name);
+      mkdirSync(module, { recursive: true });
+      writeFileSync(path.join(module, 'package.json'), '{"exports":"./index.mjs","type":"module"}');
+      writeFileSync(path.join(module, 'index.mjs'), probe);
+    }
+    for (const command of ['sudo', 'apt-get']) {
+      executable(directory, command, `echo mirror >> "$RUNNER_TEMP/events"; exit 97`);
+    }
+    executable(directory, 'fc-list', `if [[ "$1" != "\${MISSING_FONT:-none}" ]]; then echo font; fi`);
     executable(
       directory,
       'mise',
-      `printf '%s\\n' "$@" >> "$RUNNER_TEMP/commands"
-      if [[ "\${@: -2:1}" == install-deps ]]; then
-        echo 'Get:1 https://archive.ubuntu.com/ubuntu noble/main amd64 libnetwork amd64 2.0 [12 kB]'
-        touch "$RUNNER_TEMP/installed"
-        exit "\${APT_STATUS:-0}"
-      fi`,
+      `[[ "$1 $2 $3" == 'exec -- pnpm' ]]
+      shift 3
+      if [[ "$1" == --filter ]]; then
+        [[ "$2" == @app/shell-super-app ]]
+        cd "$RUNNER_TEMP/shell"
+        shift 2
+      else
+        cd "$RUNNER_TEMP/root"
+      fi
+      [[ "$1" == exec ]]
+      shift
+      if [[ "$1" == node ]]; then exec "$@"; fi
+      if [[ "$*" == *deps* ]]; then exec apt-get update; fi
+      echo "\${PWD##*/}: $*" >> "$RUNNER_TEMP/events"
+      exit "\${DOWNLOAD_STATUS:-0}"`,
     );
+    const shell = ['@playwright/test', '--filter', '@app/shell-super-app'];
+    const setup = (faults: Record<string, string> = {}, args = shell) => {
+      writeFileSync(path.join(directory, 'events'), '');
+      const result = spawnSync('/bin/bash', ['scripts/ci/install-chromium-with-diagnostics.sh', ...args], {
+        cwd: app,
+        encoding: 'utf-8',
+        env: {
+          ...inherited,
+          ...faults,
+          PATH: `${directory}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+          RUNNER_TEMP: directory,
+        },
+      });
+      const steps = readFileSync(path.join(directory, 'events'), 'utf-8').trim().split('\n');
+      return { output: result.stdout + result.stderr, status: result.status, steps };
+    };
+    const download = 'shell: playwright install chromium';
     try {
-      const env = {
-        ...inherited,
-        CHROMIUM_CACHED: 'false',
-        HOME: home,
-        PATH: `${directory}:/usr/bin:/bin`,
-        RUNNER_TEMP: directory,
-      };
-      const result = spawnSync('/bin/bash', ['scripts/ci/install-chromium-with-diagnostics.sh'], {
-        cwd: app,
-        encoding: 'utf-8',
-        env,
-      });
-      expect(result.status, result.stderr).toBe(0);
-      const calls = () => readFileSync(path.join(directory, 'commands'), 'utf-8').trim().split('\n');
-      const playwright = ['exec', '--', 'pnpm', '--filter', '@app/shell-super-app', 'exec', 'playwright'];
-      const dependencies = [...playwright, 'install-deps', 'chromium'];
-      expect(calls()).toEqual([...dependencies, ...playwright, 'install', 'chromium']);
-      writeFileSync(path.join(directory, 'commands'), '');
-      const failure = spawnSync('/bin/bash', ['scripts/ci/install-chromium-with-diagnostics.sh'], {
-        cwd: app,
-        encoding: 'utf-8',
-        env: { ...env, APT_STATUS: '23' },
-      });
-      expect(failure.status, failure.stderr).toBe(23);
-      expect(calls()).toEqual(dependencies);
+      const ready = setup();
+      expect(ready.status, ready.output).toBe(0);
+      expect(ready.steps).toEqual([download, 'launch @playwright/test', 'paint', 'close']);
+
+      const n1 = setup({}, ['playwright-core']);
+      expect(n1.status, n1.output).toBe(0);
+      expect(n1.steps).toEqual(['root: playwright-core install chromium', 'launch playwright-core', 'paint', 'close']);
+
+      const failedDownload = setup({ DOWNLOAD_STATUS: '23' });
+      expect(failedDownload.status, failedDownload.output).toBe(23);
+      expect(failedDownload.steps).toEqual([download]);
+
+      // A runner image that lost a font or a library must stop the job here and name what is missing.
+      for (const [fault, missing] of [
+        ['MISSING_FONT', ':lang=cs'],
+        ['MISSING_FONT', ':lang=sk'],
+        ['MISSING_FONT', ':charset=1f600'],
+        ['MISSING_LIBRARY', 'libnss3.so'],
+      ] as const) {
+        const broken = setup({ [fault]: missing });
+        expect(broken.status, broken.output).toBe(1);
+        expect(broken.output).toContain(missing);
+        expect(broken.steps).toEqual([download]);
+      }
     } finally {
       rmSync(directory, { force: true, recursive: true });
     }

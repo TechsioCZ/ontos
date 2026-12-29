@@ -87,8 +87,9 @@ export const V1RecordsSchema = Schema.Struct({
       market: Schema.optionalKey(Schema.Struct({ ...OrderMarketSchema.fields, currency })),
     }),
   ),
-  paymentOrder: Schema.optionalKey(
-    Schema.OptionFromNullOr(Schema.Struct({ ...StorefrontPaymentOrderSchema.fields, currency })),
+  paymentOrder: Schema.Struct({ ...StorefrontPaymentOrderSchema.fields, currency }).pipe(
+    Schema.OptionFromNullOr,
+    Schema.optionalKey,
   ),
   products: Schema.Array(
     Schema.Struct({ ...fields.products.value.fields, searchMatch: Schema.optionalKey(searchMatch) }),

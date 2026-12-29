@@ -1,14 +1,14 @@
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '@app/commerce-customer-context/portal-auth/contracts';
+import { AuthenticationNamespaceRegistry } from '@app/core-runtime/auth/external-identity-admission';
 import { AuthenticationNamespaceIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Context, Effect, Layer, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
   delegationNamespaceRegistryEffect,
-  delegationNamespaceRegistryOf,
-  privacyDispatchOriginatorNamespaces,
+  loadDelegationCaller,
 } from '../../api/auth/gateway-delegation-namespaces.ts';
 import { makeInstalledModuleCatalogLayer } from '../../api/modules/installed-module-catalog.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
@@ -57,6 +57,7 @@ it.effect('registers the staff namespace for a mint only when its own key is a b
   Effect.gen(function* ownKeyOnly() {
     const snapshot = yield* compositionWithPrivacy;
     const [privacy] = snapshot.composition.modules;
+    const catalog = makeInstalledModuleCatalogLayer(Effect.succeed(snapshot));
     const environment = Layer.merge(
       enrolledModuleCredentials([
         {
@@ -68,12 +69,27 @@ it.effect('registers the staff namespace for a mint only when its own key is a b
           },
         },
       ]),
-      makeInstalledModuleCatalogLayer(Effect.succeed(snapshot)),
+      catalog,
     );
-    const own = yield* delegationNamespaceRegistryOf('privacy-module-key').pipe(Effect.provide(environment));
-    expect(Option.isSome(yield* own.lookup(STAFF_AUTHENTICATION_NAMESPACE_ID))).toBe(true);
-    const other = yield* delegationNamespaceRegistryOf('integration-key').pipe(Effect.provide(environment));
-    expect(Option.isNone(yield* other.lookup(STAFF_AUTHENTICATION_NAMESPACE_ID))).toBe(true);
+    const readCaller = loadDelegationCaller('privacy-module-key', 'caller');
+    const { binding, namespaceContext: own } = yield* readCaller.pipe(Effect.provide(environment));
+    expect(binding.sourceAppId).toBe('privacy');
+    expect(
+      Option.getOrThrow(
+        yield* Context.get(own, AuthenticationNamespaceRegistry).lookup(STAFF_AUTHENTICATION_NAMESPACE_ID),
+      ).allowedAudiences,
+    ).toEqual([binding.sourceAppId]);
+    const other = yield* loadDelegationCaller('integration-key', 'caller').pipe(
+      Effect.provide(environment),
+      Effect.flip,
+    );
+    expect(other).toMatchObject({ code: 'forbidden', reason: 'module_credential_unbound' });
+    // The next mint must see withdrawal even with the same verified key and the same installed release.
+    const withdrawn = yield* readCaller.pipe(
+      Effect.provide(Layer.merge(enrolledModuleCredentials([]), catalog)),
+      Effect.flip,
+    );
+    expect(withdrawn).toMatchObject({ code: 'forbidden', reason: 'module_credential_unbound' });
   }),
 );
 
@@ -83,29 +99,36 @@ it.effect('keeps Privacy originator revalidation separate from the Symmy mint au
       makeModuleContractFixture({ appId: 'symmy-integration', moduleId: 'integration.symmy' }),
     ]);
     const [symmy] = snapshot.composition.modules;
-    const mint = yield* delegationNamespaceRegistryOf('symmy-key').pipe(
-      Effect.provide(
-        Layer.merge(
-          enrolledModuleCredentials([
-            {
-              appId: 'symmy-integration',
-              providerKeyId: 'symmy-key',
-              release: {
-                buildMarker: symmy?.deployment.buildMarker ?? '',
-                compositionRevision: snapshot.composition.revision,
-              },
-            },
-          ]),
-          makeInstalledModuleCatalogLayer(Effect.succeed(snapshot)),
-        ),
-      ),
+    const environment = Layer.merge(
+      enrolledModuleCredentials([
+        {
+          appId: 'symmy-integration',
+          providerKeyId: 'symmy-key',
+          release: {
+            buildMarker: symmy?.deployment.buildMarker ?? '',
+            compositionRevision: snapshot.composition.revision,
+          },
+        },
+      ]),
+      makeInstalledModuleCatalogLayer(Effect.succeed(snapshot)),
     );
-    const originator = yield* privacyDispatchOriginatorNamespaces;
-    expect(Option.getOrThrow(yield* originator.lookup(STAFF_AUTHENTICATION_NAMESPACE_ID)).allowedAudiences).toEqual([
-      'privacy',
-    ]);
-    expect(Option.getOrThrow(yield* mint.lookup(STAFF_AUTHENTICATION_NAMESPACE_ID)).allowedAudiences).toEqual([
-      'symmy-integration',
-    ]);
+    const { namespaceContext: mint } = yield* loadDelegationCaller('symmy-key', 'caller').pipe(
+      Effect.provide(environment),
+    );
+    const { binding, namespaceContext: originator } = yield* loadDelegationCaller(
+      'symmy-key',
+      'privacy-originator',
+    ).pipe(Effect.provide(environment));
+    expect(binding.sourceAppId).toBe('symmy-integration');
+    expect(
+      Option.getOrThrow(
+        yield* Context.get(originator, AuthenticationNamespaceRegistry).lookup(STAFF_AUTHENTICATION_NAMESPACE_ID),
+      ).allowedAudiences,
+    ).toEqual(['privacy']);
+    expect(
+      Option.getOrThrow(
+        yield* Context.get(mint, AuthenticationNamespaceRegistry).lookup(STAFF_AUTHENTICATION_NAMESPACE_ID),
+      ).allowedAudiences,
+    ).toEqual(['symmy-integration']);
   }),
 );

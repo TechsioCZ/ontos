@@ -16,7 +16,7 @@ import {
   selectPurchaseCurrency,
 } from '../../shared/domain/purchase-currency-resolution.ts';
 import { composeCurrentPurchaseCurrencyPolicy } from '../../src/integrations/purchase-currency-policy.ts';
-import { restrictionsAdmitMarket } from '../../src/api/customer-purchasing-context.read.ts';
+import { restrictionsAdmitMarket } from '../../src/services/market-subject-restrictions.service.ts';
 import { resolveCustomerPriceGroup } from '../../src/api/customer-price-group-resolution.read.ts';
 import { DurableCustomerProfileReadSchema } from '../../shared/apis/customer-profile-read.ts';
 import { PortalAccessSubjectsResponseSchema } from '../../shared/apis/portal-access-subjects.ts';
@@ -443,6 +443,25 @@ describe('storefront purchasing context (ADR-0036)', () => {
       expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
       expect((yield* verify(rights('SUSPENDED'), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
     }).pipe(Effect.provide(configured)),
+  );
+
+  it.effect(
+    'never verifies a context whose Pricing support was not validated, for Pricing or anyone who prices (#2002)',
+    () =>
+      Effect.gen(function* refusesUnvalidatedSupport() {
+        for (const audience of ['RETAIL', 'GUEST'] as const) {
+          const extra = audience === 'RETAIL' ? { profileId } : {};
+          const validated = yield* issue(audience, extra);
+          expect((yield* verify(rights(), scope(), validated.request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+          const unvalidated = yield* issue(audience, { ...extra, supportUnvalidated: '1' });
+          expect((yield* verify(rights(), scope(), unvalidated.request)).outcome).not.toBe('PURCHASE_CONTEXT_VERIFIED');
+          expect(
+            yield* storefrontPurchasingContextAuthority(rights(), scope()).resolve({
+              contextRef: unvalidated.contextRef,
+            }),
+          ).toEqual(Option.none());
+        }
+      }).pipe(Effect.provide(configured)),
   );
 
   it.effect("states a signed-in customer's Party and revisions from the Current profile record", () =>

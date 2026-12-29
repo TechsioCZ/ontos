@@ -72,9 +72,9 @@ export const OccupancyCalendar = ({
   const next = DateTime.add(start, { months: 1 });
   const days = Array.from(
     { length: Math.round((DateTime.toEpochMillis(next) - DateTime.toEpochMillis(start)) / 86_400_000) },
-    (_, index) => DateTime.formatIsoDate(DateTime.add(start, { days: index })),
+    (_, index) => start.pipe(DateTime.add({ days: index }), DateTime.formatIsoDate),
   );
-  const shift = (months: number) => onMonthChange(DateTime.formatIsoDate(DateTime.add(start, { months })));
+  const shift = (months: number) => start.pipe(DateTime.add({ months }), DateTime.formatIsoDate, onMonthChange);
   return (
     <div className="min-w-0">
       <SectionCard

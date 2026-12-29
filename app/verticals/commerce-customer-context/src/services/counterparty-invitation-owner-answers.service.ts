@@ -10,6 +10,7 @@ import type {
 } from '@app/counterparty-invitation-contracts/counterparty-invitation-release';
 import { OperationContextUnavailable, ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { readVerifiedGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { Cause, DateTime, Effect, Exit, Option, Redacted, Schema } from 'effect';
 
 import { CounterpartyInvitationProofSealer } from '../../shared/domain/invitation-proof-sealer.ts';
@@ -146,20 +147,18 @@ const ownerScopeOf = (input: CounterpartyInvitationAssessmentRequest, owner: Cou
   tenantId: owner.tenantId,
 });
 
-const messageFacts = (services: CounterpartyInvitationReadServices) =>
+type InvitationFacts = Pick<CounterpartyInvitationReadServices, 'facts' | 'operation' | 'owner'>;
+
+const messageFacts = (services: InvitationFacts) =>
   Option.match(services.facts, { onNone: () => Effect.fail(unavailable()), onSome: Effect.succeed });
 
 const originalAddress = Effect.fn('CounterpartyInvitationOwnerAnswers.originalAddress')(function* address(
-  services: CounterpartyInvitationReadServices,
   input: CounterpartyInvitationAssessmentRequest,
-  binding: {
-    readonly deliveryMethod: 'VERIFIED_CONTACT_POINT' | 'APPROVED_RECIPIENT_DISCOVERY';
-    readonly deliveryReference: string;
-  },
+  services: Deliverable,
 ) {
   const facts = yield* messageFacts(services);
   // exactly the two delivery fields: a sealed binding carries more than the supplier may be told
-  const { deliveryMethod, deliveryReference } = binding;
+  const { deliveryMethod, deliveryReference } = services;
   const resolved = yield* contained(() =>
     facts.originalAddress({
       ...ownerScopeOf(input, services.owner),
@@ -169,13 +168,13 @@ const originalAddress = Effect.fn('CounterpartyInvitationOwnerAnswers.originalAd
     }),
   );
   if (Option.isSome(resolved)) {
-    yield* releasedText(Redacted.value(resolved.value));
+    yield* resolved.value.pipe(Redacted.value, releasedText);
   }
   return resolved;
 });
 
 const approvedCompanyName = Effect.fn('CounterpartyInvitationOwnerAnswers.approvedCompanyName')(function* name(
-  services: CounterpartyInvitationReadServices,
+  services: InvitationFacts,
   input: CounterpartyInvitationAssessmentRequest,
 ) {
   const facts = yield* messageFacts(services);
@@ -184,15 +183,11 @@ const approvedCompanyName = Effect.fn('CounterpartyInvitationOwnerAnswers.approv
 });
 
 const contactTied = Effect.fn('CounterpartyInvitationOwnerAnswers.contactTied')(function* tied(
-  services: CounterpartyInvitationReadServices,
   input: CounterpartyInvitationAssessmentRequest,
-  binding: {
-    readonly deliveryMethod: 'VERIFIED_CONTACT_POINT' | 'APPROVED_RECIPIENT_DISCOVERY';
-    readonly deliveryReference: string;
-  },
+  services: Deliverable,
 ) {
   const facts = yield* messageFacts(services);
-  const { deliveryMethod, deliveryReference } = binding;
+  const { deliveryMethod, deliveryReference } = services;
   return yield* contained(() =>
     facts.contactTied({
       ...ownerScopeOf(input, services.owner),
@@ -204,48 +199,104 @@ const contactTied = Effect.fn('CounterpartyInvitationOwnerAnswers.contactTied')(
 });
 
 const claimLinkConfigured = Effect.fn('CounterpartyInvitationOwnerAnswers.claimLinkConfigured')(function* configured(
-  services: CounterpartyInvitationReadServices,
+  services: InvitationFacts,
   input: CounterpartyInvitationAssessmentRequest,
 ) {
   const facts = yield* messageFacts(services);
   return yield* contained(() => facts.claimLinkConfigured(ownerScopeOf(input, services.owner)));
 });
 
+/**
+ * Whether the release asks for another intent, proof or issuing operation than the one the Shell traced the asking
+ * handoff delivery to (#2380). A Shell that signs no trace states nothing: the release is then judged as before, so
+ * neither deployment waits for the other. The attempt is Communications' own number of that intent; no owner record
+ * holds it before the release, so it is only echoed.
+ */
+const asksForAnotherHandoff = (input: CounterpartyInvitationReleaseRequest, operation: OperationalScope) => {
+  const handoff = readVerifiedGatewayWorkload(operation)?.invitationHandoff;
+  return (
+    handoff !== undefined &&
+    (handoff.intentId !== input.binding.intentId ||
+      handoff.issueActionInvocationId !== input.issueActionInvocationId ||
+      handoff.proofReference !== input.proofReference)
+  );
+};
+
+/** Only the delivery coordinates and deployment facts survive commit, never a proof or a transaction-bound service. */
+export const loadCounterpartyInvitation = Effect.fn('CounterpartyInvitationOwnerAnswers.load')(function* load(
+  input: CounterpartyInvitationAssessmentRequest,
+  services: CounterpartyInvitationReadServices,
+) {
+  if (input.contactProofReference !== input.proofReference) {
+    return refused('BINDING_MISMATCH');
+  }
+  const decision = yield* contained(() => services.decide(subjectOf(input)));
+  if (decision.kind !== 'RELEASABLE') {
+    return decision;
+  }
+  const { deliveryMethod, deliveryReference, expiresAt } = decision.sealBinding;
+  return {
+    contactRule: decision.contactRule,
+    deliveryMethod,
+    deliveryReference,
+    expiresAt,
+    facts: services.facts,
+    kind: 'RELEASABLE' as const,
+    operation: services.operation,
+    owner: services.owner,
+  };
+});
+
+export const loadCounterpartyInvitationRelease = (
+  input: CounterpartyInvitationReleaseRequest,
+  services: CounterpartyInvitationReadServices,
+) =>
+  asksForAnotherHandoff(input, services.operation)
+    ? Effect.succeed(refused('BINDING_MISMATCH'))
+    : loadCounterpartyInvitation(input, services);
+
+export type LoadedCounterpartyInvitation = Effect.Success<ReturnType<typeof loadCounterpartyInvitation>>;
+type Deliverable = Extract<LoadedCounterpartyInvitation, { kind: 'RELEASABLE' }>;
+
+/** Party Registry answers after the owner transaction closes. Staff invitations retain the Party-read rule. */
+const currentContact = Effect.fn('CounterpartyInvitationOwnerAnswers.currentContact')(function* currentContact(
+  input: CounterpartyInvitationAssessmentRequest,
+  loaded: Deliverable,
+) {
+  const address = yield* originalAddress(input, loaded);
+  if (Option.isNone(address)) {
+    return refused('CONTACT_NOT_CURRENT');
+  }
+  if (loaded.contactRule === 'COMPANY_TIE' && !(yield* contactTied(input, loaded))) {
+    return refused('CONTACT_NOT_TIED');
+  }
+  return { endpoint: address.value, kind: 'CURRENT' as const };
+});
+
 /** The safe assessment: the same judgement as the release, which opens nothing. */
 export const counterpartyInvitationAssessmentAnswer = Effect.fn('CounterpartyInvitationOwnerAnswers.assessment')(
   function* assessment(
     input: CounterpartyInvitationAssessmentRequest,
-    services: CounterpartyInvitationReadServices,
+    loaded: LoadedCounterpartyInvitation,
   ): Effect.fn.Return<CounterpartyInvitationAssessmentResponse, ReadHandlerUnavailable> {
-    if (input.contactProofReference !== input.proofReference) {
-      return refused('BINDING_MISMATCH');
+    if (loaded.kind !== 'RELEASABLE') {
+      return loaded;
     }
-    const decision = yield* contained(() => services.decide(subjectOf(input)));
-    if (decision.kind === 'UNCONFIRMED') {
-      return { kind: 'UNCONFIRMED' };
-    }
-    if (decision.kind === 'REFUSED') {
-      return refused(decision.reason);
-    }
-    const address = yield* originalAddress(services, input, decision.sealBinding);
-    if (Option.isNone(address)) {
-      return refused('CONTACT_NOT_CURRENT');
-    }
-    // only a contact the company rule admitted is held to the tie again; a staff inviter's keeps the Party-read rule
-    if (decision.contactRule === 'COMPANY_TIE' && !(yield* contactTied(services, input, decision.sealBinding))) {
-      return refused('CONTACT_NOT_TIED');
+    const contact = yield* currentContact(input, loaded);
+    if (contact.kind === 'REFUSED') {
+      return contact;
     }
     const [company, linkConfigured] = yield* Effect.all(
-      [approvedCompanyName(services, input), claimLinkConfigured(services, input)],
+      [approvedCompanyName(loaded, input), claimLinkConfigured(loaded, input)],
       { concurrency: 1 },
     );
-    const expiresAt = yield* Option.match(DateTime.make(decision.sealBinding.expiresAt), {
+    const expiresAt = yield* Option.match(DateTime.make(loaded.expiresAt), {
       onNone: () => Effect.fail(unavailable()),
-      onSome: (instant) => Effect.succeed(DateTime.toUtc(instant)),
+      onSome: (instant) => instant.pipe(DateTime.toUtc, Effect.succeed),
     });
     return {
       claimLinkTemplate: linkConfigured ? ('CONFIGURED' as const) : ('MISSING' as const),
-      endpointMask: maskedAddressOf(address.value),
+      endpointMask: maskedAddressOf(contact.endpoint),
       expiresAt,
       invitationId: input.invitationId,
       invitingCompanyName: Option.match(company, {
@@ -258,55 +309,73 @@ export const counterpartyInvitationAssessmentAnswer = Effect.fn('CounterpartyInv
   },
 );
 
-/** The protected release of one attempt. Anything missing for a complete message releases nothing. */
+type ReleaseStep = (
+  services: Pick<CounterpartyInvitationReadServices, 'release' | 'recordRecipient'>,
+) => Effect.Effect<CounterpartyInvitationReleaseResponse, ReadHandlerUnavailable>;
+
+const releaseCurrent = Effect.fn('CounterpartyInvitationOwnerAnswers.releaseCurrent')(function* releaseCurrent(
+  input: CounterpartyInvitationReleaseRequest,
+  loaded: Deliverable,
+  endpoint: Redacted.Redacted,
+  invitingCompanyName: string,
+  services: Parameters<ReleaseStep>[0],
+): Effect.fn.Return<CounterpartyInvitationReleaseResponse, ReadHandlerUnavailable> {
+  const released = yield* contained(() => services.release(subjectOf(input)));
+  if (released.kind !== 'RELEASED') {
+    return released;
+  }
+  if (
+    released.contactRule !== loaded.contactRule ||
+    released.deliveryMethod !== loaded.deliveryMethod ||
+    released.deliveryReference !== loaded.deliveryReference
+  ) {
+    return refused('BINDING_MISMATCH');
+  }
+  const recorded = yield* contained(() => services.recordRecipient(subjectOf(input), released.proof, endpoint));
+  if (recorded !== 'RECORDED' && recorded !== 'REPLAYED') {
+    return yield* unavailable();
+  }
+  const facts = yield* messageFacts(loaded);
+  const claimLink = yield* contained(() =>
+    facts.claimLink({
+      ...ownerScopeOf(input, loaded.owner),
+      invitationId: input.invitationId,
+      proof: released.proof,
+      proofReference: input.proofReference,
+    }),
+  );
+  yield* claimLink.pipe(Redacted.value, releasedText);
+  return {
+    binding: input.binding,
+    claimLink,
+    endpoint,
+    invitationId: input.invitationId,
+    invitingCompanyName,
+    kind: 'RELEASED',
+    proofReference: input.proofReference,
+  };
+});
+
+/** Authorize again after Party Registry answers. Opening, binding the recipient and composing the link are atomic. */
 export const counterpartyInvitationReleaseAnswer = Effect.fn('CounterpartyInvitationOwnerAnswers.release')(
-  function* release(
+  function* release<Failure, Requirements>(
     input: CounterpartyInvitationReleaseRequest,
-    services: CounterpartyInvitationReadServices,
-  ): Effect.fn.Return<CounterpartyInvitationReleaseResponse, ReadHandlerUnavailable> {
-    if (input.contactProofReference !== input.proofReference) {
-      return refused('BINDING_MISMATCH');
+    loaded: LoadedCounterpartyInvitation,
+    transaction: (use: ReleaseStep) => Effect.Effect<CounterpartyInvitationReleaseResponse, Failure, Requirements>,
+  ): Effect.fn.Return<CounterpartyInvitationReleaseResponse, ReadHandlerUnavailable, Requirements> {
+    if (loaded.kind !== 'RELEASABLE') {
+      return loaded;
     }
-    const released = yield* contained(() => services.release(subjectOf(input)));
-    if (released.kind === 'UNCONFIRMED') {
-      return { kind: 'UNCONFIRMED' };
+    const contact = yield* currentContact(input, loaded);
+    if (contact.kind === 'REFUSED') {
+      return contact;
     }
-    if (released.kind === 'REFUSED') {
-      return refused(released.reason);
-    }
-    const endpoint = yield* originalAddress(services, input, released);
-    if (Option.isNone(endpoint)) {
-      return refused('CONTACT_NOT_CURRENT');
-    }
-    if (released.contactRule === 'COMPANY_TIE' && !(yield* contactTied(services, input, released))) {
-      return refused('CONTACT_NOT_TIED');
-    }
-    const company = yield* approvedCompanyName(services, input);
+    const company = yield* approvedCompanyName(loaded, input);
     if (Option.isNone(company)) {
       return yield* unavailable();
     }
-    const recorded = yield* contained(() => services.recordRecipient(subjectOf(input), released.proof, endpoint.value));
-    if (recorded !== 'RECORDED' && recorded !== 'REPLAYED') {
-      return yield* unavailable();
-    }
-    const facts = yield* messageFacts(services);
-    const claimLink = yield* contained(() =>
-      facts.claimLink({
-        ...ownerScopeOf(input, services.owner),
-        invitationId: input.invitationId,
-        proof: released.proof,
-        proofReference: input.proofReference,
-      }),
+    return yield* contained(() =>
+      transaction((services) => releaseCurrent(input, loaded, contact.endpoint, company.value, services)),
     );
-    yield* releasedText(Redacted.value(claimLink));
-    return {
-      binding: input.binding,
-      claimLink,
-      endpoint: endpoint.value,
-      invitationId: input.invitationId,
-      invitingCompanyName: company.value,
-      kind: 'RELEASED',
-      proofReference: input.proofReference,
-    };
   },
 );

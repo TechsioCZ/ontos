@@ -22,13 +22,13 @@ import { withLifecyclePersistenceFailure } from '../lifecycle/persistence-failur
 import { stagingOver } from '../lifecycle/staging.ts';
 import type { StageResult } from '../lifecycle/staging.ts';
 import type { LifecycleTransaction } from '../lifecycle/transaction.ts';
-import { verifyDeclaredContext } from '../operations/context-verification.ts';
-import { contextOfTarget, lockTarget } from '../operations/target-store.ts';
+import { observeDeclaredContext } from '../operations/context-verification.ts';
+import { contextOfTarget, lockTarget, publishedRevisionOf } from '../operations/target-store.ts';
 import { OutputBuilders } from '../ports/output-builder.ts';
 import type { BuildOutcome } from '../ports/output-builder.ts';
 import { StorefrontContextPort } from '../ports/storefront-context.ts';
 import { settled } from './contained.ts';
-import { applyContinuity } from './continuity.ts';
+import { applyContinuity, stopIssuing } from './continuity.ts';
 import { FeedStateTenant } from './feed-state.ts';
 import { incrementally } from './incremental.ts';
 import { bringRefreshForward } from './owner-admission.ts';
@@ -246,13 +246,19 @@ type Claim = Extract<Effect.Success<ReturnType<ReturnType<typeof claimAttempt>>>
 
 /** The owners' confirmation of the declared context now, or the build outcome that states why there is none. */
 const confirmContext = (context: Claim['context']) =>
-  verifyDeclaredContext(context).pipe(
-    Effect.map((evidence) => ({ evidence, verified: true }) as const),
-    Effect.catchTags({
-      ContextVerificationUnavailable: ({ code }) =>
-        Effect.succeed({ code, reason: 'CONTEXT_NOT_VERIFIED', verified: false } as const),
-      PublicationContextRefused: ({ code }) =>
-        Effect.succeed({ code, reason: 'OWNER_REFUSED_CONTEXT', verified: false } as const),
+  observeDeclaredContext(context).pipe(
+    Effect.map(({ evidence, state }) => {
+      if (state === 'VERIFIED') {
+        return { evidence, verified: true } as const;
+      }
+      return state === 'REFUSED'
+        ? ({ code: 'publication_context_refused', reason: 'OWNER_REFUSED_CONTEXT', verified: false } as const)
+        : ({
+            code: 'context_verification_unavailable',
+            evidence,
+            reason: 'CONTEXT_NOT_VERIFIED',
+            verified: false,
+          } as const);
     }),
   );
 
@@ -277,6 +283,22 @@ const unconfirmed = ({
 /** The address owner's statements of a confirmation; another statement is another arrangement of hosts (#1735). */
 const addressStatementOf = (evidence: readonly ContextEvidence[]) =>
   evidence.flatMap(({ owner, reference }) => (owner === 'STOREFRONT_ADDRESSES' ? [reference] : [])).join(' ');
+
+/** Why a staged candidate is not issued, or nothing where the owners confirm what it was built under. */
+const switchRefusalOf = (
+  atSwitch: Effect.Success<ReturnType<typeof confirmContext>>,
+  builtUnder: string | undefined,
+) => {
+  if (!atSwitch.verified && atSwitch.reason === 'OWNER_REFUSED_CONTEXT') {
+    return atSwitch.reason;
+  }
+  const addresses = addressStatementOf(atSwitch.evidence);
+  // Another statement is a confirmed change even while another owner is unavailable. A missing one says nothing.
+  if (addresses !== builtUnder && (atSwitch.verified || addresses !== '')) {
+    return 'ADDRESSES_CHANGED';
+  }
+  return atSwitch.verified ? undefined : atSwitch.reason;
+};
 
 /** What one build hands to its staging and switch. */
 interface BuiltCandidate {
@@ -372,6 +394,41 @@ const stagedCandidate = Effect.fn('Refresh.stagedCandidate')(function* stagedCan
     )
     .pipe(withLifecyclePersistenceFailure);
   return { expectedPrevious: pointer?.revisionId, outcome: 'STAGED', revisionId } satisfies StagedCandidate;
+});
+
+/** A confirmation outside the transaction can return after another worker has already issued a replacement. */
+const rejectSwitch = Effect.fn('Refresh.rejectSwitch')(function* rejectSwitch(
+  transaction: LifecycleTransaction,
+  { attempt }: Claim,
+  { expectedPrevious }: StagedCandidate,
+  reason: NonNullable<ReturnType<typeof switchRefusalOf>>,
+) {
+  const target = yield* lockTarget(transaction, attempt.targetId);
+  if (
+    target.intentState !== 'ACTIVE' ||
+    target.activationEpoch !== attempt.activationEpoch ||
+    target.invalidationSequence !== attempt.invalidationSequenceSeen
+  ) {
+    return false;
+  }
+  const previous = yield* publishedRevisionOf(transaction, target.id);
+  if (previous?.id !== expectedPrevious) {
+    // The replacement may have been confirmed later than this answer, so it is kept and checked again now.
+    yield* bringRefreshForward(transaction, target.id);
+    return false;
+  }
+  // An outage says nothing new about the issue. A confirmed change supersedes even evidence with a future bound, and
+  // every other candidate built before it, also where nothing is issued yet.
+  if (reason !== 'CONTEXT_NOT_VERIFIED') {
+    yield* stopIssuing(transaction, {
+      invalidationSequence: target.invalidationSequence,
+      occasion: attempt.id,
+      subjectKey: reason,
+      targetId: target.id,
+    });
+  }
+  yield* bringRefreshForward(transaction, target.id);
+  return true;
 });
 
 /** Brings the target forward for a short retry; the scheduler admits it when the wait has passed. */
@@ -573,8 +630,12 @@ export const runBuild = Effect.fn('Refresh.runBuild')(function* runBuild<Failure
   }
   // #1735: host, path and preferred host are confirmed again at the switch, not only when the build ended.
   const atSwitch = yield* confirmContext(claim.context);
-  if (!atSwitch.verified || addressStatementOf(atSwitch.evidence) !== built.addresses) {
-    yield* phase((transaction) => bringRefreshForward(transaction, claim.attempt.targetId));
+  const reason = switchRefusalOf(atSwitch, built.addresses);
+  if (reason !== undefined) {
+    const current = yield* phase((transaction) => rejectSwitch(transaction, claim, finished, reason));
+    if (current && reason === 'OWNER_REFUSED_CONTEXT') {
+      yield* withdrawRetiredSitemap(run.tenantId, claim);
+    }
     return {
       outcome: 'CANDIDATE_KEPT',
       reasons: ['CONTEXT_NOT_VERIFIED'],

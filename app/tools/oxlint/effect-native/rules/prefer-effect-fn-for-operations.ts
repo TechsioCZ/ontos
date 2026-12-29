@@ -76,16 +76,17 @@ interface RuleOptions {
 
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
-  const minParams = typeof record.minParams === 'number' && Number.isInteger(record.minParams) ? record.minParams : 1;
+  const minParams =
+    typeof record['minParams'] === 'number' && Number.isInteger(record['minParams']) ? record['minParams'] : 1;
   return {
     minParams: minParams < 0 ? 0 : minParams,
-    allowLeadingConstants: record.allowLeadingConstants !== false,
-    includeTests: record.includeTests === true,
-    includeScripts: record.includeScripts === true,
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    exemptCombinators: stringArray(record.exemptCombinators, []),
-    reexportModules: stringArray(record.reexportModules, DEFAULT_REEXPORT_MODULES),
+    allowLeadingConstants: record['allowLeadingConstants'] !== false,
+    includeTests: record['includeTests'] === true,
+    includeScripts: record['includeScripts'] === true,
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    exemptCombinators: stringArray(record['exemptCombinators'], []),
+    reexportModules: stringArray(record['reexportModules'], DEFAULT_REEXPORT_MODULES),
   };
 }
 

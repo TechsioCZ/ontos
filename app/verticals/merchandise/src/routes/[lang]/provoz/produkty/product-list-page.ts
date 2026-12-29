@@ -61,7 +61,7 @@ const productLoadState = (
     : { query: settled.input.query, response: snapshot.value, status: 'ready' };
 };
 
-const QueryIdsJson = Schema.fromJsonString(Schema.Array(Schema.String));
+const QueryIdsJson = Schema.String.pipe(Schema.Array, Schema.fromJsonString);
 const encodeQueryIds = Schema.encodeResult(QueryIdsJson);
 const decodeQueryIds = Schema.decodeResult(QueryIdsJson);
 

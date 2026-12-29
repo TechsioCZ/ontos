@@ -336,7 +336,7 @@ export const validateConsentSelfServiceSnapshot = (
     sameConsentResolution(prepared.snapshot.consent, current.consent) &&
     Schema.toEquivalence(Schema.Array(PrivacySubjectRecordSchema))(prepared.snapshot.subjects, current.subjects)
     ? Effect.void
-    : Effect.fail(mapSelfServiceAuthorizationError(conflict()));
+    : conflict().pipe(mapSelfServiceAuthorizationError, Effect.fail);
 };
 
 /** Local reload and validity fences surround the original atomic write, including any uniqueness wait. */
@@ -371,7 +371,7 @@ export const preparedConsentSelfServiceServices = (
         }
         const current = yield* loadConsentSelfServiceSnapshot(prepared.payload, prepared.context, repositories).pipe(
           Effect.catchTag('PrivacyActionScopeRequired', () =>
-            Effect.fail(mapSelfServiceAuthorizationError(conflict())),
+            conflict().pipe(mapSelfServiceAuthorizationError, Effect.fail),
           ),
         );
         yield* validateConsentSelfServiceSnapshot(prepared, current);

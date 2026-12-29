@@ -229,10 +229,10 @@ const openOwnerScope = Effect.fn('KernelTransactions.openOwnerScope')(function* 
     governedFence(request),
   ).pipe(
     Effect.catchIf(Schema.is(ApplicationCompositionAuthorityError), (failure) =>
-      Effect.fail(abortedBy('composition_changed')(failure)),
+      failure.pipe(abortedBy('composition_changed'), Effect.fail),
     ),
     Effect.catchIf(Schema.is(OperationContextUnavailable), (failure) =>
-      Effect.fail(abortedBy('database_unavailable')(failure)),
+      failure.pipe(abortedBy('database_unavailable'), Effect.fail),
     ),
   );
   const sealed = owner.seal(opened.executor);
@@ -260,8 +260,11 @@ const runJoined = Effect.fn('KernelTransactions.runJoined')(function* runJoined<
   body: Effect.Effect<A, E, R>,
 ): Effect.fn.Return<A, E, R> {
   const failed = yield* Deferred.make<never, E>();
-  const fiber = yield* Effect.forkChild(
-    Effect.scoped(Effect.awaitAllChildren(body.pipe(Effect.onError((cause) => Deferred.failCause(failed, cause))))),
+  const fiber = yield* body.pipe(
+    Effect.onError((cause) => Deferred.failCause(failed, cause)),
+    Effect.awaitAllChildren,
+    Effect.scoped,
+    Effect.forkChild,
   );
   return yield* Effect.raceFirst(Fiber.join(fiber), Deferred.await(failed)).pipe(
     Effect.onExit(() => Fiber.interrupt(fiber)),
@@ -295,8 +298,10 @@ const ownerTransaction = Effect.fn('KernelTransactions.ownerTransaction')(functi
   const services = yield* owner
     .build(opened.transaction, request.execution.scope, request.execution.facts.compositionRevision, opening)
     .pipe(Effect.mapError(abortedBy('database_unavailable')));
-  const exit = yield* Effect.exit(
-    runJoined(Effect.suspend(() => body(services, opened.facts))).pipe(Effect.ensuring(endFrame(frame))),
+  const exit = yield* Effect.suspend(() => body(services, opened.facts)).pipe(
+    runJoined,
+    Effect.ensuring(endFrame(frame)),
+    Effect.exit,
   );
   // Kept apart from the driver's exit: a body failure is passed on unchanged, never mistaken for (or
   // replaced by) a failure of the opener or of the rollback.
@@ -337,7 +342,7 @@ const openTransaction = Effect.fn('KernelTransactions.open')(function* openTrans
   if (Exit.isSuccess(driverExit)) {
     return driverExit.value;
   }
-  return yield* Effect.failCause(openerCause(driverExit.cause));
+  return yield* driverExit.cause.pipe(openerCause, Effect.failCause);
 });
 
 const onlyRollbackRequested = (cause: Cause.Cause<unknown>) =>
@@ -363,7 +368,7 @@ const checkOwnerTransaction = Effect.fn('KernelTransactions.checkOwner')(functio
   );
   // Success is impossible (the check always ends in RollbackRequested); anything else is the answer.
   return yield* Exit.isFailure(exit) && !onlyRollbackRequested(exit.cause)
-    ? Effect.failCause(openerCause(exit.cause))
+    ? exit.cause.pipe(openerCause, Effect.failCause)
     : Effect.void;
 });
 

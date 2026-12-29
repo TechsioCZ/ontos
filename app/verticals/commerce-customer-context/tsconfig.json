@@ -59,6 +59,9 @@
       "path": "../../packages/privacy-contracts"
     },
     {
+      "path": "../../packages/inventory-contracts"
+    },
+    {
       "path": "../../packages/payment-term-catalog-contracts"
     },
     {
@@ -69,6 +72,18 @@
     },
     {
       "path": "../../packages/pricing-contracts"
+    },
+    {
+      "path": "../../packages/assortment-contracts"
+    },
+    {
+      "path": "../../packages/availability-contracts"
+    },
+    {
+      "path": "../../packages/promotion-contracts"
+    },
+    {
+      "path": "../../packages/tax-contracts"
     },
     {
       "path": "../../packages/shared-contracts"

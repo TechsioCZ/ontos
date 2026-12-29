@@ -2,14 +2,15 @@
 // @ontos-action-http-owner commerce.customer-context
 // @ontos-action-http-slug administer-purchase-currency-policy
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
+
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 import { HttpApiMiddleware } from 'effect/http-api';
 import {
-  PurchaseCurrencyPolicyAdministrationPayloadSchema,
-  CustomerCommercePolicyMutationSummarySchema,
-} from '../domain/customer-commerce-policy-administration.ts';
+  AdministerPurchaseCurrencyPolicyPayloadSchema,
+  AdministerPurchaseCurrencyPolicyResultSchema,
+} from '../actions/administer-purchase-currency-policy.ts';
 
-export { PurchaseCurrencyPolicyAdministrationPayloadSchema } from '../domain/customer-commerce-policy-administration.ts';
+export { AdministerPurchaseCurrencyPolicyPayloadSchema } from '../actions/administer-purchase-currency-policy.ts';
 
 export const AdministerPurchaseCurrencyPolicyActionInvalidProblemSchema = makeProblemDetailsSchema(
   'AdministerPurchaseCurrencyPolicyActionInvalidProblem',
@@ -29,15 +30,15 @@ export const AdministerPurchaseCurrencyPolicyActionForbiddenProblemSchema = make
       'module_state_denied',
       'operation_context_denied',
       'operation_context_invalid',
-      'purchase_currency_subject_scope_mismatch',
+      'SCOPE_MISMATCH',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const AdministerPurchaseCurrencyPolicyActionNotFoundProblemSchema = makeProblemDetailsSchema(
   'AdministerPurchaseCurrencyPolicyActionNotFoundProblem',
   404,
-  { code: Schema.Literal('action_invocation_not_found') },
+  { code: Schema.Literals(['action_invocation_not_found', 'ASSIGNMENT_NOT_FOUND', 'REVISION_NOT_FOUND']) },
 );
 export const AdministerPurchaseCurrencyPolicyActionConflictProblemSchema = makeProblemDetailsSchema(
   'AdministerPurchaseCurrencyPolicyActionConflictProblem',
@@ -46,16 +47,18 @@ export const AdministerPurchaseCurrencyPolicyActionConflictProblemSchema = makeP
     code: Schema.Literals([
       'action_request_hash_conflict',
       'action_invocation_state_invalid',
-      'purchase_currency_policy_conflict',
+      'GENERATION_CONFLICT',
+      'IDEMPOTENCY_CONFLICT',
+      'INVALID_LIFECYCLE_TRANSITION',
+      'OVERLAPPING_ASSIGNMENT',
+      'OVERLAPPING_CURRENT_REVISION',
     ]),
   },
 );
 export const AdministerPurchaseCurrencyPolicyActionIneligibleProblemSchema = makeProblemDetailsSchema(
   'AdministerPurchaseCurrencyPolicyActionIneligibleProblem',
   422,
-  {
-    code: Schema.Literal('action_policy_denied'),
-  },
+  { code: Schema.Literals(['action_policy_denied', 'BROKEN_ASSIGNMENT']) },
 );
 export const AdministerPurchaseCurrencyPolicyActionPreconditionProblemSchema = makeProblemDetailsSchema(
   'AdministerPurchaseCurrencyPolicyActionPreconditionProblem',
@@ -72,7 +75,7 @@ export const AdministerPurchaseCurrencyPolicyActionUnavailableProblemSchema = ma
       'action_transaction_failed',
       'module_state_check_unavailable',
       'operation_context_unavailable',
-      'purchase_currency_dependency_unavailable',
+      'PERSISTENCE_UNAVAILABLE',
     ]),
   },
 );
@@ -151,8 +154,8 @@ export const administerPurchaseCurrencyPolicyActionGroupDefinition = HttpApiGrou
   .add(
     HttpApiEndpoint.post('execute', '/commerce-customer-context/actions/administer-purchase-currency-policy', {
       error: actionErrors,
-      payload: Schema.toEncoded(PurchaseCurrencyPolicyAdministrationPayloadSchema),
-      success: CustomerCommercePolicyMutationSummarySchema,
+      payload: Schema.toEncoded(AdministerPurchaseCurrencyPolicyPayloadSchema),
+      success: AdministerPurchaseCurrencyPolicyResultSchema,
     }),
   )
   .middleware(AdministerPurchaseCurrencyPolicyActionSchemaErrorMiddleware);

@@ -3,6 +3,15 @@ import { defineConfig } from '@rstest/core';
 export default defineConfig({
   projects: [
     {
+      include: ['tests/integration/**/*.test.ts'],
+      name: 'integration',
+      root: new URL('.', import.meta.url).pathname,
+      setupFiles: ['../../scripts/ci/integration-worker-setup.mts'],
+      testEnvironment: 'node',
+      testTimeout: 300_000,
+      tools: { swc: { jsc: { parser: { syntax: 'typescript' } } } },
+    },
+    {
       include: ['tests/unit/**/*.test.ts'],
       name: 'unit',
       root: new URL('.', import.meta.url).pathname,

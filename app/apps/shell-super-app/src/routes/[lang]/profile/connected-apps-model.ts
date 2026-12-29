@@ -79,7 +79,10 @@ export const endedDetail = (c: ConnectionSummary): EndedConnectionDetail | undef
   const fallback = c.status === 'denied' ? 'Souhlas byl zamítnut' : 'Bez uvedeného důvodu';
   return {
     label:
-      Option.getOrUndefined(Option.map((reason: string) => revokeReasonLabel.get(reason))(c.revokeReason)) ?? fallback,
+      c.revokeReason.pipe(
+        Option.map((reason: string) => revokeReasonLabel.get(reason)),
+        Option.getOrUndefined,
+      ) ?? fallback,
     note: Option.contains(c.revokeReason, 'admin') ? Option.getOrNull(c.revokeNote) : null,
     when: Option.match(c.revokedAt, { onNone: () => '', onSome: (time) => formatWhen(time) }),
   };

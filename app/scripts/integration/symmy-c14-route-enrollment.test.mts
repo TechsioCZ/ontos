@@ -252,6 +252,8 @@ it.live(
         yield* key.acknowledgeBinding;
         // Symmy's own module key, provisioned by the platform for its module principal.
         const moduleKey = yield* shell.provisionRelaySource();
+        assert.isTrue(moduleKey.principalId !== issuer.principalId);
+        assert.isTrue(moduleKey.providerKeyId !== key.providerKeyId);
 
         // The Tenant's administrator enrolls the Tenant's system Principal for the Symmy job through Core's Action, in
         // the staff session the Shell issued for that human: a replay with the same key answers the same enrollment.
@@ -290,6 +292,11 @@ it.live(
           ),
         );
         expect(yield* shell.changeFixtureSystemWorkloadEnrollment(enrollmentRequest)).toEqual(enrollment);
+        const held = yield* admin<{
+          readonly workload_key: string;
+        }>`select workload_key from core.access_workload_bindings
+          where tenant_id = ${tenantId} and principal_id = ${enrollment.principalId} and status = 'active'`;
+        expect(held.map(({ workload_key }) => workload_key)).toEqual([workerKey]);
         yield* bindWorkloads(enrollment, systemOwnerWorkloads);
 
         // The Tenant administrator enrolls the products route pair in its own scope; nothing writes the routes otherwise.

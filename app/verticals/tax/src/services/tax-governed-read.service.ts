@@ -3,7 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
-import { TaxRuleMeaningKindSchema, TaxRuleRevisionContentSchema } from '../../shared/actions/tax-governance.ts';
+import { TaxRuleMeaningKindSchema, TaxRuleRevisionContentSchema } from '@app/tax-contracts/actions/tax-governance';
 import type {
   ApplicableTaxRuleSetRequest,
   ApplicableTaxRuleSetResponse,
@@ -12,7 +12,7 @@ import type { TaxRuleHistoryRequest, TaxRuleHistoryResponse } from '../../shared
 import { taxRuleCorrections, taxRuleRevisionEndFacts, taxRuleRevisions, taxRules } from '../database/schema.ts';
 import { selectApplicableTaxRuleRevision } from '../domain/tax-rule-selection.ts';
 import type { TaxRuleRevisionState } from '../domain/tax-rule-selection.ts';
-import { TaxRelevantTimeSchema } from '../../shared/domain/tax-kernel/tax-time.ts';
+import { TaxRelevantTimeSchema } from '@app/tax-contracts/domain/tax-kernel/tax-time';
 import { taxMeaningFingerprint } from './tax-governance-fingerprint.ts';
 import { isOwnerId, query, unavailable } from './tax-governance-persistence.ts';
 import type { PersistenceUnavailable, ScopedTransaction } from './tax-governance-persistence.ts';

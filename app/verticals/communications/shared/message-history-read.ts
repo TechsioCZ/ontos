@@ -364,11 +364,11 @@ export const MessageHistoryItemSchema = Schema.Struct({
    * Read for the page, so an absent list says nothing about Core. Core's Read needs no permission of its own: when Core could not
    * answer, the caller gets the history without it.
    */
-  coreDeliveries: Schema.optionalKey(Schema.Array(MessageHistoryCoreDeliverySchema)),
+  coreDeliveries: MessageHistoryCoreDeliverySchema.pipe(Schema.Array, Schema.optionalKey),
   /** Explicit Resend and Technical Retry links of this message, from either end; empty when it has none. */
   links: Schema.Array(MessageHistoryLinkSchema),
   /** Governed by its own field permission: omitted from the result when the caller may not read it, and from a list. */
-  providerCorrelation: Schema.optionalKey(Schema.Array(MessageHistoryProviderCorrelationSchema)),
+  providerCorrelation: MessageHistoryProviderCorrelationSchema.pipe(Schema.Array, Schema.optionalKey),
   recipient: MessageHistoryRecipientSchema,
   requestId: CommunicationRequestIdSchema,
   slotKey: HistorySlotKeySchema,
@@ -427,7 +427,7 @@ export const MessageHistoryTimelineEntrySchema = Schema.Struct({
   ),
   kind: TimelineEntryKindSchema,
   /** The Explicit Resend or Technical Retry links this fact belongs to; absent when it has none. */
-  links: Schema.optionalKey(Schema.Array(MessageHistoryLinkSchema)),
+  links: MessageHistoryLinkSchema.pipe(Schema.Array, Schema.optionalKey),
   observationKind: Schema.optionalKey(TimelineObservationKindSchema),
   occurredAt: Schema.DateTimeUtcFromString,
   outOfOrder: Schema.Boolean,
@@ -478,7 +478,7 @@ export const MessageHistoryListRequestFieldsSchema = Schema.Struct({
    * spends them before finding `limit` rows it says `scanBudgetSpent`, and the page, possibly empty, carries the `nextCursor`
    * to follow.
    */
-  attention: Schema.optionalKey(Schema.NonEmptyArray(MessageAttentionSchema)),
+  attention: MessageAttentionSchema.pipe(Schema.NonEmptyArray, Schema.optionalKey),
   cursor: Schema.optionalKey(MessageHistoryCursorSchema),
   limit: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(MESSAGE_HISTORY_MAX_PAGE_SIZE)),
@@ -496,7 +496,7 @@ export const MessageHistoryListResultSchema = Schema.Struct({
   /** Present, `true`, exactly when a filtered Read stopped because its scan budget was spent, not because the page was full. */
   scanBudgetSpent: Schema.optionalKey(Schema.Literal(true)),
   /** The request-level rows of this page (no-message and unresolved decisions); absent when the page has none. */
-  requests: Schema.optionalKey(Schema.Array(MessageHistoryRequestItemSchema)),
+  requests: MessageHistoryRequestItemSchema.pipe(Schema.Array, Schema.optionalKey),
 });
 
 /** The detail of ONE message (by its intent), or of ONE request-level decision that has no message (by its request). */

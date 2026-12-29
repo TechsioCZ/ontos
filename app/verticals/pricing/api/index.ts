@@ -43,20 +43,31 @@ import type { EffectBffDefinition, EffectBffRuntime, HttpRouter } from '@modern-
 import { PgClient } from '@effect/sql-pg';
 import { Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
 import { Reactivity } from 'effect/reactivity';
-import type { SecureRandom } from 'effect/crypto';
+import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { pricingApi, pricingOperationContexts } from '../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 import { pricingCurrentDecisionOwnerFinalFenceGatewaysLive } from '../src/integrations/current-pricing-decision-owner-final-fence.ts';
 import { pricingOrdinaryCurrentPublicationLive } from '../src/integrations/material-evidence-owner-final-fence.ts';
-import { manageQuotationFreshCurrentAuthorityLive } from '../src/actions/manage-quotation.action.ts';
+import {
+  captureFreshCurrentAuthorityInstallation,
+  manageQuotationFreshCurrentAuthorityLive,
+} from '../src/actions/manage-quotation.action.ts';
 import { currentPricingDecisionEvaluationFactoryLive } from '../src/services/current-pricing-decision-evaluation.service.ts';
 import { ExternalPriceInputBoundaryFactoryLive } from '../src/services/external-price-input-boundary.service.ts';
 import { pricingCommitmentConfirmationVerificationFactoryLive } from '../src/services/commitment-confirmation-verification.service.ts';
 import { pricingQuotationRevalidationFactoryLive } from '../src/services/quotation-revalidation.service.ts';
 import { pricingQuotationBackedConfirmationIssuanceFactoryLive } from '../src/services/quotation-backed-confirmation-issuance.service.ts';
 import { pricingCommitmentConfirmationRenewalFactoryLive } from '../src/services/commitment-confirmation-renewal.service.ts';
-import { pricingCommitmentConfirmationProductionLive } from '../src/integrations/commitment-confirmation-production.ts';
+import {
+  PricingCommitmentConfirmationCurrentAuthority,
+  pricingCommitmentConfirmationProductionLive,
+} from '../src/integrations/commitment-confirmation-production.ts';
+import { PricingExternalOwnerEvidenceValidation } from '../src/services/external-owner-evidence-validation.service.ts';
+import {
+  commitmentCurrentResolverForScope,
+  issueProductionCurrent,
+} from '../src/integrations/commitment-confirmation-current-authority.ts';
 import { pricingFinalizationCustomerContextGatewayIssuerLive } from '../src/integrations/order-finalization-owner-gateways.ts';
 // <generated-governed-http-handler-support-imports>
 import {
@@ -72,6 +83,7 @@ import {
 
 // <generated-governed-http-handler-imports>
 import { catalogPagePricesReadApiLive } from './catalog-page-prices-read-server.ts';
+import { admitPurchaseCandidateReadApiLive } from './admit-purchase-candidate-read-server.ts';
 import { commercialFeeDefinitionReadApiLive } from './commercial-fee-definition-read-server.ts';
 import { commercialFeeResultLookupReadApiLive } from './commercial-fee-result-lookup-read-server.ts';
 import { commercialFeeScheduleReadApiLive } from './commercial-fee-schedule-read-server.ts';
@@ -102,6 +114,8 @@ import { priceResultLookupReadApiLive } from './price-result-lookup-read-server.
 import { priceScheduleReadApiLive } from './price-schedule-read-server.ts';
 import { priceSourceResultLookupReadApiLive } from './price-source-result-lookup-read-server.ts';
 import { publicOfferPriceReadApiLive } from './public-offer-price-read-server.ts';
+import { purchasePurposePricingReadApiLive } from './purchase-purpose-pricing-read-server.ts';
+import { purchasePurposePricingVerificationReadApiLive } from './purchase-purpose-pricing-verification-read-server.ts';
 import { quantityTierResultLookupReadApiLive } from './quantity-tier-result-lookup-read-server.ts';
 import { quotationResultLookupReadApiLive } from './quotation-result-lookup-read-server.ts';
 import { quotationVerificationReadApiLive } from './quotation-verification-read-server.ts';
@@ -206,6 +220,22 @@ const pricingActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit, 
   // Scoped owner factories execute after receiving; their Crypto requirement must stay visible in the runtime context.
   Layer.provideMerge(nodeCryptoLayer),
 );
+const pricingCommitmentConfirmationCurrentAuthorityLive = Layer.effect(
+  PricingCommitmentConfirmationCurrentAuthority,
+  Effect.gen(function* currentAuthority() {
+    const installation = yield* captureFreshCurrentAuthorityInstallation;
+    const crypto = yield* SecureRandom.SecureRandom;
+    const validation = yield* PricingExternalOwnerEvidenceValidation;
+    return {
+      forScope: (owners) =>
+        commitmentCurrentResolverForScope(installation, owners).pipe(
+          Effect.provideService(PricingExternalOwnerEvidenceValidation, validation),
+          Effect.provideService(SecureRandom.SecureRandom, crypto),
+        ),
+      issue: (input, ports) => issueProductionCurrent(input).pipe(Effect.provide(ports)),
+    };
+  }),
+);
 /** Production Action composition with server-owned owner-client credential issuers. */
 export const productionActionRuntimeLive = pricingActionRuntimeLive.pipe(
   Layer.provideMerge(pricingCommitmentConfirmationProductionLive),
@@ -217,6 +247,7 @@ export const productionActionRuntimeLive = pricingActionRuntimeLive.pipe(
       pricingCommitmentConfirmationRenewalFactoryLive,
     ),
   ),
+  Layer.provideMerge(pricingCommitmentConfirmationCurrentAuthorityLive.pipe(Layer.provide(nodeCryptoLayer))),
   Layer.provideMerge(ExternalPriceInputBoundaryFactoryLive),
   Layer.provideMerge(manageQuotationFreshCurrentAuthorityLive),
   Layer.provideMerge(pricingFinalizationCustomerContextGatewayIssuerLive),
@@ -267,6 +298,7 @@ export const governedReadApiHandlersLive = Layer.mergeAll(
   ),
   // <generated-governed-http-handler-layers>
   catalogPagePricesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  admitPurchaseCandidateReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   commercialFeeDefinitionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   commercialFeeResultLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   commercialFeeScheduleReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -318,6 +350,20 @@ export const governedReadApiHandlersLive = Layer.mergeAll(
     Layer.provide(governedActionRuntimeLive),
   ),
   publicOfferPriceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  purchasePurposePricingReadApiLive.pipe(
+    GovernedReadLayer.provide(governedReadRuntimeLive),
+    Layer.provide(currentPricingDecisionEvaluationFactoryLive),
+    Layer.provide(pricingOrdinaryCurrentPublicationLive),
+    Layer.provide(pricingCurrentDecisionOwnerFinalFenceGatewaysLive),
+    Layer.provide(currentPricingDecisionCustomerContextIssuerLive),
+  ),
+  purchasePurposePricingVerificationReadApiLive.pipe(
+    GovernedReadLayer.provide(governedReadRuntimeLive),
+    Layer.provide(currentPricingDecisionEvaluationFactoryLive),
+    Layer.provide(pricingOrdinaryCurrentPublicationLive),
+    Layer.provide(pricingCurrentDecisionOwnerFinalFenceGatewaysLive),
+    Layer.provide(currentPricingDecisionCustomerContextIssuerLive),
+  ),
   quantityTierResultLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   quotationResultLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   quotationVerificationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

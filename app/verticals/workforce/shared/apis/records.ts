@@ -84,7 +84,7 @@ export type RecordsRequestEncoded = typeof RecordsRequestSchema.Encoded;
 
 export const RecordsResponseSchema = Schema.Struct({
   actorPrincipalRef: PrincipalRefSchema,
-  aiActivity: Schema.optionalKey(Schema.Array(AiActivityEntrySchema)),
+  aiActivity: AiActivityEntrySchema.pipe(Schema.Array, Schema.optionalKey),
   availablePrincipals: Schema.Array(Schema.Struct({ displayName: Schema.String, principalRef: PrincipalRefSchema })),
   canWrite: Schema.Boolean,
   indicators: Schema.Struct({

@@ -59,7 +59,7 @@ export const CustomerGroupDefinitionFurtherResultSchema = Schema.Union([
   Schema.TaggedStruct('DENIED', {}),
 ]);
 /** One answer per `furtherRecordIds` entry, in their order; absent when the request had none. */
-const furtherResults = Schema.optionalKey(Schema.Array(CustomerGroupDefinitionFurtherResultSchema));
+const furtherResults = CustomerGroupDefinitionFurtherResultSchema.pipe(Schema.Array, Schema.optionalKey);
 export const CustomerGroupDefinitionSourceResponseSchema = Schema.Union([
   Schema.TaggedStruct('ABSENT', { furtherResults }),
   Schema.TaggedStruct('CURRENT', { ...currentDefinition, furtherResults }),

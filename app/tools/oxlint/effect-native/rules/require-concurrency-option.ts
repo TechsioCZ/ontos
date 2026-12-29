@@ -64,7 +64,7 @@
 import { defineRule } from '@oxlint/plugins';
 import type { Context, ESTree } from '@oxlint/plugins';
 
-import { skipWrappers, staticString, unwrapNode, memberName as staticMemberName } from '../shared/ast.ts';
+import { keyName, skipWrappers, staticString, unwrapNode, memberName as staticMemberName } from '../shared/ast.ts';
 import { bindingPath } from '../shared/effect-identity.ts';
 import { collectEffectBindings, type EffectBindings } from '../shared/effect-imports.ts';
 import {
@@ -175,15 +175,15 @@ interface RuleOptions {
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
   return {
-    allowUnbounded: record.allowUnbounded === true,
-    minItems: positiveInteger(record.minItems, DEFAULT_MIN_ITEMS, 0),
-    strictSpread: record.strictSpread === true,
-    includeTests: record.includeTests === true,
-    includeScripts: record.includeScripts === true,
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    reexportModules: stringArray(record.reexportModules, DEFAULT_REEXPORT_MODULES),
-    streamMembers: new Set(stringArray(record.streamMembers, DEFAULT_STREAM_MEMBERS)),
+    allowUnbounded: record['allowUnbounded'] === true,
+    minItems: positiveInteger(record['minItems'], DEFAULT_MIN_ITEMS, 0),
+    strictSpread: record['strictSpread'] === true,
+    includeTests: record['includeTests'] === true,
+    includeScripts: record['includeScripts'] === true,
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    reexportModules: stringArray(record['reexportModules'], DEFAULT_REEXPORT_MODULES),
+    streamMembers: new Set(stringArray(record['streamMembers'], DEFAULT_STREAM_MEMBERS)),
   };
 }
 
@@ -252,12 +252,6 @@ function literalLength(node: ESTree.Node | undefined): number | null {
   return null;
 }
 
-function propertyName(property: ESTree.ObjectProperty): string | null {
-  const key = property.key;
-  if (!property.computed && key.type === 'Identifier') return key.name;
-  return staticString(key);
-}
-
 type Verdict =
   | { readonly kind: 'ok' }
   | { readonly kind: 'unknown' }
@@ -279,7 +273,7 @@ function inspectOptions(argument: ESTree.Node | undefined, options: RuleOptions)
       sawSpread = true;
       continue;
     }
-    if (propertyName(property) !== CONCURRENCY_KEY) continue;
+    if (keyName(property.key, property.computed) !== CONCURRENCY_KEY) continue;
     return inspectConcurrency(property.value, options.allowUnbounded);
   }
   if (sawSpread && !options.strictSpread) return UNKNOWN;
@@ -439,7 +433,7 @@ export const rule = defineRule({
         if (resolved === null || imports === null) return;
 
         const identity = bindingPath(context, node.callee, resolved.reexportModules);
-        if (identity?.length !== 2) return;
+        if (identity?.length !== 2 || identity[0] === undefined || identity[1] === undefined) return;
         const callee = { namespace: identity[0], member: identity[1] };
 
         const shape = memberShape(callee.namespace, callee.member, resolved);

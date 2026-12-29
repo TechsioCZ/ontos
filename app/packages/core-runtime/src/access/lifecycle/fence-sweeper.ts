@@ -88,9 +88,9 @@ const LapsedTenantRowsSchema = Schema.Array(Schema.Struct({ tenant_id: Schema.St
 
 /** The doubling wait after `failures` failed attempts, never longer than the ceiling. */
 export const accessFenceSweepBackoff = (failures: number): Duration.Duration =>
-  Duration.min(
-    Duration.times(ACCESS_FENCE_SWEEP_FIRST_BACKOFF, 2 ** Math.min(Math.max(failures - 1, 0), 10)),
-    ACCESS_FENCE_SWEEP_MAX_BACKOFF,
+  ACCESS_FENCE_SWEEP_FIRST_BACKOFF.pipe(
+    Duration.times(2 ** Math.min(Math.max(failures - 1, 0), 10)),
+    Duration.min(ACCESS_FENCE_SWEEP_MAX_BACKOFF),
   );
 
 /**

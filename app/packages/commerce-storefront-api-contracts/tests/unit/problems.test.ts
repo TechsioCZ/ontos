@@ -30,6 +30,7 @@ const variableCauses: readonly StorefrontProblemCause[] = [
   { code: 'ACTION_REVISION_CONFLICT', status: 409 },
   { code: 'ACTION_REVISION_CONFLICT', status: 412 },
   { code: 'STOREFRONT_NOT_CURRENT', storefrontLifecycle: 'SUSPENDED' },
+  { code: 'SELECTION_REQUIRED', parameter: 'subject' },
 ];
 const fixedCauses = Struct.keys(
   Struct.omit(storefrontProblemCatalogue, [
@@ -38,6 +39,7 @@ const fixedCauses = Struct.keys(
     'ACTION_INVALID_INPUT',
     'ACTION_RATE_LIMITED',
     'ACTION_SERVICE_UNAVAILABLE',
+    'SELECTION_REQUIRED',
   ]),
 ).map((code) => ({ code }));
 const everyCause: readonly StorefrontProblemCause[] = [...variableCauses, ...fixedCauses];

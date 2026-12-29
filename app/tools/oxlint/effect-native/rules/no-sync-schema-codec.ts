@@ -101,10 +101,10 @@ interface RuleOptions {
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
   return {
-    allowPaths: stringArray(record.allowPaths, DEFAULT_ALLOW_PATHS),
-    ignoreTestFiles: booleanOption(record.ignoreTestFiles, true),
-    members: stringArray(record.members, DEFAULT_MEMBERS),
-    reexportModules: stringArray(record.reexportModules, DEFAULT_REEXPORT_MODULES),
+    allowPaths: stringArray(record['allowPaths'], DEFAULT_ALLOW_PATHS),
+    ignoreTestFiles: booleanOption(record['ignoreTestFiles'], true),
+    members: stringArray(record['members'], DEFAULT_MEMBERS),
+    reexportModules: stringArray(record['reexportModules'], DEFAULT_REEXPORT_MODULES),
   };
 }
 

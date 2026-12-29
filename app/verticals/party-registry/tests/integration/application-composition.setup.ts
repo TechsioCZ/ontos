@@ -304,7 +304,7 @@ const partyAuthorityBootstrap = Layer.effectDiscard(
 const preparePartyAuthority = preparation.withPermits(1)(
   Effect.suspend(() =>
     preparedComposition === undefined
-      ? Effect.scoped(Layer.build(partyAuthorityBootstrap)).pipe(Effect.asVoid)
+      ? partyAuthorityBootstrap.pipe(Layer.build, Effect.scoped, Effect.asVoid)
       : Effect.void,
   ),
 );

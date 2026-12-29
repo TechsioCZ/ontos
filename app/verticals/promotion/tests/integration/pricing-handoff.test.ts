@@ -490,7 +490,10 @@ describe('Promotion proof issue and verify for Pricing, through the production a
           // The offers are scoped to B2B, so the retail purchase is still reached by none.
           expect(yield* ask(ownerless, retail)).toMatchObject(absent);
           // A reachable offer needs the basis; without its owner there is no answer, never absence.
-          expect(yield* problemOf(ask(ownerless, business))).toMatchObject({ status: 503 });
+          expect(yield* problemOf(ask(ownerless, business))).toMatchObject({
+            reasonCode: 'BASIS_MISSING',
+            status: 503,
+          });
 
           const basis = yield* basisFor(business, ['1000']);
           const first = yield* currentSet(ask(owned, business, basis));
@@ -499,6 +502,54 @@ describe('Promotion proof issue and verify for Pricing, through the production a
           expect(again.proofId).toBe(first.proofId);
           expect(again.applicationSet).toEqual(first.applicationSet);
           expect(yield* world.proofCount).toBe(0);
+        }),
+      ).pipe(Effect.provide(services)),
+    120_000,
+  );
+
+  it.live(
+    'answers a known Voucher rejection as a 422 with its code and a changed or re-ordered choice as another answer',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* voucherChoicesThroughTheOwner() {
+          const world = yield* setup();
+          const owned = yield* world.mount(agreementSource().port);
+          const offers = yield* publishOffers(world, owned);
+          const occurrenceIds = [randomUUID(), randomUUID()].toSorted();
+          const [a, b] = occurrenceIds;
+          const [voucherA, voucherB] = offers.vouchers;
+          const ask = Effect.fnUntraced(function* ask(request: PromotionEvaluationRequest, amounts: readonly string[]) {
+            return yield* executeVerifyPromotionProofWithAuthorization(
+              { pricingBasis: yield* basisFor(request, amounts), request },
+              world.credential({ caller: 'pricing' }),
+              randomUUID(),
+              world.options(),
+            ).pipe(Effect.provideService(FetchHttpClient.Fetch, owned));
+          });
+          const choiceOf = (first: string | undefined, second: string | undefined) => ({
+            product: [
+              { occurrenceId: a ?? '', voucherId: first ?? '' },
+              { occurrenceId: b ?? '', voucherId: second ?? '' },
+            ],
+          });
+          const amounts = ['500', '2000'];
+          const percentOnA = yield* currentSet(
+            ask(yield* purchaseFor(world, 'B2B', choiceOf(voucherA, voucherB), occurrenceIds), amounts),
+          );
+          // Voucher A is a percentage, Voucher B a fixed amount: swapping them changes what each line receives.
+          const swapped = yield* currentSet(
+            ask(yield* purchaseFor(world, 'B2B', choiceOf(voucherB, voucherA), occurrenceIds), amounts),
+          );
+          const benefits = (answer: typeof percentOnA) =>
+            answer.applicationSet.applications
+              .filter(({ layer }) => layer === 'PRODUCT')
+              .map(({ appliedBenefit, occurrenceId }) => `${occurrenceId}:${appliedBenefit}`);
+          expect(benefits(percentOnA)).not.toEqual(benefits(swapped));
+          // A Voucher this Tenant does not know: the code Pricing classifies on is on the problem the owner answers.
+          const unknown = yield* problemOf(
+            ask(yield* purchaseFor(world, 'B2B', choiceOf(randomUUID(), voucherB), occurrenceIds), amounts),
+          );
+          expect(unknown).toMatchObject({ reasonCode: 'UNKNOWN_CODE', status: 422 });
         }),
       ).pipe(Effect.provide(services)),
     120_000,
@@ -627,6 +678,7 @@ describe('Promotion proof issue and verify for Pricing, through the production a
           expect(
             yield* problemOf(verify({ basis: yield* basisFor(request, amounts, '2'), caller: 'pricing' })),
           ).toMatchObject(stale);
+          // A replay that states no basis stays an unavailability; the issue question's BASIS_MISSING is asserted below.
           expect(yield* problemOf(verify({ caller: 'pricing' }))).toMatchObject({
             reasonCode: 'UNAVAILABLE',
             status: 503,
@@ -646,6 +698,29 @@ describe('Promotion proof issue and verify for Pricing, through the production a
             },
           };
           expect(yield* problemOf(verify({ basis, caller: 'pricing', request: otherContext }))).toMatchObject({
+            reasonCode: 'MISMATCH',
+            status: 422,
+          });
+          // The Voucher choices are part of the purchase the proof answers for: a changed slot is another candidate.
+          const swappedChoice = {
+            ...request,
+            voucherChoices: {
+              product: [
+                { occurrenceId: a ?? '', voucherId: voucherB ?? '' },
+                { occurrenceId: b ?? '', voucherId: voucherA ?? '' },
+                { occurrenceId: c ?? '', voucherId: voucherC ?? '' },
+              ],
+            },
+          };
+          expect(yield* problemOf(verify({ basis, caller: 'pricing', request: swappedChoice }))).toMatchObject({
+            reasonCode: 'MISMATCH',
+            status: 422,
+          });
+          const droppedChoice = {
+            ...request,
+            voucherChoices: { product: request.voucherChoices.product.slice(0, 2) },
+          };
+          expect(yield* problemOf(verify({ basis, caller: 'pricing', request: droppedChoice }))).toMatchObject({
             reasonCode: 'MISMATCH',
             status: 422,
           });

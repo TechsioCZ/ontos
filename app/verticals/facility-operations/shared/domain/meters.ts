@@ -80,7 +80,7 @@ export const MeterSchema = Schema.Struct({
   consumer: Schema.optionalKey(TextSchema(200)),
   /** Smlouva s dodavatelem (number or name). */
   contract: Schema.optionalKey(TextSchema(200)),
-  readings: Schema.optionalKey(Schema.Array(MeterReadingSchema)),
+  readings: MeterReadingSchema.pipe(Schema.Array, Schema.optionalKey),
   status: Schema.optionalKey(MeterStatusSchema),
 });
 export type Meter = typeof MeterSchema.Type;

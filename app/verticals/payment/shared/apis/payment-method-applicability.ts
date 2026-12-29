@@ -11,6 +11,7 @@ import {
 import { PaymentPurchasingContextSchema } from '../domain/applicability-purchasing-context.ts';
 import { PaymentCustomerConfigurationIdSchema } from '../domain/payment-identifiers.ts';
 import { PaymentMonetaryAmountSchema } from '../domain/payment-money.ts';
+import { PaymentTermOriginSchema } from '../domain/payment-vocabulary.ts';
 
 /**
  * Pure Current applicability evaluation (#1147) of the exact trusted Commerce Purchasing Context:
@@ -25,6 +26,11 @@ export const PaymentMethodApplicabilityRequestSchema = Schema.Struct({
   /** The exact branches to evaluate, each with its explicit method-specific selection. */
   branches: PaymentMethodBranchSelectionsSchema,
   customerConfigurationId: PaymentCustomerConfigurationIdSchema,
+  /**
+   * How #1960 resolved `paymentTermRef` for this purchase, as the purchase owner evidences it. Omitted, the
+   * term is the customer's explicit choice (schema v1). A Guest or profile default is never verified as one.
+   */
+  paymentTermOrigin: Schema.optionalKey(PaymentTermOriginSchema),
   /** The resolved term; returned unchanged and never replaced by a method choice. */
   paymentTermRef: PaymentTermRefSchema,
   /** The buyer, Channel and Commerce Market whose Current entitlement/policy the term owner decides. */

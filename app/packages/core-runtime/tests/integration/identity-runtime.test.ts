@@ -568,25 +568,23 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('identity runtime', (s
               yield* freshTransport,
             ),
           ),
-          yield* Effect.flip(
-            runIdentityAction(
-              actionRuntime.runAction({
-                payload: {
-                  authBindingId: binding.authBindingId,
-                  expectedStatus: 'active',
-                  newStatus: 'disabled',
-                  principalId: created.principalId,
-                  scope: 'company-agent',
-                },
-                principal: companyPrincipal,
-                registration: setManagedApiKeyBindingStatusAction,
-                transport: {
-                  correlationId: yield* nextUuid,
-                  idempotencyKey: yield* nextUuid,
-                },
-              }),
-            ),
-          ),
+          yield* actionRuntime
+            .runAction({
+              payload: {
+                authBindingId: binding.authBindingId,
+                expectedStatus: 'active',
+                newStatus: 'disabled',
+                principalId: created.principalId,
+                scope: 'company-agent',
+              },
+              principal: companyPrincipal,
+              registration: setManagedApiKeyBindingStatusAction,
+              transport: {
+                correlationId: yield* nextUuid,
+                idempotencyKey: yield* nextUuid,
+              },
+            })
+            .pipe(runIdentityAction, Effect.flip),
         ];
         expect(refusals.map((failure) => refusedCode(failure))).toEqual([
           'identity_target_invalid',
@@ -621,23 +619,21 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('identity runtime', (s
               yield* freshTransport,
             ),
           ),
-          yield* Effect.flip(
-            runIdentityAction(
-              actionRuntime.runAction({
-                payload: {
-                  authBindingId: workloadAuthBindingId,
-                  expectedStatus: 'active',
-                  newStatus: 'revoked',
-                  principalId: workloadPrincipalId,
-                  reason: 'Not a tenant key',
-                  scope: 'tenant-managed',
-                },
-                principal,
-                registration: setManagedApiKeyBindingStatusAction,
-                transport: yield* freshTransport,
-              }),
-            ),
-          ),
+          yield* actionRuntime
+            .runAction({
+              payload: {
+                authBindingId: workloadAuthBindingId,
+                expectedStatus: 'active',
+                newStatus: 'revoked',
+                principalId: workloadPrincipalId,
+                reason: 'Not a tenant key',
+                scope: 'tenant-managed',
+              },
+              principal,
+              registration: setManagedApiKeyBindingStatusAction,
+              transport: yield* freshTransport,
+            })
+            .pipe(runIdentityAction, Effect.flip),
         ];
         expect(platformRefusals.map((failure) => refusedCode(failure))).toEqual([
           'identity_target_invalid',
@@ -840,35 +836,31 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('identity runtime', (s
           runReference: yield* nextUuid,
           tenantId,
         });
-        const systemDenied = yield* runIdentityAction(
-          Effect.flip(
-            actionRuntime.runAction({
-              payload: {
-                displayName: 'Executor-only system integration',
-                kind: 'integration',
-              },
-              principal: systemPrincipal,
-              registration: createNonHumanPrincipalAction,
-              transport: {
-                correlationId: yield* nextUuid,
-                idempotencyKey: yield* nextUuid,
-              },
-            }),
-          ),
-        );
+        const systemDenied = yield* actionRuntime
+          .runAction({
+            payload: {
+              displayName: 'Executor-only system integration',
+              kind: 'integration',
+            },
+            principal: systemPrincipal,
+            registration: createNonHumanPrincipalAction,
+            transport: {
+              correlationId: yield* nextUuid,
+              idempotencyKey: yield* nextUuid,
+            },
+          })
+          .pipe(Effect.flip, runIdentityAction);
         expect(Predicate.isTagged(systemDenied, 'ActionPermissionDenied')).toBe(true);
         // O29, O67-Q5: a trusted workload never gains a human capability, so no relationship or
         // assignment can make it run an identity declaration. It is refused on the read too.
-        const systemReadDenied = yield* Effect.flip(
-          runIdentityRead(
-            readRuntime.runRead({
-              input: { limit: 100, offset: 0, scope: 'tenant-managed' },
-              principal: systemPrincipal,
-              registration: managedPrincipalsRead,
-              transport: { correlationId: yield* nextUuid },
-            }),
-          ),
-        );
+        const systemReadDenied = yield* readRuntime
+          .runRead({
+            input: { limit: 100, offset: 0, scope: 'tenant-managed' },
+            principal: systemPrincipal,
+            registration: managedPrincipalsRead,
+            transport: { correlationId: yield* nextUuid },
+          })
+          .pipe(runIdentityRead, Effect.flip);
         expect(Predicate.isTagged(systemReadDenied, 'ReadPermissionDenied')).toBe(true);
 
         const supportReason = 'Investigate a live support incident';

@@ -594,8 +594,9 @@ export const makeCommercePortalAuthRecoveryStore = Effect.fn('CommercePortalAuth
      */
     const sweepExpiredResetLedgerRows = (now: Date) =>
       Effect.gen(function* sweepExpiredResetLedgerRowsEffect() {
-        const dispatchedBefore = DateTime.toDate(
-          DateTime.add(DateTime.makeUnsafe(now), { seconds: -RESET_LEDGER_DISPATCH_WINDOW_SECONDS }),
+        const dispatchedBefore = DateTime.makeUnsafe(now).pipe(
+          DateTime.add({ seconds: -RESET_LEDGER_DISPATCH_WINDOW_SECONDS }),
+          DateTime.toDate,
         );
         const stalePending = database
           .select({ tokenDigest: recoveryResetLedger.tokenDigest })

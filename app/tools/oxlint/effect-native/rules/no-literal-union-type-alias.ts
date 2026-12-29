@@ -101,14 +101,14 @@ type RuleOptions = Readonly<ReturnType<typeof readOptions>>;
 function readOptions(context: Context) {
   const record = optionRecord(context.options?.[0]);
   return {
-    minMembers: positiveInteger(record.minMembers, DEFAULT_MIN_MEMBERS),
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    ignoreTests: boolean(record.ignoreTests, false),
-    ignoreAmbient: boolean(record.ignoreAmbient, true),
-    ignoreNullishMembers: boolean(record.ignoreNullishMembers, true),
-    includeEnums: boolean(record.includeEnums, true),
-    allowedNames: stringArray(record.allowedNames, []),
+    minMembers: positiveInteger(record['minMembers'], DEFAULT_MIN_MEMBERS),
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    ignoreTests: boolean(record['ignoreTests'], false),
+    ignoreAmbient: boolean(record['ignoreAmbient'], true),
+    ignoreNullishMembers: boolean(record['ignoreNullishMembers'], true),
+    includeEnums: boolean(record['includeEnums'], true),
+    allowedNames: stringArray(record['allowedNames'], []),
   };
 }
 
@@ -120,7 +120,7 @@ const asNode: (value: unknown) => AnyNode | null = sharedAsNode;
 function unwrap(node: AnyNode): AnyNode {
   let current = node;
   while (current.type === 'TSParenthesizedType') {
-    const inner = asNode(current.typeAnnotation);
+    const inner = asNode(current['typeAnnotation']);
     if (inner === null) return current;
     current = inner;
   }
@@ -131,8 +131,8 @@ function unwrap(node: AnyNode): AnyNode {
 function rawTemplateText(node: AnyNode, interpolationKey: 'expressions' | 'types'): string | null {
   const interpolations = Array.isArray(node[interpolationKey]) ? node[interpolationKey] : [];
   if (interpolations.length > 0) return null;
-  const quasis = Array.isArray(node.quasis) ? node.quasis : [];
-  const value = asNode(quasis[0])?.value;
+  const quasis = Array.isArray(node['quasis']) ? node['quasis'] : [];
+  const value = asNode(quasis[0])?.['value'];
   const raw = typeof value === 'object' && value !== null ? (value as { raw?: unknown }).raw : undefined;
   return typeof raw === 'string' ? raw : '';
 }
@@ -140,13 +140,13 @@ function rawTemplateText(node: AnyNode, interpolationKey: 'expressions' | 'types
 function stringExpression(node: AnyNode | null): string | null {
   if (node === null) return null;
   if (node.type === 'Literal' || node.type === 'StringLiteral') {
-    return typeof node.value === 'string' ? node.value : null;
+    return typeof node['value'] === 'string' ? node['value'] : null;
   }
   return node.type === 'TemplateLiteral' ? rawTemplateText(node, 'expressions') : null;
 }
 
 function stringLiteralMember(node: AnyNode): string | null {
-  if (node.type === 'TSLiteralType') return stringExpression(asNode(node.literal));
+  if (node.type === 'TSLiteralType') return stringExpression(asNode(node['literal']));
   return node.type === 'TSTemplateLiteralType' ? rawTemplateText(node, 'types') : null;
 }
 
@@ -154,8 +154,10 @@ function isNullish(node: AnyNode): boolean {
   if (node.type === 'TSNullKeyword' || node.type === 'TSUndefinedKeyword') return true;
   // `null` also appears as `TSLiteralType { literal: NullLiteral }` in some shapes.
   if (node.type !== 'TSLiteralType') return false;
-  const literal = asNode(node.literal);
-  return literal !== null && (literal.type === 'NullLiteral' || (literal.type === 'Literal' && literal.value === null));
+  const literal = asNode(node['literal']);
+  return (
+    literal !== null && (literal.type === 'NullLiteral' || (literal.type === 'Literal' && literal['value'] === null))
+  );
 }
 
 interface UnionAnalysis {
@@ -171,7 +173,7 @@ function analyseUnion(node: AnyNode, ignoreNullishMembers: boolean): UnionAnalys
   const visit = (value: AnyNode): void => {
     const current = unwrap(value);
     if (current.type === 'TSUnionType') {
-      const types = Array.isArray(current.types) ? current.types : [];
+      const types = Array.isArray(current['types']) ? current['types'] : [];
       for (const member of types) {
         const child = asNode(member);
         if (child === null) closed = false;
@@ -199,10 +201,10 @@ function analyseUnion(node: AnyNode, ignoreNullishMembers: boolean): UnionAnalys
  * and a string-literal module name (`module 'virtual:x'`, which is ambient by construction).
  */
 function isAmbientModule(node: AnyNode): boolean {
-  if (node.declare === true || node.global === true || node.kind === 'global') return true;
-  const id = asNode(node.id);
+  if (node['declare'] === true || node['global'] === true || node['kind'] === 'global') return true;
+  const id = asNode(node['id']);
   if (id === null) return false;
-  return id.type === 'StringLiteral' || (id.type === 'Literal' && typeof id.value === 'string');
+  return id.type === 'StringLiteral' || (id.type === 'Literal' && typeof id['value'] === 'string');
 }
 
 /**
@@ -212,14 +214,14 @@ function isAmbientModule(node: AnyNode): boolean {
  * namespace nested inside a `declare module` is still recognised as ambient.
  */
 function isAmbient(node: ESTree.Node): boolean {
-  if ((node as unknown as AnyNode).declare === true) return true;
+  if ((node as unknown as AnyNode)['declare'] === true) return true;
   let current: unknown = (node as unknown as { parent?: unknown }).parent;
   while (current !== null && current !== undefined) {
     const parent = asNode(current);
     if (parent === null) return false;
     if (parent.type === 'Program') return false;
     if (parent.type === 'TSModuleDeclaration' && isAmbientModule(parent)) return true;
-    current = parent.parent;
+    current = parent['parent'];
   }
   return false;
 }
@@ -241,16 +243,16 @@ function collectSchemaLiteralNames(program: ESTree.Program, bindings: EffectBind
   const addDeclarator = (value: unknown): void => {
     const declarator = asNode(value);
     if (declarator?.type !== 'VariableDeclarator') return;
-    const name = identifierName(declarator.id);
-    if (name === null || !isSchemaLiteralCall(declarator.init, bindings)) return;
+    const name = identifierName(declarator['id']);
+    if (name === null || !isSchemaLiteralCall(declarator['init'], bindings)) return;
     names.add(name);
   };
   for (const statement of program.body) {
     const node = asNode(statement);
     if (node === null) continue;
-    const declaration = node.type === 'ExportNamedDeclaration' ? asNode(node.declaration) : node;
+    const declaration = node.type === 'ExportNamedDeclaration' ? asNode(node['declaration']) : node;
     if (declaration === null || declaration.type !== 'VariableDeclaration') continue;
-    const declarators = Array.isArray(declaration.declarations) ? declaration.declarations : [];
+    const declarators = Array.isArray(declaration['declarations']) ? declaration['declarations'] : [];
     for (const entry of declarators) addDeclarator(entry);
   }
   return names;
@@ -263,9 +265,9 @@ function collectSchemaLiteralNames(program: ESTree.Program, bindings: EffectBind
  * mechanical replacement.
  */
 function enumMembers(node: AnyNode): readonly unknown[] {
-  if (Array.isArray(node.members)) return node.members;
-  const body = asNode(node.body);
-  return Array.isArray(body?.members) ? body.members : [];
+  if (Array.isArray(node['members'])) return node['members'];
+  const body = asNode(node['body']);
+  return Array.isArray(body?.['members']) ? body['members'] : [];
 }
 
 function stringEnumMembers(node: AnyNode): readonly string[] | null {
@@ -273,7 +275,7 @@ function stringEnumMembers(node: AnyNode): readonly string[] | null {
   if (members.length === 0) return null;
   const values: string[] = [];
   for (const entry of members) {
-    const value = stringExpression(asNode(asNode(entry)?.initializer));
+    const value = stringExpression(asNode(asNode(entry)?.['initializer']));
     if (value === null) return null;
     values.push(value);
   }
@@ -282,13 +284,13 @@ function stringEnumMembers(node: AnyNode): readonly string[] | null {
 
 function identifierName(value: unknown): string | null {
   const id = asNode(value);
-  return id?.type === 'Identifier' && typeof id.name === 'string' ? id.name : null;
+  return id?.type === 'Identifier' && typeof id['name'] === 'string' ? id['name'] : null;
 }
 
 function isSchemaLiteralCall(value: unknown, bindings: EffectBindings): boolean {
   const init = asNode(value);
   if (init?.type !== 'CallExpression') return false;
-  const callee = asNode(init.callee);
+  const callee = asNode(init['callee']);
   if (callee === null) return false;
   const member = effectMember(callee as unknown as ESTree.Node, bindings);
   return member !== null && member.namespace === SCHEMA_NAMESPACE && SCHEMA_LITERAL_MEMBERS.has(member.member);
@@ -296,13 +298,13 @@ function isSchemaLiteralCall(value: unknown, bindings: EffectBindings): boolean 
 
 function eligibleName(node: ESTree.Node, options: RuleOptions): string | null {
   if (options.ignoreAmbient && isAmbient(node)) return null;
-  const name = identifierName((node as unknown as AnyNode).id);
+  const name = identifierName((node as unknown as AnyNode)['id']);
   return name !== null && !options.allowedNames.includes(name) ? name : null;
 }
 
 function aliasLiterals(raw: AnyNode, options: RuleOptions): readonly string[] | null {
-  if (raw.typeParameters !== null && raw.typeParameters !== undefined) return null;
-  const annotation = asNode(raw.typeAnnotation);
+  if (raw['typeParameters'] !== null && raw['typeParameters'] !== undefined) return null;
+  const annotation = asNode(raw['typeAnnotation']);
   if (annotation === null) return null;
   const union = unwrap(annotation);
   if (union.type !== 'TSUnionType') return null;
@@ -405,7 +407,7 @@ export const rule = defineRule({
         );
 
         context.report({
-          node: (asNode(raw.id) ?? raw) as unknown as ESTree.Node,
+          node: (asNode(raw['id']) ?? raw) as unknown as ESTree.Node,
           messageId: owner === undefined ? 'literalUnionAlias' : 'duplicatesSchemaLiterals',
           data: {
             name,
@@ -426,7 +428,7 @@ export const rule = defineRule({
         if (values === null || values.length < options.minMembers) return;
 
         context.report({
-          node: (asNode(raw.id) ?? raw) as unknown as ESTree.Node,
+          node: (asNode(raw['id']) ?? raw) as unknown as ESTree.Node,
           messageId: 'literalEnum',
           data: {
             name,

@@ -18,7 +18,10 @@ const OpaqueIdSchema = Schema.toEncoded(
   Schema.String.check(Schema.isUUID()).pipe(Schema.brand('OrganizationIcoMigrationId')),
 );
 const VersionSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
-const AuthorityRevisionSchema = Schema.toEncoded(Schema.OptionFromNullOr(Schema.Int.check(Schema.isGreaterThan(0))));
+const AuthorityRevisionSchema = Schema.Int.check(Schema.isGreaterThan(0)).pipe(
+  Schema.OptionFromNullOr,
+  Schema.toEncoded,
+);
 const OrganizationProfileIcoMigrationPlanInputSchema = Schema.Struct({
   asOf: ProfileInstantSchema,
   planId: OpaqueIdSchema,
@@ -108,7 +111,7 @@ export const MigrateOrganizationCustomerProfileIcoPayloadSchema = Schema.Struct(
 export type MigrateOrganizationCustomerProfileIcoPayload =
   typeof MigrateOrganizationCustomerProfileIcoPayloadSchema.Type;
 export const MigrateOrganizationCustomerProfileIcoResultSchema = Schema.Struct({
-  partyFenceId: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
+  partyFenceId: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   phase: Schema.Literals(['STAGING', 'COMMERCE']),
   plan: OrganizationProfileIcoMigrationReportSchema,
   replayed: Schema.Boolean,

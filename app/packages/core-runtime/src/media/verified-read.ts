@@ -62,6 +62,8 @@ const InconsistentMetadataReasonSchema = Schema.Literals([
   'declared_size_differs',
   /** The provider's technical version pin is not the one recorded for the confirmed object. */
   'object_replaced',
+  /** The row holds no version pin that denotes the exact stored bytes, so a stat alone cannot confirm the object. */
+  'identity_unproven',
 ]);
 type MediaInconsistentMetadataReason = typeof InconsistentMetadataReasonSchema.Type;
 
@@ -303,8 +305,8 @@ export interface OpenedVerifiedMediaStream {
   /**
    * The object's bytes, passed on chunk by chunk, never buffered whole. A clean end means the whole object was
    * verified; any other end is `MediaVerifiedReadInterrupted`. Bytes already emitted before a failing end were
-   * NOT yet verified, except that the last chunk is only emitted after the verdict: a consumer that must not
-   * present unverified bytes at all verifies first (`verifyReadyMediaAsset`).
+   * not yet verified. A consumer requiring verification before delivery must deliver the same immutable bytes
+   * that were verified. An independent second GET cannot ensure that.
    */
   readonly body: Stream.Stream<Uint8Array, MediaVerifiedReadInterrupted>;
   readonly byteSize: MediaByteSize;
@@ -312,8 +314,8 @@ export interface OpenedVerifiedMediaStream {
 }
 
 /**
- * Opens the stored object of a ready asset for a consumer that streams it. Everything that can be refused before
- * the first byte is refused here, as `MediaVerifiedReadInterrupted` on the failure channel, with zero bytes read.
+ * Opens the stored object of a ready asset for a consumer that streams it. A failed open returns
+ * `MediaVerifiedReadInterrupted` without delivering bytes. Later failures surface while consuming the stream.
  */
 export const openVerifiedMediaStream = Effect.fn('MediaVerifiedRead.openStream')(function* openVerifiedMediaStream(
   asset: MediaVerifiableAsset,
@@ -331,6 +333,14 @@ export const openVerifiedMediaStream = Effect.fn('MediaVerifiedRead.openStream')
     contentSha256: opened.recorded.contentSha256,
   } satisfies OpenedVerifiedMediaStream;
 });
+
+export const logVerifiedRead = (asset: MediaVerifiableAsset, outcome: MediaVerifiedReadOutcome) =>
+  logMediaRecovery({
+    category: outcome.outcome,
+    operation: 'verified_read',
+    providerFailure: outcome.outcome === 'unavailable' ? outcome.providerFailure : undefined,
+    ref: mediaRecoveryRef(asset.storageKey),
+  });
 
 /**
  * Reads the whole stored object of a ready asset and judges it, without keeping or returning a single byte.
@@ -354,12 +364,7 @@ export const verifyReadyMediaAsset = Effect.fn('MediaVerifiedRead.verify')(funct
       Effect.succeed<MediaVerifiedReadOutcome>(unverified),
     ),
   );
-  yield* logMediaRecovery({
-    category: outcome.outcome,
-    operation: 'verified_read',
-    providerFailure: outcome.outcome === 'unavailable' ? outcome.providerFailure : undefined,
-    ref: mediaRecoveryRef(asset.storageKey),
-  });
+  yield* logVerifiedRead(asset, outcome);
   return outcome;
 });
 
@@ -383,30 +388,49 @@ export const statRecordedObject = Effect.fn('MediaVerifiedRead.statRecorded')(fu
   return { recorded, stat };
 });
 
+/** The stat of the recorded object, refused when a pin was recorded and the provider no longer reports it. */
+const statUnreplacedObject = Effect.fn('MediaVerifiedRead.statUnreplaced')(function* statUnreplacedObject(
+  asset: MediaVerifiableAsset,
+) {
+  const found = yield* statRecordedObject(asset);
+  // A pin that was recorded must still be the provider's: another one is another stored object.
+  if (found.recorded.versionRef !== undefined && found.stat.versionRef !== found.recorded.versionRef) {
+    return yield* interrupted({ outcome: 'inconsistent_metadata', reason: 'object_replaced' });
+  }
+  return found;
+});
+
+/**
+ * The one check behind every answer that vouches for a stored object without reading it (Current `AVAILABLE` and the
+ * positive document check): the provider reports the recorded size AND the version pin that was recorded when the
+ * bytes were verified. A row without such a pin is refused, never judged by size alone, and today's pin is never
+ * taken over as the recorded one. It reads no byte, so a refusal proves nothing about corruption and records nothing.
+ */
+export const statConfirmedObject = Effect.fn('MediaVerifiedRead.statConfirmed')(function* statConfirmedObject(
+  asset: MediaVerifiableAsset,
+) {
+  const found = yield* statUnreplacedObject(asset);
+  const pin = found.recorded.versionRef;
+  if (pin === undefined || pin.trim() === '' || pin === 'null' || found.stat.identifiesContent !== true) {
+    return yield* interrupted({ outcome: 'inconsistent_metadata', reason: 'identity_unproven' });
+  }
+  return found;
+});
+
 /** What a stat of a ready asset's stored object found: no byte was read, so nothing here proves corruption. */
 export type MediaStatOutcome =
   | Exclude<MediaUnverifiedRead, { readonly outcome: 'integrity_failed' }>
   | { readonly byteSize: MediaByteSize; readonly outcome: 'present' };
 
-/**
- * The present-availability check of one READY asset (Current V1, #1443): the provider's stat of the stored object
- * against the recorded identity. It reads no byte, so it is the cheap check Current may repeat on every answer and
- * it can never say `integrity_failed`; a different size or a replaced version pin is `inconsistent_metadata`
- * (not proven corruption), a missing object is `missing_object`, and a provider that cannot answer is
- * `unavailable`. Like the full verification it never fails and changes nothing.
- */
-export const statReadyMediaAsset = Effect.fn('MediaVerifiedRead.stat')(function* statReadyMediaAsset(
+/** A stat check as a value: every refusal and every provider failure is an outcome, logged unless `present`. */
+const statOutcomeOf = Effect.fn('MediaVerifiedRead.statOutcome')(function* statOutcomeOf(
   asset: MediaVerifiableAsset,
+  check: ReturnType<typeof statRecordedObject>,
 ) {
-  const check = Effect.gen(function* check() {
-    const { recorded, stat } = yield* statRecordedObject(asset);
-    // A pin that was recorded must still be the provider's: another one is another stored object.
-    if (recorded.versionRef !== undefined && stat.versionRef !== recorded.versionRef) {
-      return yield* interrupted({ outcome: 'inconsistent_metadata', reason: 'object_replaced' });
-    }
-    return { byteSize: recorded.byteSize, outcome: 'present' } as const satisfies MediaStatOutcome;
-  });
   const outcome = yield* check.pipe(
+    Effect.map(
+      ({ recorded }) => ({ byteSize: recorded.byteSize, outcome: 'present' }) as const satisfies MediaStatOutcome,
+    ),
     Effect.catchTag('MediaVerifiedReadInterrupted', ({ read: unverified }) =>
       // A stat reads no byte, so the proof of corruption is unreachable here.
       unverified.outcome === 'integrity_failed'
@@ -415,12 +439,27 @@ export const statReadyMediaAsset = Effect.fn('MediaVerifiedRead.stat')(function*
     ),
   );
   if (outcome.outcome !== 'present') {
-    yield* logMediaRecovery({
-      category: outcome.outcome,
-      operation: 'verified_read',
-      providerFailure: outcome.outcome === 'unavailable' ? outcome.providerFailure : undefined,
-      ref: mediaRecoveryRef(asset.storageKey),
-    });
+    yield* logVerifiedRead(asset, outcome);
   }
   return outcome;
 });
+
+/**
+ * The present-availability check of one READY asset (Current V1, #1443): `present` only for an object that passes
+ * `statConfirmedObject`. It reads no byte, so it is the cheap check Current may repeat on every answer and it can
+ * never say `integrity_failed`; a different size, a replaced version pin or a row without a pin is
+ * `inconsistent_metadata` (not proven corruption), a missing object is `missing_object`, and a provider that cannot
+ * answer is `unavailable`. Like the full verification it never fails and changes nothing.
+ */
+export const statCurrentMediaAsset = Effect.fn('MediaVerifiedRead.statCurrent')((asset: MediaVerifiableAsset) =>
+  statOutcomeOf(asset, statConfirmedObject(asset)),
+);
+
+/**
+ * Only for restore verification (#1792), which reads the whole object afterwards. Here `present` vouches for
+ * nothing: a row without a recorded pin is `present` on its size, so the pass can report `not_recorded` apart from
+ * `changed`. An answer that says an object is usable takes `statCurrentMediaAsset`.
+ */
+export const statMediaAssetForRestore = Effect.fn('MediaVerifiedRead.stat')((asset: MediaVerifiableAsset) =>
+  statOutcomeOf(asset, statUnreplacedObject(asset)),
+);

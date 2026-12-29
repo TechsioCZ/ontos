@@ -230,16 +230,16 @@ const DEFAULTS: RuleOptions = {
 
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
-  const includePaths = stringArray(record.includePaths, DEFAULTS.includePaths);
+  const includePaths = stringArray(record['includePaths'], DEFAULTS.includePaths);
   return {
-    allowPaths: stringArray(record.allowPaths, DEFAULTS.allowPaths),
-    ignoreTestFiles: record.ignoreTestFiles !== false,
+    allowPaths: stringArray(record['allowPaths'], DEFAULTS.allowPaths),
+    ignoreTestFiles: record['ignoreTestFiles'] !== false,
     includePaths: includePaths.length > 0 ? includePaths : DEFAULTS.includePaths,
-    environmentIdentifiers: stringOption(record.environmentIdentifiers, DEFAULTS.environmentIdentifiers),
-    environmentReaders: stringArray(record.environmentReaders, DEFAULTS.environmentReaders),
-    environmentTypeNames: stringOption(record.environmentTypeNames, DEFAULTS.environmentTypeNames),
-    followLocalHelpers: record.followLocalHelpers !== false,
-    maxHelperDepth: positiveInteger(record.maxHelperDepth, DEFAULTS.maxHelperDepth, 0),
+    environmentIdentifiers: stringOption(record['environmentIdentifiers'], DEFAULTS.environmentIdentifiers),
+    environmentReaders: stringArray(record['environmentReaders'], DEFAULTS.environmentReaders),
+    environmentTypeNames: stringOption(record['environmentTypeNames'], DEFAULTS.environmentTypeNames),
+    followLocalHelpers: record['followLocalHelpers'] !== false,
+    maxHelperDepth: positiveInteger(record['maxHelperDepth'], DEFAULTS.maxHelperDepth, 0),
   };
 }
 
@@ -399,7 +399,7 @@ export const rule = defineRule({
       )
         return null;
       const definition = variable.defs[0];
-      return definition.type === 'Variable' && definition.node.type === 'VariableDeclarator'
+      return definition?.type === 'Variable' && definition.node.type === 'VariableDeclarator'
         ? (definition.node as ESTree.VariableDeclarator)
         : null;
     };
@@ -541,6 +541,7 @@ export const rule = defineRule({
       )
         return null;
       const definition = variable.defs[0];
+      if (definition === undefined) return null;
       if (definition.node.type === 'FunctionDeclaration') return definition.node as AnyNode;
       if (definition.node.type !== 'VariableDeclarator') return null;
       const init = (definition.node as ESTree.VariableDeclarator).init;
@@ -651,7 +652,7 @@ export const rule = defineRule({
       if (type.typeName.type === 'Identifier') {
         const variable = resolveVariable(type.typeName.name, type.typeName);
         if (variable && variable.defs.length > 0) {
-          if (variable.defs.length !== 1) return false;
+          if (variable.defs.length !== 1 || variable.defs[0] === undefined) return false;
           const definition = variable.defs[0].node as AnyNode;
           if (definition.type === 'TSTypeAliasDeclaration')
             return isEnvironmentRecordType(definition.typeAnnotation, depth + 1, optional);
@@ -794,7 +795,7 @@ export const rule = defineRule({
     };
     const hasNonCallReferences = (start: number, sites: readonly CallSite[]): boolean => {
       const name = functionNames.get(start);
-      const variable = name ? resolveVariable(name, sites[0].node.callee as AnyNode) : null;
+      const variable = name && sites[0] !== undefined ? resolveVariable(name, sites[0].node.callee as AnyNode) : null;
       if (
         !variable ||
         variable.references.some((reference) => {

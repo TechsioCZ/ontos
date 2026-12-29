@@ -152,7 +152,7 @@ const requesterKindFailure = (
 const sameProposal = (left: Proposal, right: Proposal) =>
   computeCanonicalValueHash(left) === computeCanonicalValueHash(right);
 const scopeTimeUnavailable = (cause: unknown) => unavailable('The native transaction time is unavailable', cause);
-const forwardProofFailure = (failure: ActionPermissionCheckError) => Effect.fail(authorityFailure(failure));
+const forwardProofFailure = (failure: ActionPermissionCheckError) => failure.pipe(authorityFailure, Effect.fail);
 const published = (command: ActionCommandV2, services: LiveApprovalServices) =>
   services.loadRelease().pipe(
     Effect.mapError((cause) => unavailable('The published access release is unavailable', cause)),
@@ -181,7 +181,7 @@ export const actionExecutionDeadlineV2 = (
     prepared.requester.proof.admissionDeadline,
     prepared.approver.proof.admissionDeadline,
   ].filter((instant) => instant !== undefined);
-  return Effect.succeed(DateTime.toDateUtc(DateTime.makeUnsafe(Math.min(...instants))));
+  return DateTime.makeUnsafe(Math.min(...instants)).pipe(DateTime.toDateUtc, Effect.succeed);
 };
 
 interface ConstructedActionApprovalLifecycleV2 {

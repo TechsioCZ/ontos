@@ -59,6 +59,8 @@ export const query = <Value, Failure>(
 const uniqueViolationSqlState = ['23', '505'].join('');
 
 const WriteConstraintNameSchema = Schema.Literals([
+  'tax_buyer_vat_status_declarations_idempotency_uk',
+  'tax_buyer_vat_status_declarations_revision_uk',
   'tax_order_tax_finalizations_idempotency_uk',
   'tax_order_tax_finalizations_submission_uk',
   'tax_rule_corrections_idempotency_uk',
@@ -76,6 +78,8 @@ const isWriteConstraint = Schema.is(WriteConstraintNameSchema);
 
 /** Durable unique constraints decide races; each maps to one typed governance conflict. */
 const writeConflictConstraints = {
+  tax_buyer_vat_status_declarations_idempotency_uk: 'IDEMPOTENCY_REUSED',
+  tax_buyer_vat_status_declarations_revision_uk: 'STALE_BASIS',
   tax_order_tax_finalizations_idempotency_uk: 'IDEMPOTENCY_REUSED',
   // Backstop only: the submission advisory lock routes every second request to recovery or the intent conflict first.
   tax_order_tax_finalizations_submission_uk: 'SUBMISSION_INTENT_CHANGED',

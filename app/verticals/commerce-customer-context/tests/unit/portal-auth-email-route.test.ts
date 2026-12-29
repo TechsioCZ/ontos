@@ -32,6 +32,7 @@ describe('the deployment declares its route; a credential never selects one', ()
     [{}, 'DIRECT_UNLESS_REQUESTED'],
     [{ [ROUTE]: '  ' }, 'DIRECT_UNLESS_REQUESTED'],
     [{ [KEY]: ' ' }, 'DIRECT_UNLESS_REQUESTED'],
+    [{ [KEY]: ['$', '{migrator_RELAY_KEY}'].join('') }, 'ROUTE_NOT_DECLARED'],
     [{ [KEY]: 'fictional-relay-key' }, 'ROUTE_NOT_DECLARED'],
     [{ [KEY]: 'fictional-relay-key', [ROUTE]: 'DIRECT' }, 'DIRECT'],
     [{ [ROUTE]: 'DIRECT' }, 'DIRECT'],

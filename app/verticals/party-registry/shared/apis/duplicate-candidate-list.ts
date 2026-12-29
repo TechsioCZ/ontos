@@ -12,13 +12,13 @@ export const DuplicateCandidateListRequestSchema = Schema.Struct({
 export type DuplicateCandidateListRequest = typeof DuplicateCandidateListRequestSchema.Type;
 export const DuplicateCandidateListItemSchema = Schema.Struct({
   caseRef: DuplicateCandidateCaseRefSchema,
-  displayName: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
+  displayName: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   lifecycleState: Schema.Literals(['OPEN', 'NEEDS_EVIDENCE']),
   revision: Schema.Int.check(Schema.isGreaterThan(0)),
 });
 export const DuplicateCandidateListResponseSchema = Schema.Struct({
   items: Schema.Array(DuplicateCandidateListItemSchema),
-  nextCaseRef: Schema.toEncoded(Schema.OptionFromNullOr(DuplicateCandidateCaseRefSchema)),
+  nextCaseRef: DuplicateCandidateCaseRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 });
 export type DuplicateCandidateListResponse = typeof DuplicateCandidateListResponseSchema.Type;
 

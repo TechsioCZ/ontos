@@ -83,7 +83,7 @@ interface RuleOptions {
 
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
-  return { ignore: stringArray(record.ignore, DEFAULT_IGNORE) };
+  return { ignore: stringArray(record['ignore'], DEFAULT_IGNORE) };
 }
 
 /** Static string of a property key: `x.fresh`, `x["fresh"]`, and the no-substitution template key. */

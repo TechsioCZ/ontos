@@ -229,7 +229,7 @@ export interface AccessProjectionCompiler {
 const asFailures = (error: AccessProjectionError): readonly AccessProjectionError[] => [error];
 
 const incompleteRead = (reason: string) =>
-  Effect.fail(asFailures(new AccessProjectionError({ code: 'access_projection_unavailable', reason })));
+  new AccessProjectionError({ code: 'access_projection_unavailable', reason }).pipe(asFailures, Effect.fail);
 
 const relationshipsOf = (responses: readonly v1.ReadRelationshipsResponse[]): readonly AccessRelationship[] => {
   const relationships: AccessRelationship[] = [];

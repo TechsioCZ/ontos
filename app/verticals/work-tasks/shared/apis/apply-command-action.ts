@@ -29,7 +29,7 @@ export const ApplyCommandActionForbiddenProblemSchema = makeProblemDetailsSchema
       'work_permission_denied',
       'work_scope_mismatch',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const ApplyCommandActionNotFoundProblemSchema = makeProblemDetailsSchema(

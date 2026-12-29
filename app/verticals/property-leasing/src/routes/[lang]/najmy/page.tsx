@@ -452,12 +452,12 @@ const useRecordsPage = (context: ModulePageProps['context']) => {
               units: properties?.units ?? [],
             },
           })
-        : Option.match(
-            Option.filter(Option.fromUndefinedOr(record), (item) => item.state === 'DRAFT'),
-            {
+        : Option.fromUndefinedOr(record).pipe(
+            Option.filter((item) => item.state === 'DRAFT'),
+            Option.match({
               onNone: () => Effect.succeed(failedWith('validation')),
               onSome: (occupancy) => saveLeaseDraft(occupancy, draft, save),
-            },
+            }),
           );
     return send.pipe(Effect.ensuring(Effect.sync(invalidateLeaseRelated)), Effect.flatMap(settleSave));
   };
@@ -569,9 +569,9 @@ const useRecordsPage = (context: ModulePageProps['context']) => {
     properties?.units.find((record) => record.unitRef.resourceId === resourceId)?.name ?? 'Jednotka bez názvu';
   /** The cancelled-stays filter of this page, read once its form started from unticked. */
   const [cancelledFilterReady, setCancelledFilterReady] = useState(false);
-  const showCancelled = Option.getOrElse(
-    Option.filter(useAtomValue(showCancelledValue), () => cancelledFilterReady),
-    () => false,
+  const showCancelled = useAtomValue(showCancelledValue).pipe(
+    Option.filter(() => cancelledFilterReady),
+    Option.getOrElse(() => false),
   );
   const cancelledCount = snapshot?.occupancies.filter((record) => record.state === 'CANCELLED').length ?? 0;
   // Cancelled stays and leases keep their audit but do not crowd the working list unless asked for.

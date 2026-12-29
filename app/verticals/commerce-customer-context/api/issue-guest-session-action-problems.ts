@@ -17,8 +17,8 @@ import {
   IssueGuestSessionActionPreconditionProblemSchema,
   IssueGuestSessionActionSchemaErrorMiddleware,
   IssueGuestSessionActionUnavailableProblemSchema,
-} from '../shared/apis/issue-guest-session-action.ts';
-import type { IssueGuestSessionActionProblem } from '../shared/apis/issue-guest-session-action.ts';
+} from '@app/commerce-customer-context-contracts/issue-guest-session/api';
+import type { IssueGuestSessionActionProblem } from '@app/commerce-customer-context-contracts/issue-guest-session/api';
 import { issueGuestSessionAction } from '../src/actions/issue-guest-session.action.ts';
 
 type DomainError = typeof issueGuestSessionAction.descriptor.domainErrorSchema.Type;

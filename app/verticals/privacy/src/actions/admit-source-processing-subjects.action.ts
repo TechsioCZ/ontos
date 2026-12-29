@@ -9,6 +9,7 @@ import type {
   OperationalScope,
 } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { readVerifiedGatewayScopeAssertion } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -319,6 +320,18 @@ const prepareAdmission = Effect.fn('AdmitSourceProcessingSubjectsAction.prepareS
   payload: AdmitSourceProcessingSubjectsPayload,
   context: ActionServicePreparationContext,
 ) {
+  const route = readVerifiedGatewayScopeAssertion(context.scope)?.prerequisiteRoute;
+  if (
+    route !== undefined &&
+    !payload.items.every(
+      ({ membershipProfile, source }) =>
+        membershipProfile !== undefined &&
+        source.recordType === 'CUSTOMER_GROUP_MEMBERSHIP' &&
+        source.routeRef === route.sourceRouteId,
+    )
+  ) {
+    return yield* rejected('The membership does not belong to the selected source route');
+  }
   const targets = new Map(
     payload.items.flatMap(({ membershipProfile }) =>
       membershipProfile === undefined ? [] : [[profileKey(membershipProfile), membershipProfile] as const],

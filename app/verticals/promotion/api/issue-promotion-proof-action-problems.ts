@@ -82,6 +82,8 @@ const problemStatus = {
 } as const;
 
 const promotionEvaluationFailureProblemByCode = {
+  // The staff Action keeps its published problem codes: a missing basis is its generic unavailability there.
+  BASIS_MISSING: { code: 'UNAVAILABLE', kind: 'unavailable' },
   CONFIGURATION_CONFLICT: { code: 'CONFIGURATION_CONFLICT', kind: 'conflict' },
   INVALID_CONTEXT: { code: 'INVALID_CONTEXT', kind: 'ineligible' },
   UNAVAILABLE: { code: 'UNAVAILABLE', kind: 'unavailable' },

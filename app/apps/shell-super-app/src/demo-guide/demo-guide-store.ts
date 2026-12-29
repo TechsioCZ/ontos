@@ -17,7 +17,7 @@ export const DEMO_GUIDE_MIN_PAGE_WIDTH = 480;
 const changeEvent = 'ontos:demo-guide-change';
 
 const widthSchema = Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThan(0));
-const progressSchema = Schema.fromJsonString(Schema.Array(Schema.String));
+const progressSchema = Schema.String.pipe(Schema.Array, Schema.fromJsonString);
 
 /** Storage can be unavailable in private or restricted browser contexts; the guide then forgets its state. */
 const readKey = (key: string): string | null => {

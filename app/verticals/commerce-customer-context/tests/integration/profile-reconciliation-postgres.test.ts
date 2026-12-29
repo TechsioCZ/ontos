@@ -70,6 +70,7 @@ import {
 } from '../../src/integrations/profile-reactivation-eligibility.ts';
 import { commerceCustomerContextOwnerAuthorizationOverlayLive } from '../../src/persistence/owner-authorization-overlay.ts';
 import { reconcilePartyMergePersistenceForTransaction } from '../../src/persistence/profile-persistence.ts';
+import { CART_JOURNEY_OWNER_ROLES } from '../../src/portal-access/retail-binding-portal-access.ts';
 import { RETAIL_CUSTOMER_PORTAL_ROLE } from '../../src/portal-access/portal-roles.ts';
 import { retailPortalBindingActivationSource } from '../../src/portal-access/portal-sources.ts';
 import { profileCounterpartyRoleEligibilityResolverFactoryLive } from '../../src/profile-counterparty-role-eligibility.ts';
@@ -97,6 +98,7 @@ const AT = '2026-11-27T10:00:00.000Z';
 const HISTORY: RetailPortalPermissionCode = 'retail.history.read';
 const REPEAT: RetailPortalPermissionCode = 'retail.repeat_order';
 const ACTIVATION_ROLES = [
+  ...CART_JOURNEY_OWNER_ROLES,
   ORDER_BUYER_PORTAL_ROLE,
   PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE,
   RETAIL_CUSTOMER_PORTAL_ROLE,

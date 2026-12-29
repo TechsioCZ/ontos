@@ -123,12 +123,12 @@ const changeFieldsBeforeOperation = {
 const changeFieldsAfterOperation = {
   proposedAt: Schema.DateTimeUtcFromString,
   /** Entity snapshots of the dry run; approval refuses stale proposals. */
-  proposedSnapshots: Schema.optionalKey(Schema.Array(AiSnapshotSchema)),
+  proposedSnapshots: AiSnapshotSchema.pipe(Schema.Array, Schema.optionalKey),
   reason: LongText,
   revertedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   revertedBy: Schema.optionalKey(AiPrincipalIdSchema),
   risk: AiRiskSchema,
-  snapshots: Schema.optionalKey(Schema.Array(AiSnapshotSchema)),
+  snapshots: AiSnapshotSchema.pipe(Schema.Array, Schema.optionalKey),
   status: AiChangeStatusSchema,
   summary: ShortText,
   target: AiTargetSchema,

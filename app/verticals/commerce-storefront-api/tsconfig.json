@@ -23,11 +23,24 @@
     "*.config.ts"
   ],
   "references": [
-    { "path": "../../packages/availability-contracts" },
-    { "path": "../../packages/merchandise-storefront-contracts" },
-    { "path": "../../packages/tax-contracts" },
-    { "path": "../../packages/commerce-search-contracts" },
-    { "path": "../../packages/commerce-order-contracts" },
+    {
+      "path": "../../packages/availability-contracts"
+    },
+    {
+      "path": "../../packages/merchandise-storefront-contracts"
+    },
+    {
+      "path": "../../packages/tax-contracts"
+    },
+    {
+      "path": "../../packages/commerce-search-contracts"
+    },
+    {
+      "path": "../../packages/commerce-order-contracts"
+    },
+    {
+      "path": "../../packages/assortment-contracts"
+    },
     {
       "path": "../../packages/assortment-storefront-contracts"
     },
@@ -62,6 +75,9 @@
       "path": "../../packages/privacy-contracts"
     },
     {
+      "path": "../../packages/promotion-contracts"
+    },
+    {
       "path": "../../packages/shared-contracts"
     },
     {
@@ -69,6 +85,9 @@
     },
     {
       "path": "../../packages/storefront-url-contracts"
+    },
+    {
+      "path": "../../packages/commerce-cart-contracts"
     }
   ]
 }

@@ -165,9 +165,9 @@ export const ContactForm = ({
   // The values the form opens with; it reads them once, when it starts.
   const opened = draftOf(contact, isFirst);
   const [ready, setReady] = useState(false);
-  const draft = Option.getOrElse(
-    Option.filter(useAtomValue(contactForm.values), () => ready),
-    () => opened,
+  const draft = useAtomValue(contactForm.values).pipe(
+    Option.filter(() => ready),
+    Option.getOrElse(() => opened),
   );
   const form = useCrmFormSave<ContactDraft>({
     command: (value) => contactCommand(clientId, contact, value),

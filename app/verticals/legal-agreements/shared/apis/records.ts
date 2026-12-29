@@ -36,29 +36,29 @@ export const ContractTermsFields = {
 export const ContractSchema = Schema.Struct({
   contractRef: ContractRefSchema,
   counterpartyRef: CounterpartyRefSchema,
-  endDate: Schema.toEncoded(Schema.OptionFromNullOr(DemoDateSchema)),
+  endDate: DemoDateSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   kind: Schema.Literals(['LEASE', 'OTHER']),
   lifecycleState: Schema.Literals(['DRAFT', 'ACTIVE', 'TERMINATED', 'EXPIRED']),
   ...ContractTermsFields,
-  note: Schema.toEncoded(Schema.OptionFromNullOr(TextSchema)),
-  occupancyRef: Schema.toEncoded(Schema.OptionFromNullOr(OccupancyRefSchema)),
-  propertyRef: Schema.toEncoded(Schema.OptionFromNullOr(PropertyRefSchema)),
-  renewalNoticeDate: Schema.toEncoded(Schema.OptionFromNullOr(DemoDateSchema)),
+  note: TextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  occupancyRef: OccupancyRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  propertyRef: PropertyRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  renewalNoticeDate: DemoDateSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   signatureState: Schema.Literals(['NOT_SENT', 'SENT', 'SIGNED', 'DECLINED']),
   startDate: DemoDateSchema,
-  supersedesContractRef: Schema.toEncoded(Schema.OptionFromNullOr(ContractRefSchema)),
-  unitRef: Schema.toEncoded(Schema.OptionFromNullOr(UnitRefSchema)),
+  supersedesContractRef: ContractRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  unitRef: UnitRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 });
 export type Contract = typeof ContractSchema.Type;
 export const DocumentSchema = Schema.Struct({
-  contractRef: Schema.toEncoded(Schema.OptionFromNullOr(ContractRefSchema)),
+  contractRef: ContractRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   createdAt: Schema.toEncoded(Schema.DateTimeUtcFromString),
   documentRef: DocumentRefSchema,
-  fileName: Schema.toEncoded(Schema.OptionFromNullOr(TextSchema)),
+  fileName: TextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   kind: TextSchema,
   lifecycleState: Schema.Literals(['DRAFT', 'FINAL', 'ARCHIVED']),
   signedBy: Schema.optionalKey(TextSchema),
-  signedDocumentReference: Schema.toEncoded(Schema.OptionFromNullOr(TextSchema)),
+  signedDocumentReference: TextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   signedOn: Schema.optionalKey(DemoDateSchema),
   title: TextSchema,
   updatedAt: Schema.toEncoded(Schema.DateTimeUtcFromString),
@@ -72,8 +72,10 @@ export type AgreementsState = typeof AgreementsStateSchema.Type;
 export const RecordsRequestSchema = Schema.Struct({
   expiringSoon: Schema.optionalKey(Schema.Boolean),
   kind: Schema.optionalKey(ContractSchema.fields.kind),
-  resourceId: Schema.optionalKey(
-    Schema.toEncoded(Schema.String.check(Schema.isUUID()).pipe(Schema.brand('ResourceId'))),
+  resourceId: Schema.String.check(Schema.isUUID()).pipe(
+    Schema.brand('ResourceId'),
+    Schema.toEncoded,
+    Schema.optionalKey,
   ),
   state: Schema.optionalKey(ContractSchema.fields.lifecycleState),
 });

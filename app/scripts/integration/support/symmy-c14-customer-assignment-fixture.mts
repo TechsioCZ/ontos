@@ -9,10 +9,7 @@ import { seedSourceProcessingNativeFixture } from '@app/privacy/testing/source-p
 import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
 import { SymmyEffectIdSchema } from '@app/shared-contracts/symmy';
 import { SymmyJobStatusResponseSchema } from '@app/symmy-integration/api/symmy-job-status';
-import {
-  SymmyInternalExecutionPlanSchema,
-  SymmyRouteExecutionConfigurationSchema,
-} from '@app/symmy-integration/symmy-internal-contracts';
+import { SymmyRouteExecutionConfigurationSchema } from '@app/symmy-integration/symmy-internal-contracts';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { assert, expect } from 'effect-rstest';
@@ -32,9 +29,10 @@ import {
   seedCustomerFixtureProviderPrincipal as seedPrincipal,
 } from './symmy-c14-customer-native-authority.mts';
 import { customerOccurrenceId, customersBody } from './symmy-c14-customer-public.mts';
-import { internalCustomerSource, symmyC14CustomerPlanData } from './symmy-c14-customer-plan.mts';
+import { bindFixtureRoutes, bindFixtureWorkloads, validateFixtureRoute } from './symmy-c14-route-identities.mts';
+import { internalCustomerSource } from './symmy-c14-customer-plan.mts';
 import { issueCustomerProfileFixtureRecovery, recordPreviousReleaseEnsure } from './symmy-c14-customer-recovery.mts';
-import { customerFixtureWorkloads, customerIntakeContext, customerWorkerKey } from './symmy-c14-customer-rules.mts';
+import { customerRouteConfiguration, customerIntakeContext, customerWorkerKey } from './symmy-c14-customer-rules.mts';
 import { recordSymmyRetentionPolicies } from './symmy-route-data-fixture.mts';
 import {
   SymmyC14ProductFixtureUnavailable,
@@ -78,9 +76,6 @@ const profileReceiptSchema = Schema.Struct({
 const unavailable = (message: string) => new SymmyC14ProductFixtureUnavailable({ message });
 const commerceApp = 'commerce-customer-context';
 const priceGroupApp = 'price-group-catalog';
-const priceGroupCreateAction = 'pricing.price-group-catalog.create-price-group';
-const priceGroupModule = 'pricing.price-group-catalog';
-const priceGroupReadWorkload = 'pricing.price-group-catalog.source-read';
 const json = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
 const symmyAppId = 'symmy-integration';
 const commerceModuleId = 'commerce.customer-context';
@@ -105,7 +100,6 @@ export const observeCustomerFixtureUntil = <Value, Failure, Requirements>(
     return yield* unavailable(`The actual ${stage} did not settle`);
   });
 
-const assignmentAction = 'commerce.customer-context.assign-customer-price-group';
 export interface SymmyC14CustomerFixtureScopeInput {
   readonly admin: PgClient.PgClient;
   readonly legalEntityId: string;
@@ -124,7 +118,6 @@ export interface SymmyC14CustomerFixtureOptions<Failure = never, Requirements = 
   readonly initializeScopes: (input: SymmyC14CustomerFixtureScopeInput) => Effect.Effect<void, Failure, Requirements>;
   readonly recordId?: string;
   readonly verifyPausedIntake?: boolean;
-  readonly workloads?: readonly string[];
 }
 
 /** The Privacy subject the route admitted for a source record, and the content its standing scope covers. */
@@ -237,12 +230,6 @@ const verifyPausedCustomerIntake = Effect.fn('SymmyC14CustomerFixture.verifyPaus
 });
 
 const customerFixtureConfiguration = (options: Omit<SymmyC14CustomerFixtureOptions, 'initializeScopes'>) => ({
-  allowedOwnerOperations: [
-    ...(options.includePriceGroup === true
-      ? [{ entrypointKey: assignmentAction, moduleId: commerceModuleId, schemaVersion: '1' }]
-      : []),
-    ...(options.allowedOwnerOperations ?? []),
-  ],
   appIds: [
     'party-registry',
     commerceApp,
@@ -251,13 +238,6 @@ const customerFixtureConfiguration = (options: Omit<SymmyC14CustomerFixtureOptio
     symmyAppId,
   ] as const,
   expectedEffects: 3,
-  includePriceGroup: options.includePriceGroup === true,
-  workloads: [
-    ...customerFixtureWorkloads,
-    customerWorkerKey,
-    ...(options.includePriceGroup === true ? ['pricing.price-group-catalog.source-write', priceGroupReadWorkload] : []),
-    ...(options.workloads ?? []),
-  ],
 });
 
 // Mirror the operator's one-way provisioning from the disposable database to the Commerce receiver only.
@@ -332,21 +312,14 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
       snapshot,
       tenantId,
     });
-    for (const principalId of [integration.principalId, systemId]) {
-      for (const workload of configuration.workloads) {
-        const bindingId = yield* uuid;
-        const incarnation = yield* uuid;
-        yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status)
-              values(${bindingId},${incarnation},${tenantId},${principalId},${workload},'active')`;
-        yield* admin`insert into core.access_workload_company_bindings(company_binding_id,incarnation,tenant_id,workload_binding_id,legal_entity_id,status)
-              values(${yield* uuid},${yield* uuid},${tenantId},${bindingId},${legalEntityId},'active')`;
-      }
-    }
     const key = yield* shell.issueFixtureProviderKey(integration);
     yield* bindProviderKey(admin, integration, key.providerKeyId);
     yield* key.acknowledgeBinding;
     // Each owner's own module key, provisioned by the platform for its module principal as on every environment.
-    const moduleKeys = new Map<string, Redacted.Redacted>([[symmyAppId, (yield* shell.provisionRelaySource()).secret]]);
+    const relay = yield* shell.provisionRelaySource();
+    assert.isTrue(relay.principalId !== integration.issuerPrincipalId);
+    assert.isTrue(relay.providerKeyId !== key.providerKeyId);
+    const moduleKeys = new Map<string, Redacted.Redacted>([[symmyAppId, relay.secret]]);
     for (const appId of ownerAppIds) {
       moduleKeys.set(appId, (yield* shell.provisionModuleSource(appId)).secret);
     }
@@ -357,70 +330,6 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
     // Governance describes the route; the actual Privacy admission Action must admit this first customer.
     const occurrenceId = customerOccurrenceId(customerJobKey, 'customer-0');
     const recordId = options.recordId ?? 'INTERNAL_C14_NAMED_PERSON';
-    const observedAt = yield* DateTime.now;
-    const customerPlan = symmyC14CustomerPlanData({
-      legalEntityId,
-      observedAt,
-      occurrenceId,
-      recordId,
-      sourceRouteId,
-      tenantId,
-    });
-    const priceGroupOccurrenceId = yield* uuid;
-    const planFor = Effect.fn('SymmyC14CustomerFixture.plan')(function* planFor(priceGroupEffectiveFrom: DateTime.Utc) {
-      return yield* Schema.decodeUnknownEffect(SymmyInternalExecutionPlanSchema)({
-        items: [
-          ...customerPlan.items,
-          ...(configuration.includePriceGroup
-            ? [
-                {
-                  effects: [
-                    {
-                      effectKey: 'price-group-create',
-                      intent: {
-                        _tag: 'PriceGroupCreate',
-                        payload: {
-                          businessCode: 'INTERNAL_C14_EXPLICIT_GROUP',
-                          classificationPurpose: 'Explicit internal assignment fixture',
-                          compatibilityContracts: [
-                            { contractId: 'commerce.customer-price-group-assignment.v1', version: 1 },
-                          ],
-                          description: 'Actual native producer for the explicit Retail assignment',
-                          displayName: 'Internal explicit group',
-                          effectiveFrom: DateTime.formatIso(priceGroupEffectiveFrom),
-                          effectiveTo: null,
-                          expectedCatalogRevision: 0,
-                          reason: 'INTERNAL_C14 genuine owner producer fixture',
-                          sourceCorrelation: {
-                            issuer: internalCustomerSource.issuerId,
-                            mappingVersion: internalCustomerSource.mappingVersion,
-                            namespace: internalCustomerSource.namespace,
-                            recordKey: 'INTERNAL_C14_EXPLICIT_GROUP',
-                            routeId: sourceRouteId,
-                          },
-                        },
-                      },
-                      operation: {
-                        entrypointKey: priceGroupCreateAction,
-                        moduleId: priceGroupModule,
-                        schemaVersion: '1',
-                      },
-                    },
-                  ],
-                  itemKey: 'price-group',
-                  source: {
-                    entityKind: 'PRICE_GROUP',
-                    issuerId: internalCustomerSource.issuerId,
-                    sourceNamespace: internalCustomerSource.namespace,
-                    sourceRecordId: 'INTERNAL_C14_EXPLICIT_GROUP',
-                  },
-                  sourceOccurrenceId: priceGroupOccurrenceId,
-                },
-              ]
-            : []),
-        ],
-      });
-    });
     const sourceIdentity = {
       issuer: internalCustomerSource.issuerId,
       namespace: internalCustomerSource.namespace,
@@ -500,24 +409,35 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
             admitSources: true,
             contexts: [customerIntakeContext(integration.principalId, deniedSource, null)],
           });
+    const configuredPlan = yield* customerRouteConfiguration(
+      sourceIdentity,
+      recordId,
+      options.allowedOwnerOperations ?? [],
+    );
+    const lifecyclePolicy = { policyId: 'INTERNAL_C14_CUSTOMER_RETENTION', revision: 'v1' };
+    const customerRoute = yield* validateFixtureRoute({
+      configuration: configuredPlan,
+      legalEntityId,
+      lifecyclePolicy,
+      mappingVersion: internalCustomerSource.mappingVersion,
+      principalId: integration.principalId,
+      routeId,
+      routeKey: 'customersBatch',
+      routeRevision: internalCustomerSource.routeRevision,
+      tenantId,
+    });
+    yield* bindFixtureRoutes({ admin, contracts, integration, legalEntityId, systemId, tenantId }, [customerRoute]);
+    if (options.includeErpMembership === true) {
+      // The operator checks its group definition and profile readers before enabling either route.
+      yield* bindFixtureWorkloads(admin, {
+        legalEntityId,
+        principalId: integration.principalId,
+        tenantId,
+        workloads: ['commerce.customer-context.source-read'],
+      });
+    }
     yield* admin`insert into commerce_customer_context.customer_profile_source_routes(tenant_id,legal_entity_id,route_id,route_revision,principal_id,issuer,namespace,record_type,mapping_revision,active)
           values(${tenantId},${legalEntityId},${sourceRouteId},${internalCustomerSource.routeRevision},${systemId},${sourceIdentity.issuer},${sourceIdentity.namespace},${sourceIdentity.recordType},${internalCustomerSource.mappingVersion},true)`;
-    const encodedPlan = yield* Schema.encodeEffect(SymmyInternalExecutionPlanSchema)(yield* planFor(observedAt));
-    const configuredPlan = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)({
-      ...encodedPlan,
-      items: encodedPlan.items.map((item) => ({
-        ...item,
-        effects: [
-          ...item.effects,
-          ...configuration.allowedOwnerOperations.map((operation, index) => ({
-            effectKey: `permitted-operation-${index}`,
-            operation,
-          })),
-        ],
-      })),
-      sourceRouteId,
-    });
-    const lifecyclePolicy = { policyId: 'INTERNAL_C14_CUSTOMER_RETENTION', revision: 'v1' };
     yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,legal_entity_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision,lifecycle_policy)
           values(${routeId},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* Schema.encodeEffect(Schema.fromJsonString(SymmyRouteExecutionConfigurationSchema))(configuredPlan)}::jsonb,${internalCustomerSource.mappingVersion},'customersBatch',${internalCustomerSource.routeRevision},${yield* json(lifecyclePolicy)}::jsonb)`;
     yield* recordSymmyRetentionPolicies(admin, [
@@ -603,7 +523,6 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
       return yield* unavailable('The actual independent module credential is missing');
     }
     const workerArtifact = yield* buildProductWorker(symmy);
-    const priceGroupEffectiveFrom = DateTime.add(yield* DateTime.now, { seconds: 45 });
     const customerBody = customersBody({
       customerId: recordId,
       firstName: 'Internal',
@@ -783,7 +702,6 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
       ownerDiagnostics,
       ownerRuntimes,
       partyReceipt,
-      priceGroupEffectiveFrom,
       privacy,
       profileReceipt,
       proofTransport,

@@ -74,6 +74,23 @@ const tenantId = SYMMY_DEMO_CUSTOMER_TENANT;
 const nameOnlyOrganizationId = 'AKROS-E2E-ORG-NAME';
 const legalEntityId = SYMMY_DEMO_CUSTOMER_COMPANY;
 const symmyAppId = 'symmy-integration';
+const symmyIssuer = 'symmy-akros';
+const sourceNamespace = 'akros-erp';
+// Only the isolated TAX receiver is handed authority for this fixture's source and logical route.
+const taxSource = JSON.stringify([
+  {
+    handovers: [
+      {
+        issuerId: symmyIssuer,
+        routeId: SYMMY_DEMO_CUSTOMERS_ROUTE,
+        since: '2026-11-23T00:00:00.000Z',
+        source: 'ERP_VIA_SYMMY',
+        sourceNamespace,
+      },
+    ],
+    tenantId,
+  },
+]);
 const ownerAppIds = ['party-registry', 'commerce-customer-context', 'privacy'] as const;
 const workerKey = 'integration.symmy.execute-symmy-job';
 const revision = 'v1';
@@ -272,8 +289,8 @@ const seedDeployment = Effect.fn('SymmyCustomerImport.seedDeployment')(function*
         itemKey: 'source-template',
         source: {
           entityKind: 'CUSTOMER_GROUP',
-          issuerId: 'symmy-akros',
-          sourceNamespace: 'akros-erp',
+          issuerId: symmyIssuer,
+          sourceNamespace,
           sourceRecordId: 'groups',
         },
       },
@@ -290,7 +307,7 @@ const seedDeployment = Effect.fn('SymmyCustomerImport.seedDeployment')(function*
 });
 
 /**
- * STABLE's history before the release: the customers route of 2026-11-23 (no Party name update), the receiver aliases
+ * STABLE's history before the release: the customers route of 2026-11-23 (no Party name update or buyer VAT import), the receiver aliases
  * earlier releases left on the integration, and an operator's ACTIVE Privacy authorization of the customers route that
  * grants the integration the intake but lists no native receiver (as e48ec483 on STABLE).
  */
@@ -310,7 +327,11 @@ const seedStableHistory = Effect.fn('SymmyCustomerImport.seedStableHistory')(fun
     ...current,
     items: current.items.map((item) => ({
       ...item,
-      effects: item.effects.filter(({ operation }) => operation.entrypointKey !== 'party.registry.update-party'),
+      effects: item.effects.filter(
+        ({ operation }) =>
+          operation.entrypointKey !== 'party.registry.update-party' &&
+          operation.entrypointKey !== 'commerce.tax.import-buyer-vat-status',
+      ),
     })),
   };
   yield* admin`insert into symmy_integration.job_routes
@@ -335,8 +356,8 @@ const seedStableHistory = Effect.fn('SymmyCustomerImport.seedStableHistory')(fun
     privacyInput,
     symmyDemoCustomerPrivacyAuthority({
       ...privacyInput,
-      issuer: 'symmy-akros',
-      namespace: 'akros-erp',
+      issuer: symmyIssuer,
+      namespace: sourceNamespace,
       routeId: SYMMY_DEMO_CUSTOMERS_ROUTE,
     }),
   );
@@ -454,10 +475,11 @@ const expectResumedOnNextAttempt = Effect.fn('SymmyCustomerImport.resumedOnNextA
 export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.fullPath')(function* fullPath(
   history: 'fresh' | 'stable',
 ) {
-  const appIds = [...ownerAppIds, symmyAppId] as const;
+  const appIds = [...ownerAppIds, 'tax', symmyAppId] as const;
   const ports = yield* nativePorts(appIds);
   const { contracts, snapshot } = yield* productComposition(
     Object.fromEntries([...ports].map(([appId, port]) => [appId, `http://127.0.0.1:${port}/`])),
+    ['tax'],
   );
   const isolated = yield* makeIsolatedNativeDatabaseFixture({
     compositionSnapshot: snapshot,
@@ -538,6 +560,7 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
     'party-registry': '/party-registry-api',
     privacy: '/privacy-api',
     'symmy-integration': '/symmy-integration-api',
+    tax: '/tax-api',
   } as const;
   const ownerDiagnostics = new Map<string, Effect.Effect<string>>();
   const symmy = contracts.find(({ deployment }) => deployment.appId === symmyAppId);
@@ -558,7 +581,8 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
           const receiver = yield* startProductOwner({
             artifacts: yield* buildProductOwner(contract),
             contract,
-            environment,
+            environment:
+              appId === 'tax' ? { ...environment, ONTOS_TAX_BUYER_VAT_STATUS_SOURCES: taxSource } : environment,
             moduleKey: moduleKeys.get(appId),
             port,
             prefix: prefixes[appId],
@@ -777,19 +801,42 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
     batchedCustomerRequest.some(({ customerId }) => customerId === sourceRecordId) ? [partyRef.resourceId] : [],
   );
   expect(new Set(batchParties).size).toBe(batchedCustomerRequest.length);
-  const vatStatuses = yield* admin`select b.record_id, p.vat_payer,
-      p.vat_payer_observed_at is not distinct from
-        case when b.source_intent ? 'vatPayer' then (b.source_intent->>'effectiveAt')::timestamptz end as correct_time
-    from commerce_customer_context.customer_profile_source_bindings b
-    join commerce_customer_context.counterparty_purchasing_profiles p
+  // Check the whole ledger after replay: omitted VAT must not produce even a NON_PAYER declaration.
+  const vatStatuses = yield* admin`select t.source_record_id, t.status, t.source, t.issuer_id, t.source_namespace,
+      t.route_id, t.legal_entity_id, t.revision,
+      t.source_revision=b.source_revision and t.valid_from=(b.source_intent->>'effectiveAt')::timestamptz
+        and t.counterparty_ref=p.counterparty_resource_id as matches_profile,
+      e.job_id=${batchJobId} and e.effect#>>'{ref,operation,entrypointKey}'='commerce.tax.import-buyer-vat-status'
+        and e.effect#>>'{intent,payload,sourceRecordId}'=t.source_record_id as matches_effect
+    from tax.tax_buyer_vat_status_declarations t
+    left join symmy_integration.job_effects e on e.effect_id::text=t.evidence_note_ref
+    left join commerce_customer_context.customer_profile_source_bindings b
+      on b.tenant_id=t.tenant_id and b.legal_entity_id=t.legal_entity_id and b.record_id=t.source_record_id
+      and b.issuer=t.issuer_id and b.namespace=t.source_namespace
+    left join commerce_customer_context.counterparty_purchasing_profiles p
       on p.tenant_id=b.tenant_id and p.counterparty_purchasing_profile_id=b.customer_profile_id
-    where b.tenant_id=${tenantId} and b.record_id in ('AKROS-E2E-BATCH-ORG','AKROS-E2E-BATCH-ORG-PHONE',${nameOnlyOrganizationId})
-    order by b.record_id`;
+    where t.tenant_id=${tenantId} order by t.source_record_id`;
+  const provenance = {
+    issuer_id: symmyIssuer,
+    legal_entity_id: legalEntityId,
+    matches_effect: true,
+    matches_profile: true,
+    revision: 1,
+    route_id: SYMMY_DEMO_CUSTOMERS_ROUTE,
+    source: 'ERP_VIA_SYMMY',
+    source_namespace: sourceNamespace,
+  };
   expect(vatStatuses).toEqual([
-    { correct_time: true, record_id: 'AKROS-E2E-BATCH-ORG', vat_payer: true },
-    { correct_time: true, record_id: 'AKROS-E2E-BATCH-ORG-PHONE', vat_payer: false },
-    { correct_time: true, record_id: nameOnlyOrganizationId, vat_payer: null },
+    { ...provenance, source_record_id: 'AKROS-E2E-BATCH-ORG', status: 'VAT_PAYER' },
+    { ...provenance, source_record_id: 'AKROS-E2E-BATCH-ORG-PHONE', status: 'NON_PAYER' },
   ]);
+  expect(
+    yield* admin`select b.record_id from commerce_customer_context.customer_profile_source_bindings b
+      join commerce_customer_context.counterparty_purchasing_profiles p
+        on p.tenant_id=b.tenant_id and p.counterparty_purchasing_profile_id=b.customer_profile_id
+      where b.tenant_id=${tenantId} and (b.source_intent ? 'vatPayer' or p.vat_payer is not null
+        or p.vat_payer_observed_at is not null)`,
+  ).toEqual([]);
   // Every imported customer, persons included, is a current CUSTOMER Counterparty of the company, so the staff
   // customer list reads and paginates it.
   const staffListed = yield* admin`select c.party_id as party_id from party.counterparties c

@@ -7,7 +7,7 @@ import { Effect } from 'effect';
  * report: the database has committed and the client cannot know. Test support only; no production barrel exports it.
  */
 
-const net = process.getBuiltinModule('net');
+const net = process.getBuiltinModule('node:net');
 type Socket = ReturnType<typeof net.connect>;
 
 /** The command tag of a completed commit, as the server's `CommandComplete` message carries it. */

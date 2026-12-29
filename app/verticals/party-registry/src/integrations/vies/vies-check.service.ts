@@ -11,7 +11,7 @@ const responseSchema = Schema.Struct({
   vatNumber: Schema.String,
   valid: Schema.Boolean,
   userError: Schema.OptionFromOptionalNullOr(Schema.String),
-  errorWrappers: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  errorWrappers: Schema.Unknown.pipe(Schema.Array, Schema.optionalKey),
   name: Schema.OptionFromOptionalNullOr(Schema.String.check(Schema.isMaxLength(500))),
   address: Schema.OptionFromOptionalNullOr(Schema.String.check(Schema.isMaxLength(1500))),
 });
@@ -55,8 +55,8 @@ const makeViesCheck = Effect.gen(function* makeViesCheck() {
       return yield* new ViesUnavailable({ reason: 'provider' });
     }
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
-    const name = disclosed(Option.getOrUndefined(body.name));
-    const address = disclosed(Option.getOrUndefined(body.address));
+    const name = body.name.pipe(Option.getOrUndefined, disclosed);
+    const address = body.address.pipe(Option.getOrUndefined, disclosed);
     const evidence: ViesEvidence = { checkedAt, dic, status: body.valid ? 'VALID' : 'INVALID' };
     const named = body.valid && name !== undefined ? { ...evidence, name } : evidence;
     return body.valid && address !== undefined ? { ...named, address } : named;

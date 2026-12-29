@@ -9,6 +9,7 @@ type BindingMismatchReason = Extract<
 export class PricingCurrentBackedConfirmationUnavailable extends Data.TaggedError(
   'PricingCurrentBackedConfirmationUnavailable',
 )<{
+  readonly cause?: unknown;
   readonly reason: string;
   readonly retryable: boolean;
 }> {}

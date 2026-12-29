@@ -149,7 +149,7 @@ export const buildColumns = (t: Translate, lookups: PipelineLookups): ColumnDef<
   },
   {
     accessorFn: (row) => DateTime.toEpochMillis(row.updatedAt),
-    cell: (info) => formatDateTime(DateTime.formatIso(info.row.original.updatedAt)),
+    cell: (info) => info.row.original.updatedAt.pipe(DateTime.formatIso, formatDateTime),
     header: t(`${K}.columns.updatedAt`),
     id: 'updatedAt',
     meta: { type: 'date', width: 150 },

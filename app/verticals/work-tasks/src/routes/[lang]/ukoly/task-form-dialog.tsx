@@ -427,9 +427,9 @@ const submissionOf = (values: FormValues, props: ResolvedTaskFormProps) => {
 /** The form's values for this panel once FormRoot initialized them; until then the values it opens with. */
 const useTaskValues = (opened: FormValues) => {
   const [ready, setReady] = useState(false);
-  const values = Option.getOrElse(
-    Option.filter(useAtomValue(taskForm.values), () => ready),
-    () => opened,
+  const values = useAtomValue(taskForm.values).pipe(
+    Option.filter(() => ready),
+    Option.getOrElse(() => opened),
   );
   return { ready, setReady, values };
 };

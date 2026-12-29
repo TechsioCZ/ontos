@@ -635,7 +635,8 @@ export const makeCommerceCustomerContextOwnerAuthorizationOverlay = (
 });
 
 /** The portal session rule needs the realm's session liveness; without it, a portal operation is unavailable. */
-export const commerceCustomerContextOwnerAuthorizationOverlayLive = Layer.effect(
-  OwnerAuthorizationOverlay,
-  Effect.map(Effect.serviceOption(CommercePortalSessionLiveness), makeCommerceCustomerContextOwnerAuthorizationOverlay),
+export const commerceCustomerContextOwnerAuthorizationOverlayLive = CommercePortalSessionLiveness.pipe(
+  Effect.serviceOption,
+  Effect.map(makeCommerceCustomerContextOwnerAuthorizationOverlay),
+  Layer.effect(OwnerAuthorizationOverlay),
 );

@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync } from "node:fs";
 import nodePath from "node:path";
-import { parseSync } from "oxc-parser";
+import { type ImportDeclaration, type ImportSpecifier, type Program as ParsedProgram, parseSync } from "oxc-parser";
 
 import { defineRule } from "@oxlint/plugins";
 
@@ -31,7 +31,7 @@ const RUNTIME_TS_WRAPPERS = new Set([
 ]);
 
 // Cross-file Oxc nodes carry parser-specific fields, so this narrow view is kept private to the rule.
-type Syntax = ESTree.Node & Record<string, any>;
+type Syntax = (ESTree.Node | ParsedProgram) & Record<string, any>;
 
 interface Model {
   readonly exports: Map<string, Syntax>;
@@ -163,7 +163,7 @@ function addImport(model: Model, declaration: Syntax): boolean {
   return true;
 }
 
-function buildModel(program: ESTree.Program): Model | null {
+function buildModel(program: ParsedProgram): Model | null {
   const model: Model = { exports: new Map(), imports: new Map(), aliases: new Map(), values: new Map() };
   for (const statement of program.body) {
     const node = statement as Syntax;
@@ -195,12 +195,15 @@ function buildModel(program: ESTree.Program): Model | null {
 }
 
 function resolveModule(filename: string, source: string): string | null {
+  return readModule(filename, source)?.resolved ?? null;
+}
+
+function readModule(filename: string, source: string) {
   const base = nodePath.resolve(nodePath.dirname(filename), source);
   const candidates = nodePath.extname(base) === "" ? SOURCE_EXTENSIONS.map((extension) => base + extension) : [base];
   for (const candidate of candidates) {
     try {
-      readFileSync(candidate, "utf8");
-      return candidate;
+      return { resolved: candidate, text: readFileSync(candidate, "utf8") };
     } catch {
       // Unknown modules remain reported.
     }
@@ -578,25 +581,26 @@ function prove(node: Syntax, model: Model, state: ProofState): boolean {
   return result;
 }
 
-function isPureDataFactoryImport(
-  filename: string,
-  source: string,
-  importedName: string,
-  cache: Map<string, Model | null>,
-): boolean {
-  if (!source.startsWith("./") && !source.startsWith("../")) return false;
-  const resolved = resolveModule(filename, source);
-  if (resolved === null) return false;
-  if (!cache.has(resolved)) {
-    try {
-      const sourceText = readFileSync(resolved, "utf8");
-      const parsed = parseSync(resolved, sourceText, { sourceType: "module" });
-      cache.set(resolved, parsed.errors.length === 0 ? buildModel(parsed.program as ESTree.Program) : null);
-    } catch {
-      cache.set(resolved, null);
-    }
+interface ImportedModule {
+  readonly resolved: string;
+  readonly program: ParsedProgram;
+  readonly model: Model | null;
+}
+
+function loadImport(filename: string, source: string): ImportedModule | null {
+  const target = readModule(filename, source);
+  if (target === null) return null;
+  try {
+    const parsed = parseSync(target.resolved, target.text, { sourceType: "module" });
+    if (parsed.errors.length !== 0) return null;
+    const { program } = parsed;
+    return { resolved: target.resolved, program, model: buildModel(program) };
+  } catch {
+    return null;
   }
-  const model = cache.get(resolved);
+}
+
+function isPureDataFactoryImport(model: Model | null, importedName: string): boolean {
   const exported = model?.exports.get(importedName);
   return model !== null && exported !== undefined &&
     (prove(exported, model, { visiting: new Set(), proven: new Set() }) || proveLiteralDataFactory(exported, model));
@@ -645,7 +649,7 @@ function processChildren(node: Syntax): Syntax[] {
     return (Array.isArray(value) ? value : [value]).map(asNode).filter((child): child is Syntax => child !== null);
   });
 }
-function processSource(program: ESTree.Program): ProcessSource {
+function processSource(program: ESTree.Program | ParsedProgram): ProcessSource {
   const parents = new Map<Syntax, Syntax>();
   const declarations = new Set<Syntax>();
   const scopes = new Map<Syntax, ProcessLexicalScope>();
@@ -729,11 +733,11 @@ function processSource(program: ESTree.Program): ProcessSource {
 }
 
 /** Default syntax and named-default syntax acquire the same export slot. Null is an unsupported namespace origin. */
-function processExportSlot(specifier: ESTree.ImportDeclaration["specifiers"][number]): string | null {
+function processExportSlot(specifier: (ESTree.ImportDeclaration | ImportDeclaration)["specifiers"][number]): string | null {
   if (specifier.type === "ImportDefaultSpecifier") return "default";
   return specifier.type === "ImportSpecifier" ? getImportedName(specifier) : null;
 }
-function processCapabilities(program: ESTree.Program): ProcessCapabilities {
+function processCapabilities(program: ESTree.Program | ParsedProgram): ProcessCapabilities {
   const bindings = new Map<Syntax, ProcessCapability>();
   let valid = true;
   for (const statement of program.body) {
@@ -1020,7 +1024,7 @@ function processModuleBoolean(node: Syntax, source: ProcessSource): boolean {
 }
 
 /** Close acquisitions and every capability reference before deriving any root/declaration fact. */
-function closedProcessSource(program: ESTree.Program, source: ProcessSource, capabilities: ProcessCapabilities): boolean {
+function closedProcessSource(program: ESTree.Program | ParsedProgram, source: ProcessSource, capabilities: ProcessCapabilities): boolean {
   if (!source.valid || !capabilities.valid) return false;
   const inspect = (node: Syntax): boolean => {
     if (ERASED_PROCESS_SYNTAX.has(node.type) || node.declare === true || node.type === "ImportDeclaration" ||
@@ -1076,7 +1080,7 @@ function genuineEffectFunction(node: Syntax, source: ProcessSource, capabilities
     stringOf(asNode(factory.arguments[0])) !== null && staticProcessMember(callee ?? undefined) === "fn" && callee?.computed === false &&
     binding !== null && binding !== undefined && capabilities.bindings.get(binding) === "effect";
 }
-function ownsConstructor(program: ESTree.Program, importedName: string): boolean {
+function ownsConstructor(program: ParsedProgram, importedName: string): boolean {
   const source = processSource(program);
   const capabilities = processCapabilities(program);
   if (!closedProcessSource(program, source, capabilities)) return false;
@@ -1202,7 +1206,7 @@ interface BffImport {
   readonly source: string;
   readonly typeOnly: boolean;
 }
-function bffImports(program: ESTree.Program): BffImport[] {
+function bffImports(program: ParsedProgram): BffImport[] {
   return program.body.flatMap((statement) => statement.type === "ImportDeclaration" ?
     statement.specifiers.map((specifier) => ({
       binding: specifier.local as Syntax,
@@ -1328,7 +1332,7 @@ function bffKnownFunction(node: Syntax, source: ProcessSource, seen = new Set<Sy
   const initializer = bffConst(binding, source);
   return initializer !== null && bffKnownFunction(initializer, source, new Set(seen).add(binding));
 }
-function bffOriginClosed(program: ESTree.Program, source: ProcessSource, capabilities: ProcessCapabilities): boolean {
+function bffOriginClosed(program: ParsedProgram, source: ProcessSource, capabilities: ProcessCapabilities): boolean {
   if (!source.valid || !capabilities.valid) return false;
   const inspect = (node: Syntax): boolean => {
     if (ERASED_PROCESS_SYNTAX.has(node.type) || node.declare === true || node.type === "ImportDeclaration" ||
@@ -1382,7 +1386,7 @@ function bffOriginClosed(program: ESTree.Program, source: ProcessSource, capabil
   }
   return true;
 }
-function bffImportedType(node: Syntax, imported: string, imports: readonly BffImport[], api: Syntax, program: ESTree.Program): boolean {
+function bffImportedType(node: Syntax, imported: string, imports: readonly BffImport[], api: Syntax, program: ParsedProgram): boolean {
   if (node.type !== "TSTypeReference" || node.typeName.type !== "Identifier") return false;
   const origin = imports.find((entry) => entry.binding.name === node.typeName.name && entry.imported === imported &&
     entry.source === "@modern-js/bff-effect/effect-edge");
@@ -1564,7 +1568,7 @@ function bffLayerValueUse(node: Syntax, source: ProcessSource, layers: ReadonlyS
     ["mergeAll", "provide", "provideMerge"].includes(callee.property.name) && layers.has(bffBinding(callee.object, source)!);
 }
 
-function ownsGovernedBff(program: ESTree.Program, importedName: string, filename: string, owner: string): boolean {
+function ownsGovernedBff(program: ParsedProgram, importedName: string, filename: string, owner: string): boolean {
   if (nodePath.resolve(filename) !== nodePath.join(owner, "api/index.ts")) return false;
   const source = processSource(program);
   const capabilities = processCapabilities(program);
@@ -1666,15 +1670,12 @@ function ownsGovernedBff(program: ESTree.Program, importedName: string, filename
   return true;
 }
 
-function isOwnerLocalConstructor(filename: string, source: string, owner: string, importedName: string): boolean {
-  const resolved = resolveModule(filename, source);
-  if (resolved === null) return false;
+function isOwnerLocalConstructor(target: ImportedModule, owner: string, importedName: string): boolean {
+  const { resolved, program } = target;
   try {
     const relative = nodePath.relative(realpathSync(owner), realpathSync(resolved));
     if (relative === "" || relative === ".." || relative.startsWith(`..${nodePath.sep}`) || nodePath.isAbsolute(relative)) return false;
-    const parsed = parseSync(resolved, readFileSync(resolved, "utf8"), { sourceType: "module" });
-    return parsed.errors.length === 0 && (ownsConstructor(parsed.program as ESTree.Program, importedName) ||
-      ownsGovernedBff(parsed.program as ESTree.Program, importedName, resolved, realpathSync(owner)));
+    return ownsConstructor(program, importedName) || ownsGovernedBff(program, importedName, resolved, realpathSync(owner));
   } catch {
     return false;
   }
@@ -1696,12 +1697,13 @@ export const noServiceConstructorImportsRule = defineRule({
     },
   },
   create(context) {
-    const isTestFile = TEST_FILE.test(context.filename.replaceAll("\\", "/"));
-    const cache = new Map<string, Model | null>();
+    if (TEST_FILE.test(context.filename.replaceAll("\\", "/"))) return {};
+    // Keep successful and failed lookups local to this importer. Both proofs use the same parsed source.
+    const imports = new Map<string, ImportedModule | null>();
     const pending: { readonly node: ESTree.ImportSpecifier; readonly source: string; readonly name: string }[] = [];
     return {
       ImportDeclaration(node) {
-        if (isTestFile || node.importKind === "type" || (!node.source.value.startsWith("./") && !node.source.value.startsWith("../"))) return;
+        if (node.importKind === "type" || (!node.source.value.startsWith("./") && !node.source.value.startsWith("../"))) return;
         for (const specifier of node.specifiers) {
           if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") continue;
           const importedName = getImportedName(specifier);
@@ -1714,17 +1716,21 @@ export const noServiceConstructorImportsRule = defineRule({
               isInsideNativeServiceFactoryCallback(context, identifier)) ||
               isNativeServiceFactoryAcquisition(context, identifier);
           })) continue;
-          if (isPureDataFactoryImport(context.filename, node.source.value, importedName, cache) ||
-            provesDataFactoryImport(context.filename, node.source.value, importedName) ||
-            isPassiveStateFactoryImport(context.filename, node.source.value, importedName)) continue;
-          pending.push({ node: specifier, source: node.source.value, name: importedName });
+          const source = node.source.value;
+          if (!imports.has(source)) imports.set(source, loadImport(context.filename, source));
+          if (isPureDataFactoryImport(imports.get(source)?.model ?? null, importedName) ||
+            provesDataFactoryImport(context.filename, source, importedName) ||
+            isPassiveStateFactoryImport(context.filename, source, importedName)) continue;
+          pending.push({ node: specifier, source, name: importedName });
         }
       },
       "Program:exit"(program) {
+        if (pending.length === 0) return;
         const owner = testProcessOwner(context, program);
-        const tooling = pending.length === 0 ? null : registeredToolingRoot(context, program);
+        const tooling = registeredToolingRoot(context, program);
         for (const entry of pending) {
-          if (owner !== null && isOwnerLocalConstructor(context.filename, entry.source, owner, entry.name)) continue;
+          const target = imports.get(entry.source);
+          if (owner !== null && target && isOwnerLocalConstructor(target, owner, entry.name)) continue;
           if (tooling?.ownsImport(entry.node, entry.source, entry.name)) continue;
           context.report({ node: entry.node, messageId: "serviceConstructorImport", data: { name: entry.name } });
         }
@@ -1733,6 +1739,6 @@ export const noServiceConstructorImportsRule = defineRule({
   },
 });
 
-function getImportedName(specifier: ESTree.ImportSpecifier): string {
+function getImportedName(specifier: ESTree.ImportSpecifier | ImportSpecifier): string {
   return specifier.imported.type === "Identifier" ? specifier.imported.name : specifier.imported.value;
 }

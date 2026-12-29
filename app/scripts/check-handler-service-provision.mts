@@ -387,6 +387,20 @@ const analyzeApiRoot = (root: string, project: Project, file: string): readonly 
     visit(layer);
     return discharged;
   };
+  // The receiver can be an Effect or a service tag. Identify the conversion by its declaration instead.
+  const convertsToLayer = (step: Node): boolean => {
+    const operation = unwrap(step);
+    const member = isCall(operation) ? unwrap(operation.expression) : operation;
+    if (!isPropertyAccessExpression(member) || member.name.text !== (isCall(operation) ? 'effect' : 'unwrap')) {
+      return false;
+    }
+    const symbol = checker.getSymbolAtLocation(member.name);
+    return (
+      symbol?.declarations.some(
+        ({ path }) => EFFECT_DECLARATION.test(path) && path.toLowerCase().endsWith('/layer.d.ts'),
+      ) === true
+    );
+  };
   /** Services a Layer outputs: plain services, and the request services a global route middleware provides. */
   const outputsOf = (node: Node, visited: ReadonlySet<Node>): Services => {
     const layer = unwrap(node);
@@ -443,14 +457,22 @@ const analyzeApiRoot = (root: string, project: Project, file: string): readonly 
     if (member !== 'pipe') {
       return declared;
     }
-    const merged = layer.arguments.flatMap((step) => {
+    // An Effect-to-Layer pipe declares its services on the result, not on the input Effect.
+    // Only merges after conversion can contribute additional Layer outputs.
+    const receiver = calleeObject(layer);
+    const input = checker.getTypeAtLocation(receiver);
+    const conversion =
+      input === undefined || input.flags === TypeFlags.Any || input.flags === TypeFlags.Unknown
+        ? -1
+        : layer.arguments.findIndex(convertsToLayer);
+    const merged = layer.arguments.slice(conversion + 1).flatMap((step) => {
       const operation = unwrap(step);
       const operationMember = calledMember(operation);
       return isCall(operation) && operationMember !== undefined && OUTPUT_MERGING_COMBINATORS.has(operationMember)
         ? operation.arguments.map((argument) => outputsOf(argument, seen))
         : [];
     });
-    return union(declared, outputsOf(calleeObject(layer), seen), ...merged);
+    return conversion < 0 ? union(declared, outputsOf(receiver, seen), ...merged) : union(declared, ...merged);
   };
 
   const checkLeaf = (node: Node, provided: Services) => {
