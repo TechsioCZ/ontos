@@ -135,11 +135,7 @@ const serve = async (page: Page, owner: Owner = newOwner()) => {
       }
       const response = answered.value;
       const stored = response.headers.getSetCookie();
-      // An answer that comes after the test ended has no browser left to keep a cookie in or to be told anything.
-      if (page.isClosed()) {
-        return;
-      }
-      await context.addCookies(stored.map(kept)).catch(() => {});
+      await context.addCookies(stored.map(kept));
       const sent = Object.fromEntries([...response.headers].filter(([name]) => name !== 'set-cookie'));
       await route.fulfill({ body: Buffer.from(await response.arrayBuffer()), headers: sent, status: response.status });
     } else {
@@ -184,9 +180,10 @@ const signedIn = async (page: Page) => {
   ]);
 };
 
-test.beforeEach(({ browserName: _browser }, testInfo) => {
-  test.skip(testInfo.project.name === 'no-javascript', 'the Cart is a client island: it needs JavaScript');
-});
+test.skip(() => test.info().project.name === 'no-javascript', 'the Cart is a client island: it needs JavaScript');
+
+// Finish in-flight requests while the browser cookie jar is still available.
+test.afterEach(({ page }) => page.unrouteAll({ behavior: 'wait' }));
 
 test('a Guest adds from the Product page with the keyboard: one request to the API, the Guest reference stays with the backend', async ({
   page,
