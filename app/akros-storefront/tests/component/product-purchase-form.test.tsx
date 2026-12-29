@@ -963,6 +963,27 @@ describe("ProductPurchaseForm", () => {
     );
   });
 
+  it("renders a long variant code fully inside its own cell between the name and unit", () => {
+    const longSku = "SYMMY-T26-10799920060020";
+    const longVariant = { ...variants[0], sku: longSku };
+    render(
+      <CartProvider storage={null}>
+        <ProductPurchaseForm product={product} variants={[longVariant]} />
+      </CartProvider>,
+    );
+    const codeCell = requiredElement(`td[aria-label="${longSku}"]`);
+    const row = codeCell.closest("tr");
+    if (!row) {
+      throw new Error("Missing variant row");
+    }
+    expect(row.children[1]).toBe(codeCell);
+    expect(within(codeCell).getByText(longSku).textContent).toBe(longSku);
+    expect(row.children[0]?.textContent).toContain(longSku);
+    expect(row.children[2]?.textContent).toBe("ks");
+    expect(row.children[3]?.textContent).toMatch(/Skladem/iu);
+    expect(row.children[4]?.textContent).toContain("Kč");
+  });
+
   it("pages a long table and reads every variant once for filters and later pages", async () => {
     const user = userEvent.setup();
     const many = Array.from({ length: 45 }, (_, index) => ({

@@ -1073,7 +1073,7 @@ body {
   }
 
   .sf-variant-table__list-sku {
-    @apply mt-(--dimension-8) whitespace-nowrap text-xs font-normal text-fg-secondary;
+    @apply mt-(--dimension-8) min-w-0 whitespace-normal wrap-anywhere text-xs font-normal text-fg-secondary;
   }
 
   .sf-variant-table__list-stock {
@@ -1085,7 +1085,7 @@ body {
   }
 
   .sf-variant-table__sku {
-    @apply block whitespace-nowrap @max-sf-variant-table/sf-variants:text-xs @max-sf-variant-table/sf-variants:font-normal @max-sf-variant-table/sf-variants:text-fg-secondary;
+    @apply block min-w-0 whitespace-normal wrap-anywhere @max-sf-variant-table/sf-variants:text-xs @max-sf-variant-table/sf-variants:font-normal @max-sf-variant-table/sf-variants:text-fg-secondary;
   }
 
   .sf-variant-table__sku > .sf-variant-table__mobile-label {
