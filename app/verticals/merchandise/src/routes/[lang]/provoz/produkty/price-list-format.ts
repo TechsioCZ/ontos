@@ -15,9 +15,7 @@ export const dateLabel = (language: string) => {
 };
 
 /** This is typography, not an assignment to an old shop list. Never manufacture a mapping from an amount. */
-export const priceListName = (list: Pick<PriceList, 'name'>, language: string) => {
+export const priceListName = (list: Pick<PriceList, 'name'>, classLabel: string) => {
   const match = /^SYMMY_(?<series>T\d+)_TRIDA_(?<tier>\d+)$/iu.exec(list.name)?.groups;
-  return match === undefined
-    ? list.name
-    : `${match['series']} · ${language === 'en' ? 'Class' : 'Třída'} ${match['tier']}`;
+  return match === undefined ? list.name : `${match['series']} · ${classLabel} ${match['tier']}`;
 };

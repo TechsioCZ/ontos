@@ -97,7 +97,8 @@ const priceListColumns = (
   href: (list: PriceList) => string,
   comparison: PriceComparison | undefined,
 ) => {
-  const name = (list: PriceList) => priceListName(list, language);
+  const classLabel = k('priceLists.classLabel');
+  const name = (list: PriceList) => priceListName(list, classLabel);
   const date = dateLabel(language);
   const number = formatter(language);
   const money = formatter(language, comparison?.scope.currencyCode);
@@ -170,7 +171,7 @@ const priceListColumns = (
       },
     );
   }
-  return columns;
+  return { columns, name };
 };
 
 export const PriceListTable = ({
@@ -196,7 +197,6 @@ export const PriceListTable = ({
   const { language } = useModernI18n();
   const number = formatter(language);
   const money = formatter(language, comparison?.scope.currencyCode);
-  const name = (list: PriceList) => priceListName(list, language);
   const href = (list: PriceList) =>
     catalogHref(`${url.root}/ceniky/${encodeURIComponent(list.id)}`, url.query, {
       productId,
@@ -205,7 +205,7 @@ export const PriceListTable = ({
       tab: null,
       variantId: variant?.id ?? url.query.variantId,
     });
-  const columns = priceListColumns(k, language, url, href, comparison);
+  const { columns, name } = priceListColumns(k, language, url, href, comparison);
   return (
     <>
       {variant !== undefined && comparison !== undefined && (

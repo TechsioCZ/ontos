@@ -92,7 +92,7 @@ const orderOf = (value: string | undefined) =>
   value === 'name' || value === 'products' || value === 'recent' ? value : 'valid';
 const fold = (text: string) => text.normalize('NFD').replaceAll(/\p{M}/gu, '').toLocaleLowerCase('cs');
 
-const priceListSlice = (directory: PriceDirectory, query: CatalogQuery, language: string) => {
+const priceListSlice = (directory: PriceDirectory, query: CatalogQuery, language: string, classLabel: string) => {
   const needle = fold(query.q?.trim() ?? '');
   const status = statusFilter(query.state);
   const order = orderOf(query.sort);
@@ -102,7 +102,7 @@ const priceListSlice = (directory: PriceDirectory, query: CatalogQuery, language
     return (
       (status === 'all' || status === state) &&
       (needle === '' ||
-        [priceListName(list, language), list.name, list.businessCode, list.code].some((value) =>
+        [priceListName(list, classLabel), list.name, list.businessCode, list.code].some((value) =>
           fold(value).includes(needle),
         ))
     );
@@ -116,7 +116,7 @@ const priceListSlice = (directory: PriceDirectory, query: CatalogQuery, language
     }[order];
     return (
       difference ||
-      collator.compare(priceListName(left, language), priceListName(right, language)) ||
+      collator.compare(priceListName(left, classLabel), priceListName(right, classLabel)) ||
       left.id.localeCompare(right.id)
     );
   });
@@ -264,11 +264,11 @@ const selectionOf = (saved: ProductRecord | undefined, choice: string | undefine
   return { missing, variant, variants };
 };
 
-const usePriceListSlice = (directory: PriceDirectory, query: CatalogQuery, language: string) => {
+const usePriceListSlice = (directory: PriceDirectory, query: CatalogQuery, language: string, classLabel: string) => {
   const { page = '', q = '', size = '', sort = '', state = '' } = query;
   return useMemo(
-    () => priceListSlice(directory, { page, q, size, sort, state }, language),
-    [directory, language, page, q, size, sort, state],
+    () => priceListSlice(directory, { page, q, size, sort, state }, language, classLabel),
+    [classLabel, directory, language, page, q, size, sort, state],
   );
 };
 
@@ -281,7 +281,7 @@ const PriceListOverview = ({
   const k = useProductLabel();
   const { language } = useModernI18n();
   const { productId, sort, state } = url.query;
-  const slice = usePriceListSlice(directory, url.query, language);
+  const slice = usePriceListSlice(directory, url.query, language, k('priceLists.classLabel'));
   const request = useMemo(
     () => (product === undefined && productId !== undefined ? selectedProduct(productId) : Effect.undefined),
     [product, productId],
@@ -382,14 +382,13 @@ const Directory = ({
 /** A dedicated address and an optional product-context tab. Only saved identities cross between the two. */
 export const PriceLists = ({ id, product, scope, variantId }: Selection) => {
   const k = useProductLabel();
-  const { language } = useModernI18n();
   const url = useCatalogUrl();
   const [refresh, setRefresh] = useState(0);
   const request = useMemo(() => (scope === undefined ? readPriceGroups() : priceGroupData.read(scope)), [scope]);
   const answer = usePriceRead(request, refresh);
   const directory = answer?.status === 'ready' ? answer.value : undefined;
   const list = directory?.groups.find((row) => row.id === id);
-  const title = list === undefined ? k('priceLists.tab') : priceListName(list, language);
+  const title = list === undefined ? k('priceLists.tab') : priceListName(list, k('priceLists.classLabel'));
   const back = catalogHref(`${url.root}/ceniky`, url.query, {
     itemsPage: null,
     itemsSize: null,

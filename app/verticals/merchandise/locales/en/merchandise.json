@@ -565,6 +565,7 @@
           "empty": "OntOS has no customer price lists for this company.",
           "basis": "Per {{quantity}} {{unit}} · {{channel}} · {{market}} · {{currency}}",
           "list": "Price list",
+          "classLabel": "Class",
           "activeFrom": "Valid from",
           "validity": "Validity",
           "net": "Price excl. VAT",

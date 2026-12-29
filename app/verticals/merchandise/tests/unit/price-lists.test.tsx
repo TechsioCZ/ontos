@@ -404,6 +404,17 @@ it.live(
   },
 );
 
+it.live('matches the translated name in a shared English price list search', () => {
+  const { network } = owners();
+  return Effect.gen(function* localizedSearch() {
+    yield* pinTestDocument;
+    yield* mountInRoute(<PriceLists />, { language: 'en', url: '/en/provoz/ceniky?q=Class+2' });
+    yield* loaded('T26 · Class 2');
+    expect(tableRows()).toEqual([expect.stringContaining('T26 · Class 2')]);
+    expect(text()).not.toContain('SYMMY_T26_TRIDA_2');
+  }).pipe(Effect.provide(network));
+});
+
 it.live(
   'restores a filtered list, opens its canonical link and resolves its exact SKU and zero price on a cold link',
   () => {

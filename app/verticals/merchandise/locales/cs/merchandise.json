@@ -569,6 +569,7 @@
           "empty": "Pro tuto firmu nejsou v OntOS uložené žádné zákaznické ceníky.",
           "basis": "Za {{quantity}} {{unit}} · {{channel}} · {{market}} · {{currency}}",
           "list": "Ceník",
+          "classLabel": "Třída",
           "activeFrom": "Začátek platnosti",
           "validity": "Platnost",
           "net": "Cena bez DPH",
