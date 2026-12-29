@@ -214,7 +214,6 @@ const NODE_ARTIFACT_BUILD_JOB = 'node-artifact-build';
 /** The integration matrix row that proves the deployment bootstrap and the built topology of every delivery unit. */
 const BOOTSTRAP_SUITE = 'bootstrap';
 const NATIVE_ARTIFACTS_STEP_ID = 'native-artifacts';
-const GATE_REPOSITORY = 'TechsioCZ/ontos';
 const FORMAT_AND_LINT_JOB = 'format-and-lint';
 const STATIC_CONTRACTS_JOB = 'static-contracts';
 /** The gates the plan decides, each one job: its expected result is `success` or `skipped`. */
@@ -781,55 +780,32 @@ const shardFilters = (shard: Pick<IntegrationShard, 'tasks'>) => [
 const integrationRows = () =>
   readIntegrationJobs()[OWNER_INTEGRATION_JOB].strategy.matrix.include.filter(({ suite }) => suite === 'integration');
 
-it('fails a background integration preparation when its download, image pull or unpack fails', () => {
+it("never spends the repository's REST request limit on this run's own artifacts", () => {
+  // Every owner row downloads seven artifacts, so two REST requests each stop all rows once a few runs share an hour.
+  const sources = [
+    'workflows/ultramodern-workspace-gates.yml',
+    'actions/install-app/action.yml',
+    'actions/restore-integration-database/action.yml',
+    'actions/restore-node-units/action.yml',
+  ].map((file) => readFileSync(new URL(`../../../.github/${file}`, import.meta.url), 'utf-8'));
+  const commands = sources.flatMap((source) => source.split('\n').filter((line) => !line.trimStart().startsWith('#')));
+  expect(commands.filter((line) => line.includes('gh run download'))).toEqual([]);
+  // A token makes the action list and download through the REST API; only the seed, another run's artifact, needs one.
+  expect(commands.filter((line) => line.trimStart().startsWith('github-token:'))).toHaveLength(1);
   const { steps } = readIntegrationJobs()[OWNER_INTEGRATION_JOB];
-  const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-integration-preparation-'));
-  try {
-    const bashCommand = path.join(directory, 'bash');
-    writeFileSync(
-      bashCommand,
-      `#!/bin/sh
-case "$1" in
-  scripts/ci/restore-node-unit-artifacts.sh) touch "$RUNNER_TEMP/restore.called"; exit "$PREP_restore" ;;
-  scripts/unpack-unit-build-outputs.sh) touch "$RUNNER_TEMP/unpack.called"; exit "$PREP_unpack" ;;
-  scripts/ci/pull-images.sh) touch "$RUNNER_TEMP/pull.called"; exit "$PREP_pull" ;;
-  *) exit 99 ;;
-esac
-`,
-    );
-    chmodSync(bashCommand, 0o755);
-    // Outer step bodies still fail closed before unpack; the retry loops of restore and pull have their own fixtures.
-    for (const [id, restore, pull, unpack, status, invoked] of [
-      [NATIVE_ARTIFACTS_STEP_ID, '37', '0', '0', 37, 'restore'],
-      [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '43', 43, 'unpack'],
-      ['integration-images', '0', '29', '0', 29, 'pull'],
-      [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '0', 0, 'unpack'],
-    ] as const) {
-      for (const tool of ['restore', 'pull', 'unpack']) {
-        rmSync(path.join(directory, `${tool}.called`), { force: true });
-      }
-      const step = steps.find((candidate) => candidate.id === id);
-      const result = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', step?.run ?? 'exit 0'], {
-        cwd: directory,
-        encoding: 'utf-8',
-        env: {
-          GITHUB_REPOSITORY: GATE_REPOSITORY,
-          GITHUB_RUN_ID: '123',
-          PATH: `${directory}:${STEP_PATH}`,
-          PREP_pull: pull,
-          PREP_restore: restore,
-          PREP_unpack: unpack,
-          RUNNER_TEMP: directory,
-        },
-      });
-      expect(result.status).toBe(status);
-      expect(existsSync(path.join(directory, `${invoked}.called`))).toBe(true);
-      if (restore !== '0') {
-        expect(existsSync(path.join(directory, 'unpack.called'))).toBe(false);
-      }
-    }
-  } finally {
-    rmSync(directory, { force: true, recursive: true });
+  expect(
+    steps
+      .filter(({ uses }) => uses?.startsWith('./.github/actions/restore-') === true)
+      .map(({ background, id }) => [id, background]),
+  ).toEqual([
+    [NATIVE_ARTIFACTS_STEP_ID, true],
+    ['integration-workers', true],
+  ]);
+  for (const id of [NATIVE_ARTIFACTS_STEP_ID, 'integration-workers']) {
+    expect(
+      steps.some(({ wait }) => wait === id),
+      id,
+    ).toBe(true);
   }
 });
 
@@ -965,11 +941,10 @@ it('restores, starts and uses exactly the worker count each owner schedules', ()
   for (const row of owner.strategy.matrix.include) {
     expect(row.lanes, row.name).toBeDefined();
   }
-  for (const script of [
-    'restore-integration-workers.sh',
-    'start-integration-workers.sh',
-    'run-integration-suites.sh',
-  ]) {
+  // The restore action passes its input to restore-integration-workers.sh.
+  const restore = owner.steps.find(({ uses }) => uses === './.github/actions/restore-integration-database');
+  expect(restore?.with?.['workers']).toBe(workers);
+  for (const script of ['start-integration-workers.sh', 'run-integration-suites.sh']) {
     const step = owner.steps.find((entry) => entry.run?.includes(`scripts/ci/${script}`) === true);
     expect(step?.env?.['ONTOS_CI_ISOLATED_WORKERS'], script).toBe(workers);
   }
@@ -1035,10 +1010,10 @@ it('names every package integration suite and runs no two native topology proofs
   }
 });
 
-it('restores exact-run Node shards without losing successful siblings on retry', () => {
+it('publishes a downloaded Node build set only when every shard is complete and safe', () => {
   const producer = readArtifactBuildJobs()[NODE_ARTIFACT_BUILD_JOB].strategy.matrix.shard;
   expect(producer).toEqual([1, 2, 3, 4, 5, 6]);
-  execFileSync('/bin/bash', [fileURLToPath(new URL('../ci/test-restore-node-unit-artifacts.sh', import.meta.url))], {
+  execFileSync('/bin/bash', [fileURLToPath(new URL('../ci/test-unpack-unit-build-outputs.sh', import.meta.url))], {
     encoding: 'utf-8',
     timeout: 60_000,
   });

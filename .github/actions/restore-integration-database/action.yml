@@ -1,0 +1,25 @@
+name: Restore this run's integration database
+description: Download this run's database and image archive and restore its isolated PostgreSQL clusters. Runs as one background step.
+
+inputs:
+  workers:
+    description: How many isolated PostgreSQL clusters the job uses.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # No github-token: see restore-node-units. The restore below checks the archive's checksums and commit.
+    - name: Download this run's integration database
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: integration-database
+        path: ${{ runner.temp }}/integration-database
+
+    - name: Restore the isolated PostgreSQL clusters
+      shell: bash
+      working-directory: app
+      env:
+        ONTOS_CI_ISOLATED_WORKERS: ${{ inputs.workers }}
+        INTEGRATION_DATABASE_ARCHIVE: ${{ runner.temp }}/integration-database
+      run: bash scripts/ci/restore-integration-workers.sh

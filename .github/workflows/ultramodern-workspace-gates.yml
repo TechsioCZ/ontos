@@ -1064,9 +1064,6 @@ jobs:
   # The rows of scripts/ci-matrices.json name every task once; their lanes are balanced by measured seconds.
   node-topology-proof:
     name: Node topology proof
-    permissions:
-      actions: read
-      contents: read
     needs: [ci-plan, node-artifact-build]
     if: ${{ !cancelled() && needs.ci-plan.result == 'success' && needs.node-artifact-build.result == 'success' && needs.ci-plan.outputs.integrationTopology != '[]' }}
     runs-on: ubuntu-24.04
@@ -1131,47 +1128,27 @@ jobs:
         working-directory: app
         run: &sample-runner-pressure nohup bash scripts/ci/sample-runner-pressure.sh "$RUNNER_TEMP/runner-pressure.txt" >/dev/null 2>&1 &
 
-      # Both producers have finished through needs. Hosted Node, gh, tar and zstd need no workspace install;
+      # Both producers have finished through needs. Hosted Node, tar and zstd need no workspace install;
       # unpack writes unit build outputs, while install-app restores only node_modules. The bootstrap row unpacks
       # too: the demo trunk's app artifact ships the Outbox Worker host materialized from the built units
       # (scripts/zerops/app-runtime-paths.txt), so its migrator proof reads them.
-      # A wildcard download restarted every shard when any one stalled (run 50848740516). Keep completed
-      # exact-run shards, retry incomplete ones individually, and unpack only a complete validated set.
       - name: Download and unpack the same-run Node artifacts for native owner fixtures
         id: native-artifacts
         if: matrix.suite == 'bootstrap' || matrix.suite == 'integration'
         background: true
         timeout-minutes: 15
-        working-directory: app
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          bash scripts/ci/restore-node-unit-artifacts.sh "$RUNNER_TEMP/native-composition-units"
-          bash scripts/unpack-unit-build-outputs.sh "$RUNNER_TEMP/native-composition-units" .output
+        uses: ./.github/actions/restore-node-units
 
       # Restoring PostgreSQL reads only the producer's pinned images, archive and checked-out SQL.
       # Start it here, not after pnpm, and require the restore before starting SpiceDB from the same images.
       - name: Restore this run's PostgreSQL clusters while installing the workspace
         id: integration-workers
-        working-directory: app
         if: matrix.suite == 'integration'
         background: true
         timeout-minutes: 15
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ONTOS_CI_ISOLATED_WORKERS: ${{ matrix.lanes }}
-          INTEGRATION_DATABASE_ARCHIVE: ${{ runner.temp }}/integration-database
-        run: |
-          for attempt in 1 2 3; do
-            rm -rf "$INTEGRATION_DATABASE_ARCHIVE"
-            status=0
-            timeout 240 gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name integration-database --dir "$INTEGRATION_DATABASE_ARCHIVE" || status=$?
-            if [ "$status" = 0 ]; then break; fi
-            if [ "$attempt" = 3 ]; then exit "$status"; fi
-            echo "::warning::the integration database download attempt $attempt ended with status $status; retrying"
-          done
-          unset GH_TOKEN
-          bash scripts/ci/restore-integration-workers.sh
+        uses: ./.github/actions/restore-integration-database
+        with:
+          workers: ${{ matrix.lanes }}
 
       # Only independent clusters pull. Every owner row uses the images exported with its database.
       - name: Pull integration service images
@@ -1591,15 +1568,11 @@ jobs:
     steps: *integration-steps
 
   # Owner rows restore this run's database archive and Node artifacts, so they need both producers and
-  # start only once every build shard and the database producer uploaded. `gh run download` reads the
-  # archive of this run by its id, which needs `actions: read`.
+  # start only once every build shard and the database producer uploaded.
   owner-integration:
     name: Owner integration
     needs: [ci-plan, node-artifact-build, service-integration]
     if: ${{ !cancelled() && needs.ci-plan.result == 'success' && needs.node-artifact-build.result == 'success' && needs.service-integration.result == 'success' && needs.ci-plan.outputs.integrationOwners != '[]' }}
-    permissions:
-      actions: read
-      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
