@@ -548,6 +548,45 @@ describe('GET /storefront/v1/carts/current', () => {
     }).pipe(Effect.scoped),
   );
 
+  for (const voucher of [
+    { discount: { amount: '12.1', amountBasis: 'GROSS', currencyCode: 'CZK' }, kind: 'APPLIED' },
+    { kind: 'NOT_APPLIED' },
+  ] as const) {
+    it.live(`projects the Guest's ${voucher.kind} Cart Voucher only from the verified read, without repricing it`, () =>
+      Effect.gen(function* verifiedVoucher() {
+        const cartVoucherId = '44444444-4444-4444-8444-444444444444';
+        const held = { ...openCart(3), choices: { vouchers: { cartVoucherId, product: [] } } };
+        const total = voucher.kind === 'APPLIED' ? '90' : '100';
+        const amounts = {
+          currencyCode: 'CZK',
+          displayMode: 'GROSS',
+          lines: [{ amount: total, occurrenceId: lineId }],
+          tax: { amount: voucher.kind === 'APPLIED' ? '18.9' : '21', currencyCode: 'CZK', kind: 'TAX_AMOUNT' },
+          termsRef: `pricing:terms:${'b'.repeat(64)}`,
+          total,
+          voucher,
+        };
+        const discover = owners({ cart: held });
+        const wire = yield* cartWire((request) =>
+          request.pathname.endsWith(path.currentCart) && Schema.is(Schema.Struct({ base: Schema.Json }))(request.body)
+            ? json(200, { ...held, amounts })
+            : discover(request),
+        );
+        const answer = yield* wire.send({
+          channel: 'B2C',
+          headers: { ...guestHeaders, 'ontos-guest-session': guestSessionRef },
+          method: 'GET',
+          path: `/carts/current?${queryOf}`,
+        });
+        expect(answer.status, answer.text).toBe(200);
+        expect(answer.etag).toBe('"3"');
+        expect(JSON.parse(answer.text).amounts).toStrictEqual({ ...amounts, lines: [{ amount: total, lineId }] });
+        expect(order(wire.calls).filter((entry) => entry === '/reads/purchase-purpose-gross-basis')).toHaveLength(1);
+        expect(wire.calls.some(({ pathname }) => pathname === path.resolveVoucherCode)).toBe(false);
+      }).pipe(Effect.scoped),
+    );
+  }
+
   it.live('states no Tax, display mode or choices the Cart does not hold', () =>
     Effect.gen(function* absent() {
       const wire = yield* cartWire(owners({ cart: openCart(3) }));
@@ -2572,6 +2611,30 @@ describe('POST /storefront/v1/carts/current/choices with a typed Voucher Code (#
         });
         expect(actions[1]).toMatchObject({ choice: { kind: 'SET_SHIPPING_VOUCHER', voucherId: scriptedVoucherId } });
       }).pipe(Effect.scoped),
+  );
+
+  it.live('rejects a resolved Voucher from another tenant, candidate or target without changing the Cart', () =>
+    Effect.gen(function* wrongResolution() {
+      const voucherRef = ref('commerce.promotion', 'commerce.promotion.voucher', scriptedVoucherId);
+      for (const mismatch of [
+        { target: { kind: 'SHIPPING' } },
+        { candidateDigest: 'a'.repeat(64) },
+        { voucherRef: { ...voucherRef, tenantId: '00000000-0000-4000-8000-000000000099' } },
+      ]) {
+        const wire = yield* cartWire(
+          owners({
+            cart: openCart(3),
+            promotion: { resolvedAt: instant, status: 'RESOLVED', target: { kind: 'CART' }, voucherRef, ...mismatch },
+          }),
+        );
+        const refused = yield* enter(wire, { kind: 'CART' });
+        expect(refused.status, Object.keys(mismatch).join(', ')).toBe(500);
+        expect(JSON.parse(refused.text)).toMatchObject({ code: 'INTERNAL_ERROR' });
+        expect(refused.text).not.toContain(typedCode);
+        expect(refused.text).not.toContain(scriptedVoucherId);
+        expect(wire.calls.some(({ pathname }) => pathname === choiceAction)).toBe(false);
+      }
+    }).pipe(Effect.scoped),
   );
 
   it.live('refuses a code Promotion does not accept for the target alike, naming no code and no existence', () =>

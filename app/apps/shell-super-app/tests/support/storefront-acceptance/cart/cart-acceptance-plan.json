@@ -2596,9 +2596,9 @@
                   898,
                   2000
                 ],
-                "owner": "Promotion, TAX and Pricing (H4: the GROSS basis before discount has no publisher; a signed-in customer's typed code is refused ACTION_PERMISSION_DENIED)",
+                "owner": "Storefront API (signed-in Voucher choices are disabled in this deployment)",
                 "probe": "declared",
-                "reason": "a Guest's Voucher Code reaches a held Voucher identity (journey i3.guest-voucher), but no Voucher can be applied for a signed-in customer, and a held Voucher answers BASIS_MISSING against the real owners until the GROSS basis is published"
+                "reason": "the operator switch for signed-in Voucher choices is off: a signed-in customer's typed code is refused ACTION_PERMISSION_DENIED; the Guest journey does not prove signed-in access"
               },
               "kind": "blocked",
               "level": "A Voucher for a signed-in customer through Promotion, Pricing and TAX"
@@ -2615,7 +2615,7 @@
               },
               "journey": "i3.guest-voucher",
               "kind": "browser",
-              "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): a Guest types a Voucher Code; the page states what the owners answered",
+              "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): a Guest applies a 10% Cart Voucher, reloads, tries an invalid replacement, changes Quantity and clears it; the displayed discount, tax and total agree with each verified read",
               "real": [
                 "Chromium (Playwright)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
@@ -2628,6 +2628,7 @@
                 "Availability",
                 "Inventory",
                 "Pricing",
+                "Promotion",
                 "Payment Term Catalog",
                 "TAX",
                 "Commerce Cart",
@@ -2637,12 +2638,13 @@
               ],
               "substitutes": [
                 "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+                "Promotion fixture publishes and ranks the Cart Voucher and provisions its code",
                 "the plain-http localhost origin of the deployment (a profile admits http only for localhost)"
               ]
             },
             {
               "kind": "tests",
-              "level": "Composed world without a browser (E29 lane w88): no Payment Term is needed and an explicit one nobody offers is refused; a Guest's Voucher Code is refused 403",
+              "level": "Composed world without a browser (E29 lane w88): no Payment Term is needed and an explicit one nobody offers is refused; in this world without Promotion a Guest's Voucher Code is refused 403",
               "real": [
                 "Shell gateway",
                 "Commerce Storefront API edge",

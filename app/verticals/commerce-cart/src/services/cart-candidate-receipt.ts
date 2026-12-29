@@ -29,6 +29,7 @@ import {
   CartEquivalentSelectionKeySchema,
   CartOwnerVerdictSchema,
   CartTaxStatementSchema,
+  CartVoucherResultSchema,
 } from '@app/commerce-cart-contracts/domain/cart-evaluation';
 import { CartSelectionIdSchema, CartTenantIdSchema } from '@app/commerce-cart-contracts/resources/cart';
 import { PricingMaterialChangeClassificationSchema } from '@app/pricing-contracts/domain/material-change';
@@ -114,6 +115,7 @@ const WholeCandidatePricingAnswerSchema = Schema.Union([
     status: Schema.Literal('PRICED'),
     taxStatement: Schema.optional(CartTaxStatementSchema),
     terms: Schema.optional(PricingProposedTermsSnapshotSchema),
+    voucher: Schema.optionalKey(CartVoucherResultSchema),
   }),
   Schema.Struct({
     reason: Schema.Literals(['CONTEXT_MISMATCH', 'CURRENCY_UNSUPPORTED', 'NOT_PURCHASABLE']),

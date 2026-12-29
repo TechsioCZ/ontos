@@ -21,6 +21,7 @@ import {
   TAX_GROSS_BASIS,
   cartRead,
 } from './endpoint-facts.ts';
+import { StorefrontCurrencyCodeSchema } from './price.ts';
 import { storefrontProblemSchemas } from './problems.ts';
 import { StorefrontEntityTagSchema } from './request-headers.ts';
 import { StorefrontSelectorSchema } from './retail-address.ts';
@@ -157,6 +158,19 @@ const StorefrontCartHeldChoicesSchema = Schema.Struct({
   ),
 });
 
+/** The whole-Cart Voucher's own benefit. The lines, total and Tax already reflect it; never subtract it again. */
+const StorefrontCartVoucherSchema = Schema.Union([
+  Schema.Struct({
+    discount: Schema.Struct({
+      amount: Schema.String.check(Schema.isPattern(/^(?=.*[1-9])(?:0|[1-9]\d{0,57})(?:\.\d{0,17}[1-9])?$/u)),
+      amountBasis: Schema.Literals(['GROSS', 'NET_TAX_EXCLUSIVE']),
+      currencyCode: StorefrontCurrencyCodeSchema,
+    }),
+    kind: Schema.Literal('APPLIED'),
+  }),
+  Schema.Struct({ kind: Schema.Literal('NOT_APPLIED') }),
+]);
+
 const StorefrontCartBlockerSchema = Schema.Struct({
   code: Schema.Literals([
     'AUTHORITY',
@@ -202,6 +216,7 @@ export const StorefrontCartReadResponseSchema = Schema.Union([
         ),
         termsRef: text,
         total: Schema.String,
+        voucher: Schema.optionalKey(StorefrontCartVoucherSchema),
       }),
     ),
     cartId: StorefrontSelectorSchema,
@@ -214,7 +229,17 @@ export const StorefrontCartReadResponseSchema = Schema.Union([
     }),
     revision,
     state: Schema.Literal('OPEN_CART'),
-  }),
+  }).check(
+    Schema.makeFilter(({ amounts, choices }) => {
+      const voucher = amounts?.voucher;
+      if (voucher !== undefined && choices?.vouchers?.cartVoucherId === undefined) {
+        return 'A Cart Voucher outcome requires a held Cart Voucher';
+      }
+      return voucher?.kind === 'APPLIED' && voucher.discount.currencyCode !== amounts?.currencyCode
+        ? 'The Cart Voucher benefit must use the Cart currency'
+        : undefined;
+    }),
+  ),
 ]);
 export type StorefrontCartReadResponse = typeof StorefrontCartReadResponseSchema.Type;
 

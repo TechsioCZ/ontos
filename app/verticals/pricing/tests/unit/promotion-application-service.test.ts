@@ -4,8 +4,6 @@ import { purchasePurposeDecisionContextRef } from '@app/pricing-contracts/domain
 import { PricingGrossBasisEvidenceService } from '../../src/services/pricing-gross-basis-evidence.ts';
 import { PricingPromotionCompositionReadySchema } from '@app/pricing-contracts/domain/promotion-composition';
 import type { PricingPromotionCompositionReady } from '@app/pricing-contracts/domain/promotion-composition';
-import { composePricingDiscounts } from '../../src/services/discount-composition.service.ts';
-import { composePricingDiscountFeeAllocations } from '../../src/services/discount-fee-allocation-composition.service.ts';
 import {
   evaluatePricingPromotion,
   PricingPromotionUnavailable,
@@ -21,8 +19,8 @@ import { DateTime, Effect, Redacted, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
+import { twoLinePromotionPurchase } from './support/issue-779-line-value.fixture.ts';
 import { ownerConnectionStub, verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
-import { makeIssue779Scenario } from './support/issue-779-line-value.fixture.ts';
 import {
   noApplicableOffer,
   promotionOwnerFixture,
@@ -53,46 +51,7 @@ const applications: PromotionOwnerFixtureInput['applications'] = [
   },
 ];
 
-const twoLines = Effect.gen(function* twoLinePrecursor() {
-  const noDiscount = { discounts: ['0', '0', '0'], feeAmount: '0' } as const;
-  const a = yield* makeIssue779Scenario({ ...noDiscount, occurrenceId: 'line-a', priceAmount: '100' });
-  const b = yield* makeIssue779Scenario({ ...noDiscount, occurrenceId: 'line-b', priceAmount: '50' });
-  const decision = {
-    ...a.compositionRequest.decision,
-    lines: [...a.compositionRequest.decision.lines, ...b.compositionRequest.decision.lines],
-  };
-  const { request: first } = a.compositionRequest.discountComposition;
-  const { request: second } = b.compositionRequest.discountComposition;
-  const discountComposition = yield* composePricingDiscounts({
-    ...first,
-    candidates: second.candidates,
-    decision,
-    lineBases: [...first.lineBases, ...second.lineBases],
-  });
-  if (discountComposition.outcome !== 'DISCOUNT_COMPOSITION_READY') {
-    return yield* Effect.die('Expected a ready two-line Discount composition');
-  }
-  const allocation = yield* composePricingDiscountFeeAllocations({
-    discountComposition,
-    feeResults: [...a.compositionRequest.feeResults, ...b.compositionRequest.feeResults].flatMap((fee) =>
-      fee.outcome === 'COMMERCIAL_FEES_APPLIED' ? [{ ...fee, input: { ...fee.input, decision } }] : [],
-    ),
-    precision: {
-      allocationScale: 18,
-      amountPrecision: 76,
-      contractVersion: 'pricing-allocation-v1',
-      remainderRule: 'LARGEST_FRACTION_THEN_STABLE_OCCURRENCE_ID_ASC',
-    },
-    recipientClassifications: decision.lines.map(({ occurrenceId }) => ({
-      occurrenceId,
-      recipientKind: 'MERCHANDISE',
-    })),
-  });
-  if (allocation.outcome !== 'ALLOCATION_COMPOSITION_READY') {
-    return yield* Effect.die('Expected a ready two-line allocation');
-  }
-  return { allocation, candidate: { candidateRef: 'candidate:1808', decision } };
-});
+const twoLines = twoLinePromotionPurchase();
 
 // After the fixture's Pricing operation time, so the owner verification is Current for it.
 const evaluationTime = Date.parse('2026-12-01T00:00:00.000Z');

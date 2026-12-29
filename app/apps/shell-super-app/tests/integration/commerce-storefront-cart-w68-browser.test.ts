@@ -14,8 +14,8 @@ import { accessAdminTemplateLayer, withAccessAdminCase } from '../support/access
 import { cartWorldOptions, seedCartPopulationAuthority } from '../support/commerce-storefront-cart-fixtures.ts';
 import { seedCartVoucher } from '../support/commerce-storefront-voucher.ts';
 import { makeWorld, signIn } from '../support/commerce-storefront-world.ts';
-import type { WorldOptions } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
+import { voucherCode } from '../support/storefront-acceptance/cart/browser-voucher.ts';
 import { bootBrowserWorld } from '../support/storefront-acceptance/cart/browser-world.ts';
 import { runJourneys, selectedJourneyIds } from '../support/storefront-acceptance/cart/browser-journeys.ts';
 import { checkoutRevision } from '../support/storefront-acceptance/repository.ts';
@@ -39,18 +39,13 @@ const composed = {
 
 const appRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 
-const optionsWithPromotion = (): WorldOptions => {
-  const base = cartWorldOptions(true);
-  return base.pricing === undefined ? base : { ...base, pricing: { ...base.pricing, promotion: true } };
-};
-
 const journeyRun = withAccessAdminCase((accessCase) =>
   Effect.scoped(
     Effect.gen(function* browserJourneys() {
-      const world = yield* makeWorld(accessCase, composed, optionsWithPromotion());
+      const world = yield* makeWorld(accessCase, composed, cartWorldOptions(true, false, true));
       yield* seedCartPopulationAuthority(accessCase, { tenantId: world.tenantA });
       yield* seedCartVoucher(accessCase, {
-        code: 'JARO-2027',
+        code: voucherCode,
         legalEntityId: world.companyA,
         marketId: world.marketId,
         tenantId: world.tenantA,
@@ -63,26 +58,37 @@ const journeyRun = withAccessAdminCase((accessCase) =>
       yield* fileSystem.makeDirectory(`${appRoot}.cache/cart-browser-w68`, { recursive: true });
       yield* fileSystem.writeFileString(
         `${appRoot}.cache/cart-browser-w68/journeys.json`,
-        JSON.stringify({ journeys: records, sha }, undefined, 2),
+        JSON.stringify(
+          {
+            journeys: records.map((record) =>
+              record.id === 'i3.guest-voucher'
+                ? { ...record, calls: record.calls.map((call) => call.replace(/\/lines\/[^ ]+/u, '/lines/{line}')) }
+                : record,
+            ),
+            sha,
+          },
+          undefined,
+          2,
+        ),
       );
-      const failed = records.filter(({ outcome }) => outcome === 'FAILED');
-      expect(
-        failed.map(({ firstFailingStep, id }) => `${id}: ${firstFailingStep ?? ''}`),
-        JSON.stringify(failed),
-      ).toEqual([]);
+      const selected = selectedJourneyIds([
+        'i3.guest-price-change',
+        'i3.guest-held-cart-change',
+        'i3.guest-voucher',
+        'i3.guest-quantity-normalization',
+        'i4.guest-inactivity-30d',
+        'i4.guest-session-ended',
+        'i4.guest-concurrent-first-adds',
+        'i4.guest-idempotency-7d',
+      ]);
       expect(records.length).toBeGreaterThan(0);
-      expect(records.map(({ id }) => id)).toEqual(
-        selectedJourneyIds([
-          'i3.guest-price-change',
-          'i3.guest-held-cart-change',
-          'i3.guest-voucher',
-          'i3.guest-quantity-normalization',
-          'i4.guest-inactivity-30d',
-          'i4.guest-session-ended',
-          'i4.guest-concurrent-first-adds',
-          'i4.guest-idempotency-7d',
-        ]),
-      );
+      expect(
+        records.map(({ firstFailingStep, id, outcome }) =>
+          id === 'i3.guest-voucher' && outcome !== 'PASSED'
+            ? `${id}: ${outcome}: ${firstFailingStep ?? 'no step named'}`
+            : `${id}: ${outcome}`,
+        ),
+      ).toEqual(selected.map((id) => `${id}: PASSED`));
     }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
   ),
 );

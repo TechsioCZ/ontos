@@ -268,9 +268,11 @@
       "goods": "Goods before tax",
       "tax": "Tax",
       "voucher": "Voucher",
-      "voucherApplied": "Discount",
+      "voucherApplied": {
+        "GROSS": "Discount including VAT (already applied)",
+        "NET_TAX_EXCLUSIVE": "Discount excluding VAT (already applied)"
+      },
       "voucherNotApplied": "Voucher not applied",
-      "voucherRejected": "Voucher was not accepted",
       "total": "Subtotal (without shipping)",
       "unknown": "The total could not be verified, so none is shown.",
       "shipping": "Shipping",

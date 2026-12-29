@@ -1,6 +1,21 @@
-import { Effect, Fiber, FileSystem, Path } from 'effect';
+import {
+  StorefrontCartChangeResponseSchema,
+  StorefrontCartChoiceRequestSchema,
+  StorefrontCartReadResponseSchema,
+} from '@app/commerce-storefront-api-contracts/carts';
+import { Effect, Fiber, FileSystem, Path, Result, Schema } from 'effect';
 
 import { revisePriceNow } from '../../commerce-storefront-price-revision.ts';
+import type { RelayedCall } from '../owner-relay.ts';
+import {
+  expectedReply,
+  unknownVoucherCode,
+  voucherAmounts,
+  voucherCode,
+  voucherReadMismatch,
+  voucherReply,
+} from './browser-voucher.ts';
+import type { VoucherStep } from './browser-voucher.ts';
 import { WORDS } from './browser-facts.ts';
 import type { Facts } from './browser-facts.ts';
 import type { BrowserWorld } from './browser-world.ts';
@@ -124,6 +139,8 @@ export const guestPriceJourney = <Requirements>(context: I3Context<Requirements>
         { act: priced(bw, PRICE.up), name: 'price-up' },
         { act: priced(bw, PRICE.down), name: 'price-down' },
       ]);
+      // Restore the seed here: a selection may go straight from this drop to the Voucher journey.
+      yield* priced(bw, PRICE.first);
       const said = (key: string) => plain(facts.steps[key]);
       yield* check(
         said('start.ready') === 'true' && said('start').includes('100,00'),
@@ -195,8 +212,6 @@ export const guestHeldChangeJourney = <Requirements>(context: I3Context<Requirem
     Effect.gen(function* heldChange() {
       const { bw } = context;
       const mark = bw.relay.calls().length;
-      // Whatever an earlier journey left, this one starts at the first price and leaves it there.
-      yield* priced(bw, PRICE.first);
       const facts = yield* withHandshakes(context, 'price.held-change', [
         { act: priced(bw, PRICE.up), name: 'price-held' },
       ]);
@@ -236,59 +251,136 @@ export const guestHeldChangeJourney = <Requirements>(context: I3Context<Requirem
     }),
   );
 
+const decodeChange = Schema.decodeUnknownResult(Schema.fromJsonString(StorefrontCartChangeResponseSchema));
+const decodeChoice = Schema.decodeUnknownResult(Schema.fromJsonString(StorefrontCartChoiceRequestSchema));
+const decodeRead = Schema.decodeUnknownResult(Schema.fromJsonString(StorefrontCartReadResponseSchema));
+const voucherWrites = ['before', 'apply', 'refuse', 'double', 'restore', 'remove'] as const;
+
+const voucherRequest = (step: VoucherStep, request: RelayedCall['request']) => {
+  if (step === 'before') {
+    return request.method === 'POST' && /\/carts\/current\/lines(?:\?|$)/u.test(request.path);
+  }
+  if (step === 'double' || step === 'restore') {
+    return request.method === 'PATCH' && request.path.includes('/carts/current/lines/');
+  }
+  const choice = Result.getOrUndefined(decodeChoice(request.body));
+  return (
+    request.method === 'POST' &&
+    /\/carts\/current\/choices(?:\?|$)/u.test(request.path) &&
+    (step === 'remove'
+      ? choice?.kind === 'CLEAR_CART_VOUCHER'
+      : choice?.kind === 'ENTER_VOUCHER_CODE' &&
+        choice.target.kind === 'CART' &&
+        choice.voucherCode === (step === 'apply' ? voucherCode : unknownVoucherCode))
+  );
+};
+
+const verifyVoucherRead = (
+  step: VoucherStep,
+  response: RelayedCall['response'],
+  cartId: string | undefined,
+  revision: number,
+) => {
+  const read = Result.getOrUndefined(decodeRead(response.body));
+  if (response.status !== 200 || read?.state !== 'OPEN_CART') {
+    return Effect.fail(
+      new JourneyFailure({
+        step: JSON.stringify({ mismatch: 'read', step, ...voucherReply(response.status, response.body) }),
+      }),
+    );
+  }
+  const mismatch = voucherReadMismatch(step, read);
+  if (read.cartId !== cartId || read.revision !== revision) {
+    mismatch.push('continuity');
+  }
+  const voucher = read.amounts?.voucher;
+  const basis = voucher?.kind === 'APPLIED' ? voucher.discount.amountBasis : 'NONE';
+  return check(mismatch.length === 0, JSON.stringify({ basis, mismatch, status: response.status, step }));
+};
+
+/** A refusal and a reload must both preserve the last accepted revision. No reload is another write. */
+const verifyVoucherCalls = (calls: readonly RelayedCall[]) =>
+  Effect.gen(function* verify() {
+    const writes = calls.filter(({ request }) => request.method !== 'GET');
+    const keys = new Set(writes.map(({ request }) => request.headers?.['idempotency-key'] ?? ''));
+    yield* check(
+      writes.length === voucherWrites.length && keys.size === writes.length && !keys.has(''),
+      JSON.stringify({ count: writes.length, mismatch: 'one distinct operation per intent', step: 'decisions' }),
+    );
+    const receipt = [];
+    let cartId: string | undefined;
+    let revision = 0;
+    for (const [index, step] of voucherWrites.entries()) {
+      const call = writes[index];
+      if (call === undefined || !voucherRequest(step, call.request)) {
+        return yield* new JourneyFailure({ step: JSON.stringify({ mismatch: 'intent', step }) });
+      }
+      const { response } = call;
+      const reply = voucherReply(response.status, response.body);
+      const expected = expectedReply(step);
+      yield* check(
+        reply.code === expected.code && reply.refusal === expected.refusal && reply.status === expected.status,
+        JSON.stringify({ mismatch: 'reply', step, ...reply }),
+      );
+      receipt.push({ step, ...reply });
+      if (step !== 'refuse') {
+        const changed = Result.getOrUndefined(decodeChange(response.body));
+        cartId ??= changed?.cartId;
+        revision += 1;
+        yield* check(
+          changed?.guest !== undefined && changed.cartId === cartId && changed.revision === revision,
+          JSON.stringify({ mismatch: 'Guest change or revision', step }),
+        );
+      }
+      // A refused write has no follow-up read of its own: the next read is the Guest's reload.
+      const next = writes[index + 1];
+      const reads = calls.slice(calls.indexOf(call) + 1, next === undefined ? calls.length : calls.indexOf(next));
+      yield* check(reads.length >= (step === 'remove' ? 2 : 1), JSON.stringify({ mismatch: 'fresh read', step }));
+      for (const { response: answer } of reads) {
+        yield* verifyVoucherRead(step, answer, cartId, revision);
+      }
+    }
+    return receipt;
+  });
+
 export const guestVoucherJourney = <Requirements>(context: I3Context<Requirements>) =>
   context.journey(
     'i3.guest-voucher',
     Effect.gen(function* voucher() {
       const { bw } = context;
       const mark = bw.relay.calls().length;
-      const since = bw.trail.calls.length;
-      const facts = yield* context.run('voucher.code');
-      const trail = bw.trail.calls
-        .slice(since)
-        .map(({ owner, path, status }) => `${owner}/${path.replace(/^.*\//u, '')}:${String(status)}`)
-        .join(' ');
-      const said = (key: string) => plain(facts.steps[key]);
-      yield* check(said('after') !== 'NO VOUCHER FIELD', 'the Cart screen offers no field for a Voucher Code');
-      const posted = bw.relay
-        .calls()
-        .slice(mark)
-        .find(({ request }) => (request.path ?? '').includes('/choices'));
-      const code = /"code"\s*:\s*"(?<code>[A-Z_]+)"/u.exec(posted?.response.body ?? '')?.groups?.['code'] ?? '';
-      const applied = said('after').includes('Sleva');
-      if (applied) {
-        return { observed: `the Voucher was applied: ${quoted(said('after'))}`, outcome: 'PASSED' } satisfies Verdict;
-      }
-      if ((posted?.response.body ?? '').includes('VOUCHER_BASIS_MISSING')) {
-        // The code reached Promotion and its Voucher was held for the Cart; Pricing holds no basis to verify the discount on.
+      const calls = () =>
+        bw.relay
+          .calls()
+          .slice(mark)
+          .filter(({ request }) => /\/carts\/current(?:\/(?:choices|lines(?:\/[^/?]+)?))?(?:\?|$)/u.test(request.path));
+      yield* Effect.logInfo('Cart voucher', { phase: 'browser', step: 'before' });
+      const facts = yield* context.run('voucher.code').pipe(
+        Effect.mapError(
+          (error) =>
+            new JourneyFailure({
+              step: JSON.stringify({
+                browser: Schema.is(JourneyFailure)(error) ? error.step : 'browser unavailable',
+                d24: calls().map(({ response }) => voucherReply(response.status, response.body)),
+              }),
+            }),
+        ),
+      );
+      for (const [step, expected] of Object.entries(voucherAmounts)) {
         yield* check(
-          posted?.response.status === 422 && said('after').includes('Slevu zatím nelze ověřit'),
-          `the typed state of a Voucher whose basis is missing was not shown: D24 ${String(posted?.response.status)}; the page said ${quoted(said('after').slice(0, 300))}`,
+          facts.steps[step] === JSON.stringify(expected),
+          JSON.stringify({ mismatch: 'browser amounts', step }),
         );
-        return {
-          blockedBy: {
-            issues: [1957, 1808],
-            owner:
-              'Pricing and Promotion (production wiring publishes no GROSS basis for a Voucher: the PO decision on the basis is pending, so Pricing answers PROMOTION_BASIS_MISSING)',
-            reason: 'the discount of a held Voucher cannot be verified, so it is not applied',
-          },
-          firstFailingStep: `Pricing answered PROMOTION_BASIS_MISSING for the Cart holding the Voucher the typed code JARO-2027 identified`,
-          observed: `a Guest typed JARO-2027; Promotion identified its Voucher for the Cart and Pricing answered PROMOTION_BASIS_MISSING; D24 answered 422 ACTION_INVALID_INPUT with the refusal class VOUCHER_BASIS_MISSING and the page said ${quoted(said('after').slice(0, 300))}; no discount was applied and the Cart stayed as it was`,
-          outcome: 'BLOCKED_UPSTREAM',
-        } satisfies Verdict;
       }
-      return {
-        blockedBy: {
-          issues: [1957, 894, 1808],
-          owner:
-            'Promotion and Pricing (#1957 E2: customer path from a code to a Voucher identity; production has no GROSS basis publisher, so a held Voucher answers “basis missing”) and the Cart’s choice check',
-          reason: 'the code is not turned into an applied Voucher by the owners',
-        },
-        firstFailingStep: `the typed Voucher Code JARO-2027 was not applied: D24 answered ${String(posted?.response.status)} ${code}; owners asked: ${trail}; the page said ${quoted(said('after').slice(0, 300))}`,
-        observed: `a Guest typed JARO-2027; the browser's request got ${said('status')}; D24 answered ${String(posted?.response.status)} ${code}; the page said ${quoted(said('after').slice(0, 300))}`,
-        outcome: 'BLOCKED_UPSTREAM',
-      } satisfies Verdict;
-    }),
+      const d24 = yield* verifyVoucherCalls(calls());
+      const observed = JSON.stringify({
+        currency: 'CZK',
+        d24,
+        money: voucherAmounts,
+      });
+      yield* Effect.logInfo('Cart voucher verified', observed);
+      return { observed, outcome: 'PASSED' } satisfies Verdict;
+    }).pipe(Effect.tapError((failure) => Effect.logError('Cart voucher failed', failure.step))),
   );
 
 interface HeldCart {

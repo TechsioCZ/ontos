@@ -11,7 +11,10 @@
  * Nothing here is customer-visible authority: the reasons are closed, safe codes without owner internals.
  */
 import { CatalogSelectionSchema, ProductUnitRefSchema } from '@app/catalog-selection-contracts';
-import { PurchasePurposePreviousTermsSchema } from '@app/pricing-contracts/domain/purchase-purpose-pricing';
+import {
+  PurchasePurposePreviousTermsSchema,
+  PurchasePurposeVoucherOutcomeSchema,
+} from '@app/pricing-contracts/domain/purchase-purpose-pricing';
 import { Schema } from 'effect';
 import { CartRefSchema, CartSelectionIdSchema } from '../resources/cart.ts';
 import { CartChoiceChangeSchema, CartChoicesSchema } from './cart-choices.ts';
@@ -210,6 +213,16 @@ export const CartReadOccurrenceSchema = Schema.Struct({
 });
 export type CartReadOccurrence = typeof CartReadOccurrenceSchema.Type;
 
+/** The benefit Pricing already included in the published amounts. It is not another deduction. */
+export const CartVoucherResultSchema = Schema.Union([
+  Schema.Struct({
+    discount: PurchasePurposeVoucherOutcomeSchema.fields.discount.schema,
+    kind: Schema.Literal('APPLIED'),
+  }),
+  Schema.Struct({ discount: Schema.optionalKey(Schema.Never), kind: Schema.Literal('NOT_APPLIED') }),
+]);
+export type CartVoucherResult = typeof CartVoucherResultSchema.Type;
+
 /**
  * The verified amounts of the whole candidate in the one launch currency, as Pricing's safe projection states them.
  * Absent when Pricing issued no verified result: a missing amount is never shown as zero or as an old price.
@@ -228,7 +241,15 @@ export const CartAmountsSchema = Schema.Struct({
   ),
   termsRef: Schema.String,
   total: Schema.String,
-});
+  /** Only the CART slot, and only from this verification. No code, identity or Promotion evidence. */
+  voucher: Schema.optionalKey(CartVoucherResultSchema),
+}).check(
+  Schema.makeFilter(({ currencyCode, voucher }) =>
+    voucher?.kind === 'APPLIED' && voucher.discount.currencyCode !== currencyCode
+      ? 'The Cart Voucher benefit must use the priced currency'
+      : undefined,
+  ),
+);
 export type CartAmounts = typeof CartAmountsSchema.Type;
 
 /** What TAX verified about the merchandise Tax of the priced terms, as the Cart keeps it with them. */

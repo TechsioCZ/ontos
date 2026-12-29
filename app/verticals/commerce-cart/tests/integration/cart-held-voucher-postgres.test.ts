@@ -7,7 +7,8 @@ import { cartRepeatService } from '../../src/services/cart-repeat.service.ts';
 import { cartTransferService } from '../../src/services/cart-transfer.service.ts';
 import { makeCartCustomerChange } from '../../src/services/cart-customer-change.service.ts';
 import { AdminSql, l1bHarness, l1bTestLive, noCart, principalA, variant } from '../support/cart-l1b-harness.ts';
-import { approvingPorts } from '../support/cart-owner-fixtures.ts';
+import { approvingPorts, guestSessionRef } from '../support/cart-owner-fixtures.ts';
+import { scriptedPricing } from '../support/cart-pricing-terms.ts';
 import type { PortOverrides } from '../support/cart-owner-fixtures.ts';
 import type { CandidateRequest } from '../../src/services/cart-owner-ports.ts';
 
@@ -77,7 +78,7 @@ it.live(
           expect(blocked.state === 'OPEN_CART' ? blocked.readiness?.state : undefined).not.toBe('READY');
         }
       }
-      expect((yield* h.revisionRows(set.cartRef.resourceId)).length).toBe(rowsBefore);
+      expect(yield* h.revisionRows(set.cartRef.resourceId)).toHaveLength(rowsBefore);
       // The customer resolves it explicitly: the candidate without the Voucher is asked again, with no choice at all.
       const asked: (CandidateRequest['choices'] | 'none')[] = [];
       const observing: PortOverrides = {
@@ -99,6 +100,7 @@ it.live(
       expect(asked).toEqual(['none']);
       const resolved = yield* h.read(principalA, scope, refusingWhileHeld('KNOWN_REFUSAL'));
       expect(resolved).not.toHaveProperty('choices');
+      expect(resolved).not.toHaveProperty('amounts.voucher');
       expect(resolved).toMatchObject({ readiness: { blockers: [], state: 'READY' }, state: 'OPEN_CART' });
     }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
 );
@@ -127,6 +129,7 @@ it.live(
       }
       for (const view of reads) {
         expect(view).toMatchObject({
+          amounts: { voucher: { kind: 'NOT_APPLIED' } },
           choices: { vouchers: { cartVoucherId: voucherA, product: [] } },
           readiness: { blockers: [], state: 'READY' },
           revision: set.revision,
@@ -141,4 +144,62 @@ it.live(
       }>`select table_name || '.' || column_name as name from information_schema.columns where table_schema = 'commerce_cart' and (column_name ~* '(usage|consum)' or table_name ~* '(usage|consum)')`;
       expect(stored).toEqual([]);
     }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
+);
+
+it.live('shows the Guest only the current Cart voucher and never stores or reuses its benefit', () =>
+  Effect.gen(function* guestVoucherRead() {
+    const h = yield* l1bHarness(services);
+    yield* h.initialize;
+    const scope = h.guestScope(guestSessionRef);
+    const first = yield* h.submit(principalA, scope, noCart, h.add(variant(1), '1'));
+    const voucher = {
+      discount: { amount: '12.1', amountBasis: 'GROSS', currencyCode: 'CZK' },
+      kind: 'APPLIED',
+    } as const;
+    const discounted = scriptedPricing({ amount: '90' });
+    const owner: PortOverrides = {
+      pricing: {
+        evaluate: (request) =>
+          discounted
+            .evaluate(request)
+            .pipe(
+              Effect.map((answer) =>
+                answer.status === 'PRICED' && holdsVoucher(request) ? { ...answer, voucher } : answer,
+              ),
+            ),
+      },
+    };
+    const set = yield* h.submit(
+      principalA,
+      scope,
+      { cartRef: first.cartRef, kind: 'OPEN_CART', revision: first.revision },
+      choice({ kind: 'SET_CART_VOUCHER', voucherId: voucherA }),
+      owner,
+    );
+    expect(set).not.toHaveProperty('amounts');
+    const current = yield* h.read(principalA, scope, owner);
+    expect(current).toMatchObject({
+      amounts: { total: '90', voucher },
+      readiness: { state: 'READY' },
+      revision: set.revision,
+    });
+    expect(current).not.toHaveProperty('heldTerms.voucher');
+    const missing = yield* h.read(principalA, scope, { pricing: discounted });
+    expect(missing).not.toHaveProperty('amounts');
+    expect(missing).toMatchObject({ readiness: { state: 'UNVERIFIABLE' }, revision: set.revision });
+    expect(yield* h.read(principalA, scope)).toMatchObject({
+      amounts: { voucher: { kind: 'NOT_APPLIED' } },
+      revision: set.revision,
+    });
+    yield* h.submit(
+      principalA,
+      scope,
+      { cartRef: set.cartRef, kind: 'OPEN_CART', revision: set.revision },
+      choice({ kind: 'CLEAR_CART_VOUCHER' }),
+    );
+    const cleared = yield* h.read(principalA, scope);
+    expect(cleared).toMatchObject({ amounts: { total: '100' }, revision: set.revision + 1 });
+    expect(cleared).not.toHaveProperty('amounts.voucher');
+    expect(cleared).not.toHaveProperty('choices');
+  }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
 );

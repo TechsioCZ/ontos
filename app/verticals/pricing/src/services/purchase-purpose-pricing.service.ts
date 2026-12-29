@@ -41,6 +41,8 @@ import type { PricingCommercialTotalSafeProjection } from '@app/pricing-contract
 import { PricingPurchaseContextVerificationEvidenceSchema } from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
 import type { PricingPurchaseContextVerificationEvidence } from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
 import { contributionsOf } from './purchase-purpose-contributions.ts';
+import { PromotionMerchandiseApplicationSetSchema } from '@app/pricing-contracts/domain/promotion-application-set';
+import type { PromotionMerchandiseApplicationSet } from '@app/pricing-contracts/domain/promotion-application-set';
 import { PricingCommercialScopeSchema } from '@app/pricing-contracts/domain/pricing-commercial-scope';
 import { PricingCatalogSelectionSchema } from '@app/pricing-contracts/pricing-decision';
 import type { PricingQuotationIssued } from '@app/pricing-contracts/domain/quotation';
@@ -343,21 +345,10 @@ const heldVouchers = (choices?: Voucher): readonly HeldVoucher[] => {
   return held;
 };
 
-/** What the composition retained about Promotion, in the shape this answer states it. */
+/** Retain the verified applications: a Voucher identity alone proves neither its slot nor its benefit. */
 export type PurchasePurposePromotionView =
   | { readonly kind: 'NOT_ASKED' }
-  | {
-      readonly appliedVoucherIds: readonly string[];
-      readonly kind: 'ASKED';
-      readonly notApplicable: readonly {
-        readonly layer: 'CART' | 'PRODUCT';
-        readonly occurrenceId?: string;
-        readonly reason: 'LOST_ON_PRIORITY' | 'NO_POSITIVE_ELIGIBLE_BASIS' | 'ZERO_BENEFIT';
-        /** Present when the non-benefit belongs to a Voucher the owner names. */
-        readonly voucherRef?: { readonly resourceId: string };
-      }[];
-      readonly outcome: 'APPLIED' | 'PROVEN_NONE';
-    };
+  | { readonly applicationSet: PromotionMerchandiseApplicationSet; readonly kind: 'ASKED' };
 
 /** What one whole-candidate evaluation decided, as this answer needs it: amounts, Promotion and the known refusal. */
 export type PurchasePurposeEvaluation =
@@ -374,53 +365,70 @@ export type PurchasePurposeEvaluation =
       readonly promotionRejection?: PricingPromotionRejection;
     };
 
-/** The statement of one held choice: shipping is not evaluated, an applied choice is applied, else the owner's reason. */
+const isApplicationSet = Schema.is(PromotionMerchandiseApplicationSetSchema);
+
+/** A Product choice is identified by its occurrence. A Cart non-benefit must explicitly name the held Voucher. */
 const voucherOutcomeOf = (
-  slot: HeldVoucher['slot'],
-  applied: boolean,
-  explained: () => PurchasePurposeVoucherOutcome['outcome'] | undefined,
-): PurchasePurposeVoucherOutcome['outcome'] | undefined => {
+  held: HeldVoucher,
+  set: PromotionMerchandiseApplicationSet,
+): PurchasePurposeVoucherOutcome | undefined => {
+  const { occurrenceId, slot, voucherId } = held;
   if (slot === 'SHIPPING') {
-    return 'SHIPPING_NOT_EVALUATED';
+    return { ...held, outcome: 'SHIPPING_NOT_EVALUATED' };
   }
-  return applied ? 'APPLIED' : explained();
+  const application = set.applications.find((entry) => entry.layer === slot && entry.occurrenceId === occurrenceId);
+  const reasons = set.notApplicable.filter(
+    (entry) =>
+      entry.layer === slot &&
+      entry.occurrenceId === occurrenceId &&
+      (entry.voucherRef === undefined ? slot === 'PRODUCT' : entry.voucherRef.resourceId === voucherId),
+  );
+  if (application?.activation !== 'VOUCHER') {
+    const [reason] = reasons;
+    return reason !== undefined && reasons.length === 1 ? { ...held, outcome: reason.reason } : undefined;
+  }
+  if (application.voucherRef?.resourceId !== voucherId || reasons.length !== 0) {
+    return undefined;
+  }
+  if (slot === 'PRODUCT') {
+    return { ...held, outcome: 'APPLIED' };
+  }
+  // The set proves appliedBenefit equals this application's allocations exactly. Pricing's per-line contributions
+  // instead combine all applications and convert GROSS to NET; neither those nor the configured effect is this amount.
+  return {
+    ...held,
+    discount: {
+      amount: application.appliedBenefit,
+      amountBasis: set.basisMode === 'GROSS_TAX_INCLUSIVE' ? 'GROSS' : 'NET_TAX_EXCLUSIVE',
+      currencyCode: application.currencyCode,
+    },
+    outcome: 'APPLIED',
+  };
 };
 
-/**
- * What Promotion stated, from the composition the evaluation retained: a Promotion that was not asked states nothing; an
- * answer that proves no offer reaches a purchase that holds no choice is NO_APPLICABLE_OFFER; otherwise each held choice
- * is applied or not applicable for a reason the owner gave. A held choice the owner neither applied nor explained is not
- * guessed (never a priority loss, never from the amounts): the statement is unverifiable and no price is issued.
- */
+/** An unexplained or contradictory held choice is unverifiable, never an inferred benefit or priority loss. */
 export const promotionStatementOf = (
   promotion: PurchasePurposePromotionView,
   choices?: Voucher,
 ): PurchasePurposePromotionStatement | undefined => {
   if (promotion.kind === 'NOT_ASKED') {
-    return { kind: 'PROMOTION_NOT_ASKED' };
+    return choices === undefined ? { kind: 'PROMOTION_NOT_ASKED' } : undefined;
+  }
+  const { applicationSet } = promotion;
+  if (!isApplicationSet(applicationSet)) {
+    return undefined;
   }
   const held = heldVouchers(choices);
-  if (held.length === 0 && promotion.outcome === 'PROVEN_NONE') {
+  if (held.length === 0 && applicationSet.outcome === 'PROVEN_NONE') {
     return { kind: 'NO_APPLICABLE_OFFER' };
   }
-  const applied = new Set(promotion.appliedVoucherIds);
-  // A cart non-benefit that names its Voucher is that Voucher's and no other's; one that names none is not attributed to a choice.
-  const notApplicableFor = (slot: 'PRODUCT' | 'CART' | 'SHIPPING', voucherId: string, occurrenceId?: string) =>
-    promotion.notApplicable.find((entry) =>
-      slot === 'CART'
-        ? entry.layer === 'CART' && entry.voucherRef?.resourceId === voucherId
-        : entry.layer === slot && entry.occurrenceId === occurrenceId,
-    )?.reason;
   const voucherOutcomes: PurchasePurposeVoucherOutcome[] = [];
-  for (const { occurrenceId, slot, voucherId } of held) {
-    const outcome = voucherOutcomeOf(slot, applied.has(voucherId), () =>
-      notApplicableFor(slot, voucherId, occurrenceId),
-    );
+  for (const choice of held) {
+    const outcome = voucherOutcomeOf(choice, applicationSet);
     if (outcome === undefined) {
       return undefined;
     }
-    const stated: PurchasePurposeVoucherOutcome = { outcome, slot, voucherId };
-    voucherOutcomes.push(occurrenceId === undefined ? stated : { ...stated, occurrenceId });
+    voucherOutcomes.push(outcome);
   }
   return { kind: 'APPLICATION_SET', voucherOutcomes };
 };
@@ -445,11 +453,11 @@ const candidateMaterialOf = (basis: IssueBasis) =>
 const termsRefOf = (
   basis: IssueBasis,
   authority: PricingProposedTermsSnapshot['authority'],
-  projection: PricingCommercialTotalSafeProjection,
+  { contributions, projection }: Extract<PurchasePurposeEvaluation, { readonly kind: 'RESOLVED' }>,
   subject: PurchasePurposePricingVerifiedSubject,
-  contributions: readonly PurchasePurposeContribution[],
-): string =>
-  `pricing:terms:${computeCanonicalValueHash({
+  promotion: PurchasePurposePromotionStatement,
+): string => {
+  const priced = {
     authority: authority.kind === 'VALID_QUOTATION' ? authority.quotationRef : authority.kind,
     candidate: candidateMaterialOf(basis),
     contributions,
@@ -458,7 +466,14 @@ const termsRefOf = (
     subject,
     tenantId: basis.decision.tenantId,
     total: projection.pricingNetCommercialTotal.amount,
-  })}`;
+  };
+  // Bind stable outcomes, not fresh proof or application IDs. Equal NET totals need not mean equal Voucher benefits.
+  const material =
+    promotion.kind === 'APPLICATION_SET' && promotion.voucherOutcomes.length > 0
+      ? { ...priced, voucherOutcomes: promotion.voucherOutcomes }
+      : priced;
+  return `pricing:terms:${computeCanonicalValueHash(material)}`;
+};
 
 const termsOf = (
   basis: IssueBasis,
@@ -467,18 +482,33 @@ const termsOf = (
   authority: PricingProposedTermsSnapshot['authority'],
 ): PurchasePurposeTerms | undefined => {
   const { projection } = evaluation;
-  const termsRef = termsRefOf(basis, authority, projection, subject, evaluation.contributions);
   const promotion = promotionStatementOf(evaluation.promotion, basis.decision.voucherChoices);
-  return promotion === undefined
-    ? undefined
-    : {
-        authority,
-        contributions: evaluation.contributions,
-        materialSnapshotId: termsRef,
-        promotion,
-        result: projection,
-        termsRef,
-      };
+  if (promotion === undefined) {
+    return undefined;
+  }
+  if (evaluation.promotion.kind === 'ASKED') {
+    const { applicationSet } = evaluation.promotion;
+    const occurrences = new Set(applicationSet.lines.map(({ occurrenceId }) => occurrenceId));
+    if (
+      applicationSet.tenantId !== basis.decision.tenantId ||
+      applicationSet.currencyCode !== basis.decision.currencyCode ||
+      applicationSet.currencyCode !== projection.currencyCode ||
+      (applicationSet.basisMode === 'GROSS_TAX_INCLUSIVE') !== (basis.grossBasis !== undefined) ||
+      occurrences.size !== basis.decision.lines.length ||
+      !basis.decision.lines.every(({ occurrenceId }) => occurrences.has(occurrenceId))
+    ) {
+      return undefined;
+    }
+  }
+  const termsRef = termsRefOf(basis, authority, evaluation, subject, promotion);
+  return {
+    authority,
+    contributions: evaluation.contributions,
+    materialSnapshotId: termsRef,
+    promotion,
+    result: projection,
+    termsRef,
+  };
 };
 
 const sameCommercialScope = Schema.toEquivalence(PricingCommercialScopeSchema);

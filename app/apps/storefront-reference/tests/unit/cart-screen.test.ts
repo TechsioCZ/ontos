@@ -195,25 +195,23 @@ describe('what each state of the Cart says', () => {
     expect(plain).toContain('Snižte množství nebo odeberte položku s nedostatkem.');
   });
 
-  it('shows the voucher as an applied discount, apart from the goods, the tax and the total', () => {
-    const plain = text(
-      render(
-        screenOfAnswer({
-          freshness: 'VERIFIED',
-          kind: 'CART',
-          view: view({
-            totals: {
-              goodsBeforeTax: czk('300'),
-              tax: czk('52.5'),
-              total: czk('302.5'),
-              voucher: { discount: czk('50'), kind: 'APPLIED' },
-            },
-          }),
-        }),
-      ),
-    );
-    expect(plain).toContain('Sleva');
-    expect(plain).toContain('50');
+  it('names the basis of the saving, not the display mode, and never suggests subtracting it again', () => {
+    const state = screenOfAnswer({
+      freshness: 'VERIFIED',
+      kind: 'CART',
+      view: view({
+        lines: [line({ lineTotal: czk('250') })],
+        totals: {
+          displayMode: 'GROSS',
+          goodsBeforeTax: czk('250'),
+          tax: czk('52.5'),
+          total: czk('302.5'),
+          voucher: { discount: { ...czk('50'), amountBasis: 'NET_TAX_EXCLUSIVE' }, kind: 'APPLIED' },
+        },
+      }),
+    });
+    expect(text(render(state))).toContain('Sleva bez DPH (již započtena) 50,00 Kč');
+    expect(text(render(state, 'en'))).toContain('Discount excluding VAT (already applied) CZK 50.00');
   });
 
   it('names the gross price "cena s DPH" and the Tax beside it where TAX verified it (#1975)', () => {

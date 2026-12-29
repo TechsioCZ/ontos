@@ -159,13 +159,17 @@ export const approvingPorts = (overrides: PortOverrides = {}): CartOwnerPortSet 
         previousTerms?.materialSnapshotId === issued.materialSnapshotId
           ? pricedTermsOf(ids, '100', 'CZK', `${issued.materialSnapshotId}:fresh`)
           : issued;
-      const priced = {
+      const proposal = {
         coveredOccurrenceIds: ids,
         currencyCode: 'CZK',
         merchandiseTax: 'VERIFIED',
         status: 'PRICED',
         terms,
       } as const;
+      const priced =
+        request.choices?.vouchers?.cartVoucherId === undefined
+          ? proposal
+          : { ...proposal, voucher: { kind: 'NOT_APPLIED' as const } };
       if (previousTerms === undefined) {
         return Effect.succeed(priced);
       }
@@ -181,7 +185,12 @@ export const approvingPorts = (overrides: PortOverrides = {}): CartOwnerPortSet 
     },
   },
   purchaseCurrency: overrides.purchaseCurrency ?? {
-    verify: () => Effect.succeed({ status: 'ANSWERED', verdict: { outcome: 'CURRENT', owner: 'PURCHASE_CURRENCY' } }),
+    verify: () =>
+      Effect.succeed({
+        currencyCode: 'CZK',
+        status: 'ANSWERED',
+        verdict: { outcome: 'CURRENT', owner: 'PURCHASE_CURRENCY' },
+      }),
   },
   purchasingContext: overrides.purchasingContext ?? {
     verify: () => Effect.succeed({ disclosure: 'CONTENT', status: 'VERIFIED' }),

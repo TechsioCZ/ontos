@@ -176,6 +176,35 @@ it.effect(
   },
 );
 
+it.effect('relays the Guest’s voucher outcome and exact basis, never a raw code from the owner response', () =>
+  Effect.gen(function* read() {
+    const applied = { discount: { amount: '36.3', amountBasis: 'GROSS', currencyCode: 'CZK' }, kind: 'APPLIED' };
+    for (const voucher of [applied, { kind: 'NOT_APPLIED' }]) {
+      const cart = {
+        ...openCart,
+        amounts: {
+          ...openCart.amounts,
+          displayMode: 'GROSS',
+          tax: { amount: '63', currencyCode: 'CZK', kind: 'TAX_AMOUNT' },
+          voucher,
+        },
+        choices: { vouchers: { cartVoucherId: '0198c000-0000-7000-8000-0000000000a2', product: [] } },
+      };
+      const answer = {
+        ...cart,
+        amounts: { ...cart.amounts, voucher: { ...voucher, voucherCode: 'UNDISCLOSED-CODE' } },
+      };
+      const world = worldOf(json(200, answer, { etag: REVISION_7 }));
+      const cookies = `${COOKIE_MARKET}; ${GUEST_COOKIE}=${encodeURIComponent(GUEST)}`;
+      const response = yield* answerFor(get(CART_PATH, cookies)).pipe(Effect.provide(world.layer));
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(JSON.parse(yield* textOf(response))).toEqual(cart);
+      expect(cartCalls(world.network)[0]?.headers['ontos-guest-session']).toBe(GUEST);
+    }
+  }),
+);
+
 it.effect('gives the page its anti-forgery token and the cookie it is compared with, and asks the API nothing', () => {
   const world = worldOf(json(200, openCart));
   return Effect.gen(function* token() {

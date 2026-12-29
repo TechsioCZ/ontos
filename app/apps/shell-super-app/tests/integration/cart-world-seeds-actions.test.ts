@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect } from 'effect';
+import { StorefrontCartReadResponseSchema } from '@app/commerce-storefront-api-contracts/carts';
+import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeExternalIdentityProviderDeployment } from '../../api/auth/external-identity-provider-deployment.ts';
@@ -13,8 +14,20 @@ import { makeCompositionSnapshot } from '../fixtures/application-composition.ts'
 import { accessAdminTemplateLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
 import { cartWorldOptions } from '../support/commerce-storefront-cart-fixtures.ts';
-import { addBodyOf, exerciseCart, platform } from '../support/commerce-storefront-cart-journey-kit.ts';
-import { diagnostics, expectProblem, makeWorld, productRequests } from '../support/commerce-storefront-world.ts';
+import { problemCodeOf } from '../support/cart-visibility-world.ts';
+import type { AddedLine } from '../support/commerce-storefront-cart-journey-kit.ts';
+import { addBodyOf, decodeAdded, exerciseCart, platform } from '../support/commerce-storefront-cart-journey-kit.ts';
+import type { World } from '../support/commerce-storefront-world.ts';
+import {
+  diagnostics,
+  during,
+  expectProblem,
+  makeWorld,
+  productRequests,
+  promotion,
+  tax,
+  unavailableOwner,
+} from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 import { seedSecondMarket } from '../support/commerce-storefront-second-market.ts';
 import { customerConfigurationId } from '../support/commerce-storefront-availability.ts';
@@ -121,6 +134,90 @@ const guestBuysAProductSeededByActions = withAccessAdminCase((accessCase: Access
   ),
 );
 
+const decodeCart = Schema.decodeUnknownEffect(Schema.fromJsonString(StorefrontCartReadResponseSchema));
+const heldCart = (text: string) =>
+  decodeCart(text).pipe(
+    Effect.flatMap((cart) =>
+      cart.state === 'OPEN_CART'
+        ? Effect.succeed(cart)
+        : Effect.die('The Guest lost the Cart after applying the Voucher'),
+    ),
+  );
+
+// A lost answer is not another discount. Neither a stale change nor an unverifiable read may overwrite the choice.
+const exerciseVoucher = Effect.fn('OwnerSeeds.exerciseVoucher')(function* exerciseVoucher(
+  world: World,
+  bearer: string,
+  purchase: AddedLine,
+  voucher: { readonly code: string; readonly voucherId: string },
+) {
+  const market = `marketId=${world.marketId}`;
+  const added = yield* world.storefrontCall({
+    bearer,
+    body: addBodyOf(purchase, '2'),
+    idempotencyKey: randomUUID(),
+    path: `carts/current/lines?${market}`,
+  });
+  expect(added.status, 'add before applying the Voucher').toBe(200);
+  const first = yield* decodeAdded(added.text);
+  expect(first.guest).toBeDefined();
+  const holder = { bearer, guestSession: first.guest?.guestSessionRef };
+  const choice = {
+    ...holder,
+    body: { kind: 'ENTER_VOUCHER_CODE', target: { kind: 'CART' }, voucherCode: voucher.code },
+    idempotencyKey: randomUUID(),
+    ifMatch: added.headers.get('etag') ?? '',
+    path: `carts/current/choices?${market}`,
+  };
+  expect(choice.ifMatch).toBe('"1"');
+  for (const step of ['apply', 'retry after a lost reply']) {
+    const reply = yield* world.storefrontCall(choice);
+    expect({ code: problemCodeOf(reply.text), status: reply.status }, step).toEqual({ code: '', status: 200 });
+    const { cartId, outcome, revision } = yield* decodeAdded(reply.text);
+    expect({ outcome, revision, sameCart: cartId === first.cartId }, step).toEqual({
+      outcome: 'UPDATED',
+      revision: 2,
+      sameCart: true,
+    });
+    expect(reply.headers.get('etag'), step).toBe('"2"');
+    expect(reply.text.includes(voucher.code)).toBe(false);
+  }
+  const clear = { ...choice, body: { kind: 'CLEAR_CART_VOUCHER' } };
+  const conflict = yield* world.storefrontCall(clear);
+  expect(conflict.status).toBe(422);
+  expect(problemCodeOf(conflict.text)).toBe('ACTION_IDEMPOTENCY_CONFLICT');
+  const stale = yield* world.storefrontCall({ ...clear, idempotencyKey: randomUUID() });
+  expect(stale.status).toBe(412);
+  expect(problemCodeOf(stale.text)).toBe('ACTION_REVISION_CONFLICT');
+
+  const read = world.storefrontCall({ ...holder, path: `carts/current?${market}` });
+  for (const owner of [promotion, tax, undefined] as const) {
+    const reply = yield* owner === undefined ? read : during(world, unavailableOwner(owner), read);
+    expect(reply.status, owner ?? 'recovery').toBe(200);
+    expect(reply.headers.get('etag')).toBe('"2"');
+    expect(reply.text.includes(voucher.code)).toBe(false);
+    const cart = yield* heldCart(reply.text);
+    expect(cart.revision).toBe(2);
+    expect(cart.choices?.vouchers?.cartVoucherId).toBe(voucher.voucherId);
+    if (owner === undefined) {
+      expect(cart.readiness.state).toBe('READY');
+      expect(cart.amounts?.total).toBe('180');
+      expect(cart.amounts?.tax).toEqual({
+        amount: expect.stringMatching(/^37\.80*$/u),
+        currencyCode: 'CZK',
+        kind: 'TAX_AMOUNT',
+      });
+      expect(cart.amounts?.voucher).toEqual({
+        discount: { amount: '24.2', amountBasis: 'GROSS', currencyCode: 'CZK' },
+        kind: 'APPLIED',
+      });
+    } else {
+      expect(cart.readiness.state, owner).toBe('UNVERIFIABLE');
+      expect(cart.amounts, owner).toBeUndefined();
+    }
+  }
+});
+
 const anotherMarketAndAVoucherSeededByActions = withAccessAdminCase((accessCase: AccessAdminCase) =>
   Effect.scoped(
     Effect.gen(function* choice() {
@@ -130,6 +227,14 @@ const anotherMarketAndAVoucherSeededByActions = withAccessAdminCase((accessCase:
       });
       const purchase = yield* seedPurchasableByActions(world);
       const staff = yield* staffOf(world);
+      const code = 'E29-WORLD-10';
+      const { voucherId } = yield* seedCartVoucherByActions(staff, {
+        code,
+        legalEntityId: world.companyA,
+        marketId: world.marketId,
+      });
+      const bearer = yield* world.accessToken(world.storefront);
+      yield* exerciseVoucher(world, bearer, purchase, { code, voucherId });
       const second = yield* seedSecondMarket(accessCase, {
         businessCode: 'E29_SECOND',
         sellingLegalEntityId: world.companyA,
@@ -137,12 +242,6 @@ const anotherMarketAndAVoucherSeededByActions = withAccessAdminCase((accessCase:
         storefrontAppId: world.storefrontAppId,
         tenantId: world.tenantA,
       });
-      yield* seedCartVoucherByActions(staff, {
-        code: 'E29-WORLD-10',
-        legalEntityId: world.companyA,
-        marketId: world.marketId,
-      });
-      const bearer = yield* world.accessToken(world.storefront);
       // With two eligible Markets the visitor must choose one: the Market Catalog Action made the second one eligible.
       expect(second.marketId).not.toBe(world.marketId);
       const chosen = yield* productRequests(world, bearer).price(
@@ -157,10 +256,11 @@ const anotherMarketAndAVoucherSeededByActions = withAccessAdminCase((accessCase:
           `select count(distinct action_key)::int as total from core.action_invocations
            where principal_id = '${staffPrincipalId}'
              and action_key in ('commerce.promotion.create-promotion-draft', 'commerce.promotion.publish-promotion',
-                                'commerce.promotion.provision-voucher')`,
+                                'commerce.promotion.provision-voucher', 'commerce.promotion.set-cart-ranking')
+             and status = 'succeeded'`,
         )
         .pipe(Effect.orDie);
-      expect(recorded?.total ?? 0).toBe(3);
+      expect(recorded?.total ?? 0).toBe(4);
     }).pipe(Effect.provide(platform), Effect.orDie),
   ),
 );

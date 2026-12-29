@@ -22,6 +22,7 @@ import { Schema } from 'effect';
 
 import { PricingCurrencyCodeSchema, PricingInstantSchema } from './currency-support.ts';
 import { PricingCommercialTotalSafeProjectionSchema } from './commercial-total.ts';
+import { PricingExactPositiveDecimalSchema } from './exact-decimal.ts';
 import { PricingMaterialChangeClassificationSchema } from './material-change.ts';
 import { PricingGrossBasisEvidenceSchema } from './promotion-application-set.ts';
 import { PricingProposedTermsComparisonSchema, PricingProposedTermsSnapshotSchema } from './price-reconfirmation.ts';
@@ -36,7 +37,7 @@ const sameSubject = Schema.toEquivalence(PricingDecisionSubjectSchema);
 
 /**
  * The reference this owner states for the issued terms: opaque to every consumer, and never a price. Two answers state
- * the same reference exactly when they state the same authority, currency, occurrences and published amounts.
+ * the same reference exactly when they state the same authority, currency, occurrences, published amounts and held Voucher outcomes.
  */
 export const PRICING_PURCHASE_TERMS_REF_PATTERN = /^pricing:terms:[0-9a-f]{64}$/u;
 export const PricingPurchaseTermsRefSchema = Schema.String.check(Schema.isPattern(PRICING_PURCHASE_TERMS_REF_PATTERN));
@@ -152,6 +153,14 @@ export type PurchasePurposePricingVerifiedSubject = typeof PurchasePurposePricin
 
 /** What Promotion decided about each held Voucher choice of this candidate: an application, or why not. */
 export const PurchasePurposeVoucherOutcomeSchema = Schema.Struct({
+  /** Promotion's exact allocated benefit, already reflected in the priced lines. Never a second deduction. */
+  discount: Schema.optionalKey(
+    Schema.Struct({
+      amount: PricingExactPositiveDecimalSchema,
+      amountBasis: Schema.Literals(['GROSS', 'NET_TAX_EXCLUSIVE']),
+      currencyCode: PricingCurrencyCodeSchema,
+    }),
+  ),
   occurrenceId: Schema.optionalKey(PricingPurchaseDemandOccurrenceIdSchema),
   outcome: Schema.Literals([
     'APPLIED',
@@ -163,7 +172,19 @@ export const PurchasePurposeVoucherOutcomeSchema = Schema.Struct({
   ]),
   slot: Schema.Literals(['PRODUCT', 'CART', 'SHIPPING']),
   voucherId: PricingVoucherIdSchema,
-});
+}).check(
+  Schema.makeFilter(({ discount, occurrenceId, outcome, slot }) => {
+    if (
+      (slot === 'PRODUCT') !== (occurrenceId !== undefined) ||
+      (slot === 'SHIPPING') !== (outcome === 'SHIPPING_NOT_EVALUATED')
+    ) {
+      return 'Only a Product Voucher names an occurrence and only Shipping is not evaluated';
+    }
+    return (slot === 'CART' && outcome === 'APPLIED') === (discount !== undefined)
+      ? undefined
+      : 'Exactly an applied Cart Voucher must state its allocated discount';
+  }),
+);
 export type PurchasePurposeVoucherOutcome = typeof PurchasePurposeVoucherOutcomeSchema.Type;
 
 /**
@@ -206,7 +227,16 @@ export const PurchasePurposeTermsSchema = Schema.Struct({
   /** The contributions of every published line, in the order of the lines. */
   contributions: Schema.Array(PurchasePurposeContributionSchema).check(Schema.isMaxLength(3000)),
   promotion: PurchasePurposePromotionStatementSchema,
-});
+}).check(
+  Schema.makeFilter(({ promotion, result }) => {
+    const cart =
+      promotion.kind === 'APPLICATION_SET' ? promotion.voucherOutcomes.filter(({ slot }) => slot === 'CART') : [];
+    return cart.length <= 1 &&
+      cart.every(({ discount }) => discount === undefined || discount.currencyCode === result.currencyCode)
+      ? undefined
+      : 'The purchase has one Cart Voucher slot in the priced currency';
+  }),
+);
 export type PurchasePurposeTerms = typeof PurchasePurposeTermsSchema.Type;
 
 const issuedBase = {

@@ -1,6 +1,6 @@
 import { fakeNetwork, json } from '@app/storefront-foundation/testing';
 import type { SeenRequest } from '@app/storefront-foundation/testing';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Effect, Layer, Option, Result, Schema } from 'effect';
 import { HttpClient, HttpClientError, HttpClientResponse } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -244,6 +244,85 @@ it.effect('passes the Tax and the display mode TAX verified through, and sums th
   }),
 );
 
+const held = { vouchers: { cartVoucherId: '0198c000-0000-7000-8000-0000000000a1', product: [] } };
+const amounts = {
+  currencyCode: CZK,
+  displayMode: 'GROSS',
+  lines: [{ amount: '270', lineId: LINE }],
+  tax: { amount: '56.7', currencyCode: CZK, kind: 'TAX_AMOUNT' },
+  termsRef: 'terms-2',
+  total: '270',
+};
+const benefit = { amount: '36.3', amountBasis: 'GROSS', currencyCode: CZK };
+const applied = { discount: benefit, kind: 'APPLIED' };
+const openRead = (answer: Response) =>
+  CartPort.pipe(
+    Effect.flatMap((port) => port.open()),
+    Effect.provide(portLayerOver(fakeNetwork([[isRead, answer]]).layer)),
+  );
+
+it.effect('never treats a held identity, an unconfirmed proposal or unverified tax as confirmed savings', () =>
+  Effect.gen(function* scenario() {
+    const identity = viewOf(yield* openRead(readOf({ amounts, choices: held })));
+    expect(identity?.totals?.total.amount).toBe('326.7');
+    expect(identity?.totals?.voucher).toBeUndefined();
+    const priced = { ...amounts, voucher: applied };
+    for (const code of ['PRICE_RECONFIRMATION', 'TAX', 'PRICING', 'CURRENCY']) {
+      const answer = readOf({
+        amounts: priced,
+        choices: held,
+        readiness: { blockers: [{ code, outcome: 'REJECTED', reason: code }], state: 'NOT_READY' },
+      });
+      const view = viewOf(yield* openRead(answer));
+      expect(view?.totals, code).toBeUndefined();
+      expect(view?.verifiedTotal, code).toBeUndefined();
+      if (code === 'PRICE_RECONFIRMATION') {
+        expect(view?.lines[0]?.priceChange?.proposed).toEqual({ amount: '270', currencyCode: CZK });
+        expect(view?.lines[0]?.lineTotal).toBeUndefined();
+      }
+    }
+    const otherTax = viewOf(
+      yield* openRead(readOf({ amounts: { ...priced, tax: { ...amounts.tax, currencyCode: 'EUR' } }, choices: held })),
+    );
+    expect(otherTax?.totals).toBeUndefined();
+    expect(otherTax?.verifiedTotal).toBeUndefined();
+    expect(otherTax?.blockers).toContain('UNVERIFIABLE');
+    const unknown = viewOf(
+      yield* openRead(
+        readOf({
+          amounts: priced,
+          choices: held,
+          readiness: { blockers: [], state: 'UNVERIFIABLE' },
+        }),
+      ),
+    );
+    expect(unknown?.totals).toBeUndefined();
+    expect(unknown?.verifiedTotal).toBeUndefined();
+    expect(unknown?.blockers).toContain('UNVERIFIABLE');
+  }),
+);
+
+it.effect('rejects unusable savings instead of displaying invented, cross-currency or unheld discounts', () =>
+  Effect.gen(function* scenario() {
+    const invalid = [
+      { ...benefit, amount: '0' },
+      { ...benefit, amount: '-1' },
+      { ...benefit, amount: 'NaN' },
+      { ...benefit, amountBasis: 'UNKNOWN' },
+      { amount: '36.3', currencyCode: CZK },
+      { ...benefit, currencyCode: 'EUR' },
+    ];
+    for (const discount of invalid) {
+      const answer = readOf({ amounts: { ...amounts, voucher: { discount, kind: 'APPLIED' } }, choices: held });
+      const result = yield* Effect.result(openRead(answer));
+      expect(Result.isFailure(result) && Schema.is(CartOwnerUnavailable)(result.failure)).toBe(true);
+    }
+    const unheld = readOf({ amounts: { ...amounts, voucher: applied } });
+    const result = yield* Effect.result(openRead(unheld));
+    expect(Result.isFailure(result) && Schema.is(CartOwnerUnavailable)(result.failure)).toBe(true);
+  }),
+);
+
 const blockerCases = [
   ['AVAILABILITY', 'REJECTED', 'SOLD_OUT'],
   ['AVAILABILITY', 'UNVERIFIABLE', 'UNVERIFIABLE'],
@@ -265,7 +344,7 @@ it.effect(
   'changes a quantity as one request with the revision, the key and the token, then reads the Cart as a request of its own',
   () => {
     const network = fakeNetwork([
-      [isRead, readOf()],
+      [isRead, (_, attempt) => readOf({}, attempt === 1 ? 7 : 8)],
       [isMethod('PATCH'), changed],
     ]);
     return Effect.gen(function* change() {
@@ -310,7 +389,7 @@ it.effect(
 
 it.effect('confirms the terms the last read stated, and refuses to confirm terms it never saw', () => {
   const network = fakeNetwork([
-    [isRead, readOf()],
+    [isRead, (_, attempt) => readOf({}, attempt === 1 ? 7 : 8)],
     [isPath('/price-confirmation'), changed],
   ]);
   return Effect.gen(function* confirm() {
@@ -375,7 +454,7 @@ it.effect(
 
 it.effect('sets or clears a held choice, and names the subject only when the person chose one', () => {
   const network = fakeNetwork([
-    [isRead, readOf()],
+    [isRead, readOf({}, 8)],
     [isPath('/choices'), changed],
   ]);
   return Effect.gen(function* choice() {
@@ -435,7 +514,7 @@ it.effect('a token refused twice stays the Cart not being changeable now: no thi
 
 const sentTo = (answer: ReturnType<typeof problem>) =>
   fakeNetwork([
-    [isRead, readOf()],
+    [isRead, readOf({}, 8)],
     [isPath('/choices'), answer],
   ]);
 

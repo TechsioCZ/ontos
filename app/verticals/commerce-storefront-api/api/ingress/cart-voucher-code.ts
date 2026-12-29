@@ -135,8 +135,12 @@ const resolveCode = Effect.fn('CartsIngress.resolveVoucherCode')(function* resol
   if (answer.status !== 'RESOLVED') {
     return yield* channel.refuse({ code: 'ACTION_INVALID_INPUT', status: 422 });
   }
-  // An identity the owner stated for another candidate or target is no answer to this request.
-  if (answer.candidateDigest !== candidateDigest || !isAskedTarget(answer.target, entered.target)) {
+  // The Cart holds the local identity, so verify its tenant before narrowing the owner reference.
+  if (
+    answer.voucherRef.tenantId !== channel.tenantId ||
+    answer.candidateDigest !== candidateDigest ||
+    !isAskedTarget(answer.target, entered.target)
+  ) {
     return yield* channel.refuse({ code: 'INTERNAL_ERROR' });
   }
   return yield* Schema.decodeUnknownEffect(StorefrontCartChoiceRequestSchema)(

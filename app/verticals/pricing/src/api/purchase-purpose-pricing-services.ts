@@ -53,17 +53,7 @@ export const purchasePurposeEvaluationOf = (
   const promotion: PurchasePurposePromotionView =
     promotionComposition.kind === 'PROMOTION_NOT_SELECTED'
       ? { kind: 'NOT_ASKED' }
-      : (() => {
-          const { applicationSet } = promotionComposition.composition.promotion;
-          return {
-            appliedVoucherIds: applicationSet.applications.flatMap(({ voucherRef }) =>
-              voucherRef === undefined ? [] : [voucherRef.resourceId],
-            ),
-            kind: 'ASKED' as const,
-            notApplicable: applicationSet.notApplicable,
-            outcome: applicationSet.outcome,
-          };
-        })();
+      : { applicationSet: promotionComposition.composition.promotion.applicationSet, kind: 'ASKED' };
   return {
     contributions: contributionsOf(evaluation.commercialTotal),
     kind: 'RESOLVED',

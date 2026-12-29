@@ -1,3 +1,5 @@
+import { StorefrontCartReadResponseSchema } from '@app/commerce-storefront-api-contracts/carts';
+import type { StorefrontCartReadResponse } from '@app/commerce-storefront-api-contracts/carts';
 import { Context, Effect, Layer, Match, Option, Ref, Result, Schema } from 'effect';
 import { Headers, HttpClient, HttpClientRequest } from 'effect/http';
 import type { HttpClientResponse } from 'effect/http';
@@ -31,7 +33,6 @@ import { CartSelectionRequired } from './cart-selection-required-error.ts';
 import type { Blocker, CartLine, CartTotals, CartView, Money } from './cart-view.ts';
 import { CartWriteUncertain } from './cart-write-uncertain-error.ts';
 import {
-  CartReadWireSchema,
   ChangeWireSchema,
   CheckoutEntryWireSchema,
   MeWireSchema,
@@ -40,7 +41,7 @@ import {
   TokenWireSchema,
   TransferWireSchema,
 } from './cart-wire.ts';
-import type { CartReadWire, RepeatOrderWire, WireBlocker } from './cart-wire.ts';
+import type { RepeatOrderWire, WireBlocker } from './cart-wire.ts';
 import { sumDecimals } from './sum-decimals.ts';
 import { withOptional } from './with-optional.ts';
 
@@ -151,21 +152,27 @@ const priceChangeOf = (previous: ShownLine | undefined, proposed: Money, quantit
  * Tax, because TAX did not verify it, has no sums here: no Tax and no gross price are made up.
  */
 const totalsOf = (
-  amounts: NonNullable<Extract<CartReadWire, { state: 'OPEN_CART' }>['amounts']>,
+  amounts: NonNullable<Extract<StorefrontCartReadResponse, { state: 'OPEN_CART' }>['amounts']>,
 ): CartTotals | undefined => {
-  const { currencyCode, displayMode, tax, total } = amounts;
+  const { currencyCode, displayMode, tax, total, voucher } = amounts;
   const goods = moneyOf(currencyCode, total);
-  const base = withOptional({ goodsBeforeTax: goods, total: goods }, 'displayMode', displayMode);
+  // The read contract verifies the held voucher and its currency. Goods and tax already include the saving.
+  const priced = withOptional({ goodsBeforeTax: goods, total: goods }, 'displayMode', displayMode);
+  const base = withOptional(priced, 'voucher', voucher);
   if (tax?.kind === 'SELLER_NOT_VAT_PAYER') {
-    return base;
+    return displayMode === undefined || displayMode === 'NO_TAX_ADDED' ? base : undefined;
   }
-  // A Tax TAX did not verify is absent, and one in another currency than the goods is added to nothing.
-  const comparable = tax?.kind === 'TAX_AMOUNT' && tax.currencyCode === currencyCode ? tax : undefined;
-  const summed = comparable === undefined ? undefined : sumDecimals(total, comparable.amount);
-  const taxed = comparable === undefined ? undefined : { ...base, tax: moneyOf(currencyCode, comparable.amount) };
-  return taxed !== undefined && summed !== undefined && displayMode !== 'NET'
-    ? { ...taxed, total: moneyOf(currencyCode, summed) }
-    : taxed;
+  if (tax === undefined || tax.currencyCode !== currencyCode || displayMode === 'NO_TAX_ADDED') {
+    return undefined;
+  }
+  const gross = sumDecimals(total, tax.amount);
+  return gross === undefined
+    ? undefined
+    : {
+        ...base,
+        tax: moneyOf(currencyCode, tax.amount),
+        total: displayMode === 'NET' ? goods : moneyOf(currencyCode, gross),
+      };
 };
 
 /**
@@ -175,7 +182,7 @@ const totalsOf = (
  * amount on screen before is known.
  */
 export const viewOfRead = (
-  read: Extract<CartReadWire, { state: 'OPEN_CART' }>,
+  read: Extract<StorefrontCartReadResponse, { state: 'OPEN_CART' }>,
   labels: LineLabelStore,
   shown: ShownAmounts,
 ): CartView => {
@@ -198,7 +205,7 @@ export const viewOfRead = (
       title: name?.title ?? '',
       unitLabel: name?.unitLabel ?? '',
     };
-    const priced = withOptional(base, 'lineTotal', amount);
+    const priced = withOptional(base, 'lineTotal', reconfirm ? undefined : amount);
     const named = withOptional(priced, 'variantLabel', name?.variantLabel);
     const normalized = withOptional(named, 'normalizedQuantity', rounded?.resultingAmount);
     const issued = withOptional(normalized, 'issue', own.flatMap((blocker) => Option.toArray(issueOf(blocker)))[0]);
@@ -219,12 +226,25 @@ export const viewOfRead = (
     }
   }
   const view: CartView = { blockers, lines, revision: String(read.revision) };
-  const withTotal = withOptional(
-    view,
-    'verifiedTotal',
-    read.amounts === undefined ? undefined : moneyOf(read.amounts.currencyCode, read.amounts.total),
-  );
-  return withOptional(withTotal, 'totals', read.amounts === undefined ? undefined : totalsOf(read.amounts));
+  const { amounts, readiness } = read;
+  if (readiness.state !== 'READY' && blockers.length === 0) {
+    return { ...view, blockers: ['UNVERIFIABLE'] };
+  }
+  // Proposed prices stay on the lines for confirmation; they are not established totals or savings.
+  if (
+    amounts === undefined ||
+    readiness.state === 'UNVERIFIABLE' ||
+    readiness.blockers.some(
+      ({ code }) => code === 'PRICE_RECONFIRMATION' || code === 'PRICING' || code === 'CURRENCY' || code === 'TAX',
+    )
+  ) {
+    return view;
+  }
+  if (amounts.tax === undefined && amounts.displayMode === undefined && amounts.voucher === undefined) {
+    return { ...view, verifiedTotal: moneyOf(amounts.currencyCode, amounts.total) };
+  }
+  const totals = totalsOf(amounts);
+  return totals === undefined ? { ...view, blockers: [...blockers, 'UNVERIFIABLE'] } : { ...view, totals };
 };
 
 /** The class of a refusal the owner decided, as the reason the screen has words for; a class it does not know is `NOT_ACCEPTED`. */
@@ -271,20 +291,7 @@ export const failureOfProblem = (status: number, code: string, write: boolean, r
   return unavailable(code === 'ASSORTMENT_VERIFICATION_UNAVAILABLE' ? 'ASSORTMENT' : 'CART');
 };
 
-/**
- * A typed code the owner does not take, or a signed-in customer whose Voucher choices the operator has not enabled (or whose
- * own entry Promotion declined), is one answer about the code, never a refusal of the person that hides the Cart.
- */
-const voucherCodeRefusal = <Value, Requirements>(effect: Effect.Effect<Value, CartFailure, Requirements>) =>
-  effect.pipe(
-    Effect.catchTags({
-      CartAccessDenied: () => Effect.fail<CartFailure>(new CartRejected({ reason: 'VOUCHER_NOT_ACCEPTED' })),
-      CartRejected: ({ reason }) =>
-        Effect.fail<CartFailure>(
-          new CartRejected({ reason: reason === 'NOT_ACCEPTED' ? 'VOUCHER_NOT_ACCEPTED' : reason }),
-        ),
-    }),
-  );
+type CartVersion = Pick<typeof ChangeWireSchema.Type, 'cartId' | 'revision'>;
 
 /** What a change answers: that the owner accepted it, and the revision it produced. A removal's `204` states no more. */
 interface Changed {
@@ -308,11 +315,11 @@ const REQUEST_TIMEOUT = '20 seconds';
 interface Sent {
   readonly body?: unknown;
   readonly ifRevision?: string | undefined;
-  /** A `404` of this request is the owner not finding what the customer named, not a Cart that changed. */
-  readonly missingIsRejected?: boolean;
   readonly operationKey?: string | undefined;
   /** A request that is the backend's own and carries no subject. */
   readonly plain?: boolean;
+  /** Only the change itself can refuse the code or Order; never the read of the resulting Cart. */
+  readonly refusalContext?: 'ENTER_VOUCHER_CODE' | 'REPEAT_ORDER' | undefined;
 }
 
 const repeatedLineOf = (line: RepeatOrderWire['lines'][number]): RepeatedLine =>
@@ -350,14 +357,41 @@ export const cartBffPortLayer = Layer.effect(
     const client = yield* HttpClient.HttpClient;
     const environment = yield* CartPortEnvironment;
     const shown: ShownAmounts = new Map();
-    /** What the last read stated and the next change needs: the terms to confirm and each line's Unit. */
-    const held = { terms: Option.none<string>(), units: new Map<string, string>() };
+    const held = {
+      terms: Option.none<string>(),
+      units: new Map<string, string>(),
+      version: Option.none<CartVersion>(),
+    };
 
-    const answered = (response: HttpClientResponse.HttpClientResponse, write: boolean, missingIsRejected: boolean) => {
-      const failure = (code: string, refusal?: string): CartFailure =>
-        missingIsRejected && response.status === 404
-          ? new CartRejected({ reason: 'NOT_ACCEPTED' })
-          : failureOfProblem(response.status, code, write, refusal);
+    /** A delayed read may not restore a voucher (or other terms) superseded by an acknowledged edit of this Cart. */
+    const observe = ({ cartId, revision }: CartVersion) =>
+      Effect.sync(() => {
+        const previous = Option.getOrUndefined(held.version);
+        if (previous?.cartId === cartId && previous.revision > revision) {
+          return false;
+        }
+        held.version = Option.some({ cartId, revision });
+        return true;
+      });
+
+    const answered = (
+      response: HttpClientResponse.HttpClientResponse,
+      write: boolean,
+      context: Sent['refusalContext'],
+    ) => {
+      const failure = (code: string, refusal?: string): CartFailure => {
+        if (context === 'REPEAT_ORDER' && response.status === 404) {
+          return new CartRejected({ reason: 'NOT_ACCEPTED' });
+        }
+        if (
+          context === 'ENTER_VOUCHER_CODE' &&
+          ((response.status === 403 && code === 'ACTION_PERMISSION_DENIED') ||
+            (response.status === 422 && code === 'ACTION_INVALID_INPUT' && refusal === undefined))
+        ) {
+          return new CartRejected({ reason: 'VOUCHER_NOT_ACCEPTED' });
+        }
+        return failureOfProblem(response.status, code, write, refusal);
+      };
       return response.status >= 200 && response.status < 300
         ? Effect.succeed(response)
         : response.json.pipe(
@@ -376,11 +410,11 @@ export const cartBffPortLayer = Layer.effect(
           );
     };
 
-    const execute = (request: HttpClientRequest.HttpClientRequest, write: boolean, missingIsRejected = false) =>
+    const execute = (request: HttpClientRequest.HttpClientRequest, write: boolean, context?: Sent['refusalContext']) =>
       client.execute(request).pipe(
         Effect.timeout(REQUEST_TIMEOUT),
         Effect.mapError(lostOn(write)),
-        Effect.flatMap((response) => answered(response, write, missingIsRejected)),
+        Effect.flatMap((response) => answered(response, write, context)),
       );
 
     /** The anti-forgery token of this page: asked of the backend once, which asks the API nothing. */
@@ -424,7 +458,7 @@ export const cartBffPortLayer = Layer.effect(
         options.body === undefined
           ? prepared
           : yield* HttpClientRequest.bodyJson(prepared, options.body).pipe(Effect.mapError(lostOn(changes)));
-      return yield* execute(request, changes, options.missingIsRejected === true);
+      return yield* execute(request, changes, options.refusalContext);
     });
 
     /**
@@ -447,14 +481,18 @@ export const cartBffPortLayer = Layer.effect(
 
     const open = Effect.fn('CartBffPort.open')(function* openCart() {
       const response = yield* send('GET', cartBffPath.current);
-      const read = yield* decoded(CartReadWireSchema, false)(response);
+      const read = yield* decoded(StorefrontCartReadResponseSchema, false)(response);
       if (read.state === 'NO_OPEN_CART' || read.state === 'CART_EXPIRED') {
         held.units.clear();
         held.terms = Option.none();
+        held.version = Option.none();
         shown.clear();
         return read.state === 'CART_EXPIRED'
           ? ({ kind: 'EXPIRED' } as const satisfies CartAnswer)
           : ({ kind: 'NO_CART' } as const satisfies CartAnswer);
+      }
+      if (!(yield* observe(read))) {
+        return yield* unavailable();
       }
       held.units = new Map(read.lines.map((entry) => [entry.lineId, entry.quantity.unitId]));
       held.terms = Option.fromUndefinedOr(read.amounts?.termsRef);
@@ -478,10 +516,7 @@ export const cartBffPortLayer = Layer.effect(
           // A removal answers 204 and has no body: nothing is waited for and nothing old is called current.
           method === 'DELETE' && response.status === 204
             ? Effect.succeed<Changed>({ outcome: 'REMOVED', revision: 0 })
-            : decoded(
-                ChangeWireSchema,
-                true,
-              )(response).pipe(Effect.map(({ outcome, revision }): Changed => ({ outcome, revision }))),
+            : decoded(ChangeWireSchema, true)(response).pipe(Effect.tap(observe)),
         ),
       );
 
@@ -507,7 +542,7 @@ export const cartBffPortLayer = Layer.effect(
 
     /** The Cart the customer holds now, as a request of its own: the exact Cart and revision a replacement is confirmed for. */
     const heldForReplacement = Effect.fn('CartBffPort.repeatHeld')(function* heldCart() {
-      const read = yield* decoded(CartReadWireSchema, false)(yield* send('GET', cartBffPath.current));
+      const read = yield* decoded(StorefrontCartReadResponseSchema, false)(yield* send('GET', cartBffPath.current));
       return read.state === 'OPEN_CART'
         ? Option.some({ cartId: read.cartId, revision: read.revision })
         : Option.none<{ cartId: string; revision: number }>();
@@ -584,8 +619,8 @@ export const cartBffPortLayer = Layer.effect(
             onNone: () => stated,
             onSome: (cart) => ({ ...stated, replaceOpenCart: cart }),
           }),
-          missingIsRejected: true,
           operationKey: request.operationKey,
+          refusalContext: 'REPEAT_ORDER',
         });
         const wire = yield* decoded(RepeatOrderWireSchema, true)(response);
         return repeatAnswerOf(wire, Headers.get(response.headers, 'idempotent-replayed').pipe(Option.contains('true')));
@@ -597,8 +632,9 @@ export const cartBffPortLayer = Layer.effect(
             body: choice.choice,
             ifRevision: choice.ifRevision,
             operationKey: choice.operationKey,
+            refusalContext: choice.choice.kind === 'ENTER_VOUCHER_CODE' ? choice.choice.kind : undefined,
           }),
-        ).pipe(choice.choice.kind === 'ENTER_VOUCHER_CODE' ? voucherCodeRefusal : (effect) => effect),
+        ),
       subjects: Effect.fn('CartBffPort.subjects')(function* subjects() {
         const response = yield* send('GET', cartBffPath.me, { plain: true });
         const me = yield* decoded(MeWireSchema, false)(response);

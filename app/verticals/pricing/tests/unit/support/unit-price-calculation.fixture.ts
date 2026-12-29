@@ -21,6 +21,7 @@ export interface UnitPriceCalculationFixtureOptions {
   readonly currencyCode?: 'CZK' | 'EUR';
   readonly groupPath?: boolean;
   readonly historicalCurrencySupport?: boolean;
+  readonly marketId?: string;
   readonly occurrenceId?: string;
   readonly priceAmount?: string;
   readonly quantity?: string;
@@ -34,6 +35,7 @@ export interface UnitPriceCalculationFixtureOptions {
 }
 
 export const unitPriceFixtureTenantId = '11111111-1111-4111-8111-111111111111';
+export const unitPriceFixtureMarketId = 'cz-launch';
 export const unitPriceFixtureEffectiveAt = '2026-09-28T12:00:00.000Z';
 
 const tenantId = unitPriceFixtureTenantId;
@@ -235,6 +237,7 @@ const normalizeFixtureOptions = (
   currencyCode: options.currencyCode ?? 'CZK',
   groupPath: options.groupPath ?? false,
   historicalCurrencySupport: options.historicalCurrencySupport ?? false,
+  marketId: options.marketId ?? unitPriceFixtureMarketId,
   occurrenceId: options.occurrenceId ?? 'line-778-a',
   priceAmount: options.priceAmount ?? '120',
   quantity: options.quantity ?? '2.54',
@@ -256,7 +259,7 @@ const makeAttempt = (options: UnitPriceCalculationFixtureOptions) =>
       catalogSelection,
       commercialScope: {
         channelId: 'B2C' as const,
-        marketId: 'cz-launch',
+        marketId: normalizedOptions.marketId,
         sellingLegalEntityId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       },
       currencyCode,

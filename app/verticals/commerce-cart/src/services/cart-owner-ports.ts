@@ -17,7 +17,11 @@ import type {
 } from '@app/catalog-selection-contracts';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
 import type { CartChoices } from '@app/commerce-cart-contracts/domain/cart-choices';
-import type { CartOwnerVerdict, CartTaxStatement } from '@app/commerce-cart-contracts/domain/cart-evaluation';
+import type {
+  CartOwnerVerdict,
+  CartTaxStatement,
+  CartVoucherResult,
+} from '@app/commerce-cart-contracts/domain/cart-evaluation';
 import type { CartScope } from '@app/commerce-cart-contracts/domain/cart-scope';
 import type { PricingMaterialChangeClassification } from '@app/pricing-contracts/domain/material-change';
 import type { PricingProposedTermsSnapshot } from '@app/pricing-contracts/domain/price-reconfirmation';
@@ -124,6 +128,8 @@ export type WholeCandidatePricingAnswer =
       readonly taxStatement?: CartTaxStatement | undefined;
       /** The proposed terms of the whole candidate; absent when Pricing issued none, which no later comparison can use. */
       readonly terms?: PricingProposedTermsSnapshot | undefined;
+      /** The current Cart slot outcome, separate from the terms retained as the next comparison baseline. */
+      readonly voucher?: CartVoucherResult;
     }
   | { readonly reason: 'CONTEXT_MISMATCH' | 'CURRENCY_UNSUPPORTED' | 'NOT_PURCHASABLE'; readonly status: 'REJECTED' }
   | { readonly status: 'UNAVAILABLE' };

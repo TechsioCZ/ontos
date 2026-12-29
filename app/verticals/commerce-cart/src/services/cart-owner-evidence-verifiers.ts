@@ -291,6 +291,7 @@ const answered = (verdict: CartOwnerVerdict, currencyCode?: string): WholeAnswer
 const currencyAnswerOf = (
   binding: AnswerBinding,
   response: VerifyCurrencyEvidenceResponse | undefined,
+  evidenceRef: string,
 ): WholeAnswer => {
   const owner = 'PURCHASE_CURRENCY';
   if (response === undefined) {
@@ -298,6 +299,9 @@ const currencyAnswerOf = (
   }
   if (response.status !== 'CURRENT') {
     return answered(refusalVerdictOf(owner, response.status === 'UNAVAILABLE' ? 'UNAVAILABLE' : response.status));
+  }
+  if (response.evidenceRef !== evidenceRef) {
+    return answered(refusalVerdictOf(owner, 'MISMATCH'));
   }
   const refusal = refusalOf(binding, response);
   if (refusal !== undefined && refusal.status !== 'CURRENT') {
@@ -420,7 +424,7 @@ export const evidenceVerifiers = (
       evidenceRef: ref.evidenceRef,
       purchaseContext: { claim: claim.value, contextRef },
     });
-    return currencyAnswerOf(binding, Option.getOrUndefined(callAnswer(outcome)));
+    return currencyAnswerOf(binding, Option.getOrUndefined(callAnswer(outcome)), ref.evidenceRef);
   });
 
   const paymentTerms = Effect.fn('cartOwnerEvidence.paymentTerms')(function* verifyPaymentTerms(
