@@ -16,7 +16,19 @@ import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { expect } from 'effect-rstest';
-import { Clock, Config, ConfigProvider, DateTime, Duration, Effect, Layer, Redacted, Schema } from 'effect';
+import {
+  Clock,
+  Config,
+  ConfigProvider,
+  DateTime,
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  Redacted,
+  Schema,
+  Stream,
+} from 'effect';
 import { FetchHttpClient, HttpBody, HttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 
@@ -92,6 +104,14 @@ const taxSource = JSON.stringify([
   },
 ]);
 const ownerAppIds = ['party-registry', 'commerce-customer-context', 'privacy'] as const;
+const profileExportRead = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      path: Schema.String.check(Schema.isEndingWith('/reads/source-profile-export')),
+      type: Schema.Literal('owner-read'),
+    }),
+  ),
+);
 const workerKey = 'integration.symmy.execute-symmy-job';
 const revision = 'v1';
 const unavailable = (message: string) => new SymmyC14ProductFixtureUnavailable({ message });
@@ -562,13 +582,12 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
     'symmy-integration': '/symmy-integration-api',
     tax: '/tax-api',
   } as const;
-  const ownerDiagnostics = new Map<string, Effect.Effect<string>>();
   const symmy = contracts.find(({ deployment }) => deployment.appId === symmyAppId);
   const symmyKey = moduleKeys.get(symmyAppId);
   if (symmy === undefined || symmyKey === undefined) {
     return yield* unavailable('The Symmy contract or module key is missing');
   }
-  const [, workerArtifact] = yield* Effect.all(
+  const [receivers, workerArtifact] = yield* Effect.all(
     [
       Effect.forEach(
         appIds,
@@ -587,10 +606,9 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
             port,
             prefix: prefixes[appId],
           });
-          ownerDiagnostics.set(appId, receiver.diagnostic);
-          return yield* Effect.void;
+          return { appId, diagnostic: receiver.diagnostic, output: receiver.output };
         }),
-        { concurrency: 2, discard: true },
+        { concurrency: 2 },
       ),
       buildProductWorker(symmy),
     ],
@@ -598,6 +616,7 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
   );
   const client = yield* HttpClient.HttpClient;
   const headers = { 'x-api-key': Redacted.value(key.secret) };
+  const ownerDiagnostics = new Map(receivers.map(({ appId, diagnostic }) => [appId, diagnostic]));
   const diagnostics = Effect.all([
     collectFixtureDiagnostics(ownerDiagnostics).pipe(Effect.flatMap(encodeFixtureOwnerDiagnostics)),
     describeFixtureDiagnostics(shell.gatewayDiagnostics()),
@@ -876,6 +895,23 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
       { normalizedValue: '12345679', type: 'ICO' },
     ],
   });
+  // Count only complete stdout events through the readback after all imports, not interleaved diagnostic text.
+  const partyReceiver = yield* Effect.fromNullishOr(receivers.find(({ appId }) => appId === 'party-registry'));
+  const lookup = JSON.stringify({ type: 'fixture-vies-lookup' });
+  const lookups = yield* Stream.fromQueue(partyReceiver.output).pipe(
+    Stream.takeUntil((line) => Option.isSome(profileExportRead(line))),
+    Stream.filter((line) => line === lookup),
+    Stream.runCount,
+    Effect.timeoutOrElse({
+      duration: Duration.seconds(10),
+      orElse: () => unavailable('Party Registry did not report the customer readback'),
+    }),
+  );
+  expect(lookups).toBe(1);
+  expect(
+    yield* admin`select vies->>'status' as status from party.party_official_identifiers
+      where tenant_id=${tenantId} and identifier_type_key='CZ_DIC' and normalized_value='CZ12345679'`,
+  ).toEqual([{ status: 'VALID' }]);
   expect(readOf(nameOnlyOrganizationId)).toMatchObject({ contacts: [], identifiers: [] });
   expect(readOf('AKROS-E2E-ORG-CONTACTS')).toMatchObject({
     contacts: ['EMAIL:akros-e2e+symmy-3@example.com', 'PHONE:+420555000103'],

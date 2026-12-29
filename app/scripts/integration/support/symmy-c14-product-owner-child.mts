@@ -9,8 +9,8 @@ import { runMain } from '@effect/platform-node/NodeRuntime';
 import { layer as nodeServicesLayer } from '@effect/platform-node/NodeServices';
 import { dispatchEffectBffRequest } from '@modern-js/bff-effect/effect-edge';
 import type { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
-import { Config, Effect, FileSystem, Layer, Option, Predicate, Ref, Schema } from 'effect';
-import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
+import { Config, Context, Effect, FileSystem, Layer, Option, Predicate, Ref, Schema } from 'effect';
+import { FetchHttpClient, HttpEffect, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 
 import { startProcessDatabasePools } from '../../zerops/process-database-pools.mts';
 import { holdC14ModuleCredential } from './symmy-c14-module-credential-channel.mts';
@@ -56,6 +56,7 @@ const outputSchema = Schema.Union([
       'customer-admission',
       'subject-admission',
       'customer-eligibility',
+      'fixture-vies-lookup',
       'ABSENT',
       'CustomerProfileSourceForbiddenProblem',
     ]),
@@ -83,6 +84,17 @@ const sendOutput = Effect.fn('SymmyC14ProductOwnerChild.output')(function* sendO
   const line = yield* Schema.encodeEffect(Schema.fromJsonString(outputSchema))(value);
   yield* Effect.sync(() => process.stdout.write(`${line}\n`));
 });
+
+// Exercise Party's real VIES adapter, but never send a fixture identifier to the public provider.
+const fixtureVies = HttpEffect.toWebHandler(
+  HttpServerRequest.schemaBodyJson(
+    Schema.Struct({ countryCode: Schema.Literal('CZ'), vatNumber: Schema.Literal('12345679') }),
+    { onExcessProperty: 'error' },
+  ).pipe(
+    Effect.tap(() => sendOutput({ type: 'fixture-vies-lookup' })),
+    Effect.flatMap((identity) => HttpServerResponse.json({ ...identity, valid: true })),
+  ),
+);
 
 const observeCustomerRequest = Effect.fn('SymmyC14ProductOwnerChild.customerRequest')(function* customerRequest(
   traceProblems: boolean,
@@ -292,8 +304,30 @@ const receiver = Layer.effectDiscard(
       }
       const response = yield* Effect.tryPromise({
         catch: unavailable,
-        try: async () =>
-          await dispatchEffectBffRequest(async (mounted) => await app.handler(mounted), request, { prefix }),
+        try: async () => {
+          const requestContext =
+            owner.marker.appId === 'party-registry'
+              ? Context.make<unknown, typeof fetch>(FetchHttpClient.Fetch, async (input, init) => {
+                  const outbound = new Request(input, init);
+                  const url = new URL(outbound.url);
+                  if (url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port !== '') {
+                    return await fetch(outbound, { redirect: 'error' });
+                  }
+                  if (
+                    outbound.method === 'POST' &&
+                    outbound.url === 'https://ec.europa.eu/taxation_customs/vies/rest-api/check-vat-number'
+                  ) {
+                    return await fixtureVies(outbound);
+                  }
+                  return Response.error();
+                })
+              : undefined;
+          return await dispatchEffectBffRequest(
+            async (mounted) => await app.handler(mounted, requestContext),
+            request,
+            { prefix },
+          );
+        },
       });
       yield* observeAssortmentStaleFact(traceAssortmentFacts, path, response);
       yield* observeCustomerCurrent(traceProblems, path, response);
