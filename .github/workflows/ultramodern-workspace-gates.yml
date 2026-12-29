@@ -139,6 +139,7 @@ jobs:
         env:
           BEFORE_SHA: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
+          STABLE_BUILD_SHARDS: &stable-build-shards 11
         run: bash app/scripts/ci/commit-proof.sh find-demo-full
 
   ci-plan:
@@ -174,7 +175,22 @@ jobs:
       - name: Checkout the exact comparison history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The comparison requires every commit and tree, but never historical source blobs. The
+          # planner checks the index for missing manifests before it may narrow the selected jobs.
           fetch-depth: 0
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /app/**/package.json
+            /app/pnpm-workspace.yaml
+            /app/topology/ownership.json
+            /app/topology/reference-topology.json
+            /app/scripts/plan-ci-*
+            /app/scripts/ci-matrices*.json
+            /app/scripts/workspace-consumer-closure.mts
+            /app/scripts/ci/ci-matrices-rules.mts
+            /app/scripts/ci/seed-units.sh
+            /app/scripts/ci/commit-proof.sh
           persist-credentials: false
       # A narrow fix round on a candidate ref compares with the merge base of its base branch. A name that is no plain
       # branch, or a branch the checkout does not have, leaves the comparison empty, and the complete suite runs.
@@ -1611,7 +1627,7 @@ jobs:
         shard: ${{ fromJSON(needs.ci-plan.outputs.stageUnits) }}
     env: &stage-build-environment
       # Must match the plan's stageUnits list; build-shard-units.test.mts checks both.
-      SHARDS: 11
+      SHARDS: *stable-build-shards
       BUILD_JOBS: '2'
       # The build environment app/zerops.yaml declares for STABLE (scripts/zerops/build-environment.sh); every unit's
       # identity hashes it, so the release's identity step declares the same.

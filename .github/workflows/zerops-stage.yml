@@ -276,7 +276,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/zerops-unit-identities"
           mise exec -- sh scripts/zerops/build-app.sh --digests-only "$RUNNER_TEMP/zerops-unit-identities/digests.tsv"
 
-      # stage-runtime accepted all seven shards by unit identity, booted and rendered the Alpine pack.
+      # stage-runtime accepted all planned shards by unit identity, booted and rendered the Alpine pack.
       # Bind it to this release before changing a service; mint the short-lived read only at upload time.
       - name: Select this commit's proven Alpine release before any mutation
         if: steps.plan.outputs.app == 'true'

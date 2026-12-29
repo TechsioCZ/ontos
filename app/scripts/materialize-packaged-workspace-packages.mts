@@ -29,7 +29,7 @@ import { pathToFileURL } from 'node:url';
 
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { transform } from 'esbuild';
-import { Console, Effect, FileSystem, Layer, Predicate, Schema } from 'effect';
+import { Console, Effect, FileSystem, Layer, Order, Predicate, Schema } from 'effect';
 import type { PlatformError } from 'effect/PlatformError';
 import { Argument, Command } from 'effect/cli';
 import { parseSync, Visitor } from 'oxc-parser';
@@ -125,6 +125,11 @@ interface TracedModule {
   readonly sourcePath: string;
   /** JavaScript inputs already run natively; only their TypeScript import specifiers need rewriting. */
   readonly typescript: boolean;
+}
+
+interface PreparedModule extends TracedModule {
+  /** The exact code whose imports were checked while closing this package's graph. */
+  readonly code: string;
 }
 
 /** What one packaged workspace package became. */
@@ -459,10 +464,10 @@ const transpileTracedModule = (module: TracedModule) =>
   });
 
 /** Compiles one traced module, refusing to overwrite a different existing output. */
-const compileTracedModule = (module: TracedModule, resolve: (specifier: string) => SpecifierResolution) =>
+const compileTracedModule = (module: PreparedModule, resolve: (specifier: string) => SpecifierResolution) =>
   Effect.gen(function* compilePackagedModule() {
     const fs = yield* FileSystem.FileSystem;
-    const code = yield* transpileTracedModule(module);
+    const { code } = module;
     const compiled = yield* rewriteModuleSpecifiers(code, module.sourcePath, module.commonJs, resolve);
     if (!module.typescript) {
       if (compiled !== code) {
@@ -723,18 +728,30 @@ const completeTracedModuleGraph = (
   Effect.gen(function* completePackagedGraph() {
     const fs = yield* FileSystem.FileSystem;
     let modules = yield* collectTracedModules(packageDirectory, packageIsModule);
-    const examined = new Set<string>();
+    const examined = new Map<string, PreparedModule>();
     let sourceDirectory: string | undefined;
     while (true) {
       const carried = new Set(modules.flatMap((module) => [module.sourcePath, module.outputPath]));
       const missing = new Set<string>();
-      for (const module of modules) {
+      // Imports and emission need the same transform. Only read and transform here, before the
+      // ordered collision checks and writes. A later wave can only add sources to this package.
+      const prepared = yield* Effect.forEach(
+        modules,
+        (module) => {
+          const seen = examined.get(module.sourcePath);
+          return seen === undefined
+            ? transpileTracedModule(module).pipe(Effect.map((code) => ({ ...module, code })))
+            : Effect.succeed(seen);
+        },
+        { concurrency: 4 },
+      );
+      for (const module of prepared) {
         if (examined.has(module.sourcePath)) {
           continue;
         }
-        examined.add(module.sourcePath);
+        examined.set(module.sourcePath, module);
         yield* rewriteModuleSpecifiers(
-          yield* transpileTracedModule(module),
+          module.code,
           module.sourcePath,
           module.commonJs,
           (specifier, viaRequire): SpecifierResolution => {
@@ -761,7 +778,7 @@ const completeTracedModuleGraph = (
         );
       }
       if (missing.size === 0) {
-        return modules;
+        return prepared;
       }
       if (sourceDirectory === undefined) {
         const packageName = `${WORKSPACE_PACKAGE_SCOPE}/${name}`;
@@ -1152,18 +1169,25 @@ const carryWorkspaceImport = (
  * does not hold. The trace cannot parse TypeScript, so a workspace package that only another workspace package's
  * TypeScript imports never reaches `.output`. The importing package must declare the install, which is resolved from
  * that package's own build input; the carried package's manifest and the imported entry are copied verbatim, and the
- * compile pass that follows completes their relative graph from the same install. Returns how many files it carried.
+ * compile pass that follows completes their relative graph from the same install. Only packages that gained
+ * files need another pass: a bare import never changes the importing package's compiled code.
  */
 const carryDeclaredWorkspaceImports = Effect.fn('MaterializePackagedWorkspacePackages.carryDeclaredWorkspaceImports')(
-  function* carryDeclaredWorkspaceImports(unit: string, tracedScope: string, declaredSources: Map<string, string>) {
-    const fs = yield* FileSystem.FileSystem;
-    let carriedFiles = 0;
-    for (const importer of (yield* fs.readDirectory(tracedScope)).toSorted()) {
+  function* carryDeclaredWorkspaceImports(
+    unit: string,
+    tracedScope: string,
+    declaredSources: Map<string, string>,
+    importers: readonly string[],
+  ) {
+    const changed = new Set<string>();
+    for (const importer of importers) {
       for (const workspaceImport of yield* workspaceImportsOf(tracedScope, importer)) {
-        carriedFiles += yield* carryWorkspaceImport(unit, tracedScope, workspaceImport, declaredSources);
+        if ((yield* carryWorkspaceImport(unit, tracedScope, workspaceImport, declaredSources)) > 0) {
+          changed.add(workspaceImport.name);
+        }
       }
     }
-    return carriedFiles;
+    return [...changed].toSorted();
   },
 );
 
@@ -1185,9 +1209,10 @@ export const compilePackagedWorkspacePackages = Effect.fn(
   }
   /** Carried package directory name → the manifest of the install its declaring package resolves. */
   const declaredSources = new Map<string, string>();
+  const reports = new Map<string, PackagedWorkspacePackageReport>();
+  let pending = (yield* fs.readDirectory(tracedScope)).toSorted();
   while (true) {
-    const packages: PackagedWorkspacePackageReport[] = [];
-    for (const name of (yield* fs.readDirectory(tracedScope)).toSorted()) {
+    for (const name of pending) {
       const packageDirectory = path.join(tracedScope, name);
       const info = yield* fs.lstat(packageDirectory);
       if (info.type !== 'Directory') {
@@ -1197,11 +1222,23 @@ export const compilePackagedWorkspacePackages = Effect.fn(
           ),
         );
       }
-      packages.push(yield* compilePackagedWorkspacePackage(unit, packageDirectory, name, declaredSources.get(name)));
+      reports.set(
+        name,
+        yield* compilePackagedWorkspacePackage(unit, packageDirectory, name, declaredSources.get(name)),
+      );
     }
-    // Every pass carries at least one new file or stops, so the loop ends with the workspace graph closed.
-    if ((yield* carryDeclaredWorkspaceImports(unit, tracedScope, declaredSources)) === 0) {
+    // Every pass carries at least one new file or stops. A package reached again through a cycle
+    // is rechecked in full, including its previously written outputs and newly reachable imports.
+    pending = yield* carryDeclaredWorkspaceImports(unit, tracedScope, declaredSources, pending);
+    if (pending.length === 0) {
+      const packages = [...reports.values()].toSorted((left, right) => Order.String(left.name, right.name));
       return { packages } satisfies PackagedWorkspaceCompilation;
+    }
+    // The report names only targets repointed by the final pass, as on a full rescan.
+    for (const [name, report] of reports) {
+      if (report.repointed.length > 0) {
+        reports.set(name, { ...report, repointed: [] });
+      }
     }
   }
 });

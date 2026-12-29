@@ -20,6 +20,7 @@ const PACKAGE_MANIFEST = 'package.json';
 const PROBE = 'probe.mjs';
 /** The subpath a package publishes its root entry under, in `package.json` and in an import specifier. */
 const ROOT_EXPORT = '.';
+const WORKSPACE_VERSION = 'workspace:*';
 const ENTRY_SUBPATH = './src/index.ts';
 const ENTRY_SOURCE = 'src/index.ts';
 const ENTRY_OUTPUT = 'src/index.js';
@@ -458,7 +459,7 @@ it.layer(NodeServices.layer)((suite) => {
           path.join(unit, 'node_modules'),
           {
             ...manifestOf(TRACED_CONTRACTS, { '.': ENTRY_SUBPATH }),
-            dependencies: { [SELECTION_CONTRACTS]: 'workspace:*' },
+            dependencies: { [SELECTION_CONTRACTS]: WORKSPACE_VERSION },
           },
           { [ENTRY_SOURCE]: entry },
         ),
@@ -502,6 +503,47 @@ it.layer(NodeServices.layer)((suite) => {
       );
       const again = yield* compilePackagedWorkspacePackages(unit).pipe(Effect.exit);
       expect(Exit.isSuccess(again)).toBe(true);
+    }),
+  );
+
+  suite.effect('revisits both sides of a workspace cycle when later imports expose new entries', () =>
+    Effect.gen(function* carriesLateEntries() {
+      const unit = unitUnder(yield* temporaryRoot);
+      const installed = path.join(unit, 'node_modules');
+      const packaged = path.join(unit, PACKAGED_DIRECTORY);
+      const first = {
+        ...manifestOf(TRACED_CONTRACTS, { '.': ENTRY_SUBPATH, './late': './src/late.ts' }),
+        dependencies: { [SELECTION_CONTRACTS]: WORKSPACE_VERSION },
+      };
+      const second = {
+        ...manifestOf(SELECTION_CONTRACTS, { '.': ENTRY_SUBPATH, './final': './src/final.ts' }),
+        dependencies: { [TRACED_CONTRACTS]: WORKSPACE_VERSION },
+      };
+      const traced = { [ENTRY_SOURCE]: `export { origin } from '${SELECTION_CONTRACTS}';` };
+      yield* Effect.promise(() =>
+        writeWorkspacePackage(installed, first, {
+          ...traced,
+          'src/late.ts': `export { origin } from '${SELECTION_CONTRACTS}/final';`,
+        }),
+      );
+      yield* Effect.promise(() =>
+        writeWorkspacePackage(installed, second, {
+          [ENTRY_SOURCE]: `export { origin } from '${TRACED_CONTRACTS}/late';`,
+          'src/final.ts': "export const origin: string = 'late entry';",
+        }),
+      );
+      yield* Effect.promise(() => writeWorkspacePackage(packagedNodeModules(unit), first, traced));
+      yield* Effect.promise(() => writeProbe(packaged, originProbe(TRACED_CONTRACTS)));
+
+      const result = yield* compilePackagedWorkspacePackages(unit);
+      expect(result.packages.map(({ compiled, name }) => [name, compiled])).toEqual([
+        ['selection-contracts', ['src/final.js', ENTRY_OUTPUT]],
+        ['traced-contracts', [ENTRY_OUTPUT, 'src/late.js']],
+      ]);
+      yield* Effect.promise(() => rename(installed, `${installed}-retired-build-input`));
+      const probe = runProbe(packaged);
+      expect(probe.status).toBe(0);
+      expect(Result.getOrThrow(Schema.decodeUnknownResult(OriginObservation)(probe.stdout)).origin).toBe('late entry');
     }),
   );
 

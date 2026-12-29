@@ -425,7 +425,7 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
       // Only a full exact proof with every live STABLE shard can suppress a duplicate demo push. The previous push
       // need not be green because this proof covers the complete same commit, rather than a diff from its parent.
       const allArtifacts = `api --method GET repos/${REPOSITORY}/actions/runs/${CANDIDATE_RUN}/artifacts -f per_page=100`;
-      const shards = Array.from({ length: 7 }, (_, index) => ({
+      const shards = Array.from({ length: 11 }, (_, index) => ({
         expired: false,
         name: `zerops-units-${index}`,
         workflow_run: { head_sha: HEAD, id: CANDIDATE_RUN },
@@ -442,14 +442,19 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
           DEMO_PROOF_POLL_SECONDS: '1',
           DEMO_PROOF_WAIT_SECONDS: '0',
           GITHUB_EVENT_NAME: 'push',
+          STABLE_BUILD_SHARDS: String(shards.length),
           ...environment,
         });
 
       expect(demoPush(fullDemo).proven).toBe('true');
+      expect(demoPush(fullDemo, { STABLE_BUILD_SHARDS: '' }).proven).toBe('false');
+      expect(demoPush(fullDemo, { STABLE_BUILD_SHARDS: '0' }).proven).toBe('false');
       expect(demoPush(fullDemo).calls).not.toContain(PREVIOUS_LIST);
       expect(demoPush({ ...fullDemo, [DISPATCH_LIST]: { stdout: runs([candidate()]) } }).proven).toBe('true');
       for (const [label, routes] of [
         ['missing shard', { ...fullDemo, ...withShards(shards.slice(1)) }],
+        ['missing final shard', { ...fullDemo, ...withShards(shards.slice(0, -1)) }],
+        ['duplicate shard', { ...fullDemo, ...withShards([...shards, ...shards.slice(-1)]) }],
         [
           'expired shard',
           {

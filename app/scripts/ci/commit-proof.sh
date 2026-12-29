@@ -154,6 +154,7 @@ find_demo_full() {
   local repository="${GITHUB_REPOSITORY:-}" head="${GITHUB_SHA:-}" before="${BEFORE_SHA:-}"
   [[ "${GITHUB_EVENT_NAME:-}" == push && "${GITHUB_REF_NAME:-}" == demo/sales-crm ]] ||
     unproven 'Full demo dispatch reuse is only for pushes to demo/sales-crm.'
+  [[ "${STABLE_BUILD_SHARDS:-}" =~ ^[1-9][0-9]?$ ]] || unproven 'The STABLE shard count is missing or invalid.'
   # Unlike a narrowed candidate proof, a complete same-SHA full run covers
   # all changes since the last green push even if the immediate parent is red.
   [[ "$head" =~ ^[0-9a-f]{40}$ && "$before" =~ ^[0-9a-f]{40}$ &&
@@ -190,11 +191,11 @@ find_demo_full() {
         [[ "$proven_plan" == "$run_id" ]] || unproven "$url has no valid full demo plan."
         artifacts="$(gh api --method GET "repos/$repository/actions/runs/$run_id/artifacts" -f per_page=100)" ||
           unproven "The build artifacts of $url are unreadable."
-        jq -es --arg sha "$head" --argjson run "$run_id" 'length == 1 and (.[0].artifacts
+        jq -es --arg sha "$head" --argjson run "$run_id" --argjson shards "$STABLE_BUILD_SHARDS" 'length == 1 and (.[0].artifacts
           | map(select(.expired == false and .workflow_run.id == $run and .workflow_run.head_sha == $sha))
-          | map(.name) as $names | all(range(0; 7); ("zerops-units-" + tostring) as $name
+          | map(.name) as $names | all(range(0; $shards); ("zerops-units-" + tostring) as $name
             | ($names | map(select(. == $name)) | length) == 1))' <<<"$artifacts" >/dev/null 2>&1 ||
-          unproven "$url does not have all seven current STABLE shards."
+          unproven "$url does not have all $STABLE_BUILD_SHARDS current STABLE shards."
         echo "$url passed full workspace gates and produced all STABLE shards for $head."
         printf 'proven=true\nrun=%s\n' "$url" >>"$GITHUB_OUTPUT"
         return 0
