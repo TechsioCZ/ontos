@@ -24,7 +24,7 @@ import type {
   StorefrontChannelRequestContext,
   StorefrontCustomerChannelContext,
 } from '@app/commerce-storefront-api-contracts/channel-request';
-import type { StorefrontProblem } from '@app/commerce-storefront-api-contracts';
+import type { StorefrontProblem, StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontGuestContinuity } from '@app/commerce-storefront-api-contracts/carts';
 import { computeCanonicalValueHash, sha256Bytes } from '@app/core-runtime/crypto/sha256';
 import { DateTime, Effect, Match, Option, Redacted, Schema } from 'effect';
@@ -130,6 +130,24 @@ export const guestSessionKey = (
     version: 'cart-guest-session.v1',
   })}`;
 
+const guestSessionUnavailable = (retryable: boolean): StorefrontProblemCause => ({
+  code: 'ACTION_SERVICE_UNAVAILABLE',
+  retryable,
+  status: 503,
+});
+
+/**
+ * The Cart has not been asked. A commit or an invocation ID here belongs only to the session, not to the Cart.
+ * A lost answer can be repeated with the derived key; do not advise a repeat when the owner requires resolution.
+ */
+const guestSessionFailure = <Failure>(failure: Failure): StorefrontProblemCause => {
+  const cause = mapOwnerChangeFailure(failure);
+  if (cause.code === 'ACTION_ALREADY_COMMITTED' || cause.code === 'INTERNAL_ERROR') {
+    return guestSessionUnavailable(false);
+  }
+  return cause.code === 'ACTION_COMMIT_UNCONFIRMED' ? guestSessionUnavailable(cause.invocationId === undefined) : cause;
+};
+
 /**
  * The Guest continuity of a change: Customer Context's existing issue-guest-session Action verifies a presented Guest
  * session or, when it is no longer Current, issues a new one; the first addition needs no earlier call.
@@ -149,11 +167,11 @@ export const issueGuestContinuity = Effect.fn('CartComposition.issueGuest')(func
       channel.correlationId,
       { ...ownerOptions(delegation), idempotencyKey },
     ),
-    (failure) => mapOwnerChangeFailure(failure, 'other'),
+    guestSessionFailure,
   );
   // The Action is run, never proposed: a proposal answer is no session, so the request is not served on it.
   if (!('guestSessionRef' in session)) {
-    return yield* channel.refuse({ code: 'ACTION_COMMIT_UNCONFIRMED' });
+    return yield* channel.refuse(guestSessionUnavailable(false));
   }
   return {
     continuity: {

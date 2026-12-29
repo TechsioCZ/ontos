@@ -70,7 +70,8 @@ const appears = async (locator: Locator): Promise<boolean> => {
 const addRegion = (page: Page) => page.getByRole('region', { name: 'Přidat do košíku' });
 
 const cartState = async (page: Page) => {
-  await page.goto(`${ORIGIN}/cart`);
+  const document = await page.goto(`${ORIGIN}/cart`);
+  expect(document?.status(), 'Cart document before its client read').toBe(200);
   const markers = [
     ['EMPTY', page.getByText(WORDS.cartEmpty)],
     ['FORBIDDEN', page.getByText(WORDS.cartForbidden)],
@@ -83,9 +84,13 @@ const cartState = async (page: Page) => {
   const shown = await Promise.all(
     markers.map(async ([state, marker]) => ({ state, visible: await marker.isVisible() })),
   );
+  const visible = shown.find((marker) => marker.visible);
+  if (visible === undefined) {
+    throw new Error('The settled Cart has no visible state');
+  }
   const text = await bodyText(page);
   return {
-    state: shown.find(({ visible }) => visible)?.state ?? 'UNAVAILABLE',
+    state: visible.state,
     text: text.replaceAll(/\s+/gu, ' ').trim(),
   };
 };
@@ -119,7 +124,11 @@ const settledOn = async (page: Page, states: Outcomes) => {
   await marker.first().waitFor(SETTLE);
   const region = await addRegion(page).textContent();
   const text = (region ?? '').replace('Přidat do košíku', '').replaceAll(/\s+/gu, ' ').trim();
-  return { state: states.find(([, words]) => text.includes(words))?.[0] ?? 'UNAVAILABLE', text };
+  const outcome = states.find(([, words]) => text.includes(words));
+  if (outcome === undefined) {
+    throw new Error('The Add region has no recognised outcome');
+  }
+  return { state: outcome[0], text };
 };
 
 const isAddPost = (response: Response) =>
@@ -403,15 +412,11 @@ test('guest.held-read', async ({ browser }) => {
   const page = await context.newPage();
   const cart = await cartState(page);
   const reverify = page.getByRole('button', { exact: true, name: WORDS.reverify });
+  const proceed = page.getByRole('button', CONTINUE);
   record('guest.held-read', {
     cart,
     steps: {
-      continueEnabled: String(
-        await page
-          .getByRole('button', CONTINUE)
-          .isEnabled()
-          .catch(() => false),
-      ),
+      continueEnabled: String((await proceed.count()) > 0 && (await proceed.isEnabled())),
       ready: String(await page.getByText(WORDS.ready).isVisible()),
       reverifyOffered: String((await reverify.count()) > 0),
       screen: await screenText(page),

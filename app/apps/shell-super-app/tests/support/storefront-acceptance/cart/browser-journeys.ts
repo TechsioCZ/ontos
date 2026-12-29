@@ -74,6 +74,9 @@ const stoppedAtPricing = (world: BrowserWorld, since: number): boolean =>
 const isAddition = ({ method, path }: { readonly method: string; readonly path: string }) =>
   method === 'POST' && path.includes('/carts/current/lines');
 
+const isCartRead = ({ request }: ReturnType<BrowserWorld['relay']['calls']>[number]) =>
+  request.method === 'GET' && /\/carts\/current(?:\?|$)/u.test(request.path);
+
 /** The additions D24 saw since a mark, in order. */
 const additionsSince = (world: BrowserWorld, mark: number) =>
   world.relay
@@ -422,13 +425,28 @@ export const runJourneys = Effect.fn('CartBrowser.journeys')(function* runJourne
     /** A Guest presses Add while `owner` is out: the page says it cannot change the Cart (TAX never stops an add); no Cart is left. */
     const addWithOut = (owner: Unit) =>
       Effect.gen(function* addOut() {
+        const mark = bw.relay.calls().length;
         bw.relay.beforeNext(isAddition, outOf(owner));
         const { add, cart: shown } = yield* run('outage.add').pipe(Effect.ensuring(outOf(null)));
         const expected = owner === tax ? 'ADDED' : 'UNAVAILABLE';
         yield* check(
           add?.state === expected,
-          `with ${owner} out the page said ${quoted(add?.text ?? '')}, not the ${expected === 'ADDED' ? 'acceptance of the add' : quoted(WORDS.unavailable)}`,
+          `with ${owner} out the Add result was ${add?.state ?? 'missing'}, expected ${expected}`,
         );
+        if (owner === customerContext) {
+          const posts = additionsSince(bw, mark);
+          const reads = bw.relay.calls().slice(mark).filter(isCartRead);
+          const post = posts[0]?.response;
+          const read = reads[0]?.response;
+          yield* check(
+            posts.length === 1 && post?.status === 503 && problemCode(post.body) === 'ACTION_SERVICE_UNAVAILABLE',
+            'Guest session issuance failed before the Cart write, but D24 did not report the change as unavailable',
+          );
+          yield* check(
+            reads.length === 1 && read?.status === 200 && /"state"\s*:\s*"NO_OPEN_CART"/u.test(read.body),
+            'the visitor without a Guest session did not get one fresh NO_OPEN_CART read',
+          );
+        }
         yield* check(
           shown?.state === (owner === tax ? 'LINES' : 'EMPTY'),
           `after the add with ${owner} out the Cart screen shows ${shown?.state ?? 'nothing'}: nothing may be half-written, and the outage is never an empty Cart`,
@@ -436,18 +454,28 @@ export const runJourneys = Effect.fn('CartBrowser.journeys')(function* runJourne
         return `${owner} (${String(add?.status)})`;
       });
 
-    /** A Guest returns to a READY Cart while `owner` is out: the lines stay, nothing is empty, and it cannot go on. */
+    /** A held Cart can show unverified lines only if Customer Context and Cart could authorize its first read. */
     const returnWithOut = (owner: Unit) =>
       Effect.gen(function* returnOut() {
+        const mark = bw.relay.calls().length;
         yield* outOf(owner);
         const read = yield* run('guest.held-read').pipe(Effect.ensuring(outOf(null)));
-        const state = read.cart?.state ?? 'nothing';
-        const enabled = read.steps['continueEnabled'] === 'true';
+        const reads = bw.relay.calls().slice(mark).filter(isCartRead);
+        const response = reads[0]?.response;
+        const unavailable = owner === customerContext || owner === cart;
         yield* check(
-          (state === 'LINES' || (owner === cart && state === 'UNAVAILABLE')) && !enabled,
-          `returning with ${owner} out the Cart screen shows ${state} and Continue is ${enabled ? 'enabled' : 'disabled'}: ${(read.steps['screen'] ?? '').slice(0, 500)}`,
+          reads.length === 1 &&
+            (unavailable
+              ? response?.status === 503 && problemCode(response.body) === 'CUSTOMER_DATA_UNAVAILABLE'
+              : response?.status === 200 && /"state"\s*:\s*"OPEN_CART"/u.test(response.body)),
+          `returning with ${owner} out: ${String(reads.length)} Cart reads, first status ${String(response?.status)}`,
         );
-        return `${owner}: ${state}${enabled ? ' CONTINUE-ENABLED' : ''}`;
+        const state = read.cart?.state ?? 'nothing';
+        yield* check(
+          state === (unavailable ? 'UNAVAILABLE' : 'LINES') && read.steps['continueEnabled'] === 'false',
+          `returning with ${owner} out: ${state}, Continue enabled: ${read.steps['continueEnabled'] ?? 'unknown'}`,
+        );
+        return `${owner}: ${state}`;
       });
 
     yield* journey(
@@ -457,7 +485,8 @@ export const runJourneys = Effect.fn('CartBrowser.journeys')(function* runJourne
         for (const owner of BOUNDARIES) {
           said.push(yield* addWithOut(owner));
         }
-        yield* run('guest.hold');
+        const held = yield* run('guest.hold');
+        yield* check(held.steps['ready'] === 'true', 'the Guest did not start with a READY Cart');
         const back: string[] = [];
         for (const owner of BOUNDARIES) {
           back.push(yield* returnWithOut(owner));
@@ -468,7 +497,7 @@ export const runJourneys = Effect.fn('CartBrowser.journeys')(function* runJourne
           `after every owner is back the held Cart is not READY again: ${(recovered.steps['screen'] ?? '').slice(0, 300)}`,
         );
         return {
-          observed: `adding with each owner out in turn (${said.join(', ')}) said ${quoted(WORDS.unavailable)} (TAX: the add is accepted and its Tax verified again later) and left no half-written Cart; returning to a READY Cart with each owner out (${back.join('; ')}) kept the lines, never an empty Cart, and blocked Continue; after recovery the same Cart is READY and Continue is enabled`,
+          observed: `adding with each owner out in turn (${said.join(', ')}) said ${quoted(WORDS.unavailable)} (TAX: the add is accepted and its Tax verified again later) and left no half-written Cart; the held Cart (${back.join('; ')}) showed lines only on an authorized read, never an empty Cart, and blocked Continue; after recovery the same Cart is READY and Continue is enabled`,
           outcome: 'PASSED',
         } satisfies Verdict;
       }),
@@ -567,10 +596,7 @@ export const runJourneys = Effect.fn('CartBrowser.journeys')(function* runJourne
         shown?.state === 'EMPTY',
         `the Cart screen of a visitor who added nothing shows ${shown?.state ?? 'nothing'}`,
       );
-      const read = bw.relay
-        .calls()
-        .slice(mark)
-        .find(({ request }) => request.method === 'GET' && request.path.includes('/carts/current'));
+      const read = bw.relay.calls().slice(mark).find(isCartRead);
       yield* check(
         read?.response.status === 200 && read.response.body.includes('NO_OPEN_CART'),
         'D24 did not answer 200 NO_OPEN_CART to the Cart read',
@@ -610,8 +636,6 @@ export const runJourneys = Effect.fn('CartBrowser.journeys')(function* runJourne
   const ofPath = (id: string, judge: (facts: Facts) => Effect.Effect<Verdict, JourneyFailure>) =>
     journey(id, Result.isFailure(guestPath) ? Effect.fail(guestPath.failure) : judge(guestPath.success));
   const pathCalls = () => bw.relay.calls().slice(pathMark);
-  const isCartRead = ({ request }: ReturnType<typeof pathCalls>[number]) =>
-    request.method === 'GET' && /\/carts\/current(?:\?|$)/u.test(request.path);
   yield* ofPath('i1.guest-path', (facts) =>
     Effect.gen(function* guestPathJourney() {
       const calls = pathCalls();

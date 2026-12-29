@@ -73,6 +73,7 @@
       "added": "Added to the cart.",
       "retry": "Repeat the addition",
       "uncertain": "We could not confirm whether the product was added. Repeat the addition; it will not be applied twice.",
+      "retryRefused": "We could not confirm the original addition. The repeat attempt was refused.",
       "needsVariant": "Choose a variant with a unit that can be bought.",
       "viewCart": "View the cart",
       "rejected": "The product could not be added. The cart stays as it was.",

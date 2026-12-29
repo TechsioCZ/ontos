@@ -92,6 +92,36 @@ it.effect('lets the framework render the reserved paths of a B2B deployment with
   });
 });
 
+it.effect('serves reserved B2C client pages without a Content or Market read, even during an outage', () => {
+  const paths = ['/cart', '/checkout', '/sign-in'];
+  const world = b2bWorld('B2C', {}, paths);
+  return Effect.gen(function* reserved() {
+    for (const path of paths) {
+      const { response, text } = yield* serve(world, path);
+      expect(response.status).toBe(200);
+      expect(text).toBe(RENDERED);
+      expect(response.headers.get('x-robots-tag')).toBe('noindex');
+      expect(response.headers.has('content-security-policy')).toBe(true);
+    }
+    const stranger = yield* serve(world, '/cart', 'other.example.test');
+    expect(stranger.response.status).toBe(404);
+    expect(stranger.text).not.toBe(RENDERED);
+    expect(world.reads()).toHaveLength(0);
+  });
+});
+
+it.effect('does not exempt an unreserved Cart, a Cart descendant or an unrelated reserved B2C path', () =>
+  Effect.gen(function* addressed() {
+    for (const path of ['/cart', '/cart/other', '/health']) {
+      const world = b2bWorld('B2C', {}, path === '/cart' ? [] : ['/cart', '/health']);
+      const { response, text } = yield* serve(world, path);
+      expect(response.status).toBe(503);
+      expect(text).not.toBe(RENDERED);
+      expect(pathsOf(world)).toContain('/contents');
+    }
+  }),
+);
+
 it.effect('refuses a host the deployment does not approve, on a B2B deployment too', () => {
   const world = b2bWorld('B2B');
   return Effect.gen(function* stranger() {

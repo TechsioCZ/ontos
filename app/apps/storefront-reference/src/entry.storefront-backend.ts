@@ -44,6 +44,8 @@ import { StorefrontSecurity } from './bff/storefront-security.ts';
 import { checkStorefrontStartup } from './bff/startup-checks.ts';
 import { exemptionOf, guardStorefrontRequest, redactMonitors, serveAsset } from './bff/storefront-guard.ts';
 import type { GuardContext } from './bff/storefront-guard.ts';
+import { CART_PAGE_PATH, CHECKOUT_PAGE_PATH } from './checkout/checkout-bff-paths.ts';
+import { SIGN_IN_ADDRESS } from './session/return-path.ts';
 
 // Only transport, credential caches and call limits have process lifetime.
 const local = (url: string) => ['localhost', '127.0.0.1', '[::1]'].includes(new URL(url).hostname);
@@ -146,13 +148,16 @@ const isAsset = (profile: ConnectionValue['profile'], request: Request) =>
   (request.method === 'GET' || request.method === 'HEAD') &&
   exemptionOf(profile, new URL(request.url).pathname) === 'ASSET';
 
-/**
- * A page of a B2B deployment. The B2C page pipeline reads routes the API publishes for the B2C Channel only, so none of it
- * runs here: the application's own pages (the B2B product page, and the reserved paths such as the Cart and the sign-in
- * page, which read only their own backend) are rendered by the framework for an approved host, never indexed, and any
- * other address is the typed state of a storefront that does not have that page.
- */
-const serveB2bDocument = Effect.fn('StorefrontServer.serveB2bDocument')(function* serveB2b(
+// These pages have no server-side Content or Market facts. Each island reads its own backend, including its refusals.
+const clientPages = new Set([CART_PAGE_PATH, CHECKOUT_PAGE_PATH, SIGN_IN_ADDRESS]);
+const isApplicationDocument = (profile: ConnectionValue['profile'], method: string, pathname: string) =>
+  profile.d24.channel === 'B2B' ||
+  ((method === 'GET' || method === 'HEAD') &&
+    clientPages.has(pathname) &&
+    profile.reservedPaths.some((path) => path === pathname));
+
+/** Render an application-owned document on an approved host, never indexed. B2B has no B2C address pipeline. */
+const serveApplicationDocument = Effect.fn('StorefrontServer.serveApplicationDocument')(function* serveDocument(
   context: GuardContext,
   next: Parameters<typeof guardStorefrontRequest>[1],
   deployment: Pick<StorefrontDeploymentValue, 'credentials' | 'profile'>,
@@ -163,6 +168,9 @@ const serveB2bDocument = Effect.fn('StorefrontServer.serveB2bDocument')(function
   const host = hostOfRequest(profile, request.headers);
   if (host === undefined || !profile.approvedHosts.some((approved) => approved.host === host)) {
     return Option.some(answer(request.method, 404, {}, security));
+  }
+  if (!usableOrigins(profile.approvedHosts, profile)) {
+    return Option.some(answer(request.method, 503, {}, security));
   }
   if (exemptionOf(profile, new URL(request.url).pathname) !== 'RESERVED') {
     return Option.some(notAvailableOnStorefront(profile, request.method, security));
@@ -226,8 +234,8 @@ export const serveStorefrontRequest = Effect.fn('StorefrontServer.request')(func
   if (b2bProduct.kind === 'NOT_SERVED') {
     return refuse(404);
   }
-  if (profile.d24.channel === 'B2B') {
-    return yield* serveB2bDocument(context, next, { credentials, profile });
+  if (isApplicationDocument(profile, request.method, pathname)) {
+    return yield* serveApplicationDocument(context, next, { credentials, profile });
   }
   const query = pageQuery(profile, request);
   if (Predicate.isNumber(query)) {

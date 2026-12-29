@@ -9,6 +9,8 @@ import { CartWriteUncertain } from '../cart/cart-write-uncertain-error.ts';
 import { CartPort } from '../cart/cart-model.ts';
 import type { CartAddition, CartFailure } from '../cart/cart-model.ts';
 import { newOperationKey } from '../cart/cart-operation-key.ts';
+import { CartOwnerUnavailable } from '../cart/cart-owner-unavailable-error.ts';
+import { CartSelectionRequired } from '../cart/cart-selection-required-error.ts';
 import { useCartRuntime } from '../cart/cart-runtime.ts';
 import { withOptional } from '../cart/with-optional.ts';
 import { browserRuntime } from '../runtime/browser-effect-runtime.ts';
@@ -30,7 +32,7 @@ export interface Choice {
 }
 
 type AddState =
-  | { readonly addition: CartAddition; readonly kind: 'UNCERTAIN' }
+  | { readonly addition: CartAddition; readonly failure: CartFailure; readonly kind: 'UNCERTAIN' }
   | { readonly failure: CartFailure; readonly kind: 'FAILED' }
   | { readonly kind: 'ADDED' }
   | { readonly kind: 'IDLE' }
@@ -70,13 +72,15 @@ const additionOf = (choice: Choice, operationKey: string): CartAddition => {
   };
 };
 
-/** What the add came to: a lost answer keeps the decision to repeat, anything else is said as it is. */
-const settled = (addition: CartAddition) =>
+/** A repeat can be refused before the Cart even looks up the key. Only an acknowledgement settles a lost add. */
+const settled = (addition: CartAddition, repeated: boolean) =>
   CartPort.pipe(
     Effect.flatMap((port) => port.add(addition)),
     Effect.match({
       onFailure: (failure): AddState =>
-        Schema.is(CartWriteUncertain)(failure) ? { addition, kind: 'UNCERTAIN' } : { failure, kind: 'FAILED' },
+        repeated || Schema.is(CartWriteUncertain)(failure)
+          ? { addition, failure, kind: 'UNCERTAIN' }
+          : { failure, kind: 'FAILED' },
       onSuccess: (): AddState => ({ kind: 'ADDED' }),
     }),
   );
@@ -111,12 +115,22 @@ const AddOutcome = ({
     );
   }
   if (state.kind === 'UNCERTAIN') {
+    const { failure } = state;
+    const refused = !Schema.is(CartWriteUncertain)(failure) && !Schema.is(CartOwnerUnavailable)(failure);
+    const denied = Schema.is(CartAccessDenied)(failure);
+    const chooseSubject = Schema.is(CartSelectionRequired)(failure);
     return (
       <>
-        <StatusText status="warning">{words.uncertain}</StatusText>
-        <Button onClick={() => onRetry(state.addition)} type="button">
-          {words.retry}
-        </Button>
+        <StatusText status="warning">{refused ? words.retryRefused : words.uncertain}</StatusText>
+        {denied || chooseSubject ? (
+          <StatusText status="error">{failureWords(failure, words)}</StatusText>
+        ) : (
+          <Button onClick={() => onRetry(state.addition)} type="button">
+            {words.retry}
+          </Button>
+        )}
+        {denied ? <SignInPrompt expired={failure.expired === true} language={language} /> : null}
+        {refused && !denied ? <LinkButton href={CART_ADDRESS}>{words.viewCart}</LinkButton> : null}
       </>
     );
   }
@@ -126,8 +140,9 @@ const AddOutcome = ({
 /**
  * Adds the chosen Variant to the Cart through the application's own backend. Success is shown only after the owner
  * acknowledged it; a refusal, an outage, a conflict and a lost answer are each said in their own words, and a lost answer
- * repeats the very same decision (the same key), so it is never applied twice. The price and availability shown above
- * decide nothing: the server refuses what the owners cannot prove, and this button only asks.
+ * repeats the very same decision (the same key), so it is never applied twice. Until that decision is settled no other
+ * add is taken, since a new key could add the same goods again. The price and availability shown above decide nothing:
+ * the server refuses what the owners cannot prove, and this button only asks.
  */
 export const AddToCart = ({
   choice,
@@ -142,9 +157,9 @@ export const AddToCart = ({
   const runtime = useCartRuntime();
   const [state, setState] = useState<AddState>({ kind: 'IDLE' });
 
-  const send = (addition: CartAddition) => {
+  const send = (addition: CartAddition, repeated: boolean) => {
     setState({ kind: 'PENDING' });
-    runtime.runFork(settled(addition).pipe(Effect.tap((next) => Effect.sync(() => setState(next)))));
+    runtime.runFork(settled(addition, repeated).pipe(Effect.tap((next) => Effect.sync(() => setState(next)))));
   };
 
   return (
@@ -153,14 +168,14 @@ export const AddToCart = ({
         <StatusText>{words.needsVariant}</StatusText>
       ) : (
         <Button
-          disabled={state.kind === 'PENDING'}
-          onClick={() => send(additionOf(choice, browserRuntime.runSync(newOperationKey)))}
+          disabled={state.kind === 'PENDING' || state.kind === 'UNCERTAIN'}
+          onClick={() => send(additionOf(choice, browserRuntime.runSync(newOperationKey)), false)}
           type="button"
         >
           {state.kind === 'PENDING' ? words.pending : words.label}
         </Button>
       )}
-      <AddOutcome language={language} onRetry={send} state={state} words={words} />
+      <AddOutcome language={language} onRetry={(addition) => send(addition, true)} state={state} words={words} />
     </section>
   );
 };

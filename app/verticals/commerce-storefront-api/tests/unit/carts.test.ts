@@ -483,6 +483,30 @@ describe('GET /storefront/v1/carts/current', () => {
     }).pipe(Effect.scoped),
   );
 
+  for (const owner of ['customerContext', 'cart'] as const) {
+    it.live(`refuses a held Guest Cart when ${owner} cannot verify the read, never claiming it is empty`, () =>
+      Effect.gen(function* unavailable() {
+        const healthy = owners({ cart: openCart(3) });
+        const wire = yield* cartWire((request) =>
+          request.pathname.startsWith(`${ownerBase[owner]}/`) ? new Response(null, { status: 503 }) : healthy(request),
+        );
+        const answer = yield* wire.send({
+          channel: 'B2C',
+          headers: { ...guestHeaders, 'ontos-guest-session': guestSessionRef },
+          method: 'GET',
+          path: `/carts/current?${queryOf}`,
+        });
+        expect(answer.status, answer.text).toBe(503);
+        expect(decodeJson(answer.text)).toMatchObject({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
+        expect(order(wire.calls)).toStrictEqual(
+          owner === 'customerContext'
+            ? ['/reads/issue-purchase-purpose-context']
+            : ['/reads/issue-purchase-purpose-context', '/reads/verify-purchase-candidate'],
+        );
+      }).pipe(Effect.scoped),
+    );
+  }
+
   it.live('states the Tax, the display mode and the held choices the Cart holds, and nothing it does not state', () =>
     Effect.gen(function* projected() {
       const termsRef = `pricing:terms:${'b'.repeat(64)}`;
@@ -575,6 +599,66 @@ const customerCredentialOwners = (audiences: readonly string[], withAdmissions =
         .map((entry) => entry.split(':')[0] ?? ''),
     ),
   ].toSorted((left, right) => left.localeCompare(right));
+
+/** How an owner Action can leave its own commit unknown: no typed answer, no answer at all, or its own word for it. */
+const unsettled = (action: 'AddCartItemAction' | 'IssueGuestSessionAction') => [
+  { answer: () => new Response(null, { status: 503 }), name: 'an untyped 503', retryable: true },
+  {
+    answer: (): Response => {
+      throw new TypeError('fetch failed');
+    },
+    name: 'a lost connection',
+    retryable: true,
+  },
+  {
+    answer: () =>
+      problem(`${action}CommitIndeterminateProblem`, 503, {
+        invocationId: 'invocation-1',
+        resolution: 'RESOLVE_COMMIT',
+        retryCommand: false,
+      }),
+    name: 'its own unknown commit',
+    retryable: false,
+  },
+];
+const guestSessionOutages = [
+  ...unsettled('IssueGuestSessionAction'),
+  {
+    answer: () => problem('IssueGuestSessionActionInternalProblem', 500, {}),
+    name: 'a declared internal failure',
+    retryable: false,
+  },
+  {
+    answer: () =>
+      problem('IssueGuestSessionActionAlreadyCommittedProblem', 409, {
+        code: 'action_already_committed',
+        invocationId: 'invocation-1',
+        resolution: 'REFRESH_GOVERNED_READS',
+        retryCommand: false,
+      }),
+    name: 'an already committed session without continuity',
+    retryable: false,
+  },
+  {
+    answer: () =>
+      problem('IssueGuestSessionActionUnavailableProblem', 503, {
+        code: 'GUEST_SESSION_UNAVAILABLE',
+        retryable: true,
+      }),
+    name: 'its typed outage',
+    retryable: true,
+  },
+  {
+    answer: () =>
+      json(202, {
+        _tag: 'ActionProposalAccepted',
+        expiresAt: validUntil,
+        proposalId: '20000000-0000-4000-8000-000000000001',
+      }),
+    name: 'a parked proposal',
+    retryable: false,
+  },
+];
 
 describe('POST /storefront/v1/carts/current/lines', () => {
   it.live('issues the Guest continuity inside the first add: one request, no preparatory call', () =>
@@ -767,6 +851,79 @@ describe('POST /storefront/v1/carts/current/lines', () => {
       expect(answer.text).toContain('ACTION_SERVICE_UNAVAILABLE');
     }).pipe(Effect.scoped),
   );
+
+  for (const { answer: guestAnswer, name, retryable } of guestSessionOutages) {
+    it.live(`answers ${name} of the Guest session as an outage, never a Cart commit or an uncertain Cart write`, () =>
+      Effect.gen(function* guestSessionDown() {
+        const healthy = owners();
+        const wire = yield* cartWire((request) =>
+          request.pathname.endsWith(path.issueGuest) ? guestAnswer() : healthy(request),
+        );
+        const answer = yield* wire.send({
+          body: add,
+          channel: 'B2C',
+          headers: { ...guestHeaders, 'idempotency-key': 'guest-down-1' },
+          method: 'POST',
+          path: `/carts/current/lines?${queryOf}`,
+        });
+        expect(answer.status, answer.text).toBe(503);
+        const body = decodeJson(answer.text);
+        expect(body).toMatchObject({ code: 'ACTION_SERVICE_UNAVAILABLE' });
+        if (retryable) {
+          expect(body).toHaveProperty('retryable', true);
+        } else {
+          expect(body).not.toHaveProperty('retryable');
+        }
+        expect(body).not.toHaveProperty('resolution');
+        expect(body).not.toHaveProperty('invocationId');
+        // Asked once and never retried by the edge; no other owner, the Cart above all, was reached.
+        expect(order(wire.calls)).toStrictEqual(['/commerce-customer-context/actions/issue-guest-session']);
+      }).pipe(Effect.scoped),
+    );
+  }
+
+  it.live('keeps a definite refusal of the Guest session a refusal, never an outage to repeat', () =>
+    Effect.gen(function* guestSessionRefused() {
+      const healthy = owners();
+      const wire = yield* cartWire((request) =>
+        request.pathname.endsWith(path.issueGuest)
+          ? problem('IssueGuestSessionActionForbiddenProblem', 403, { code: 'action_permission_denied' })
+          : healthy(request),
+      );
+      const answer = yield* wire.send({
+        body: add,
+        channel: 'B2C',
+        headers: { ...guestHeaders, 'idempotency-key': 'guest-refused-1' },
+        method: 'POST',
+        path: `/carts/current/lines?${queryOf}`,
+      });
+      expect(answer.status, answer.text).toBe(403);
+      expect(decodeJson(answer.text)).toMatchObject({ code: 'ACTION_PERMISSION_DENIED' });
+      expect(order(wire.calls)).toStrictEqual(['/commerce-customer-context/actions/issue-guest-session']);
+    }).pipe(Effect.scoped),
+  );
+
+  for (const { answer: cartAnswer, name } of unsettled('AddCartItemAction')) {
+    it.live(`keeps the change unconfirmed on ${name} of the Cart Action, which was sent the write`, () =>
+      Effect.gen(function* cartWriteUnknown() {
+        const wire = yield* cartWire(owners({ cartAction: cartAnswer }));
+        const answer = yield* wire.send({
+          body: add,
+          channel: 'B2C',
+          headers: { ...guestHeaders, 'idempotency-key': 'cart-unknown-1' },
+          method: 'POST',
+          path: `/carts/current/lines?${queryOf}`,
+        });
+        expect(answer.status, answer.text).toBe(503);
+        expect(decodeJson(answer.text)).toMatchObject({
+          code: 'ACTION_COMMIT_UNCONFIRMED',
+          resolution: 'RETRY_READ',
+          retryCommand: true,
+        });
+        expect(order(wire.calls).filter((call) => call === '/commerce-cart/actions/add-cart-item')).toHaveLength(1);
+      }).pipe(Effect.scoped),
+    );
+  }
 
   it.live('answers a held voucher choice that the context cannot take as the caller’s error, not the server’s', () =>
     Effect.gen(function* callerError() {
@@ -1446,11 +1603,15 @@ describe('the owner composition of a Cart change', () => {
     'sends the customer credential to an owner that decides a fact only for its admission, whichever owner stops the request',
     () =>
       Effect.gen(function* noLeak() {
+        // One edge serves every refusal. The owners and the credential trail are fresh for each request.
+        let current = owners();
+        const wire = yield* cartWire((request) => current(request));
         for (const { name, script } of stops) {
-          const wire = yield* cartWire(owners({ evidence: script }));
+          current = owners({ evidence: script });
+          const before = wire.delegations.length;
           const answer = yield* wire.send(addBody(`no-leak-${name}`));
           expect(answer.status, answer.text).toBeGreaterThanOrEqual(400);
-          expect(customerCredentialOwners(audiencesOf(wire.delegations))).toStrictEqual([
+          expect(customerCredentialOwners(audiencesOf(wire.delegations.slice(before)))).toStrictEqual([
             'commerce-cart',
             'commerce-customer-context',
           ]);

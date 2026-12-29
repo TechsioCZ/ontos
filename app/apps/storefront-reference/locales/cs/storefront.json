@@ -73,6 +73,7 @@
       "added": "Přidáno do košíku.",
       "retry": "Zopakovat přidání",
       "uncertain": "Nepodařilo se potvrdit, zda se produkt přidal. Zopakujte přidání; neprovede se dvakrát.",
+      "retryRefused": "Původní přidání se nepodařilo potvrdit. Opakovaný pokus byl odmítnut.",
       "needsVariant": "Vyberte variantu s jednotkou, kterou lze koupit.",
       "viewCart": "Zobrazit košík",
       "rejected": "Produkt se nepodařilo přidat. Košík zůstal, jak byl.",
