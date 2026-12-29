@@ -173,9 +173,9 @@ page can hold fewer than \`limit\` customers; \`count\` still counts it. Page wi
 They do not create an invoice, push an order into ABRA, or confirm an ERP import.
 After every import attempt, report its result with \`POST /orders/{id}/erp-import\`: the ABRA document number when the
 order was imported, or ABRA's reason when it was refused. Staff see the result on the order. Once the company has
-any reported order, every order that is not cancelled and has no report is shown as waiting for the ERP, including
+any reported order, every exportable order that is not cancelled and has no report is shown as waiting for the ERP, including
 orders placed before reporting started: report those too, or staff see them waiting. An order still waiting 30 minutes
-after it was placed is shown as overdue. Send \`rejected\` only for a real ABRA refusal.
+after it became exportable (on payment confirmation for cards) is shown as overdue. Send \`rejected\` only for a real ABRA refusal.
 An order reported \`imported\` can no longer be edited in OntOS. A \`rejected\` one can; import it again after the edit.
 
 Once an order is imported, report what ABRA holds for it with \`POST /orders/{id}/erp-state\` every time its ABRA
@@ -213,7 +213,7 @@ was placed. AKROS offers these carriers and payment methods at checkout (the own
 Online gateway payments also carry \`provider\` (\`COMGATE\` or \`MOCK_HOSTED\`), \`providerRef\` and \`updatedAt\`.
 \`COMGATE\` is the real card payment: only a verified Comgate notify marks it \`PAID\`, and its \`providerRef\` is the
 Comgate transaction id. \`MOCK_HOSTED\` is a demo simulation: its \`status\`, \`PAID\` included, is never a payment.
-Never book \`MOCK_HOSTED\` as paid or settled in ABRA; map only its \`method\`. A storefront without Comgate or the demo
+Only confirmed Comgate orders with a transaction id become eligible for a new online order export. Neither pending, failed, cancelled nor simulated payments qualify. Never book \`MOCK_HOSTED\` as paid or settled in ABRA. A storefront without Comgate or the demo
 card gateway does not offer \`ONLINE_GATEWAY\` at all.
 Only a confirmed online payment becomes \`PAID\` by the shop. Older orders may omit the payment or its status; cash on
 delivery, cash at the store and bank transfer are recorded \`UNPAID\` at order placement and are never marked paid by
@@ -369,7 +369,7 @@ OntOS takes orders whether or not ABRA is reachable. Every connector run does th
    them all before importing anything. A report moves its order out of \`pending\`, so reporting between pages would
    shift the later pages and skip orders. The list is oldest first (\`createdAt\`, then \`id\`), so an order placed
    during the read lands at the end and no page skips or repeats one. An order read twice is harmless because of step 3.
-2. Skip only orders whose order \`status\` is \`CANCELLED\` (not the payment status). Every other order gets an
+2. Of the orders returned, skip those whose order \`status\` is \`CANCELLED\` (not the payment status). Every other order gets an
    \`erp-import\` report: \`imported\` with the ABRA document number, or \`rejected\` with ABRA's own reason.
 3. Before creating a document, look ABRA \`receivedorders\` up by \`externalnumber\` = the order's \`number\`. If a
    document exists, report its number as \`imported\` and create nothing. This keeps exactly one document per order
@@ -425,6 +425,8 @@ const orderErpConflicts = {
   order_erp_payment_card: '`payment` on a card order: the payment gateway owns it.',
   order_erp_payment_missing:
     '`payment` on an order without a bank transfer, cash on delivery or cash at the store payment.',
+  order_erp_payment_unconfirmed:
+    '`erp-import`: the gateway has not confirmed the card transaction. Wait until the order is exportable.',
   order_erp_state_missing: '`erp-documents`: the order has no ERP state reported yet. Report its `erp-state` first.',
   order_erp_status_backwards: '`status` behind the order status; status never moves back. `detail` names both.',
   order_erp_test_order: 'A status other than `CANCELLED` for a write-verification test order.',
@@ -788,6 +790,7 @@ response, \`429\`, \`500\` or \`503\`.
 After a lost ERP answer, look the order up in the ERP by \`externalnumber\` = the order's \`number\` before importing it
 again.
 
+Before Comgate confirms a card payment, an import report answers \`409\` with \`code: order_erp_payment_unconfirmed\`.
 An imported order stays imported: a different document number or a later refusal answers \`409\` with
 \`code: order_erp_already_imported\`. An order outside the credential's company answers \`404\`. \`erp-import\`
 records only the import: it never changes the order's status, payment or stock. An imported order can no longer be
@@ -907,7 +910,8 @@ ${orderErpConflictTable}`,
 \`offset\`. The response contains \`orders\`, \`count\`, \`limit\` and \`offset\`. The list is oldest first (\`createdAt\`,
 then \`id\`) and \`count\` is the count of the filtered set: read every page, see guide section 8.
 
-Optional filters, combined with AND; without them the list is every order of the company:
+Both the list and the detail omit online orders until verified Comgate payment, except for already imported history.
+The same eligibility applies to the count and every page. Optional filters, combined with AND:
 - \`erpImport\`: \`pending\` (not cancelled and no \`imported\` report: never reported, or last reported \`rejected\`),
   \`rejected\` (last report is a refusal), \`imported\` (has an \`imported\` report), \`none\` (never reported).
 - \`status\`: one or more order statuses, comma separated (\`NEW,CONFIRMED,PACKING,SHIPPED,DELIVERED,CANCELLED\`).

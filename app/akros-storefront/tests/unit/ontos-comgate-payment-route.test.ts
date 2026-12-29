@@ -721,6 +721,37 @@ describe("Comgate online card payment", () => {
     });
   });
 
+  it("never creates a second payment when the pending reference is missing", async () => {
+    held.payment = { ...held.payment, provider: "COMGATE", status: "PENDING" };
+    const blocked = await start({ clientRequestId, orderId });
+    expect(blocked.status).toBe(409);
+    expect(comgateCreateRequests).toEqual([]);
+    expect(recordCommands).toEqual([]);
+  });
+
+  it("ignores delayed pending results but accepts verified late payment on the same attempt", async () => {
+    const transId = "CG-1";
+    held.payment = {
+      ...held.payment,
+      provider: "COMGATE",
+      providerRef: transId,
+      status: "CANCELLED",
+    };
+    const deliver = async (status: "PAID" | "PENDING") => {
+      comgateStatuses.set(transId, statusOf(transId, status));
+      const response = await notify(push(transId, status));
+      expect(response.status).toBe(200);
+    };
+    await deliver("PENDING");
+    await deliver("PAID");
+    await deliver("PENDING");
+    expect(recordCommands.map((command) => command.outcome)).toEqual(["PAID"]);
+    expect(held.payment.status).toBe("PAID");
+    const blocked = await start({ clientRequestId, orderId });
+    expect(blocked.status).toBe(409);
+    expect(comgateCreateRequests).toEqual([]);
+  });
+
   it("resumes a pending Comgate attempt by its stored transId without creating another payment", async () => {
     held = {
       ...held,

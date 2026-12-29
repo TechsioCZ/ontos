@@ -12,6 +12,7 @@ import type { restore } from "next/dist/client/components/navigator";
 import { renderStorefront } from "../support/storefront";
 import { browserAt, serveHttp } from "../support/http";
 
+import { publishHeaderSession } from "@/features/account/header-session";
 import { SiteHeader } from "@/components/site-header";
 
 import { CartProvider } from "@/features/cart/cart-provider";
@@ -296,10 +297,82 @@ describe("SiteHeader search", () => {
     expect(option.getAttribute("href")).toBe(
       "/cs/produkt/retez-din-766?variantIds=item-9025#product-variants",
     );
+    expect(option.textContent).toContain("766A48");
     // The exact variant's stock by the shop's one rule: held below one package, not sold.
     expect(option.querySelector<HTMLElement>("[data-stock]")?.dataset.stock).toBe("out-of-stock");
     await user.click(option);
     await expectNavigation(option.getAttribute("href"));
+  });
+
+  it("confirms a unique exact SKU without dropping the selected variant", async () => {
+    const path = "/produkt/retez-din-766?variantIds=item-9030#product-variants";
+    respondWith({ items: [{ ...product, path, variantSku: "766A48" }], total: 1 });
+    const user = userEvent.setup();
+    render(
+      <CartProvider storage={null}>
+        <SiteHeader />
+      </CartProvider>,
+    );
+    await user.type(screen.getByRole("combobox"), "766A48");
+    await screen.findByRole("option");
+    await user.keyboard("{Enter}");
+    await expectSingleNavigation(`/cs${path}`);
+  });
+
+  it("keeps submitted terms only for the current admission", async () => {
+    const user = userEvent.setup();
+    render(
+      <CartProvider storage={null}>
+        <SiteHeader />
+      </CartProvider>,
+    );
+    act(() => publishHeaderSession("authenticated"));
+    const input = screen.getByRole("combobox");
+    await user.type(input, "din933{Enter}");
+    await expectSingleNavigation("/cs/vyhledavani?q=din933");
+    await user.clear(input);
+    await user.tab();
+    await user.click(input);
+    const recent = await screen.findByRole("option");
+    expect(recent.getAttribute("href")).toBe("/cs/vyhledavani?q=din933");
+    act(() => publishHeaderSession("authenticated"));
+    await waitFor(() => expect(screen.queryByRole("option")).toBeNull());
+  });
+
+  it("refreshes the same SKU after admission changes and shows published content links", async () => {
+    respondWith({
+      content: [
+        { kind: "article", name: "DIN guide", path: "/blog/din" },
+        { kind: "page", name: "DIN FAQ", path: "/faq" },
+      ],
+      items: [{ ...product, priceIsFrom: false, priceMinor: 4200 }],
+      total: 1,
+    });
+    const user = userEvent.setup();
+    render(
+      <CartProvider storage={null}>
+        <SiteHeader />
+      </CartProvider>,
+    );
+    act(() => publishHeaderSession("authenticated"));
+    await user.type(screen.getByRole("combobox"), "din");
+    const options = await screen.findAllByRole("option");
+    expect(options.map((option) => option.getAttribute("href"))).toEqual([
+      "/cs/produkt/retez-din-766",
+      "/cs/blog/din",
+      "/cs/faq",
+    ]);
+    expect(options[0].querySelector("strong")?.textContent).toContain("42");
+    respondWith({
+      items: [{ ...product, priceExcludesVat: true, priceIsFrom: false, priceMinor: 3100 }],
+      total: 1,
+    });
+    act(() => publishHeaderSession("authenticated"));
+    expect(screen.queryByRole("option")).toBeNull();
+    const refreshed = await screen.findByRole("option");
+    const price = refreshed.querySelector("strong");
+    expect(price?.textContent).toContain("31");
+    expect(price?.textContent).toContain("bez DPH");
   });
 
   it("submits a trimmed query through an accessible icon button", async () => {

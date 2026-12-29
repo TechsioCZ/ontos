@@ -81,6 +81,24 @@ it('a waiting order ages from when it was placed and is overdue only past the sh
   expect(orderErpOverdue(cancelled, true, after('3 days'))).toBe(false);
 });
 
+it('the ERP clock for cards starts only when Comgate confirms payment, never at checkout', () => {
+  const card = {
+    label: 'Kartou',
+    method: 'ONLINE_GATEWAY',
+    priceMinor: 0,
+    provider: 'COMGATE',
+    providerRef: 'CG-1',
+  } as const;
+  const pending = orderOf({ payment: { ...card, status: 'PENDING' } });
+  expect(orderWaitsForErp(pending, true)).toBe(false);
+  expect(orderErpOverdue(pending, true, after('3 days'))).toBe(false);
+  const paid = orderOf({ payment: { ...card, status: 'PAID', updatedAt: firstRefused } });
+  expect(orderWaitsForErp(paid, true)).toBe(true);
+  expect(erpWaitAgeText(erpWaitAge(paid, after('45 minutes')))).toBe('30 min');
+  expect(orderErpOverdue(paid, true, after('45 minutes'))).toBe(false);
+  expect(orderErpOverdue(paid, true, after('46 minutes'))).toBe(true);
+});
+
 it('the ERP filter offers every records view value with a Czech label', () => {
   expect(orderErpImportFilters).toEqual(['WAITING', 'OVERDUE', 'REJECTED', 'IMPORTED']);
   expect(

@@ -1728,13 +1728,56 @@ const stateReport = (observedAt: string, fields: Partial<StateReportInput> = {})
   ...fields,
 });
 
+it.effect('an online order cannot receive any ERP import decision before real gateway confirmation', () =>
+  Effect.gen(function* awaitingGateway() {
+    const placed = yield* apply(yield* seeded, guestOrder({ paymentMethod: 'ONLINE_GATEWAY' }), 'await-gateway');
+    const orderId = EffectArray.getUnsafe(placed.state.orders, 0).id;
+    const simulated = yield* apply(
+      placed.state,
+      {
+        _tag: 'RecordStorefrontPayment',
+        orderId,
+        outcome: 'PAID',
+        provider: 'MOCK_HOSTED',
+        providerRef: 'mock-00000000-0000-0000-0000-000000000001',
+      },
+      'simulated',
+    );
+    for (const state of [placed.state, simulated.state]) {
+      for (const result of [document(ERP_DOCUMENT.number), refusal('Cannot import')]) {
+        const error = yield* apply(state, { _tag: 'RecordOrderErpImport', orderId, result }, 'gated').pipe(Effect.flip);
+        expectErpRefusal(
+          error,
+          'order_erp_payment_unconfirmed',
+          'The card payment has not been confirmed by Comgate; the order is not available for ERP import.',
+        );
+        expect(EffectArray.getUnsafe(state.orders, 0).erpImport).toBeUndefined();
+      }
+    }
+  }),
+);
+
 /** A storefront order the ERP imported as OPP-47/2025. */
 const importedOrder = (paymentMethod: PlaceStorefrontOrderInput['paymentMethod'] = 'BANK_TRANSFER_ADVANCE') =>
   Effect.gen(function* imported() {
     const placed = yield* apply(yield* seeded, guestOrder({ clientRequestId: 'erp-state-0001', paymentMethod }), 'erp');
     const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    const eligible =
+      paymentMethod === 'ONLINE_GATEWAY'
+        ? yield* apply(
+            placed.state,
+            {
+              _tag: 'RecordStorefrontPayment',
+              orderId: order.id,
+              outcome: 'PAID',
+              provider: 'COMGATE',
+              providerRef: 'CG-1',
+            },
+            'verified-comgate',
+          )
+        : placed;
     const reported = yield* apply(
-      placed.state,
+      eligible.state,
       { _tag: 'RecordOrderErpImport', orderId: order.id, result: document(ERP_DOCUMENT.number) },
       'erp-import',
     );

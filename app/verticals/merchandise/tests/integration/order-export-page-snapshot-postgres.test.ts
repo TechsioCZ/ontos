@@ -339,6 +339,58 @@ const insertExportOrder = (fixture: MerchandiseFixture, added: ReturnType<typeof
     });
   });
 
+it.live('an unconfirmed gateway order is absent from every export page, count, detail and ERP wait list', () => {
+  const card = { label: 'Kartou', method: 'ONLINE_GATEWAY', priceMinor: 0, provider: 'COMGATE', providerRef: 'CG-42' };
+  const paid = { ...card, status: 'PAID', updatedAt: '2026-10-19T09:00:00.000Z' };
+  const payments = [
+    { ...card, status: 'PENDING' },
+    { ...card, status: 'FAILED' },
+    { ...card, status: 'CANCELLED' },
+    { ...paid, provider: 'MOCK_HOSTED' },
+    { ...paid, providerRef: 'invalid id' },
+    { label: 'Kartou', method: 'ONLINE_GATEWAY', priceMinor: 0, status: 'PAID' },
+    paid,
+  ];
+  const state = decodeState({
+    movements: [],
+    orders: [
+      ...payments.map((payment, index) => ({ ...document(`card-${index}`, `OBJ-2026-020${index}`), payment })),
+      {
+        ...document('transfer', 'OBJ-2026-0207'),
+        payment: { label: 'Převod', method: 'BANK_TRANSFER_ADVANCE', priceMinor: 0, status: 'UNPAID' },
+      },
+      {
+        ...document('history', 'OBJ-2026-0208'),
+        erpImport: { _tag: 'Imported', documentNumber: 'OPP-19/2026', reportedAt: at },
+        payment: payments[0],
+      },
+    ],
+    products: [],
+  });
+  return withMerchandise(state, ({ db, scope }) =>
+    Effect.gen(function* gatewayExport() {
+      expect(yield* exportSummary(db, scope, {})).toEqual({ ids: ['card-6', 'history', 'transfer'], total: 3 });
+      expect(yield* exportSummary(db, scope, { erpImport: 'pending', limit: 1 })).toEqual({
+        ids: ['card-6'],
+        total: 2,
+      });
+      expect(yield* exportSummary(db, scope, { erpImport: 'pending', limit: 1, offset: 1 })).toEqual({
+        ids: ['transfer'],
+        total: 2,
+      });
+      expect(yield* exportSummary(db, scope, { erpImport: 'none' })).toEqual({ ids: ['card-6', 'transfer'], total: 2 });
+      expect(yield* exportSummary(db, scope, { erpImport: 'imported' })).toEqual({ ids: ['history'], total: 1 });
+      expect(yield* exportSummary(db, scope, { orderId: 'card-0' })).toEqual({ ids: [], total: 0 });
+      expect(yield* exportSummary(db, scope, { orderId: 'card-6' })).toEqual({ ids: ['card-6'], total: 1 });
+      expect(summary(yield* orderPage(db, scope, view({ orderErpImport: 'WAITING' })))).toEqual({
+        ids: ['transfer', 'card-6'],
+        total: 2,
+      });
+      expect((yield* orderPage(db, scope, view())).total).toBe(9);
+    }),
+  );
+});
+
 it.live('the integrator export filters by ERP report, status and change time, alone and combined', () =>
   withMerchandise(exportBaseline, (fixture) =>
     Effect.gen(function* exportFilters() {

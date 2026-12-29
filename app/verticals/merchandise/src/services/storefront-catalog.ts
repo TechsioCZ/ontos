@@ -2,6 +2,8 @@
 import type { StorefrontOrderStatus } from '@app/merchandise-storefront-contracts/storefront-records';
 import type { Order, OrderStatus, ProductRecord } from '@app/merchandise-storefront-contracts/merchandise-model';
 
+import { Option } from 'effect';
+
 export const DEFAULT_STOREFRONT_PAGE_SIZE = 24;
 
 const customerStatusLabels = {
@@ -19,6 +21,61 @@ export const normalizeSearchText = (value: string) =>
     .replaceAll(/[\u0300-\u036F]/gu, '')
     .toLocaleLowerCase('cs')
     .trim();
+
+/** Keep technical folding separate from literal SKU, slug and order comparisons. */
+const technicalText = (value: string) =>
+  normalizeSearchText(value)
+    .replaceAll(/(?<digit>\d)\s*[x×]\s*(?=\d)/gu, '$<digit>x')
+    .replaceAll(/\b(?<standard>din|iso|csn)\s+(?=\d)/gu, '$<standard>');
+
+export const storefrontSearchWords = (value: string) => technicalText(value).split(/\s+/u).filter(Boolean);
+
+type SearchFields = Pick<ProductRecord, 'name' | 'parameters' | 'description' | 'localized'>;
+type SearchLeaf = SearchFields & {
+  readonly attributes?: string;
+  readonly id: string;
+  readonly sku: Option.Option<string>;
+};
+
+const searchableText = (fields: SearchFields, sku: string, extra?: string) =>
+  [
+    fields.name,
+    fields.localized?.en?.name,
+    fields.localized?.sk?.name,
+    sku,
+    fields.description,
+    extra,
+    ...(fields.parameters ?? []).map(({ label, unit, value }) => `${label} ${value} ${unit}`),
+  ]
+    .map((text) => technicalText(text ?? ''))
+    .join(' ');
+
+/** Each leaf must satisfy every term not already covered by its parent. */
+export const attributeStorefrontSearch = <Row extends SearchLeaf>(
+  product: SearchFields & Pick<ProductRecord, 'sku' | 'shortDescription'>,
+  rows: readonly Row[],
+  query: string,
+) => {
+  const needle = normalizeSearchText(query);
+  const parent = searchableText(product, product.sku, product.shortDescription);
+  const remaining = storefrontSearchWords(query).filter((word) => !parent.includes(word));
+  const productMatches = remaining.length === 0;
+  const exact: Row[] = [];
+  const matching: Row[] = [];
+  for (const row of rows) {
+    const sku = Option.getOrElse(row.sku, () => `${product.sku}-${row.id}`);
+    if (normalizeSearchText(sku) === needle) {
+      exact.push(row);
+    } else if (!productMatches) {
+      const text = searchableText(row, sku, row.attributes);
+      if (remaining.every((word) => text.includes(word))) {
+        matching.push(row);
+      }
+    }
+  }
+  return { attributed: exact.length > 0 ? exact : matching, productMatches };
+};
+
 /**
  * Public shape of one product: no raw variants/price, content or photo history, former slugs or name ownership; derived
  * paragraphs + gallery.
