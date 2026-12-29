@@ -241,6 +241,32 @@ describe("real customer forms", () => {
     expect(corrected.requestId).toEqual(expect.any(String));
     expect(corrected.requestId).not.toBe(first.requestId);
   });
+  it("marks and requires a phone only while B2B registration is selected", async () => {
+    responses.push(Response.json({ outcome: "ENROLLMENT_STARTED" }));
+    render(<RegistrationForm />);
+    fillRegistration({ "register-phone": "" });
+    await userEvent.click(checkboxNamed("privacyConsent"));
+    const phone = input("register-phone");
+    const label = screen.getByText("Telefonní číslo", { selector: "label" });
+    expect(phone.required).toBe(false);
+    expect(label.textContent).not.toContain("*");
+    expect(phone.checkValidity()).toBe(true);
+
+    await userEvent.click(checkboxNamed("b2b"));
+    expect(phone.required).toBe(true);
+    expect(label.textContent).toContain("*");
+    expect(phone.checkValidity()).toBe(false);
+    fill("register-phone", "   ");
+    expect(phone.checkValidity()).toBe(false);
+    fill("register-phone", "");
+
+    await userEvent.click(checkboxNamed("b2b"));
+    expect(phone.required).toBe(false);
+    expect(label.textContent).not.toContain("*");
+    await userEvent.click(screen.getByRole("button", { name: "Vytvořit účet" }));
+    await screen.findByRole("status");
+    expect(await requestAt(0).json()).toMatchObject({ b2b: false, phone: "" });
+  });
   it("shows company fields only for B2B registration and validates their required values before any request", async () => {
     responses.push(Response.json({ outcome: "ENROLLMENT_STARTED" }));
     render(<RegistrationForm />);
