@@ -11,7 +11,6 @@ import type {
 import { executeCatalogPagePrices } from '@app/pricing-contracts/catalog-page-prices/client';
 import { releaseGone } from '@app/shared-contracts';
 import { Effect, Match, Option, Predicate, Schema } from 'effect';
-import { isRealVariant } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { ProductRecord } from '../../../../../shared/apis/records.ts';
 import { isSymmyImported } from './symmy-product.ts';
 import { newUuid } from './browser-crypto.ts';
@@ -279,33 +278,67 @@ export interface PriceListVariant {
   readonly unit: string;
 }
 
-/** Only saved Merchandise links count. Staff records expose those on raw variants, not the derived stock rows. */
+/** Staff stock rows omit both the Catalog link and variants lacking a local price. Neither a parent nor a
+ * sibling can stand in for these variants: Pricing can still hold an exact group price for their saved ID. */
+const groupedVariants = (product: ProductRecord): readonly PriceListVariant[] => {
+  const records = product.variantRecords ?? [];
+  const seen = new Set(records.map(({ id }) => id));
+  if (seen.size !== records.length) {
+    return [];
+  }
+  const links = new Map<string, string | undefined>();
+  const withoutPrice: PriceListVariant[] = [];
+  for (const variant of product.variants ?? []) {
+    const { catalogVariantId, id, sku } = variant;
+    if (id === undefined) {
+      if (catalogVariantId !== undefined) {
+        return [];
+      }
+      continue;
+    }
+    if (links.has(id)) {
+      return [];
+    }
+    links.set(id, catalogVariantId);
+    if (!seen.has(id) && catalogVariantId !== undefined) {
+      if (sku === undefined) {
+        return [];
+      }
+      withoutPrice.push({
+        catalogVariantId,
+        id,
+        name: variant.name,
+        sku,
+        unit: variant.sourceUnit ?? variant.unit ?? product.unit,
+      });
+    }
+  }
+  return [
+    ...records.map((record) => ({
+      catalogVariantId: links.get(record.id),
+      id: record.id,
+      name: record.name,
+      sku: record.sku,
+      unit: record.sourceUnit ?? record.unit ?? product.unit,
+    })),
+    ...withoutPrice,
+  ];
+};
+
 export const priceListVariants = (product: ProductRecord): readonly PriceListVariant[] => {
   if (!isSymmyImported(product) || product.catalogProductId === undefined) {
     return [];
   }
-  const records = product.variantRecords ?? [];
-  const variants = (product.variants ?? []).filter(isRealVariant);
-  if (records.length === 0 && variants.length === 0) {
-    return [
-      {
-        catalogVariantId: product.catalogVariantId,
-        id: product.id,
-        name: product.name,
-        sku: product.sku,
-        unit: product.sourceUnit ?? product.unit,
-      },
-    ];
+  if ((product.variantRecords?.length ?? 0) > 0 || (product.variants?.length ?? 0) > 0) {
+    return groupedVariants(product);
   }
-  const links = new Map(variants.map((variant) => [variant.id, variant.catalogVariantId]));
-  if (links.size !== variants.length || new Set(records.map(({ id }) => id)).size !== records.length) {
-    return [];
-  }
-  return records.map((record) => ({
-    catalogVariantId: links.get(record.id),
-    id: record.id,
-    name: record.name,
-    sku: record.sku,
-    unit: record.sourceUnit ?? record.unit ?? product.unit,
-  }));
+  return [
+    {
+      catalogVariantId: product.catalogVariantId,
+      id: product.id,
+      name: product.name,
+      sku: product.sku,
+      unit: product.sourceUnit ?? product.unit,
+    },
+  ];
 };

@@ -184,21 +184,39 @@ export const PriceLists = ({ product, variantId }: Selection) => {
         </Button>
       </div>
       {product === undefined && (
-        <ProductSearchCombobox
-          errorMessage={k('states.error')}
-          id="price-list-product"
-          label={k('priceLists.product')}
-          loadingMessage={k('states.loading')}
-          noResultsMessage={k('states.noResults')}
-          onSelect={(next) => {
-            setChoice(undefined);
-            setPicked(next);
-          }}
-          placeholder={k('filters.search')}
-          retryLabel={k('common.retry')}
-          selected={picked}
-          symmyOnly
-        />
+        <div className="flex flex-wrap items-end gap-100">
+          <div className="min-w-0 grow basis-64">
+            <ProductSearchCombobox
+              errorMessage={k('states.error')}
+              id="price-list-product"
+              label={k('priceLists.product')}
+              loadingMessage={k('states.loading')}
+              noResultsMessage={k('states.noResults')}
+              onSelect={(next) => {
+                setChoice(undefined);
+                setPicked(next);
+              }}
+              placeholder={k('filters.search')}
+              retryLabel={k('common.retry')}
+              selected={picked}
+              symmyOnly
+            />
+          </div>
+          {picked !== null && (
+            <Button
+              appearance="outline"
+              onClick={() => {
+                setPicked(null);
+                setChoice(undefined);
+              }}
+              severity="secondary"
+              size="sm"
+              type="button"
+            >
+              {k('priceLists.clear')}
+            </Button>
+          )}
+        </div>
       )}
       {answer?.status === 'ready' ? (
         <ComparisonForProduct

@@ -557,11 +557,12 @@
           "source": "Data stored in OntOS. Refreshing does not sync with ABRA.",
           "refresh": "Refresh price lists",
           "loading": "Loading price lists…",
+          "clear": "Show lists only",
           "product": "Compare prices for a product",
           "variant": "Variant and SKU",
           "pickVariant": "Choose a variant by name or SKU…",
           "noVariants": "No variants match your search.",
-          "count": "Customer price lists ({{count}})",
+          "count": "Customer price lists ({{total}})",
           "empty": "OntOS has no customer price lists for this company.",
           "basis": "Per {{quantity}} {{unit}} · {{channel}} · {{market}} · {{currency}}",
           "list": "Price list and group code",
@@ -589,9 +590,9 @@
           "previous": "Previous price lists",
           "range": "{{start}}–{{end}} of {{total}}",
           "guide": "How to check a storefront price",
-          "compare": "Compare the same SKU and quantity before VAT or personal discounts. Start with one unit if orderable.",
-          "profiles": "Start as a guest. Then use separate browser profiles for approved B2C and B2B test accounts. Do not submit an order.",
-          "mapping": "Mapping to #22, #25 and #26 is unverified. A matching price or quantity break does not identify a price list."
+          "compare": "Compare prices for the same SKU and quantity excluding VAT and without a personal discount. Start with 1 piece if the minimum and increment allow it.",
+          "profiles": "Use separate browser profiles for a B2C guest and approved B2C and B2B test accounts. Sign out and reload: B2C should show the guest price, B2B no price. Do not submit an order.",
+          "mapping": "Mapping to #22, #25 and #26 is unverified. Do not infer it from a price or quantity break. A missing price is not zero. The list price may differ from the final customer price."
         },
         "prices": {
           "columnPrice": "Price",

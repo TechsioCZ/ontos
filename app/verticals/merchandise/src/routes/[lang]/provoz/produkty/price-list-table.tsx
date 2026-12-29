@@ -129,7 +129,7 @@ export const PriceListTable = ({
   const date = dateLabel(language);
   const number = formatter(language);
   const money = formatter(language, comparison?.scope.currencyCode);
-  const title = k('priceLists.count', { count: page.count });
+  const title = k('priceLists.count', { total: page.count });
   const scope = comparison?.scope;
   return (
     <>

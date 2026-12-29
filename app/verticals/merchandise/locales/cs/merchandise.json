@@ -561,11 +561,12 @@
           "source": "Data uložená v OntOS. Obnovení nespustí synchronizaci s ABROU.",
           "refresh": "Obnovit ceníky",
           "loading": "Načítám ceníky…",
+          "clear": "Zobrazit jen ceníky",
           "product": "Porovnat ceny produktu",
           "variant": "Varianta a SKU",
           "pickVariant": "Vyberte variantu podle názvu nebo SKU…",
           "noVariants": "Žádná varianta neodpovídá hledání.",
-          "count": "Zákaznické ceníky ({{count}})",
+          "count": "Zákaznické ceníky ({{total}})",
           "empty": "Pro tuto firmu nejsou v OntOS uložené žádné zákaznické ceníky.",
           "basis": "Za {{quantity}} {{unit}} · {{channel}} · {{market}} · {{currency}}",
           "list": "Ceník a kód skupiny",
@@ -593,9 +594,9 @@
           "previous": "Předchozí ceníky",
           "range": "{{start}}–{{end}} z {{total}}",
           "guide": "Jak ověřit cenu v e-shopu",
-          "compare": "Porovnejte stejné SKU a stejné množství bez DPH a bez osobní slevy. Začněte jedním kusem, pokud ho lze objednat.",
-          "profiles": "Nejprve otevřete e-shop jako host. Potom v oddělených profilech prohlížeče porovnejte schválené testovací účty B2C a B2B. Objednávku neodesílejte.",
-          "mapping": "Přiřazení k #22, #25 a #26 není ověřené. Číslo ceníku neurčujte podle stejné částky ani podle množstevního pásma."
+          "compare": "Pro stejné SKU a množství porovnejte ceny bez DPH a bez individuální slevy. Začněte 1 ks, pokud to minimum a krok dovolí.",
+          "profiles": "V oddělených profilech prohlížeče ověřte hosta B2C a schválené testovací účty B2C a B2B. Po odhlášení stránku obnovte: B2C má ukázat cenu pro hosta, B2B žádnou. Objednávku neodesílejte.",
+          "mapping": "Přiřazení k #22, #25 a #26 zatím není ověřené. Neodvozujte ho z částky ani z množstevního pásma. Chybějící cena není nula a ceníková cena nemusí být konečná."
         },
         "prices": {
           "columnPrice": "Cena",

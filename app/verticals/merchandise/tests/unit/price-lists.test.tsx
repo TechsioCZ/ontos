@@ -19,19 +19,22 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { symmyIntegrationApi } from '@app/symmy-integration/api';
-import { Effect, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { afterEach, expect, it } from 'effect-rstest';
+import { RecordsApi, RecordsRequestSchema } from '../../shared/apis/records.ts';
 import { mountInRoute } from '../support/module-ui.ts';
 import { PriceLists } from '../../src/routes/[lang]/provoz/produkty/price-lists.tsx';
 import { priceListVariants } from '../../src/routes/[lang]/provoz/produkty/price-list-reads.ts';
 
 const bases = {
   catalog: '/catalog-api',
+  merchandise: '/merchandise-api',
   'price-group-catalog': '/price-group-catalog-api',
   pricing: '/pricing-api',
   'symmy-integration': '/symmy-integration-api',
 } as const;
+const records = RecordsApi.groups.records.endpoints.execute.prefix(bases.merchandise);
 const lists = PriceGroupSourceAssociationsApi.groups.priceGroupSourceAssociations.endpoints.execute.prefix(
   bases['price-group-catalog'],
 );
@@ -192,8 +195,23 @@ const owners = () => {
   const listRequests: (typeof PriceGroupSourceAssociationsRequestSchema.Type)[] = [];
   const selections: (typeof ProductPageRequestSchema.Type)[] = [];
   const priceRequests: CatalogPagePricesRequest[] = [];
+  const views: (typeof RecordsRequestSchema.Type)['view'][] = [];
   const network = browserNetwork(
     shellGatewayIssuer(bases).application,
+    HttpRouter.add(records.method, records.path, () =>
+      Effect.gen(function* products() {
+        const { view } = yield* HttpServerRequest.schemaBodyJson(RecordsRequestSchema).pipe(Effect.orDie);
+        views.push(view);
+        return HttpServerResponse.jsonUnsafe({
+          actorPrincipalRef: { principalId: id(27), tenantId },
+          canWrite: false,
+          movements: [],
+          orders: [],
+          products: [product],
+          revision: 1,
+        });
+      }),
+    ),
     HttpRouter.add(source.method, source.path, () =>
       Effect.succeed(HttpServerResponse.jsonUnsafe({ customerConfigurationIds: [state.configuration] })),
     ),
@@ -264,7 +282,7 @@ const owners = () => {
       }),
     ),
   );
-  return { listRequests, network, priceRequests, selections, state };
+  return { listRequests, network, priceRequests, selections, state, views };
 };
 const tableRows = () =>
   [...document.querySelectorAll('tbody tr')].map((row) => row.textContent?.replaceAll(/\s/gu, ' '));
@@ -383,4 +401,89 @@ it('matches grouped variants by saved identity, not display order, duplicate SKU
       variantRecords: [...(grouped.variantRecords ?? []), ...(grouped.variantRecords ?? [])],
     }),
   ).toEqual([]);
+});
+
+const withoutBase = {
+  attributes: '',
+  catalogVariantId: id(3),
+  id: 'unpriced',
+  name: 'M8',
+  sku: 'SKU-M8',
+  unit: 'ks',
+} as const;
+const withBase = {
+  attributes: '',
+  catalogVariantId: id(7),
+  id: 'priced',
+  name: 'M6',
+  priceMinor: 25,
+  sku: 'SKU-M6',
+} as const;
+
+it('never substitutes the parent when none of the linked variants has a local price', () => {
+  const unpriced = Schema.decodeSync(ProductRecordSchema)({
+    ...productInput,
+    catalogVariantId: id(42),
+    variants: [withoutBase],
+  });
+  expect(priceListVariants(unpriced)).toEqual([
+    { catalogVariantId: id(3), id: 'unpriced', name: 'M8', sku: 'SKU-M8', unit: 'ks' },
+  ]);
+});
+
+const optionFor = (sku: string) =>
+  [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((candidate) =>
+    candidate.textContent?.includes(sku),
+  );
+
+const pick = (sku: string) =>
+  Effect.gen(function* pickSku() {
+    const input = Option.getOrThrow(
+      Option.fromNullishOr(document.querySelector<HTMLInputElement>('input[role="combobox"]')),
+    );
+    yield* acted(() => {
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowDown' }));
+    });
+    yield* waitUntil(() => optionFor(sku) !== undefined, 1200);
+    yield* acted(() => optionFor(sku)?.click());
+  });
+
+it.live('searches only imported products, loads the saved selection without orders, and clears the comparison', () => {
+  const { network, priceRequests, views } = owners();
+  return Effect.gen(function* search() {
+    yield* pinTestDocument;
+    yield* mountInRoute(<PriceLists />, { url: '/cs/test' });
+    yield* loaded('Velkoobchod 10');
+    yield* pick('SKU-M6');
+    yield* loaded('Cena není nastavena');
+    expect(views).toEqual([
+      { importedVia: 'symmy', limit: 20, ordersLimit: 0, summary: true, totals: [] },
+      { limit: 1, ordersLimit: 0, productIds: [product.id], totals: [] },
+    ]);
+    yield* click('Zobrazit jen ceníky');
+    yield* loaded('Velkoobchod 10');
+    expect(text()).not.toContain('Cena bez DPH');
+    expect(priceRequests).toHaveLength(5);
+  }).pipe(Effect.provide(network));
+});
+
+it.live('requires an explicit choice and can compare a grouped SKU even before it has a local price', () => {
+  const { network, priceRequests, selections } = owners();
+  const grouped = Schema.decodeSync(ProductRecordSchema)({
+    ...productInput,
+    variantRecords: [{ ...withBase, active: true, availability: 'IN_STOCK', priceHistory: [], stockOnHand: 1 }],
+    variants: [withBase, withoutBase],
+  });
+  return Effect.gen(function* choose() {
+    yield* pinTestDocument;
+    yield* mountInRoute(<PriceLists product={grouped} />, { url: '/cs/test' });
+    yield* loaded('Velkoobchod 10');
+    expect(selections).toHaveLength(0);
+    yield* pick('SKU-M8');
+    yield* loaded('Cena není nastavena');
+    expect(text()).toContain('SKU-M8');
+    expect(selections.map(({ variantId }) => variantId)).toEqual([id(3)]);
+    expect(priceRequests).toHaveLength(5);
+  }).pipe(Effect.provide(network));
 });
