@@ -57,7 +57,9 @@ done
   exit 1
 }
 
-# Assert that every worker owns a different cluster, not just a different port.
+# Assert that every worker owns a different cluster, not just a different port: its data directory is a filesystem
+# object no other worker has. PostgreSQL's system identifier cannot prove that. It is the creation microsecond and the
+# process id, so two clusters initialized together can share it (run 52628161480).
 identifiers=()
 acl_query="$(cat scripts/ci/integration-database-acl.sql)"
 source_acl="$(cat "$INTEGRATION_DATABASE_ARCHIVE/database.acl")"
@@ -67,15 +69,16 @@ for ((worker = 1; worker <= ONTOS_CI_ISOLATED_WORKERS; worker++)); do
     echo "::error::Integration worker $worker has durability $durability; expected fsync:synchronous_commit:full_page_writes=on:on:on."
     exit 1
   }
-  identifier="$(docker exec "ontos-ci-db-$worker" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc 'select system_identifier from pg_control_system()')"
-  [[ -n "$identifier" ]] || {
-    echo "::error::Integration worker $worker returned no PostgreSQL system identifier."
+  # shellcheck disable=SC2016 # PGDATA is the container's own
+  identifier="$(docker exec "ontos-ci-db-$worker" sh -c 'stat -c %d:%i "$PGDATA/PG_VERSION"')"
+  [[ "$identifier" =~ ^[0-9]+:[0-9]+$ ]] || {
+    echo "::error::Integration worker $worker returned no PostgreSQL data directory."
     exit 1
   }
-  printf 'Integration worker %s: durability=%s system_identifier=%s\n' "$worker" "$durability" "$identifier"
+  printf 'Integration worker %s: durability=%s data=%s\n' "$worker" "$durability" "$identifier"
   for existing in "${identifiers[@]}"; do
     [[ "$identifier" != "$existing" ]] || {
-      echo "::error::Integration worker $worker reuses PostgreSQL system identifier $identifier from an earlier worker."
+      echo "::error::Integration worker $worker shares PostgreSQL data directory $identifier with an earlier worker."
       exit 1
     }
   done
