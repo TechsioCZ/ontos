@@ -32,17 +32,18 @@ const storefront = (storefrontAppId: string, origin: string | undefined) => {
     : undefined;
 };
 
-/** Staff product links and listing filters only. Deployment routing does not grant access to a company. */
+/** Staff catalog presentation follows the admitted company's storefront, even without a public URL. */
 export const productStorefrontOf = Effect.fn('Merchandise.productStorefrontOf')(function* productStorefrontOf(
   legalEntityId: string,
   origins: { readonly akros: string | undefined; readonly shop: string | undefined },
 ) {
   const kind = yield* storefrontKindOf(legalEntityId);
-  if (kind === 'sroubshop') {
-    return storefront('sroubshop-storefront', origins.shop);
-  }
   if (kind === 'akros') {
-    return storefront('akros-storefront', origins.akros);
+    return { shop: storefront('akros-storefront', origins.akros), showCatalogTranslations: false };
   }
-  return legalEntityId === ESHOP_LEGAL_ENTITY_ID ? undefined : storefront('n1-storefront', yield* n1Origin);
+  if (kind === 'sroubshop') {
+    return { shop: storefront('sroubshop-storefront', origins.shop), showCatalogTranslations: true };
+  }
+  const shop = legalEntityId === ESHOP_LEGAL_ENTITY_ID ? undefined : storefront('n1-storefront', yield* n1Origin);
+  return { shop, showCatalogTranslations: true };
 });

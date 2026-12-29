@@ -28,6 +28,7 @@ const slugVerdict = (invalid: boolean, taken: boolean) => {
 
 interface PublicationSectionProps {
   readonly canWrite: boolean;
+  readonly showTranslations: boolean;
   /** The slug as the form has it. */
   readonly slug: string;
   /** The English and Slovak addresses as the form has them. */
@@ -42,6 +43,7 @@ interface PublicationSectionProps {
 /** Publication, slug and how availability is reported. Editing changes the tab's draft only. */
 export const PublicationSection = ({
   canWrite,
+  showTranslations,
   slug,
   slugEn,
   slugSk,
@@ -62,38 +64,39 @@ export const PublicationSection = ({
           name="slug"
           {...slugVerdict(slugInvalidOf(slug), slugTakenNow)}
         />
-        <p className="text-fg-secondary text-sm">
-          Název a adresa v angličtině a slovenštině, pokud je ERP nebo vy znáte. Bez názvu e-shop v daném jazyce ukáže
-          český název. Prázdnou adresu odvodíme z názvu.
-        </p>
-        <eshopFields.nameEn
-          disabled={!canWrite || englishOwned}
-          id="eshop-name-en"
-          label={t('merchandise.ui.nameEnglish')}
-          name="nameEn"
-          {...(englishOwned ? { helpText: sourceOwnedNameText('en') } : {})}
-        />
-        <eshopFields.slugEn
-          disabled={!canWrite || englishOwned}
-          id="eshop-slug-en"
-          label={t('merchandise.ui.slugEnglish')}
-          name="slugEn"
-          {...slugVerdict(slugInvalidOf(slugEn), takenSlug !== null && takenSlug === slugEn.trim())}
-        />
-        <eshopFields.nameSk
-          disabled={!canWrite || slovakOwned}
-          id="eshop-name-sk"
-          label={t('merchandise.ui.nameSlovak')}
-          name="nameSk"
-          {...(slovakOwned ? { helpText: sourceOwnedNameText('sk') } : {})}
-        />
-        <eshopFields.slugSk
-          disabled={!canWrite || slovakOwned}
-          id="eshop-slug-sk"
-          label={t('merchandise.ui.slugSlovak')}
-          name="slugSk"
-          {...slugVerdict(slugInvalidOf(slugSk), takenSlug !== null && takenSlug === slugSk.trim())}
-        />
+        {showTranslations && (
+          <>
+            <p className="text-fg-secondary text-sm">{t('merchandise.ui.catalogTranslationHint')}</p>
+            <eshopFields.nameEn
+              disabled={!canWrite || englishOwned}
+              id="eshop-name-en"
+              label={t('merchandise.ui.nameEnglish')}
+              name="nameEn"
+              {...(englishOwned ? { helpText: sourceOwnedNameText('en') } : {})}
+            />
+            <eshopFields.slugEn
+              disabled={!canWrite || englishOwned}
+              id="eshop-slug-en"
+              label={t('merchandise.ui.slugEnglish')}
+              name="slugEn"
+              {...slugVerdict(slugInvalidOf(slugEn), takenSlug !== null && takenSlug === slugEn.trim())}
+            />
+            <eshopFields.nameSk
+              disabled={!canWrite || slovakOwned}
+              id="eshop-name-sk"
+              label={t('merchandise.ui.nameSlovak')}
+              name="nameSk"
+              {...(slovakOwned ? { helpText: sourceOwnedNameText('sk') } : {})}
+            />
+            <eshopFields.slugSk
+              disabled={!canWrite || slovakOwned}
+              id="eshop-slug-sk"
+              label={t('merchandise.ui.slugSlovak')}
+              name="slugSk"
+              {...slugVerdict(slugInvalidOf(slugSk), takenSlug !== null && takenSlug === slugSk.trim())}
+            />
+          </>
+        )}
         <eshopFields.published disabled={!canWrite} name="published">
           Zveřejnit v e-shopu
         </eshopFields.published>

@@ -362,6 +362,40 @@ it.effect('records authority alone does not become a catalog write or typed prop
     expect(grants.proposeOrderChanges).toBe(false);
   }),
 );
+it.effect('price-list links are an identity-only staff read: no Tax lookup, storefront or write authority', () =>
+  Effect.gen(function* linkPreparation() {
+    const view = {
+      limit: 0,
+      ordersLimit: 0,
+      priceListItems: [
+        {
+          catalogProductId: '00000000-0000-4000-8000-000000000001',
+          catalogVariantId: '00000000-0000-4000-8000-000000000002',
+          skus: ['0007'],
+        },
+      ],
+      totals: [],
+    };
+    const request = yield* Schema.decodeUnknownEffect(RecordsRequestSchema)({ view });
+    const staff = makeTestAccessDecision({
+      answers: { [recordsCarrier.accessDeclaration.key]: { outcome: 'ALLOWED' } },
+      defaultAnswer: { outcome: 'DENIED' },
+    });
+    const prepare = merchandiseRecordsPreparation(scope, request).pipe(
+      Effect.provideService(TaxRateSource, { read: () => Effect.die('Unexpected Tax request for product identities') }),
+    );
+    const prepared = yield* prepare.pipe(Effect.provideService(AccessDecisionGate, staff));
+    expect(prepared.grants).toMatchObject({ catalog: false, readAll: true, writeAll: false });
+    expect(prepared).not.toHaveProperty('tax');
+    const relayed = makeTestAccessDecision({
+      defaultAnswer: { outcome: 'ALLOWED', reasons: ['allow.actor_identity'] },
+    });
+    expect(yield* prepare.pipe(Effect.provideService(AccessDecisionGate, relayed), Effect.flip)).toMatchObject({
+      code: 'merchandise_permission_denied',
+    });
+    expect(Schema.is(RecordsRequestSchema)({ view: { ...request.view, storefront: true } })).toBe(false);
+  }),
+);
 it.effect('a saved cart requires the relayed account but does not refresh Tax until a catalogue is requested', () =>
   Effect.gen(function* cartPreparation() {
     const view = {

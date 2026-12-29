@@ -3,7 +3,7 @@
 // footer: typing and Enter change only the draft. Real clients reach the owner contracts through in-process HTTP.
 // The forms run under the module i18n and router with their real controls and leave protection.
 import { saveLabelsFor } from '@app/admin-ui';
-import { acted, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { acted, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import {
   browserNetwork,
   networkIdle,
@@ -22,7 +22,12 @@ import type { ManageCatalogPayloadSchema } from '../../shared/actions/manage-cat
 import { ManageCatalogActionApi } from '../../shared/apis/manage-catalog-action.ts';
 import type { ManageCatalogActionProblem } from '../../shared/apis/manage-catalog-action.ts';
 import { RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
-import { CatalogCategoryIdSchema, ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import {
+  CatalogCategoryIdSchema,
+  CategoryNodeSchema,
+  ProductIdSchema,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
+import { CategoryEditPanel } from '../../src/routes/[lang]/provoz/produkty/category-admin-panel.tsx';
 import { CategoryDialog, PriceChangeDialog } from '../../src/routes/[lang]/provoz/produkty/product-forms.tsx';
 import { mountInRoute } from '../support/module-ui.ts';
 
@@ -124,6 +129,67 @@ beforeEach(() => {
 });
 
 afterEach(unmountAll);
+
+const translatedCategory = Schema.decodeSync(CategoryNodeSchema)({
+  hasChildren: false,
+  id: category.id,
+  localized: { en: { name: 'Tools', slug: 'tools' }, sk: { name: 'Náradie', slug: 'naradie' } },
+  name: category.trail,
+  parentId: null,
+  position: 1,
+  slug: 'naradi',
+});
+const editCategory = (showTranslations: boolean, onSaved: (next: typeof translatedCategory) => void) =>
+  mount(
+    <CategoryEditPanel
+      category={translatedCategory}
+      onBack={constVoid}
+      onDeleted={constVoid}
+      onSaved={onSaved}
+      parentName={undefined}
+      revision={4}
+      showTranslations={showTranslations}
+      siblings={[]}
+    />,
+  );
+
+it.live('AKROS edits the Czech category without showing or replacing translations', () =>
+  Effect.gen(function* czechCategory() {
+    yield* Layer.build(network);
+    yield* pinTestDocument;
+    const confirmed: (typeof translatedCategory)[] = [];
+    yield* editCategory(false, (next) => {
+      confirmed.push(next);
+    });
+    expect(
+      document.querySelector('#category-name-en, #category-slug-en, #category-name-sk, #category-slug-sk'),
+    ).toBeNull();
+    expect(text()).not.toContain('Název a adresa v angličtině a slovenštině');
+    expect(field('category-slug').value).toBe('naradi');
+    yield* typeInto('category-name', 'Ruční nářadí');
+    yield* click(saveButton());
+    yield* waitUntil(() => confirmed.length === 1);
+    expect(sent()).toEqual([{ _tag: 'UpdateCategory', id: category.id, patch: { name: 'Ruční nářadí' } }]);
+    expect(confirmed[0]?.localized).toEqual(translatedCategory.localized);
+  }),
+);
+
+it.live('other companies can still edit both category translations', () =>
+  Effect.gen(function* multilingualCategory() {
+    yield* Layer.build(network);
+    yield* pinTestDocument;
+    yield* editCategory(true, constVoid);
+    expect(text()).toContain('Název a adresa v angličtině a slovenštině');
+    expect(field('category-name-en').value).toBe('Tools');
+    expect(field('category-slug-en').value).toBe('tools');
+    expect(field('category-name-sk').value).toBe('Náradie');
+    expect(field('category-slug-sk').value).toBe('naradie');
+    yield* typeInto('category-name-en', 'Hand tools');
+    yield* click(saveButton());
+    yield* waitUntil(() => commands.length === 1);
+    expect(sent()[0]).toMatchObject({ patch: { localized: { en: { name: 'Hand tools' }, sk: { name: 'Náradie' } } } });
+  }),
+);
 
 it.live('the category change is sent once, from Uložit only, never on Enter', () =>
   Effect.gen(function* categorySave() {

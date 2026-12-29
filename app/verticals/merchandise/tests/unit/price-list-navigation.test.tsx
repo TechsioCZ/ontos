@@ -18,7 +18,9 @@ import { Effect, Layer, Schema } from 'effect';
 import { HttpRouter, HttpServerResponse } from 'effect/http';
 import { afterEach, expect, it } from 'effect-rstest';
 import { RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
-import ProductDetailRoute from '../../src/routes/[lang]/provoz/produkty/[id]/page.tsx';
+import ProductDetailRoute, {
+  ProductDetailPageRouteParams,
+} from '../../src/routes/[lang]/provoz/produkty/[id]/page.tsx';
 import { productDetailData } from '../../src/routes/[lang]/provoz/produkty/products-api.ts';
 import { mountInRoute } from '../support/module-ui.ts';
 
@@ -101,6 +103,48 @@ const network = browserNetwork(
 );
 
 afterEach(unmountAll);
+
+const routeParams = Schema.decodeSync(ProductDetailPageRouteParams)({ id: 'gone' });
+const missingProduct = (search: string) =>
+  Effect.gen(function* openMissing() {
+    yield* Layer.build(network);
+    yield* pinTestDocument;
+    productDetailData.invalidate();
+    const { router } = yield* mountInRoute(<ProductDetailRoute context={context} routeParams={routeParams} />, {
+      path: 'katalog/produkty/$id',
+      url: `/cs/katalog/produkty/gone?${search}`,
+    });
+    yield* waitUntil(() => text().includes('Produkt nebyl nalezen'));
+    return router;
+  });
+
+it.live('returns from a missing product to the same Czech list, carrying only its filters and page', () =>
+  Effect.gen(function* returnToList() {
+    const list = '00000000-0000-4000-8000-000000000011';
+    const filters = '?q=0011&itemsPage=3&itemsSort=lowest&returnUrl=https://invalid.example&create=1';
+    const router = yield* missingProduct(`priceListId=${list}&priceListSearch=${encodeURIComponent(filters)}`);
+    expect(buttons('Zpět na produkty')).toHaveLength(0);
+    yield* acted(() => buttons('Zpět na ceník')[0]?.click());
+    yield* waitUntil(() => router.state.location.pathname === `/cs/cenotvorba/ceniky/${list}`);
+    expect(Object.fromEntries(new URLSearchParams(router.state.location.searchStr))).toEqual({
+      itemsPage: '3',
+      itemsSort: 'lowest',
+      q: '0011',
+    });
+  }),
+);
+
+it.live('rejects arbitrary return paths and keeps the ordinary product directory destination', () =>
+  Effect.gen(function* returnToDirectory() {
+    const router = yield* missingProduct(
+      'priceListId=..%2Fother&returnUrl=https://invalid.example&products=%3Fq%3D0011',
+    );
+    expect(buttons('Zpět na ceník')).toHaveLength(0);
+    yield* acted(() => buttons('Zpět na produkty')[0]?.click());
+    yield* waitUntil(() => router.state.location.pathname === '/cs/katalog/produkty');
+    expect(router.state.location.searchStr).toBe('?q=0011');
+  }),
+);
 
 it.live('lets read-only staff open Ceníky from an imported product and respects price-list denial', () =>
   Effect.gen(function* navigate() {

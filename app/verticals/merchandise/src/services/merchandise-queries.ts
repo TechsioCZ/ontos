@@ -1,13 +1,30 @@
 // Bounded reads over the normalized merchandise tables. Every list is paged and filtered in PostgreSQL; the
 // largest unit a read ever materializes is one page of products (with variants only for detail reads).
-import { and, asc, desc, eq, gte, inArray, like, lt, mapColumnsInSQLToAlias, ne, or, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count as countRows,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  like,
+  lt,
+  mapColumnsInSQLToAlias,
+  min,
+  ne,
+  notExists,
+  or,
+  sql,
+} from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { flow } from 'effect/Function';
 import { MAX_STOREFRONT_CART_LINES } from '@app/merchandise-storefront-contracts/order-quantity';
-import { MOVEMENT_PAGE_LIMIT, StoredOrderSchema } from '../../shared/apis/records.ts';
+import { MOVEMENT_PAGE_LIMIT, PriceListTargetSchema, StoredOrderSchema } from '../../shared/apis/records.ts';
 import { notificationPayment, staffOrderOf } from './comgate-attempts.ts';
 import type {
   CategoryTrail,
@@ -66,6 +83,7 @@ import {
   EMPTY_CATALOG_HEAD,
   hydrateProducts,
   MerchandiseStoreFailure,
+  skuKeyOf,
   storedDocumentUndecodable,
   query,
   whereScope,
@@ -563,6 +581,108 @@ const archivedFilter = (view: RecordsView, storefront: boolean): SQL | undefined
   }
   return view.productId === undefined ? eq(products.archived, false) : undefined;
 };
+
+/** Use the company SKU indexes, then require the saved Catalog identity. A grouped shop product can
+ * span Catalog parents, so only a standalone product must also match the Catalog parent. The JSON
+ * references and the indexed lower(trim(sku)) expression have no Drizzle column equivalents. */
+export const priceListTargets = Effect.fn('MerchandiseQueries.priceListTargets')(function* targets(
+  db: MerchandiseDb,
+  scope: StoreScope,
+  items: NonNullable<RecordsView['priceListItems']>,
+) {
+  if (items.length === 0) {
+    return [];
+  }
+  const staffProduct = and(
+    whereScope(products, scope),
+    eq(products.archived, false),
+    sql`${products.document}->>'importedVia' = 'symmy'`,
+    isNotNull(sql`${products.document}->>'catalogProductId'`),
+  );
+  const standalone = sql<string>`${products.document}->>'catalogVariantId'`;
+  const grouped = sql<string>`${productVariants.document}->>'catalogVariantId'`;
+  // The product document can retain the first leaf's reference. Once there are rows only a leaf can win.
+  const leaves = db
+    .select({ id: productVariants.productId })
+    .from(productVariants)
+    .where(and(whereScope(productVariants, scope), eq(productVariants.productId, outerProductId)));
+  const singles = db
+    .select({
+      catalogVariantId: standalone.as('catalog_variant_id'),
+      productId: products.id,
+      variantId: sql<string | null>`null::text`.as('variant_id'),
+    })
+    .from(products)
+    .where(
+      and(
+        staffProduct,
+        notExists(leaves),
+        or(
+          ...items.map(({ catalogProductId, catalogVariantId, skus }) =>
+            and(
+              inArray(products.skuKey, skus.map(skuKeyOf)),
+              eq(sql`${products.document}->>'catalogProductId'`, catalogProductId),
+              eq(standalone, catalogVariantId),
+            ),
+          ),
+        ),
+      ),
+    );
+  // The product editor selects by local id, not position. A duplicate id cannot name one row.
+  const sibling = alias(productVariants, 'sibling');
+  const duplicate = db
+    .select({ position: sibling.position })
+    .from(sibling)
+    .where(
+      and(
+        whereScope(sibling, scope),
+        eq(sibling.productId, productVariants.productId),
+        eq(sibling.variantId, productVariants.variantId),
+        ne(sibling.position, productVariants.position),
+      ),
+    );
+  const variants = db
+    .select({
+      catalogVariantId: grouped.as('catalog_variant_id'),
+      productId: products.id,
+      variantId: productVariants.variantId,
+    })
+    .from(productVariants)
+    .innerJoin(products, and(staffProduct, eq(products.id, productVariants.productId)))
+    .where(
+      and(
+        whereScope(productVariants, scope),
+        isNotNull(productVariants.variantId),
+        eq(productVariants.active, true),
+        notExists(duplicate),
+        or(
+          ...items.map(({ catalogVariantId, skus }) =>
+            and(inArray(sql`lower(trim(${productVariants.sku}))`, skus.map(skuKeyOf)), eq(grouped, catalogVariantId)),
+          ),
+        ),
+      ),
+    );
+  // Count across both kinds before emitting an address. Never pick the first of several links.
+  const matches = singles.unionAll(variants).as('matches');
+  const rows = yield* query(
+    db
+      .select({
+        catalogVariantId: matches.catalogVariantId,
+        productId: min(matches.productId),
+        variantId: min(matches.variantId),
+      })
+      .from(matches)
+      .groupBy(matches.catalogVariantId)
+      .having(eq(countRows(), 1)),
+  );
+  return yield* query(
+    Schema.decodeUnknownEffect(Schema.Array(PriceListTargetSchema))(
+      rows.map(({ catalogVariantId, productId, variantId }) =>
+        variantId === null ? { catalogVariantId, productId } : { catalogVariantId, productId, variantId },
+      ),
+    ),
+  );
+});
 
 const staffProductFilters = (view: RecordsView, storefront: boolean, scope: StoreScope): (SQL | undefined)[] => [
   archivedFilter(view, storefront),

@@ -607,6 +607,9 @@
           "all": "Všechny stavy",
           "search": "Název nebo kód ceníku",
           "back": "Zpět na ceníky",
+          "backToDetail": "Zpět na ceník",
+          "linksDenied": "K detailům produktů nemáte přístup.",
+          "linksUnavailable": "Odkazy na produkty se nepodařilo načíst. Obnovte ceníky.",
           "noEntries": "V tomto ceníku nejsou žádné aktuální ceny.",
           "productMissing": "Položka není v katalogu dostupná",
           "noResults": "Filtrům neodpovídá žádný ceník."
@@ -855,6 +858,7 @@
       "archiveReason": "Důvod archivace",
       "publicationAvailability": "Zveřejnění a dostupnost",
       "productSlug": "Adresa produktu v e-shopu (slug)",
+      "catalogTranslationHint": "Název a adresa v angličtině a slovenštině, pokud je ERP nebo vy znáte. Bez názvu e-shop v daném jazyce ukáže český název. Prázdnou adresu odvodíme z názvu.",
       "nameEnglish": "Název (angličtina)",
       "slugEnglish": "Adresa v e-shopu (angličtina)",
       "nameSlovak": "Název (slovenština)",

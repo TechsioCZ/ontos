@@ -31,7 +31,7 @@ const categories = Array.from({ length: 52 }, (_, index) => ({
 }));
 const bases = { merchandise: '/merchandise-api' } as const;
 const endpoint = RecordsApi.groups.records.endpoints.execute.prefix(bases.merchandise);
-const fixture = (canManageCatalog: boolean) => {
+const fixture = (canManageCatalog: boolean, showCatalogTranslations = true) => {
   const requests: (typeof RecordsRequestSchema.Type)['view'][] = [];
   const network = browserNetwork(
     shellGatewayIssuer(bases).application,
@@ -50,6 +50,7 @@ const fixture = (canManageCatalog: boolean) => {
           orders: [],
           products: [],
           revision: 3,
+          showCatalogTranslations,
         });
       }),
     ),
@@ -119,16 +120,20 @@ it.live('cannot grant editor access via a creation link, even when warehouse wri
   });
 });
 
-it.live('opens the actual category editor for a catalog manager on a direct link without any command', () => {
-  const { network, requests } = fixture(true);
-  return Effect.gen(function* edit() {
-    yield* Layer.build(network);
-    yield* pinTestDocument;
-    yield* mountInRoute(<RecordsPage context={context} routeParams={{ id: 'tree-2', view }} />, {
-      url: `${path}/tree-2`,
+it.live.each([false, true])(
+  'a direct link takes the translation fields from the company, not the URL (translations: %s)',
+  (showTranslations) => {
+    const { network, requests } = fixture(true, showTranslations);
+    return Effect.gen(function* edit() {
+      yield* Layer.build(network);
+      yield* pinTestDocument;
+      yield* mountInRoute(<RecordsPage context={context} routeParams={{ id: 'tree-2', view }} />, {
+        url: `${path}/tree-2?showCatalogTranslations=${!showTranslations}`,
+      });
+      yield* waitUntil(() => document.querySelector<HTMLInputElement>('#category-name')?.value === 'Šrouby 2');
+      expect(document.querySelector<HTMLTextAreaElement>('#category-description')?.value).toBe('Detail Šrouby 2');
+      expect(document.querySelector('#category-name-en') !== null).toBe(showTranslations);
+      expect(requests).toHaveLength(1);
     });
-    yield* waitUntil(() => document.querySelector<HTMLInputElement>('#category-name')?.value === 'Šrouby 2');
-    expect(document.querySelector<HTMLTextAreaElement>('#category-description')?.value).toBe('Detail Šrouby 2');
-    expect(requests).toHaveLength(1);
-  });
-});
+  },
+);

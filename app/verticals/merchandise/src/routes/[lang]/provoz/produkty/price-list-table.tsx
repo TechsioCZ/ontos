@@ -9,7 +9,7 @@ import { Predicate, Schema } from 'effect';
 import { useProductLabel } from './product-form-labels.ts';
 import type { ListPrice, PriceComparison, PriceList, PriceListVariant, PriceEntry } from './price-list-reads.ts';
 import type { CatalogUrl } from './catalog-url.ts';
-import { catalogHref } from './catalog-url.ts';
+import { catalogHref, priceListEntryHref } from './catalog-url.ts';
 import { CatalogLink, CatalogTable } from './catalog-table.tsx';
 import type { ProductsPage } from './products-table.tsx';
 
@@ -199,6 +199,8 @@ export const PriceListTable = ({
   const money = formatter(language, comparison?.scope.currencyCode);
   const href = (list: PriceList) =>
     catalogHref(`${url.directory('priceLists')}/${encodeURIComponent(list.id)}`, url.query, {
+      priceListId: null,
+      priceListSearch: null,
       productId,
       productRevision: null,
       products: null,
@@ -246,10 +248,10 @@ export const PriceListTable = ({
   );
 };
 
-const entryColumns = (k: ProductLabel, language: string, currency: string) => {
+const entryColumns = (k: ProductLabel, language: string, currency: string, url: CatalogUrl, listId: string) => {
   const money = formatter(language, currency);
   const date = dateLabel(language);
-  const label = (row: PriceEntry) => row.name ?? k('priceLists.productMissing');
+  const label = (row: PriceEntry) => row.name ?? row.sku ?? k('priceLists.productMissing');
   const columns: ColumnDef<PriceEntry>[] = [
     {
       accessorKey: 'sku',
@@ -259,7 +261,14 @@ const entryColumns = (k: ProductLabel, language: string, currency: string) => {
     },
     {
       accessorKey: 'name',
-      cell: ({ row }) => label(row.original),
+      cell: ({ row: { original: entry } }) =>
+        entry.target === undefined ? (
+          label(entry)
+        ) : (
+          <CatalogLink go={url.go} href={priceListEntryHref(url, listId, entry.target)}>
+            {label(entry)}
+          </CatalogLink>
+        ),
       header: k('columns.name'),
       meta: { type: 'string' },
     },
@@ -282,19 +291,21 @@ const entryColumns = (k: ProductLabel, language: string, currency: string) => {
 export const PriceEntries = ({
   count,
   currency,
+  listId,
   page,
   rows,
   url,
 }: {
   readonly count: number;
   readonly currency: string;
+  readonly listId: string;
   readonly page: ProductsPage;
   readonly rows: readonly PriceEntry[];
   readonly url: CatalogUrl;
 }) => {
   const k = useProductLabel();
   const { language } = useModernI18n();
-  const { columns, label } = entryColumns(k, language, currency);
+  const { columns, label } = entryColumns(k, language, currency, url, listId);
   return (
     <CatalogTable
       columns={columns}

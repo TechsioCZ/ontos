@@ -14,7 +14,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { DateTime, Deferred, Effect, Layer, Option, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Layer, Option, Predicate, Schema } from 'effect';
 import { constVoid } from 'effect/Function';
 import { act } from 'react';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
@@ -30,6 +30,11 @@ import {
 import type { ChangeProductImagesActionProblem } from '../../shared/apis/change-product-images-action.ts';
 import { ManageCatalogActionApi, ManageCatalogPayloadSchema } from '../../shared/apis/manage-catalog-action.ts';
 import { ProductRecordSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import {
+  editableSlugsOf,
+  eshopCommandsOf,
+  eshopDraftOf,
+} from '../../src/routes/[lang]/provoz/produkty/product-eshop-draft.ts';
 import { EshopPanel } from '../../src/routes/[lang]/provoz/produkty/product-eshop-panel.tsx';
 import type { StageImage } from '../../src/routes/[lang]/provoz/produkty/product-image-gallery.tsx';
 import { moduleText, mountInRoute } from '../support/module-ui.ts';
@@ -158,10 +163,12 @@ const settingsSaves = () =>
 const mountWith = ({
   canWrite,
   shown = product,
+  showTranslations = true,
   stageImage = stage,
 }: {
   readonly canWrite: boolean;
   readonly shown?: typeof product;
+  readonly showTranslations?: boolean;
   readonly stageImage?: StageImage;
 }) =>
   mountInRoute(
@@ -175,6 +182,7 @@ const mountWith = ({
       prepare={() => Effect.succeed(upload)}
       product={shown}
       revision={7}
+      showTranslations={showTranslations}
       stage={stageImage}
     />,
   );
@@ -338,6 +346,47 @@ it.live(
     }),
 );
 
+it('cannot send a hidden translation from a restored draft or block the Czech edit on its invalid slug', () => {
+  const confirmed = eshopDraftOf(product);
+  const restored = { ...confirmed, nameEn: 'Coffee', slugEn: 'unfinished slug' };
+  expect(eshopCommandsOf(product.id, restored, confirmed, false)).toEqual([]);
+  const changed = { ...restored, slug: 'kava' };
+  expect(editableSlugsOf(changed, false)).toEqual(['kava']);
+  const commands = eshopCommandsOf(product.id, changed, confirmed, false);
+  expect(commands).toHaveLength(1);
+  expect(commands).toEqual([
+    { _tag: 'UpdateProduct', id: product.id, patch: { published: true, slug: 'kava', stockTracked: true } },
+  ]);
+  expect(eshopCommandsOf(product.id, { ...changed, slugEn: 'coffee' }, confirmed, true)[0]).toMatchObject({
+    patch: { localized: { en: { name: 'Coffee', slug: 'coffee' } } },
+  });
+});
+
+it.live('AKROS edits the Czech product address without showing or replacing translations', () =>
+  Effect.gen(function* czechProduct() {
+    yield* Layer.build(network);
+    yield* pinTestDocument;
+    yield* mountWith({
+      canWrite: true,
+      shown: {
+        ...product,
+        localized: { en: { name: 'Ethiopia', slug: 'ethiopia' }, sk: { name: 'Etiópia', slug: 'etiopia' } },
+        sourceLocales: ['en'],
+      },
+      showTranslations: false,
+    });
+    expect(document.querySelector('#eshop-name-en, #eshop-slug-en, #eshop-name-sk, #eshop-slug-sk')).toBeNull();
+    expect(text()).not.toContain('Název a adresa v angličtině a slovenštině');
+    yield* typeInto('eshop-slug', 'etiopie-250');
+    yield* click(button(labels.save));
+    yield* waitUntil(() => committed.length === 1);
+    expect(settingsRequests).toHaveLength(1);
+    expect(Predicate.isTagged(settingsRequests[0]?.command, 'UpdateProduct')).toBe(true);
+    expect(settingsRequests[0]?.command).toMatchObject({ id: product.id, patch: { slug: 'etiopie-250' } });
+    expect(settingsRequests[0]?.command).not.toHaveProperty('patch.localized');
+  }),
+);
+
 it.live('a name the ERP owns is read-only with one line why; the languages it does not send stay editable', () =>
   Effect.gen(function* sourceOwnedNames() {
     yield* Layer.build(network);
@@ -351,6 +400,7 @@ it.live('a name the ERP owns is read-only with one line why; the languages it do
         sourceLocales: ['en'],
       },
     });
+    expect(text()).toContain('Název a adresa v angličtině a slovenštině');
     expect([field('eshop-name-en').disabled, field('eshop-slug-en').disabled]).toEqual([true, true]);
     expect([field('eshop-name-sk').disabled, field('eshop-slug-sk').disabled]).toEqual([false, false]);
   }),

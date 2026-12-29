@@ -26,6 +26,7 @@ interface Tree {
   readonly canEdit: boolean;
   readonly categories: readonly CategoryNode[];
   readonly revision: number;
+  readonly showTranslations: boolean;
 }
 const useCategoryPage = (id: string | undefined) => {
   const [attempt, setAttempt] = useState(0);
@@ -48,6 +49,7 @@ const useCategoryPage = (id: string | undefined) => {
                 canEdit: response.canManageCatalog ?? response.canWrite,
                 categories: response.categories ?? [],
                 revision: response.revision,
+                showTranslations: response.showCatalogTranslations === true,
               },
             }),
         }),
@@ -269,6 +271,7 @@ const CategoryPanels = ({
             }}
             parentName={tree.categories.find((row) => row.id === parent)?.name}
             revision={tree.revision}
+            showTranslations={tree.showTranslations}
             siblings={tree.categories
               .filter((row) => row.id !== category.id && Option.getOrNull(row.parentId) === parent)
               .toSorted(byStorefrontOrder)}
