@@ -15,13 +15,15 @@ import {
 const app = createRequire(new URL("../../../app/package.json", import.meta.url));
 const { PgDialect } = app("drizzle-orm/pg-core");
 const { sql } = app("drizzle-orm");
-const offline = { env: { PATH: process.env.PATH, LC_ALL: "C" }, encoding: "utf8" };
+/** @satisfies {import("node:child_process").ExecFileSyncOptionsWithStringEncoding} */
+const offline = { env: { PATH: process.env["PATH"], LC_ALL: "C" }, encoding: "utf8" };
 for (const tool of ["postgres", "initdb"]) {
   const version = execFileSync(tool, ["--version"], offline);
   if (!version.includes("PostgreSQL) 18.")) throw new Error(`Expected PostgreSQL 18: ${version}`);
 }
 
 // Expected decisions are specified by accepted input classes, not the implementation's RegExp.
+/** @type {[string | undefined, boolean][]} */
 const references = [
   [undefined, false],
   ["", false],
@@ -32,6 +34,7 @@ const references = [
   ["0", true],
   ["CG9.a_~-".repeat(8), true],
 ];
+/** @type {{ document: { payment?: Parameters<typeof paymentAllowsErpExport>[0] }, expected: boolean }[]} */
 const cases = [{ document: {}, expected: true }];
 for (const method of StorefrontPaymentMethodSchema.literals) {
   for (const status of [undefined, ...OrderPaymentStatusSchema.literals]) {
@@ -39,9 +42,9 @@ for (const method of StorefrontPaymentMethodSchema.literals) {
       for (const [providerRef, valid] of references) {
         const payment = {
           method,
-          status,
-          provider,
-          providerRef,
+          ...(status === undefined ? {} : { status }),
+          ...(provider === undefined ? {} : { provider }),
+          ...(providerRef === undefined ? {} : { providerRef }),
           label: "Synthetic",
           priceMinor: 0,
         };
