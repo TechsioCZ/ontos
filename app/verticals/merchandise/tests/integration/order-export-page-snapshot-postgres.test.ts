@@ -385,7 +385,7 @@ it.live('a verified notification reads only its registered transaction on the sa
   );
 });
 
-it.live('an unconfirmed gateway order is absent from every export page, count, detail and ERP wait list', () => {
+it.live('unconfirmed gateway payments and freight stay visible to staff but out of ERP exports and wait lists', () => {
   const card = { label: 'Kartou', method: 'ONLINE_GATEWAY', priceMinor: 0, provider: 'COMGATE', providerRef: 'CG-42' };
   const paid = { ...card, status: 'PAID', updatedAt: '2026-10-19T09:00:00.000Z' };
   const payments = [
@@ -445,7 +445,9 @@ it.live('an unconfirmed gateway order is absent from every export page, count, d
         ids: ['transfer', 'card-6'],
         total: 2,
       });
-      expect((yield* orderPage(db, scope, view())).total).toBe(9);
+      const staff = summary(yield* orderPage(db, scope, view()));
+      expect(staff.total).toBe(state.orders.length);
+      expect(staff.ids.toSorted()).toEqual(state.orders.map(({ id }) => id).toSorted());
     }),
   );
 });
