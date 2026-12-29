@@ -433,6 +433,25 @@ const expectUnchangedOrganization = (
   ]);
 };
 
+// A running host may already be matching the admission. Take the message's FK lock before touching the delivery,
+// in the same order as the outbox matcher, even when the Symmy worker has not started yet.
+const seedPriorDelivery = Effect.fn('SymmyCustomerImport.seedPriorDelivery')(function* seedPriorDelivery(
+  admin: PgClient.PgClient,
+  jobId: string,
+  status: 'pending' | 'dead',
+) {
+  const attempts = status === 'pending' ? 17 : 60;
+  const seeded = yield* admin`insert into core.outbox_deliveries
+      (outbox_message_id, worker_key, consumer_module_key, status, attempts_count)
+    select m.outbox_message_id, ${workerKey}, 'integration.symmy', ${status}, ${attempts} from core.outbox_messages m
+    where m.topic='integration.symmy.job-admitted.v1' and m.payload_json->>'jobId'=${jobId}
+    for key share of m
+    on conflict (outbox_message_id, worker_key) do update set status=excluded.status, attempts_count=excluded.attempts_count,
+      claimed_by=null, claimed_at=null, claim_expires_at=null
+    returning outbox_delivery_id`;
+  expect(seeded).toHaveLength(1);
+});
+
 /**
  * What the release of 93a8c77fa3 left of a job on STABLE: the refused step recorded unavailable (never sent) and the
  * delivery pending after 17 attempts, due now.
@@ -448,14 +467,7 @@ const seedStuckJob = Effect.fn('SymmyCustomerImport.seedStuckJob')(function* see
     where job_id=${jobId} and effect#>>'{ref,operation,entrypointKey}'=${refusedStep} and state='planned'
     returning effect_id`;
   expect(marked.length).toBeGreaterThan(0);
-  const pending = yield* admin`insert into core.outbox_deliveries
-      (outbox_message_id, worker_key, consumer_module_key, status, attempts_count)
-    select m.outbox_message_id, ${workerKey}, 'integration.symmy', 'pending', 17 from core.outbox_messages m
-    where m.topic='integration.symmy.job-admitted.v1' and m.payload_json->>'jobId'=${jobId}
-    on conflict (outbox_message_id, worker_key) do update set status='pending', attempts_count=17,
-      claimed_by=null, claimed_at=null, claim_expires_at=null
-    returning outbox_delivery_id`;
-  expect(pending).toHaveLength(1);
+  yield* seedPriorDelivery(admin, jobId, 'pending');
 });
 
 /** The stuck job's delivery, 17 attempts spent by the old release, completed on the 18th: its very next attempt. */
@@ -665,15 +677,7 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
   } as const;
   const deadJobId = history === 'stable' ? yield* submit(deadCustomer, 'AKROS-E2E-stable-dead') : undefined;
   if (deadJobId !== undefined) {
-    // The worker has not run yet, so no delivery exists: record the one an earlier release's worker left dead.
-    const killed = yield* admin`insert into core.outbox_deliveries
-        (outbox_message_id, worker_key, consumer_module_key, status, attempts_count)
-      select m.outbox_message_id, ${workerKey}, 'integration.symmy', 'dead', 60 from core.outbox_messages m
-      where m.topic='integration.symmy.job-admitted.v1' and m.payload_json->>'jobId'=${deadJobId}
-      on conflict (outbox_message_id, worker_key) do update set status='dead', attempts_count=60,
-        claimed_by=null, claimed_at=null, claim_expires_at=null
-      returning outbox_delivery_id`;
-    expect(killed).toHaveLength(1);
+    yield* seedPriorDelivery(admin, deadJobId, 'dead');
     const settlement = yield* Effect.gen(function* settleAsAdmin() {
       const adminDatabase = yield* Layer.build(ApplicationCompositionAuthorityAdminDatabaseLive);
       return yield* settleDeadSymmyJobs().pipe(Effect.provideContext(adminDatabase));
