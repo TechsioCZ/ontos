@@ -25,7 +25,7 @@ case "$*" in
   'run --pull=never --detach --name ontos-ci-db-'*" $db"|'run --pull=never --detach --name ontos-ci-spicedb-'*" $MOCK_SPICE serve "*)
     echo "$5" >>"$RUNNER_TEMP/started" ;;
   exec*fsync*) echo on:on:on ;;
-  exec*system_identifier*) echo "$2" ;;
+  exec*PGDATA*) echo "${shared_data:-${2##*-}:7}" ;;
   exec*) echo fixture ;;
   *) echo "unexpected docker operation: $1" >&2; exit 1 ;;
 esac
@@ -39,6 +39,10 @@ if wrong="$MOCK_SPICE" bash "$restore"; then exit 1; fi
 [[ ! -e "$scratch/started" ]]
 bash "$restore"
 [[ "$(sort "$scratch/started")" == "$(printf '%s\n' ontos-ci-db-{1,2})" ]]
+# Two workers on one data directory are one cluster behind two ports.
+if shared_data=1:7 bash "$restore"; then exit 1; fi
+rm "$scratch/started"
+bash "$restore"
 if wrong="$db" bash scripts/ci/start-integration-workers.sh spicedb; then exit 1; fi
 bash scripts/ci/start-integration-workers.sh spicedb
 [[ "$(sort "$scratch/started")" == "$(printf '%s\n' ontos-ci-{db,spicedb}-{1,2})" ]]
