@@ -423,9 +423,10 @@ const composePromotion = Effect.fn('PricingPromotionApplication.compose')(functi
       const netBefore = grossMode
         ? (pricingNet.get(occurrenceId)?.amount ?? '0')
         : (basisByOccurrence.get(occurrenceId) ?? '0');
+      const benefit = ownedBenefit.get(occurrenceId) ?? '0';
       const total = grossMode
         ? (conversion?.lines.find((entry) => entry.occurrenceId === occurrenceId)?.netBenefit ?? '0')
-        : (ownedBenefit.get(occurrenceId) ?? '0');
+        : benefit;
       const netAfter = yield* subtractPricingExactDecimals(netBefore, total).pipe(
         Effect.mapError((cause) =>
           unverifiablePricingPromotion('Promotion allocations exceed the exact decimal profile', cause),
@@ -444,7 +445,9 @@ const composePromotion = Effect.fn('PricingPromotionApplication.compose')(functi
         ),
         recipientKind: 'MERCHANDISE' as const,
       };
-      if (comparePricingExactDecimals(total, '0') === 0) {
+      // A positive GROSS allocation can round to zero NET. Keep its explicit zero reduction and the owner's
+      // evidence, without adding allocations to lines that received no benefit.
+      if (comparePricingExactDecimals(benefit, '0') === 0) {
         return line;
       }
       const promotionAllocation = {
