@@ -381,6 +381,25 @@ describe("Pricing composes a GROSS Voucher result as its NET effect, from TAX's 
     }),
   );
 
+  it.effect('keeps an allocated GROSS benefit below half a cent without inventing a NET reduction', () =>
+    Effect.gen(function* subcent() {
+      const composed = yield* selectedGross(grossCart('0.00484', '0'));
+      const { grossConversion, promotion } = appliedGross(composed);
+      expect(grossConversion.lines.map(({ grossBenefit, netBenefit }) => [grossBenefit, netBenefit])).toEqual([
+        ['0.00484', '0'],
+        ['0', '0'],
+      ]);
+      expect(promotion.contribution).toEqual(money('0'));
+      expect(promotion.allocations).toMatchObject([{ amount: money('0'), occurrenceId: 'line-a' }]);
+      expect(composed.lines.map(({ rawPreTaxValue }) => rawPreTaxValue.amount)).toEqual(['100', '50']);
+      expect(composed.lines[1]).not.toHaveProperty('promotionAllocation');
+      // Half a NET cent on the same line rounds up, once, at the CZK publication boundary.
+      const half = yield* selectedGross(grossCart('0.00605', '0'));
+      expect(half.promotion).toMatchObject({ contribution: money('-0.01') });
+      expect(half.lines.map(({ rawPreTaxValue }) => rawPreTaxValue.amount)).toEqual(['99.99', '50']);
+    }),
+  );
+
   it.effect('a benefit of the whole GROSS line leaves a NET price of zero and never a negative one', () =>
     Effect.gen(function* whole() {
       const composed = yield* selectedGross(grossCart('121', '60.5'));

@@ -92,8 +92,7 @@ describe('the hosted Guest voucher proof', () => {
   it('fails a read that retained the choice but omitted or declined the benefit, even if its net still looks right', () => {
     const cart = read('12.1', 'GROSS');
     if (cart.state !== 'OPEN_CART' || cart.amounts === undefined) {
-      expect.fail('the public contract must expose an open Cart with amounts');
-      return;
+      throw new Error('The public contract must expose an open Cart with amounts');
     }
     const { voucher: _voucher, ...without } = cart.amounts;
     expect(voucherReadMismatch('reload', { ...cart, amounts: without })).toEqual(['basis', 'discount']);
