@@ -252,11 +252,12 @@ export const cs = {
   auth: {
     accountUnavailable: "Účet je dočasně nedostupný.",
     alreadyRegistered: "Již jste registrováni?",
+    b2bLabel: "Registruji se jako firma (B2B)",
     backToLogin: "Zpět na přihlášení",
     benefits: {
       discounts: {
-        text: "Speciální partnerské ceny pro stálé odběratele a stavební firmy.",
-        title: "Individuální slevové akce",
+        text: "Při registraci na firmu uložíme název firmy, IČO a volitelně DIČ.",
+        title: "Firemní nákup (B2B)",
       },
       faster: {
         text: "Uložené fakturační a dodací adresy pro bleskové dokončení objednávek.",
@@ -271,11 +272,15 @@ export const cs = {
         title: "Seznam přání",
       },
     },
-    benefitsTitle: "Velkoobchodní výhody",
+    benefitsTitle: "Výhody zákaznického účtu",
+    companyName: "Název firmy",
+    companyRequired: "Vyplňte název firmy.",
     consent: "Souhlasím s obchodními podmínkami a zásadami zpracování osobních údajů",
     create: "Vytvořit účet",
     createAccountLink: "Vytvořte si ho zde",
     creating: "Vytvářím účet…",
+    dic: "DIČ (nepovinné)",
+    dicInvalid: "DIČ musí mít tvar CZ a 8 až 10 číslic.",
     email: "E-mailová adresa",
     enrollment: {
       admitted: "Účet je připraven.",
@@ -300,6 +305,9 @@ export const cs = {
     },
     firstName: "Jméno",
     forgotPassword: "Zapomněli jste heslo?",
+    ico: "IČO",
+    icoInvalid: "IČO musí mít 8 číslic.",
+    icoRequired: "Vyplňte IČO.",
     lastName: "Příjmení",
     loggingIn: "Přihlašuji…",
     logIn: "Přihlásit se",
@@ -334,7 +342,7 @@ export const cs = {
     registrationFailed: "Registrace se nepodařila.",
     registrationHeading: "Registrace nového zákazníka",
     registrationIntro:
-      "Vytvořte si profesionální účet a získejte okamžitý přístup k velkoobchodním výhodám.",
+      "Vytvořte si zákaznický účet. Pokud nakupujete na firmu, zaškrtněte B2B registraci a doplňte název firmy a IČO.",
     registrationNotAccepted: "Registrace nebyla přijata.",
     registrationTitle: "Registrace",
     rememberMe: "Zapamatovat si mě",

@@ -85,6 +85,84 @@ export const inquiryTaskTitle = (inquiry: InquirySubmission): string => {
 const within = (value: string, min: number, max: number) =>
   value.length >= min && value.length <= max;
 
+export interface B2bRegistrationLead {
+  companyName: string;
+  contactName: string;
+  dic?: string;
+  email: string;
+  ico: string;
+  phone?: string;
+  requestId: string;
+}
+
+const clipped = (value: string, max: number) => {
+  const trimmed = value.trim();
+  return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max - 1).trimEnd()}…`;
+};
+
+/**
+ * Work Tasks lead filed by a B2B registration: the storefront's registration data as one staff task. Values that
+ * exceed the task owner's text limits are clipped for the task; the registration keeps the full values.
+ */
+export const b2bRegistrationActionPayload = (
+  lead: B2bRegistrationLead,
+): InquiryActionPayload | null => {
+  const company = lead.companyName.trim();
+  const contact = lead.contactName.trim();
+  const email = lead.email.trim();
+  const ico = lead.ico.trim();
+  const name = clipped(contact, 120);
+  if (
+    company === "" ||
+    contact === "" ||
+    name === "" ||
+    ico === "" ||
+    !uuid.test(lead.requestId) ||
+    email.length > 254 ||
+    !/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u.test(email)
+  ) {
+    return null;
+  }
+  const dic = lead.dic?.trim() ?? "";
+  const phone = lead.phone?.trim() ?? "";
+  const details = [
+    `Firma: ${company}`,
+    `IČO: ${ico}`,
+    `DIČ: ${dic === "" ? "neuvedeno" : dic}`,
+    `Kontaktní osoba: ${contact}`,
+    `E-mail: ${email}`,
+    `Telefon: ${phone === "" ? "neuvedeno" : phone}`,
+  ].join("\n");
+  const title = clipped(`Žádost o B2B účet: ${company}`, 200);
+  const subject = clipped(`B2B registrace: ${company}`, 160);
+  const description = [
+    "B2B registrace z webu AKROS – ověřte firmu a přidělte B2B přístup.",
+    "",
+    details,
+  ].join("\n");
+  if (
+    !within(title, 1, 200) ||
+    !within(subject, 1, 160) ||
+    !within(name, 1, 120) ||
+    !within(details, 1, 1500) ||
+    !within(description, 1, 2000)
+  ) {
+    return null;
+  }
+  return {
+    description,
+    storefrontInquiry: {
+      email,
+      kind: "CONTACT",
+      message: details,
+      name,
+      requestId: lead.requestId,
+      subject,
+    },
+    title,
+  };
+};
+
 /**
  * The complete action payload, or null when a text would exceed the owner's limit (title 200, description 2000,
  * product labels 300). Nothing is clipped: the customer is asked to shorten the input instead.

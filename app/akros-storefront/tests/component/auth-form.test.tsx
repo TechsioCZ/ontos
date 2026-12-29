@@ -100,18 +100,31 @@ const login = () => {
   submit("login-password");
 };
 // The UI-kit checkbox toggles on a real pointer or keyboard activation, not on a bare synthetic click.
-const register = async (confirmation: string = credentialFixture) => {
+const checkboxNamed = (name: string) => {
+  const element = screen
+    .getAllByRole("checkbox")
+    .find((candidate) => candidate.getAttribute("name") === name);
+  if (!element) {
+    throw new Error(`Missing checkbox ${name}`);
+  }
+  return element;
+};
+const fillRegistration = (overrides: Record<string, string> = {}) => {
   for (const [id, value] of Object.entries({
     "register-email": "real@example.test",
     "register-first-name": "Real",
     "register-last-name": "Customer",
     "register-password": credentialFixture,
-    "register-password-confirm": confirmation,
+    "register-password-confirm": credentialFixture,
     "register-phone": "+420777123456",
+    ...overrides,
   })) {
     fill(id, value);
   }
-  await userEvent.click(screen.getByRole("checkbox"));
+};
+const register = async (confirmation: string = credentialFixture) => {
+  fillRegistration({ "register-password-confirm": confirmation });
+  await userEvent.click(checkboxNamed("privacyConsent"));
   submit("register-password");
 };
 
@@ -225,6 +238,7 @@ describe("real customer forms", () => {
     expect(new URL(request.url).pathname).toBe("/api/ontos/account");
     expect(request.method).toBe("POST");
     expect(await request.json()).toMatchObject({
+      b2b: false,
       operation: "register",
       password: credentialFixture,
       passwordConfirmation: credentialFixture,
@@ -236,6 +250,57 @@ describe("real customer forms", () => {
       "disabled",
       true,
     );
+  });
+  it("shows company fields only for B2B registration and validates their required values before any request", async () => {
+    responses.push(Response.json({ outcome: "ENROLLMENT_STARTED" }));
+    render(<RegistrationForm />);
+    expect(document.querySelector("#register-company-name")).toBeNull();
+    expect(document.querySelector("#register-company-ico")).toBeNull();
+    expect(document.querySelector("#register-company-dic")).toBeNull();
+    fillRegistration();
+    await userEvent.click(checkboxNamed("privacyConsent"));
+    await userEvent.click(checkboxNamed("b2b"));
+    expect(document.querySelector<HTMLInputElement>("#register-company-name")).not.toBeNull();
+    expect(document.querySelector<HTMLInputElement>("#register-company-ico")).not.toBeNull();
+    expect(document.querySelector<HTMLInputElement>("#register-company-dic")).not.toBeNull();
+
+    submit("register-password");
+    const missingName = await screen.findByRole("alert");
+    expect(missingName.textContent).toBe("Vyplňte název firmy.");
+    expect(network.requests).toHaveLength(0);
+
+    fill("register-company-name", "AKROS Test s.r.o.");
+    submit("register-password");
+    const missingIco = await screen.findByRole("alert");
+    expect(missingIco.textContent).toBe("Vyplňte IČO.");
+    expect(network.requests).toHaveLength(0);
+
+    fill("register-company-ico", "1234");
+    submit("register-password");
+    const invalidIco = await screen.findByRole("alert");
+    expect(invalidIco.textContent).toBe("IČO musí mít 8 číslic.");
+    expect(network.requests).toHaveLength(0);
+
+    fill("register-company-ico", "12345678");
+    fill("register-company-dic", "CZ123");
+    submit("register-password");
+    const invalidDic = await screen.findByRole("alert");
+    expect(invalidDic.textContent).toBe("DIČ musí mít tvar CZ a 8 až 10 číslic.");
+    expect(network.requests).toHaveLength(0);
+
+    fill("register-company-dic", "cz12345678");
+    submit("register-password");
+    await screen.findByRole("status");
+    await settleBrowser();
+    expect(network.requests).toHaveLength(1);
+    expect(await requestAt(0).json()).toMatchObject({
+      b2b: true,
+      companyName: "AKROS Test s.r.o.",
+      dic: "cz12345678",
+      ico: "12345678",
+      operation: "register",
+    });
+    expect(document.querySelector("#register-company-name")).toBeNull();
   });
 });
 

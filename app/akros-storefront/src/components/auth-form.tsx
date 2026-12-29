@@ -52,6 +52,7 @@ const submitAccount = async (
   const response = await fetch("/api/ontos/account", {
     body: JSON.stringify({
       ...Object.fromEntries(fields),
+      b2b: fields.has("b2b"),
       operation,
       rememberMe: fields.has("rememberMe"),
       requestId,
@@ -163,6 +164,7 @@ export const LoginForm = ({ onSignedIn }: { onSignedIn?: () => void }) => {
 
 export const RegistrationForm = () => {
   const copy = useDictionary().auth;
+  const [b2b, setB2b] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [pending, setPending] = useState(false);
@@ -173,10 +175,15 @@ export const RegistrationForm = () => {
       const value = fields.get(name);
       return Predicate.isString(value) ? value.trim() : "";
     };
+    const wantsB2b = fields.has("b2b");
     const contact = JSON.stringify([
       `${contactField("firstName")} ${contactField("lastName")}`.trim(),
       contactField("email").toLowerCase(),
       contactField("phone"),
+      wantsB2b,
+      wantsB2b ? contactField("companyName") : "",
+      wantsB2b ? contactField("ico") : "",
+      wantsB2b ? contactField("dic").toUpperCase() : "",
     ]);
     if (submission.current?.contact !== contact) {
       submission.current = { contact, requestId: crypto.randomUUID() };
@@ -189,6 +196,7 @@ export const RegistrationForm = () => {
         setErrorMessage(result.message ?? copy.accountUnavailable);
       } else if (result.outcome === "ENROLLMENT_STARTED") {
         form.reset();
+        setB2b(false);
         setSubmitted(true);
       } else {
         setErrorMessage(copy.registrationNotAccepted);
@@ -208,6 +216,30 @@ export const RegistrationForm = () => {
     if (fields.get("password") !== fields.get("passwordConfirmation")) {
       setErrorMessage(copy.passwordMismatch);
       return;
+    }
+    if (fields.has("b2b")) {
+      const text = (name: string) => {
+        const value = fields.get(name);
+        return Predicate.isString(value) ? value.trim() : "";
+      };
+      if (text("companyName") === "") {
+        setErrorMessage(copy.companyRequired);
+        return;
+      }
+      const ico = text("ico");
+      if (ico === "") {
+        setErrorMessage(copy.icoRequired);
+        return;
+      }
+      if (!/^\d{8}$/u.test(ico)) {
+        setErrorMessage(copy.icoInvalid);
+        return;
+      }
+      const dic = text("dic").toUpperCase();
+      if (dic !== "" && !/^CZ\d{8,10}$/u.test(dic)) {
+        setErrorMessage(copy.dicInvalid);
+        return;
+      }
     }
     void performRegistration(form, fields);
   };
@@ -274,6 +306,50 @@ export const RegistrationForm = () => {
           type="password"
         />
       </div>
+      <div className="sf-auth-form__row">
+        <FormCheckbox
+          checked={b2b}
+          id="register-b2b"
+          label={copy.b2bLabel}
+          name="b2b"
+          onCheckedChange={setB2b}
+          size="sm"
+        />
+      </div>
+      {b2b && (
+        <div className="sf-form-grid" data-registration-company>
+          <FormInput
+            autoComplete="organization"
+            id="register-company-name"
+            label={copy.companyName}
+            maxLength={300}
+            name="companyName"
+            required
+            size="sm"
+            type="text"
+          />
+          <FormInput
+            autoComplete="off"
+            id="register-company-ico"
+            inputMode="numeric"
+            label={copy.ico}
+            maxLength={8}
+            name="ico"
+            required
+            size="sm"
+            type="text"
+          />
+          <FormInput
+            autoComplete="off"
+            id="register-company-dic"
+            label={copy.dic}
+            maxLength={12}
+            name="dic"
+            size="sm"
+            type="text"
+          />
+        </div>
+      )}
       <FormCheckbox label={copy.consent} name="privacyConsent" required size="sm" />
       <Button disabled={pending || submitted} severity="primary" size="md" type="submit">
         {pending ? copy.creating : copy.create}

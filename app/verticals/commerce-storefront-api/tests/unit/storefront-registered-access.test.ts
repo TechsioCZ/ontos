@@ -267,6 +267,26 @@ describe('Storefront access allowlisted by registration (ADR-0039)', () => {
     }),
   );
 
+  it.live('forwards declared B2B company details to the realm', () =>
+    Effect.gen(function* companyEnrollment() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+      const answer = yield* wire.send({
+        ...enrollment,
+        body: {
+          ...enrollment.body,
+          company: { dic: 'CZ12345678', ico: '12345678', name: 'AKROS Test s.r.o.' },
+        },
+        headers: { 'idempotency-key': 'register-b2b-1', origin: STOREFRONT_ORIGIN },
+      });
+      expect(answer.status).toBe(201);
+      const sent = ownerCalled(wire.calls, '/api/portal-auth/enrollment/start');
+      expect(sent[0]?.body).toMatchObject({
+        company: { dic: 'CZ12345678', ico: '12345678', name: 'AKROS Test s.r.o.' },
+        journey: 'RETAIL_SELF_ENROLLMENT',
+      });
+    }),
+  );
+
   it.live('answers an expired portal session of an existing account as CUSTOMER_SESSION_INVALID, not an outage', () =>
     Effect.gen(function* expiredSession() {
       const wire = yield* makeWire(

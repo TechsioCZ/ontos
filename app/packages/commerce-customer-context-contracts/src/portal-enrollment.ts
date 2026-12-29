@@ -10,12 +10,31 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 const attemptId = Schema.toEncoded(Schema.String.check(Schema.isUUID()).pipe(Schema.brand('EnrollmentAttemptId')));
 const legalEntityId = Schema.toEncoded(Schema.String.check(Schema.isUUID()).pipe(Schema.brand('LegalEntityId')));
 
+/** Company details a visitor declares for a B2B registration; the edge states them and the owner validates them. */
+const PortalEnrollmentCompanyIcoSchema = Schema.toEncoded(
+  Schema.String.check(Schema.isTrimmed(), Schema.isMaxLength(8), Schema.isPattern(/^\d{8}$/u)).pipe(
+    Schema.brand('PortalEnrollmentCompanyIco'),
+  ),
+);
+const PortalEnrollmentCompanyDicSchema = Schema.toEncoded(
+  Schema.String.check(Schema.isTrimmed(), Schema.isMaxLength(12), Schema.isPattern(/^CZ\d{8,10}$/u)).pipe(
+    Schema.brand('PortalEnrollmentCompanyDic'),
+  ),
+);
+export const PortalEnrollmentCompanyRegistrationSchema = Schema.Struct({
+  dic: Schema.optionalKey(PortalEnrollmentCompanyDicSchema),
+  ico: PortalEnrollmentCompanyIcoSchema,
+  name: Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300)),
+});
+export type PortalEnrollmentCompanyRegistration = typeof PortalEnrollmentCompanyRegistrationSchema.Type;
+
 /**
  * What the edge starts for the storefront's own Selling Legal Entity: a Retail self-enrollment of a new account, or the
  * enrollment of an account the shopper already holds and is signed in to (the realm proves it from the portal session).
  */
 export const PortalEnrollmentStartViewRequestSchema = Schema.Union([
   Schema.Struct({
+    company: Schema.optionalKey(PortalEnrollmentCompanyRegistrationSchema),
     displayName: Schema.String,
     email: Schema.String,
     journey: Schema.Literal('RETAIL_SELF_ENROLLMENT'),

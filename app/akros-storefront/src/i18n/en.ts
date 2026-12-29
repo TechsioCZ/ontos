@@ -256,11 +256,12 @@ export const en: Dictionary = {
   auth: {
     accountUnavailable: "Your account is temporarily unavailable.",
     alreadyRegistered: "Already registered?",
+    b2bLabel: "I am registering as a company (B2B)",
     backToLogin: "Back to sign in",
     benefits: {
       discounts: {
-        text: "Special partner prices for regular customers and construction companies.",
-        title: "Individual discount offers",
+        text: "When registering as a company we store its name, IČO and optionally its VAT ID.",
+        title: "Company purchases (B2B)",
       },
       faster: {
         text: "Saved billing and delivery addresses for completing orders in no time.",
@@ -275,11 +276,15 @@ export const en: Dictionary = {
         title: "Wish list",
       },
     },
-    benefitsTitle: "Wholesale benefits",
+    benefitsTitle: "Customer account benefits",
+    companyName: "Company name",
+    companyRequired: "Enter the company name.",
     consent: "I agree to the terms and conditions and the privacy policy",
     create: "Create account",
     createAccountLink: "Create one here",
     creating: "Creating account…",
+    dic: "VAT ID (optional)",
+    dicInvalid: "The VAT ID must be in the form CZ followed by 8 to 10 digits.",
     email: "E-mail address",
     enrollment: {
       admitted: "Your account is ready.",
@@ -304,6 +309,9 @@ export const en: Dictionary = {
     },
     firstName: "First name",
     forgotPassword: "Forgot your password?",
+    ico: "Company ID (IČO)",
+    icoInvalid: "The company ID (IČO) must have 8 digits.",
+    icoRequired: "Enter the company ID (IČO).",
     lastName: "Surname",
     loggingIn: "Signing in…",
     logIn: "Sign in",
@@ -338,7 +346,7 @@ export const en: Dictionary = {
     registrationFailed: "Registration failed.",
     registrationHeading: "New customer registration",
     registrationIntro:
-      "Create a professional account and get instant access to our wholesale benefits.",
+      "Create a customer account. If you are buying for a company, tick the B2B registration and fill in the company name and IČO.",
     registrationNotAccepted: "The registration was not accepted.",
     registrationTitle: "Registration",
     rememberMe: "Remember me",

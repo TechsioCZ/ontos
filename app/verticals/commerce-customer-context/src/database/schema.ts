@@ -377,7 +377,7 @@ export const portalEnrollmentAttempts = commerceCustomerContextSchema.table.with
     ),
     check(
       'ccc_retail_registration_object_ck',
-      sql`${table.retailRegistration} is null or (${table.journey} = 'RETAIL_SELF_ENROLLMENT' and jsonb_typeof(${table.retailRegistration}) = 'object' and length(${table.retailRegistration}::text) <= 2000 and ${table.retailRegistration} ? 'displayName' and ${table.retailRegistration} ? 'email' and ${table.retailRegistration} - ARRAY['displayName', 'email', 'phone'] = '{}'::jsonb)`,
+      sql`${table.retailRegistration} is null or (${table.journey} = 'RETAIL_SELF_ENROLLMENT' and jsonb_typeof(${table.retailRegistration}) = 'object' and length(${table.retailRegistration}::text) <= 2000 and ${table.retailRegistration} ? 'displayName' and ${table.retailRegistration} ? 'email' and ${table.retailRegistration} - ARRAY['displayName', 'email', 'phone', 'company'] = '{}'::jsonb and (not (${table.retailRegistration} ? 'company') or (jsonb_typeof(${table.retailRegistration}->'company') = 'object' and ${table.retailRegistration}->'company' ? 'name' and ${table.retailRegistration}->'company' ? 'ico')))`,
     ),
     check(
       'ccc_portal_enrollment_attempts_storefront_origin_ck',

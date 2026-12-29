@@ -1,8 +1,13 @@
 import { channelFor } from "@/ontos/channel";
-import { Console, Result, Schema } from "effect";
+import { Console, Option, Result, Schema } from "effect";
 import { storefrontRuntime } from "@/ontos/runtime";
 import { createOperation } from "@ontos/storefront-runtime";
+import type { Operation } from "@ontos/storefront-runtime";
+import { randomUUID } from "node:crypto";
 import "server-only";
+import { storefrontAction } from "@/ontos/gateway";
+import { b2bRegistrationActionPayload } from "@/ontos/inquiry-model";
+import type { B2bRegistrationLead } from "@/ontos/inquiry-model";
 import { localizeHref, MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import {
   accountMessage,
@@ -14,7 +19,13 @@ import {
   readAccountState,
   registrationInput,
 } from "@/ontos/account";
-import type { AccountSubmissionResponse, PortalRequestOptions, PortalRoute } from "@/ontos/account";
+import type {
+  AccountSubmissionResponse,
+  PortalRequestOptions,
+  PortalRoute,
+  RegistrationCompany,
+  RegistrationEnrollment,
+} from "@/ontos/account";
 import type { Dictionary } from "@/i18n";
 import {
   guard,
@@ -217,15 +228,37 @@ export const GET = async (request: Request) => {
   }
 };
 
+const companyEnrollmentBody = (company: RegistrationCompany): Schema.JsonObject =>
+  company.dic === undefined
+    ? { ico: company.ico, name: company.name }
+    : { dic: company.dic, ico: company.ico, name: company.name };
+
+const enrollmentBody = (registration: RegistrationEnrollment): Schema.JsonObject => {
+  const base = {
+    displayName: registration.displayName,
+    email: registration.email,
+    journey: registration.journey,
+    password: registration.password,
+  };
+  const withPhone =
+    registration.phone === undefined ? base : { ...base, phone: registration.phone };
+  const { company } = registration;
+  return company === undefined
+    ? withPhone
+    : { ...withPhone, company: companyEnrollmentBody(company) };
+};
+
 interface AccountWrite {
   body?: Schema.JsonObject;
   idempotencyKey?: string;
+  registration?: RegistrationEnrollment;
+  registrationRequestId?: string;
   route: PortalRoute;
 }
 
 const accountWrite = (data: Schema.JsonObject, t: Dictionary): AccountWrite => {
   if (data.operation === "register") {
-    const body = registrationInput(data, t);
+    const registration = registrationInput(data, t);
     if (
       !isString(data.requestId) ||
       !/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/iu.test(data.requestId)
@@ -233,8 +266,10 @@ const accountWrite = (data: Schema.JsonObject, t: Dictionary): AccountWrite => {
       throw new RequestError(400, t.server.account.missingRegistrationId);
     }
     return {
-      body,
+      body: enrollmentBody(registration),
       idempotencyKey: `storefront-enrollment:${data.requestId}`,
+      registration,
+      registrationRequestId: data.requestId,
       route: "enrollmentStart",
     };
   } else if (data.operation === "login") {
@@ -263,6 +298,57 @@ const accountOutcome = (data: Schema.JsonObject, result: typeof replySchema.Type
     return "ENROLLMENT_STARTED";
   }
   return data.operation === "logout" ? "SESSION_REVOKED" : result.outcome;
+};
+
+const decodeInquiryReceipt = Schema.decodeUnknownOption(
+  Schema.Struct({ requestId: Schema.String, taskId: Schema.String.check(Schema.isMinLength(1)) }),
+);
+
+/**
+ * A B2B registration asks staff to verify the company and grant B2B access: its Work Tasks lead is filed before the
+ * enrollment starts, so a successful B2B registration never exists without a request staff can follow up. The
+ * registration id deduplicates a retry; the full company details stay on the enrollment.
+ */
+const fileB2bRegistrationLead = async (
+  registration: RegistrationEnrollment | undefined,
+  requestId: string | undefined,
+  operation: Operation,
+) => {
+  if (registration === undefined || requestId === undefined) {
+    return;
+  }
+  const { company } = registration;
+  if (company === undefined) {
+    return;
+  }
+  const lead: B2bRegistrationLead = {
+    companyName: company.name,
+    contactName: registration.displayName,
+    email: registration.email,
+    ico: company.ico,
+    requestId,
+  };
+  if (company.dic !== undefined) {
+    lead.dic = company.dic;
+  }
+  if (registration.phone !== undefined) {
+    lead.phone = registration.phone;
+  }
+  const payload = b2bRegistrationActionPayload(lead);
+  if (payload === null) {
+    throw new Error("B2B registration lead is not admissible");
+  }
+  const { storefrontInquiry, ...task } = payload;
+  const raw = await storefrontAction(
+    "/inquiries",
+    { ...task, inquiry: storefrontInquiry },
+    `sf-inquiry-${storefrontInquiry.requestId}-${randomUUID()}`,
+    { operation },
+  );
+  const receipt = Option.getOrUndefined(decodeInquiryReceipt(raw));
+  if (receipt?.requestId !== requestId) {
+    throw new Error("B2B registration lead was not confirmed");
+  }
 };
 
 const submissionRefusal = (
@@ -358,7 +444,11 @@ export const POST = async (request: Request) => {
         responseHeaders,
       });
     }
-    const { body, idempotencyKey, route } = accountWrite(data, t);
+    const { body, idempotencyKey, registration, registrationRequestId, route } = accountWrite(
+      data,
+      t,
+    );
+    await fileB2bRegistrationLead(registration, registrationRequestId, lifetime);
     const response = await portalRequest(
       route,
       origin,
