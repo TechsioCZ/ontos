@@ -181,19 +181,17 @@ class EnrollmentCheck {
       // Keep confirmed progress and its recovery controls if the following request fails.
       check.setProgress(result);
       let resumed = false;
-      // Login may resume once. Reconciliation and terminal Attempts never replay automatically.
-      if (
-        afterLogin &&
-        (result.state === "IN_PROGRESS" || result.state === "VERIFICATION_REQUIRED")
-      ) {
+      // Only an unverified registration needs the login wake resumed here. Accepted IN_PROGRESS
+      // work belongs to the hosted continuation worker; the page observes it without another write.
+      if (afterLogin && result.state === "VERIFICATION_REQUIRED") {
         result = await loadProgress("resume", check.copy, signal);
         signal.throwIfAborted();
         check.setProgress(result);
         resumed = true;
       }
-      // Either an explicit restart or a resume can hand work to the hosted worker.
-      // Observe the accepted attempt; never send the write again.
-      if (operation !== "read" || resumed) {
+      // An accepted registration is observed while the hosted worker finishes it; a manual read
+      // stays a single check. Never send a write while observing.
+      if (operation !== "read" || resumed || (afterLogin && result.state === "IN_PROGRESS")) {
         result = await observeProgress(
           result,
           { delays: pendingRecheckDelays, state: "IN_PROGRESS" },

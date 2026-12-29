@@ -130,6 +130,7 @@ export const workTasksRuntimeManifest: VerticalRuntimeRegistrationInput['manifes
             scope: 'tenant',
           },
           expose: './PageRecords',
+          rendering: 'browser',
           routePath: '/ukoly',
         }),
         // </generated-module-shell-pages>
