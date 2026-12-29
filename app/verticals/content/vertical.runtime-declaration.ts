@@ -300,6 +300,7 @@ export const contentRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
           },
           expose: './PageArticles',
           legalEntityScope: 'optional',
+          rendering: 'browser',
           routePath: '/obsah/clanky',
         }),
         pageContribution({
