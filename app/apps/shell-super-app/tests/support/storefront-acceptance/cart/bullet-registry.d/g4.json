@@ -911,7 +911,7 @@
         "class": "UPSTREAM_OTHER_EPIC",
         "issue": 2000,
         "owner": "Shipping (no owner publishes a shipping charge)",
-        "text": "a missing shipping charge of a real Shipping owner: no owner publishes one; proven is that the Cart states no shipping amount, is blocked by none and totals the lines; a confirmed absence of an offer (422 ACTION_INVALID_INPUT) against a missing basis (503 ACTION_COMMIT_UNCONFIRMED while Customer Context is unavailable) and the permission to change a Cart held back by a changed price are proven"
+        "text": "a missing shipping charge of a real Shipping owner: no owner publishes one; proven is that the Cart states no shipping amount, is blocked by none and totals the lines; a confirmed absence of an offer (422 ACTION_INVALID_INPUT) against a missing basis (503 ACTION_SERVICE_UNAVAILABLE before any Cart Action while Customer Context is unavailable) and the permission to change a Cart held back by a changed price are proven"
       }
     ],
     "acceptedByRule": {

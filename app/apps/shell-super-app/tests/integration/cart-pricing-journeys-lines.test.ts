@@ -29,7 +29,14 @@ import {
   visitor,
 } from '../support/cart-pricing-journeys-visitor.ts';
 import { cartWorldOptions } from '../support/commerce-storefront-cart-fixtures.ts';
-import { customerContext, during, makeWorld, unavailableOwner } from '../support/commerce-storefront-world.ts';
+import {
+  cart,
+  customerContext,
+  during,
+  isOwnerCall,
+  makeWorld,
+  unavailableOwner,
+} from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 import { seedPurchasableByActions } from '../support/owner-seeds.ts';
 
@@ -161,18 +168,33 @@ const statesJourney = withAccessAdminCase((accessCase: AccessAdminCase) =>
       );
 
       // A Payment Term nobody offers is a confirmed absence: refused as an invalid input. The same choice while the
-      // owner of the offers cannot be asked is a missing basis: nothing is decided and nothing is called invalid.
+      // owner of the offers cannot be asked is a missing basis: nothing is decided and nothing is called invalid. The Guest
+      // session is verified first and by the same owner, so no Cart Action is sent: an outage, not an unconfirmed commit.
       const read = yield* guest.read;
       const absent = yield* guest.post(CHOICES, { kind: 'SET_PAYMENT_TERM', paymentTermId: randomUUID() }, read.etag);
       expect(absent.status, absent.text).toBe(422);
       expect(problemCodeOf(absent.text)).toBe('ACTION_INVALID_INPUT');
+      const actions: string[] = [];
+      const outage = unavailableOwner(customerContext);
       const basis = yield* during(
         world,
-        unavailableOwner(customerContext),
+        (call, forward) => {
+          const { pathname } = call;
+          if (
+            pathname.includes('/actions/') &&
+            (isOwnerCall(pathname, customerContext) || isOwnerCall(pathname, cart))
+          ) {
+            actions.push(pathname.replace(/^.*\/actions\//u, ''));
+          }
+          return outage(call, forward);
+        },
         guest.post(CHOICES, { kind: 'SET_PAYMENT_TERM', paymentTermId: randomUUID() }, read.etag),
       );
       expect(basis.status, basis.text).toBe(503);
-      expect(problemCodeOf(basis.text)).toBe('ACTION_COMMIT_UNCONFIRMED');
+      expect(problemCodeOf(basis.text)).toBe('ACTION_SERVICE_UNAVAILABLE');
+      expect(actions, 'only the Guest session was asked for; the Cart was sent no change').toEqual([
+        'issue-guest-session',
+      ]);
       const stays = yield* guest.read;
       expect({ etag: stays.etag, termsRef: stays.termsRef }).toEqual({ etag: read.etag, termsRef: read.termsRef });
     }).pipe(Effect.provide(platform), Effect.orDie),

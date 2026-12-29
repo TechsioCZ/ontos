@@ -2402,7 +2402,7 @@
             },
             {
               "kind": "tests",
-              "level": "Composed world without a browser (E29 lane w91): a Tax that rounds to zero is stated, no shipping charge is stated or blocks, a Payment Term nobody offers is refused while an unavailable Customer Context is answered 503 ACTION_COMMIT_UNCONFIRMED",
+              "level": "Composed world without a browser (E29 lane w91): a Tax that rounds to zero is stated, no shipping charge is stated or blocks, a Payment Term nobody offers is refused while an unavailable Customer Context is answered 503 ACTION_SERVICE_UNAVAILABLE before any Cart Action",
               "real": [
                 "Shell gateway",
                 "Commerce Storefront API edge",
@@ -2672,7 +2672,7 @@
             },
             {
               "kind": "tests",
-              "level": "Composed world without a browser (E29 lane w91): a Tax that rounds to zero is stated, no shipping charge is stated or blocks, a Payment Term nobody offers is refused while an unavailable Customer Context is answered 503 ACTION_COMMIT_UNCONFIRMED",
+              "level": "Composed world without a browser (E29 lane w91): a Tax that rounds to zero is stated, no shipping charge is stated or blocks, a Payment Term nobody offers is refused while an unavailable Customer Context is answered 503 ACTION_SERVICE_UNAVAILABLE before any Cart Action",
               "real": [
                 "Shell gateway",
                 "Commerce Storefront API edge",
