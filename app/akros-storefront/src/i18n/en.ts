@@ -530,12 +530,13 @@ export const en: Dictionary = {
     passwordResetTitle: "New password",
     passwordWithHint: "Password (at least 12 characters)",
     phone: "Phone number",
+    phoneRequired: "Enter your phone number.",
     registrationAccepted:
       "Your registration has been received. Confirm your e-mail address using the link in the message we sent you. You can sign in once your e-mail address is verified. After signing in, you can check the status and resume a registration in progress.",
     registrationFailed: "Registration failed.",
     registrationHeading: "New customer registration",
     registrationIntro:
-      "Create a customer account. If you are buying for a company, tick the B2B registration and fill in the company name and IČO.",
+      "Create a customer account. If you are buying for a company, select B2B registration and enter your phone number, company name and IČO.",
     registrationNotAccepted: "The registration was not accepted.",
     registrationTitle: "Registration",
     rememberMe: "Remember me",

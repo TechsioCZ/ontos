@@ -524,12 +524,13 @@ export const cs = {
     passwordResetTitle: "Nové heslo",
     passwordWithHint: "Heslo (minimálně 12 znaků)",
     phone: "Telefonní číslo",
+    phoneRequired: "Vyplňte telefonní číslo.",
     registrationAccepted:
       "Registrace byla přijata. Potvrďte svůj e-mail odkazem v doručené zprávě. Přihlášení bude dostupné po ověření e-mailu. Po přihlášení můžete zkontrolovat stav a obnovit rozpracovanou registraci.",
     registrationFailed: "Registrace se nepodařila.",
     registrationHeading: "Registrace nového zákazníka",
     registrationIntro:
-      "Vytvořte si zákaznický účet. Pokud nakupujete na firmu, zaškrtněte B2B registraci a doplňte název firmy a IČO.",
+      "Vytvořte si zákaznický účet. Pokud nakupujete na firmu, zaškrtněte B2B registraci a doplňte telefonní číslo, název firmy a IČO.",
     registrationNotAccepted: "Registrace nebyla přijata.",
     registrationTitle: "Registrace",
     rememberMe: "Zapamatovat si mě",

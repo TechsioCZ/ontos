@@ -162,6 +162,8 @@ export const LoginForm = ({ onSignedIn }: { onSignedIn?: () => void }) => {
   );
 };
 
+const nonBlankPattern = String.raw`.*\S.*`;
+
 export const RegistrationForm = () => {
   const copy = useDictionary().auth;
   const [b2b, setB2b] = useState(false);
@@ -279,7 +281,8 @@ export const RegistrationForm = () => {
           id="register-phone"
           label={copy.phone}
           name="phone"
-          required
+          pattern={b2b ? nonBlankPattern : undefined}
+          required={b2b}
           size="sm"
           type="tel"
         />

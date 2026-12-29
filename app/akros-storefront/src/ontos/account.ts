@@ -276,8 +276,11 @@ export const registrationInput = (
     journey: "RETAIL_SELF_ENROLLMENT",
     password: registration.password,
   };
-  const phone = registration.phone?.trim();
-  if (phone !== undefined && phone !== "") {
+  const phone = registration.phone?.trim() ?? "";
+  if (company !== undefined && phone === "") {
+    throw new RequestError(400, t.auth.phoneRequired);
+  }
+  if (phone !== "") {
     enrollment.phone = phone;
   }
   if (company !== undefined) {
