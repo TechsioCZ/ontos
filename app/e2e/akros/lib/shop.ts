@@ -192,22 +192,6 @@ export class Shop {
       .toBe(before + n);
   }
 
-  async signOut(): Promise<void> {
-    const status = await this.ctx.browser.evaluate(
-      async () =>
-        (
-          await fetch('/api/ontos/account', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ operation: 'logout' }),
-          })
-        ).status,
-    );
-    expect(status).toBe(200);
-    this.customer = false;
-    await this.reload();
-  }
-
   async storedCart(): Promise<StoredCartLine[]> {
     if (this.customer) {
       return (await this.ctx.browser.evaluate(async () => {

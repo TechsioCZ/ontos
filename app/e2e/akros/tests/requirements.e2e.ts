@@ -81,7 +81,9 @@ test(
     );
     const checkPpl = async () => {
       await shop.chooseMethod('delivery', CZ_MARKET.shipping.id);
-      await expect(deliveryPrice).toHaveText('Zdarma');
+      // The free badge renders its Czech label in uppercase; the browser matcher reads innerText.
+      await expect(deliveryPrice).toHaveText('ZDARMA');
+      await expect(deliveryPrice).toHaveAttribute('data-free', 'true');
       await expect(estimate).toHaveCount(0);
       await expect(freight).not.toContainText(/potvrd|od\s+240/iu);
       expect(await shop.readSummary()).toEqual({ ...goods, shippingAndPaymentMinor: 0 });

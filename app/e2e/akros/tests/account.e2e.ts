@@ -6,6 +6,7 @@ import { CATALOG, CZ_MARKET } from '../lib/data.ts';
 import { required, shopUrl, STABLE_SHOP_URL } from '../lib/env.ts';
 import { expect, test } from '../lib/fixtures.ts';
 import { netFirstTotals } from '../lib/money.ts';
+import type { ShopCtx } from '../lib/shop.ts';
 import { Shop } from '../lib/shop.ts';
 
 test('a new customer registers, and cannot sign in until the e-mail is verified', async ({ shop, browser, me }) => {
@@ -65,6 +66,32 @@ async function signInVerified(shop: Shop, options?: { transferGuestCart?: boolea
   await shop.waitForReturningAccount();
 }
 
+const withFreshCustomer = async (
+  browser: ShopCtx['browser'],
+  run: (customer: Shop, session: ShopCtx) => Promise<void>,
+) => {
+  const device = await browser.evaluate(() => ({
+    deviceScaleFactor: devicePixelRatio,
+    userAgent: navigator.userAgent,
+    viewport: { height: innerHeight, width: innerWidth },
+  }));
+  const host = await launch(web({ ...device, locale: 'cs-CZ', timezoneId: 'Europe/Prague' }), {
+    app: { url: shopUrl() },
+  });
+  try {
+    const session = await host.newSession();
+    const customer = new Shop(session);
+    await signInVerified(customer);
+    await run(customer, session);
+  } finally {
+    await host.close();
+  }
+};
+
+/** The lines of a stored cart as what the shopper chose: which product and how many. */
+const linesOf = (lines: readonly { quantity: number; sku: string }[]) =>
+  lines.map(({ quantity, sku }) => ({ quantity, sku }));
+
 const next = { tags: ['akros-next'], timeout: 180_000 };
 
 test('a verified customer can open invoices', next, async ({ shop, browser }) => {
@@ -79,24 +106,13 @@ test('a verified customer can open invoices', next, async ({ shop, browser }) =>
 test('a named cart survives a reload in a fresh customer session', next, async ({ shop, browser, me }) => {
   await signInVerified(shop);
   await withDraft(shop, browser, me.token, async (name) => {
-    const device = await browser.evaluate(() => ({
-      viewport: { width: innerWidth, height: innerHeight },
-      userAgent: navigator.userAgent,
-      deviceScaleFactor: devicePixelRatio,
-    }));
-    const host = await launch(web({ ...device, locale: 'cs-CZ' }), { app: { url: shopUrl() } });
-    try {
-      const session = await host.newSession();
-      const other = new Shop(session);
-      await signInVerified(other);
+    await withFreshCustomer(browser, async (other, session) => {
       await other.open('/cs/kosik');
       const cart = session.screen.getByRole('button', `Odstranit košík ${name}`);
       await expect(cart).toBeVisible({ timeout: 30_000 });
       await other.reload();
       await expect(cart).toBeVisible({ timeout: 30_000 });
-    } finally {
-      await host.close();
-    }
+    });
   });
 });
 
@@ -124,39 +140,39 @@ test('a verified customer signs in, and the cart is kept across reloads and page
   });
 });
 
-test('a guest keeps the cart when signing in, and it survives a reload', async ({ shop, browser, me }) => {
-  await signInVerified(shop);
-  await withDraft(shop, browser, me.token, async () => {
-    await shop.signOut();
-    const code = CATALOG.product.variantCode;
-    await shop.openProduct(CATALOG.product.slug);
-    const guestVariant = await shop.readVariant(code);
-    await shop.addPieces(code, 2);
-    const guestLines = linesOf(await shop.storedCart());
-    expect(guestLines, 'the guest cart before signing in').toEqual([{ sku: code, quantity: 2 }]);
+test('a guest keeps the cart when signing in, and it survives a reload', async ({ browser, me, shop }) => {
+  // Prove the guest's cart before touching the shared account, not after logging out of it.
+  const code = CATALOG.product.variantCode;
+  await shop.openProduct(CATALOG.product.slug);
+  const guestVariant = await shop.readVariant(code);
+  expect(linesOf(await shop.storedCart()), 'a new guest starts with an empty cart').toEqual([]);
+  await shop.addPieces(code, 2);
+  const guestLines = linesOf(await shop.storedCart());
+  expect(guestLines, 'the guest cart before signing in').toEqual([{ quantity: 2, sku: code }]);
 
-    await signInVerified(shop, { transferGuestCart: true });
-    expect(linesOf(await shop.storedCart()), 'the active account cart after guest sign-in').toEqual(guestLines);
+  // Keep the draft owner's session signed in for cleanup even if the guest cannot sign in or merge.
+  await withFreshCustomer(browser, async (owner, session) => {
+    await withDraft(owner, session.browser, me.token, async () => {
+      expect(linesOf(await owner.storedCart()), 'the receiving draft is empty').toEqual([]);
+      await signInVerified(shop, { transferGuestCart: true });
+      expect(linesOf(await shop.storedCart()), 'the active account cart after guest sign-in').toEqual(guestLines);
 
-    // The customer may have prices of their own: the total is what the account's net unit price gives for the kept lines.
-    await shop.openProduct(CATALOG.product.slug);
-    const accountVariant = await shop.readVariant(code);
-    expect(accountVariant.label, 'the same variant for the account').toBe(guestVariant.label);
-    const goods = netFirstTotals([
-      { netUnitMinor: accountVariant.netUnitMinor, vatRate: CZ_MARKET.vatRate, quantity: 2 },
-    ]).goodsGrossMinor;
+      // The customer may have prices of their own: the total is what the account's net unit price gives for the kept lines.
+      await shop.openProduct(CATALOG.product.slug);
+      const accountVariant = await shop.readVariant(code);
+      expect(accountVariant.label, 'the same variant for the account').toBe(guestVariant.label);
+      const goods = netFirstTotals([
+        { netUnitMinor: accountVariant.netUnitMinor, quantity: 2, vatRate: CZ_MARKET.vatRate },
+      ]).goodsGrossMinor;
 
-    await shop.openCart();
-    expect(await shop.cartQuantity(accountVariant.label), 'cart quantity after the guest signed in').toBe(2);
-    await shop.expectSummaryTotal(goods);
+      await shop.openCart();
+      expect(await shop.cartQuantity(accountVariant.label), 'cart quantity after the guest signed in').toBe(2);
+      await shop.expectSummaryTotal(goods);
 
-    await shop.reload();
-    expect(linesOf(await shop.storedCart()), 'the cart lines after a reload').toEqual(guestLines);
-    expect(await shop.cartQuantity(accountVariant.label), 'cart quantity after a reload').toBe(2);
-    await shop.expectSummaryTotal(goods);
+      await shop.reload();
+      expect(linesOf(await shop.storedCart()), 'the cart lines after a reload').toEqual(guestLines);
+      expect(await shop.cartQuantity(accountVariant.label), 'cart quantity after a reload').toBe(2);
+      await shop.expectSummaryTotal(goods);
+    });
   });
 });
-
-/** The lines of a stored cart as what the shopper chose: which product and how many. */
-const linesOf = (lines: readonly { sku: string; quantity: number }[]) =>
-  lines.map(({ sku, quantity }) => ({ sku, quantity }));
