@@ -1454,13 +1454,16 @@ it.live(
           [tenant],
         )
         .pipe(Effect.map((rows) => rows.map(({ product_id: id }) => id)));
-      // 999 Products under the parent and one under the child: 1,000 Products in the subtree. One of the 999 is also
-      // assigned to the child, so the subtree holds 1,001 assignments of 1,000 distinct Products.
-      yield* assignedProducts(999, parent);
+      // 998 parent-only, one child-only and one shared Product: 1,001 assignments of 1,000 distinct Products.
+      // The child-only Product can sort first, so give the shared Product its own identity.
+      yield* assignedProducts(998, parent);
       yield* assignedProducts(1, child);
+      const shared = yield* uuid;
+      yield* addProduct(admin, tenant, shared, active);
+      yield* assignCategory(admin, tenant, shared, parent);
+      yield* assignCategory(admin, tenant, shared, child);
       const all = yield* productIds;
       expect(all).toHaveLength(1000);
-      yield* assignCategory(admin, tenant, all[0] ?? '', child);
       yield* admin.unsafe('analyze catalog.products, catalog.product_category_assignments, catalog.product_categories');
 
       const basis = inTenant(runtime, scope, (tx) => clockBasis(tx, tenant));
