@@ -160,16 +160,31 @@ const PriceListDetail = ({
 }) => {
   const k = useProductLabel();
   const { language } = useModernI18n();
-  const page = pageOf(url.query, memberSizes, true);
-  const { pageIndex, pageSize } = page;
-  const sort = url.query.itemsSort === 'highest' || url.query.itemsSort === 'lowest' ? url.query.itemsSort : 'recent';
+  const { itemsPage = '', itemsSize = '', itemsSort } = url.query;
+  const page = useMemo(() => pageOf({ itemsPage, itemsSize }, memberSizes, true), [itemsPage, itemsSize]);
+  const sort = itemsSort === 'highest' || itemsSort === 'lowest' ? itemsSort : 'recent';
   const request = useMemo(
-    () => readPriceListDetail(directory, id, { limit: pageSize, offset: pageIndex * pageSize, sort }, language),
-    [directory, id, language, pageIndex, pageSize, sort],
+    () =>
+      readPriceListDetail(
+        directory,
+        id,
+        { limit: page.pageSize, offset: page.pageIndex * page.pageSize, sort },
+        language,
+      ),
+    [directory, id, language, page, sort],
   );
   const answer = usePriceRead(request);
-  if (answer?.status !== 'ready') {
-    return <ReadState reason={answer?.reason} />;
+  // A bookmark may outlive some of the prices on its last page. Do not label the remaining list empty.
+  const validIndex =
+    answer?.status === 'ready' ? boundedPage(page, answer.value.list.variants).pageIndex : page.pageIndex;
+  const pastEnd = validIndex !== page.pageIndex;
+  useEffect(() => {
+    if (pastEnd) {
+      url.update({ itemsPage: validIndex === 0 ? null : String(validIndex + 1) }, true);
+    }
+  }, [pastEnd, url, validIndex]);
+  if (answer?.status !== 'ready' || pastEnd) {
+    return <ReadState reason={answer?.status === 'error' ? answer.reason : undefined} />;
   }
   const { list, rows } = answer.value;
   const date = dateLabel(language);
@@ -249,6 +264,14 @@ const selectionOf = (saved: ProductRecord | undefined, choice: string | undefine
   return { missing, variant, variants };
 };
 
+const usePriceListSlice = (directory: PriceDirectory, query: CatalogQuery, language: string) => {
+  const { page = '', q = '', size = '', sort = '', state = '' } = query;
+  return useMemo(
+    () => priceListSlice(directory, { page, q, size, sort, state }, language),
+    [directory, language, page, q, size, sort, state],
+  );
+};
+
 const PriceListOverview = ({
   directory,
   product,
@@ -258,7 +281,7 @@ const PriceListOverview = ({
   const k = useProductLabel();
   const { language } = useModernI18n();
   const { productId, sort, state } = url.query;
-  const slice = useMemo(() => priceListSlice(directory, url.query, language), [directory, language, url.query]);
+  const slice = usePriceListSlice(directory, url.query, language);
   const request = useMemo(
     () => (product === undefined && productId !== undefined ? selectedProduct(productId) : Effect.undefined),
     [product, productId],
@@ -399,7 +422,7 @@ export const PriceLists = ({ id, product, scope, variantId }: Selection) => {
       className={
         product === undefined
           ? 'flex h-[calc(var(--height-sidebar-viewport)_-_2*var(--spacing-250))] min-h-0 w-full min-w-0 flex-col gap-250'
-          : 'flex min-h-0 min-w-0 flex-col gap-200'
+          : 'flex h-[70vh] min-h-0 min-w-0 flex-col gap-200'
       }
     >
       {product === undefined ? (

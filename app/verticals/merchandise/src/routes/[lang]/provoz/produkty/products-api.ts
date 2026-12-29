@@ -220,6 +220,7 @@ export const productListView = (query: ProductListQuery): ViewPayload => {
   }
   if (query.categoryId !== null) {
     view.categoryId = query.categoryId;
+    view.categoryTrails = true;
   }
   if (query.category !== null) {
     view.category = query.category;

@@ -23,7 +23,7 @@ import {
   productScope,
   useProductDetail,
 } from '../products-api.ts';
-import { productTab, useCatalogUrl } from '../catalog-url.ts';
+import { catalogSearch, productDirectorySearch, productTab, useCatalogUrl } from '../catalog-url.ts';
 import { ProductDetailView } from '../product-detail-dialog.tsx';
 import { productVariantIdFromSearch } from '../product-variant-destination.ts';
 import { UltramodernRouteHead } from '../../../../ultramodern-route-head';
@@ -74,9 +74,10 @@ const ProductDetailPageContent = ({ context, legalEntityId, routeParams, search 
   const input = detailInput(legalEntityId, routeParams.id, context, revisionHint);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const state = useProductDetail(legalEntityId, routeParams.id, context, revisionHint, refreshVersion);
+  const returnSearch = productDirectorySearch(catalogSearch(url.query.products ?? ''));
   const back = () => {
     void browserRuntime.runPromise(
-      Effect.tryPromise(navigate.bind(undefined, { to: `/${language ?? 'cs'}/provoz/produkty` })).pipe(
+      Effect.tryPromise(navigate.bind(undefined, { href: `/${language ?? 'cs'}/provoz/produkty${returnSearch}` })).pipe(
         Effect.timeout('10 seconds'),
         Effect.matchEffect({
           onFailure: (error) =>

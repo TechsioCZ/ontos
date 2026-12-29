@@ -1,3 +1,4 @@
+import { CatalogLink } from './catalog-table.tsx';
 import { formatMoney, formatNumber } from '@app/admin-ui';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Icon } from '@techsio/ui-kit/atoms/icon';
@@ -95,7 +96,12 @@ const stockFlagOf = (product: ProductRecord, label: (path: string) => string): S
  * Numbers are end-aligned. Every column but „Název“ is as wide as its content needs (long SKUs and categories truncate
  * with the full value in a tooltip) and „Název“ takes the rest, so the table fits a 1280 px window without scrolling.
  */
-export const productColumns = (label: (path: string) => string, tagsOf: TagsOf): ColumnDef<ProductRecord>[] => [
+export const productColumns = (
+  label: (path: string) => string,
+  tagsOf: TagsOf,
+  detailHref: (id: ProductRecord['id']) => string,
+  open: (id: ProductRecord['id']) => void,
+): ColumnDef<ProductRecord>[] => [
   {
     accessorKey: 'sku',
     cell: (info) => (
@@ -121,7 +127,11 @@ export const productColumns = (label: (path: string) => string, tagsOf: TagsOf):
         <span className="flex min-w-0 items-center gap-100">
           {image !== undefined && <ProductThumbnail image={image} productId={product.id} />}
           <span className="flex min-w-0 flex-col">
-            <span className="truncate">{product.name}</span>
+            <span className="truncate">
+              <CatalogLink go={() => open(product.id)} href={detailHref(product.id)}>
+                {product.name}
+              </CatalogLink>
+            </span>
             {(variants > 0 || note !== null) && (
               <span className="truncate text-fg-secondary text-xs">
                 {[variantsLabel, note].filter((part) => part !== null).join(' · ')}

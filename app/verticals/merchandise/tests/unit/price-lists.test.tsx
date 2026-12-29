@@ -161,6 +161,7 @@ const found = (amount: string, group?: number): CatalogPagePrice => ({
         }
       : { _tag: 'QUANTITY_TIERS_UNAVAILABLE', retryable: true },
 });
+const additionalGroupIds = new Set(Array.from({ length: 97 }, (_, n) => id(n + 16)));
 const exactPrice = ({ priceGroupRef }: CatalogPagePricesRequest): CatalogPagePrice => {
   switch (priceGroupRef?.resourceId) {
     case id(10): {
@@ -180,7 +181,10 @@ const exactPrice = ({ priceGroupRef }: CatalogPagePricesRequest): CatalogPagePri
       return found('20');
     }
     default: {
-      throw new Error('Unexpected price group');
+      if (priceGroupRef === undefined || !additionalGroupIds.has(priceGroupRef.resourceId)) {
+        throw new Error('Unexpected price group');
+      }
+      return { ...item, _tag: 'NO_APPLICABLE_PRICE', retryable: false };
     }
   }
 };
@@ -208,7 +212,7 @@ const owners = () => {
           canWrite: false,
           movements: [],
           orders: [],
-          products: [product],
+          products: [productInput],
           revision: 1,
         });
       }),
@@ -372,8 +376,9 @@ it.live(
     return Effect.gen(function* browse() {
       yield* pinTestDocument;
       const routeParams = { view: 'price-lists' };
-      yield* Effect.promise(() => preloadPage({ routeParams, search: '' }));
-      const { router } = yield* mountInRoute(<RecordsPage routeParams={routeParams} />, {
+      const context = { legalEntityId: id(17), principalId: id(27), tenantId };
+      yield* Effect.promise(() => preloadPage({ context, routeParams, search: '?size=100' }));
+      const { router } = yield* mountInRoute(<RecordsPage context={context} routeParams={routeParams} />, {
         url: '/cs/provoz/ceniky?size=100',
       });
       yield* loaded('Velkoobchod 110');
@@ -572,3 +577,62 @@ it.live('requires an explicit choice and can compare a grouped SKU even before i
     expect(priceRequests).toHaveLength(3);
   }).pipe(Effect.provide(network));
 });
+
+it.live('reopens a shared comparison, batches over 100 active groups, and does not reload prices for the guide', () => {
+  const { network, priceRequests, selections, state, views } = owners();
+  const counts = () =>
+    priceRequests.flatMap(({ compareGroups }) => (compareGroups === undefined ? [] : [compareGroups.length]));
+  state.count = 103;
+  return Effect.gen(function* share() {
+    yield* pinTestDocument;
+    const { router } = yield* mountInRoute(<PriceLists />, {
+      url: '/cs/provoz/ceniky?productId=product-1&variantId=product-1&size=200',
+    });
+    yield* loaded('Cena není nastavena');
+    expect(counts()).toEqual([100, 1]);
+    expect(views).toEqual([{ limit: 1, ordersLimit: 0, productIds: [product.id], totals: [] }]);
+    expect(tableRows()[0]).toContain('T26 · Třída 2Platný110,00 Kč');
+    const link = document.querySelector<HTMLAnchorElement>('tbody a')?.getAttribute('href');
+    expect(link).toContain('productId=product-1');
+    expect(link).toContain('variantId=product-1');
+    yield* click('Jak ověřit cenu v e-shopu');
+    yield* loaded('Pro stejné SKU');
+    expect(router.state.location.searchStr).toContain('guide=1');
+    expect(counts()).toEqual([100, 1]);
+    expect(selections).toHaveLength(1);
+  }).pipe(Effect.provide(network));
+});
+
+it.live('never replaces an invalid variant from a shared URL with the only variant of the product', () => {
+  const { network, selections } = owners();
+  return Effect.gen(function* invalid() {
+    yield* pinTestDocument;
+    yield* mountInRoute(<PriceLists product={product} />, {
+      url: `/cs/provoz/produkty/product-1?tab=priceLists&variantId=${'a'.repeat(301)}&q=0011`,
+    });
+    yield* loaded('Položku nelze jednoznačně');
+    expect(tableRows()).toHaveLength(1);
+    expect(selections).toHaveLength(0);
+    expect(text()).not.toContain('Základní cena bez skupiny');
+  }).pipe(Effect.provide(network));
+});
+
+it.live(
+  'reopens the last available price page when a shared page has expired without changing the directory filters',
+  () => {
+    const { network, priceRequests, selections } = owners();
+    return Effect.gen(function* reopen() {
+      yield* pinTestDocument;
+      const { router } = yield* mountInRoute(<PriceLists id={id(11)} />, {
+        url: `/cs/provoz/ceniky/${id(11)}?q=0011&itemsPage=3&itemsSort=lowest&itemsSize=25`,
+      });
+      yield* loaded('SKU-M6');
+      const params = new URLSearchParams(router.state.location.searchStr);
+      expect(params.has('itemsPage')).toBe(false);
+      expect(params.get('q')).toBe('0011');
+      expect(params.get('itemsSort')).toBe('lowest');
+      expect(priceRequests.map(({ priceLists }) => priceLists?.page?.offset)).toEqual([50, 0]);
+      expect(selections).toHaveLength(1);
+    }).pipe(Effect.provide(network));
+  },
+);

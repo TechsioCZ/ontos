@@ -1,9 +1,11 @@
+import type { ProductListQuery } from './products-api.ts';
+import { SORTS } from './select-items.ts';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { useNavigate, useRouterState } from '@modern-js/plugin-tanstack/runtime';
 import {
   CatalogCategoryIdSchema,
-  ProductIdSchema,
-  VariantIdSchema,
+  ProductIdReferenceSchema,
+  VariantIdReferenceSchema,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { Option, Schema } from 'effect';
 import { useMemo } from 'react';
@@ -23,7 +25,7 @@ const queryFields = Schema.Struct({
   itemsSort: parameter,
   lowStock: parameter,
   page: parameter,
-  productId: Schema.optionalKey(ProductIdSchema),
+  productId: Schema.optionalKey(ProductIdReferenceSchema),
   productRevision: parameter,
   products: parameter,
   q: parameter,
@@ -32,7 +34,7 @@ const queryFields = Schema.Struct({
   state: parameter,
   tab: parameter,
   tag: parameter,
-  variantId: Schema.optionalKey(VariantIdSchema),
+  variantId: Schema.optionalKey(VariantIdReferenceSchema),
 });
 const searchSchema = queryFields.pipe(Schema.fromURLSearchParams, Schema.toCodecJson);
 export type CatalogQuery = typeof queryFields.Type;
@@ -111,4 +113,41 @@ export const productTab = (
     return name;
   }
   return variantId === undefined ? 'detail' : 'variants';
+};
+
+/** A product detail can have its own price-list query. Keep the product directory filters separate,
+ * and rebuild the return destination from known fields only, never from a caller-supplied path. */
+export const productDirectorySearch = (query: CatalogQuery) =>
+  catalogHref(
+    '',
+    {},
+    {
+      archived: query.archived,
+      category: query.category,
+      categoryId: query.categoryId,
+      imported: query.imported,
+      lowStock: query.lowStock,
+      page: query.page,
+      q: query.q,
+      size: query.size,
+      sort: query.sort,
+      tag: query.tag,
+    },
+  );
+
+export const productDirectoryQuery = (query: CatalogQuery): ProductListQuery => {
+  const { pageIndex, pageSize } = pageOf(query, directorySizes);
+  const category = query.category?.trim() ?? '';
+  return {
+    archived: query.archived === '1',
+    category: query.categoryId === undefined && category !== '' ? category : null,
+    categoryId: query.categoryId ?? null,
+    limit: pageSize,
+    lowStockOnly: query.lowStock === '1',
+    offset: pageIndex * pageSize,
+    search: query.q ?? '',
+    sort: SORTS.find((item) => item === query.sort) ?? null,
+    symmyOnly: query.imported === '1',
+    taggedIds: null,
+  };
 };

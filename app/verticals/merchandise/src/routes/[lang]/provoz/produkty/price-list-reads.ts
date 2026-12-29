@@ -65,6 +65,8 @@ const listOf = ({ group, priceGroupRef, sourceCorrelation }: Association) => {
   ) {
     return null;
   }
+  const { retiredAt } = group.lifecycle;
+  const { effectiveTo } = group.definition.effectivePeriod;
   return {
     activeFrom:
       group.lifecycle.activeFrom > group.definition.effectivePeriod.effectiveFrom
@@ -72,7 +74,7 @@ const listOf = ({ group, priceGroupRef, sourceCorrelation }: Association) => {
         : group.definition.effectivePeriod.effectiveFrom,
     businessCode: group.businessCode,
     code: sourceCorrelation.recordKey,
-    effectiveTo: group.lifecycle.retiredAt ?? group.definition.effectivePeriod.effectiveTo,
+    effectiveTo: retiredAt !== null && (effectiveTo === null || retiredAt < effectiveTo) ? retiredAt : effectiveTo,
     id: priceGroupRef.resourceId,
     name: group.definition.displayName,
     priceGroupRef,
