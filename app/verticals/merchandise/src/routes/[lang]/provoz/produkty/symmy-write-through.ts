@@ -13,7 +13,7 @@ import { executeStockReceipt } from '@app/inventory/api/stock-receipt-action-cli
 import { CustomerConfigurationIdSchema } from '@app/inventory/launch-scope';
 import { InventorySourceAssertionProposalSchema, SourceCoverageEvidenceSchema } from '@app/inventory/source-assertion';
 import { ImportSourceAssertionPayloadSchema } from '@app/inventory/source-import';
-import { pricingApi } from '@app/pricing/api';
+import { priceScopes, stockSources } from './symmy-company-reads.ts';
 import { CatalogPagePricesRequestSchema } from '@app/pricing-contracts/catalog-page-prices';
 import { executeCatalogPagePrices } from '@app/pricing-contracts/catalog-page-prices/client';
 import { GrantExternalPriceSourceAuthorityPayloadSchema } from '@app/pricing-contracts/grant-external-price-source-authority';
@@ -21,12 +21,9 @@ import { executeGrantExternalPriceSourceAuthority } from '@app/pricing-contracts
 import { executePriceSchedule } from '@app/pricing-contracts/price-schedule/client';
 import { RevisePricePayloadSchema } from '@app/pricing-contracts/revise-price';
 import { executeRevisePrice } from '@app/pricing-contracts/revise-price/client';
-import { issueGatewayContext, makeOperationGateway, releaseGone } from '@app/shared-contracts';
+import { releaseGone } from '@app/shared-contracts';
 import type { DocumentCompositionRevisionError, GatewayContextClientError } from '@app/shared-contracts';
-import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
-import { symmyIntegrationApi } from '@app/symmy-integration/api';
-import { DateTime, Effect, Match, Option, Predicate, Redacted, Schema } from 'effect';
-import { HttpApi } from 'effect/http-api';
+import { DateTime, Effect, Match, Option, Predicate, Schema } from 'effect';
 import type { StockProjection } from './products-api.ts';
 import type { RecordStockMovementPayload } from '../../../../../shared/actions/record-stock-movement.ts';
 import {
@@ -135,46 +132,14 @@ const stepFailure = (label: string) => (problem: OwnerFailure) => {
   return `${label} se nepodařil (${reason})`;
 };
 
-// These two reads are published in the owners' aggregate APIs, not as standalone package clients.
-// Use their declared endpoint groups unchanged, including the exact success and Problem Details schemas.
-const scopeApi = HttpApi.make('StaffPriceScopes').add(pricingApi.groups.externalPriceSourceScopes);
-const sourceApi = HttpApi.make('StaffStockSources').add(symmyIntegrationApi.groups.symmyCompanyStockSource);
-const pricingGateway = makeOperationGateway('pricing');
-// A shop operator can read the stock source without access to Integrace. Ask Shell directly; Symmy authorizes the read.
-const symmyGateway = makeOperationGateway('symmy-integration', (payload, options) =>
-  issueGatewayContext(payload, options),
-);
-
-const priceScopes = uuid.pipe(
-  Effect.flatMap((requestCorrelation) =>
-    pricingGateway.invoke((credential, { apiBaseUrl, compositionRevision }) =>
-      makeGovernedEffectBffClient(
-        { api: scopeApi, credential: Redacted.make(credential), defaultApiPrefix: '/pricing-api', requestCorrelation },
-        { baseUrl: apiBaseUrl, compositionRevision },
-      ).pipe(Effect.flatMap((client) => client.externalPriceSourceScopes.execute({ payload: {} }))),
-    ),
-  ),
-  Effect.mapError(stepFailure('Čtení cenového rozsahu')),
-);
-const stockSources = uuid.pipe(
-  Effect.flatMap((requestCorrelation) =>
-    symmyGateway.invoke((credential, { apiBaseUrl, compositionRevision }) =>
-      makeGovernedEffectBffClient(
-        {
-          api: sourceApi,
-          credential: Redacted.make(credential),
-          defaultApiPrefix: '/symmy-integration-api',
-          requestCorrelation,
-        },
-        { baseUrl: apiBaseUrl, compositionRevision },
-      ).pipe(Effect.flatMap((client) => client.symmyCompanyStockSource.execute({ payload: {} }))),
-    ),
-  ),
-  Effect.mapError(stepFailure('Čtení skladového zdroje')),
-);
-
 const readOffer = Effect.gen(function* offer() {
-  const [scopes, sources] = yield* Effect.all([priceScopes, stockSources], { concurrency: 2 });
+  const [scopes, sources] = yield* Effect.all(
+    [
+      priceScopes.pipe(Effect.mapError(stepFailure('Čtení cenového rozsahu'))),
+      stockSources.pipe(Effect.mapError(stepFailure('Čtení skladového zdroje'))),
+    ],
+    { concurrency: 2 },
+  );
   const [scope, ...otherScopes] = scopes.scopes;
   const [source, ...otherSources] = sources.customerConfigurationIds;
   if (scope === undefined || otherScopes.length > 0) {

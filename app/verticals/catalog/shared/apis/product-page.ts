@@ -60,6 +60,8 @@ export const ProductPageRequestSchema = Schema.Struct({
     ),
   ),
   search: CatalogSourceProductPageRequestSchema.fields.search,
+  /** Staff looking up the exact parent of an imported variant, even when the shop groups several products. */
+  variantId: Schema.optionalKey(VariantRefSchema.fields.resourceId),
 });
 export type ProductPageRequest = typeof ProductPageRequestSchema.Type;
 

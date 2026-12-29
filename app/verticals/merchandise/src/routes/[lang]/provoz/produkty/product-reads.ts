@@ -35,13 +35,16 @@ const correlation = (purpose: string) =>
 type SearchView = {
   -readonly [Key in keyof NonNullable<RecordsRequestEncoded['view']>]: NonNullable<RecordsRequestEncoded['view']>[Key];
 };
-export const searchProducts = (search: string, activeOnly: boolean) => {
+export const searchProducts = (search: string, activeOnly: boolean, symmyOnly = false) => {
   const view: SearchView = { limit: PRODUCT_SEARCH_LIMIT, ordersLimit: 0, summary: true };
   if (search !== '') {
     view.search = search;
   }
   if (activeOnly) {
     view.active = true;
+  }
+  if (symmyOnly) {
+    view.importedVia = 'symmy';
   }
   return correlation('list').pipe(
     Effect.flatMap((id) => executeRecords({ view }, id)),

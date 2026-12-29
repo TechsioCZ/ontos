@@ -157,6 +157,20 @@ const productPageForTransaction = (transaction: ScopedTransaction, tenantId: str
       eq(products.tenantId, tenantId),
       inArray(products.lifecycleState, [...input.lifecycles]),
       input.productIds === undefined ? undefined : inArray(products.productId, [...input.productIds]),
+      input.variantId === undefined
+        ? undefined
+        : exists(
+            transaction
+              .select({ id: productVariants.variantId })
+              .from(productVariants)
+              .where(
+                and(
+                  eq(productVariants.tenantId, products.tenantId),
+                  eq(productVariants.productId, products.productId),
+                  eq(productVariants.variantId, input.variantId),
+                ),
+              ),
+          ),
       input.search === undefined ? undefined : ilike(productLocalizedFacts.name, containsPattern(input.search)),
       input.categoryRef === undefined ? undefined : directlyIn(input.categoryRef.resourceId),
     );

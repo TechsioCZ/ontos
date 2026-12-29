@@ -316,6 +316,14 @@ const loadProductPage = (
   input: ProductPageRequest,
   context: ReadLoadContextWithAnswers<ProductPageServices, typeof productPageQuestions>,
 ) => {
+  if (input.variantId !== undefined && context.scope.authMethod !== 'session') {
+    return Effect.fail(
+      new ReadPermissionDenied({
+        code: 'read_permission_denied',
+        reason: 'Only staff may select a Product by Variant',
+      }),
+    );
+  }
   if (
     readVerifiedGatewayActor(context.scope)?.appId === 'commerce-storefront-api' &&
     (input.productIds === undefined ||

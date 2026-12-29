@@ -67,6 +67,8 @@ import { resolveProductVariantDestination } from './product-variant-destination.
 import { CatalogContentPanel } from './product-catalog-content.tsx';
 import { SalesTermsPanel } from './product-sales-terms.tsx';
 import { MarketsPanel } from './product-markets.tsx';
+import { PriceLists } from './price-lists.tsx';
+import { isSymmyImported } from './symmy-product.ts';
 import type { ProductMarket } from '@app/merchandise-storefront-contracts/market-offers';
 import { browserAtomRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { useRecordForm } from '../../../../ui/record-form.ts';
@@ -74,6 +76,7 @@ import { useRecordForm } from '../../../../ui/record-form.ts';
 const ProductDetailTabSchema = Schema.Literals([
   'detail',
   'variants',
+  'priceLists',
   'eshop',
   'content',
   'markets',
@@ -705,6 +708,11 @@ export const ProductDetailView = ({
               <Tabs.Trigger className="shrink-0 whitespace-nowrap" value="variants">
                 Varianty a ceny
               </Tabs.Trigger>
+              {isSymmyImported(product) && (
+                <Tabs.Trigger className="shrink-0 whitespace-nowrap" value="priceLists">
+                  {k('priceLists.tab')}
+                </Tabs.Trigger>
+              )}
               <Tabs.Trigger className="shrink-0 whitespace-nowrap" value="eshop">
                 E-shop a obrázky
               </Tabs.Trigger>
@@ -759,6 +767,13 @@ export const ProductDetailView = ({
               vat={vat}
             />
           </Tabs.Content>
+          {isSymmyImported(product) && (
+            <Tabs.Content className="py-200" value="priceLists">
+              {tab === 'priceLists' && (
+                <PriceLists key={`${product.id}:${revision}`} product={product} variantId={variantId} />
+              )}
+            </Tabs.Content>
+          )}
           <Tabs.Content className="flex flex-col gap-250 py-200" value="eshop">
             {/* Pictures and e-shop settings are one draft with one Uložit. Every staff writer curates product photos,
                 also where catalog data stays with administrators. */}

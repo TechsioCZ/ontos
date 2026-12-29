@@ -4934,6 +4934,9 @@ importers:
       '@app/party-registry-contracts':
         specifier: workspace:*
         version: link:../../packages/party-registry-contracts
+      '@app/price-group-catalog':
+        specifier: workspace:*
+        version: link:../price-group-catalog
       '@app/pricing':
         specifier: workspace:*
         version: link:../pricing

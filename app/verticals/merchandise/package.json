@@ -57,6 +57,7 @@
     "@app/merchandise-storefront-contracts": "workspace:*",
     "@app/party-registry": "workspace:*",
     "@app/party-registry-contracts": "workspace:*",
+    "@app/price-group-catalog": "workspace:*",
     "@app/pricing": "workspace:*",
     "@app/pricing-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",

@@ -167,6 +167,7 @@ describe('Catalog product page request', () => {
       { limit: 101 },
       { productIds: [] },
       { productIds: ['invalid'] },
+      { variantId: 'invalid' },
       { productIds: [categoryId, categoryId] },
       { offset: -1 },
       { search: '   ' },
@@ -270,6 +271,35 @@ describe('Catalog product page admission and SQL', () => {
         expect(denied.ownerQueries).toEqual([]);
       }
     }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect(
+    'selects the exact variant parent for staff only, within the same tenant and lifecycle in both queries',
+    () =>
+      Effect.gen(function* exactVariantParent() {
+        const variantId = 'c0000000-0000-4000-8000-000000000001';
+        const input = request({ variantId });
+        const { exit, ownerQueries } = yield* runPage(input, {
+          access: { [pageCapability]: 'allowed' },
+          method: 'session',
+        });
+        expect(exit).toEqual(Exit.succeed({ count: 0, items: [] }));
+        expect(ownerQueries).toHaveLength(2);
+        for (const query of ownerQueries) {
+          expect(query.sql).toContain(tenantAndLifecycle);
+          expect(query.sql).toContain('"product_variants"."tenant_id" = "catalog"."products"."tenant_id"');
+          expect(query.sql).toContain('"product_variants"."product_id" = "catalog"."products"."product_id"');
+          expect(query.sql).toContain('"product_variants"."variant_id" = $4');
+          expect(query.params.slice(0, 4)).toEqual(['cs-CZ', tenantId, 'ACTIVE', variantId]);
+        }
+        const denied = yield* runPage(request({ productIds: [activeProductId], variantId }), {
+          gate: workloadGate('service', [storefrontWorkload]),
+          method: 'api_key',
+          relay: true,
+        });
+        expect(deniedReason(denied.exit)).toBe('Only staff may select a Product by Variant');
+        expect(denied.ownerQueries).toEqual([]);
+      }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('intersects exact ids with the tenant and ACTIVE lifecycle for both the page and its count', () =>

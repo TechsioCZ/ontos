@@ -34,6 +34,7 @@ export interface ProductSearchComboboxProps {
   readonly retryLabel: string;
   /** The picked product, so the closed field keeps showing its label. */
   readonly selected: Pick<ProductRecord, 'id' | 'name' | 'sku'> | null;
+  readonly symmyOnly?: boolean;
   readonly validateStatus?: 'default' | 'error';
 }
 
@@ -53,6 +54,7 @@ export const ProductSearchCombobox = ({
   placeholder,
   retryLabel,
   selected,
+  symmyOnly = false,
   validateStatus = 'default',
 }: ProductSearchComboboxProps) => {
   const [open, setOpen] = useState(false);
@@ -61,13 +63,13 @@ export const ProductSearchCombobox = ({
   const [answer, setAnswer] = useState<SearchAnswer | null>(null);
   const selectedLabel = selected === null ? '' : productLabel(selected);
   const query = typed === selectedLabel ? '' : typed.trim();
-  const request = `${attempt}:${activeOnly ? 'active' : 'all'}:${query}`;
+  const request = `${attempt}:${activeOnly ? 'active' : 'all'}:${symmyOnly ? 'symmy' : 'any'}:${query}`;
 
   useEffect(() => {
     const fiber = open
       ? browserRuntime.runFork(
           Effect.sleep(SEARCH_DEBOUNCE).pipe(
-            Effect.andThen(searchProducts(query, activeOnly)),
+            Effect.andThen(searchProducts(query, activeOnly, symmyOnly)),
             Effect.match({
               onFailure: (cause): SearchAnswer => ({ cause, request, status: 'error' }),
               onSuccess: (items): SearchAnswer => ({ items, request, status: 'ready' }),
@@ -79,7 +81,7 @@ export const ProductSearchCombobox = ({
     return () => {
       fiber?.interruptUnsafe();
     };
-  }, [activeOnly, open, query, request]);
+  }, [activeOnly, open, query, request, symmyOnly]);
 
   const loading = open && answer?.request !== request;
   const failed = !loading && answer?.status === 'error';

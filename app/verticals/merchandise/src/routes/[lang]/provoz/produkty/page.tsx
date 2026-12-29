@@ -62,6 +62,7 @@ import { ALL_CATEGORIES, DEFAULT_SORT, SORTS, sortSelectItems } from './select-i
 import { selectItem } from '../../../../ui/select-item.ts';
 import type { ProductsTableStatus } from './products-table.tsx';
 import { ProductsTable } from './products-table.tsx';
+import { PriceLists } from './price-lists.tsx';
 
 const merchandiseI18nResources = {
   cs: { merchandise: csResource },
@@ -512,6 +513,7 @@ const ProductFilters = ({ page }: { readonly page: ProductListPage }) => {
 
 const RecordsPageContent = (props: RecordsPageContentProps) => {
   const page = useProductListPage(props);
+  const [showPriceLists, setShowPriceLists] = useState(false);
   const {
     archived,
     bulkBusy,
@@ -544,28 +546,61 @@ const RecordsPageContent = (props: RecordsPageContentProps) => {
     tableStatus,
     tagFilter,
   } = page;
-
+  const hasImportedProducts = (ready?.symmyProductCount ?? 0) > 0;
+  if (showPriceLists) {
+    return (
+      <>
+        <UltramodernRouteHead />
+        <div className="flex min-w-0 flex-col gap-250">
+          <PageHeader
+            actions={
+              <Button appearance="outline" onClick={() => setShowPriceLists(false)} severity="secondary" type="button">
+                {k('detail.back')}
+              </Button>
+            }
+            title={k('priceLists.tab')}
+          />
+          <PriceLists key={props.legalEntityId} />
+        </div>
+      </>
+    );
+  }
   return (
     <>
       <UltramodernRouteHead />
       <div className="flex h-[calc(var(--height-sidebar-viewport)_-_2*var(--spacing-250))] min-h-0 w-full min-w-0 flex-col gap-250">
         <PageHeader
           actions={
-            canWrite ? (
+            canWrite || hasImportedProducts ? (
               <div className="flex flex-wrap items-center gap-100">
-                <CategoryAdminButton onCommitted={onCategoriesCommitted} />
-                <Button
-                  appearance="outline"
-                  icon="icon-[mdi--package-down]"
-                  onClick={() => openDialog('receipt')}
-                  severity="secondary"
-                  size="sm"
-                >
-                  {k('actions.receipt')}
-                </Button>
-                <Button icon="icon-[mdi--plus]" onClick={() => openDialog('create')} severity="primary" size="sm">
-                  {k('actions.newProduct')}
-                </Button>
+                {hasImportedProducts && (
+                  <Button
+                    appearance="outline"
+                    onClick={() => setShowPriceLists(true)}
+                    severity="secondary"
+                    size="sm"
+                    type="button"
+                  >
+                    {k('priceLists.tab')}
+                  </Button>
+                )}
+                {canWrite && (
+                  <>
+                    <CategoryAdminButton onCommitted={onCategoriesCommitted} />
+                    <Button
+                      appearance="outline"
+                      icon="icon-[mdi--package-down]"
+                      onClick={() => openDialog('receipt')}
+                      severity="secondary"
+                      size="sm"
+                    >
+                      {k('actions.receipt')}
+                    </Button>
+                    <Button icon="icon-[mdi--plus]" onClick={() => openDialog('create')} severity="primary" size="sm">
+                      {k('actions.newProduct')}
+                    </Button>
+                  </>
+                )}
               </div>
             ) : undefined
           }
