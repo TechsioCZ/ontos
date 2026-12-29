@@ -2,6 +2,7 @@
 import type { ReadLoadContext, ReadPrepareContext, ReadServiceFactory } from '@app/core-runtime';
 import {
   OperationContextUnavailable,
+  ReadHandlerUnavailable,
   ReadPermissionDenied,
   defineRead,
   defineTenantModuleEntrypoint,
@@ -31,6 +32,7 @@ import type {
 import type { PriceGroupRef } from '@app/price-group-catalog-contracts/resources/price-group';
 import { commercePriceGroupResolutionPortFromEnvironment } from '../integrations/commerce-price-group-resolution.ts';
 import { priceGroupCompatibilityPortFromEnvironment } from '../integrations/price-group-compatibility.ts';
+import { staffPriceListsForScope } from '../persistence/staff-price-lists.ts';
 import { currencySupportPersistenceForScope } from '../persistence/currency-support-persistence.ts';
 import {
   customerCatalogPageVariants,
@@ -64,6 +66,7 @@ const catalogPagePricesEntrypoint = defineTenantModuleEntrypoint({
 interface CatalogPagePricesReadServices extends CatalogPagePricesOwnerReads {
   readonly legalEntityId: string;
   readonly lookupExact: ExactPriceResolutionDependencies['lookupExact'];
+  readonly staffLists: ReturnType<typeof staffPriceListsForScope>;
   readonly tenantId: string;
 }
 
@@ -125,6 +128,7 @@ const catalogPagePricesServiceForScope: ReadServiceFactory<CatalogPagePricesRead
         lookupExact,
         readCurrentQuantityTierSet: quantityTiers.readCurrentSet,
         resolveExactPrice: makeExactPriceResolutionService({ loadCurrencySupport, lookupExact }).resolve,
+        staffLists: staffPriceListsForScope(transaction, scope.tenantId, legalEntityId),
         tenantId: scope.tenantId,
       };
     }),
@@ -194,6 +198,24 @@ const prepareCatalogPagePrices = Effect.fn('CatalogPagePricesRead.prepare')(func
     return yield* legalEntityRequired();
   }
   const trusted = { legalEntityId, tenantId, trustedOperationAt: yield* DateTime.now };
+  const staffGroups = input.priceLists?.groups ?? input.compareGroups;
+  if (staffGroups !== undefined) {
+    if (
+      input.customer !== undefined ||
+      input.priceGroupRef !== undefined ||
+      readVerifiedGatewayActor(context.scope) !== undefined ||
+      readVerifiedGatewayWorkload(context.scope) !== undefined ||
+      staffGroups.some((group) => group.tenantId !== tenantId) ||
+      (input.priceLists !== undefined && input.priceLists.unitBasis.unitRef.tenantId !== tenantId) ||
+      input.items.some(({ catalogSelection }) => catalogSelection.productRef.tenantId !== tenantId)
+    ) {
+      return yield* new ReadPermissionDenied({
+        code: 'read_permission_denied',
+        reason: 'Batch Price Group reads require staff in the selected tenant',
+      });
+    }
+    return { trustedOperationAt: trusted.trustedOperationAt, variants: [] } satisfies CatalogPagePricesPrepared;
+  }
   if (input.priceGroupRef !== undefined) {
     if (
       input.customer !== undefined ||
@@ -241,10 +263,14 @@ export const readStaffGroupCatalogPagePrices = Effect.fn('CatalogPagePricesRead.
   if (!Schema.is(CurrentSupportedCurrenciesSuccessSchema)(currencySupport)) {
     return { _tag: 'CURRENCY_SUPPORT_NOT_CURRENT' as const, currencySupport, effectiveAt };
   }
-  const priceGroupSelector = { kind: 'PRICE_GROUP' as const, priceGroupRef };
+  const keys =
+    input.compareGroups === undefined
+      ? input.items.map((item) => ({ group: priceGroupRef, item }))
+      : input.compareGroups.flatMap((group) => input.items.map((item) => ({ group, item })));
   const prices = yield* Effect.forEach(
-    input.items,
-    (item) => {
+    keys,
+    ({ group, item }) => {
+      const priceGroupSelector = { kind: 'PRICE_GROUP' as const, priceGroupRef: group };
       if (!currencySupport.supportedCurrencies.includes(input.currencyCode)) {
         return Effect.succeed<CatalogPagePrice>({
           _tag: 'PRICING_CONFIGURATION_ERROR',
@@ -338,15 +364,40 @@ export const readStaffGroupCatalogPagePrices = Effect.fn('CatalogPagePricesRead.
 
 /** In the Read's transaction: every prepared variant through the one scoped exact Price resolution. */
 const loadCatalogPagePrices = Effect.fn('CatalogPagePricesRead.load')(function* load(
-  _input: CatalogPagePricesRequest,
+  input: CatalogPagePricesRequest,
   context: ReadLoadContext<CatalogPagePricesReadServices, CatalogPagePricesPrepared>,
 ) {
   const { legalEntityId, tenantId } = context.services;
-  const { priceGroupRef } = context.prepared;
+  const priceGroupRef = input.compareGroups?.[0] ?? context.prepared.priceGroupRef;
   const trusted = { legalEntityId, tenantId, trustedOperationAt: context.prepared.trustedOperationAt };
+  if (input.priceLists !== undefined) {
+    const effectiveAt = DateTime.formatIso(trusted.trustedOperationAt);
+    const currencySupport = yield* resolveCurrentSupportedCurrencies(
+      { effectiveAt, tenantId },
+      { tenantId },
+      context.services.loadCurrencySupport,
+    );
+    if (!Schema.is(CurrentSupportedCurrenciesSuccessSchema)(currencySupport)) {
+      return {
+        evidence: { resultCount: 0 },
+        result: { _tag: 'CURRENCY_SUPPORT_NOT_CURRENT' as const, currencySupport, effectiveAt },
+      };
+    }
+    if (!currencySupport.supportedCurrencies.includes(input.currencyCode)) {
+      return yield* new ReadHandlerUnavailable({
+        code: 'read_handler_unavailable',
+        reason: 'Unsupported Price List currency',
+      });
+    }
+    const priceLists = yield* context.services.staffLists(input, input.priceLists, trusted.trustedOperationAt);
+    return {
+      evidence: { resultCount: priceLists.counts.length + priceLists.entries.length },
+      result: { _tag: 'CATALOG_PAGE_PRICED' as const, effectiveAt, priceLists, prices: [] },
+    };
+  }
   const result = yield* priceGroupRef === undefined
     ? readCatalogPagePrices(trusted, context.services, context.prepared.variants)
-    : readStaffGroupCatalogPagePrices(_input, priceGroupRef, trusted, context.services);
+    : readStaffGroupCatalogPagePrices(input, priceGroupRef, trusted, context.services);
   return {
     evidence: {
       resultCount: Match.value(result).pipe(

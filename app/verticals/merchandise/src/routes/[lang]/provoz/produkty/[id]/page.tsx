@@ -23,8 +23,8 @@ import {
   productScope,
   useProductDetail,
 } from '../products-api.ts';
+import { catalogSearch, productDirectorySearch, productTab, useCatalogUrl } from '../catalog-url.ts';
 import { ProductDetailView } from '../product-detail-dialog.tsx';
-import type { ProductDetailTab } from '../product-detail-dialog.tsx';
 import { productVariantIdFromSearch } from '../product-variant-destination.ts';
 import { UltramodernRouteHead } from '../../../../ultramodern-route-head';
 import csResource from '../../../../../../locales/cs/merchandise.json';
@@ -64,27 +64,20 @@ const productFailureKey = (reason: string) => {
 };
 
 const ProductDetailPageContent = ({ context, legalEntityId, routeParams, search }: ProductDetailPageContentProps) => {
-  const { language, t } = useModernI18n();
+  const { t } = useModernI18n();
   const k = (path: string) => t(`merchandise.pages.products.${path}`);
   const navigate = useNavigate();
   const toaster = useToast();
   const revisionHint = productRevisionOf(search);
-  const variantId = productVariantIdFromSearch(search);
+  const url = useCatalogUrl();
+  const variantId = url.query.variantId ?? productVariantIdFromSearch(search);
   const input = detailInput(legalEntityId, routeParams.id, context, revisionHint);
-  // The page keeps the active tab, so it survives an editor remount (a failed reload, another product).
-  const [tab, setTab] = useState<ProductDetailTab>(() => (variantId === undefined ? 'detail' : 'variants'));
-  const [variantTabKey, setVariantTabKey] = useState(variantId);
-  if (variantTabKey !== variantId) {
-    setVariantTabKey(variantId);
-    if (variantId !== undefined) {
-      setTab('variants');
-    }
-  }
   const [refreshVersion, setRefreshVersion] = useState(0);
   const state = useProductDetail(legalEntityId, routeParams.id, context, revisionHint, refreshVersion);
+  const returnSearch = productDirectorySearch(catalogSearch(url.query.products ?? ''));
   const back = () => {
     void browserRuntime.runPromise(
-      Effect.tryPromise(navigate.bind(undefined, { to: `/${language ?? 'cs'}/provoz/produkty` })).pipe(
+      Effect.tryPromise(navigate.bind(undefined, { href: `${url.directory('products')}${returnSearch}` })).pipe(
         Effect.timeout('10 seconds'),
         Effect.matchEffect({
           onFailure: (error) =>
@@ -161,10 +154,10 @@ const ProductDetailPageContent = ({ context, legalEntityId, routeParams, search 
           onBack={back}
           onCommitted={committed}
           onReload={handleReload}
-          onTabChange={setTab}
+          onTabChange={(next) => url.update({ tab: next === 'detail' && variantId === undefined ? undefined : next })}
           product={state.product}
           revision={state.response.revision}
-          tab={tab}
+          tab={productTab(url.query.tab, variantId, state.product.importedVia === 'symmy')}
           variantId={variantId}
           vat={companyVatOf(state.response)}
         />

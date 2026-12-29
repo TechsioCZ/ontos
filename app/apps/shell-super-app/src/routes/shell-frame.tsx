@@ -336,7 +336,14 @@ export const buildShellNavigation = (
   // A page's own destination wins over destinations that only share its module, and both win over the destination
   // whose path the page's path continues (the longest one), so one link is current.
   const links = candidates.flatMap((group) => group.links);
-  const exactMatch = links.some((link) => link.entrypointMatch);
+  // One approved page can offer multiple named views. A direct detail link selects its longest parent.
+  const exactMatches = links.filter((link) => link.entrypointMatch);
+  const exactMatch =
+    exactMatches.find((link) => link.href === currentHref) ??
+    exactMatches
+      .filter((link) => link.href !== null && currentHref?.startsWith(`${link.href}/`) === true)
+      .toSorted((left, right) => (right.href?.length ?? 0) - (left.href?.length ?? 0))[0] ??
+    exactMatches[0];
   const anyModuleMatch = links.some((link) => link.moduleMatch);
   const pathMatch = (href: string | null): boolean =>
     currentHref !== undefined && href !== null && href !== '/' && currentHref.startsWith(`${href}/`);
@@ -351,8 +358,8 @@ export const buildShellNavigation = (
     if (pendingHref !== undefined) {
       return { ...link, current: link.enabled && link.href === pendingHref };
     }
-    if (exactMatch) {
-      return { ...link, current: entrypointMatch };
+    if (exactMatch !== undefined) {
+      return { ...link, current: entrypointMatch && matched === exactMatch };
     }
     return { ...link, current: anyModuleMatch ? moduleMatch : matched === pathParent };
   };

@@ -1,8 +1,7 @@
 import { pendingProposalMessage } from '../../../../api/action-result.ts';
 import { companyVatOf } from './product-tax-classification.ts';
 import { FederatedI18nBoundary, useModernI18n } from '@modern-js/plugin-i18n/runtime';
-import { useRouterState, useNavigate } from '@modern-js/plugin-tanstack/runtime';
-import type { RegisteredRouter } from '@tanstack/react-router';
+import { useNavigate } from '@modern-js/plugin-tanstack/runtime';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { useToast } from '@techsio/ui-kit/molecules/toast';
@@ -18,16 +17,14 @@ import {
   FormRoot,
   useAtomSet,
   useAtomSubscribe,
-  useAtomValue,
 } from '@app/core-runtime/ui/form';
 import { Effect, Option, Schema } from 'effect';
-import { Atom } from 'effect/reactivity';
 import { modulePagePreload } from '@app/shared-contracts/page-data';
 import type { ModulePageContext, ModulePageProps } from '@app/shared-contracts/page-data';
 import type { TanstackTable } from '@techsio/ui-kit/organisms/data-table';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { legalEntityOf } from '../../../../runtime/page-data-hooks.ts';
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { BulkProductPatch } from '../../../../../shared/actions/apply-command.ts';
 import type { CategoryTrail, ProductRecord } from '../../../../../shared/apis/records.ts';
 import type { ProductListRecords } from '../../../../api/records-consumer.ts';
@@ -40,7 +37,6 @@ import { UltramodernRouteHead } from '../../../ultramodern-route-head';
 import { formatKc } from '../../../../list-format.ts';
 import {
   categoryChoicesData,
-  firstProductPage,
   productListData,
   runCommand,
   productNavigationFailureKey,
@@ -56,12 +52,24 @@ import type { ProductLoadState } from './product-list-page.ts';
 import { CategorySearchCombobox } from './category-search-combobox.tsx';
 import { useDebounced } from './product-reads.ts';
 import { ProductBulkBar } from './product-bulk-bar.tsx';
-import { CategoryAdminButton } from './category-admin-panel.tsx';
+import { StorefrontCategories } from './storefront-categories.tsx';
 import { CategoryDialog, CreateProductDialog, PriceChangeDialog, ReceiptDialog } from './product-forms.tsx';
 import { ALL_CATEGORIES, DEFAULT_SORT, SORTS, sortSelectItems } from './select-items.ts';
 import { selectItem } from '../../../../ui/select-item.ts';
-import type { ProductsTableStatus } from './products-table.tsx';
+import type { ProductsTableStatus, ProductsPage } from './products-table.tsx';
 import { ProductsTable } from './products-table.tsx';
+import { priceGroupData } from './price-list-reads.ts';
+import {
+  catalogHref,
+  catalogSearch,
+  directorySizes,
+  pageChange,
+  pageOf,
+  productDirectoryQuery,
+  productDirectorySearch,
+  useCatalogUrl,
+} from './catalog-url.ts';
+import type { CatalogUrl } from './catalog-url.ts';
 import { PriceLists } from './price-lists.tsx';
 
 const merchandiseI18nResources = {
@@ -69,7 +77,6 @@ const merchandiseI18nResources = {
   en: { merchandise: enResource },
 } as const;
 
-const PAGE_SIZE = 50;
 const isProductId = Schema.is(ProductIdSchema);
 const DialogKind = Schema.Literals(['create', 'receipt', 'price', 'category', 'tags']);
 /** The category filter keeps its label for assistive tech only, so it lines up with the other filter controls. */
@@ -157,15 +164,104 @@ const productFiltersForm = FormReact.make(
     runtime: browserAtomRuntime,
   },
 );
-const noFilters = { archived: false, lowStockOnly: false, search: '', symmyOnly: false };
-const filters = productFiltersForm.values.pipe(Atom.map(Option.getOrElse(() => noFilters)));
-/** One filter as a plain value, which changes only when that filter does. */
-const filterOf = <K extends keyof typeof noFilters>(name: K) =>
-  filters.pipe(Atom.map((values): (typeof noFilters)[K] => values[name]));
-const searchFilter = filterOf('search');
-const lowStockFilter = filterOf('lowStockOnly');
-const archivedFilter = filterOf('archived');
-const symmyFilter = filterOf('symmyOnly');
+type ProductFiltersValues = typeof productFiltersForm.schema.Encoded;
+
+/** The form supplies keyboard and checkbox behavior; the URL owns the committed filter state, including Back. */
+const ProductFilterLocation = ({
+  applied,
+  url,
+}: {
+  readonly applied: ProductFiltersValues;
+  readonly url: CatalogUrl;
+}) => {
+  const setValues = useAtomSet(productFiltersForm.setValues);
+  useEffect(() => {
+    setValues(applied);
+  }, [applied, setValues]);
+  useAtomSubscribe(
+    productFiltersForm.values,
+    (value) => {
+      if (Option.isNone(value)) {
+        return;
+      }
+      const { archived, lowStockOnly, search, symmyOnly } = value.value;
+      if (
+        archived === applied.archived &&
+        lowStockOnly === applied.lowStockOnly &&
+        search === applied.search &&
+        symmyOnly === applied.symmyOnly
+      ) {
+        return;
+      }
+      url.update(
+        {
+          archived: archived ? '1' : null,
+          imported: symmyOnly ? '1' : null,
+          lowStock: lowStockOnly ? '1' : null,
+          page: null,
+          q: search,
+        },
+        search !== applied.search,
+      );
+    },
+    { immediate: false },
+  );
+  return null;
+};
+
+const useDirectoryTag = (productTagCatalog: TagCatalog, tag: string | undefined): SubjectTagFilter => {
+  const tags = useSubjectTagFilter('product');
+  const requestedTag = productTagCatalog.tags.find((item) => item.id === tag)?.id ?? null;
+  const { setTagId, tagId } = tags;
+  useEffect(() => {
+    if (tagId !== requestedTag) {
+      setTagId(requestedTag);
+    }
+  }, [requestedTag, setTagId, tagId]);
+  // A shared tag can be unavailable in another company. Never show an unfiltered page as its result.
+  const missingTag = tag !== undefined && requestedTag === null;
+  if (missingTag) {
+    return { ...tags, ids: [], status: productTagCatalog.status === 'loading' ? 'loading' : 'error' };
+  }
+  if (tagId !== requestedTag || (requestedTag !== null && tags.ids === null && tags.status === 'loading')) {
+    return { ...tags, ids: [], status: 'loading' };
+  }
+  return tags;
+};
+
+const useProductDirectory = (productTagCatalog: TagCatalog) => {
+  const url = useCatalogUrl();
+  const filter = productDirectoryQuery(url.query);
+  const { archived, lowStockOnly, search, symmyOnly } = filter;
+  const applied = useMemo(
+    () => ({ archived, lowStockOnly, search, symmyOnly }),
+    [archived, lowStockOnly, search, symmyOnly],
+  );
+  const tagFilter = useDirectoryTag(productTagCatalog, url.query.tag);
+  const query: ProductListQuery = { ...filter, search: useDebounced(search), taggedIds: tagFilter.ids };
+  return {
+    applied,
+    clearFilters: () =>
+      url.update({
+        archived: null,
+        category: null,
+        categoryId: null,
+        imported: null,
+        lowStock: null,
+        page: null,
+        q: null,
+        tag: null,
+      }),
+    pagination: pageOf(url.query, directorySizes),
+    query,
+    setLabelCategory: (next: string | null) => url.update({ category: next, categoryId: null, page: null }),
+    setPagination: (next: ProductsPage) => url.update(pageChange(next)),
+    setSort: (next: ProductSort | null) => url.update({ page: null, sort: next }),
+    setTreeCategory: (next: CategoryTrail | null) => url.update({ category: null, categoryId: next?.id, page: null }),
+    tagFilter,
+    url,
+  };
+};
 
 interface RecordsPageContentProps {
   readonly context?: ModulePageContext | undefined;
@@ -183,64 +279,29 @@ const useShownOnceAnswered = (answered: boolean) => {
 };
 
 const useProductListPage = ({ context, legalEntityId, productTagCatalog }: RecordsPageContentProps) => {
-  const { language, t } = useModernI18n();
+  const { t } = useModernI18n();
   const navigate = useNavigate();
   const toaster = useToast();
   const k = (path: string) => t(`merchandise.pages.products.${path}`);
 
-  const { archived, lowStockOnly, search, symmyOnly } = useAtomValue(filters);
-  const setFilters = useAtomSet(productFiltersForm.setValues);
-  /** A storefront tree category, or a product category label when the company has no tree. */
-  const [treeCategory, setTreeCategory] = useState<CategoryTrail | null>(null);
-  const [labelCategory, setLabelCategory] = useState<string | null>(null);
-  const [sort, setSort] = useState<ProductSort | null>(null);
-  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: PAGE_SIZE });
+  const directory = useProductDirectory(productTagCatalog);
+  const { applied, query, tagFilter, url } = directory;
+  const { archived, lowStockOnly, search, symmyOnly } = applied;
+  const { category: labelCategory, categoryId, sort } = query;
   const [table, setTable] = useState<TanstackTable<ProductRecord>>();
   const [selection, setSelection] = useState<Record<string, true>>({});
   const [dialog, setDialog] = useState<typeof DialogKind.Type | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
-  const settledSearch = useDebounced(search);
-  const tagFilter = useSubjectTagFilter('product');
   const {
     choices,
     reload: reloadCategories,
     settled: choicesSettled,
   } = useCategoryChoices(productCategoryKey(legalEntityId, context));
   const byTree = choices.hasTree;
-  const treeCategoryId = byTree ? (treeCategory?.id ?? null) : null;
-  const category = byTree ? null : labelCategory;
-  const taggedIds = tagFilter.ids;
-  const query: ProductListQuery = {
-    archived,
-    category,
-    categoryId: treeCategoryId,
-    limit: pagination.pageSize,
-    lowStockOnly,
-    offset: pagination.pageIndex * pagination.pageSize,
-    search: settledSearch,
-    sort,
-    symmyOnly,
-    taggedIds,
-  };
   const { reload, state, viewKey } = useProductPage(legalEntityId, query, context);
 
-  /** A filter change starts again at the first page. */
-  const firstPage = () =>
-    setPagination((current) => (current.pageIndex === 0 ? current : { ...current, pageIndex: 0 }));
-  useAtomSubscribe(searchFilter, firstPage, { immediate: false });
-  useAtomSubscribe(lowStockFilter, firstPage, { immediate: false });
-  useAtomSubscribe(symmyFilter, firstPage, { immediate: false });
-  /** The archived list is a list of its own: the selection and the page start again. */
-  useAtomSubscribe(
-    archivedFilter,
-    () => {
-      setSelection({});
-      firstPage();
-    },
-    { immediate: false },
-  );
-
   const ready = state.status === 'ready' ? state.response : undefined;
+  const treeCategory = ready?.categoryTrails?.find((trail) => trail.id === categoryId) ?? null;
   const products = ready?.products ?? [];
   const canWrite = (ready?.canManageCatalog ?? ready?.canWrite) === true;
   const productTags = useSubjectTags('product', canWrite ? products.map((product) => product.id) : []);
@@ -256,14 +317,14 @@ const useProductListPage = ({ context, legalEntityId, productTagCatalog }: Recor
   const selectedIds = Object.keys(selection).filter(isProductId);
   const filtersActive = [
     search.trim() !== '',
-    treeCategory !== null,
+    categoryId !== null,
     labelCategory !== null,
     lowStockOnly,
     archived,
     symmyOnly,
-    tagFilter.tagId !== null,
+    url.query.tag !== undefined,
   ].includes(true);
-  const stale = state.status === 'ready' && state.query !== query;
+  const stale = search !== query.search || (state.status === 'ready' && state.query !== query);
   const tableStatus = stale ? 'loading' : tableStatusFor(state.status, tagFilter.status);
   useProductDetailsPrefetch(context, revision, viewKey, table, products, tableStatus === 'ready');
   const rowIntent = productDetailIntent(context, revision, table, products, tableStatus === 'ready');
@@ -276,18 +337,6 @@ const useProductListPage = ({ context, legalEntityId, productTagCatalog }: Recor
       reloadCategories();
     }
   };
-  const onCategoriesCommitted = (message: string) => {
-    onCommitted(message);
-    reloadCategories();
-  };
-  const clearFilters = () => {
-    setFilters(noFilters);
-    setTreeCategory(null);
-    setLabelCategory(null);
-    tagFilter.setTagId(null);
-    firstPage();
-  };
-
   const runBulk = (patch: BulkProductPatch, message: string) => {
     if (ready === undefined || selectedIds.length === 0) {
       return;
@@ -318,16 +367,21 @@ const useProductListPage = ({ context, legalEntityId, productTagCatalog }: Recor
     toaster.dismiss();
     setDialog(kind);
   };
+  const detailHref = (id: ProductRecord['id']) => {
+    const hint = productDetailSearch(context, revision)();
+    return catalogHref(
+      `${url.directory('products')}/${encodeURIComponent(id)}`,
+      {},
+      {
+        productRevision: 'productRevision' in hint ? String(hint.productRevision) : null,
+        products: productDirectorySearch(url.query),
+      },
+    );
+  };
   const openDetail = (id: ProductRecord['id']) => {
     toaster.dismiss();
-    const navigateToProduct = navigate<RegisteredRouter, string>;
     void browserRuntime.runPromise(
-      Effect.tryPromise(
-        navigateToProduct.bind(undefined, {
-          search: productDetailSearch(context, revision),
-          to: `/${language ?? 'cs'}/provoz/produkty/${encodeURIComponent(id)}`,
-        }),
-      ).pipe(
+      Effect.tryPromise(navigate.bind(undefined, { href: detailHref(id) })).pipe(
         Effect.timeout('10 seconds'),
         Effect.matchEffect({
           onFailure: (error) =>
@@ -351,25 +405,23 @@ const useProductListPage = ({ context, legalEntityId, productTagCatalog }: Recor
   };
 
   return {
+    ...directory,
     archived,
     bulkBusy,
     byTree,
     canWrite,
-    clearFilters,
     clearSelectionThen,
     closeDialog,
+    detailHref,
     dialog,
     filtersActive,
     filtersSettled,
-    firstPage,
     k,
     labelCategory,
     labelItems,
-    onCategoriesCommitted,
     onCommitted,
     openDetail,
     openDialog,
-    pagination,
     products,
     productTagCatalog,
     productTags,
@@ -380,17 +432,12 @@ const useProductListPage = ({ context, legalEntityId, productTagCatalog }: Recor
     runBulk,
     selectedIds,
     selection,
-    setLabelCategory,
-    setPagination,
     setSelection,
-    setSort,
     setTable,
-    setTreeCategory,
     sort,
     state,
     t,
     tableStatus,
-    tagFilter,
     treeCategory,
   };
 };
@@ -403,7 +450,6 @@ const ProductFilters = ({ page }: { readonly page: ProductListPage }) => {
     byTree,
     canWrite,
     filtersSettled,
-    firstPage,
     k,
     labelCategory,
     labelItems,
@@ -420,13 +466,15 @@ const ProductFilters = ({ page }: { readonly page: ProductListPage }) => {
   return (
     <FormRoot
       className="flex flex-wrap items-start gap-150"
-      defaultValues={noFilters}
+      defaultValues={page.applied}
       form={productFiltersForm}
       translateMessage={t}
     >
+      <ProductFilterLocation applied={page.applied} url={page.url} />
       <productFiltersForm.search
         aria-label={k('filters.search')}
         className="w-64"
+        maxLength={200}
         placeholder={k('filters.search')}
         size="sm"
         type="search"
@@ -446,7 +494,6 @@ const ProductFilters = ({ page }: { readonly page: ProductListPage }) => {
                 noResultsMessage={k('filters.categoryNoResults')}
                 onSelect={(next) => {
                   setTreeCategory(next);
-                  firstPage();
                 }}
                 placeholder={k('filters.categorySearch')}
                 retryLabel={k('filters.categoryRetry')}
@@ -465,7 +512,6 @@ const ProductFilters = ({ page }: { readonly page: ProductListPage }) => {
                 onValueChange={(details) => {
                   const [next] = details.value;
                   setLabelCategory(next === undefined || next === ALL_CATEGORIES ? null : next);
-                  firstPage();
                 }}
                 placeholder={t('merchandise.selectPlaceholder')}
                 size="sm"
@@ -482,7 +528,6 @@ const ProductFilters = ({ page }: { readonly page: ProductListPage }) => {
               onValueChange={(details) => {
                 const [next] = details.value;
                 setSort(SORTS.find((candidate) => candidate === next) ?? null);
-                firstPage();
               }}
               placeholder={t('merchandise.selectPlaceholder')}
               size="sm"
@@ -494,8 +539,7 @@ const ProductFilters = ({ page }: { readonly page: ProductListPage }) => {
               catalog={productTagCatalog}
               kind="product"
               onChange={(tagId) => {
-                tagFilter.setTagId(tagId);
-                firstPage();
+                page.url.update({ page: null, tag: tagId });
               }}
               value={tagFilter.tagId}
             />
@@ -513,7 +557,6 @@ const ProductFilters = ({ page }: { readonly page: ProductListPage }) => {
 
 const RecordsPageContent = (props: RecordsPageContentProps) => {
   const page = useProductListPage(props);
-  const [showPriceLists, setShowPriceLists] = useState(false);
   const {
     archived,
     bulkBusy,
@@ -525,7 +568,6 @@ const RecordsPageContent = (props: RecordsPageContentProps) => {
     dialog,
     filtersActive,
     k,
-    onCategoriesCommitted,
     onCommitted,
     openDetail,
     openDialog,
@@ -546,61 +588,26 @@ const RecordsPageContent = (props: RecordsPageContentProps) => {
     tableStatus,
     tagFilter,
   } = page;
-  const hasImportedProducts = (ready?.symmyProductCount ?? 0) > 0;
-  if (showPriceLists) {
-    return (
-      <>
-        <UltramodernRouteHead />
-        <div className="flex min-w-0 flex-col gap-250">
-          <PageHeader
-            actions={
-              <Button appearance="outline" onClick={() => setShowPriceLists(false)} severity="secondary" type="button">
-                {k('detail.back')}
-              </Button>
-            }
-            title={k('priceLists.tab')}
-          />
-          <PriceLists key={props.legalEntityId} />
-        </div>
-      </>
-    );
-  }
   return (
     <>
       <UltramodernRouteHead />
       <div className="flex h-[calc(var(--height-sidebar-viewport)_-_2*var(--spacing-250))] min-h-0 w-full min-w-0 flex-col gap-250">
         <PageHeader
           actions={
-            canWrite || hasImportedProducts ? (
+            canWrite ? (
               <div className="flex flex-wrap items-center gap-100">
-                {hasImportedProducts && (
-                  <Button
-                    appearance="outline"
-                    onClick={() => setShowPriceLists(true)}
-                    severity="secondary"
-                    size="sm"
-                    type="button"
-                  >
-                    {k('priceLists.tab')}
-                  </Button>
-                )}
-                {canWrite && (
-                  <>
-                    <CategoryAdminButton onCommitted={onCategoriesCommitted} />
-                    <Button
-                      appearance="outline"
-                      icon="icon-[mdi--package-down]"
-                      onClick={() => openDialog('receipt')}
-                      severity="secondary"
-                      size="sm"
-                    >
-                      {k('actions.receipt')}
-                    </Button>
-                    <Button icon="icon-[mdi--plus]" onClick={() => openDialog('create')} severity="primary" size="sm">
-                      {k('actions.newProduct')}
-                    </Button>
-                  </>
-                )}
+                <Button
+                  appearance="outline"
+                  icon="icon-[mdi--package-down]"
+                  onClick={() => openDialog('receipt')}
+                  severity="secondary"
+                  size="sm"
+                >
+                  {k('actions.receipt')}
+                </Button>
+                <Button icon="icon-[mdi--plus]" onClick={() => openDialog('create')} severity="primary" size="sm">
+                  {k('actions.newProduct')}
+                </Button>
               </div>
             ) : undefined
           }
@@ -614,6 +621,11 @@ const RecordsPageContent = (props: RecordsPageContentProps) => {
         {tagFilter.status === 'error' && (
           <StatusText showIcon status="error">
             {k('states.tagFilterFailed')}
+            {tagFilter.tagId === null && (
+              <Button appearance="ghost" onClick={clearFilters} size="sm">
+                {k('common.clearFilters')}
+              </Button>
+            )}
           </StatusText>
         )}
 
@@ -646,6 +658,7 @@ const RecordsPageContent = (props: RecordsPageContentProps) => {
 
         <ProductsTable
           canWrite={canWrite}
+          detailHref={page.detailHref}
           filtersActive={filtersActive}
           onClearFilters={clearFilters}
           onCreate={() => openDialog('create')}
@@ -733,38 +746,63 @@ const RecordsPageContent = (props: RecordsPageContentProps) => {
   );
 };
 
-/** The Shell prepares the first page with the header indicators and the category filter before it reveals the page. */
+/** Prepare only the requested destination. A shared product URL warms its actual filtered page. */
 export const preloadPage = modulePagePreload(
-  (props) =>
-    productListData.preload({
+  (props) => {
+    const key = productScope(props.context);
+    return props.routeParams['view'] === 'price-lists' && key !== undefined ? priceGroupData.preload(key) : Effect.void;
+  },
+  (props) => {
+    const query = catalogSearch(props.search);
+    if (props.routeParams['view'] !== undefined || query.tag !== undefined) {
+      return Effect.void;
+    }
+    return productListData.preload({
       legalEntityId: legalEntityOf(props),
-      query: firstProductPage(PAGE_SIZE),
+      query: productDirectoryQuery(query),
       scope: productScope(props.context),
-    }),
-  (props) => categoryChoicesData.preload(productCategoryKey(legalEntityOf(props), props.context)),
+    });
+  },
+  (props) =>
+    props.routeParams['view'] === undefined
+      ? categoryChoicesData.preload(productCategoryKey(legalEntityOf(props), props.context))
+      : Effect.void,
 );
 
-export const RecordsPage = (props: Partial<ModulePageProps>) => {
-  const location = useRouterState({ select: (router) => router.location.href });
+const CatalogDestination = (props: Partial<ModulePageProps>) => {
+  const view = props.routeParams?.['view'];
+  const id = props.routeParams?.['id'];
+  const scope = productScope(props.context) ?? legalEntityOf(props);
+  const { query } = useCatalogUrl();
+  if (view === 'price-lists') {
+    return <PriceLists id={id} key={scope} scope={productScope(props.context)} />;
+  }
+  if (view === 'storefront-categories') {
+    return <StorefrontCategories id={id} key={scope} />;
+  }
   return (
-    <FederatedI18nBoundary
-      defaultNamespace="merchandise"
-      fallbackLanguage="en"
-      resources={merchandiseI18nResources}
-      supportedLanguages={['en', 'cs']}
-    >
-      <TagCatalogScope kind="product">
-        {(productTagCatalog) => (
-          <RecordsPageContent
-            context={props.context}
-            key={`${productScope(props.context) ?? ''}|${location}`}
-            legalEntityId={legalEntityOf(props)}
-            productTagCatalog={productTagCatalog}
-          />
-        )}
-      </TagCatalogScope>
-    </FederatedI18nBoundary>
+    <TagCatalogScope kind="product">
+      {(productTagCatalog) => (
+        <RecordsPageContent
+          context={props.context}
+          key={`${scope}|${query.archived ?? ''}`}
+          legalEntityId={legalEntityOf(props)}
+          productTagCatalog={productTagCatalog}
+        />
+      )}
+    </TagCatalogScope>
   );
 };
+
+export const RecordsPage = (props: Partial<ModulePageProps>) => (
+  <FederatedI18nBoundary
+    defaultNamespace="merchandise"
+    fallbackLanguage="en"
+    resources={merchandiseI18nResources}
+    supportedLanguages={['en', 'cs']}
+  >
+    <CatalogDestination {...props} />
+  </FederatedI18nBoundary>
+);
 
 export default RecordsPage;

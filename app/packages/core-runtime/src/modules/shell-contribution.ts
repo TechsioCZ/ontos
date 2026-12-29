@@ -41,19 +41,8 @@ const expose = Schema.String.check(
   Schema.isMaxLength(200),
   Schema.isPattern(/^\.\/[A-Za-z][A-Za-z0-9._-]*(?:\/[A-Za-z][A-Za-z0-9._-]*)*$/u),
 );
-const routeParameterPattern = /^:(?<name>[a-z][A-Za-z0-9]*)$/u;
 const routeParameterName = Schema.String.check(Schema.isPattern(/^[a-z][A-Za-z0-9]*$/u));
 const routePath = CoreShellPageRoutePathSchema;
-
-/** The parameter names one already-validated page route template declares, in route order. */
-const pageRouteParameters = (path: string): readonly string[] =>
-  path
-    .slice(1)
-    .split('/')
-    .flatMap((segment) => {
-      const name = routeParameterPattern.exec(segment)?.groups?.['name'];
-      return name === undefined ? [] : [name];
-    });
 
 /** Native Shell screens and ingress prefixes are never installable module page roots. */
 const reservedShellRouteRoots = new Set([
@@ -80,25 +69,78 @@ export const isReservedShellRouteRoot = (root: string | undefined): boolean =>
   root === undefined || root.startsWith(':') || reservedShellRouteRoots.has(root);
 
 /** Validated templates have equal native precedence and intersect exactly when these keys agree. */
-const pageRouteIdentity = (path: string): string =>
-  path
-    .split('/')
-    .map((segment) => (segment.startsWith(':') ? ':parameter' : segment))
-    .join('/');
+const pageRouteIdentity = (parts: readonly string[]): string =>
+  parts.map((segment) => (segment.startsWith(':') ? ':parameter' : segment)).join('/');
 
-/** Linear validation across the complete approved inventory, independent of request-time matching. */
-export const shellPageRouteCatalogIssue = (pages: readonly { readonly routePath: string }[]): string | undefined => {
+/** Named views use the exact same remote, page gate, company requirement and navigation decision. */
+const pageView = Schema.Struct({
+  detail: Schema.Boolean,
+  icon: CoreShellIconSchema,
+  key: stableKey,
+  label: CoreShellLabelSchema,
+  order,
+  routePath: routePath.check(
+    Schema.makeFilter((path) => (!path.includes(':') && path.length <= 195) || 'A view needs a concrete path'),
+  ),
+});
+interface PagePaths {
+  readonly entrypointOnly?: true;
+  readonly exclusivePath?: true;
+  readonly routePath: string;
+  readonly views?: readonly (typeof pageView.Type)[];
+}
+interface ShellPageRoute {
+  readonly exclusivePath?: true;
+  readonly routePath: string;
+  readonly view?: string;
+}
+
+export const shellPageRoutes = (page: PagePaths): readonly ShellPageRoute[] => {
+  if (page.entrypointOnly === true) {
+    return [];
+  }
+  const primary = { routePath: page.routePath };
+  return [
+    page.exclusivePath === true ? { ...primary, exclusivePath: true } : primary,
+    ...(page.views ?? []).flatMap(({ detail, key, routePath: path }) => {
+      const directory = { routePath: path, view: key };
+      return detail ? [directory, { exclusivePath: true as const, routePath: `${path}/:id`, view: key }] : [directory];
+    }),
+  ];
+};
+
+// A static sibling must not capture an opaque ID, even when registered by a different module later.
+const intersects = (left: readonly string[], right: readonly string[]): boolean =>
+  left.length === right.length &&
+  left.every((part, i) => part === right[i] || part.startsWith(':') || right[i]?.startsWith(':') === true);
+
+/** Validate the complete inventory before any module is allowed to serve a bookmark. */
+export const shellPageRouteCatalogIssue = (pages: readonly PagePaths[]): string | undefined => {
   const claimed = new Map<string, string>();
-  for (const { routePath: path } of pages) {
-    if (isReservedShellRouteRoot(path.slice(1).split('/')[0])) {
+  const routes: { exclusive: boolean; parts: string[]; path: string }[] = [];
+  for (const { exclusivePath, routePath: path } of pages.flatMap(shellPageRoutes)) {
+    const parts = path.slice(1).split('/');
+    if (isReservedShellRouteRoot(parts[0])) {
       return `page contribution ${path} intersects a reserved Shell route`;
     }
-    const identity = pageRouteIdentity(path);
+    const identity = pageRouteIdentity(parts);
     const previous = claimed.get(identity);
     if (previous !== undefined) {
       return `ambiguous Shell page routes ${previous} and ${path}`;
     }
     claimed.set(identity, path);
+    routes.push({ exclusive: exclusivePath === true, parts, path });
+  }
+  // The root is always static. Never compare a catalog ID with every route in other namespaces.
+  for (const group of Map.groupBy(routes, ({ parts }) => parts[0]).values()) {
+    for (const route of group) {
+      if (route.exclusive) {
+        const conflict = group.find((other) => route !== other && intersects(route.parts, other.parts));
+        if (conflict !== undefined) {
+          return `Shell bookmark ${route.path} intersects ${conflict.path}`;
+        }
+      }
+    }
   }
   return undefined;
 };
@@ -198,12 +240,47 @@ export const ShellPageContributionSchema = Schema.Struct({
   componentKey,
   contributionKey,
   entrypoint: pageEntrypoint,
+  /** Keep a governed renderer available by entrypoint without claiming a staff URL. */
+  entrypointOnly: Schema.optionalKey(Schema.Literal(true)),
+  /** Reserve all matches of a template, including IDs that look like static path segments. */
+  exclusivePath: Schema.optionalKey(Schema.Literal(true)),
   expose,
   legalEntityScope: Schema.optionalKey(Schema.Literal('optional')),
+  /** Owner-local SSR transport, never used to build a staff link. */
+  rendererPath: Schema.optionalKey(routePath),
   /** This page mounts in the browser and publishes no server-rendered fragment. */
   rendering: Schema.optionalKey(Schema.Literal('browser')),
   routePath,
-}).check(protectedDeclaration);
+  views: Schema.optionalKey(
+    Schema.NonEmptyArray(pageView).check(
+      Schema.isMaxLength(20),
+      Schema.makeFilter(
+        (views) => new Set(views.map(({ key }) => key)).size === views.length || 'A page view needs its own key',
+      ),
+    ),
+  ),
+}).check(
+  protectedDeclaration,
+  Schema.makeFilter((page): string | undefined => {
+    if (
+      page.entrypointOnly === true &&
+      (page.exclusivePath === true ||
+        page.views !== undefined ||
+        isReservedShellRouteRoot(page.routePath.split('/')[1]))
+    ) {
+      return 'An entrypoint-only page cannot publish addresses or use a reserved renderer root';
+    }
+    const { rendererPath } = page;
+    if (
+      rendererPath !== undefined &&
+      (isReservedShellRouteRoot(rendererPath.split('/')[1]) ||
+        coreShellRouteParameterNames(rendererPath).join('/') !== coreShellRouteParameterNames(page.routePath).join('/'))
+    ) {
+      return 'Renderer paths must preserve the page parameters and avoid reserved roots';
+    }
+    return undefined;
+  }),
+);
 
 /**
  * Offers a public component as the Home summary. The Shell renders the lowest `order` the person can open whose
@@ -425,17 +502,17 @@ export type ShellRecordPage = typeof ShellRecordPageSchema.Type;
 /** Why a record page does not resolve to exactly one same-module page whose route takes exactly its parameter. */
 export const shellRecordPageIssue = (
   recordPage: ShellRecordPage,
-  pages: readonly { readonly contributionKey: string; readonly routePath: string }[],
+  pages: readonly { readonly contributionKey: string; readonly entrypointOnly?: true; readonly routePath: string }[],
 ): string | undefined => {
   if ('none' in recordPage) {
     return undefined;
   }
   const candidates = pages.filter((page) => page.contributionKey === recordPage.page);
   const [page] = candidates;
-  if (candidates.length !== 1 || page === undefined) {
+  if (candidates.length !== 1 || page === undefined || page.entrypointOnly === true) {
     return `record page ${recordPage.page} is not a page contribution of the module`;
   }
-  const parameters = pageRouteParameters(page.routePath);
+  const parameters = coreShellRouteParameterNames(page.routePath);
   const expected = recordPage.parameter.in === 'path' ? [recordPage.parameter.name] : [];
   return parameters.length === expected.length && parameters.every((name, index) => name === expected[index])
     ? undefined
@@ -503,7 +580,9 @@ const validatePageReferences = (
   contributions: OntosShellContributions,
   references: ShellContributionReferenceSets,
 ): string | undefined => {
-  const pageKeys = new Set(contributions.pages.map(({ contributionKey: key }) => key));
+  const pageKeys = new Set(
+    contributions.pages.flatMap((page) => (page.entrypointOnly === true ? [] : [page.contributionKey])),
+  );
   for (const contribution of contributions.navigation) {
     const issue = referenceIssue(pageKeys, contribution.pageKey, 'navigation contribution');
     if (issue !== undefined) {
@@ -555,7 +634,11 @@ const disagreesWithEarlier = (
  * route for a query selector.
  */
 export const shellSearchPresentationPageIssue = (contributions: OntosShellContributions): string | undefined => {
-  const pages = new Map(contributions.pages.map((page) => [String(page.contributionKey), page] as const));
+  const pages = new Map(
+    contributions.pages.flatMap((page) =>
+      page.entrypointOnly === true ? [] : [[String(page.contributionKey), page] as const],
+    ),
+  );
   const earlierFamilies: CoreSearchPresentationMetadata[] = [];
   const earlierGroups: CoreSearchPresentationMetadata[] = [];
   for (const { presentation } of contributions.search) {

@@ -567,6 +567,38 @@ it.live(
           resourceType: 'pricing.price-group-catalog.price-group',
           tenantId,
         } as const;
+        // A second SKU of the same Product: zero is a price, not a miss. Neither the public Prices nor
+        // the other company's Prices participate in the group. Paging is over variants, not revisions.
+        yield* withCrypto(
+          definePrice(
+            ids,
+            runtime,
+            companyA,
+            keyOf(ids, yield* withCrypto(nextId), companyA, { kind: 'PRICE_GROUP', priceGroupRef }),
+            '0',
+          ),
+        );
+        const lists = { groups: [priceGroupRef], unitBasis: pricedItem.unitBasis } as const;
+        const browse = { ...request, items: [], priceLists: lists };
+        const summary = yield* withCrypto(readPage(ids, runtime, companyA, browse));
+        expect(summary).toMatchObject({
+          priceLists: { counts: [{ priceGroupRef, products: 1, variants: 2 }], entries: [] },
+        });
+        const detail = yield* withCrypto(
+          readPage(ids, runtime, companyA, {
+            ...browse,
+            priceLists: { ...lists, page: { limit: 1, offset: 1, sort: 'lowest' } },
+          }),
+        );
+        expect(detail).toMatchObject({
+          priceLists: { entries: [{ amount: '99.000000000', catalogSelection: pricedItem.catalogSelection }] },
+        });
+        expect(yield* withCrypto(readPage(ids, runtime, companyB, browse))).toMatchObject({
+          priceLists: { counts: [{ products: 0, variants: 0 }] },
+        });
+        expect(yield* withCrypto(readPage(ids, runtime, companyA, { ...browse, marketId: 'sk' }))).toMatchObject({
+          priceLists: { counts: [{ products: 0, variants: 0 }] },
+        });
         const customer = {
           authorizationSubject: { kind: 'RETAIL' },
           profile: {

@@ -34,7 +34,7 @@ import { CatalogCategoryIdSchema } from '@app/merchandise-storefront-contracts/m
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { useRecordForm } from '../../../../ui/record-form.ts';
 import { newUuid } from './browser-crypto.ts';
-import { loadCategoryDetail, loadCategoryTree, runCommand } from './products-api.ts';
+import { runCommand } from './products-api.ts';
 import {
   categoryDraftErrors,
   categorySlugOf,
@@ -136,17 +136,6 @@ const CategoryImagePicker = ({ onPick }: { readonly onPick: (src: string) => voi
   );
 };
 
-type Loaded =
-  | { readonly status: 'idle' | 'loading' | 'error' }
-  | { readonly categories: readonly CategoryNode[]; readonly revision: number; readonly status: 'ready' };
-
-/** The category being edited: the tree carries only navigation fields, so its content is read on selection. */
-type Selected =
-  | { readonly id: string; readonly status: 'loading' | 'error' }
-  | { readonly category: CategoryNode; readonly id: string; readonly revision: number; readonly status: 'ready' };
-
-const NO_CATEGORIES: readonly CategoryNode[] = [];
-
 const CategoryParentSchema = Schema.OptionFromNullOr(
   Schema.Struct({ id: CatalogCategoryIdSchema, trail: Schema.String }),
 );
@@ -244,48 +233,6 @@ const newCategoryDraftOf = (values: NewCategoryValues): NewCategoryDraft => ({
 });
 /** The typed slug as plain text, which changes only when the text does. */
 const newCategorySlugText = newCategoryFields.slug.value.pipe(Atom.map(Option.getOrElse(() => '')));
-
-/** The search over the category list. It filters the list at once; the form itself is never submitted. */
-const categorySearchForm = FormReact.make(FormBuilder.empty.addField('search', Schema.String), {
-  fields: { search: TextField },
-  onSubmit: () => Effect.void,
-  runtime: browserAtomRuntime,
-});
-const categorySearch = categorySearchForm.values.pipe(
-  Atom.map(Option.match({ onNone: () => '', onSome: ({ search }) => search })),
-);
-
-/** The storefront's own order: position, then Czech name. */
-const byStorefrontOrder = (a: CategoryNode, b: CategoryNode) =>
-  a.position - b.position || a.name.localeCompare(b.name, 'cs');
-
-const loadCategories = (onLoaded: (next: Loaded) => void): void =>
-  loadCategoryTree((outcome) =>
-    onLoaded(
-      outcome.ok
-        ? { categories: outcome.response.categories ?? [], revision: outcome.response.revision, status: 'ready' }
-        : { status: 'error' },
-    ),
-  );
-
-const categoryListFor = (categories: readonly CategoryNode[], search: string) => {
-  const needle = search.trim().toLocaleLowerCase('cs');
-  const matches =
-    needle === ''
-      ? categories.filter((c) => Option.isNone(c.parentId)).toSorted(byStorefrontOrder)
-      : categories
-          .filter((c) => c.name.toLocaleLowerCase('cs').includes(needle) || c.slug.includes(needle))
-          .toSorted(byStorefrontOrder);
-  return matches.slice(0, 40);
-};
-
-const categoryParentId = (selected: CategoryNode | undefined) => Option.getOrNull(selected?.parentId ?? Option.none());
-const categoryParentName = (categories: readonly CategoryNode[], parentId: string | null) =>
-  parentId === null ? undefined : categories.find((c) => c.id === parentId)?.name;
-
-interface CategoryAdminButtonProps {
-  readonly onCommitted: (message: string) => void;
-}
 
 const CategoryHistory = ({ selected }: { readonly selected: CategoryNode }) => (
   <>
@@ -653,7 +600,7 @@ const CategoryCreateFields = ({ onCancel, onCreated, revision }: CategoryCreateF
 };
 
 /** A new storefront category. Slug and parent are set here once; the rest is edited afterwards like any category. */
-const CategoryCreateForm = (props: CategoryCreateFormProps) => {
+export const CategoryCreateForm = (props: CategoryCreateFormProps) => {
   const { t } = useModernI18n();
   return (
     <FormRoot
@@ -756,7 +703,7 @@ interface CategoryEditPanelProps {
  * revision the draft builds on. When someone else changed the category, the panel offers the version they saved
  * instead. Leaving with unsaved changes asks first.
  */
-const CategoryEditPanel = ({
+export const CategoryEditPanel = ({
   category,
   onBack,
   onDeleted,
@@ -811,7 +758,7 @@ const CategoryEditPanel = ({
         open
         resizeLabel={t('merchandise.sidePanel.resize')}
         size="md"
-        title={t('merchandise.ui.storefrontCategories')}
+        title={category.name}
       >
         <FormRoot
           className="flex flex-col gap-200 py-200"
@@ -838,267 +785,6 @@ const CategoryEditPanel = ({
         />
       </SidePanel>
       <UnsavedChangesDialog labels={labels} prompt={guard.prompt} />
-    </>
-  );
-};
-
-/** Side panel for the storefront category tree: rename, heading, descriptions and sibling order. */
-const useCategoryAdmin = ({ onCommitted }: CategoryAdminButtonProps) => {
-  const { t } = useModernI18n();
-  const [open, setOpen] = useState(false);
-  const [loaded, setLoaded] = useState<Loaded>({ status: 'idle' });
-  const search = useAtomValue(categorySearch);
-  const [selection, setSelection] = useState<Selected | null>(null);
-  /** Whether a save landed while the panel is open: the list refreshes once, when the user leaves the editor. */
-  const [savedOnce, setSavedOnce] = useState(false);
-  const [creating, setCreating] = useState(false);
-
-  const categories = loaded.status === 'ready' ? loaded.categories : NO_CATEGORIES;
-  const selected = selection?.status === 'ready' ? selection.category : undefined;
-  const parentId = categoryParentId(selected);
-  const parentName = categoryParentName(categories, parentId);
-  // Siblings in storefront order, so the editor can see where a position puts the category.
-  const siblings =
-    selected === undefined
-      ? NO_CATEGORIES
-      : categories
-          .filter((c) => Option.getOrNull(c.parentId) === parentId && c.id !== selected.id)
-          .toSorted(byStorefrontOrder);
-
-  const reload = () => {
-    setLoaded({ status: 'loading' });
-    loadCategories(setLoaded);
-  };
-  /** Reads the category's content and history; the draft starts from that fresh copy. */
-  const select = (id: string) => {
-    setSelection({ id, status: 'loading' });
-    loadCategoryDetail(id, (outcome) => {
-      const category = outcome.ok ? outcome.response.categories?.find((c) => c.id === id) : undefined;
-      if (!outcome.ok || category === undefined) {
-        setSelection((current) => (current?.id === id ? { id, status: 'error' } : current));
-        return;
-      }
-      setSelection((current) =>
-        current?.id === id ? { category, id, revision: outcome.response.revision, status: 'ready' } : current,
-      );
-    });
-  };
-  const openPanel = () => {
-    setOpen(true);
-    setSelection(null);
-    reload();
-  };
-
-  const list = categoryListFor(categories, search);
-
-  /** A saved draft: the panel continues from the revision the server confirmed, the list shows the new values. */
-  const commitSaved = (next: CategoryNode, revision: number) => {
-    setSelection({ category: next, id: next.id, revision, status: 'ready' });
-    setLoaded((current) =>
-      current.status === 'ready'
-        ? {
-            ...current,
-            categories: current.categories.map((c) => (c.id === next.id ? { ...c, ...next } : c)),
-            revision,
-          }
-        : current,
-    );
-    setSavedOnce(true);
-  };
-
-  const backToList = () => {
-    setSelection(null);
-    if (savedOnce) {
-      setSavedOnce(false);
-      onCommitted('Kategorie uložena. Změnu uvidí zákazník v e-shopu po obnovení stránky.');
-    }
-  };
-
-  const created = (id: string) => {
-    setCreating(false);
-    reload();
-    select(id);
-    setSavedOnce(true);
-  };
-
-  /** A deleted category leaves the editor for the reread list. */
-  const deleted = () => {
-    setSelection(null);
-    setSavedOnce(false);
-    reload();
-    onCommitted('Kategorie smazána.');
-  };
-
-  return {
-    backToList,
-    categories,
-    commitSaved,
-    created,
-    creating,
-    deleted,
-    list,
-    loaded,
-    open,
-    openPanel,
-    parentName,
-    reload,
-    search,
-    select,
-    selected,
-    selection,
-    setCreating,
-    setOpen,
-    siblings,
-    t,
-  };
-};
-
-const categoryListState = ({ categories, loaded }: ReturnType<typeof useCategoryAdmin>) => ({
-  empty: loaded.status === 'ready' && categories.length === 0,
-  failed: loaded.status === 'error',
-  loading: loaded.status === 'idle' || loaded.status === 'loading',
-  visible: loaded.status === 'ready' && categories.length > 0,
-});
-
-export const CategoryAdminButton = (props: CategoryAdminButtonProps) => {
-  const model = useCategoryAdmin(props);
-  const {
-    backToList,
-    commitSaved,
-    created,
-    creating,
-    deleted,
-    list,
-    loaded,
-    open,
-    openPanel,
-    parentName,
-    reload,
-    search,
-    select,
-    selected,
-    selection,
-    setCreating,
-    setOpen,
-    siblings,
-    t,
-  } = model;
-  const listState = categoryListState(model);
-
-  return (
-    <>
-      {/* The list's search survives opening a category and coming back, as long as the page shows the button. */}
-      <categorySearchForm.KeepAlive />
-      <Button
-        appearance="outline"
-        icon="icon-[mdi--file-tree-outline]"
-        onClick={openPanel}
-        severity="secondary"
-        size="sm"
-      >
-        Kategorie e-shopu
-      </Button>
-      {selection?.status === 'ready' && selected !== undefined ? (
-        <CategoryEditPanel
-          category={selected}
-          key={selection.id}
-          onBack={backToList}
-          onDeleted={deleted}
-          onSaved={commitSaved}
-          parentName={parentName}
-          revision={selection.revision}
-          siblings={siblings}
-        />
-      ) : (
-        <SidePanel
-          actions={
-            <Button appearance="outline" onClick={() => setOpen(false)} severity="secondary">
-              Zavřít
-            </Button>
-          }
-          onOpenChange={setOpen}
-          open={open}
-          resizeLabel={t('merchandise.sidePanel.resize')}
-          size="md"
-          title={t('merchandise.ui.storefrontCategories')}
-        >
-          <div className="flex flex-col gap-200 py-200">
-            {listState.loading && <StatusText>Načítám kategorie…</StatusText>}
-            {listState.failed && (
-              <>
-                <StatusText showIcon status="error">
-                  Kategorie se nepodařilo načíst.
-                </StatusText>
-                <Button onClick={reload} severity="secondary">
-                  Zkusit znovu
-                </Button>
-              </>
-            )}
-            {listState.empty && <p className="text-fg-secondary text-sm">Tato firma nemá kategorie e-shopu.</p>}
-            {loaded.status === 'ready' && creating ? (
-              <CategoryCreateForm onCancel={() => setCreating(false)} onCreated={created} revision={loaded.revision} />
-            ) : null}
-            {loaded.status === 'ready' && !creating ? (
-              <Button
-                appearance="outline"
-                icon="icon-[mdi--plus]"
-                onClick={() => setCreating(true)}
-                severity="secondary"
-                size="sm"
-              >
-                Nová kategorie
-              </Button>
-            ) : null}
-            {listState.visible && loaded.status === 'ready' && (
-              <>
-                <FormRoot defaultValues={{ search: '' }} form={categorySearchForm} translateMessage={t}>
-                  <categorySearchForm.search
-                    id="category-admin-search"
-                    label={t('merchandise.ui.searchCategories')}
-                    name="categorySearch"
-                    placeholder={t('merchandise.ui.categorySearchPlaceholder')}
-                    size="sm"
-                  />
-                </FormRoot>
-                <p className="text-fg-secondary text-sm">
-                  {search.trim() === ''
-                    ? 'Hlavní kategorie podle pořadí v e-shopu. Pro podkategorie použijte hledání.'
-                    : `Nalezeno: ${list.length}`}
-                </p>
-                <ul className="flex flex-col gap-100">
-                  {list.map((c) => (
-                    <li key={c.id}>
-                      <Button
-                        appearance="ghost"
-                        className="h-auto w-full justify-start whitespace-normal text-left"
-                        onClick={() => select(c.id)}
-                        severity="secondary"
-                        size="sm"
-                        type="button"
-                      >
-                        <span className="block w-full text-left">
-                          {`${c.name} · /${c.slug} · pořadí ${c.position}${c.published === false ? ' · Skryto' : ' · Zveřejněno'}`}
-                        </span>
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            )}
-            {selection?.status === 'loading' && <StatusText>Načítám kategorii…</StatusText>}
-            {selection?.status === 'error' && (
-              <>
-                <StatusText showIcon status="error">
-                  Kategorii se nepodařilo načíst.
-                </StatusText>
-                <Button onClick={() => select(selection.id)} severity="secondary">
-                  Zkusit znovu
-                </Button>
-              </>
-            )}
-          </div>
-        </SidePanel>
-      )}
     </>
   );
 };

@@ -231,3 +231,21 @@ it.live('redirects a legacy path without a query string to the bare domain path'
     expect(bff.requests).toEqual([]);
   });
 });
+
+it.live.each([
+  ['cs', '/katalog/produkty'],
+  ['en', '/katalog/produkty/0011%20A'],
+  ['cs', '/katalog/kategorie/0011%20A'],
+  ['en', '/cenotvorba/ceniky/0011%20A'],
+] as const)('opens %s%s directly with the original query', ([lang, canonicalPath]) => {
+  const bff = canonicalBff();
+  return Effect.gen(function* canonicalBookmark() {
+    yield* Layer.build(bff.browser);
+    const search = '?tab=priceLists&variantId=0001&products=%3Fq%3DM6%2520%2526%2520M8%26page%3D3&tag=1&tag=2';
+    const model = yield* Effect.promise(() =>
+      loader({ params: { lang }, request: requestFor(`/${lang}${canonicalPath}${search}`) }),
+    );
+    expect(model).toMatchObject({ search, state: 'resolved' });
+    expect(targetRequests(bff)).toEqual([{ canonicalPath, compositionRevision: shellCompositionRevision }]);
+  });
+});

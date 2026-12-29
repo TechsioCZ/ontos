@@ -1,7 +1,8 @@
+import { staffDirectories } from '@app/shared-contracts/staff-addresses';
 import type { DemoGuide, DemoGuidePersona } from '../demo-guide-types.ts';
 
 const ordersPath = '/prodej/objednavky';
-const productPath = '/provoz/produkty/product-16732';
+const productPath = `${staffDirectories.products}/product-16732`;
 
 const eshop: DemoGuidePersona = { email: 'eshop@sroubarna.demo', role: 'Správce e-shopu' };
 const expedice: DemoGuidePersona = { email: 'expedice@sroubarna.demo', role: 'Expedice' };

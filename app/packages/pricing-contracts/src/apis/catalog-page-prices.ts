@@ -68,6 +68,24 @@ export const CatalogPageCustomerSchema = Schema.Struct({
 );
 export type CatalogPageCustomer = typeof CatalogPageCustomerSchema.Type;
 
+const staffGroups = Schema.NonEmptyArray(PriceGroupRefSchema).check(
+  Schema.isMaxLength(100),
+  Schema.makeFilter((refs) => new Set(refs.map((ref) => ref.resourceId)).size === refs.length || 'Duplicate group'),
+);
+const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const listPage = Schema.Struct({
+  limit: Schema.Int.check(Schema.isBetween({ maximum: 50, minimum: 1 })),
+  offset: count,
+  sort: Schema.Literals(['recent', 'lowest', 'highest']),
+});
+/** Staff browse a batch of groups or one bounded page of the exact keys in a single group. */
+const staffPriceLists = Schema.Struct({
+  groups: staffGroups,
+  page: Schema.optionalKey(listPage),
+  unitBasis: identity.unitBasis,
+});
+export type StaffPriceLists = typeof staffPriceLists.Type;
+
 /**
  * The page, priced for an anonymous visitor (no `customer`: the owner's Guest, the exact no-group Price key) or for the
  * signed-in `customer`: each variant with that customer's own Commerce Price Group first and the no-group Price only
@@ -75,13 +93,36 @@ export type CatalogPageCustomer = typeof CatalogPageCustomerSchema.Type;
  */
 export const CatalogPagePricesRequestSchema = Schema.Struct({
   ...CatalogPagePricesPageSchema.fields,
+  /** One SKU across a page of groups, in the requested group order. No customer fallback. */
+  compareGroups: Schema.optionalKey(staffGroups),
   customer: Schema.optionalKey(CatalogPageCustomerSchema),
+  items: Schema.Array(CatalogPagePriceItemSchema).check(Schema.isMaxLength(100)),
+  priceLists: Schema.optionalKey(staffPriceLists),
   /**
    * Staff only: the page priced with exactly this Price Group's own Price key (no fallback to the no-group Price), so
    * the ERP editor lists and revises each group Price. Refused together with `customer` and for workloads.
    */
   priceGroupRef: Schema.optionalKey(PriceGroupRefSchema),
-});
+}).check(
+  Schema.makeFilter(({ compareGroups, customer, items, priceGroupRef, priceLists }) => {
+    if (priceLists !== undefined) {
+      return (
+        (items.length === 0 &&
+          customer === undefined &&
+          priceGroupRef === undefined &&
+          compareGroups === undefined &&
+          (priceLists.page === undefined || priceLists.groups.length === 1)) ||
+        'A list page names one staff group and no SKU'
+      );
+    }
+    if (compareGroups !== undefined) {
+      return (
+        (items.length === 1 && customer === undefined && priceGroupRef === undefined) || 'Staff compare exactly one SKU'
+      );
+    }
+    return items.length > 0 || 'A catalogue page needs at least one SKU';
+  }),
+);
 export type CatalogPagePricesRequest = typeof CatalogPagePricesRequestSchema.Type;
 
 /** A Current Quantity Tier of the used Price: from `thresholdQuantity` units of its Unit basis on. */
@@ -144,11 +185,24 @@ export const CatalogPagePriceSchema = Schema.Union([
 ]);
 export type CatalogPagePrice = typeof CatalogPagePriceSchema.Type;
 
+export const StaffPriceListResultSchema = Schema.Struct({
+  counts: Schema.Array(Schema.Struct({ priceGroupRef: PriceGroupRefSchema, products: count, variants: count })),
+  entries: Schema.Array(
+    Schema.Struct({
+      amount: PriceRevisionSchema.fields.monetaryAmount.fields.amount,
+      catalogSelection: identity.catalogSelection,
+      effectiveFrom: PricingInstantSchema,
+    }),
+  ).check(Schema.isMaxLength(50)),
+});
+export type StaffPriceListResult = typeof StaffPriceListResultSchema.Type;
+
 /** Every requested variant, in request order, at one trusted instant. */
 export const CatalogPagePricedResponseSchema = Schema.TaggedStruct('CATALOG_PAGE_PRICED', {
   /** Added by the customer portal after an exact account admission, never included in the list prices. */
   dealerDiscountBps: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 9999, minimum: 0 }))),
   effectiveAt: PricingInstantSchema,
+  priceLists: Schema.optionalKey(StaffPriceListResultSchema),
   prices: Schema.Array(CatalogPagePriceSchema),
 });
 

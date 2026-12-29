@@ -5,7 +5,7 @@ import type {
   OperationalScope,
   TenantModuleStateServiceContract,
 } from '@app/core-runtime';
-import { decideModuleStateAccess, isReservedShellRouteRoot } from '@app/core-runtime';
+import { decideModuleStateAccess, isReservedShellRouteRoot, shellPageRoutes } from '@app/core-runtime';
 import type { GateCarrier, GateInput } from '@app/core-runtime/access/enforcement';
 import type { LegalEntityNavigationExclusionsContract } from '@app/core-runtime/modules/legal-entity-navigation-exclusions';
 import type { LegalEntityWelcomeContract } from '@app/core-runtime/modules/legal-entity-welcome';
@@ -248,10 +248,16 @@ const resolvePageSelection = (catalog: InstalledModuleCatalog, input: ShellModul
     return null;
   }
   const matches = catalog.contracts.flatMap((contract) =>
-    contract.manifest.publicSurface.shellContributions.pages.flatMap((page) => {
-      const routeParameters = matchCanonicalPage(page.routePath, segments);
-      return routeParameters === undefined ? [] : [{ contract, page, routeParameters }];
-    }),
+    contract.manifest.publicSurface.shellContributions.pages.flatMap((page) =>
+      shellPageRoutes(page).flatMap(({ routePath, view }) => {
+        const parameters = matchCanonicalPage(routePath, segments);
+        if (parameters === undefined) {
+          return [];
+        }
+        const routeParameters = view === undefined ? parameters : { ...parameters, view };
+        return [{ contract, page: { ...page, routePath }, routeParameters }];
+      }),
+    ),
   );
   const [selected, next] = matches.toSorted((left, right) => compareCanonicalRoutes(left.page, right.page));
   return selected === undefined || (next !== undefined && compareCanonicalRoutes(selected.page, next.page) === 0)
@@ -697,7 +703,22 @@ export const makeShellCompositionAccess = (sources: ShellCompositionAccessSource
         if (contribution.requiresCapability !== undefined) {
           item = { ...item, requiresCapability: contribution.requiresCapability };
         }
-        return remote === undefined ? [item] : [{ ...item, remote }];
+        const main = remote === undefined ? item : { ...item, remote };
+        if (!enabled || page?.views === undefined) {
+          return [main];
+        }
+        // Sibling destinations must not inherit the Home rank or introduce a second authorization decision.
+        const { homeStart: _homeStart, ...destination } = main;
+        return [
+          main,
+          ...page.views.map(({ icon, label, order, routePath }) => ({
+            ...destination,
+            href: routePath,
+            icon,
+            label,
+            order,
+          })),
+        ];
       });
     });
     if (navigation.length === 0 && gatedNavigation > 0 && gatedNavigation === scopeMismatchedNavigation) {

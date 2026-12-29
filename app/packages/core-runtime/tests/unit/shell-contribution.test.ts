@@ -2,6 +2,9 @@ import { Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
+  shellPageRouteCatalogIssue,
+  shellPageRoutes,
+  shellRecordPageIssue,
   shellSearchPresentationBindingIssue,
   validateShellContributions,
 } from '../../src/modules/shell-contribution.ts';
@@ -657,7 +660,7 @@ it('keeps the declaration of a protected Shell carrier through validation', () =
 /** Removes the carrier a fixture declares, so a negative control can prove it is required. */
 const withoutDeclaration = <Value extends { readonly accessDeclaration?: unknown }>(contribution: Value) => {
   const { accessDeclaration, ...rest } = contribution;
-  expect(accessDeclaration === undefined).toBe(false);
+  expect(accessDeclaration).toBeDefined();
   return rest;
 };
 
@@ -735,4 +738,50 @@ it('rejects an access declaration on an unprotected or read-incompatible Shell c
   ]) {
     expect(() => validateShellContributions({ ...full(), navigation: [contribution] }, references)).toThrow();
   }
+});
+
+it('keeps one staff address across a renderer move and reserves every opaque ID', () => {
+  const page = {
+    ...first(full().pages),
+    exclusivePath: true as const,
+    rendererPath: '/private/items/:id',
+    routePath: '/catalog/items/:id',
+  };
+  const { pages } = validateShellContributions({ ...full(), navigation: [], pages: [page] }, references);
+  expect(pages.flatMap(shellPageRoutes)).toEqual([{ exclusivePath: true, routePath: '/catalog/items/:id' }]);
+  expect(shellPageRouteCatalogIssue([...pages, { routePath: '/chat/items/:id' }])).toBeUndefined();
+  for (const routePath of ['/catalog/items/:other', '/catalog/items/create', '/catalog/:section/:id']) {
+    expect(shellPageRouteCatalogIssue([...pages, { routePath }])).toBeDefined();
+    expect(shellPageRouteCatalogIssue([{ routePath }, ...pages])).toBeDefined();
+  }
+});
+
+it.each([
+  '/old/items',
+  '/old/items/:other',
+  '/old/items/:id/:second',
+  '/api/items/:id',
+  '//outside.test/:id',
+  '/cs/old/:id',
+  '/old/:id?next=',
+])('rejects a renderer that changes the selector or leaves the staff namespace: %s', (rendererPath) => {
+  const page = { ...first(full().pages), rendererPath, routePath: '/catalog/items/:id' };
+  expect(() => validateShellContributions({ ...full(), navigation: [], pages: [page] }, references)).toThrow();
+});
+
+it('an entrypoint-only renderer cannot own a bookmark, navigation item or record destination', () => {
+  const page = { ...first(full().pages), entrypointOnly: true as const };
+  const retired = { ...full(), navigation: [], pages: [page] };
+  expect(validateShellContributions(retired, references).pages.flatMap(shellPageRoutes)).toEqual([]);
+  expect(() =>
+    validateShellContributions({ ...retired, pages: [{ ...page, routePath: '/api/pages' }] }, references),
+  ).toThrow();
+  expect(shellPageRouteCatalogIssue([page, { routePath: page.routePath }])).toBeUndefined();
+  expect(
+    shellRecordPageIssue({ page: page.contributionKey, parameter: { in: 'query', name: 'id' } }, [page]),
+  ).toBeDefined();
+  expect(() => validateShellContributions({ ...full(), pages: [page] }, references)).toThrow();
+  expect(() =>
+    validateShellContributions({ ...retired, pages: [{ ...page, exclusivePath: true }] }, references),
+  ).toThrow();
 });

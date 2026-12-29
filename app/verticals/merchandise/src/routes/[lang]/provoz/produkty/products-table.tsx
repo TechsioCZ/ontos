@@ -21,6 +21,7 @@ export interface ProductsPage {
 
 export interface ProductsTableProps {
   readonly canWrite: boolean;
+  readonly detailHref: (id: ProductRecord['id']) => string;
   readonly filtersActive: boolean;
   readonly onClearFilters: () => void;
   readonly onCreate: () => void;
@@ -46,6 +47,7 @@ export interface ProductsTableProps {
  */
 export const ProductsTable = ({
   canWrite,
+  detailHref,
   filtersActive,
   onClearFilters,
   onCreate,
@@ -71,7 +73,7 @@ export const ProductsTable = ({
   return (
     <DataTable
       className="min-h-0 flex-1"
-      columns={productColumns(label, tagsOf)}
+      columns={productColumns(label, tagsOf, detailHref, onOpen)}
       data={status === 'ready' ? [...rows] : []}
       enablePagination
       enableRowSelection

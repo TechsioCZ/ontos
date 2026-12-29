@@ -7,10 +7,14 @@ import type {
   CatalogPagePrice,
   CatalogPagePricesRequest,
   CatalogPagePricesResponse,
+  StaffPriceLists,
+  StaffPriceListResult,
 } from '@app/pricing-contracts/catalog-page-prices';
 import { executeCatalogPagePrices } from '@app/pricing-contracts/catalog-page-prices/client';
+import { definePageData } from '@app/shared-contracts/page-data';
+import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { releaseGone } from '@app/shared-contracts';
-import { Effect, Match, Option, Predicate, Schema } from 'effect';
+import { Array as Arr, Effect, Match, Option, Predicate, Schema } from 'effect';
 import type { ProductRecord } from '../../../../../shared/apis/records.ts';
 import { isSymmyImported } from './symmy-product.ts';
 import { newUuid } from './browser-crypto.ts';
@@ -20,12 +24,13 @@ import { priceScopes, stockSources } from './symmy-company-reads.ts';
 // The price-list route enrolled for the AKROS configuration. Its record key is the Symmy list code,
 // distinct from both the owner's business code and the historic shop's numbered lists.
 const source = { issuer: 'symmy-akros', namespace: 'akros-erp', routeId: '9e355544-4242-4704-a9d3-0ef0832fc328' };
-export const priceListPageSize = 10;
+const batchSize = 100;
 
 type Association = PriceGroupSourceAssociationsResponse['associations'][number];
-type Scope = Effect.Success<typeof priceScopes>['scopes'][number];
+export type PriceScope = Effect.Success<typeof priceScopes>['scopes'][number];
 const PriceListFailureSchema = Schema.Literals([
   'denied',
+  'notFound',
   'unavailable',
   'reload',
   'notConfigured',
@@ -60,51 +65,242 @@ const listOf = ({ group, priceGroupRef, sourceCorrelation }: Association) => {
   ) {
     return null;
   }
+  const { retiredAt } = group.lifecycle;
+  const { effectiveTo } = group.definition.effectivePeriod;
   return {
-    activeFrom: group.lifecycle.activeFrom,
+    activeFrom:
+      group.lifecycle.activeFrom > group.definition.effectivePeriod.effectiveFrom
+        ? group.lifecycle.activeFrom
+        : group.definition.effectivePeriod.effectiveFrom,
     businessCode: group.businessCode,
     code: sourceCorrelation.recordKey,
+    effectiveTo: retiredAt !== null && (effectiveTo === null || retiredAt < effectiveTo) ? retiredAt : effectiveTo,
+    id: priceGroupRef.resourceId,
     name: group.definition.displayName,
     priceGroupRef,
     retired: group.lifecycle.state === 'RETIRED',
   };
 };
-export type PriceList = NonNullable<ReturnType<typeof listOf>>;
+type Group = NonNullable<ReturnType<typeof listOf>>;
+export type PriceList = Group & {
+  readonly products: number;
+  readonly status: 'current' | 'scheduled' | 'retired';
+  readonly variants: number;
+};
 
-/** No price groups from a different company's route. Only the currently visible page ever fans out to Pricing. */
-export const readPriceLists = Effect.fn('Merchandise.readPriceLists')(function* read(offset: number) {
-  const { customerConfigurationIds } = yield* stockSources.pipe(Effect.mapError(priceListFailure));
-  if (customerConfigurationIds.length !== 1 || customerConfigurationIds[0] !== 'akros') {
-    return yield* Effect.fail('notConfigured' as const);
-  }
-  const page = yield* executePriceGroupSourceAssociations(
-    { ...source, limit: priceListPageSize, offset },
-    yield* newUuid,
-  ).pipe(Effect.mapError(priceListFailure));
-  const lists: PriceList[] = [];
-  const codes = new Set<string>();
-  for (const association of page.associations) {
-    const list = listOf(association);
-    if (list === null || codes.has(list.code)) {
-      return yield* Effect.fail('unavailable' as const);
-    }
-    codes.add(list.code);
-    lists.push(list);
-  }
+const readAssociations = Effect.fn('Merchandise.priceGroups')(function* read(offset: number) {
+  const page = yield* executePriceGroupSourceAssociations({ ...source, limit: batchSize, offset }, yield* newUuid).pipe(
+    Effect.mapError(priceListFailure),
+  );
   if (
     page.offset !== offset ||
-    page.limit !== priceListPageSize ||
-    lists.length !== Math.min(priceListPageSize, page.count - offset)
+    page.limit !== batchSize ||
+    page.associations.length !== Math.min(batchSize, page.count - offset)
   ) {
     return yield* Effect.fail('unavailable' as const);
   }
-  return { count: page.count, lists };
+  return page;
 });
-export type PriceListPage = Effect.Success<ReturnType<typeof readPriceLists>>;
+
+const basisFor = (scope: PriceScope, tenantId: string) => ({
+  quantity: scope.unitQuantity,
+  unitRef: {
+    moduleId: 'commerce.catalog' as const,
+    resourceId: scope.unitId,
+    resourceType: 'commerce.catalog.product-unit' as const,
+    tenantId,
+  },
+});
+
+const statusAt = (group: Group, at: string): PriceList['status'] => {
+  if (group.retired || (group.effectiveTo !== null && group.effectiveTo <= at)) {
+    return 'retired';
+  }
+  return group.activeFrom > at ? 'scheduled' : 'current';
+};
+
+/** Counts come from Pricing, not the number of sources, schedule revisions or imported products. */
+const readContents = Effect.fn('Merchandise.priceListContents')(function* read(
+  scope: PriceScope,
+  groups: readonly Group[],
+  page?: StaffPriceLists['page'],
+) {
+  const tenantId = groups[0]?.priceGroupRef.tenantId;
+  if (tenantId === undefined || groups.some(({ priceGroupRef }) => priceGroupRef.tenantId !== tenantId)) {
+    return yield* Effect.fail('unavailable' as const);
+  }
+  const refs = { groups: groups.map((group) => group.priceGroupRef), unitBasis: basisFor(scope, tenantId) };
+  const request = Schema.decodeUnknownOption(CatalogPagePricesRequestSchema)({
+    channelId: scope.channelId,
+    currencyCode: scope.currencyCode,
+    items: [],
+    marketId: scope.marketId,
+    priceLists: page === undefined ? refs : { ...refs, page },
+  });
+  if (Option.isNone(request)) {
+    return yield* Effect.fail('scopeUnavailable' as const);
+  }
+  const answer = yield* executeCatalogPagePrices(request.value, yield* newUuid).pipe(Effect.mapError(priceListFailure));
+  if (
+    !Predicate.isTagged(answer, 'CATALOG_PAGE_PRICED') ||
+    answer.priceLists === undefined ||
+    answer.dealerDiscountBps !== undefined ||
+    answer.priceLists.counts.length !== groups.length
+  ) {
+    return yield* Effect.fail('unavailable' as const);
+  }
+  const lists: PriceList[] = [];
+  for (const [index, group] of groups.entries()) {
+    const count = answer.priceLists.counts[index];
+    if (
+      count === undefined ||
+      count.priceGroupRef.resourceId !== group.id ||
+      count.priceGroupRef.tenantId !== tenantId ||
+      count.products > count.variants
+    ) {
+      return yield* Effect.fail('unavailable' as const);
+    }
+    lists.push({
+      ...group,
+      products: count.products,
+      status: statusAt(group, answer.effectiveAt),
+      variants: count.variants,
+    });
+  }
+  return { at: answer.effectiveAt, entries: answer.priceLists.entries, lists };
+});
+
+/** Resolve company once per directory. Page the small directory in memory so current groups always precede
+ * ended ones, even across owner pages. Product data isn't requested until a staff member opens a list. */
+export const readPriceGroups = Effect.fn('Merchandise.readPriceGroups')(function* read() {
+  const [{ customerConfigurationIds }, { scopes }] = yield* Effect.all([stockSources, priceScopes], {
+    concurrency: 2,
+  }).pipe(Effect.mapError(priceListFailure));
+  if (customerConfigurationIds.length !== 1 || customerConfigurationIds[0] !== 'akros') {
+    return yield* Effect.fail('notConfigured' as const);
+  }
+  const [scope] = scopes;
+  if (scope === undefined || scopes.length !== 1) {
+    return yield* Effect.fail('scopeUnavailable' as const);
+  }
+  const first = yield* readAssociations(0);
+  const groups = new Map<string, Group>();
+  const codes = new Set<string>();
+  const offsets = Array.from(
+    { length: Math.max(0, Math.ceil(first.count / batchSize) - 1) },
+    (_, index) => (index + 1) * batchSize,
+  );
+  const rest = yield* Effect.forEach(offsets, (offset) => readAssociations(offset), { concurrency: 2 });
+  for (const part of [first, ...rest]) {
+    if (part.count !== first.count) {
+      return yield* Effect.fail('unavailable' as const);
+    }
+    for (const association of part.associations) {
+      const group = listOf(association);
+      if (group === null || codes.has(group.code)) {
+        return yield* Effect.fail('unavailable' as const);
+      }
+      codes.add(group.code);
+      groups.set(group.id, group);
+    }
+  }
+  return { groups: [...groups.values()], scope };
+});
+export type PriceGroups = Effect.Success<ReturnType<typeof readPriceGroups>>;
+
+/** Only group metadata is prepared by the shell. Never cache prices across navigation or company changes. */
+export const priceGroupData = definePageData({
+  changesFrom: ['price-group-catalog', 'pricing', 'symmy-integration'],
+  key: (scope: string) => scope,
+  load: () => readPriceGroups(),
+  maxEntries: 4,
+  retainStale: false,
+  runtime: browserRuntime,
+});
+
+export const readPriceLists = Effect.fn('Merchandise.readPriceLists')(function* read({ groups, scope }: PriceGroups) {
+  const batches = yield* Effect.forEach(Arr.chunksOf(groups, batchSize), (batch) => readContents(scope, batch), {
+    concurrency: 2,
+  });
+  return { lists: batches.flatMap(({ lists }) => lists), scope };
+});
+export type PriceDirectory = Effect.Success<ReturnType<typeof readPriceLists>>;
+
+const resolveEntries = Effect.fn('Merchandise.resolvePriceListEntries')(function* resolve(
+  list: PriceList,
+  entries: StaffPriceListResult['entries'],
+  locale: string,
+) {
+  const productIds = [...new Set(entries.map(({ catalogSelection }) => catalogSelection.productRef.resourceId))];
+  if (productIds.length === 0) {
+    return { list, rows: [] };
+  }
+  const request = Schema.decodeUnknownOption(ProductPageRequestSchema)({
+    lifecycles: ['ACTIVE', 'DRAFT'],
+    limit: productIds.length,
+    locale,
+    offset: 0,
+    productIds,
+  });
+  if (Option.isNone(request)) {
+    return yield* Effect.fail('unavailable' as const);
+  }
+  const catalog = yield* executeProductPage(request.value, yield* newUuid).pipe(Effect.mapError(priceListFailure));
+  const products = new Map(catalog.items.map((item) => [item.productRef.resourceId, item]));
+  const seen = new Set<string>();
+  const rows = [];
+  for (const { amount, catalogSelection, effectiveFrom } of entries) {
+    const variantId = catalogSelection.variantRef.resourceId;
+    const item = products.get(catalogSelection.productRef.resourceId);
+    if (seen.has(variantId) || (item !== undefined && item.productRef.tenantId !== list.priceGroupRef.tenantId)) {
+      return yield* Effect.fail('unavailable' as const);
+    }
+    seen.add(variantId);
+    const variants = item?.variants.filter(({ variantRef }) => variantRef.resourceId === variantId);
+    const variant = variants?.length === 1 ? variants[0] : undefined;
+    const title = item?.localized.kind === 'PRESENT' ? item.localized.name : item?.name;
+    const name = variant?.localized.kind === 'PRESENT' ? variant.localized.name : title;
+    rows.push({
+      amount,
+      effectiveFrom,
+      id: variantId,
+      name: variant === undefined ? undefined : name,
+      sku: variant?.displaySku ?? variant?.sku,
+    });
+  }
+  return { list, rows };
+});
+
+/** Only the distinct Products on this page go to Catalog. Match both references; never substitute a sibling. */
+export const readPriceListDetail = Effect.fn('Merchandise.priceListDetail')(function* detail(
+  directory: PriceGroups,
+  id: string,
+  page: NonNullable<StaffPriceLists['page']>,
+  locale: string,
+) {
+  const group = directory.groups.find((list) => list.id === id);
+  if (group === undefined) {
+    return yield* Effect.fail('notFound' as const);
+  }
+  const { at, entries, lists } = yield* readContents(directory.scope, [group], page);
+  const [list] = lists;
+  if (
+    list === undefined ||
+    entries.length !== Math.max(0, Math.min(page.limit, list.variants - page.offset)) ||
+    entries.some(
+      ({ catalogSelection, effectiveFrom }) =>
+        catalogSelection.productRef.tenantId !== group.priceGroupRef.tenantId || effectiveFrom > at,
+    )
+  ) {
+    return yield* Effect.fail('unavailable' as const);
+  }
+  return yield* resolveEntries(list, entries, locale);
+});
+export type PriceEntry = Effect.Success<ReturnType<typeof readPriceListDetail>>['rows'][number];
 
 /** A grouped shop product can hold variants of different Catalog parents. Never price a sibling or scan the catalog. */
 const readSelection = Effect.fn('Merchandise.priceListSelection')(function* select(variantId: string) {
-  const decoded = Schema.decodeOption(ProductPageRequestSchema)({
+  const decoded = Schema.decodeUnknownOption(ProductPageRequestSchema)({
     lifecycles: ['ACTIVE', 'DRAFT'],
     limit: 1,
     locale: 'cs',
@@ -198,76 +394,79 @@ const exactListPrice = (request: CatalogPagePricesRequest, answer: CatalogPagePr
   );
 };
 
-const readExact = Effect.fn('Merchandise.exactListPrice')(function* load(request: CatalogPagePricesRequest) {
-  const answer = yield* executeCatalogPagePrices(request, yield* newUuid).pipe(Effect.mapError(priceListFailure));
-  return {
-    at: Predicate.isTagged(answer, 'CATALOG_PAGE_PRICED') ? answer.effectiveAt : undefined,
-    price: exactListPrice(request, answer),
-  };
+const readGroupBatch = Effect.fn('Merchandise.readGroupBatch')(function* read(
+  request: CatalogPagePricesRequest,
+  groups: readonly PriceList[],
+) {
+  const batch = Schema.decodeUnknownOption(CatalogPagePricesRequestSchema)({
+    ...request,
+    compareGroups: groups.map((group) => group.priceGroupRef),
+  });
+  if (Option.isNone(batch)) {
+    return yield* Effect.fail('unavailable' as const);
+  }
+  const answer = yield* executeCatalogPagePrices(batch.value, yield* newUuid).pipe(Effect.mapError(priceListFailure));
+  if (Predicate.isTagged(answer, 'CATALOG_PAGE_PRICED') && answer.prices.length !== groups.length) {
+    return yield* Effect.fail('unavailable' as const);
+  }
+  return { answer, groups };
 });
 
+/** Base (with tiers) plus one call per 100 visible groups, in parallel. Each batch is an exact
+ * staff comparison. Both reads use the same selected variant, company, market and unit. */
 export const readPriceComparison = Effect.fn('Merchandise.readPriceComparison')(function* compare(
   variantId: string,
   lists: readonly PriceList[],
+  scope: PriceScope,
 ) {
-  const [selection, { scopes }] = yield* Effect.all(
-    [readSelection(variantId), priceScopes.pipe(Effect.mapError(priceListFailure))],
-    { concurrency: 2 },
-  );
-  const [scope] = scopes;
-  if (scope === undefined || scopes.length !== 1) {
-    return yield* Effect.fail('scopeUnavailable' as const);
-  }
+  const selection = yield* readSelection(variantId);
   const { tenantId } = selection.productRef;
   if (lists.some(({ priceGroupRef }) => priceGroupRef.tenantId !== tenantId)) {
     return yield* Effect.fail('unavailable' as const);
   }
-  const decoded = Schema.decodeOption(CatalogPagePricesRequestSchema)({
+  const decoded = Schema.decodeUnknownOption(CatalogPagePricesRequestSchema)({
     channelId: scope.channelId,
     currencyCode: scope.currencyCode,
-    items: [
-      {
-        catalogSelection: selection,
-        unitBasis: {
-          quantity: scope.unitQuantity,
-          unitRef: {
-            moduleId: 'commerce.catalog',
-            resourceId: scope.unitId,
-            resourceType: 'commerce.catalog.product-unit',
-            tenantId,
-          },
-        },
-      },
-    ],
+    items: [{ catalogSelection: selection, unitBasis: basisFor(scope, tenantId) }],
     marketId: scope.marketId,
   });
   if (Option.isNone(decoded)) {
     return yield* Effect.fail('scopeUnavailable' as const);
   }
   const request = decoded.value;
-  const base = yield* readExact(request);
-  const prices = yield* Effect.forEach(
-    lists,
-    (list) => {
-      if (list.retired) {
-        return Effect.succeed<ListPrice>({ state: 'retired' });
-      }
-      if (base.at === undefined) {
-        return Effect.succeed<ListPrice>({ state: 'configuration' });
-      }
-      if (list.activeFrom > base.at) {
-        return Effect.succeed<ListPrice>({ state: 'scheduled' });
-      }
-      return readExact({ ...request, priceGroupRef: list.priceGroupRef }).pipe(Effect.map(({ price }) => price));
-    },
-    { concurrency: 3 },
+  const active = lists.filter((list) => list.status === 'current');
+  const batched = Effect.forEach(Arr.chunksOf(active, batchSize), (groups) => readGroupBatch(request, groups), {
+    concurrency: 2,
+  });
+  const [base, batches] = yield* Effect.all(
+    [executeCatalogPagePrices(request, yield* newUuid).pipe(Effect.mapError(priceListFailure)), batched],
+    { concurrency: 2 },
   );
-  return { base: base.price, prices, scope };
+  const prices = new Map<string, ListPrice>();
+  for (const { answer, groups } of batches) {
+    if (!Predicate.isTagged(answer, 'CATALOG_PAGE_PRICED')) {
+      continue;
+    }
+    for (const [index, list] of groups.entries()) {
+      const price = answer.prices[index];
+      const status = statusAt(list, answer.effectiveAt);
+      if (price === undefined) {
+        return yield* Effect.fail('unavailable' as const);
+      }
+      prices.set(
+        list.id,
+        status === 'current'
+          ? exactListPrice({ ...request, priceGroupRef: list.priceGroupRef }, { ...answer, prices: [price] })
+          : { state: status },
+      );
+    }
+  }
+  return { base: exactListPrice(request, base), prices, scope };
 });
 export interface PriceComparison {
   readonly base: ListPrice;
-  readonly prices: readonly ListPrice[];
-  readonly scope: Scope;
+  readonly prices: ReadonlyMap<string, ListPrice>;
+  readonly scope: PriceScope;
 }
 
 export interface PriceListVariant {

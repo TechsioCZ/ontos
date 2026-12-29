@@ -220,6 +220,7 @@ export const productListView = (query: ProductListQuery): ViewPayload => {
   }
   if (query.categoryId !== null) {
     view.categoryId = query.categoryId;
+    view.categoryTrails = true;
   }
   if (query.category !== null) {
     view.category = query.category;
@@ -330,9 +331,11 @@ export const firstProductPage = (limit: number): ProductListQuery => ({
   taggedIds: null,
 });
 
-/** The storefront category tree (navigation fields only), without products or orders. */
-export const loadCategoryTree = (onOutcome: (outcome: LoadOutcome) => void): void =>
-  loadView({ includeCategories: true, limit: 0, ordersLimit: 0 }, onOutcome);
+/** A single tree read. Only an explicitly opened category includes content and history. */
+export const readCategoryPage = (categoryId: string | undefined) => {
+  const view = { includeCategories: true, limit: 0, ordersLimit: 0 };
+  return readView(categoryId === undefined ? view : { ...view, categoryId });
+};
 
 export interface CategoryChoices {
   /** The company has a storefront tree: the filter searches it on the server. */
@@ -359,10 +362,6 @@ export const categoryChoicesData = definePageData({
   retainStale: false,
   runtime: browserRuntime,
 });
-
-/** One category with its content fields and history, plus the tree around it. */
-export const loadCategoryDetail = (categoryId: string, onOutcome: (outcome: LoadOutcome) => void): void =>
-  loadView({ categoryId, includeCategories: true, limit: 0, ordersLimit: 0 }, onOutcome);
 
 const isProductId = Schema.is(ProductIdSchema);
 

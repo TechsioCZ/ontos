@@ -916,6 +916,26 @@ test('shows the Czech label a module declares for a Czech page', () => {
   expect(model.groups.flatMap(({ links }) => links.map(({ label }) => label))).toEqual(['Properties (cs)']);
 });
 
+test('selects only the addressed view when destinations share an entrypoint', () => {
+  const lists = { ...products, href: '/fixture-shop/lists', label: { cs: 'Ceníky', en: 'Price lists' } };
+  for (const currentHref of [lists.href, `${lists.href}/item-1`]) {
+    const model = buildShellNavigation(
+      {
+        currentEntrypointKey: products.entrypointKey,
+        currentHref,
+        currentModuleId: 'fixture.shop',
+        language: 'cs',
+        navigation: [products, lists],
+        unavailableDeployments: [],
+      },
+      (key) => key,
+    );
+    expect(model.groups.flatMap(({ links }) => links.filter((link) => link.current).map((link) => link.label))).toEqual(
+      ['Ceníky'],
+    );
+  }
+});
+
 test("marks a record page's destination current by its path when no destination names the page", () => {
   const model = buildShellNavigation(
     {

@@ -9,7 +9,7 @@ const warmBudget = Number(process.env.ONTOS_E2E_WARM_BUDGET_MS ?? '1000');
 if (!Number.isSafeInteger(warmBudget) || warmBudget <= 0) throw new Error('Invalid warm performance budget');
 
 const staffRoutes = [
-  ['/cs/provoz/produkty', 'Produkty', 'Žádné záznamy'],
+  ['/cs/katalog/produkty', 'Produkty', 'Žádné záznamy'],
   ['/cs/prodej/objednavky', 'Objednávky', 'Žádné objednávky'],
   ['/cs/prodej/zakaznici', 'Zákazníci', 'Zatím tu nejsou žádní zákazníci.'],
   ['/cs/obsah/clanky', 'Články', 'Zatím žádné články'],

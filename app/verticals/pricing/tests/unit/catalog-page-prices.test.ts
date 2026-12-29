@@ -924,6 +924,38 @@ describe('staff catalogue page group Price classification', () => {
       }),
   );
 
+  it('only accepts bounded staff lists and unambiguous single-SKU comparisons', () => {
+    const valid = Schema.is(CatalogPagePricesRequestSchema);
+    const list = { groups: [priceGroupRef], unitBasis: itemFor(variantIds.priced).unitBasis };
+    const browse = { ...request, items: [], priceLists: list };
+    expect(valid(browse)).toBe(true);
+    expect(valid({ ...browse, customer })).toBe(false);
+    expect(valid({ ...browse, priceGroupRef })).toBe(false);
+    expect(valid({ ...browse, priceLists: { ...list, groups: [priceGroupRef, priceGroupRef] } })).toBe(false);
+    expect(valid({ ...browse, priceLists: { ...list, page: { limit: 51, offset: 0, sort: 'recent' } } })).toBe(false);
+    expect(valid({ ...request, compareGroups: [priceGroupRef] })).toBe(false);
+  });
+
+  it.effect('compares one SKU against exact group keys, in order, never using a guest price for a miss', () =>
+    Effect.gen(function* compareGroups() {
+      const lookups: ExactPriceLookupRequest[] = [];
+      const first = { ...priceGroupRef, resourceId: '64cc6324-0de4-418d-bbec-7fe26077db8c' };
+      const result = yield* readStaffGroupCatalogPagePrices(
+        { ...request, compareGroups: [first, priceGroupRef], items: [itemFor(variantIds.priced)] },
+        first,
+        trusted,
+        {
+          loadCurrencySupport: () => Effect.succeed({ _tag: 'current', current: storedSupport }),
+          lookupExact: lookupExact(lookups),
+        },
+      );
+      expect(pricesOf(result).map((price) => answerOf(price).kind)).toEqual(['NO_APPLICABLE_PRICE', 'PRICE_FOUND']);
+      expect(lookups.map(({ exactKey }) => exactKey.priceGroupSelector)).toEqual(
+        [first, priceGroupRef].map((group) => ({ kind: 'PRICE_GROUP', priceGroupRef: group })),
+      );
+    }),
+  );
+
   it.effect('still returns a valid Current group Price under exactly its own key', () =>
     Effect.gen(function* currentGroupPrice() {
       const lookups: ExactPriceLookupRequest[] = [];

@@ -691,6 +691,69 @@ it.effect('reports unknown direct modules, missing pages and canonical routes as
   }),
 );
 
+it.effect('resolves independently addressable page views and their details under the same company gate', () =>
+  Effect.gen(function* viewDestinations() {
+    const owner = deployment('property-registry', 'property.registry', 'Property', 20);
+    const view = {
+      detail: true,
+      icon: 'icon-[mdi--file-tree-outline]',
+      key: 'folders',
+      label: { cs: 'Složky', en: 'Folders' },
+      order: 21,
+      routePath: '/folders',
+    };
+    const contributions = owner.manifest.publicSurface.shellContributions;
+    contributions.pages = contributions.pages.map((page) => ({
+      ...page,
+      rendererPath: '/owner/properties',
+      views: [view],
+    }));
+    const approved = yield* makeInstalledModuleCatalogLoader(makeCompositionSnapshot([owner]));
+    const answers: PageGateAnswers = { 'property.registry.page.open': 'allowed' };
+    const composition = makeShellComposition({
+      catalog: Effect.succeed(approved),
+      contextAccess: makeShellTestAccessGate({ answers }),
+      moduleStates: {
+        getTenantModuleStates: (_tenantId, ids) =>
+          Effect.succeed(ids.map((moduleKey) => ({ moduleKey, state: 'active' }))),
+      },
+      navigationExclusions: noExclusions,
+    });
+    expect((yield* composition.compose(context)).navigation.map(({ href }) => href)).toEqual([
+      '/property-registry',
+      '/folders',
+    ]);
+    expect(yield* composition.resolveModuleTarget(context, { canonicalPath: '/folders' })).toMatchObject({
+      outcome: 'resolved',
+      routeParameters: { view: 'folders' },
+    });
+    expect(yield* composition.resolveModuleTarget(context, { canonicalPath: '/folders/abc' })).toMatchObject({
+      outcome: 'resolved',
+      routeParameters: { id: 'abc', view: 'folders' },
+    });
+    expect(yield* composition.resolveModuleTarget(context, { canonicalPath: '/folders/0001%20A' })).toMatchObject({
+      outcome: 'resolved',
+      routeParameters: { id: '0001 A', view: 'folders' },
+    });
+    for (const path of [
+      '/owner/properties',
+      '/folders/extra/segment',
+      '/folders/a%2Fb',
+      '/folders/%ZZ',
+      '/folders/a%5Cb',
+    ]) {
+      expect(yield* composition.resolveModuleTarget(context, { canonicalPath: path })).toEqual({
+        outcome: 'not_found',
+      });
+    }
+    answers['property.registry.page.open'] = 'denied';
+    expect((yield* composition.compose(context)).navigation).toEqual([]);
+    expect((yield* composition.resolveModuleTarget(context, { canonicalPath: '/folders/abc' })).outcome).toBe(
+      'forbidden',
+    );
+  }),
+);
+
 it.effect('returns the approved release and safe named parameters for canonical routes', () =>
   Effect.gen(function* resolvesPinnedCanonicalPage() {
     const approvedCatalog = yield* catalogWithSecondPropertyPage('/property-registry/customers/:customerId');

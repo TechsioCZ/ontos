@@ -11,6 +11,7 @@ import {
   serveApi,
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
+import { pricingApi } from '@app/pricing/api';
 import { symmyIntegrationApi } from '@app/symmy-integration/api';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { Effect, Layer, Schema } from 'effect';
@@ -57,6 +58,7 @@ const records = Schema.decodeUnknownSync(RecordsResponseSchema)({
 const bases = {
   merchandise: '/merchandise-api',
   'price-group-catalog': '/price-group-catalog-api',
+  pricing: '/pricing-api',
   'symmy-integration': '/symmy-integration-api',
 } as const;
 const api = RecordsApi.prefix(bases.merchandise);
@@ -65,6 +67,7 @@ const source = symmyIntegrationApi.groups.symmyCompanyStockSource.endpoints.exec
 const lists = PriceGroupSourceAssociationsApi.groups.priceGroupSourceAssociations.endpoints.execute.prefix(
   bases['price-group-catalog'],
 );
+const scopes = pricingApi.prefix(bases.pricing).groups.externalPriceSourceScopes.endpoints.execute;
 const forbidden = PriceGroupSourceAssociationsForbiddenProblemSchema.make({
   detail: 'Denied',
   status: 403,
@@ -76,6 +79,21 @@ const network = browserNetwork(
   serveApi(api, owner),
   HttpRouter.add(source.method, source.path, () =>
     Effect.succeed(HttpServerResponse.jsonUnsafe({ customerConfigurationIds: ['akros'] })),
+  ),
+  HttpRouter.add(scopes.method, scopes.path, () =>
+    Effect.succeed(
+      HttpServerResponse.jsonUnsafe({
+        scopes: [
+          {
+            channelId: 'B2C',
+            currencyCode: 'CZK',
+            marketId: 'cz',
+            unitId: '00000000-0000-4000-8000-000000000004',
+            unitQuantity: '1',
+          },
+        ],
+      }),
+    ),
   ),
   HttpRouter.add(lists.method, lists.path, () =>
     Effect.succeed(HttpServerResponse.jsonUnsafe(forbidden, { status: 403 })),
@@ -89,7 +107,7 @@ it.live('lets read-only staff open Ceníky from an imported product and respects
     yield* Layer.build(network);
     yield* pinTestDocument;
     productDetailData.invalidate();
-    yield* mountInRoute(<ProductDetailRoute context={context} />, {
+    const { router } = yield* mountInRoute(<ProductDetailRoute context={context} />, {
       path: 'provoz/produkty/$id',
       url: '/cs/provoz/produkty/product-1',
     });
@@ -98,6 +116,7 @@ it.live('lets read-only staff open Ceníky from an imported product and respects
     yield* acted(() => buttons('Ceníky')[0]?.click());
     yield* waitUntil(() => text().includes('K ceníkům nemáte přístup'));
     yield* networkIdle;
+    expect(router.state.location.searchStr).toContain('tab=priceLists');
     expect(text()).toContain('Pouze ke čtení');
     expect(buttons('Uložit')).toHaveLength(0);
   }),
