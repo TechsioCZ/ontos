@@ -14,6 +14,7 @@ import {
   voucherCode,
   voucherReadMismatch,
   voucherReply,
+  voucherVisits,
 } from './browser-voucher.ts';
 import type { VoucherStep } from './browser-voucher.ts';
 import { WORDS } from './browser-facts.ts';
@@ -332,10 +333,11 @@ const verifyVoucherCalls = (calls: readonly RelayedCall[]) =>
           JSON.stringify({ mismatch: 'Guest change or revision', step }),
         );
       }
-      // A refused write has no follow-up read of its own: the next read is the Guest's reload.
+      // The refusal is followed by a reload and the returning Guest's first read, both on the same revision.
       const next = writes[index + 1];
       const reads = calls.slice(calls.indexOf(call) + 1, next === undefined ? calls.length : calls.indexOf(next));
-      yield* check(reads.length >= (step === 'remove' ? 2 : 1), JSON.stringify({ mismatch: 'fresh read', step }));
+      const minimum = step === 'remove' || step === 'refuse' ? 2 : 1;
+      yield* check(reads.length >= minimum, JSON.stringify({ mismatch: 'fresh read', step }));
       for (const { response: answer } of reads) {
         yield* verifyVoucherRead(step, answer, cartId, revision);
       }
@@ -355,22 +357,24 @@ export const guestVoucherJourney = <Requirements>(context: I3Context<Requirement
           .slice(mark)
           .filter(({ request }) => /\/carts\/current(?:\/(?:choices|lines(?:\/[^/?]+)?))?(?:\?|$)/u.test(request.path));
       yield* Effect.logInfo('Cart voucher', { phase: 'browser', step: 'before' });
-      const facts = yield* context.run('voucher.code').pipe(
-        Effect.mapError(
-          (error) =>
-            new JourneyFailure({
-              step: JSON.stringify({
-                browser: Schema.is(JourneyFailure)(error) ? error.step : 'browser unavailable',
-                d24: calls().map(({ response }) => voucherReply(response.status, response.body)),
+      for (const [visit, amounts] of Object.entries(voucherVisits)) {
+        const facts = yield* context.run(visit).pipe(
+          Effect.mapError(
+            (error) =>
+              new JourneyFailure({
+                step: JSON.stringify({
+                  browser: Schema.is(JourneyFailure)(error) ? error.step : 'browser unavailable',
+                  d24: calls().map(({ response }) => voucherReply(response.status, response.body)),
+                }),
               }),
-            }),
-        ),
-      );
-      for (const [step, expected] of Object.entries(voucherAmounts)) {
-        yield* check(
-          facts.steps[step] === JSON.stringify(expected),
-          JSON.stringify({ mismatch: 'browser amounts', step }),
+          ),
         );
+        for (const [step, expected] of Object.entries(amounts)) {
+          yield* check(
+            facts.steps[step] === JSON.stringify(expected),
+            JSON.stringify({ mismatch: 'browser amounts', step }),
+          );
+        }
       }
       const d24 = yield* verifyVoucherCalls(calls());
       const observed = JSON.stringify({

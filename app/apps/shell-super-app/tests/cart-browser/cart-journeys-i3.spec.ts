@@ -229,7 +229,7 @@ const voucherProgress = (
     | Readonly<Record<'cleared' | 'echoed' | 'enabled' | 'ready' | 'refused', boolean>>,
 ) => {
   mkdirSync(output, { recursive: true });
-  appendFileSync(`${output}/voucher.code.steps`, `${JSON.stringify({ phase, step, ...facts })}\n`);
+  appendFileSync(`${output}/${test.info().title}.steps`, `${JSON.stringify({ phase, step, ...facts })}\n`);
 };
 
 const voucherAction = async (
@@ -308,9 +308,6 @@ test('voucher.code', async ({ browser }) => {
   voucherProgress('before', 'visitor');
   const { context, page } = await visitor(browser);
   const steps: Record<string, string> = {};
-  const reload = async () => {
-    await page.reload();
-  };
   voucherProgress('before', 'product');
   await page.goto(`${ORIGIN}${input.purchasable.path}?variant=${input.purchasable.variant}`);
   await voucherAction(page, 'before', isAddPost, () => page.getByRole('button', { name: 'Přidat do košíku' }).click());
@@ -319,17 +316,39 @@ test('voucher.code', async ({ browser }) => {
   steps['before'] = await voucherView(page, 'before');
   steps['apply'] = await enterVoucher(page, 'apply');
   steps['refuse'] = await enterVoucher(page, 'refuse');
-  await voucherAction(page, 'reload', isRead, reload);
+  await voucherAction(page, 'reload', isRead, async () => {
+    await page.reload();
+  });
   steps['reload'] = await voucherView(page, 'reload');
+  await context.storageState({ path: STATE('voucher.code') });
+  record('voucher.code', steps);
+  await context.close();
+});
+
+/** Return in a fresh browser with the Guest's stored session, not the first page's in-memory Cart. */
+test('voucher.return', async ({ browser }) => {
+  voucherProgress('resume', 'visitor');
+  const context = await browser.newContext({
+    storageState: STATE('voucher.code'),
+    viewport: { height: 900, width: 1280 },
+  });
+  const page = await context.newPage();
+  const steps: Record<string, string> = {};
+  await voucherAction(page, 'resume', isRead, async () => {
+    await page.goto(`${ORIGIN}/cart`);
+  });
+  steps['resume'] = await voucherView(page, 'resume');
   steps['double'] = await changeVoucherQuantity(page, 'double');
   steps['restore'] = await changeVoucherQuantity(page, 'restore');
   await voucherAction(page, 'remove', isChoice, () =>
     page.getByRole('button', { exact: true, name: 'Odebrat voucher z košíku' }).click(),
   );
   steps['remove'] = await voucherView(page, 'remove');
-  await voucherAction(page, 'reopen', isRead, reload);
+  await voucherAction(page, 'reopen', isRead, async () => {
+    await page.reload();
+  });
   steps['reopen'] = await voucherView(page, 'reopen');
-  record('voucher.code', steps);
+  record('voucher.return', steps);
   await context.close();
 });
 

@@ -32,16 +32,11 @@ const doubled = {
   tax: '37.80',
 };
 
-export const voucherAmounts = {
-  apply: applied,
-  before: original,
-  double: doubled,
-  refuse: applied,
-  reload: applied,
-  remove: original,
-  reopen: original,
-  restore: applied,
+export const voucherVisits = {
+  'voucher.code': { apply: applied, before: original, refuse: applied, reload: applied },
+  'voucher.return': { double: doubled, remove: original, reopen: original, restore: applied, resume: applied },
 };
+export const voucherAmounts = { ...voucherVisits['voucher.code'], ...voucherVisits['voucher.return'] };
 export type VoucherStep = keyof typeof voucherAmounts;
 export const voucherCode = 'JARO-2027';
 export const unknownVoucherCode = 'NEPLATNY-2027';
@@ -50,7 +45,7 @@ export const expectedReply = (step: VoucherStep) => {
   if (step === 'refuse') {
     return { code: 'ACTION_INVALID_INPUT', refusal: 'NONE', status: 422 };
   }
-  if (step === 'reload' || step === 'reopen') {
+  if (step === 'reload' || step === 'resume' || step === 'reopen') {
     return { code: 'OPEN_CART', refusal: 'NONE', status: 200 };
   }
   return { code: step === 'before' ? 'CREATED' : 'UPDATED', refusal: 'NONE', status: 200 };

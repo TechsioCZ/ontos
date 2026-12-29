@@ -3,6 +3,7 @@ import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
+  expectedReply,
   voucherReadMismatch,
   voucherReply,
   voucherScreen,
@@ -38,6 +39,18 @@ const mismatch = (amount: string, basis: string) => {
 };
 
 describe('the hosted Guest voucher proof', () => {
+  it('requires a returning browser to read the same discounted totals before editing, not apply the code again', () => {
+    expect(expectedReply('resume')).toEqual({ code: 'OPEN_CART', refusal: 'NONE', status: 200 });
+    expect(voucherScreen('resume', terms, values, line, '1').mismatch).toEqual([]);
+    expect(voucherScreen('resume', terms, values.with(4, '121,00 Kč'), line, '1').mismatch).toEqual(['gross']);
+    const cart = read('12.1', 'GROSS');
+    if (cart.state !== 'OPEN_CART') {
+      throw new Error('Expected the Guest Cart');
+    }
+    expect(voucherReadMismatch('resume', cart)).toEqual([]);
+    expect(voucherReadMismatch('resume', { ...cart, choices: { vouchers: { product: [] } } })).toContain('discount');
+  });
+
   it('requires the gross saving alongside the net, VAT, gross and line, preserving every significant digit', () => {
     expect(voucherScreen('apply', terms, values, line, '1')).toEqual({
       mismatch: [],
