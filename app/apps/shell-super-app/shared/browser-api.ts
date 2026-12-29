@@ -828,7 +828,6 @@ export const ResolvedModuleTargetSchema = Schema.Struct({
   federation: ModuleFederationTargetSchema,
   initialPage: Schema.optionalKey(ModuleElementSchema),
   moduleId: ModuleIdSchema,
-  redirectTo: Schema.optionalKey(CoreShellPageRoutePathSchema),
   routeParameters: Schema.Record(Schema.String, Schema.String),
   writable: Schema.Boolean,
 });

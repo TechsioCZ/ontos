@@ -9,7 +9,7 @@ import {
   ShellPageContributionSchema,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
-import { productDetailAddress, staffDirectories } from '@app/shared-contracts/staff-addresses';
+import { staffDirectories } from '@app/shared-contracts/staff-addresses';
 import { Result, Schema } from 'effect';
 // <generated-module-manifest-imports>
 import { AgentReviewApi } from './shared/apis/agent-review.ts';
@@ -233,10 +233,10 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
             role: 'page',
             scope: 'tenant',
           },
+          exclusivePath: true,
           expose: './PageProductDetail',
-          redirectFrom: productDetailAddress.redirectFrom,
           rendererPath: '/provoz/produkty/:id',
-          routePath: productDetailAddress.routePath,
+          routePath: `${staffDirectories.products}/:id`,
         }),
         pageContribution({
           accessDeclaration: {
@@ -258,9 +258,8 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
             scope: 'tenant',
           },
           expose: './PageRecords',
-          redirectFrom: staffDirectories.products.redirectFrom,
           rendererPath: '/provoz/produkty',
-          routePath: staffDirectories.products.routePath,
+          routePath: staffDirectories.products,
           views: [
             {
               detail: true,
@@ -268,8 +267,7 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
               key: 'price-lists',
               label: { cs: 'Ceníky', en: 'Price lists' },
               order: 506,
-              redirectFrom: staffDirectories.priceLists.redirectFrom,
-              routePath: staffDirectories.priceLists.routePath,
+              routePath: staffDirectories.priceLists,
             },
             {
               detail: true,
@@ -277,8 +275,7 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
               key: 'storefront-categories',
               label: { cs: 'Kategorie e-shopu', en: 'Shop categories' },
               order: 507,
-              redirectFrom: staffDirectories.categories.redirectFrom,
-              routePath: staffDirectories.categories.routePath,
+              routePath: staffDirectories.categories,
             },
           ],
         }),

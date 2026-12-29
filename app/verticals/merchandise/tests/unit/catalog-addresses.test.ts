@@ -6,20 +6,22 @@ import { merchandiseBackendRegistration } from '../../vertical.runtime-declarati
 const { pages } = extractVerticalRuntimeSafeDescriptors(merchandiseBackendRegistration).shellContributions;
 const routes = pages.flatMap(shellPageRoutes);
 it.each([
-  { current: '/katalog/produkty', old: '/provoz/produkty' },
-  { current: '/katalog/kategorie', old: '/provoz/kategorie-eshopu', view: 'storefront-categories' },
-  { current: '/katalog/kategorie', old: '/provoz/kategorie', view: 'storefront-categories' },
-  { current: '/cenotvorba/ceniky', old: '/provoz/ceniky', view: 'price-lists' },
-])('keeps the saved directory and detail at $old on the same destination', ({ current, old, view }) => {
+  { path: '/katalog/produkty' },
+  { path: '/katalog/kategorie', view: 'storefront-categories' },
+  { path: '/cenotvorba/ceniky', view: 'price-lists' },
+])('publishes the directory $path and reserves every detail ID', ({ path, view }) => {
   for (const suffix of ['', '/:id']) {
-    const addresses = routes.filter(({ routePath }) => routePath === old + suffix || routePath === current + suffix);
-    expect(addresses).toHaveLength(2);
-    const destination = addresses.find(({ routePath }) => routePath === current + suffix);
-    expect(destination).toBeDefined();
-    expect(destination?.redirectTo).toBeUndefined();
-    expect(destination?.view).toBe(view);
-    const bookmark = addresses.find(({ routePath }) => routePath === old + suffix);
-    expect(bookmark?.redirectTo).toBe(current + suffix);
-    expect(bookmark?.view).toBe(view);
+    const matches = routes.filter(({ routePath }) => routePath === path + suffix);
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.view).toBe(view);
+    if (suffix !== '') {
+      expect(matches[0]?.exclusivePath).toBe(true);
+    }
   }
+});
+
+it('does not publish former staff paths or owner-local renderer addresses', () => {
+  expect(
+    routes.filter(({ routePath }) => /^\/provoz\/(?:produkty|kategorie(?:-eshopu)?|ceniky)(?:\/|$)/u.test(routePath)),
+  ).toEqual([]);
 });

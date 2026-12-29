@@ -171,7 +171,7 @@ const moduleTargetHandlerResult = (
     entrypointKey: resolution.page.entrypoint.entrypointKey,
     federation: resolution.federation,
     moduleId: resolution.moduleId,
-    ...Struct.pick(resolution, ['redirectTo', 'routeParameters']),
+    routeParameters: resolution.routeParameters,
     writable: resolution.writable,
   }).pipe(
     Effect.map((result) => ({ evidence: { resultCount: 1 }, result })),

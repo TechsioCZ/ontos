@@ -740,33 +740,20 @@ it('rejects an access declaration on an unprotected or read-incompatible Shell c
   }
 });
 
-it('keeps the same staff address across a renderer move and reserves every earlier spelling', () => {
+it('keeps one staff address across a renderer move and reserves every opaque ID', () => {
   const page = {
     ...first(full().pages),
-    redirectFrom: ['/operations/items/:id', '/shop/items/:id'],
+    exclusivePath: true as const,
     rendererPath: '/private/items/:id',
     routePath: '/catalog/items/:id',
   };
   const { pages } = validateShellContributions({ ...full(), navigation: [], pages: [page] }, references);
-  expect(pages.flatMap(shellPageRoutes)).toEqual([
-    { routePath: '/catalog/items/:id' },
-    { redirectTo: '/catalog/items/:id', routePath: '/operations/items/:id' },
-    { redirectTo: '/catalog/items/:id', routePath: '/shop/items/:id' },
-  ]);
+  expect(pages.flatMap(shellPageRoutes)).toEqual([{ exclusivePath: true, routePath: '/catalog/items/:id' }]);
   expect(shellPageRouteCatalogIssue([...pages, { routePath: '/chat/items/:id' }])).toBeUndefined();
-  for (const routePath of [
-    '/operations/items/:other',
-    '/shop/items/create',
-    '/catalog/items/create',
-    '/shop/:section/:id',
-  ]) {
+  for (const routePath of ['/catalog/items/:other', '/catalog/items/create', '/catalog/:section/:id']) {
     expect(shellPageRouteCatalogIssue([...pages, { routePath }])).toBeDefined();
     expect(shellPageRouteCatalogIssue([{ routePath }, ...pages])).toBeDefined();
   }
-  expect(
-    shellPageRouteCatalogIssue([...pages, { redirectFrom: ['/catalog/items/:id'], routePath: '/new/items/:id' }]),
-  ).toBeDefined();
-  expect(shellPageRouteCatalogIssue([{ redirectFrom: ['/catalog/items'], routePath: '/catalog/items' }])).toBeDefined();
 });
 
 it.each([
@@ -777,13 +764,9 @@ it.each([
   '//outside.test/:id',
   '/cs/old/:id',
   '/old/:id?next=',
-])('rejects a move that changes the selector or leaves the staff namespace: %s', (path) => {
-  const page = { ...first(full().pages), routePath: '/catalog/items/:id' };
-  for (const move of [{ redirectFrom: [path] }, { rendererPath: path }]) {
-    expect(() =>
-      validateShellContributions({ ...full(), navigation: [], pages: [{ ...page, ...move }] }, references),
-    ).toThrow();
-  }
+])('rejects a renderer that changes the selector or leaves the staff namespace: %s', (rendererPath) => {
+  const page = { ...first(full().pages), rendererPath, routePath: '/catalog/items/:id' };
+  expect(() => validateShellContributions({ ...full(), navigation: [], pages: [page] }, references)).toThrow();
 });
 
 it('an entrypoint-only renderer cannot own a bookmark, navigation item or record destination', () => {
@@ -799,6 +782,6 @@ it('an entrypoint-only renderer cannot own a bookmark, navigation item or record
   ).toBeDefined();
   expect(() => validateShellContributions({ ...full(), pages: [page] }, references)).toThrow();
   expect(() =>
-    validateShellContributions({ ...retired, pages: [{ ...page, redirectFrom: ['/old'] }] }, references),
+    validateShellContributions({ ...retired, pages: [{ ...page, exclusivePath: true }] }, references),
   ).toThrow();
 });

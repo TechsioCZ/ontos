@@ -5,6 +5,7 @@ import {
   getVerticalRuntimeActions,
   getVerticalRuntimeEntrypoints,
   getVerticalRuntimeOutboxWorkers,
+  shellPageRoutes,
 } from '@app/core-runtime';
 import { NodeChildProcessSpawner, NodeServices } from '@effect/platform-node';
 import { Effect, Layer, Path, Stream } from 'effect';
@@ -59,6 +60,11 @@ describe('Catalog backend declaration and full publication', () => {
     expect(extractVerticalRuntimeSafeDescriptors(backendRegistration)).toEqual(
       extractVerticalRuntimeSafeDescriptors(registration),
     );
+  });
+
+  it('does not claim the shared Products address through the ERP entrypoint', () => {
+    const { pages } = extractVerticalRuntimeSafeDescriptors(backendRegistration).shellContributions;
+    expect(pages.flatMap(shellPageRoutes).map(({ routePath }) => routePath)).not.toContain('/katalog/produkty');
   });
 
   it('retains the complete frontend publication and actual component exports', () => {

@@ -162,11 +162,7 @@ export const loadOwnerPage = Effect.fn('Shell.loadOwnerPage')(function* loadOwne
   }
   // Only the pinned owner can declare this. Do not fetch a whole document to discover it contains no fragment.
   // Named views mount the approved component with Shell route parameters; the primary route's SSR fragment is not their markup.
-  if (
-    target.redirectTo !== undefined ||
-    page.rendering === 'browser' ||
-    page.views?.some(({ key }) => key === target.routeParameters['view']) === true
-  ) {
+  if (page.rendering === 'browser' || page.views?.some(({ key }) => key === target.routeParameters['view']) === true) {
     return target;
   }
   const path = (page.rendererPath ?? page.routePath)

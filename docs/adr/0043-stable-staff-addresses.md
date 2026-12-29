@@ -19,7 +19,7 @@ from [public storefront addresses](0038-storefront-registry-owns-public-addresse
 - A detail adds one opaque ID. Filters, order, paging, tabs and selections belong in the query.
   Sharing a URL shares neither a session nor authority. The recipient still needs access to the
   destination and the data in their current company.
-- If a spelling must change, retain every previous address on the same destination. Redirect
-  directly to its current path, preserving language, ID and query. Never reassign an old address,
-  chain redirects or accept a destination from the request. Test the original bookmark, not just
-  a link produced by the new build. If the meaning changes, give the new concept its own address.
+- These addresses are the baseline. Do not publish aliases for the previous Operations paths.
+  A module transfer moves the binding, not the URL. Reserve the entire detail path so even an ID
+  like `new` cannot be captured by a later static page. Pin literal bookmarks in tests independently
+  of link builders. If the meaning changes, give the new concept its own address.

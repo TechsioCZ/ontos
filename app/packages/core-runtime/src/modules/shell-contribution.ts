@@ -69,15 +69,8 @@ export const isReservedShellRouteRoot = (root: string | undefined): boolean =>
   root === undefined || root.startsWith(':') || reservedShellRouteRoots.has(root);
 
 /** Validated templates have equal native precedence and intersect exactly when these keys agree. */
-const pageRouteIdentity = (path: string): string =>
-  path
-    .split('/')
-    .map((segment) => (segment.startsWith(':') ? ':parameter' : segment))
-    .join('/');
-
-const directoryPath = routePath.check(
-  Schema.makeFilter((path) => (!path.includes(':') && path.length <= 195) || 'A view needs a concrete path'),
-);
+const pageRouteIdentity = (parts: readonly string[]): string =>
+  parts.map((segment) => (segment.startsWith(':') ? ':parameter' : segment)).join('/');
 
 /** Named views use the exact same remote, page gate, company requirement and navigation decision. */
 const pageView = Schema.Struct({
@@ -86,92 +79,70 @@ const pageView = Schema.Struct({
   key: stableKey,
   label: CoreShellLabelSchema,
   order,
-  redirectFrom: directoryPath.pipe(Schema.NonEmptyArray, Schema.optionalKey),
-  routePath: directoryPath,
+  routePath: routePath.check(
+    Schema.makeFilter((path) => (!path.includes(':') && path.length <= 195) || 'A view needs a concrete path'),
+  ),
 });
 interface PagePaths {
   readonly entrypointOnly?: true;
-  readonly redirectFrom?: readonly string[];
+  readonly exclusivePath?: true;
   readonly routePath: string;
   readonly views?: readonly (typeof pageView.Type)[];
 }
 interface ShellPageRoute {
-  readonly redirectTo?: string;
+  readonly exclusivePath?: true;
   readonly routePath: string;
   readonly view?: string;
 }
 
-/** An old address can only lead to its own current destination, never to an arbitrary next URL. */
-const addresses = (path: string, previous: readonly string[] = []): readonly ShellPageRoute[] => [
-  { routePath: path },
-  ...previous.map((from) => ({ redirectTo: path, routePath: from })),
-];
 export const shellPageRoutes = (page: PagePaths): readonly ShellPageRoute[] => {
   if (page.entrypointOnly === true) {
     return [];
   }
+  const primary = { routePath: page.routePath };
   return [
-    ...addresses(page.routePath, page.redirectFrom),
-    ...(page.views ?? []).flatMap(({ detail, key, redirectFrom, routePath: path }) => {
-      const routes = addresses(path, redirectFrom);
-      const members = detail
-        ? addresses(
-            `${path}/:id`,
-            redirectFrom?.map((from) => `${from}/:id`),
-          )
-        : [];
-      return [...routes, ...members].map((route) => ({ ...route, view: key }));
+    page.exclusivePath === true ? { ...primary, exclusivePath: true } : primary,
+    ...(page.views ?? []).flatMap(({ detail, key, routePath: path }) => {
+      const directory = { routePath: path, view: key };
+      return detail ? [directory, { exclusivePath: true as const, routePath: `${path}/:id`, view: key }] : [directory];
     }),
   ];
 };
 
-// Compare only same-namespace templates of the same depth. A static sibling must not capture
-// even one bookmarked ID on either side of a move, regardless of registration order.
-const bookmarkOverlap = (paths: Iterable<string>, moves: ReadonlySet<string>): string | undefined => {
-  const templates = Array.from(paths, (path) => ({ parts: path.slice(1).split('/'), path }));
-  const buckets = Map.groupBy(templates, ({ parts }) => parts[0]);
-  for (const bucket of buckets.values()) {
-    for (const { parts, path } of bucket) {
-      if (!moves.has(path)) {
-        continue;
-      }
-      const conflict = bucket.find(
-        (other) =>
-          path !== other.path &&
-          parts.length === other.parts.length &&
-          parts.every(
-            (segment, i) =>
-              segment === other.parts[i] || segment.startsWith(':') || other.parts[i]?.startsWith(':') === true,
-          ),
-      );
-      if (conflict !== undefined) {
-        return `Shell bookmark ${path} intersects ${conflict.path}`;
-      }
-    }
-  }
-  return undefined;
-};
+// A static sibling must not capture an opaque ID, even when registered by a different module later.
+const intersects = (left: readonly string[], right: readonly string[]): boolean =>
+  left.length === right.length &&
+  left.every((part, i) => part === right[i] || part.startsWith(':') || right[i]?.startsWith(':') === true);
 
-/** Check the complete approved inventory, including old names and implicit detail templates. */
+/** Validate the complete inventory before any module is allowed to serve a bookmark. */
 export const shellPageRouteCatalogIssue = (pages: readonly PagePaths[]): string | undefined => {
   const claimed = new Map<string, string>();
-  const moves = new Set<string>();
-  for (const { redirectTo, routePath: path } of pages.flatMap(shellPageRoutes)) {
-    if (isReservedShellRouteRoot(path.slice(1).split('/')[0])) {
+  const routes: { exclusive: boolean; parts: string[]; path: string }[] = [];
+  for (const { exclusivePath, routePath: path } of pages.flatMap(shellPageRoutes)) {
+    const parts = path.slice(1).split('/');
+    if (isReservedShellRouteRoot(parts[0])) {
       return `page contribution ${path} intersects a reserved Shell route`;
     }
-    const identity = pageRouteIdentity(path);
+    const identity = pageRouteIdentity(parts);
     const previous = claimed.get(identity);
     if (previous !== undefined) {
       return `ambiguous Shell page routes ${previous} and ${path}`;
     }
     claimed.set(identity, path);
-    if (redirectTo !== undefined) {
-      moves.add(path);
-      moves.add(redirectTo);
+    routes.push({ exclusive: exclusivePath === true, parts, path });
+  }
+  // The root is always static. Never compare a catalog ID with every route in other namespaces.
+  for (const group of Map.groupBy(routes, ({ parts }) => parts[0]).values()) {
+    for (const route of group) {
+      if (route.exclusive) {
+        const conflict = group.find((other) => route !== other && intersects(route.parts, other.parts));
+        if (conflict !== undefined) {
+          return `Shell bookmark ${route.path} intersects ${conflict.path}`;
+        }
+      }
     }
   }
-  return moves.size === 0 ? undefined : bookmarkOverlap(claimed.values(), moves);
+  return undefined;
 };
 
 const allowsRead = (access: string): boolean => access === 'read' || access === 'historical_read';
@@ -271,9 +242,10 @@ export const ShellPageContributionSchema = Schema.Struct({
   entrypoint: pageEntrypoint,
   /** Keep a governed renderer available by entrypoint without claiming a staff URL. */
   entrypointOnly: Schema.optionalKey(Schema.Literal(true)),
+  /** Reserve all matches of a template, including IDs that look like static path segments. */
+  exclusivePath: Schema.optionalKey(Schema.Literal(true)),
   expose,
   legalEntityScope: Schema.optionalKey(Schema.Literal('optional')),
-  redirectFrom: routePath.pipe(Schema.NonEmptyArray, Schema.optionalKey),
   /** Owner-local SSR transport, never used to build a staff link. */
   rendererPath: Schema.optionalKey(routePath),
   /** This page mounts in the browser and publishes no server-rendered fragment. */
@@ -292,20 +264,19 @@ export const ShellPageContributionSchema = Schema.Struct({
   Schema.makeFilter((page): string | undefined => {
     if (
       page.entrypointOnly === true &&
-      (page.redirectFrom !== undefined ||
+      (page.exclusivePath === true ||
         page.views !== undefined ||
         isReservedShellRouteRoot(page.routePath.split('/')[1]))
     ) {
       return 'An entrypoint-only page cannot publish addresses or use a reserved renderer root';
     }
-    const parameters = coreShellRouteParameterNames(page.routePath).join('/');
-    for (const path of [page.rendererPath, ...(page.redirectFrom ?? [])]) {
-      if (
-        path !== undefined &&
-        (isReservedShellRouteRoot(path.split('/')[1]) || coreShellRouteParameterNames(path).join('/') !== parameters)
-      ) {
-        return 'Renderer and previous addresses must preserve the page parameters and avoid reserved roots';
-      }
+    const { rendererPath } = page;
+    if (
+      rendererPath !== undefined &&
+      (isReservedShellRouteRoot(rendererPath.split('/')[1]) ||
+        coreShellRouteParameterNames(rendererPath).join('/') !== coreShellRouteParameterNames(page.routePath).join('/'))
+    ) {
+      return 'Renderer paths must preserve the page parameters and avoid reserved roots';
     }
     return undefined;
   }),

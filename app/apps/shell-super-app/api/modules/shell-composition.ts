@@ -10,7 +10,7 @@ import type { GateCarrier, GateInput } from '@app/core-runtime/access/enforcemen
 import type { LegalEntityNavigationExclusionsContract } from '@app/core-runtime/modules/legal-entity-navigation-exclusions';
 import type { LegalEntityWelcomeContract } from '@app/core-runtime/modules/legal-entity-welcome';
 import { ConnectorPartnerKindSchema } from '@app/shared-contracts/integrations/connector-partners';
-import { Context, DateTime, Effect, Layer, Option, Schema, Struct } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
 
 import { ShellCompositionSchema, ShellNavigationItemSchema } from '../../shared/browser-api.ts';
 import type { ShellAccessDecision, ShellAccessGate } from './shell-access-decisions.ts';
@@ -249,13 +249,13 @@ const resolvePageSelection = (catalog: InstalledModuleCatalog, input: ShellModul
   }
   const matches = catalog.contracts.flatMap((contract) =>
     contract.manifest.publicSurface.shellContributions.pages.flatMap((page) =>
-      shellPageRoutes(page).flatMap(({ redirectTo, routePath, view }) => {
+      shellPageRoutes(page).flatMap(({ routePath, view }) => {
         const parameters = matchCanonicalPage(routePath, segments);
         if (parameters === undefined) {
           return [];
         }
         const routeParameters = view === undefined ? parameters : { ...parameters, view };
-        return [{ contract, page: { ...page, routePath }, redirectTo, routeParameters }];
+        return [{ contract, page: { ...page, routePath }, routeParameters }];
       }),
     ),
   );
@@ -379,7 +379,6 @@ export type ShellModuleTargetAuthorization =
       readonly moduleId: string;
       readonly outcome: 'candidate';
       readonly page: ShellRenderableContribution;
-      readonly redirectTo?: string;
       readonly routeParameters: Readonly<Record<string, string>>;
     };
 
@@ -406,7 +405,6 @@ export type ShellModuleTargetResolution =
       readonly moduleId: string;
       readonly outcome: 'resolved';
       readonly page: ShellRenderableContribution;
-      readonly redirectTo?: string;
       readonly routeParameters: Readonly<Record<string, string>>;
       readonly writable: boolean;
     };
@@ -492,7 +490,7 @@ const finishShellModuleTarget = (
     moduleId: authorization.moduleId,
     outcome: 'resolved',
     page: authorization.page,
-    ...Struct.pick(authorization, ['redirectTo', 'routeParameters']),
+    routeParameters: authorization.routeParameters,
     writable: state.value === 'active',
   } as const;
 };
@@ -822,7 +820,7 @@ export const makeShellCompositionAccess = (sources: ShellCompositionAccessSource
       return moduleTargetAuthorization({ outcome: 'unavailable' });
     }
     const denial = yield* contributionDenial(context, page);
-    const candidate = {
+    return moduleTargetAuthorization({
       access: input.access ?? page.entrypoint.access,
       appId: contract.deployment.appId,
       compositionRevision: catalog.composition.revision,
@@ -836,12 +834,7 @@ export const makeShellCompositionAccess = (sources: ShellCompositionAccessSource
       outcome: 'candidate',
       page,
       routeParameters,
-    } as const;
-    return moduleTargetAuthorization(
-      'redirectTo' in selected && selected.redirectTo !== undefined
-        ? { ...candidate, redirectTo: selected.redirectTo }
-        : candidate,
-    );
+    });
   });
 
   /** The company read of one module target: a company is required before the gate is asked. */

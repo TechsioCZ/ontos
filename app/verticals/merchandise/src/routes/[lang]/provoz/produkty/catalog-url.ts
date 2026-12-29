@@ -85,7 +85,7 @@ export const useCatalogUrl = () => {
     void navigate({ href, replace, resetScroll: false });
   };
   const update = (change: Change, replace = false) => go(catalogHref(path, query, change), replace);
-  const directory = (name: keyof typeof staffDirectories) => `/${language ?? 'cs'}${staffDirectories[name].routePath}`;
+  const directory = (name: keyof typeof staffDirectories) => `/${language ?? 'cs'}${staffDirectories[name]}`;
   return { directory, go, path, query, update };
 };
 export type CatalogUrl = ReturnType<typeof useCatalogUrl>;
