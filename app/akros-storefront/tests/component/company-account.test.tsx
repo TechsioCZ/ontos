@@ -170,12 +170,9 @@ describe("company account UI", () => {
     );
     expect(screen.getByText("Aktivní")).toBeTruthy();
     expect(screen.getByText("Čtení košíku")).toBeTruthy();
-    expect(
-      document.querySelector("#company-invitation-permission-counterparty.profile.read"),
-    ).not.toBeNull();
-    expect(
-      document.querySelector("#company-invitation-permission-counterparty.cart.read"),
-    ).toBeNull();
+    const invitation = within(screen.getByRole("group", { name: "Oprávnění v pozvánce" }));
+    expect(invitation.getByRole("checkbox", { name: "Čtení profilu" })).toBeTruthy();
+    expect(invitation.queryByRole("checkbox", { name: "Čtení košíku" })).toBeNull();
     expect(document.querySelector("[data-account-address]")?.textContent).toContain("Skladová 10");
     expect(screen.getByText(principalId)).toBeTruthy();
 
