@@ -20,7 +20,6 @@ import {
 import { backendTelemetryEnvironment, withoutTelemetryEnvironment } from './telemetry-environment.mts';
 import { withKeepAlive } from './http-keep-alive.mts';
 import {
-  MAX_OWNER_PROCESSES,
   SEARCH_UNIT_IDS,
   httpProcessesFor,
   balanceProcesses,
@@ -2426,8 +2425,7 @@ const observeOwners = Effect.fn('AppHost.observeOwners')(function* observeOwners
 });
 
 /**
- * The replicas import in opposite orders. Shared probes can all succeed halfway through startup, while
- * a subsequent shared connection can land on a replica whose event loop is still loading other units.
+ * Each shard imports serially. Wait for the last private listener before observing any artifact.
  * Join both sets of readiness probes and the migration before starting the bounded artifact reads.
  */
 export const observeBootOwners = <E, R>(
@@ -2604,16 +2602,11 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       ),
     );
 
-  // Three sets of processes serve every unit: the Shell alone (its SSR owns the Module Federation host runtime), the
-  // storefront search set (the Storefront API edge and Commerce Search) and every other owner together, so their shared
-  // dependencies load once (http-processes.mts); a set's processes share the units' loopback ports, only the first runs
-  // background work, and each process also serves its units on its own ports, where the public port sends it its
-  // requests.
+  // Shards split the pool budget, but a caller only chooses among replicas of the requested unit.
+  const ownerShards = plan.filter(({ role }) => role === 'owners').length;
   const ownerIds = units.flatMap(({ id }) => (id === SHELL_ID ? [] : [id]));
   const searchProcesses = plan.filter(({ role }) => role === 'search').length;
   const containerPoolCap = yield* Config.option(Config.Int('ONTOS_DATABASE_POOL_MAX_CONNECTIONS'));
-  // A process of the storefront search set holds a storefront search's two transactions for each search in flight, so
-  // it gets the share of an owner process of two rather than a quarter of the cap.
   const replicaEnvironment = (replica: number, processes: number, poolShare = processes): ChildEnvironment => ({
     ONTOS_BACKGROUND_WORK: replica === 0 ? 'true' : 'false',
     ONTOS_HTTP_PROCESSES: String(processes),
@@ -2627,7 +2620,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     }),
   });
   yield* Console.log(
-    `[app-host] ${String(cores)} cores: ${String(httpProcesses.owners)} owner, ${String(searchProcesses)} storefront search and ${String(httpProcesses.shell)} Shell processes`,
+    `[app-host] ${String(cores)} cores: ${String(ownerShards)} owner, ${String(searchProcesses)} storefront search and ${String(httpProcesses.shell)} Shell processes`,
   );
   const shellEnvironment = processEnvironment([SHELL_ID], ownerSecrets, {
     ...derived,
@@ -2666,7 +2659,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
           runtime,
           {
             ...ownersEnvironment.environment,
-            ...replicaEnvironment(replica, count, Math.min(count, MAX_OWNER_PROCESSES)),
+            ...replicaEnvironment(replica, count, role === 'owners' ? ownerShards : count),
           },
           memoryBytes,
           channel,

@@ -45,10 +45,24 @@ export const sitemapPages = async (markets: readonly FeedMarket[]): Promise<Site
   const pages: Pages = new Map();
   const listMarket = async (market: FeedMarket) => {
     add(pages, "home", market.locale, "/");
-    for (const { contentId, slug } of await publishedPages(market.locale)) {
+    const [content, categories] = await Promise.all([
+      publishedPages(market.locale),
+      readCategories(market),
+      eachCardPage(market, (products) => {
+        for (const product of products) {
+          add(
+            pages,
+            `product:${product.id}`,
+            market.locale,
+            `/produkt/${encodeURIComponent(product.slug)}`,
+          );
+        }
+      }),
+    ]);
+    for (const { contentId, slug } of content) {
       add(pages, `page:${contentId}`, market.locale, `/${slug}`);
     }
-    const categories = await readCategories(market);
+
     for (const category of categories) {
       add(
         pages,
@@ -57,16 +71,6 @@ export const sitemapPages = async (markets: readonly FeedMarket[]): Promise<Site
         `/kategorie/${encodeURIComponent(category.slug)}`,
       );
     }
-    await eachCardPage(market, (products) => {
-      for (const product of products) {
-        add(
-          pages,
-          `product:${product.id}`,
-          market.locale,
-          `/produkt/${encodeURIComponent(product.slug)}`,
-        );
-      }
-    });
   };
   await Promise.all(markets.map(listMarket));
   return [...pages.values()].flatMap((paths) => {

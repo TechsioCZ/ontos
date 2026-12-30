@@ -3,6 +3,7 @@ import { expect, it } from 'effect-rstest';
 
 import {
   httpProcessesFor,
+  unitProcessPlan,
   balanceProcesses,
   processPort,
   parseCgroupCpuMax,
@@ -18,9 +19,43 @@ it('reads a cgroup v2 CPU quota as whole cores and treats `max` and malformed va
 });
 
 it('gives the owners every core but one, at least one and no more than two, and one storefront search and Shell process', () => {
-  expect([1, 2, 3, 4, 8, 64].map((cores) => httpProcessesFor(cores).owners)).toEqual([1, 1, 2, 2, 2, 2]);
+  expect([1, 2, 3, 4, 8, 64].map((cores) => httpProcessesFor(cores).ownerShards)).toEqual([1, 1, 2, 2, 2, 2]);
   expect([1, 4, 64].map((cores) => httpProcessesFor(cores).search)).toEqual([1, 1, 1]);
   expect([1, 4, 64].map((cores) => httpProcessesFor(cores).shell)).toEqual([1, 1, 1]);
+});
+
+it('loads each owner once and routes every cross-shard call to its only private listener', () => {
+  const units = ['crm', 'tax', 'inventory'].map((id, index) => ({
+    browser: false,
+    directory: id,
+    id,
+    port: 4200 + index,
+  }));
+  for (const cores of [1, 4]) {
+    const counts = httpProcessesFor(cores);
+    const plan = unitProcessPlan(units, counts);
+    expect(plan.map(({ units: entries }) => entries.length)).toEqual(cores === 1 ? [3] : [2, 1]);
+    expect(plan.flatMap(({ units: entries }) => entries.map(({ port }) => port)).toSorted((a, b) => a - b)).toEqual([
+      4200, 4201, 4202,
+    ]);
+    expect(counts.owners).toBe(1);
+    for (const { replica, units: local } of plan) {
+      expect(replica).toBe(0);
+      const route = unitCallRoute({
+        ownerPorts: new Set(units.map(({ port }) => port)),
+        ownerProcesses: counts.owners,
+        ownPorts: new Set(local.map(({ port }) => port)),
+        ownProcess: replica,
+        searchPorts: new Set(),
+        searchProcesses: counts.search,
+        shellPort: 3020,
+        shellProcesses: counts.shell,
+      });
+      for (const { port } of units) {
+        expect([route(port), route(port)]).toEqual([processPort(port, 0), processPort(port, 0)]);
+      }
+    }
+  }
 });
 
 it('divides the container pool cap between the processes of a set, keeping at least one connection', () => {

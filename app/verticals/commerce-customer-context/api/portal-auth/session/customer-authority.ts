@@ -123,60 +123,62 @@ export const commerceCustomerAuthorityLive = Layer.effect(
         input.tenantId,
         yield* random.uuidV4(),
       ).pipe(Effect.mapError(unavailable));
-      const identity = yield* client
-        .resolveExternalSubject(request, clientOptions)
-        .pipe(
-          Effect.mapError((cause) =>
-            'status' in cause &&
-            (cause.status === 401 || cause.status === 403 || cause.status === 404 || cause.status === 422)
-              ? new CustomerAuthorityRejectedValue()
-              : unavailable(cause),
-          ),
-        );
-      if (
-        identity.tenantId !== input.tenantId ||
-        identity.authenticationNamespaceId !== COMMERCE_AUTHENTICATION_NAMESPACE_ID ||
-        identity.bindingStatus !== 'active'
-      ) {
-        return yield* new CustomerAuthorityRejectedValue();
-      }
       const gatewayRequest = yield* Schema.decodeEffect(ExternalGatewayContextRequestSchema)({
         ...request,
         audience: 'commerce-customer-context',
         legalEntityId: input.legalEntityId,
         sessionCredential: input.sessionCredential,
       }).pipe(Effect.mapError(unavailable));
-      // Both only need the identity. A context issued to a customer without an account is dropped here, unused.
-      const [retained, issued] = yield* Effect.all(
+      // Both Core calls bind the same subject and revision. Compare their independent answers before admission.
+      const [accountAuthority, principal] = yield* Effect.all(
         [
-          runner
-            .run(input, (transaction) =>
-              readRetailEnrollmentAccountAuthority(transaction, {
-                authBindingId: identity.authBindingId,
-                principalId: identity.principalId,
-                providerSubjectId: input.providerSubjectId,
-              }),
-            )
-            .pipe(
-              Effect.mapError(unavailable),
-              Effect.flatMap((account) =>
-                Option.isNone(account) ? Effect.fail(new CustomerAuthorityRejectedValue()) : Effect.succeed(account),
-              ),
+          Effect.gen(function* resolveAccount() {
+            const identity = yield* client
+              .resolveExternalSubject(request, clientOptions)
+              .pipe(
+                Effect.mapError((cause) =>
+                  'status' in cause &&
+                  (cause.status === 401 || cause.status === 403 || cause.status === 404 || cause.status === 422)
+                    ? new CustomerAuthorityRejectedValue()
+                    : unavailable(cause),
+                ),
+              );
+            if (
+              identity.tenantId !== input.tenantId ||
+              identity.authenticationNamespaceId !== COMMERCE_AUTHENTICATION_NAMESPACE_ID ||
+              identity.bindingStatus !== 'active'
+            ) {
+              return yield* new CustomerAuthorityRejectedValue();
+            }
+            const retained = yield* runner
+              .run(input, (transaction) =>
+                readRetailEnrollmentAccountAuthority(transaction, {
+                  authBindingId: identity.authBindingId,
+                  principalId: identity.principalId,
+                  providerSubjectId: input.providerSubjectId,
+                }),
+              )
+              .pipe(
+                Effect.mapError(unavailable),
+                Effect.flatMap((account) =>
+                  Option.isNone(account) ? Effect.fail(new CustomerAuthorityRejectedValue()) : Effect.succeed(account),
+                ),
+              );
+            return { identity, retained };
+          }),
+          client.issueExternalGatewayContext(gatewayRequest, clientOptions).pipe(
+            Effect.mapError((cause) =>
+              'status' in cause &&
+              (cause.status === 401 || cause.status === 403 || cause.status === 404 || cause.status === 422)
+                ? new CustomerAuthorityRejectedValue()
+                : unavailable(cause),
             ),
-          client
-            .issueExternalGatewayContext(gatewayRequest, clientOptions)
-            .pipe(
-              Effect.mapError((cause) =>
-                'status' in cause &&
-                (cause.status === 401 || cause.status === 403 || cause.status === 404 || cause.status === 422)
-                  ? new CustomerAuthorityRejectedValue()
-                  : unavailable(cause),
-              ),
-            ),
+            Effect.flatMap((issued) => verifyCustomerPrincipal(issued.token)),
+          ),
         ],
         { concurrency: 2 },
       );
-      const principal = yield* verifyCustomerPrincipal(issued.token);
+      const { identity, retained } = accountAuthority;
       if (
         principal.principalId !== identity.principalId ||
         principal.authBindingId !== identity.authBindingId ||

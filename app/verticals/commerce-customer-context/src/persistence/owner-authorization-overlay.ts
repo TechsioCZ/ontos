@@ -40,7 +40,11 @@ import { CommercePortalSessionLiveness } from '../portal-auth/persistence/portal
 import type { CommercePortalSessionLivenessService } from '../portal-auth/persistence/portal-auth-session-liveness.ts';
 import { currentOwnerAccessForTransaction } from './access-persistence.ts';
 import { customerPriceGroupProfileValidationForTransaction } from './price-group-persistence.ts';
-import { lockRetailPortalBindingForAction, profilePersistenceServicesForTransaction } from './profile-persistence.ts';
+import {
+  lockRetailPortalBindingForAction,
+  profilePersistenceServicesForTransaction,
+  publishRetailRead,
+} from './profile-persistence.ts';
 
 /**
  * The stable reason codes of this owner's refusals. They reach the 403 body and Core's refusal
@@ -203,6 +207,13 @@ const checkRetailFacts = (
         input.scope.principalId,
         input.scope.tenantId,
       ),
+    ),
+    Effect.tap((result) =>
+      result.decision.allowed &&
+      input.operation === 'read' &&
+      input.operationKey === 'commerce.customer-context.api.retail-access-decision'
+        ? publishRetailRead(transaction, persistenceScope, result)
+        : Effect.void,
     ),
     Effect.map(({ decision }): OwnerAuthorizationOutcome => {
       if (decision.allowed) {

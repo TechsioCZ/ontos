@@ -30,7 +30,6 @@ import { resolveCurrentSupportedCurrencies } from '../../src/api/current-support
 import { currencySupportPersistenceForScope } from '../../src/persistence/currency-support-persistence.ts';
 import { customerCatalogPageVariants, readCatalogPagePrices } from '../../src/services/catalog-page-prices.service.ts';
 import { exactPriceResolutionServiceForScope } from '../../src/services/exact-price-resolution.service.ts';
-import { makePriceGroupInterpretationService } from '../../src/services/price-group-interpretation.service.ts';
 import { pricePersistenceForScope } from '../../src/services/price-persistence.service.ts';
 import type { DefinePricePersistenceCommand } from '../../src/services/price-persistence.service.ts';
 import { preparePriceSourceEvidence } from '../../src/services/price-source-provenance.service.ts';
@@ -622,35 +621,27 @@ it.live(
           trustedOperationAt: effectiveAt,
           verifiedAt: effectiveAt,
         };
-        const customerVariants = yield* customerCatalogPageVariants(
-          request,
-          customer,
-          trusted,
-          makePriceGroupInterpretationService({
-            commerce: {
-              resolve: () =>
-                Effect.succeed({
-                  effectiveAt,
-                  profile: customer.profile,
-                  resolution: {
-                    _tag: 'ASSIGNED',
-                    assignmentRef: {
-                      moduleId: 'commerce.customer-context',
-                      resourceId: ids.principalId,
-                      resourceType: 'commerce.customer-context.customer-price-group-assignment',
-                      tenantId,
-                    },
-                    assignmentRevision: 1,
-                    compatibility,
-                    effectiveFrom: supportFrom,
-                    effectiveTo: null,
-                    priceGroupRef,
-                  },
-                }),
-            },
-            compatibility: { validate: () => Effect.succeed({ evidence: compatibility, kind: 'USABLE' }) },
-          }).interpret,
-        );
+        const customerVariants = yield* customerCatalogPageVariants(request, customer, trusted, {
+          resolve: () =>
+            Effect.succeed({
+              effectiveAt,
+              profile: customer.profile,
+              resolution: {
+                _tag: 'ASSIGNED',
+                assignmentRef: {
+                  moduleId: 'commerce.customer-context',
+                  resourceId: ids.principalId,
+                  resourceType: 'commerce.customer-context.customer-price-group-assignment',
+                  tenantId,
+                },
+                assignmentRevision: 1,
+                compatibility,
+                effectiveFrom: supportFrom,
+                effectiveTo: null,
+                priceGroupRef,
+              },
+            }),
+        });
         const asked: string[] = [];
         const customerPage = yield* pricedPage(
           yield* withCrypto(
@@ -670,7 +661,8 @@ it.live(
         );
         // One statement per question of the page, never one per variant: the group Price, the no-group Price where the
         // group has none, and the Tiers of what was found.
-        expect(asked.filter((name) => /exact_current_price|quantity_tier/u.test(name))).toEqual([
+        expect(asked).toEqual([
+          'catalog_page_currency_proof_v1',
           'lookup_exact_current_prices_v1',
           'lookup_exact_current_prices_v1',
           'read_current_quantity_tier_sets_v1',

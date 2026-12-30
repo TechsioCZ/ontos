@@ -5,6 +5,7 @@ import { cache } from "react";
 import { ArticleImage, PageBlocks } from "@/components/content-blocks";
 import { ContactForm } from "@/components/contact-form";
 import { ContactSlot } from "@/components/contact-slot";
+import { readCheckoutOptions } from "@/ontos/checkout-options";
 import { ShippingSlot } from "@/components/shipping-slot";
 import { WithdrawalSection } from "@/components/withdrawal-section";
 import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
@@ -54,9 +55,6 @@ const PageSlot = ({
     case "kontakty": {
       return <ContactSlot searchParams={searchParams} />;
     }
-    case "doprava-a-platba": {
-      return <ShippingSlot />;
-    }
     case "reklamace": {
       return (
         <>
@@ -73,8 +71,13 @@ const PageSlot = ({
 
 const ContentPage = async ({ params, searchParams }: PageProps) => {
   const { slug } = await params;
-  const [page, { header }] = await Promise.all([publishedPage(slug), getDictionary()]);
-  if (isCompanyInfoPage(`/${slug}`) && (await requestChannel()) === "B2B") {
+  const companyPage = isCompanyInfoPage(`/${slug}`) && (await requestChannel()) === "B2B";
+  const [page, { header }, shipping] = await Promise.all([
+    publishedPage(slug),
+    getDictionary(),
+    slug === "doprava-a-platba" && !companyPage ? readCheckoutOptions() : null,
+  ]);
+  if (companyPage) {
     // No product-question lookup, checkout pricing, catalogue sidebar or account chrome on public pages.
     return (
       <main className="sf-wide-main">
@@ -98,7 +101,11 @@ const ContentPage = async ({ params, searchParams }: PageProps) => {
         </header>
         {page.coverImage && <ArticleImage image={page.coverImage} />}
         <PageBlocks blocks={page.blocks} slug={slug} />
-        <PageSlot searchParams={searchParams} slug={slug} />
+        {shipping ? (
+          <ShippingSlot options={shipping} />
+        ) : (
+          <PageSlot searchParams={searchParams} slug={slug} />
+        )}
       </article>
     </StorefrontShell>
   );

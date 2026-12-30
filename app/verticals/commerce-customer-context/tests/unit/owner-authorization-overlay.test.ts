@@ -6,6 +6,9 @@ import type {
   ScopedRoutineDefinition,
   ScopedTransactionExecutor,
 } from '@app/core-runtime';
+import { getReadServiceFactory } from '@app/core-runtime/testing/reads';
+import { retailAccessDecisionRead } from '../../src/api/retail-access-decision.read.ts';
+import { RetailAccessDecisionRequestSchema } from '../../shared/apis/retail-access-decision.ts';
 import { makeAccessDecisionService } from '@app/core-runtime/access/enforcement';
 import type { AccessDecision } from '@app/core-runtime/access/decision/contract';
 import type { GateInput } from '@app/core-runtime/access/enforcement';
@@ -375,9 +378,7 @@ it.effect('denies an unknown Retail profile like a foreign one, and keeps an unr
       const decide = (resolution: { readonly outcome: string; readonly payload: null }) =>
         overlay.authorize(
           transactionWith((routineKey) =>
-            routineKey === 'profile.resolve-principal'
-              ? [resolution]
-              : [{ outcome: 'BINDING_NOT_FOUND', payload: null }],
+            routineKey === 'profile.read-access' ? [resolution] : [{ outcome: 'BINDING_NOT_FOUND', payload: null }],
           ),
           { ...input, operation },
         );
@@ -385,6 +386,75 @@ it.effect('denies an unknown Retail profile like a foreign one, and keeps an unr
       // A projection that cannot be read proves nothing about the profile (fail closed, O48).
       expect(yield* decide({ outcome: 'RETAIL_PRINCIPAL_BOUND', payload: null })).toBe('unavailable');
     }
+  }),
+);
+
+it.effect('hands one scoped grant snapshot from the overlay to the exact retail Read only', () =>
+  Effect.gen(function* oneSnapshot() {
+    const overlay = makeCommerceCustomerContextOwnerAuthorizationOverlay();
+    const profileId = '90000000-0000-4000-8000-000000000001';
+    const bindingId = '90000000-0000-4000-8000-000000000002';
+    const observedAt = DateTime.formatIso(operationAt);
+    const input = yield* Schema.decodeUnknownEffect(RetailAccessDecisionRequestSchema)({
+      profileRef: {
+        moduleId: 'commerce.customer-context',
+        resourceId: profileId,
+        resourceType: 'commerce.customer-context.retail-customer-profile',
+        tenantId,
+      },
+      requiredPermission: 'retail.profile.read',
+    });
+    const calls: string[] = [];
+    const transaction = transactionWith((key) => {
+      calls.push(key);
+      return [
+        {
+          outcome: 'RETAIL_PRINCIPAL_BOUND',
+          payload: {
+            binding: {
+              outcome: 'BINDING_AVAILABLE',
+              payload: {
+                actionInvocationId: bindingId,
+                authorizationOperation: 'grant',
+                authorizationState: 'ACTIVE',
+                bindingId,
+                createdAt: observedAt,
+                enrollmentEvidenceRef: 'proof',
+                grantedPermissions: ['retail.profile.read'],
+                principalId,
+                profileId,
+                reason: 'enrolled',
+                revision: 1,
+                revokedAt: null,
+                state: 'ACTIVE',
+                updatedAt: observedAt,
+              },
+            },
+            bindingId,
+            observedAt,
+            profileId,
+            revision: 1,
+          },
+        },
+      ];
+    });
+    expect(
+      yield* overlay.authorize(transaction, {
+        ...factInput(retailAccessDecisionRead.descriptor.readKey, {
+          retailPermission: input.requiredPermission,
+          retailProfileId: profileId,
+        }),
+        operation: 'read',
+      }),
+    ).toBe('allowed');
+    const services = yield* getReadServiceFactory(retailAccessDecisionRead)(transaction, scope, 'a'.repeat(64));
+    expect((yield* services.decideAccess(input, principalId, tenantId)).decision.allowed).toBe(true);
+    expect(
+      yield* Effect.isFailure(
+        services.decideAccess({ ...input, requiredPermission: 'retail.consent.manage' }, principalId, tenantId),
+      ),
+    ).toBe(true);
+    expect(calls).toEqual(['profile.read-access']);
   }),
 );
 
@@ -409,8 +479,8 @@ it.effect('locks the Retail binding for an Action before it reads grants, and ne
       return calls;
     });
 
-    expect(yield* routinesFor('action')).toEqual(['profile.lock-binding', 'profile.resolve-principal']);
-    expect(yield* routinesFor('read')).toEqual(['profile.resolve-principal']);
+    expect(yield* routinesFor('action')).toEqual(['profile.lock-binding', 'profile.read-access']);
+    expect(yield* routinesFor('read')).toEqual(['profile.read-access']);
   }),
 );
 
@@ -498,7 +568,7 @@ it.effect("a bound portal session still needs its account's own retail right for
       if (routineKey === 'portal-enrollment.account-party.read') {
         return [{ party_id: portalSession.portalPartyId, profile_id: boundProfileId }];
       }
-      return routineKey === 'profile.resolve-principal'
+      return routineKey === 'profile.read-access'
         ? [
             {
               outcome: 'RETAIL_PRINCIPAL_NOT_BOUND',
@@ -721,7 +791,7 @@ const retailProfileOfThisCompany = (routineKey: string): readonly object[] =>
 
 /** The caller is bound to no Retail profile: what the Retail rule reads for a caller that is not the customer. */
 const notBoundToTheStorefront = (routineKey: string): readonly object[] =>
-  routineKey === 'profile.resolve-principal'
+  routineKey === 'profile.read-access'
     ? [
         {
           outcome: 'RETAIL_PRINCIPAL_NOT_BOUND',

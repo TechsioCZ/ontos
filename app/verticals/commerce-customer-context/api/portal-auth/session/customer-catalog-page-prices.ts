@@ -139,33 +139,42 @@ export const readCustomerOwnCatalogPagePrices = Effect.fn('CustomerOwnCatalogPag
   const crypto = yield* SecureRandom.SecureRandom;
   const { customer, requestCorrelation } = yield* Effect.all(
     { customer: priceCustomer(scope, page), requestCorrelation: crypto.uuidV4() },
-    { concurrency: 1 },
+    { concurrency: 2 },
   );
-  const issued = yield* acquireDelegatedGatewayContext(
-    {
-      audience: 'pricing',
-      callingAppId: 'commerce-customer-context',
-      legalEntityScope: 'subject',
-      requestCorrelation,
-      subject: { _tag: 'Assertion', scope: scope.workloadPrincipal },
-    },
-    crypto,
-  ).pipe(Effect.mapError(unavailable));
-  if (issued.expiresAt * 1000 <= DateTime.toEpochMillis(yield* DateTime.now)) {
-    return yield* unavailable();
-  }
-  const result = yield* executeCatalogPagePricesWithAuthorization(
-    {
-      ...page,
-      customer,
-    },
-    issued.authorization,
-    requestCorrelation,
-    { baseUrl: new URL(issued.apiBaseUrl), compositionRevision: issued.compositionRevision },
-  ).pipe(Effect.mapError(unavailable));
+  // The discount depends only on the admitted profile, not the delegated Pricing round trip.
+  const [result, discount] = yield* Effect.all(
+    [
+      Effect.gen(function* pagePrices() {
+        const issued = yield* acquireDelegatedGatewayContext(
+          {
+            audience: 'pricing',
+            callingAppId: 'commerce-customer-context',
+            legalEntityScope: 'subject',
+            requestCorrelation,
+            subject: { _tag: 'Assertion', scope: scope.workloadPrincipal },
+          },
+          crypto,
+        ).pipe(Effect.mapError(unavailable));
+        if (issued.expiresAt * 1000 <= DateTime.toEpochMillis(yield* DateTime.now)) {
+          return yield* unavailable();
+        }
+        return yield* executeCatalogPagePricesWithAuthorization(
+          {
+            ...page,
+            customer,
+          },
+          issued.authorization,
+          requestCorrelation,
+          { baseUrl: new URL(issued.apiBaseUrl), compositionRevision: issued.compositionRevision },
+        ).pipe(Effect.mapError(unavailable));
+      }),
+      Effect.result(readDealerDiscount(scope, customer)),
+    ],
+    { concurrency: 2 },
+  );
   if (!('prices' in result)) {
     return result;
   }
-  const dealerDiscountBps = yield* readDealerDiscount(scope, customer);
+  const dealerDiscountBps = yield* Effect.fromResult(discount);
   return dealerDiscountBps === 0 ? result : { ...result, dealerDiscountBps };
 });

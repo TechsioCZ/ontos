@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
 import { AccountShell } from "@/components/account-shell";
 import StoreLink from "@/components/store-link";
@@ -20,6 +21,50 @@ import { getActiveMarket, getDictionary } from "@/ontos/active-market";
 export const generateMetadata = async (): Promise<Metadata> => {
   const { account } = await getDictionary();
   return { title: account.shell.profile };
+};
+
+const readProfile = async () =>
+  await Promise.all([
+    readCustomerProfile()
+      .then(({ profile }) => ({ profile, state: "ready" }) as const)
+      .catch(() => ({ state: "unavailable" }) as const),
+    readCustomerAddressBook()
+      .then((book) => ({ book, state: "ready" }) as const)
+      .catch(() => ({ state: "unavailable" }) as const),
+    getActiveMarket()
+      .then(async ({ locale }) => await readCustomerRetailConsents(locale))
+      .then((consents) => ({ consents, state: "ready" }) as const)
+      .catch(() => ({ state: "unavailable" }) as const),
+  ]);
+const Profile = async ({
+  account,
+  details,
+}: {
+  account: Awaited<ReturnType<typeof requireCustomerAccount>>;
+  details: ReturnType<typeof readProfile>;
+}) => {
+  const [result, initialAddressBook, initialConsents] = await details;
+  if (result.state === "unavailable") {
+    const {
+      account: { profile, shell },
+    } = await getDictionary();
+    return (
+      <AccountShell active="profile">
+        <h1>{shell.profile}</h1>
+        <p>{profile.loginEmailValue(account.email)}</p>
+        <p role="alert">{profile.loadFailed}</p>
+        <StoreLink href="/muj-ucet">{profile.retry}</StoreLink>
+      </AccountShell>
+    );
+  }
+  return (
+    <AccountProfilePage
+      account={account}
+      initialAddressBook={initialAddressBook}
+      initialConsents={initialConsents}
+      profile={result.profile}
+    />
+  );
 };
 
 const AccountPage = async ({
@@ -106,40 +151,19 @@ const AccountPage = async ({
     );
   }
   // The owner reads authenticate this request independently; render only after admission succeeds.
-  const { locale } = await getActiveMarket();
-  const [account, result, initialAddressBook, initialConsents] = await Promise.all([
-    requireCustomerAccount(),
-    readCustomerProfile()
-      .then(({ profile }) => ({ profile, state: "ready" }) as const)
-      .catch(() => ({ state: "unavailable" }) as const),
-    readCustomerAddressBook()
-      .then((book) => ({ book, state: "ready" }) as const)
-      .catch(() => ({ state: "unavailable" }) as const),
-    readCustomerRetailConsents(locale)
-      .then((consents) => ({ consents, state: "ready" }) as const)
-      .catch(() => ({ state: "unavailable" }) as const),
-  ]);
-  if (result.state === "unavailable") {
-    const {
-      account: { profile, shell },
-    } = await getDictionary();
-    return (
-      <AccountShell active="profile">
-        <h1>{shell.profile}</h1>
-        <p>{profile.loginEmailValue(account.email)}</p>
-        <p role="alert">{profile.loadFailed}</p>
-        <StoreLink href="/muj-ucet">{profile.retry}</StoreLink>
-      </AccountShell>
-    );
-  }
+  const details = readProfile();
+  const [account, cs] = await Promise.all([requireCustomerAccount(), getDictionary()]);
   return (
-    <AccountProfilePage
-      account={account}
-      initialAddressBook={initialAddressBook}
-      initialConsents={initialConsents}
-      profile={result.profile}
-    />
+    <Suspense
+      fallback={
+        <AccountShell active="profile">
+          <h1>{cs.account.shell.profile}</h1>
+          <output className="block min-h-96">{cs.account.loading}</output>
+        </AccountShell>
+      }
+    >
+      <Profile account={account} details={details} />
+    </Suspense>
   );
 };
-
 export default AccountPage;

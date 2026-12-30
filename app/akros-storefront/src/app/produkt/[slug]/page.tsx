@@ -33,7 +33,15 @@ import {
 import { compareVariants, toFilterBounds, VARIANT_PAGE_SIZE } from "@/lib/product-variant-table";
 import type { VariantTablePage } from "@/lib/product-variant-table";
 import { getDictionary, getMoney, marketHref } from "@/ontos/active-market";
-import { getCatalogPage, getProductRecommendations } from "@/ontos/catalog-server";
+import { headers } from "next/headers";
+import { portalCookie } from "@/ontos/account";
+import { createCatalog } from "@/ontos/catalog-model";
+import {
+  getCategoryTree,
+  readProducts,
+  getRecommendations,
+  priceProductSelection,
+} from "@/ontos/catalog-server";
 import { purchaseProductOf, purchaseVariantOf } from "@/ontos/catalog-projection";
 import { renderOperation } from "@/ontos/render-operation";
 import { pendingWarehouseStock } from "@/ontos/warehouse-stock";
@@ -60,14 +68,14 @@ interface ProductPageProps {
 
 /** The one `full` read: this product with its variants, parameters and description (metadata and page share it). */
 const getProductDetail = cache(async (slug: string) => {
-  const page = await getCatalogPage({ pageSize: 1, slug }, { fields: "full" });
-  return { ...page.model, warehouseDisplay: page.warehouseDisplay };
+  const page = await readProducts({ pageSize: 1, slug }, "full", false, { shared: true });
+  return { page, product: createCatalog(page, { categories: [] }).getProductBySlug(slug) };
 });
 
 export const generateMetadata = async ({ params }: ProductPageProps): Promise<Metadata> => {
   const { slug } = await params;
   const [product, cs] = await Promise.all([
-    getProductDetail(slug).then((catalog) => catalog.getProductBySlug(slug)),
+    getProductDetail(slug).then((detail) => detail.product),
     getDictionary(),
   ]);
 
@@ -262,23 +270,40 @@ const getVariantTableState = (
 };
 const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
   const { slug } = await params;
-  // Settled, never rejected: the page reads them in its own boundary, after the product itself.
-  const recommendations = Promise.allSettled([getProductRecommendations(slug)]);
-  const [{ getCategoryById, getCategoryTrail, getProductBySlug, warehouseDisplay }, cs, money] =
-    await Promise.all([getProductDetail(slug), getDictionary(), getMoney()]);
-  const search = await searchParams;
-  const product = getProductBySlug(slug);
+  const [{ page, product }, categories, cs, money, search, requestHeaders, businessChannel] =
+    await Promise.all([
+      getProductDetail(slug),
+      getCategoryTree(),
+      getDictionary(),
+      getMoney(),
+      searchParams,
+      headers(),
+      requestChannel(),
+    ]);
+  const { getCategoryById, getCategoryTrail } = createCatalog(page, { categories });
   if (!product) {
     notFound();
   }
   await redirectToShownSlug(slug, product.slug, productUrlPath, searchOf(search));
 
+  const pricing =
+    portalCookie(requestHeaders.get("cookie")) === ""
+      ? undefined
+      : priceProductSelection(page, product, renderOperation());
+  const readRecommendations = async () => {
+    if (!pricing) {
+      return await getRecommendations({ source: product });
+    }
+    const result = await pricing;
+    return result.recommendations;
+  };
+  const recommendations = Promise.allSettled([readRecommendations()]);
   const category = getCategoryById(product.categoryId);
   const categoryTrail = category ? getCategoryTrail(category) : [];
   const brand = getBrand();
   const channel = {
     brand: brand.id,
-    business: (await requestChannel()) === "B2B",
+    business: businessChannel === "B2B",
     formatLocale: money.locale,
   };
   const purchase = getPurchaseState(product, cs, money, channel);
@@ -297,33 +322,92 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
   const withStock = pendingWarehouseStock(
     [purchase.purchaseItem, ...shownVariants],
     renderOperation(),
-    warehouseDisplay,
+    page.warehouseDisplay,
   );
   const productDescriptionParagraphs = getProductDescriptionParagraphs(
     product.detail.descriptionParagraphs,
   );
   const productPath = await marketHref(`/produkt/${product.slug}`);
-  return {
-    ...purchase,
-    ...table,
-    allowConfiguredCutting,
-    brand,
-    category,
-    categoryTrail,
-    channel,
-    cs,
-    cuttingSettings,
-    detailVariant: table.detailVariant && withStock(table.detailVariant),
-    money,
-    product,
-    productDescriptionParagraphs,
-    productPath,
-    purchaseItem: withStock(purchase.purchaseItem),
-    recommendations,
-    tableVariants: table.tableVariants.map(withStock),
+  const build = (item: CatalogProduct) => {
+    const state = item === product ? purchase : getPurchaseState(item, cs, money, channel);
+    const selection = item === product ? table : getVariantTableState(search, state);
+    return {
+      ...state,
+      ...selection,
+      allowConfiguredCutting,
+      brand,
+      category,
+      categoryTrail,
+      channel,
+      cs,
+      cuttingSettings,
+      detailVariant: selection.detailVariant && withStock(selection.detailVariant),
+      money,
+      product: item,
+      productDescriptionParagraphs,
+      productPath,
+      purchaseItem: withStock(state.purchaseItem),
+      recommendations,
+      tableVariants: selection.tableVariants.map(withStock),
+    };
   };
+  const data = build(product);
+  const finish = async (read: NonNullable<typeof pricing>) => {
+    const { product: priced } = await read;
+    return build(priced);
+  };
+  return { data, pending: pricing && Promise.allSettled([finish(pricing)]) };
 };
-type ProductPageData = Awaited<ReturnType<typeof loadProductPage>>;
+type ProductPageData = Awaited<ReturnType<typeof loadProductPage>>["data"];
+type Pending = Awaited<ReturnType<typeof loadProductPage>>["pending"];
+const Priced = async ({
+  children,
+  cs,
+  pending,
+}: {
+  children: (data: ProductPageData) => React.ReactElement;
+  cs?: Dictionary;
+  pending: NonNullable<Pending>;
+}) => {
+  const [result] = await pending;
+  return result.status === "fulfilled"
+    ? children(result.value)
+    : cs && <p role="alert">{cs.product.priceUnavailable}</p>;
+};
+const PriceBoundary = ({
+  children,
+  data,
+  pending,
+  table = false,
+}: {
+  children: (data: ProductPageData) => React.ReactElement;
+  data: ProductPageData;
+  pending: Pending;
+  table?: boolean;
+}) =>
+  pending === undefined ? (
+    children(data)
+  ) : (
+    <Suspense
+      fallback={
+        <output
+          aria-busy="true"
+          className="block"
+          style={{
+            minHeight: table
+              ? `calc(8rem + ${data.tableVariants.length} * (var(--sf-variant-table-row-height) + var(--sf-variant-table-row-gap)))`
+              : "14rem",
+          }}
+        >
+          {data.cs.product.priceLoading}
+        </output>
+      }
+    >
+      <Priced cs={data.cs} pending={pending}>
+        {children}
+      </Priced>
+    </Suspense>
+  );
 const getVariantStockLabel = (data: ProductPageData) => {
   const { availableVariantCount, belowPackageVariantCount, cs, detail, unknownVariantCount } = data;
   if (availableVariantCount > 0) {
@@ -649,7 +733,7 @@ const ProductBuying = ({ data }: { data: ProductPageData }) => {
   );
 };
 
-const ProductStock = ({ data }: { data: ProductPageData }) => {
+const ProductStock = ({ data, pending }: { data: ProductPageData; pending: Pending }) => {
   const {
     availableVariantCount,
     cs,
@@ -680,12 +764,16 @@ const ProductStock = ({ data }: { data: ProductPageData }) => {
         unit={purchaseItem.unit}
       />
 
-      {!invalidSingleSelection && <ProductBuying data={data} />}
+      {!invalidSingleSelection && (
+        <PriceBoundary data={data} pending={pending}>
+          {(priced) => <ProductBuying data={priced} />}
+        </PriceBoundary>
+      )}
     </>
   );
 };
 
-const ProductSummary = ({ data }: { data: ProductPageData }) => {
+const ProductSummary = ({ data, pending }: { data: ProductPageData; pending: Pending }) => {
   const { cs, hasMultipleVariants, product } = data;
   return (
     <div className="sf-product-detail__summary">
@@ -693,7 +781,7 @@ const ProductSummary = ({ data }: { data: ProductPageData }) => {
 
       <ProductFacts data={data} />
 
-      <ProductStock data={data} />
+      <ProductStock data={data} pending={pending} />
 
       <ProductDetailActions
         productId={product.id}
@@ -797,7 +885,7 @@ const ProductRecommendations = async ({ data }: { data: ProductPageData }) => {
   const { cs } = data;
   const [read] = await data.recommendations;
   if (read.status === "rejected") {
-    throw read.reason;
+    return null;
   }
   const { cards, related } = read.value;
   return (
@@ -875,19 +963,9 @@ const ProductPrintSheet = ({ data }: { data: ProductPageData }) => {
 };
 
 const ProductPage = async (props: ProductPageProps) => {
-  const data = await loadProductPage(props);
-  const {
-    category,
-    categoryTrail,
-    cs,
-    detailVariant,
-    hasMultipleVariants,
-    invalidSingleSelection,
-    product,
-    productDescriptionParagraphs,
-    purchaseProduct,
-    tableVariants,
-  } = data;
+  const { data, pending } = await loadProductPage(props);
+  const { category, categoryTrail, cs, hasMultipleVariants, invalidSingleSelection, product } =
+    data;
   const page = (
     <StorefrontShell activeCategorySlug={category?.slug}>
       <StorefrontBreadcrumbs
@@ -914,31 +992,46 @@ const ProductPage = async (props: ProductPageProps) => {
         <section aria-labelledby="product-title" className="sf-product-detail__overview">
           <ProductGallery data={data} />
 
-          <ProductSummary data={data} />
+          <ProductSummary data={data} pending={pending} />
         </section>
 
         <ProductDescription data={data} />
 
-        <ProductVariantTable data={data} />
+        {hasMultipleVariants && (
+          <PriceBoundary data={data} pending={pending} table>
+            {(priced) => (
+              <>
+                <ProductVariantTable data={priced} />
+                <ProductVariantDetail
+                  allowConfiguredCutting={priced.allowConfiguredCutting}
+                  descriptionParagraphs={priced.productDescriptionParagraphs}
+                  detailVariant={priced.detailVariant}
+                  product={priced.purchaseProduct}
+                  variants={priced.tableVariants}
+                />
+              </>
+            )}
+          </PriceBoundary>
+        )}
 
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <div aria-busy="true" className="block min-h-96">
+              {cs.catalog.recommendations}
+            </div>
+          }
+        >
           <ProductRecommendations data={data} />
         </Suspense>
       </article>
 
-      {hasMultipleVariants && (
-        <ProductVariantDetail
-          allowConfiguredCutting={data.allowConfiguredCutting}
-          descriptionParagraphs={productDescriptionParagraphs}
-          detailVariant={detailVariant}
-          product={purchaseProduct}
-          variants={tableVariants}
-        />
+      {pending === undefined ? (
+        <ProductPrintSheet data={data} />
+      ) : (
+        <Suspense fallback={null}>
+          <Priced pending={pending}>{(priced) => <ProductPrintSheet data={priced} />}</Priced>
+        </Suspense>
       )}
-
-      {/* Printed by the print action only (display: none on screen); hidden from assistive technology. */}
-
-      <ProductPrintSheet data={data} />
     </StorefrontShell>
   );
   // The browser navigation gets only this category branch, not the whole tree. The variant table and the

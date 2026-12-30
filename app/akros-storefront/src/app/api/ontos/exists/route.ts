@@ -1,5 +1,5 @@
 import "server-only";
-import { getCatalog, getCatalogPage } from "@/ontos/catalog-server";
+import { getCategoryModel, getCatalogPage } from "@/ontos/catalog-server";
 
 /**
  * The same reads the pages make (shared, 15 s): does this product or category exist and sell, and under which slug does
@@ -16,7 +16,7 @@ const shownSlug = async (path: string): Promise<string | true | undefined> => {
     const { model } = await getCatalogPage({ pageSize: 1, slug: id }, { fields: "full" });
     return model.getProductBySlug(id)?.slug;
   }
-  const catalog = await getCatalog(id);
+  const catalog = await getCategoryModel(id);
   return catalog.getCategoryBySlug(id)?.slug;
 };
 

@@ -23,7 +23,8 @@ import type {
   ExactPriceResolutionService,
   ExactPriceResolutionTrustedContext,
 } from './exact-price-resolution.service.ts';
-import type { PriceGroupInterpretationService } from './price-group-interpretation.service.ts';
+import { resolveCatalogPageAssignment } from './price-group-interpretation.service.ts';
+import type { CommercePriceGroupResolutionPort } from './price-group-interpretation.service.ts';
 import type { QuantityTierPersistence } from './quantity-tier-persistence.service.ts';
 
 /** The owner reads a catalogue page is resolved from, all inside the one scoped transaction of the Read. */
@@ -175,7 +176,7 @@ export const customerCatalogPageVariants = Effect.fn('CatalogPagePrices.customer
   request: CatalogPagePricesRequest,
   customer: CatalogPageCustomer,
   trusted: ExactPriceResolutionTrustedContext,
-  interpret: PriceGroupInterpretationService['interpret'],
+  commerce: CommercePriceGroupResolutionPort,
 ) {
   const effectiveAt = DateTime.formatIso(trusted.trustedOperationAt);
   const assignmentRequest = {
@@ -183,10 +184,14 @@ export const customerCatalogPageVariants = Effect.fn('CatalogPagePrices.customer
     effectiveAt,
     profile: customer.profile,
   };
+  const interpret = yield* resolveCatalogPageAssignment(commerce, {
+    request: assignmentRequest,
+    sellingLegalEntityId: trusted.legalEntityId,
+  });
   return yield* Effect.forEach(
     request.items,
     (item) =>
-      interpret({ assignmentRequest, basis: basisOf(request, item, trusted) }).pipe(
+      interpret(basisOf(request, item, trusted)).pipe(
         Effect.map((interpretation): CatalogPageVariant => ({
           item,
           resolutionInput: customerResolutionInput(interpretation, effectiveAt, customer.profile),

@@ -30,7 +30,6 @@ import {
   CatalogPagePricesRequestSchema,
 } from '@app/pricing-contracts/catalog-page-prices';
 import { makeCommerceResolutionPort } from '../../src/integrations/commerce-price-group-resolution.ts';
-import { makePriceGroupCompatibilityPort } from '../../src/integrations/price-group-compatibility.ts';
 import type { CatalogPagePrice, CatalogPagePriceItem } from '@app/pricing-contracts/catalog-page-prices';
 import { catalogPagePricesRead, readStaffGroupCatalogPagePrices } from '../../src/api/catalog-page-prices.read.ts';
 import { PricePersistenceUnavailable } from '../../src/services/price-persistence.service.ts';
@@ -45,7 +44,6 @@ import type {
 } from '../../src/services/catalog-page-prices.service.ts';
 import { makeExactPriceResolutionService } from '../../src/services/exact-price-resolution.service.ts';
 import type { ExactPriceResolutionDependencies } from '../../src/services/exact-price-resolution.service.ts';
-import { makePriceGroupInterpretationService } from '../../src/services/price-group-interpretation.service.ts';
 import type { CommercePriceGroupResolutionPort } from '../../src/services/price-group-interpretation.service.ts';
 import { ReadCurrentQuantityTierSetPersistenceOutcomeSchema } from '../../src/services/quantity-tier-persistence.service.ts';
 
@@ -454,49 +452,39 @@ const compatibilityFor = (group: StablePriceGroupRef) => ({
 const assigned = (
   group: StablePriceGroupRef = priceGroupRef,
   profile: PriceGroupAssignmentProfile = customer.profile,
-): PriceGroupAssignmentResolutionResponse => ({
-  effectiveAt,
-  profile,
-  resolution: {
-    _tag: 'ASSIGNED',
-    assignmentRef: {
-      moduleId: 'commerce.customer-context',
-      resourceId: '88888888-8888-4888-8888-888888888888',
-      resourceType: 'commerce.customer-context.customer-price-group-assignment',
-      tenantId: group.tenantId,
+) =>
+  ({
+    effectiveAt,
+    profile,
+    resolution: {
+      _tag: 'ASSIGNED',
+      assignmentRef: {
+        moduleId: 'commerce.customer-context',
+        resourceId: '88888888-8888-4888-8888-888888888888',
+        resourceType: 'commerce.customer-context.customer-price-group-assignment',
+        tenantId: group.tenantId,
+      },
+      assignmentRevision: 1,
+      compatibility: compatibilityFor(group),
+      effectiveFrom: '2026-11-01T00:00:00.000Z',
+      effectiveTo: null,
+      priceGroupRef: group,
     },
-    assignmentRevision: 1,
-    compatibility: compatibilityFor(group),
-    effectiveFrom: '2026-11-01T00:00:00.000Z',
-    effectiveTo: null,
-    priceGroupRef: group,
-  },
-});
+  }) satisfies PriceGroupAssignmentResolutionResponse;
 const unassigned: PriceGroupAssignmentResolutionResponse = {
   effectiveAt,
   profile: customer.profile,
   resolution: { _tag: 'NONE' },
 };
 type CommerceQuestion = Parameters<CommercePriceGroupResolutionPort['resolve']>[0];
-/** The customer's variants as the read prepares them, with Commerce and the Price Group Catalog scripted. */
+/** The customer's variants as the read prepares them, with Commerce’s live Catalog evidence. */
 const customerVariants = (response: PriceGroupAssignmentResolutionResponse, questions: CommerceQuestion[] = []) =>
-  customerCatalogPageVariants(
-    request,
-    customer,
-    trusted,
-    makePriceGroupInterpretationService({
-      commerce: {
-        resolve: (question) => {
-          questions.push(question);
-          return Effect.succeed(response);
-        },
-      },
-      compatibility: {
-        validate: (validation) =>
-          Effect.succeed({ evidence: compatibilityFor(validation.priceGroupRef), kind: 'USABLE' as const }),
-      },
-    }).interpret,
-  );
+  customerCatalogPageVariants(request, customer, trusted, {
+    resolve: (question) => {
+      questions.push(question);
+      return Effect.succeed(response);
+    },
+  });
 
 describe('catalogue page Prices', () => {
   it('accepts one to five hundred variants of one Tenant and nothing beyond', () => {
@@ -666,7 +654,7 @@ describe('signed-in customer catalogue page Prices', () => {
         'NO_GROUP',
         'NO_GROUP',
       ]);
-      expect(questions).toHaveLength(request.items.length);
+      expect(questions).toHaveLength(1);
       for (const question of questions) {
         expect(question).toEqual({
           request: { authorizationSubject: { kind: 'RETAIL' }, effectiveAt, profile: customer.profile },
@@ -676,12 +664,44 @@ describe('signed-in customer catalogue page Prices', () => {
     }),
   );
 
+  it.effect('blocks a page when Commerce returns Catalog evidence outside its effective period', () =>
+    Effect.gen(function* expiredCatalog() {
+      const response = assigned();
+      const { resolution } = response;
+      const variants = yield* customerVariants({
+        ...response,
+        resolution: {
+          ...resolution,
+          compatibility: {
+            ...resolution.compatibility,
+            definitionEffectivePeriod: {
+              ...resolution.compatibility.definitionEffectivePeriod,
+              effectiveTo: effectiveAt,
+            },
+          },
+        },
+      });
+      const owner = harness();
+      const prices = pricesOf(yield* owner.read(variants));
+      expect(prices.map(answerOf)).toEqual(
+        request.items.map(() => ({
+          kind: 'PRICING_INDETERMINATE',
+          reason: 'OWNER_STATE_UNVERIFIABLE',
+          retryable: true,
+        })),
+      );
+      expect(owner.lookups).toHaveLength(0);
+    }),
+  );
+
   it.effect(
     'prices an assigned customer with the group Price, and with the no-group Price where the group has none',
     () =>
       Effect.gen(function* withAssignment() {
         const signedIn = harness();
-        const prices = pricesOf(yield* signedIn.read(yield* customerVariants(assigned())));
+        const questions: CommerceQuestion[] = [];
+        const prices = pricesOf(yield* signedIn.read(yield* customerVariants(assigned(), questions)));
+        expect(questions).toHaveLength(1);
         expect(prices.map(answerOf)).toEqual([
           {
             channelId: 'B2C',
@@ -1188,24 +1208,16 @@ describe("the Akros storefront's signed-in demo customer", () => {
     tenantId,
   };
   /** Commerce answers VELKOOBCHOD for the profile; the Catalog proves it on its own clock, after the instant. */
-  const { interpret } = makePriceGroupInterpretationService({
-    commerce: makeCommerceResolutionPort({
-      acquire: ownerConnection,
-      context: owners,
-      execute: () => Effect.succeed(assigned(velkoobchod, stageCustomer.profile)),
-    }),
-    compatibility: makePriceGroupCompatibilityPort({
-      acquire: ownerConnection,
-      context: owners,
-      execute: (validation) =>
-        Effect.succeed({ evidence: compatibilityFor(validation.priceGroupRef), kind: 'USABLE' as const }),
-    }),
+  const commerce = makeCommerceResolutionPort({
+    acquire: ownerConnection,
+    context: owners,
+    execute: () => Effect.succeed(assigned(velkoobchod, stageCustomer.profile)),
   });
 
   it.effect('pays 2.25 for the screw with VELKOOBCHOD, and the no-group Price where the group has none', () =>
     Effect.gen(function* stageCustomerPage() {
       const lookups: ExactPriceLookupRequest[] = [];
-      const variants = yield* customerCatalogPageVariants(stageRequest, stageCustomer, trusted, interpret);
+      const variants = yield* customerCatalogPageVariants(stageRequest, stageCustomer, trusted, commerce);
       const prices = pricesOf(yield* readCatalogPagePrices(trusted, stageOwner(lookups), variants));
       expect(prices.map(answerOf)).toEqual([
         {

@@ -195,6 +195,7 @@ const grantedRoutines = [
   'read_purchase_candidate_evidence',
   'read_purchase_limit_policies',
   'read_reconciliation_payment_terms',
+  'read_retail_access_snapshot',
   'read_retail_enrollment_account_party',
   'read_retail_enrollment_registration',
   'read_retail_enrollment_restart_context',

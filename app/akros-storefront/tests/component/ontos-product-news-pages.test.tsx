@@ -77,6 +77,7 @@ const MerchandiseRead = Schema.Struct({
 const searchParams = new URLSearchParams();
 
 let failFlagged = false;
+let flagsStarted: PromiseWithResolvers<null> | null = null;
 let runtime: Awaited<ReturnType<typeof setup>>;
 
 const setup = async () => {
@@ -112,6 +113,12 @@ const setup = async () => {
         body.query,
       ).view.storefrontCatalog;
       reads.push(query);
+      if (flagsStarted && query.label !== undefined) {
+        if (new Set(reads.flatMap((read) => read.label ?? [])).size === 3) {
+          flagsStarted.resolve(null);
+        }
+        await flagsStarted.promise;
+      }
       if (failFlagged && query.label !== undefined) {
         return Response.json({ code: "flagged_read_failed" }, { headers, status: 400 });
       }
@@ -241,6 +248,18 @@ describe("OntOS product and news pages", () => {
     expect(runtime.reads.filter((query) => query.slug !== undefined)).toEqual([detailQuery]);
     expect(screen.getByRole("complementary", { name: "Katalog" })).toBeTruthy();
     expect(screen.getByRole("combobox")).toBeTruthy();
+  });
+  it("starts all news reads before any one returns, without a homepage read", async () => {
+    flagsStarted = Promise.withResolvers<null>();
+    const { NewsPage } = runtime;
+    try {
+      await runtime.renderPage(<NewsPage />, "/novinky-a-akce");
+      expect(runtime.reads.some((query) => query.featured === true)).toBe(false);
+      expect(runtime.reads.filter((query) => query.label)).toHaveLength(3);
+    } finally {
+      flagsStarted.resolve(null);
+      flagsStarted = null;
+    }
   });
   it("reads the new and promotion sections as flagged OntOS card pages", async () => {
     const { NewsPage } = runtime;

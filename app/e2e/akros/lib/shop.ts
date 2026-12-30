@@ -154,7 +154,9 @@ export class Shop {
     const gross = await this.ctx.browser.locator(price).textContent();
     const net = await this.ctx.browser.locator(`${price} + small:not([data-sf-your-price])`).textContent();
     const quantityInput = this.ctx.browser.locator(this.minimumOrder(code)).getByRole('spinbutton');
-    const label = await row.getByRole('cell').first().getAttribute('aria-label');
+    const label = (
+      await this.ctx.browser.locator(`${this.variantSelector(code)} .sf-variant-table__label`).textContent()
+    )?.trim();
     if (!label) throw new Error(`Missing variant label for ${code}`);
     const max = await quantityInput.getAttribute('aria-valuemax');
     if (!gross?.includes('Kč') || !net?.includes('Kč')) throw new Error(`Missing current unit prices for ${code}`);
@@ -173,7 +175,7 @@ export class Shop {
   }
 
   private minimumOrder(code: string): string {
-    return `${this.variantSelector(code)} .sf-variant-table__order--minimum`;
+    return `${this.variantSelector(code)}.sf-variant-table__order--minimum`;
   }
 
   // ---------- cart ----------

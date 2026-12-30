@@ -83,6 +83,12 @@ export const getMoney = async (): Promise<MoneyFormat> => {
   return { currency: market.currency, locale: market.formatLocale };
 };
 
+/** The proxy sets the exact requested language. Content needs no currency or market switcher. */
+export const getStoreLocale = async () => {
+  const requestHeaders = await headers();
+  return requestHeaders.get(MARKET_LOCALE_HEADER) ?? "";
+};
+
 /** Storefront path of this page request without the locale (set by the proxy). */
 export const getStorePath = async () => {
   const requestHeaders = await headers();

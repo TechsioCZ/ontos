@@ -1,3 +1,4 @@
+import { CustomerPriceSection } from "@/components/customer-price-section";
 import { Schema } from "effect";
 import { FeaturedProductGrid } from "@/components/featured-product-grid";
 import { HomeCarousel } from "@/components/home-carousel";
@@ -8,12 +9,12 @@ import { getCatalog } from "@/ontos/catalog-server";
 
 const isText = Schema.is(Schema.String);
 
+const Featured = async () => {
+  const { getHomepageFeaturedProducts, toProductSummary } = await getCatalog();
+  return <FeaturedProductGrid products={getHomepageFeaturedProducts().map(toProductSummary)} />;
+};
 const HomePage = async () => {
-  const [{ getHomepageFeaturedProducts, toProductSummary }, cs, market] = await Promise.all([
-    getCatalog(),
-    getDictionary(),
-    getActiveMarket(),
-  ]);
+  const [cs, market] = await Promise.all([getDictionary(), getActiveMarket()]);
   const brand = getBrand();
   const locale = brandLocale(market.locale);
   const copy = brand.copy[locale];
@@ -28,7 +29,9 @@ const HomePage = async () => {
             {cs.home.featuredTitle}
           </h2>
         </div>
-        <FeaturedProductGrid products={getHomepageFeaturedProducts().map(toProductSummary)} />
+        <CustomerPriceSection label={cs.product.priceLoading}>
+          <Featured />
+        </CustomerPriceSection>
       </section>
 
       <section

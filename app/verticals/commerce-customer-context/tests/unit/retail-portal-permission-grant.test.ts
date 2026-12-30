@@ -112,8 +112,10 @@ const confirmEnrollment = (grantedPermissions: readonly RetailPortalPermissionCo
 const readsOf = (grantedPermissions: readonly RetailPortalPermissionCode[] | undefined) =>
   profilePersistenceServicesForTransaction(
     transactionWith({
+      read_retail_access_snapshot: [
+        { ...principalRow, payload: { ...principalRow.payload, binding: bindingRow(grantedPermissions) } },
+      ],
       read_retail_portal_binding_grants: [bindingRow(grantedPermissions)],
-      resolve_retail_principal: [principalRow],
     }).transaction,
     scope,
   );

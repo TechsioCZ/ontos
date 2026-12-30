@@ -4,7 +4,7 @@ import type { Dictionary } from "@/i18n";
 import type { MoneyFormat } from "@/lib/format";
 import { contentLocale } from "@/content/locale";
 import { shippingCopy } from "@/content/pages";
-import { readCheckoutOptions } from "@/ontos/checkout-options";
+import type { readCheckoutOptions } from "@/ontos/checkout-options";
 import { formatPrice } from "@/lib/format";
 import { getDictionary, getMoney } from "@/ontos/active-market";
 import { methodName } from "@/features/checkout/method-name";
@@ -89,10 +89,13 @@ export const ShippingOffers = ({
   );
 };
 
-export const ShippingSlot = async () => {
-  const [locale, options, money, dictionary] = await Promise.all([
+export const ShippingSlot = async ({
+  options,
+}: {
+  options: Awaited<ReturnType<typeof readCheckoutOptions>>;
+}) => {
+  const [locale, money, dictionary] = await Promise.all([
     contentLocale(),
-    readCheckoutOptions(),
     getMoney(),
     getDictionary(),
   ]);

@@ -288,7 +288,7 @@ it.effect('waits for the last private owner even when every shared contract and 
       const status = port === 24_125 && !serving ? 503 : 200;
       return Effect.succeed(HttpClientResponse.fromWeb(request, new Response('{}', { status })));
     });
-    const boot = yield* waitForReplicas(unitProcessPlan(units, httpProcessesFor(4))).pipe(
+    const boot = yield* waitForReplicas(unitProcessPlan(units, { ...httpProcessesFor(4), owners: 2 })).pipe(
       Effect.provideService(HttpClient.HttpClient, http),
       Effect.tap(() =>
         Effect.sync(() => {
@@ -316,7 +316,7 @@ it.effect(
   () =>
     Effect.gen(function* observeAfterImports() {
       const units = hostedUnits(topology, intent);
-      const plan = unitProcessPlan(units, httpProcessesFor(4));
+      const plan = unitProcessPlan(units, { ...httpProcessesFor(4), owners: 2 });
       const probes = new Set<number>();
       const manifests: number[] = [];
       let loaded = false;

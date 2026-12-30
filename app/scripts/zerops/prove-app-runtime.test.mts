@@ -276,13 +276,13 @@ it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
   );
 });
 
-it('proves both owner load orders without loading the Shell or the search pair in either owner process', () => {
+it('proves split and single-process owner layouts without loading the Shell or the search pair in either owner process', () => {
   const shell = hostedUnit('shell-super-app', 'apps/shell-super-app');
   const crm = hostedUnit('crm', 'verticals/crm');
   const tax = hostedUnit('tax', 'verticals/tax');
   const search = hostedUnit('commerce-search', 'verticals/commerce-search');
   const edge = hostedUnit('commerce-storefront-api', 'verticals/commerce-storefront-api');
-  expect(unitProcesses([shell, crm, search, tax, edge])).toEqual([[shell], [search, edge], [crm, tax], [tax, crm]]);
+  expect(unitProcesses([shell, crm, search, tax, edge])).toEqual([[shell], [search, edge], [crm], [tax], [crm, tax]]);
   expect(unitProcesses([crm])).toEqual([[crm]]);
 });
 

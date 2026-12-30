@@ -11,7 +11,6 @@ import type { Operation } from "@ontos/storefront-runtime";
 import { OWNER_WORK_LIMIT } from "@ontos/storefront-runtime";
 import { Effect, Result, Schema } from "effect";
 
-import { getMarketResolution } from "./active-market";
 import { requestChannel } from "./channel";
 import { OntosError, OperationError, storefrontRead } from "./gateway";
 import { storefrontRuntime } from "./runtime";
@@ -72,10 +71,7 @@ const keyFor = (slug: string, prefix: string): string | undefined =>
 export const articleUseKey = (slug: string) => keyFor(slug, ARTICLE_USE_PREFIX);
 
 /** The Content language of this request: the market's own locale, never another language in its place. */
-export const articleLanguage = async (): Promise<string> => {
-  const resolution = await getMarketResolution();
-  return resolution.kind === "live" ? resolution.market.locale : resolution.locale;
-};
+export { getStoreLocale as articleLanguage } from "./active-market";
 
 const decodePage = Schema.decodeUnknownResult(StorefrontContentPageSchema);
 const decodeContent = Schema.decodeUnknownResult(StorefrontContentSchema);

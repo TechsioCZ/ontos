@@ -19,7 +19,15 @@ import { SessionCartProvider } from "@/features/cart/cart-provider";
 import { CartNotifications } from "@/features/cart/cart-notifications";
 import { NavigationProgress } from "@/components/navigation-progress";
 import { dictionaryFor, dictionaryLanguage } from "@/i18n";
-import { getMarketResolution, getStorePath, toClientMarket } from "@/ontos/active-market";
+import { resolveActiveStorefrontMarket } from "@/ontos/market";
+import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
+import { renderOperation } from "@/ontos/render-operation";
+import {
+  marketReadsFor,
+  getMarketResolution,
+  getStorePath,
+  toClientMarket,
+} from "@/ontos/active-market";
 import { MarketProvider } from "@/ontos/market-context";
 import { MarketGatePage } from "@/ontos/market-pages";
 
@@ -60,14 +68,31 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
       </html>
     );
   }
-  const previewTheme = await getRequestTheme();
+  const [requestHeaders, channel] = await Promise.all([headers(), requestChannel()]);
+  const companyPage = isCompanyInfoPage(path) && channel === "B2B";
+  // The selected offer and directory are shared with the switcher. Other currencies must not delay navigation reads.
+  const navigation = async () => {
+    if (companyPage) {
+      return null;
+    }
+    const selected = await resolveActiveStorefrontMarket(
+      requestHeaders.get(MARKET_LOCALE_HEADER) ?? "",
+      marketReadsFor(renderOperation()),
+    );
+    return selected.kind === "live" ? await getShellSnapshot() : null;
+  };
+  const [previewTheme, resolution, snapshot] = await Promise.all([
+    getRequestTheme(),
+    getMarketResolution(),
+    navigation(),
+  ]);
   const themeSelector =
     previewTheme === undefined ? null : (
       <Suspense fallback={null}>
         <ThemePreviewSelector theme={previewTheme} />
       </Suspense>
     );
-  const resolution = await getMarketResolution();
+
   const brand = getBrand();
   const pageBackground = brand.id === "akros" ? "bg-base" : "bg-fill-surface";
   if (resolution.kind !== "live")
@@ -95,9 +120,9 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
   const market = {
     ...toClientMarket(resolution),
     brand: brand.id,
-    business: (await requestChannel()) === "B2B",
+    business: channel === "B2B",
   };
-  if (isCompanyInfoPage(path) && market.business) {
+  if (companyPage) {
     return (
       <html className={`${inter.variable} light bg-base`} lang="cs">
         <body>
@@ -106,8 +131,9 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
       </html>
     );
   }
-  const snapshot = await getShellSnapshot();
-  const requestHeaders = await headers();
+  if (snapshot === null) {
+    throw new Error("Missing live navigation");
+  }
   const hasPortalCookie = portalCookie(requestHeaders.get("cookie")) !== "";
   return (
     <html

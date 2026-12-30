@@ -154,7 +154,7 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture(regis
     invoke: (routine, values) =>
       Effect.gen(function* invoke() {
         const profileId = retailProfileId;
-        if (routine.name === 'resolve_retail_principal') {
+        if (routine.name === 'read_retail_access_snapshot') {
           expect(values).toEqual([profileId, customer]);
         }
         const grant = {
@@ -181,23 +181,32 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture(regis
               updatedAt: observedAt,
             },
           },
-          read_retail_portal_binding_grants: {
-            outcome: 'BINDING_AVAILABLE',
+          read_retail_access_snapshot: {
+            outcome: state.ambiguous ? 'RETAIL_PRINCIPAL_RESOLUTION_AMBIGUOUS' : 'RETAIL_PRINCIPAL_BOUND',
             payload: {
-              actionInvocationId: correlationId,
-              authorizationOperation: state.active ? 'grant' : 'revoke',
-              authorizationState: state.active ? 'ACTIVE' : 'REVOKED',
+              binding: {
+                outcome: 'BINDING_AVAILABLE',
+                payload: {
+                  actionInvocationId: correlationId,
+                  authorizationOperation: state.active ? 'grant' : 'revoke',
+                  authorizationState: state.active ? 'ACTIVE' : 'REVOKED',
+                  bindingId,
+                  createdAt: observedAt,
+                  enrollmentEvidenceRef: 'enrolled',
+                  grantedPermissions: state.granted ? ['retail.profile.read'] : ['retail.history.read'],
+                  principalId: customer,
+                  profileId,
+                  reason: 'enrolled',
+                  revision: state.bindingRevision,
+                  revokedAt: state.active ? null : observedAt,
+                  state: state.active ? 'ACTIVE' : 'REVOKED',
+                  updatedAt: observedAt,
+                },
+              },
               bindingId,
-              createdAt: observedAt,
-              enrollmentEvidenceRef: 'enrolled',
-              grantedPermissions: state.granted ? ['retail.profile.read'] : ['retail.history.read'],
-              principalId: customer,
+              observedAt,
               profileId,
-              reason: 'enrolled',
               revision: state.bindingRevision,
-              revokedAt: state.active ? null : observedAt,
-              state: state.active ? 'ACTIVE' : 'REVOKED',
-              updatedAt: observedAt,
             },
           },
           read_retail_portal_permission_states: {
@@ -207,10 +216,6 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture(regis
               bindingState: 'ACTIVE',
               latest: state.duplicate ? [grant, grant] : [grant],
             },
-          },
-          resolve_retail_principal: {
-            outcome: state.ambiguous ? 'RETAIL_PRINCIPAL_RESOLUTION_AMBIGUOUS' : 'RETAIL_PRINCIPAL_BOUND',
-            payload: { bindingId, observedAt, profileId, revision: state.bindingRevision },
           },
         };
         const row = Object.entries(rows).find(([name]) => name === routine.name)?.[1];

@@ -220,6 +220,7 @@ export const en: Dictionary = {
       newer: "Newer invoices",
       older: "Older invoices",
     },
+    loading: "Loading account details…",
     newsletter: {
       acknowledgement:
         "By ticking the box I confirm that I have read the information above. Consent is voluntary and can be withdrawn here at any time by unticking the box. It is not related to accepting the terms and conditions.",
@@ -1393,6 +1394,7 @@ export const en: Dictionary = {
     price: "Price",
     priceExcludingVat: "Price excl. VAT",
     priceIncludingVat: "Price incl. VAT",
+    priceLoading: "Loading your price…",
     priceReason: {
       missingCurrency: "OntOS returned no price currency for this item.",
       missingPrice: "OntOS returned no price for this item.",

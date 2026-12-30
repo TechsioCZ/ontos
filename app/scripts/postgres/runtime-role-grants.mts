@@ -567,6 +567,7 @@ export const PRICING_RUNTIME_TABLE_GRANTS = [
 export const PRICING_RUNTIME_ROUTINE_SIGNATURES = [
   'pricing.assess_external_price_source_authority_v1(uuid,uuid,jsonb)',
   'pricing.bind_price_source_provenance_v1(uuid,uuid,uuid,uuid,jsonb)',
+  'pricing.catalog_page_currency_proof_v1(uuid,jsonb)',
   'pricing.compensate_tenant_currency_support_recovery_v1(uuid,jsonb)',
   'pricing.currency_support_schedule_acknowledgement_v1(uuid,uuid,uuid,integer,uuid,timestamptz,jsonb,uuid)',
   'pricing.currency_support_scheduled_revision_json_v1(uuid,uuid,uuid,timestamptz,timestamptz)',

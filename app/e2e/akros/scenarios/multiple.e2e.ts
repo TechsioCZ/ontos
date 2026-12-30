@@ -9,7 +9,7 @@ test(
     await shop.openProduct(CATALOG.product.slug);
     const variant = await shop.readVariant(code);
     expect(variant.orderableMax).toBeGreaterThanOrEqual(20);
-    const order = `table[aria-rowcount] tr[aria-rowindex]:has(> td[aria-label="${code}"]) .sf-variant-table__order--minimum`;
+    const order = `table[aria-rowcount] tr[aria-rowindex]:has(> td[aria-label="${code}"]).sf-variant-table__order--minimum`;
     const quantity = browser.locator(order).getByRole('spinbutton');
     const buy = browser.locator(`${order} .sf-variant-table__buy-button`);
     await expect(buy).toBeEnabled({ timeout: 15_000 });

@@ -20,7 +20,7 @@ import type { RetailPortalBindingState } from '../../shared/domain/profile-contr
 import { decideRetailPortalAccess } from '../../shared/domain/profile-decisions.ts';
 import { retailAccessDecisionOwnerFacts } from './read-owner-facts.ts';
 import type { RetailPortalProfileBindingRef } from '../../shared/resources/retail-portal-profile-binding.ts';
-import { profilePersistenceServicesForTransaction } from '../persistence/profile-persistence.ts';
+import { retailReadServices } from '../persistence/profile-persistence.ts';
 
 export interface RetailAccessDecisionServices {
   readonly decideAccess: (
@@ -138,10 +138,8 @@ export const retailAccessDecisionRead = defineRead(
             reason: 'Retail access requires a trusted Legal Entity scope',
           }),
         )
-      : Effect.succeed(
-          profilePersistenceServicesForTransaction(transaction, {
-            ...scope,
-            legalEntityId: scope.legalEntityId,
-          }).retailAccessDecision,
-        ),
+      : retailReadServices(transaction, {
+          ...scope,
+          legalEntityId: scope.legalEntityId,
+        }),
 );

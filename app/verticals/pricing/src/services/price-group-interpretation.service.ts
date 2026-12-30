@@ -16,7 +16,7 @@ import type {
   PriceGroupCompatibilityEvidence,
 } from '@app/price-group-catalog-contracts/price-group';
 import type { ValidatePriceGroupCompatibilityRequest } from '@app/price-group-catalog-contracts/validate-price-group-compatibility';
-import { Context, Effect, Match, Option, Schema } from 'effect';
+import { Context, Effect, Match, Option, Result, Schema } from 'effect';
 
 export class PriceGroupInterpretationDependencyFailure extends Schema.TaggedError<PriceGroupInterpretationDependencyFailure>()(
   'PriceGroupInterpretationDependencyFailure',
@@ -153,7 +153,7 @@ const interpretAssignedResolution = Effect.fn('PriceGroupInterpretation.interpre
     basis: PriceGroupInterpretationBasis,
     response: PriceGroupAssignmentResolutionResponse,
     resolution: AssignedResolution,
-    compatibility: PriceGroupCompatibilityPort,
+    compatibility: PriceGroupCompatibilityPort | 'CURRENT_PAGE_EVIDENCE',
   ) {
     if (
       resolution.assignmentRef.tenantId !== response.profile.tenantId ||
@@ -172,6 +172,29 @@ const interpretAssignedResolution = Effect.fn('PriceGroupInterpretation.interpre
       return unverifiable(basis, 'COMMERCE_ASSIGNMENT', 'COMPATIBILITY_EVIDENCE_MISMATCH');
     }
 
+    const assigned = {
+      _tag: 'ASSIGNED',
+      assignmentResolution: resolution,
+      basis,
+      compatibilityEvidence: evidence,
+      discountAudience: { kind: 'PRICE_GROUP', priceGroupRef: resolution.priceGroupRef },
+      priceGroupRef: resolution.priceGroupRef,
+      priceSelector: { kind: 'PRICE_GROUP', priceGroupRef: resolution.priceGroupRef },
+    } satisfies PriceGroupInterpretation;
+    // Commerce just obtained this Catalog decision for the page instant and rechecked the assignment
+    // after that call. Only this read-only page consumes it directly; purchase decisions still revalidate.
+    if (compatibility === 'CURRENT_PAGE_EVIDENCE') {
+      const period = evidence.definitionEffectivePeriod;
+      if (
+        evidence.requiredContract.contractId !== 'commerce.customer-price-group-assignment.v1' ||
+        evidence.requiredContract.version !== 1 ||
+        period.effectiveFrom > response.effectiveAt ||
+        (period.effectiveTo !== null && period.effectiveTo <= response.effectiveAt)
+      ) {
+        return unverifiable(basis, 'COMMERCE_ASSIGNMENT', 'COMPATIBILITY_EVIDENCE_MISMATCH');
+      }
+      return assigned;
+    }
     const validationRequest: ValidatePriceGroupCompatibilityRequest = {
       expectedCurrent: expectedCurrent(evidence),
       priceGroupRef: resolution.priceGroupRef,
@@ -205,15 +228,7 @@ const interpretAssignedResolution = Effect.fn('PriceGroupInterpretation.interpre
     if (!sameCompatibilityMaterial(evidence, decision.evidence)) {
       return unverifiable(basis, 'PRICE_GROUP_COMPATIBILITY', 'COMPATIBILITY_EVIDENCE_MISMATCH');
     }
-    return {
-      _tag: 'ASSIGNED',
-      assignmentResolution: resolution,
-      basis,
-      compatibilityEvidence: decision.evidence,
-      discountAudience: { kind: 'PRICE_GROUP', priceGroupRef: resolution.priceGroupRef },
-      priceGroupRef: resolution.priceGroupRef,
-      priceSelector: { kind: 'PRICE_GROUP', priceGroupRef: resolution.priceGroupRef },
-    } satisfies PriceGroupInterpretation;
+    return { ...assigned, compatibilityEvidence: decision.evidence };
   },
 );
 
@@ -221,7 +236,7 @@ const interpretOwnerResponse = Effect.fn('PriceGroupInterpretation.interpretOwne
   basis: PriceGroupInterpretationBasis,
   request: PriceGroupAssignmentResolutionRequest,
   response: PriceGroupAssignmentResolutionResponse,
-  compatibility: PriceGroupCompatibilityPort,
+  compatibility: PriceGroupCompatibilityPort | 'CURRENT_PAGE_EVIDENCE',
 ) {
   if (request.effectiveAt !== response.effectiveAt) {
     return unverifiable(basis, 'COMMERCE_ASSIGNMENT', 'ASSIGNMENT_TIME_MISMATCH');
@@ -266,6 +281,18 @@ const interpretOwnerResponse = Effect.fn('PriceGroupInterpretation.interpretOwne
     Match.tag('ASSIGNED', (resolution) => interpretAssignedResolution(basis, response, resolution, compatibility)),
     Match.exhaustive,
   );
+});
+
+/** One Commerce answer per page, still bound to each variant's own tenant and basis. */
+export const resolveCatalogPageAssignment = Effect.fn('PriceGroupInterpretation.catalogPage')(function* page(
+  commerce: CommercePriceGroupResolutionPort,
+  question: CommercePriceGroupResolutionInput,
+) {
+  const answer = yield* Effect.result(commerce.resolve(question));
+  return (basis: PriceGroupInterpretationBasis) =>
+    Result.isFailure(answer)
+      ? Effect.succeed(unavailable(basis, answer.failure))
+      : interpretOwnerResponse(basis, question.request, answer.success, 'CURRENT_PAGE_EVIDENCE');
 });
 
 export const makePriceGroupInterpretationService = (

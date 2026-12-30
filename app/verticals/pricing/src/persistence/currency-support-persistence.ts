@@ -1106,6 +1106,43 @@ const decodePayload = <Value, Failure>(
     ? Effect.fail(unavailable('Pricing Currency Support routine returned no outcome'))
     : decode(row.payload);
 };
+const pageCurrencyProof = defineScopedRoutine({
+  name: 'catalog_page_currency_proof_v1',
+  ownerModuleKey: MODULE_ID,
+  parameters: [...scopeParameters, { source: 'input', type: 'jsonb' }],
+  resultSchema: Schema.Struct({ historical: Schema.Unknown, proof: Schema.Unknown, revalidated: Schema.Unknown }),
+  routineKey: 'pricing.catalog-page-currency-proof-v1',
+  schema: 'pricing',
+});
+
+/** A page asks at one instant and consumes one receipt. Keep the same owner decoders and reconciliation. */
+export const catalogPageCurrencySupport = (transaction: ScopedTransaction): CurrencySupportPersistence['loadCurrent'] =>
+  Effect.fn('CurrencySupportPersistence.page')(function* page(input) {
+    const rows = yield* transaction
+      .invoke(pageCurrencyProof, [{ effectiveAt: input.effectiveAt, evaluationMode: 'HISTORICAL_AS_OF' }])
+      .pipe(Effect.mapError(unavailable));
+    const [row] = rows;
+    if (rows.length !== 1 || row === undefined) {
+      return yield* unavailable('Expected one page Currency Support observation');
+    }
+    const [historical, revalidated] = yield* Effect.all(
+      [
+        decodeTenantCurrencySupportRead(row.historical, input, 'HISTORICAL_AS_OF'),
+        decodeTenantCurrencySupportRead(row.revalidated, input, 'CURRENT_WITH_REVALIDATION'),
+      ],
+      { concurrency: 1 },
+    );
+    const reconciled = reconcileTenantCurrencySupportRead(historical, revalidated);
+    return yield* Match.value(reconciled).pipe(
+      Match.tag('current', ({ current }) =>
+        decodeIssuedCurrencySupportProof(row.proof, input, current).pipe(
+          Effect.map((issued) => ({ _tag: 'current' as const, current: issued.current })),
+        ),
+      ),
+      Match.orElse((other) => Effect.succeed(other)),
+    );
+  });
+
 const readHistoricalCurrencySupport = (transaction: ScopedTransaction, input: CurrentSupportedCurrenciesRequest) =>
   transaction
     .invoke(readTenantCurrencySupportRoutine, [{ effectiveAt: input.effectiveAt, evaluationMode: 'HISTORICAL_AS_OF' }])

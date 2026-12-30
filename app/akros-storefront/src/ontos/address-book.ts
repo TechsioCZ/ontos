@@ -48,14 +48,14 @@ export interface CheckoutSavedAddress {
 export const readCheckoutAddressBook = async (): Promise<
   readonly CheckoutSavedAddress[] | undefined
 > => {
-  const [{ countries }, { cookie, origin }] = await Promise.all([
-    getActiveMarket(),
-    requestPortal(),
-  ]);
+  const { cookie, origin } = await requestPortal();
   if (portalCookie(cookie) === "") {
     return undefined;
   }
-  const response = await portalRequest("addresses", origin, cookie);
+  const [{ countries }, response] = await Promise.all([
+    getActiveMarket(),
+    portalRequest("addresses", origin, cookie),
+  ]);
   if (!response.ok) {
     await response.body?.cancel();
     return undefined;

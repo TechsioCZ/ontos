@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { requireCustomerAccount } from "@/ontos/account";
 import { readCustomerOrders } from "@/ontos/customer-orders";
 import type { Metadata } from "next";
@@ -15,14 +16,22 @@ const OrderHistoryPage = async ({
 }: {
   searchParams: Promise<{ offset?: string }>;
 }) => {
-  const account = await requireCustomerAccount();
-  const params = await searchParams;
+  const [account, params, cs] = await Promise.all([
+    requireCustomerAccount(),
+    searchParams,
+    getDictionary(),
+  ]);
   const parsed = Number(params.offset ?? 0);
   const offset = Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
-  const { orders, total } = await readCustomerOrders(account, undefined, offset);
+  const renderOrders = async () => {
+    const { orders, total } = await readCustomerOrders(account, undefined, offset);
+    return <AccountOrders offset={offset} orders={orders} total={total} />;
+  };
   return (
     <AccountShell active="orders">
-      <AccountOrders offset={offset} orders={orders} total={total} />
+      <Suspense fallback={<output className="block min-h-96">{cs.account.loading}</output>}>
+        {renderOrders()}
+      </Suspense>
     </AccountShell>
   );
 };

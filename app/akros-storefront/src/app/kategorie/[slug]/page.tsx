@@ -1,3 +1,5 @@
+import { CustomerPriceSection } from "@/components/customer-price-section";
+import { Suspense } from "react";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
@@ -11,7 +13,12 @@ import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
 import { StorefrontShell } from "@/components/storefront-shell";
 import { CategoryBranch } from "@/ontos/category-branch";
 import { getDictionary } from "@/ontos/active-market";
-import { CATEGORY_PAGE_SIZE, getCatalog, getCategoryListing } from "@/ontos/catalog-server";
+import {
+  CATEGORY_PAGE_SIZE,
+  getCatalog,
+  getCategoryModel,
+  getCategoryListing,
+} from "@/ontos/catalog-server";
 import type { CatalogQuery } from "@/ontos/catalog-server";
 
 import { catalogPageNumber } from "@/lib/catalog-pagination";
@@ -29,7 +36,7 @@ const productsPerPage = CATEGORY_PAGE_SIZE;
 
 export const generateMetadata = async ({ params }: CategoryPageProps): Promise<Metadata> => {
   const { slug } = await params;
-  const [catalog, cs] = await Promise.all([getCatalog(slug), getDictionary()]);
+  const [catalog, cs] = await Promise.all([getCategoryModel(slug), getDictionary()]);
   const category = catalog.getCategoryBySlug(slug);
   if (category === undefined) {
     return { title: cs.catalog.title };
@@ -56,21 +63,12 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
   const filtersActive = filters.q !== "";
   // OntOS filters, sorts and pages the whole permitted category server-side (descendants included).
   const listingQuery = listingOptions(slug, filters);
-  // Homepage cards (recommendations) + the navigation tree with this category's content and child images,
-  // read together with the listing (the unfiltered first page arrives with the tree in one owner read).
-  const [
-    {
-      getCategoryBySlug,
-      getCategoryTrail,
-      getChildCategories,
-      getHomepageFeaturedProducts,
-      toProductSummary,
-    },
-    firstListing,
-  ] = await Promise.all([
-    getCatalog(slug),
+  const listingRead = Promise.allSettled([
     getCategoryListing({ ...listingQuery, page: requested }),
   ]);
+  const featuredRead = Promise.allSettled([getCatalog()]);
+  const { getCategoryBySlug, getCategoryTrail, getChildCategories, toProductSummary } =
+    await getCategoryModel(slug);
   const category = getCategoryBySlug(slug);
   if (!category) {
     notFound();
@@ -90,36 +88,28 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
     childCategories.every(
       (childCategory) => Boolean(childCategory.imageSrc) && Boolean(childCategory.imageAlt),
     );
-  let listing = firstListing;
-  const lastPage = Math.max(1, Math.ceil(listing.total / productsPerPage));
-  if (requested > lastPage && listing.total > 0) {
-    listing = await getCategoryListing({ ...listingQuery, page: lastPage });
-  }
-  const { products, total: itemCount } = listing;
-  const currentPage = Math.min(requested, lastPage);
-  const excludedIds = new Set(products.map((product) => product.id));
-  const recommendations = getHomepageFeaturedProducts().filter(
-    (product) => !excludedIds.has(product.id),
-  );
-  const breadcrumbItems = [
-    { href: "/", label: cs.header.home },
-    ...getCategoryTrail(category).map((item, index, trail) => ({
-      href: index === trail.length - 1 ? undefined : `/kategorie/${item.slug}`,
-      label: item.name,
-    })),
-  ];
-
-  const page = (
-    <StorefrontShell activeCategorySlug={category.slug}>
-      <StorefrontBreadcrumbs items={breadcrumbItems} />
-      <section aria-labelledby="category-title" className="sf-section sf-product-listing-section">
-        <div className="sf-category-heading sf-category-heading--centered">
-          <h1 id="category-title">{heading === "" ? category.name : heading}</h1>
-          {description !== undefined && <p>{description}</p>}
-        </div>
-        {hasVisualChildCategories && <CategoryGrid categories={childCategories} dictionary={cs} />}
-      </section>
-
+  const readListing = async () => {
+    const [result] = await listingRead;
+    if (result.status === "rejected") {
+      throw result.reason;
+    }
+    let listing = result.value;
+    const lastPage = Math.max(1, Math.ceil(listing.total / productsPerPage));
+    if (requested > lastPage && listing.total > 0) {
+      listing = await getCategoryListing({ ...listingQuery, page: lastPage });
+    }
+    const { products, total: itemCount } = listing;
+    const currentPage = Math.min(requested, lastPage);
+    return { currentPage, itemCount, products };
+  };
+  const listingResult = Promise.allSettled([readListing()]);
+  const renderListing = async () => {
+    const [result] = await listingResult;
+    if (result.status === "rejected") {
+      throw result.reason;
+    }
+    const { currentPage, itemCount, products } = result.value;
+    return (
       <CategoryFilters count={itemCount} filters={filters} pathname={`/kategorie/${category.slug}`}>
         {itemCount > 0 && products.length > 0 ? (
           <section
@@ -141,7 +131,51 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
           </p>
         )}
       </CategoryFilters>
+    );
+  };
+  const renderRecommendations = async () => {
+    const [[listing], [featured]] = await Promise.all([listingResult, featuredRead]);
+    if (listing.status === "rejected" || featured.status === "rejected") {
+      return null;
+    }
+    const { products } = listing.value;
+    const { getHomepageFeaturedProducts } = featured.value;
+    const excludedIds = new Set(products.map((product) => product.id));
+    const recommendations = getHomepageFeaturedProducts().filter(
+      (product) => !excludedIds.has(product.id),
+    );
+    return (
+      recommendations.length > 0 && (
+        <section
+          aria-labelledby="recommendations-title"
+          className="sf-section sf-product-listing-section"
+        >
+          <h2 id="recommendations-title">{cs.catalog.recommendations}</h2>
+          <ProductGrid products={recommendations.slice(0, 4).map(toProductSummary)} />
+        </section>
+      )
+    );
+  };
+  const breadcrumbItems = [
+    { href: "/", label: cs.header.home },
+    ...getCategoryTrail(category).map((item, index, trail) => ({
+      href: index === trail.length - 1 ? undefined : `/kategorie/${item.slug}`,
+      label: item.name,
+    })),
+  ];
 
+  const page = (
+    <StorefrontShell activeCategorySlug={category.slug}>
+      <StorefrontBreadcrumbs items={breadcrumbItems} />
+      <section aria-labelledby="category-title" className="sf-section sf-product-listing-section">
+        <div className="sf-category-heading sf-category-heading--centered">
+          <h1 id="category-title">{heading === "" ? category.name : heading}</h1>
+          {description !== undefined && <p>{description}</p>}
+        </div>
+        {hasVisualChildCategories && <CategoryGrid categories={childCategories} dictionary={cs} />}
+      </section>
+
+      <CustomerPriceSection label={cs.product.priceLoading}>{renderListing()}</CustomerPriceSection>
       {longDescription.length > 0 && (
         <section aria-label={category.name} className="sf-section sf-category-description">
           {longDescription.map((paragraph) => (
@@ -150,15 +184,15 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
         </section>
       )}
 
-      {recommendations.length > 0 && (
-        <section
-          aria-labelledby="recommendations-title"
-          className="sf-section sf-product-listing-section"
-        >
-          <h2 id="recommendations-title">{cs.catalog.recommendations}</h2>
-          <ProductGrid products={recommendations.slice(0, 4).map(toProductSummary)} />
-        </section>
-      )}
+      <Suspense
+        fallback={
+          <div aria-busy="true" className="min-h-96">
+            {cs.catalog.recommendations}
+          </div>
+        }
+      >
+        {renderRecommendations()}
+      </Suspense>
     </StorefrontShell>
   );
   // The browser navigation gets only this category branch, not the whole tree.

@@ -407,6 +407,13 @@ export const getCategoryTree = async (
     async (operation) => await cachedCategoryTree(operation, categorySlug),
   );
 
+export const getCategoryModel = cache(async (slug: string) =>
+  createCatalog(
+    { homepageFeaturedProductIds: [], products: [] },
+    { categories: await getCategoryTree(slug) },
+  ),
+);
+
 const isFirstCategoryPage = (query: CatalogQuery) => {
   const { categorySlug, page = 1, pageSize, sort = "name", ...filters } = compact(query);
   return (
@@ -525,6 +532,20 @@ const mergePages = (pages: ProductPage[]): ProductPage => {
   return { ...first, page: 1, pageSize: products.length, products, total: products.length };
 };
 
+/** Merge public flags before deciding which cards need the customer's prices. */
+export const readSharedSelection = async (
+  query: CatalogQuery,
+  fields: CatalogFields,
+  operation: Operation,
+) => {
+  const pages = await Promise.all(
+    ownerQueries(query).map(
+      async (owner) => await readProducts(owner, fields, false, { operation, shared: true }),
+    ),
+  );
+  return mergePages(pages);
+};
+
 /**
  * One owner product page (category, search, slug, flag) merged with the cached navigation tree.
  * Listings read `card` rows; only product detail reads `full`. `categorySlug` adds that category's content.
@@ -541,15 +562,14 @@ export const getCatalogPage = async (
   } = {},
 ): Promise<CatalogPage> =>
   await catalogWork(options, async (operation) => {
-    const [pages, categories] = await Promise.all([
-      Promise.all(
-        ownerQueries(query).map(
-          async (owner) => await readProducts(owner, fields, false, { operation }),
-        ),
-      ),
+    const readSelection = async () => {
+      const selection = await readSharedSelection(query, fields, operation);
+      return await withCustomerPrices(selection, operation);
+    };
+    const [page, categories] = await Promise.all([
+      readSelection(),
       getCategoryTree(categorySlug, { operation }),
     ]);
-    const page = mergePages(pages);
     return {
       model: createCatalog(page, { categories }),
       page: page.page,
@@ -577,7 +597,7 @@ const rankedCards = (cards: CatalogProduct[], source: RecommendationSource) => {
 };
 
 /** Select cards before reading any group variants or customer prices. Neither page needs navigation again. */
-export const getRecommendations = async ({
+const selectRecommendations = async ({
   source,
   ...options
 }: OperationOptions & { source?: RecommendationSource } = {}) =>
@@ -588,37 +608,49 @@ export const getRecommendations = async ({
         { pageSize: relatedIds.length, productIds: relatedIds },
         "card",
         false,
-        { operation },
+        { operation, shared: true },
       );
       const model = createCatalog(page, { categories: [] });
       const cards = relatedIds.flatMap((id) => model.getProductById(id) ?? []);
       if (cards.length > 0) {
-        return { cards: cards.map(model.toProductSummary), related: true };
+        return { page: { ...page, products: cards }, related: true };
       }
     }
     const page = await readProducts(homeQuery, "card", false, { operation, shared: true });
     const model = createCatalog(page, { categories: [] });
     const featured = model.getHomepageFeaturedProducts();
     const products = (source ? rankedCards(featured, source) : featured).slice(0, 3);
-    const priced = await withCustomerPrices({ ...page, products }, operation);
-    return { cards: priced.products.map(model.toProductSummary), related: false };
+    return { page: { ...page, products }, related: false };
   });
 
-/**
- * The recommendations of one product page. They are chosen from the shared product, so a signed-in customer's prices of
- * the product and of its recommendations are read side by side, not one after the other.
- */
-export const getProductRecommendations = async (slug: string, options: OperationOptions = {}) =>
+const summarize = (page: ProductPage, related: boolean) => {
+  const model = createCatalog(page, { categories: [] });
+  return { cards: page.products.map(model.toProductSummary), related };
+};
+
+export const getRecommendations = async (
+  options: OperationOptions & { source?: RecommendationSource } = {},
+) =>
   await catalogWork(options, async (operation) => {
-    const page = await readProducts({ pageSize: 1, slug }, "full", false, {
-      operation,
-      shared: true,
-    });
-    const [source] = page.products;
-    return source === undefined
-      ? { cards: [], related: false }
-      : await getRecommendations({ operation, source });
+    const { page, related } = await selectRecommendations({ ...options, operation });
+    return summarize(await withCustomerPrices(page, operation), related);
   });
+
+/** Only the selected cards join the detail in the request-local price read. */
+export const priceProductSelection = async (
+  detail: ProductPage,
+  source: CatalogProduct,
+  operation: Operation,
+) => {
+  const selected = await selectRecommendations({ operation, source }).catch(() => null);
+  const products = [source, ...(selected?.page.products ?? [])];
+  const priced = await withCustomerPrices({ ...detail, products }, operation);
+  const [product, ...cards] = priced.products;
+  return {
+    product,
+    recommendations: summarize({ ...detail, products: cards }, selected?.related ?? false),
+  };
+};
 
 /** Homepage selection (cards) with the navigation tree; `categorySlug` adds that category's content. */
 export const getCatalog = cache(

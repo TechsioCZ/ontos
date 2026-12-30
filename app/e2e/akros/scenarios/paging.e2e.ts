@@ -11,7 +11,7 @@ test('AC-03-08 / AC-03-09: page two adds the displayed variant and quantity to t
     browser.evaluate(
       (selector: string) =>
         Array.from(
-          document.querySelectorAll(`${selector} > td:nth-child(2)`),
+          document.querySelectorAll(`${selector} > td:first-child`),
           (cell) => cell.getAttribute('aria-label') ?? '',
         ),
       rows,
@@ -34,17 +34,15 @@ test('AC-03-08 / AC-03-09: page two adds the displayed variant and quantity to t
 
   const order = '.sf-variant-table__order--minimum';
   const candidate = browser
-    .locator(
-      `${rows}:has([data-available="true"]):has(${order} .sf-variant-table__buy-button:enabled) > td:nth-child(2)`,
-    )
+    .locator(`${rows}${order}:has([data-available="true"]):has(.sf-variant-table__buy-button:enabled) > td:first-child`)
     .first();
-  // The SKU column can be collapsed into the first cell. The buy control must be visible.
+  // The first cell names the SKU.
   await candidate.waitFor({ state: 'attached', timeout: 20_000 });
   const code = await candidate.getAttribute('aria-label');
   if (!code) throw new Error('Missing page-two SKU');
   expect(first).not.toContain(code);
   const variant = await shop.readVariant(code);
-  const control = `${rows}:has(> td[aria-label="${code}"]) ${order}`;
+  const control = `${rows}:has(> td[aria-label="${code}"])${order}`;
   await expect(browser.locator(`${control} .sf-variant-table__buy-button`)).toBeVisible();
   await expect(browser.locator(control).getByRole('spinbutton')).toBeVisible();
   expect(variant.available).toBe(true);

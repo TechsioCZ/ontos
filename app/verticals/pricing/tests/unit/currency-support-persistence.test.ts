@@ -8,6 +8,7 @@ import { DateTime, Effect, Match, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
+  catalogPageCurrencySupport,
   currencySupportPersistence,
   currencySupportCanonicalIdempotencyIntentWire,
   currencySupportRecoveryCompensationCommandWire,
@@ -931,6 +932,36 @@ describe('Tenant Currency Support persistence decoding', () => {
         predicateRef: payload.predicateRef,
         verificationRef,
       });
+      const historical = {
+        activeRevisionCount: 1,
+        current,
+        evaluatedAt: effectiveAt,
+        evaluationMode: 'HISTORICAL_AS_OF',
+        observedAt,
+        outcome: 'CURRENCY_SUPPORT_CURRENT',
+        schedule: { current, future: [], revisions: [current] },
+        scheduleRevision: 5,
+        supportId,
+      };
+      const revalidated = {
+        ...historical,
+        evaluatedAt: observedAt,
+        evaluationMode: 'CURRENT_WITH_REVALIDATION',
+        revalidatedAt,
+      };
+      let statements = 0;
+      const transaction = scopedRoutineInvokerFromTransaction(
+        () => {
+          statements += 1;
+          return Effect.succeed([
+            { historical, proof: { ...payload, outcome: 'CURRENCY_SUPPORT_PROOF_ISSUED' }, revalidated },
+          ]);
+        },
+        { tenantId: request.tenantId },
+      );
+      const page = yield* catalogPageCurrencySupport(transaction)(request);
+      expect(page).toMatchObject({ current: issued.current });
+      expect(statements).toBe(1);
       const resolved = yield* decodeResolvedCurrencySupportProof(
         { ...payload, outcome: 'CURRENCY_SUPPORT_PROOF_RESOLVED' },
         request.tenantId,

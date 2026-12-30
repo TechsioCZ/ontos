@@ -12,7 +12,7 @@
  *    the workspace packages it imports) imports a left-out package.
  * 4. Every served unit's dist/zerops-entry.mjs imports, its API bundle included, while the left-out store directories
  *    are moved to ASIDE (and always back): the entries resolve exactly as in the shipped tree. They load in the
- *    processes the app host runs them in: the Shell alone, the search pair, and both owner load orders.
+ *    processes the app host runs them in: the Shell alone, the search pair, and the split and single-process owner layouts.
  *    A module shared within a process loads once, as on stage. Resolution failures, ReferenceError and
  *    SyntaxError count; other failures (an environment this proof does not provide) are reported, not counted.
  *
@@ -31,7 +31,7 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
 import { readHostedUnits, UNIT_ENTRY, workspaceRoot } from './hosted-units.mts';
 import type { HostedUnit } from './hosted-units.mts';
-import { unitProcessPlan } from './http-processes.mts';
+import { httpProcessesFor, unitProcessPlan } from './http-processes.mts';
 
 export const EXCLUSION_LIST = 'scripts/zerops/app-runtime-excluded-packages.txt';
 const STORE = 'node_modules/.pnpm';
@@ -579,11 +579,14 @@ const proveProcess = (root: string, entries: readonly string[], budget: Duration
     return findings;
   });
 
-/** Import each distinct process order once, including the second owner's reversed order. */
-export const unitProcesses = (units: readonly HostedUnit[]): readonly (readonly HostedUnit[])[] =>
-  unitProcessPlan(units)
-    .filter((group) => group.replica === 0 || (group.role === 'owners' && group.units.length > 1))
-    .map((group) => group.units);
+/** Prove both CPU layouts; the Shell and search pair do not change between them. */
+export const unitProcesses = (units: readonly HostedUnit[]): readonly (readonly HostedUnit[])[] => {
+  const plan = unitProcessPlan(units);
+  const shards = plan.filter(({ role }) => role === 'owners');
+  const single =
+    shards.length > 1 ? unitProcessPlan(units, httpProcessesFor(1)).filter(({ role }) => role === 'owners') : [];
+  return [...plan, ...single].map((group) => group.units);
+};
 
 /**
  * Check 4 over every unit process (each its entries, in load order), the processes side by side: resolution failures,

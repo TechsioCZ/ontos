@@ -95,6 +95,7 @@ interface CustomerAuthorityFixtureState {
   identity: typeof identity;
   invalidSignature: boolean;
   malformedBinding: boolean;
+  permissionRevoked: boolean;
   retained: boolean;
   revision: string;
 }
@@ -122,6 +123,7 @@ const harness = Effect.fnUntraced(function* authorityHarness() {
     identity,
     invalidSignature: false,
     malformedBinding: false,
+    permissionRevoked: false,
     retained: true,
     revision: snapshot.composition.revision,
   };
@@ -156,6 +158,7 @@ const harness = Effect.fnUntraced(function* authorityHarness() {
         makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
       ),
     );
+  const ownerSql: string[] = [];
   const observedReads: unknown[][] = [];
   const requests: ResolveExternalSubjectRequest[] = [];
   const correlations: string[] = [];
@@ -204,35 +207,42 @@ const harness = Effect.fnUntraced(function* authorityHarness() {
     executeOwnerQuery: ({ params, sql }) =>
       Effect.gen(function* query() {
         expect(params).toContain(principalId);
-        if (sql.includes('resolve_retail_principal')) {
-          return [
-            { outcome: 'RETAIL_PRINCIPAL_BOUND', payload: { bindingId, observedAt: at, profileId, revision: 1 } },
-          ];
-        }
-        if (sql.includes('read_retail_portal_binding')) {
+        ownerSql.push(sql);
+        if (sql.includes('read_retail_access_snapshot')) {
           return [
             {
-              outcome: 'BINDING_AVAILABLE',
-              payload: state.malformedBinding
-                ? {}
-                : {
-                    actionInvocationId: '90000000-0000-4000-8000-000000000001',
-                    actorPrincipalId: principalId,
-                    authorizationOperation: 'grant',
-                    authorizationState: state.authorizationState,
-                    bindingId,
-                    createdAt: at,
-                    enrollmentEvidenceRef: 'enrollment-proof',
-                    // The binding holds every Retail Portal code; the Read decides the requested one.
-                    grantedPermissions: RETAIL_PORTAL_PERMISSION_CODES,
-                    principalId: state.bindingPrincipal,
-                    profileId: state.bindingProfile,
-                    reason: 'Enrollment',
-                    revision: 1,
-                    revokedAt: null,
-                    state: state.bindingState,
-                    updatedAt: at,
-                  },
+              outcome: 'RETAIL_PRINCIPAL_BOUND',
+              payload: {
+                binding: {
+                  outcome: 'BINDING_AVAILABLE',
+                  payload: state.malformedBinding
+                    ? {}
+                    : {
+                        actionInvocationId: '90000000-0000-4000-8000-000000000001',
+                        actorPrincipalId: principalId,
+                        authorizationOperation: 'grant',
+                        authorizationState: state.authorizationState,
+                        bindingId,
+                        createdAt: at,
+                        enrollmentEvidenceRef: 'enrollment-proof',
+                        // The binding holds every Retail Portal code; the Read decides the requested one.
+                        grantedPermissions: state.permissionRevoked
+                          ? ['retail.history.read']
+                          : RETAIL_PORTAL_PERMISSION_CODES,
+                        principalId: state.bindingPrincipal,
+                        profileId: state.bindingProfile,
+                        reason: 'Enrollment',
+                        revision: 1,
+                        revokedAt: null,
+                        state: state.bindingState,
+                        updatedAt: at,
+                      },
+                },
+                bindingId,
+                observedAt: at,
+                profileId,
+                revision: 1,
+              },
             },
           ];
         }
@@ -333,6 +343,7 @@ const harness = Effect.fnUntraced(function* authorityHarness() {
     gate,
     gatewayRequests,
     observedReads,
+    ownerSql,
     redeemed,
     requests,
     runtime,
@@ -363,6 +374,7 @@ it.effect('redeems a real customer assertion and runs the original registered re
       },
     ]);
     expect(h.observedReads).toEqual([[input.providerSubjectId, principalId, authBindingId]]);
+    expect(h.ownerSql).toHaveLength(1);
     expect(h.redeemed).toHaveLength(1);
     expect(h.runtime.snapshot().evidenceWrites).toBeGreaterThan(0);
     yield* authority.admit({ ...input, permission: 'retail.consent.manage' }).pipe(Effect.provideContext(services));
@@ -444,6 +456,9 @@ const negatives = {
   },
   'owner-binding-revoked': (s: HarnessState) => {
     s.bindingState = 'REVOKED';
+  },
+  'permission-revoked': (s: HarnessState) => {
+    s.permissionRevoked = true;
   },
   'principal-disabled': (s: HarnessState) => {
     s.coreDenied = true;

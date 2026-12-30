@@ -42,11 +42,11 @@ function storefront(ctx: ShopCtx & { shop: Shop }) {
           sku:
             (blood
               ? row.querySelector('td a[href*="?v="]')?.textContent?.trim()
-              : row.children[1]?.getAttribute('aria-label')) ?? '',
+              : row.children[0]?.getAttribute('aria-label')) ?? '',
           label:
             (blood
               ? row.querySelector('th')?.firstChild?.textContent?.trim()
-              : row.children[0]?.getAttribute('aria-label')) ?? '',
+              : row.querySelector('.sf-variant-table__label')?.textContent?.trim()) ?? '',
           net:
             row
               .querySelector(blood ? '.ds-price-block-detail' : '.sf-variant-table__net:not([data-sf-your-price])')
@@ -59,13 +59,13 @@ function storefront(ctx: ShopCtx & { shop: Shop }) {
     if (!/^\d+$/u.test(sku)) throw new Error(`Not a DIN fixture code: ${sku}`);
     const row = blood
       ? browser.locator(rows).filter({ has: screen.getByRole('link', sku, { exact: true }) })
-      : browser.locator(`${rows}:has(>td[aria-label="${sku}"]) .sf-variant-table__order--minimum`);
+      : browser.locator(`${rows}:has(>td[aria-label="${sku}"]).sf-variant-table__order--minimum`);
     return {
       input: blood ? row.getByRole('spinbutton', /^Množství/u) : row.getByRole('spinbutton'),
       buy: blood
         ? row.getByRole('button', /^Koupit:/u)
         : browser.locator(
-            `${rows}:has(>td[aria-label="${sku}"]) .sf-variant-table__order--minimum .sf-variant-table__buy-button`,
+            `${rows}:has(>td[aria-label="${sku}"]).sf-variant-table__order--minimum .sf-variant-table__buy-button`,
           ),
     };
   };
@@ -276,7 +276,7 @@ function storefront(ctx: ShopCtx & { shop: Shop }) {
           return (
             (blood
               ? row.querySelector('td a[href*="?v="]')?.textContent?.trim()
-              : row.children[1]?.getAttribute('aria-label')) ?? null
+              : row.children[0]?.getAttribute('aria-label')) ?? null
           );
         },
         { blood, rows },

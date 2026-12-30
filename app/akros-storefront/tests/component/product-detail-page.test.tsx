@@ -63,7 +63,33 @@ const packed: CatalogProduct = {
   id: "product-packed",
   slug: "packed-variants",
 };
-const products = [withVariants, plain, packed];
+const personal = {
+  ...packed,
+  catalogProductId: "personal",
+  detail: {
+    ...packed.detail,
+    variants: packed.detail.variants.map((variant) => ({
+      ...variant,
+      catalogVariantId: variant.id,
+    })),
+  },
+  id: "personal",
+  relatedProductIds: ["related"],
+  slug: "personal",
+  vatRate: 21,
+};
+const related = {
+  ...plain,
+  catalogProductId: "related",
+  catalogVariantId: "extra",
+  id: "related",
+  slug: "related",
+  vatRate: 21,
+};
+const products = [withVariants, plain, packed, personal];
+let prices: PromiseWithResolvers<Response> | null = null;
+const asked: string[][] = [];
+let completePriceAnswer = false;
 const categories = [
   ...new Map(
     products.flatMap((product) => {
@@ -101,6 +127,7 @@ const catalogRead = Schema.Struct({
     storefrontCatalog: Schema.Struct({
       featured: Schema.optional(Schema.Boolean),
       mode: Schema.optional(Schema.String),
+      productIds: Schema.optional(Schema.Array(Schema.String)),
       slug: Schema.optional(Schema.String),
     }),
   }),
@@ -121,34 +148,42 @@ const cleanup = () => {
   browser = null;
 };
 beforeEach(async () => {
-  network = await serveHttp(
-    ownerDouble(async (owner) => {
-      const { audience, query } = Schema.decodeUnknownSync(gatewayRead)({
-        audience: owner.owner,
-        query: owner.query,
-      });
-      if (audience === "commerce-market-catalog") {
-        return Response.json(activeMarketCatalog);
-      }
-      if (audience !== "merchandise") {
-        return new Response("Unexpected audience", { status: 400 });
-      }
-      const catalog = Schema.decodeUnknownSync(catalogRead)(query).view.storefrontCatalog;
-      const selected =
-        catalog.mode === "categories" || catalog.featured === true
-          ? []
-          : products.filter((product) => product.slug === catalog.slug).map(ownerProduct);
-      return Response.json({
-        categories,
-        homepageFeaturedProductIds: [],
-        market: catalogMarket,
-        page: 1,
-        pageSize: 1,
-        products: selected,
-        total: selected.length,
-      });
-    }),
-  );
+  const ownerRead = ownerDouble(async (owner) => {
+    const { audience, query } = Schema.decodeUnknownSync(gatewayRead)({
+      audience: owner.owner,
+      query: owner.query,
+    });
+    if (audience === "commerce-market-catalog") {
+      return Response.json(activeMarketCatalog);
+    }
+    if (audience !== "merchandise") {
+      return new Response("Unexpected audience", { status: 400 });
+    }
+    const catalog = Schema.decodeUnknownSync(catalogRead)(query).view.storefrontCatalog;
+    const selected =
+      catalog.productIds?.includes("related") === true
+        ? [ownerProduct(related)]
+        : products.filter((product) => product.slug === catalog.slug).map(ownerProduct);
+    return Response.json({
+      categories,
+      homepageFeaturedProductIds: [],
+      market: catalogMarket,
+      page: 1,
+      pageSize: 1,
+      products: selected,
+      total: selected.length,
+    });
+  });
+  network = await serveHttp(async (request) => {
+    if (prices && new URL(request.url).pathname.endsWith("/portal-account/catalog-page-prices")) {
+      const { variants } = Schema.decodeUnknownSync(
+        Schema.Struct({ variants: Schema.Array(Schema.Struct({ variantId: Schema.String })) }),
+      )(await request.json());
+      asked.push(variants.map((v) => v.variantId));
+      return await prices.promise;
+    }
+    return await ownerRead(request);
+  });
   rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
   rstest.stubEnv("STOREFRONT_BRAND", "akros");
@@ -172,7 +207,12 @@ const renderPage = async (
 ) => {
   const pathname = `/produkt/${product.slug}`;
   const request = nextRequest(`${network.origin}/cs${pathname}`, {
-    headers: { "x-akros-market-locale": "cs", "x-akros-store-path": pathname },
+    headers: {
+      cookie: prices ? "commerce-portal.session_token=fixture-only" : "",
+      host: "shop.test",
+      "x-akros-market-locale": "cs",
+      "x-akros-store-path": pathname,
+    },
   });
   const errors: unknown[] = [];
   const urlSearchParams = createSearchParams(searchParams);
@@ -220,6 +260,52 @@ const renderPage = async (
           },
         },
       );
+      if (prices) {
+        const reader = stream.getReader();
+        const decoder = new TextDecoder();
+        let shell = "";
+        try {
+          while (!shell.includes("Načítám vaši cenu…")) {
+            // oxlint-disable-next-line no-await-in-loop -- A stream reader advances one chunk at a time.
+            const chunk = await reader.read();
+            if (chunk.done) {
+              break;
+            }
+            shell += decoder.decode(chunk.value, { stream: true });
+          }
+          expect(shell).toContain(personal.name);
+          expect(shell).toContain("Načítám vaši cenu…");
+          expect(shell).not.toMatch(
+            /sf-variant-table__amount|sf-print-sheet|sf-product-detail__price-row|Koupit /u,
+          );
+        } finally {
+          const ids = [...personal.detail.variants.map((variant) => variant.id), "extra"];
+          prices.resolve(
+            Response.json({
+              outcome: "PRICED",
+              prices: completePriceAnswer
+                ? ids.map((variantId) => ({
+                    currencyCode: "CZK",
+                    netAmount: "7.07",
+                    outcome: "PRICE_FOUND",
+                    priceGroupId: "group",
+                    variantId,
+                  }))
+                : [],
+            }),
+          );
+        }
+        let rest = "";
+        while (true) {
+          // oxlint-disable-next-line no-await-in-loop -- Drain the same reader after releasing the price answer.
+          const chunk = await reader.read();
+          if (chunk.done) {
+            break;
+          }
+          rest += decoder.decode(chunk.value, { stream: true });
+        }
+        return shell + rest;
+      }
       await stream.allReady;
       return await new Response(stream).text();
     });
@@ -237,6 +323,45 @@ const renderPage = async (
 };
 
 describe("product detail page", () => {
+  it.each([true, false])(
+    "streams no public price and batches detail and related units (complete: %s)",
+    async (complete) => {
+      completePriceAnswer = complete;
+      asked.length = 0;
+      const seller = activeMarketCatalog.markets[0].sellingLegalEntityRef.resourceId;
+      rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", seller);
+      rstest.stubEnv(
+        "ONTOS_STOREFRONT_ERP_OFFERS",
+        JSON.stringify({
+          [seller]: {
+            channelId: "B2C",
+            currencyCode: "CZK",
+            marketId: "cz",
+            unitId: "44444444-4444-4444-8444-444444444444",
+            unitQuantity: "1",
+          },
+        }),
+      );
+      prices = Promise.withResolvers<Response>();
+      try {
+        const { container } = await renderPage(personal);
+        expect(asked).toEqual([[...personal.detail.variants.map((v) => v.id), "extra"]]);
+        if (complete) {
+          expect(
+            container.querySelector(".sf-variant-table__amount + small:not([data-sf-your-price])")
+              ?.textContent,
+          ).toContain("7,07");
+          expect(container.querySelector("[data-sf-your-price]")).not.toBeNull();
+          return;
+        }
+        // Pricing found no group price: the shared one stays and is never labelled as the customer's own.
+        expect(container.querySelector(".sf-variant-table__amount")).not.toBeNull();
+        expect(container.querySelector("[data-sf-your-price]")).toBeNull();
+      } finally {
+        prices = null;
+      }
+    },
+  );
   it("exposes every owner variant for purchase", async () => {
     const { container } = await renderPage(withVariants);
     const main = within(screen.getByRole("main"));

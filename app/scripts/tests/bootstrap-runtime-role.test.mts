@@ -156,6 +156,7 @@ it('exposes only the governed Pricing routine signatures to the runtime role', (
     expect.arrayContaining([
       'pricing.assess_external_price_source_authority_v1(uuid,uuid,jsonb)',
       'pricing.bind_price_source_provenance_v1(uuid,uuid,uuid,uuid,jsonb)',
+      'pricing.catalog_page_currency_proof_v1(uuid,jsonb)',
       'pricing.compensate_tenant_currency_support_recovery_v1(uuid,jsonb)',
       'pricing.define_commercial_fee_v1(uuid,uuid,jsonb)',
       'pricing.define_price_v2(uuid,uuid,jsonb)',
@@ -193,7 +194,7 @@ it('exposes only the governed Pricing routine signatures to the runtime role', (
       'pricing.end_external_price_source_policy_v1(uuid,uuid,jsonb)',
     ]),
   );
-  expect(PRICING_RUNTIME_ROUTINE_SIGNATURES).toHaveLength(100);
+  expect(PRICING_RUNTIME_ROUTINE_SIGNATURES).toHaveLength(101);
   const signatures = PRICING_RUNTIME_ROUTINE_SIGNATURES.map(normalizedRoutine);
   expect(new Set(signatures).size).toBe(signatures.length);
   for (const helper of [

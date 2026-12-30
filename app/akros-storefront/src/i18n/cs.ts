@@ -215,6 +215,7 @@ export const cs = {
       newer: "Novější faktury",
       older: "Starší faktury",
     },
+    loading: "Načítám údaje účtu…",
     newsletter: {
       acknowledgement:
         "Zaškrtnutím potvrzuji seznámení s uvedenými informacemi. Souhlas je dobrovolný a lze jej zde kdykoli odvolat odškrtnutím. Nesouvisí s přijetím obchodních podmínek.",
@@ -1388,6 +1389,7 @@ export const cs = {
     price: "Cena",
     priceExcludingVat: "Cena bez DPH",
     priceIncludingVat: "Cena s DPH",
+    priceLoading: "Načítám vaši cenu…",
     priceReason: {
       missingCurrency: "OntOS pro tuto položku nevrátil měnu ceny.",
       missingPrice: "OntOS pro tuto položku nevrátil cenu.",

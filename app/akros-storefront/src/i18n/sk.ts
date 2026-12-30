@@ -217,6 +217,7 @@ export const sk: Dictionary = {
       newer: "Novšie faktúry",
       older: "Staršie faktúry",
     },
+    loading: "Načítavam údaje účtu…",
     newsletter: {
       acknowledgement:
         "Zaškrtnutím potvrdzujem oboznámenie sa s uvedenými informáciami. Súhlas je dobrovoľný a možno ho tu kedykoľvek odvolať zrušením zaškrtnutia. Nesúvisí s prijatím obchodných podmienok.",
@@ -1389,6 +1390,7 @@ export const sk: Dictionary = {
     price: "Cena",
     priceExcludingVat: "Cena bez DPH",
     priceIncludingVat: "Cena s DPH",
+    priceLoading: "Načítavam vašu cenu…",
     priceReason: {
       missingCurrency: "OntOS pre túto položku nevrátil menu ceny.",
       missingPrice: "OntOS pre túto položku nevrátil cenu.",

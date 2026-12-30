@@ -11,13 +11,11 @@ import {
   readVerifiedGatewayActor,
   readVerifiedGatewayWorkload,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { PriceGroupAssignmentResolutionRequestSchema } from '@app/pricing-contracts/domain/price-group-interpretation';
 import {
   CurrentSupportedCurrenciesRequestSchema,
   CurrentSupportedCurrenciesSuccessSchema,
 } from '@app/pricing-contracts/current-supported-currencies';
 import { ExactPriceLookupRequestSchema } from '@app/pricing-contracts/domain/exact-price-lookup';
-import { ValidatePriceGroupCompatibilityRequestSchema } from '@app/price-group-catalog-contracts/validate-price-group-compatibility';
 import { DateTime, Effect, Match, Schema } from 'effect';
 
 import {
@@ -32,10 +30,9 @@ import type {
 } from '@app/pricing-contracts/catalog-page-prices';
 import type { PriceGroupRef } from '@app/price-group-catalog-contracts/resources/price-group';
 import { commercePriceGroupResolutionPortFromEnvironment } from '../integrations/commerce-price-group-resolution.ts';
-import { priceGroupCompatibilityPortFromEnvironment } from '../integrations/price-group-compatibility.ts';
 import { catalogPageReadsForScope } from '../persistence/catalog-page-reads.ts';
 import { staffPriceListsForScope } from '../persistence/staff-price-lists.ts';
-import { currencySupportPersistenceForScope } from '../persistence/currency-support-persistence.ts';
+import { catalogPageCurrencySupport } from '../persistence/currency-support-persistence.ts';
 import {
   customerCatalogPageVariants,
   guestCatalogPageVariants,
@@ -47,7 +44,6 @@ import type {
   ExactPriceResolutionTrustedContext,
   ExactPriceResolutionDependencies,
 } from '../services/exact-price-resolution.service.ts';
-import { makePriceGroupInterpretationService } from '../services/price-group-interpretation.service.ts';
 import { classifyExactPriceOwnerLookup } from '../services/exact-price-conflict.service.ts';
 import { resolveCurrentSupportedCurrencies } from './current-supported-currencies.read.ts';
 
@@ -101,35 +97,24 @@ const oncePerPage = <Input, Success, Failure>(
 const sameCurrencySupportRequest = Schema.toEquivalence(CurrentSupportedCurrenciesRequestSchema);
 
 /** Owner-local governed-read composition over the same scoped exact resolution production uses. */
-const catalogPagePricesServiceForScope: ReadServiceFactory<CatalogPagePricesReadServices> = (
-  transaction,
-  scope,
-  compositionRevision,
-) => {
+const catalogPagePricesServiceForScope: ReadServiceFactory<CatalogPagePricesReadServices> = (transaction, scope) => {
   const { legalEntityId } = scope;
   if (legalEntityId === undefined) {
     return Effect.fail(legalEntityRequired());
   }
-  return currencySupportPersistenceForScope(transaction, scope, compositionRevision).pipe(
-    Effect.map((currencySupport): CatalogPagePricesReadServices => {
-      // The page and its exact lookups use one Currency Support proof at the same trusted instant.
-      const loadCurrencySupport = oncePerPage(sameCurrencySupportRequest, currencySupport.loadCurrent);
-      const { lookupExact, readCurrentQuantityTierSet } = catalogPageReadsForScope(transaction);
-      return {
-        legalEntityId,
-        loadCurrencySupport,
-        lookupExact,
-        readCurrentQuantityTierSet,
-        resolveExactPrice: makeExactPriceResolutionService({ loadCurrencySupport, lookupExact }).resolve,
-        staffLists: staffPriceListsForScope(transaction, scope.tenantId, legalEntityId),
-        tenantId: scope.tenantId,
-      };
-    }),
-  );
+  // The page and its exact lookups use one Currency Support proof at the same trusted instant.
+  const loadCurrencySupport = oncePerPage(sameCurrencySupportRequest, catalogPageCurrencySupport(transaction));
+  const { lookupExact, readCurrentQuantityTierSet } = catalogPageReadsForScope(transaction);
+  return Effect.succeed({
+    legalEntityId,
+    loadCurrencySupport,
+    lookupExact,
+    readCurrentQuantityTierSet,
+    resolveExactPrice: makeExactPriceResolutionService({ loadCurrencySupport, lookupExact }).resolve,
+    staffLists: staffPriceListsForScope(transaction, scope.tenantId, legalEntityId),
+    tenantId: scope.tenantId,
+  });
 };
-
-const sameAssignmentRequest = Schema.toEquivalence(PriceGroupAssignmentResolutionRequestSchema);
-const sameCompatibilityRequest = Schema.toEquivalence(ValidatePriceGroupCompatibilityRequestSchema);
 
 /**
  * The signed-in customer's variants. Only Customer Context names a customer: its portal admitted the session's customer
@@ -163,22 +148,8 @@ const prepareCustomerVariants = Effect.fn('CatalogPagePricesRead.prepareCustomer
     scope: context.scope,
     tenantId: trusted.tenantId,
   };
-  const [commerce, compatibility] = yield* Effect.all(
-    [commercePriceGroupResolutionPortFromEnvironment(owners), priceGroupCompatibilityPortFromEnvironment(owners)],
-    { concurrency: 1 },
-  );
-  const interpreter = makePriceGroupInterpretationService({
-    commerce: {
-      resolve: oncePerPage(
-        (left, right) =>
-          left.sellingLegalEntityId === right.sellingLegalEntityId &&
-          sameAssignmentRequest(left.request, right.request),
-        commerce.resolve,
-      ),
-    },
-    compatibility: { validate: oncePerPage(sameCompatibilityRequest, compatibility.validate) },
-  });
-  return yield* customerCatalogPageVariants(input, customer, trusted, interpreter.interpret);
+  const commerce = yield* commercePriceGroupResolutionPortFromEnvironment(owners);
+  return yield* customerCatalogPageVariants(input, customer, trusted, commerce);
 });
 
 /** A guest is priced exactly as before; a signed-in customer's assignment is read from Commerce before the transaction. */

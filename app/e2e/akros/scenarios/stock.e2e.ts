@@ -28,7 +28,7 @@ test(
     const { available, label } = await shop.readVariant(code);
     const input = browser
       .locator(
-        `table[aria-rowcount] tr[aria-rowindex]:has(> td[aria-label="${code}"]) .sf-variant-table__order--minimum`,
+        `table[aria-rowcount] tr[aria-rowindex]:has(> td[aria-label="${code}"]).sf-variant-table__order--minimum`,
       )
       .getByRole('spinbutton');
     if (!available || (await input.getAttribute('aria-valuemin')) !== '1') {

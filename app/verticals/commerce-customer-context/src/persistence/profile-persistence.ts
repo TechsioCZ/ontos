@@ -13,7 +13,7 @@ import type {
   ScopedRoutineParameter,
 } from '@app/core-runtime';
 import type { AccessPortalError, AccessPortalWrites } from '@app/core-runtime/access/portal';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Option, Ref, Schema } from 'effect';
 
 import { AttributeGuestRetailCustomerRejected } from '../../shared/actions/attribute-guest-retail-customer.ts';
 import type {
@@ -593,6 +593,15 @@ const readRetailProfileByPartyRoutine = routine('read_retail_profile_by_party', 
   ...scopeParameters,
   { source: 'input', type: 'text' },
 ] as const);
+const readAccessRoutine = routine('read_retail_access_snapshot', 'profile.read-access', [
+  ...scopeParameters,
+  { source: 'input', type: 'uuid' },
+  { source: 'input', type: 'uuid' },
+] as const);
+const AccessPayloadSchema = Schema.Struct({
+  ...PrincipalPayloadSchema.fields,
+  binding: Schema.optionalKey(RoutineRowSchema),
+});
 const resolvePrincipalRoutine = routine('resolve_retail_principal', 'profile.resolve-principal', [
   ...scopeParameters,
   { source: 'input', type: 'uuid' },
@@ -3089,7 +3098,7 @@ const readServices = (
         if (input.profileRef.tenantId !== tenantId || tenantId !== scope.tenantId) {
           return Effect.fail(readNotFound('The Retail Customer Profile does not exist in the trusted Tenant'));
         }
-        return transaction.invoke(resolvePrincipalRoutine, [input.profileRef.resourceId, principalId]).pipe(
+        return transaction.invoke(readAccessRoutine, [input.profileRef.resourceId, principalId]).pipe(
           Effect.mapError(readUnavailableFromRoutineFailure),
           Effect.flatMap(
             ([principalRow]): Effect.Effect<
@@ -3099,7 +3108,7 @@ const readServices = (
               if (principalRow === undefined || principalRow.outcome === 'PROFILE_NOT_FOUND') {
                 return Effect.fail(readNotFound('The Retail Customer Profile does not exist in the verified scope'));
               }
-              if (principalRow.payload === null || !Schema.is(PrincipalPayloadSchema)(principalRow.payload)) {
+              if (principalRow.payload === null || !Schema.is(AccessPayloadSchema)(principalRow.payload)) {
                 return Effect.fail(readUnavailable('The Retail Principal resolution projection is invalid'));
               }
               const principalPayload = principalRow.payload;
@@ -3137,154 +3146,136 @@ const readServices = (
                 return Effect.fail(readUnavailable('The Retail Principal binding reference is missing'));
               }
               const resolvedBindingRef = bindingRef(scope.tenantId, principalPayload.bindingId);
-              return transaction.invoke(readBindingRoutine, [principalPayload.bindingId, principalId]).pipe(
-                Effect.mapError(readUnavailableFromRoutineFailure),
-                Effect.flatMap(
-                  ([bindingRow]): Effect.Effect<
-                    RetailAccessDecisionResponse,
-                    ReadHandlerNotFound | ReadHandlerUnavailable
-                  > => {
-                    if (bindingRow === undefined) {
-                      return Effect.succeed(
-                        deniedRetailAccess(
-                          input,
-                          { allowed: false, outcome: 'BINDING_NOT_FOUND' },
-                          { ...currentOwnerFreshness, status: 'INDETERMINATE' as const },
-                          Option.some(resolvedBindingRef),
-                          Option.none(),
-                          provenance,
-                        ),
-                      );
-                    }
-                    if (bindingRow.outcome === 'BINDING_NOT_FOUND') {
-                      return Effect.succeed(
-                        deniedRetailAccess(
-                          input,
-                          { allowed: false, outcome: 'BINDING_NOT_FOUND' },
-                          {
-                            ...currentOwnerFreshness,
-                            status: 'INDETERMINATE' as const,
-                          },
-                          Option.some(resolvedBindingRef),
-                          Option.none(),
-                          provenance,
-                        ),
-                      );
-                    }
-                    if (bindingRow.outcome === 'BINDING_RECONCILIATION_REQUIRED') {
-                      if (
-                        bindingRow.payload === null ||
-                        !Schema.is(BindingReconciliationRequiredPayloadSchema)(bindingRow.payload)
-                      ) {
-                        return Effect.fail(readUnavailable('The Retail Portal reconciliation projection is invalid'));
-                      }
-                      return Effect.succeed(
-                        deniedRetailAccess(
-                          input,
-                          { allowed: false, outcome: 'AUTHORIZATION_UNAVAILABLE' },
-                          {
-                            observedAt: bindingRow.payload.observedAt,
-                            sourceModuleId: 'commerce.customer-context' as const,
-                            status: 'INDETERMINATE' as const,
-                          },
-                          Option.some(resolvedBindingRef),
-                          Option.none(),
-                          [
-                            ...provenance,
-                            {
-                              freshness: {
-                                observedAt: bindingRow.payload.observedAt,
-                                revision: String(bindingRow.payload.revision),
-                                sourceModuleId: 'commerce.customer-context' as const,
-                                status: 'INDETERMINATE' as const,
-                              },
-                              projection: 'RETAIL_BINDING' as const,
-                            },
-                          ],
-                        ),
-                      );
-                    }
-                    const raw = bindingPayloadFromRow(bindingRow);
-                    if (raw === undefined) {
-                      return Effect.fail(readUnavailable('The Retail Portal binding projection is invalid'));
-                    }
-                    if (!bindingMatchesRetailAccessScope(raw, input, principalId)) {
-                      return Effect.succeed(
-                        deniedRetailAccess(
-                          input,
-                          { allowed: false, outcome: 'PROFILE_SCOPE_MISMATCH' },
-                          {
-                            ...currentOwnerFreshness,
-                            status: 'INDETERMINATE' as const,
-                          },
-                          Option.some(resolvedBindingRef),
-                          Option.some(raw.state),
-                          provenance,
-                        ),
-                      );
-                    }
-                    const bindingAuthorization = bindingAuthorizationFromPayload(raw);
-                    if (bindingAuthorization === undefined) {
-                      return Effect.succeed(
-                        deniedRetailAccess(
-                          input,
-                          { allowed: false, outcome: 'AUTHORIZATION_UNAVAILABLE' },
-                          {
-                            observedAt: raw.updatedAt,
-                            sourceModuleId: 'commerce.customer-context' as const,
-                            status: 'INDETERMINATE' as const,
-                          },
-                          Option.some(resolvedBindingRef),
-                          Option.some(raw.state),
-                          provenance,
-                        ),
-                      );
-                    }
-                    const {
-                      grantedPermissions,
-                      operation: authorizationOperation,
-                      state: authorizationState,
-                    } = bindingAuthorization;
-                    // The owner's one read carries the final authorization and its current grants.
-                    const authorizationFreshness = {
-                      observedAt: raw.updatedAt,
-                      revision: String(raw.revision),
+              const bindingRow = principalPayload.binding;
+              if (bindingRow === undefined || bindingRow.outcome === 'BINDING_NOT_FOUND') {
+                return Effect.succeed(
+                  deniedRetailAccess(
+                    input,
+                    { allowed: false, outcome: 'BINDING_NOT_FOUND' },
+                    {
+                      ...currentOwnerFreshness,
+                      status: 'INDETERMINATE' as const,
+                    },
+                    Option.some(resolvedBindingRef),
+                    Option.none(),
+                    provenance,
+                  ),
+                );
+              }
+              if (bindingRow.outcome === 'BINDING_RECONCILIATION_REQUIRED') {
+                if (
+                  bindingRow.payload === null ||
+                  !Schema.is(BindingReconciliationRequiredPayloadSchema)(bindingRow.payload)
+                ) {
+                  return Effect.fail(readUnavailable('The Retail Portal reconciliation projection is invalid'));
+                }
+                return Effect.succeed(
+                  deniedRetailAccess(
+                    input,
+                    { allowed: false, outcome: 'AUTHORIZATION_UNAVAILABLE' },
+                    {
+                      observedAt: bindingRow.payload.observedAt,
                       sourceModuleId: 'commerce.customer-context' as const,
-                      status: 'CURRENT' as const,
-                    };
-                    const { freshness, permissions } = readRetailPermissionProjection({
-                      grantedPermissions,
+                      status: 'INDETERMINATE' as const,
+                    },
+                    Option.some(resolvedBindingRef),
+                    Option.none(),
+                    [
+                      ...provenance,
+                      {
+                        freshness: {
+                          observedAt: bindingRow.payload.observedAt,
+                          revision: String(bindingRow.payload.revision),
+                          sourceModuleId: 'commerce.customer-context' as const,
+                          status: 'INDETERMINATE' as const,
+                        },
+                        projection: 'RETAIL_BINDING' as const,
+                      },
+                    ],
+                  ),
+                );
+              }
+              const raw = bindingPayloadFromRow(bindingRow);
+              if (raw === undefined) {
+                return Effect.fail(readUnavailable('The Retail Portal binding projection is invalid'));
+              }
+              if (
+                raw.bindingId !== principalPayload.bindingId ||
+                !bindingMatchesRetailAccessScope(raw, input, principalId)
+              ) {
+                return Effect.succeed(
+                  deniedRetailAccess(
+                    input,
+                    { allowed: false, outcome: 'PROFILE_SCOPE_MISMATCH' },
+                    {
+                      ...currentOwnerFreshness,
+                      status: 'INDETERMINATE' as const,
+                    },
+                    Option.some(resolvedBindingRef),
+                    Option.some(raw.state),
+                    provenance,
+                  ),
+                );
+              }
+              const bindingAuthorization = bindingAuthorizationFromPayload(raw);
+              if (bindingAuthorization === undefined) {
+                return Effect.succeed(
+                  deniedRetailAccess(
+                    input,
+                    { allowed: false, outcome: 'AUTHORIZATION_UNAVAILABLE' },
+                    {
                       observedAt: raw.updatedAt,
-                      operation: authorizationOperation,
-                      state: authorizationState,
-                    });
-                    const decision = decideRetailPortalAccess({
-                      authorizationOperation,
-                      authorizationState,
-                      authorizationStatus: 'AVAILABLE',
-                      bindingState: raw.state,
-                      boundProfile: { ...input.profileRef, kind: 'RETAIL' },
-                      grantedPermissions: permissions,
-                      requestedPermission: input.requiredPermission,
-                      requestedProfile: { ...input.profileRef, kind: 'RETAIL' },
-                    });
-                    return Effect.succeed({
-                      authorizationFreshness,
-                      bindingRef: Option.some(resolvedBindingRef),
-                      bindingState: Option.some(raw.state),
-                      decision,
-                      evaluatedAt: authorizationFreshness.observedAt,
-                      profileRef: input.profileRef,
-                      provenance: [
-                        ...provenance,
-                        { freshness: authorizationFreshness, projection: 'RETAIL_BINDING' as const },
-                        { freshness, projection: 'OWNING_CAPABILITY' as const },
-                      ],
-                      requiredPermission: input.requiredPermission,
-                    } satisfies RetailAccessDecisionResponse);
-                  },
-                ),
-              );
+                      sourceModuleId: 'commerce.customer-context' as const,
+                      status: 'INDETERMINATE' as const,
+                    },
+                    Option.some(resolvedBindingRef),
+                    Option.some(raw.state),
+                    provenance,
+                  ),
+                );
+              }
+              const {
+                grantedPermissions,
+                operation: authorizationOperation,
+                state: authorizationState,
+              } = bindingAuthorization;
+              // The owner's one read carries the final authorization and its current grants.
+              const authorizationFreshness = {
+                observedAt: raw.updatedAt,
+                revision: String(raw.revision),
+                sourceModuleId: 'commerce.customer-context' as const,
+                status: 'CURRENT' as const,
+              };
+              const { freshness, permissions } = readRetailPermissionProjection({
+                grantedPermissions,
+                observedAt: raw.updatedAt,
+                operation: authorizationOperation,
+                state: authorizationState,
+              });
+              const decision = decideRetailPortalAccess({
+                authorizationOperation,
+                authorizationState,
+                authorizationStatus: 'AVAILABLE',
+                bindingState: raw.state,
+                boundProfile: { ...input.profileRef, kind: 'RETAIL' },
+                grantedPermissions: permissions,
+                requestedPermission: input.requiredPermission,
+                requestedProfile: { ...input.profileRef, kind: 'RETAIL' },
+              });
+              return Effect.succeed({
+                authorizationFreshness,
+                bindingRef: Option.some(resolvedBindingRef),
+                bindingState: Option.some(raw.state),
+                decision,
+                evaluatedAt: authorizationFreshness.observedAt,
+                profileRef: input.profileRef,
+                provenance: [
+                  ...provenance,
+                  { freshness: authorizationFreshness, projection: 'RETAIL_BINDING' as const },
+                  { freshness, projection: 'OWNING_CAPABILITY' as const },
+                ],
+                requiredPermission: input.requiredPermission,
+              } satisfies RetailAccessDecisionResponse);
             },
           ),
         );
@@ -3666,3 +3657,51 @@ export const reconcilePartyMergePersistenceForTransaction = (): ReconcilePartyMe
       );
   },
 });
+
+// Core passes the very same scoped transaction to the overlay and then the Read's service factory.
+// Only that factory consumes the allowed answer, once. Actions never publish or consume one.
+const admittedRetailReads = Ref.makeUnsafe(
+  new WeakMap<
+    ProfileScopedRoutineInvoker,
+    {
+      readonly result: RetailAccessDecisionResponse;
+      readonly scope: ProfilePersistenceScope;
+    }
+  >(),
+);
+
+export const publishRetailRead = (
+  transaction: ProfileScopedRoutineInvoker,
+  scope: ProfilePersistenceScope,
+  result: RetailAccessDecisionResponse,
+) => Ref.update(admittedRetailReads, (reads) => reads.set(transaction, { result, scope }));
+
+export const retailReadServices = (
+  transaction: ProfileScopedRoutineInvoker,
+  scope: ProfilePersistenceScope,
+): Effect.Effect<RetailAccessDecisionServices> =>
+  Ref.modify(admittedRetailReads, (reads) => {
+    const admitted = reads.get(transaction);
+    reads.delete(transaction);
+    return [admitted, reads];
+  }).pipe(
+    Effect.map((admitted): RetailAccessDecisionServices => {
+      if (admitted === undefined) {
+        return profilePersistenceServicesForTransaction(transaction, scope).retailAccessDecision;
+      }
+      const { result } = admitted;
+      return {
+        decideAccess: (input, principalId, tenantId) =>
+          principalId === admitted.scope.principalId &&
+          scope.principalId === principalId &&
+          scope.legalEntityId === admitted.scope.legalEntityId &&
+          scope.tenantId === tenantId &&
+          tenantId === admitted.scope.tenantId &&
+          input.profileRef.tenantId === tenantId &&
+          input.profileRef.resourceId === result.profileRef.resourceId &&
+          input.requiredPermission === result.requiredPermission
+            ? Effect.succeed(result)
+            : Effect.fail(readNotFound('Retail access does not match the authorized question')),
+      };
+    }),
+  );
