@@ -1303,11 +1303,7 @@ export type {
 export { bindingSubjectRead, readPrincipalBinding, resolveExternalSubjectRead } from './auth/external-identity/read.ts';
 export { GrantedProvisioningNamespaces } from './auth/external-identity/namespace-authority.ts';
 export type { GrantedProvisioningNamespacesService } from './auth/external-identity/namespace-authority.ts';
-export {
-  ExternalIdentityAdmission,
-  resolveExternalSubject,
-  resolveExternalSubjectFromTransaction,
-} from './auth/external-identity/resolve.ts';
+export { ExternalIdentityAdmission, resolveExternalSubject } from './auth/external-identity/resolve.ts';
 export type { ResolveExternalSubjectInput, ResolveExternalSubjectResult } from './auth/external-identity/resolve.ts';
 export type {
   CurrentExternalIdentityBinding,

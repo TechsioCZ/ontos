@@ -360,18 +360,14 @@ it.layer(NodeCrypto.layer)('read test harness', (suite) => {
       expect(yield* harness.runtime.runRead(composedInvocation)).toEqual([scope.tenantId]);
       const { evidenceWrites, ownerQueries, stages, statements } = harness.snapshot();
       // Each harness statement is one sequential driver call, including BEGIN and COMMIT.
-      // Previously 4 + 7 + 6: separate scope installs and one extra transaction clock read.
+      // The admission is one committed read; every scoped transaction takes the fence and reads the authority after it.
       expect(ownerQueries).toHaveLength(1);
-      const lock = expect.stringContaining('pg_advisory_xact_lock_shared');
       const authority = expect.stringContaining('from "core"."application_composition_authority"');
       const scopedLock = expect.stringMatching(
         /set_config.*transaction_timestamp\(\) as operation_at.*pg_advisory_xact_lock_shared/u,
       );
       expect(statements).toEqual([
-        'BEGIN',
-        lock,
         authority,
-        'COMMIT',
         'BEGIN',
         scopedLock,
         authority,
@@ -497,22 +493,37 @@ it.layer(NodeCrypto.layer)('read test harness', (suite) => {
   );
 });
 
+const registeredGatewayPrincipal = trustVerifiedGatewayPrincipalContext(scope, compositionRevision, {
+  assertion: Redacted.make('read-harness-registered-scope'),
+  audience: FIXTURE_DESCRIPTOR.request.gatewayScopeAudiences[0],
+});
+
 const fencedReadScenarios = [
   {
-    calls: 14,
+    calls: 11,
+    connectedRole: 'ontos_runtime',
     databaseIdentities: defineDatabaseIdentityEnrollment([]),
+    grantStatements: 0,
     name: 'session settings',
     principal: trustVerifiedGatewayPrincipalContext(scope, compositionRevision),
   },
   {
-    // Both scoped transactions first establish the grant, then verify it under the fence.
-    calls: 16,
+    // The shared runtime serves a request addressed to an owner with a login of its own by its own session settings.
+    calls: 11,
+    connectedRole: 'ontos_runtime',
     databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+    grantStatements: 0,
+    name: 'session settings under a dedicated owner assertion',
+    principal: registeredGatewayPrincipal,
+  },
+  {
+    // Both scoped transactions learn the connected role under the fence, then establish the grant and read it back.
+    calls: 15,
+    connectedRole: FIXTURE_DESCRIPTOR.request.role,
+    databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+    grantStatements: 2,
     name: 'registered gateway grant',
-    principal: trustVerifiedGatewayPrincipalContext(scope, compositionRevision, {
-      assertion: Redacted.make('read-harness-registered-scope'),
-      audience: FIXTURE_DESCRIPTOR.request.gatewayScopeAudiences[0],
-    }),
+    principal: registeredGatewayPrincipal,
   },
 ];
 
@@ -522,6 +533,7 @@ it.layer(NodeCrypto.layer)('read publication fencing', (suite) => {
       Effect.gen(function* composedReadProtocol() {
         const harness = yield* makeReadTestHarness({
           compositionRevision,
+          connectedRole: scenario.connectedRole,
           databaseIdentities: scenario.databaseIdentities,
           executeOwnerQuery: (query) => {
             expect(query.sql).toContain('from "core"."tenants"');
@@ -544,12 +556,14 @@ it.layer(NodeCrypto.layer)('read publication fencing', (suite) => {
         const fences = snapshot.statements.flatMap((statement, index) =>
           statement.includes('as publication_lock') ? [index] : [],
         );
-        expect(fences).toHaveLength(3);
+        expect(fences).toHaveLength(2);
         for (const index of fences) {
           expect(snapshot.statements[index]).toContain("current_setting('transaction_isolation') as isolation");
           expect(snapshot.statements[index]).toContain('then pg_advisory_xact_lock_shared');
           expect(snapshot.statements[index]).not.toContain('application_composition_authority');
-          expect(snapshot.statements[index + 1]).toContain('from "core"."application_composition_authority"');
+          expect(snapshot.statements[index + 1 + scenario.grantStatements]).toContain(
+            'from "core"."application_composition_authority"',
+          );
         }
         expect(snapshot.stages.slice(-3)).toEqual(['handler_executed', 'result_decoded', 'evidence_persisted']);
       }),

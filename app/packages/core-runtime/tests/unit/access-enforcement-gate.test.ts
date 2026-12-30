@@ -173,6 +173,8 @@ interface RunOptions {
   readonly foreignCompanies?: readonly LegalEntityId[];
   readonly kinds?: AccessPrincipalKinds;
   readonly logFails?: boolean;
+  /** The registered companies the registry read also proved to be the tenant's own; absent means it proved none. */
+  readonly ownedCompanies?: readonly LegalEntityId[];
   /** Company ownership cannot be read: every company-naming request is UNAVAILABLE, never decided. */
   readonly ownershipFails?: boolean;
   readonly privacyDispatchLive?: boolean;
@@ -221,6 +223,7 @@ const harness = (options: RunOptions = {}) => {
         ? Effect.fail(accessDecisionUnavailable('the workload registry is unavailable'))
         : Effect.succeed({
             activeCompanyIds: new Set(options.declaredCompanies),
+            ownedCompanyIds: new Set(options.ownedCompanies),
             workloadKeys: new Set(options.workloadKeys),
           }),
   };
@@ -754,6 +757,33 @@ it.effect('refuses a workload in a company its tenant does not own, even one its
     );
     expect(listed.map(({ decision }) => decision.outcome)).toEqual(['DENIED', 'ALLOWED']);
     expect(listed[0]?.predicate).toEqual(Option.none());
+  }),
+);
+
+it.effect('asks for the ownership of exactly the companies the registry read did not prove', () =>
+  Effect.gen(function* provenWorkloadCompany() {
+    const ours = LegalEntityIdSchema.make(uid(26));
+    const foreignCompany = LegalEntityIdSchema.make(uid(27));
+    const { gate, ownership } = harness({
+      declaredCompanies: [ours, foreignCompany],
+      engineFailure: true,
+      foreignCompanies: [foreignCompany],
+      kinds: kindSource('service'),
+      ownedCompanies: [ours],
+      workloadKeys: [BOUND_WORKLOAD],
+    });
+    const carrier = workloadCarrier('the storefront client runs the Action');
+    const ask = (company: LegalEntityId) =>
+      gateOf({ carrier, legalEntityScope: 'required', scope: scopeFor(person, company) });
+    expect((yield* gate.decide(ask(ours))).outcome).toBe('ALLOWED');
+    expect((yield* gate.decideMany([ask(ours), ask(ours)])).map(({ outcome }) => outcome)).toEqual([
+      'ALLOWED',
+      'ALLOWED',
+    ]);
+    expect(ownership).toEqual([]);
+    const foreign = yield* gate.decide(ask(foreignCompany));
+    expect(foreign.reasons.map(({ code }) => code)).toEqual(['deny.scope_mismatch']);
+    expect(ownership.map(({ legalEntityId }) => legalEntityId)).toEqual([foreignCompany]);
   }),
 );
 

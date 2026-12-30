@@ -1,13 +1,11 @@
 /**
  * The Core services of the installed external identity provider: the namespace registry behind the staff registry,
- * and the trusted admission services bounded by the admission deadline the provider module declares.
+ * and the trusted admission service bounded by the admission deadline the provider module declares.
  */
 import {
   AuthenticationNamespaceRegistry,
   makeAuthenticationNamespaceRegistryEffect,
-  makeTrustedAuthenticationAdmissionService,
   makeTrustedExternalSubjectAdmissionService,
-  TrustedAuthenticationAdmissionService,
   TrustedExternalSubjectAdmissionService,
 } from '@app/core-runtime/auth/external-identity-admission';
 import { staffAuthenticationNamespaceRegistration } from '@app/core-runtime/auth/staff-authentication-namespace';
@@ -53,7 +51,7 @@ export const ExternalIdentityProviderNamespaceRegistryLive = Layer.effect(
 );
 
 /**
- * Core's trusted admission services, bounded by the admission deadline the provider module declares, plus the
+ * Core's trusted admission service, bounded by the admission deadline the provider module declares, plus the
  * workload-boundary configuration of the external identity HTTP handlers.
  */
 export const ExternalIdentityProviderAdmissionLive = Layer.effectContext(
@@ -70,10 +68,6 @@ export const ExternalIdentityProviderAdmissionLive = Layer.effectContext(
       grants: configuration.grants,
       providerEndpointAudience: configuration.providerEndpointAudience,
     }).pipe(
-      Context.add(TrustedAuthenticationAdmissionService, {
-        verify: (input) =>
-          options.pipe(Effect.flatMap((resolved) => makeTrustedAuthenticationAdmissionService(resolved).verify(input))),
-      }),
       Context.add(TrustedExternalSubjectAdmissionService, {
         admit: (input) =>
           options.pipe(Effect.flatMap((resolved) => makeTrustedExternalSubjectAdmissionService(resolved).admit(input))),

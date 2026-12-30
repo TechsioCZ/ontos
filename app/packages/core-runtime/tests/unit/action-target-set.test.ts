@@ -2,8 +2,6 @@ import { Cause, Clock, Duration, Effect, Exit, Option, Result, Schema } from 'ef
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
-import { accessFenceChanging } from '../../src/access/approvals/action-access-fence.ts';
-
 import { ActionProposalAcceptedSchema } from '../../src/actions/proposal-accepted.ts';
 import type {
   ActionMandateDispatch,
@@ -13,7 +11,10 @@ import { freezeActionCommandV2, resolveActionCommandV2 } from '../../src/access/
 import { defineActionGoverningRead } from '../../src/actions/governing-read.ts';
 import type { AccessIntentSource } from '../../src/access/decision/authority.ts';
 import type { GateInput } from '../../src/access/enforcement/contract.ts';
+import { AccessAuthorityChanging } from '../../src/access/enforcement/currentness.ts';
 import type { AccessAuthorityCurrentness } from '../../src/access/enforcement/currentness.ts';
+import { accessDecisionUnavailable } from '../../src/access/decision/errors.ts';
+import type { AccessDecisionUnavailable } from '../../src/access/decision/errors.ts';
 import type { AccessDecisionLogEntry } from '../../src/access/enforcement/decision-log.ts';
 import { makeAccessDecisionService } from '../../src/access/enforcement/service.ts';
 import {
@@ -42,6 +43,7 @@ import { makeActiveApplicationCompositionService } from '../../src/modules/activ
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import { bindAccessGate } from '../../src/operations/access-gate.ts';
 import type { AccessEnforcementPorts, BoundAccessGate } from '../../src/operations/access-gate.ts';
+import type { CoreTransaction } from '../../src/db/types.ts';
 import { refuseInsideDatabaseTransaction } from '../../src/db/transaction-io-guard.ts';
 import { makeActionTestHarness } from '../../src/testing/actions.ts';
 import { makeTestOperationOwner } from '../support/action-runtime-options.ts';
@@ -146,11 +148,32 @@ const fixture = (resolve: ActionAccessTargetsResolver<Payload> = allTargets, onP
 };
 
 /** Production gate and native witnesses, with only its storage/engine ports replaced. */
+/** A scripted owner-transaction fence: each listed refusal answers one whole transaction, then the fence is Ready. */
+const scriptedFence = (refusals: readonly (AccessAuthorityChanging | AccessDecisionUnavailable)[]) => {
+  const transactions: CoreTransaction[] = [];
+  return {
+    lock: (transaction: CoreTransaction) =>
+      Effect.suspend(() => {
+        if (transactions.at(-1) !== transaction) {
+          transactions.push(transaction);
+        }
+        const refusal = refusals[transactions.length - 1];
+        return refusal === undefined ? Effect.void : Effect.fail(refusal);
+      }),
+    /** How many owner transactions asked for the fence. */
+    transactions: () => transactions.length,
+  };
+};
+
+const writerHoldsFence = () => new AccessAuthorityChanging({ reason: 'An access writer holds the fence' });
+
 const canonicalGate = (
   options: {
     readonly authority?: AuthoritySpec;
     readonly failRecord?: string;
     readonly guardedRecord?: string;
+    /** The fence a prepared question takes inside the owner transaction, before it reads anything. */
+    readonly ownerFence?: ReturnType<typeof scriptedFence>;
     readonly prepared?: boolean;
     readonly readyWait?: Duration.Duration;
   } = {},
@@ -199,8 +222,10 @@ const canonicalGate = (
     intent,
     principalKinds: { readKind: () => Effect.succeed(Option.some('human')) },
   };
-  const read: AccessAuthorityCurrentness['read'] = () =>
-    Effect.sync(() => [{ revision, scopeId: 'fixture-persisted-scope' }]);
+  const read: AccessAuthorityCurrentness['read'] = (_scope, _legalEntityScope, _administrative, transaction) =>
+    (transaction === undefined ? Effect.void : (options.ownerFence?.lock(transaction) ?? Effect.void)).pipe(
+      Effect.andThen(Effect.sync(() => [{ revision, scopeId: 'fixture-persisted-scope' }])),
+    );
   const currentness: AccessAuthorityCurrentness =
     options.readyWait === undefined ? { read } : { read, readyWait: options.readyWait };
   const preparedPorts = options.prepared === true ? { ...ports, currentness } : ports;
@@ -381,25 +406,9 @@ it.effect('refuses a complete-set proof after the persisted revision changes bef
   }),
 );
 
-/** A scripted owner-transaction fence: each listed refusal answers one lock, then the fence is Ready. */
-const scriptedFence = (refusals: readonly ActionPermissionCheckError[]) => {
-  const pending = [...refusals];
-  let locks = 0;
-  return {
-    lock: () =>
-      Effect.suspend(() => {
-        locks += 1;
-        const refusal = pending.shift();
-        return refusal === undefined ? Effect.void : Effect.fail(refusal);
-      }),
-    locks: () => locks,
-  };
-};
-
 const harnessWithFence = Effect.fnUntraced(function* harnessWithFence(
   subject: ReturnType<typeof fixture>,
   accessDecision: BoundAccessGate,
-  fence = scriptedFence([]),
 ) {
   // Validate the stable fixture composition before virtual backoff can race its asynchronous digest deadline.
   const snapshot = yield* subject.owner.snapshot;
@@ -407,7 +416,6 @@ const harnessWithFence = Effect.fnUntraced(function* harnessWithFence(
     accessDecision,
     applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
     expectedDeployment: subject.owner.expectedDeployment,
-    lockAccessExecutionFence: fence.lock,
     ownerRegistration: subject.owner.ownerRegistration,
   });
 });
@@ -422,10 +430,10 @@ it.effect(
   'starts over when an access writer takes the fence before the owner transaction and runs the handler once',
   () =>
     Effect.gen(function* writerTakesFenceBeforeOwner() {
-      const gate = canonicalGate({ prepared: true, readyWait: Duration.seconds(20) });
+      const fence = scriptedFence([writerHoldsFence(), writerHoldsFence()]);
+      const gate = canonicalGate({ ownerFence: fence, prepared: true, readyWait: Duration.seconds(20) });
       const subject = fixture();
-      const fence = scriptedFence([accessFenceChanging(), accessFenceChanging()]);
-      const harness = yield* harnessWithFence(subject, gate.bound, fence);
+      const harness = yield* harnessWithFence(subject, gate.bound);
       const result = yield* withRetryClock(
         harness.runtime.runAction({
           payload,
@@ -435,7 +443,7 @@ it.effect(
         }),
       );
       expect(result).toEqual({ count: 2 });
-      expect(fence.locks()).toBe(3);
+      expect(fence.transactions()).toBe(3);
       expect(subject.writes).toEqual([[firstId, secondId]]);
       expect(harness.snapshot().committed).toHaveLength(1);
       expect(harness.snapshot().invocations).toHaveLength(1);
@@ -473,16 +481,11 @@ it.effect(
 
 it.effect('a missing or unavailable fence at the owner transaction fails closed at once', () =>
   Effect.gen(function* fenceFailsClosed() {
-    const unavailable = new ActionPermissionCheckError({
-      code: 'action_permission_check_failed',
-      reason: 'The access authority of this Action could not be pinned to its transaction',
-    });
-    const broken = scriptedFence([unavailable]);
+    const broken = scriptedFence([accessDecisionUnavailable('The prepared authority fence could not be locked')]);
     const brokenSubject = fixture();
     const brokenHarness = yield* harnessWithFence(
       brokenSubject,
-      canonicalGate({ prepared: true, readyWait: Duration.seconds(20) }).bound,
-      broken,
+      canonicalGate({ ownerFence: broken, prepared: true, readyWait: Duration.seconds(20) }).bound,
     );
     const brokenExit = yield* Effect.exit(
       brokenHarness.runtime.runAction({
@@ -493,19 +496,18 @@ it.effect('a missing or unavailable fence at the owner transaction fails closed 
       }),
     );
     expect(Schema.is(ActionPermissionCheckError)(failureOf(brokenExit))).toBe(true);
-    expect(broken.locks()).toBe(1);
+    expect(broken.transactions()).toBe(1);
     expect(brokenSubject.writes).toEqual([]);
   }),
 );
 
 it.effect('a writer that keeps the fence past the wait still fails closed with the retryable 503', () =>
   Effect.gen(function* fenceHeldPastWait() {
-    const held = scriptedFence(Array.from({ length: 200 }, () => accessFenceChanging()));
+    const held = scriptedFence(Array.from({ length: 200 }, writerHoldsFence));
     const heldSubject = fixture();
     const heldHarness = yield* harnessWithFence(
       heldSubject,
-      canonicalGate({ prepared: true, readyWait: Duration.seconds(20) }).bound,
-      held,
+      canonicalGate({ ownerFence: held, prepared: true, readyWait: Duration.seconds(20) }).bound,
     );
     const heldExit = yield* withRetryClock(
       heldHarness.runtime.runAction({
@@ -516,7 +518,7 @@ it.effect('a writer that keeps the fence past the wait still fails closed with t
       }),
     ).pipe(Effect.exit);
     expect(Schema.is(ActionPermissionCheckError)(failureOf(heldExit))).toBe(true);
-    expect(held.locks()).toBeGreaterThan(10);
+    expect(held.transactions()).toBeGreaterThan(10);
     expect(heldSubject.writes).toEqual([]);
     expect(heldHarness.snapshot().committed).toEqual([]);
   }),

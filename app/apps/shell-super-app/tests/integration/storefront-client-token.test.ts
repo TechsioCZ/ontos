@@ -13,7 +13,6 @@ import { AuthenticationNamespaceRegistrationSchema } from '@app/core-runtime/aut
 import { CoreDatabase, CoreDatabaseLive } from '@app/core-runtime/db/client';
 import {
   AuthenticationNamespaceRegistry,
-  TrustedAuthenticationAdmissionService,
   TrustedExternalSubjectAdmissionService,
   externalIdentityFailure,
   makeAuthenticationNamespaceRegistry,
@@ -474,7 +473,6 @@ const makeWorld = Effect.fn('StorefrontClientToken.world')(function* makeWorld(a
           providerEndpointAudience: 'shell-super-app',
         }),
       ),
-      Layer.succeed(TrustedAuthenticationAdmissionService, { verify: refusedAdmission }),
       Layer.succeed(TrustedExternalSubjectAdmissionService, { admit: refusedAdmission }),
     ),
     undefined,

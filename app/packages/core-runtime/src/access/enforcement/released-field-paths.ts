@@ -1,9 +1,10 @@
 import type { ReleasedFieldEntry } from './released-field-group-paths.ts';
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { Context, Effect } from 'effect';
+import { Context, Effect, Equal, Layer, Ref } from 'effect';
 
 import type { AccessFieldGroup } from '../../authorization/access-declaration.ts';
-import { accessCatalogEntries, accessCatalogSnapshots } from '../../db/schema.ts';
+import { CoreDatabase } from '../../db/client.ts';
+import { accessCatalogEntries, accessCatalogFieldPaths, accessCatalogSnapshots } from '../../db/schema.ts';
 import type { CoreDbExecutor } from '../../db/types.ts';
 import { reviewedEntryJson } from '../catalog/reviewed-entry.ts';
 import type { AccessDecisionUnavailable } from '../decision/errors.ts';
@@ -25,7 +26,7 @@ export interface ReleasedFieldPathsService {
   ) => Effect.Effect<readonly AccessFieldGroup[], AccessDecisionUnavailable>;
 }
 
-/** The contract tag of the seam; the runtimes are handed the implementation as an option, never resolved from it. */
+/** The contract tag of the seam; a runtime is handed the implementation as an option by the Layer that builds it. */
 export class ReleasedFieldPaths extends Context.Service<ReleasedFieldPaths, ReleasedFieldPathsService>()(
   '@app/core-runtime/access/enforcement/released-field-paths/ReleasedFieldPaths',
 ) {}
@@ -132,8 +133,8 @@ export const governedFromReleases = (
   return { groups: markUnrecorded([...all, ...aliasesOnly], new Set(unrecorded.keys())), kind: 'governed' };
 };
 
-/** The groups to govern under this declaration, read through this executor; a release is global, so no scope is installed. */
-export const governByRelease = Effect.fn('ReleasedFieldPaths.governed')(function* governByReleaseEffect(
+/** What the release history decides for this declaration, read through this executor; a release is global, so no scope is installed. */
+const readGovernedReleases = Effect.fn('ReleasedFieldPaths.readHistory')(function* readGovernedReleasesEffect(
   executor: Pick<CoreDbExecutor, 'select'>,
   parentKey: string,
   groups: readonly AccessFieldGroup[],
@@ -157,13 +158,88 @@ export const governByRelease = Effect.fn('ReleasedFieldPaths.governed')(function
       releasedEntryOrder,
     )
     .pipe(Effect.mapError((cause) => readUnavailable(cause)));
-  const governed = governedFromReleases(parentKey, groups, rows);
-  return governed.kind === 'unknown' ? yield* unknownReleasedFieldPaths() : governed.groups;
+  return governedFromReleases(parentKey, groups, rows);
 });
 
-/** The same read over a Core database, as the seam a test may replace. */
+const governedGroupsOf = (
+  releases: GovernedReleases,
+): Effect.Effect<readonly AccessFieldGroup[], AccessDecisionUnavailable> =>
+  releases.kind === 'unknown' ? Effect.fail(unknownReleasedFieldPaths()) : Effect.succeed(releases.groups);
+
+/** The groups to govern under this declaration, walked through this executor on every call. */
+export const governByRelease = (
+  executor: Pick<CoreDbExecutor, 'select'>,
+  parentKey: string,
+  groups: readonly AccessFieldGroup[],
+) => readGovernedReleases(executor, parentKey, groups).pipe(Effect.flatMap(governedGroupsOf));
+
+/**
+ * Which release history the database holds now: its newest release, how many there are and how many paths were recorded
+ * beside old ones. Releases and recorded paths are append-only, against UPDATE, DELETE and TRUNCATE, and a release
+ * commits with its entries, so an equal answer is the same history. No row means nothing was published yet.
+ */
+const readReleaseHistory = (executor: Pick<CoreDbExecutor, 'select'>) =>
+  executor
+    .select({
+      newest: accessCatalogSnapshots.catalogSnapshotId,
+      recordedPaths: sql<number>`(select count(*)::int from ${accessCatalogFieldPaths})`,
+      releases: sql<number>`(select count(*)::int from ${accessCatalogSnapshots})`,
+    })
+    .from(accessCatalogSnapshots)
+    .orderBy(desc(accessCatalogSnapshots.publishedAt), desc(accessCatalogSnapshots.catalogSnapshotId))
+    .limit(1)
+    .pipe(
+      Effect.mapError((cause) => readUnavailable(cause)),
+      Effect.map(([row]) => (row === undefined ? '' : `${row.newest}:${row.releases}:${row.recordedPaths}`)),
+    );
+
+/** What one release history decided per parent key, with the declared groups it decided it for: no tenant or caller. */
+interface DecidedHistory {
+  readonly decisions: ReadonlyMap<
+    string,
+    { readonly groups: readonly AccessFieldGroup[]; readonly releases: GovernedReleases }
+  >;
+  readonly history: string;
+}
+
+const NOTHING_DECIDED: DecidedHistory = { decisions: new Map(), history: '' };
+
+/**
+ * The same read over a Core database, as the seam a test may replace. Walking the release history is the most
+ * expensive statement of a governed read and its answer changes only when the history does, so every read asks which
+ * history the database holds and walks it once per declaration. The history is asked BEFORE it is walked: a release
+ * published in between leaves its newer answer under a history that never comes back. A read inside a caller's
+ * transaction answers from that transaction alone.
+ */
 export const makeReleasedFieldPaths = (database: {
   readonly executor: Pick<CoreDbExecutor, 'select'>;
-}): ReleasedFieldPathsService => ({
-  governed: (parentKey, groups, transaction) => governByRelease(transaction ?? database.executor, parentKey, groups),
-});
+}): ReleasedFieldPathsService => {
+  const decided = Ref.makeUnsafe(NOTHING_DECIDED);
+  const governedNow = Effect.fn('ReleasedFieldPaths.governed')(function* governedNowEffect(
+    parentKey: string,
+    groups: readonly AccessFieldGroup[],
+  ) {
+    const history = yield* readReleaseHistory(database.executor);
+    const kept = yield* Ref.get(decided);
+    const known = kept.history === history ? kept.decisions.get(parentKey) : undefined;
+    if (known !== undefined && Equal.equals(known.groups, groups)) {
+      return yield* governedGroupsOf(known.releases);
+    }
+    const releases = yield* readGovernedReleases(database.executor, parentKey, groups);
+    yield* Ref.update(decided, (current) => ({
+      decisions: new Map(current.history === history ? current.decisions : []).set(parentKey, { groups, releases }),
+      history,
+    }));
+    return yield* governedGroupsOf(releases);
+  });
+  return ReleasedFieldPaths.of({
+    governed: (parentKey, groups, transaction) =>
+      transaction === undefined ? governedNow(parentKey, groups) : governByRelease(transaction, parentKey, groups),
+  });
+};
+
+/** One per read runtime, which lives as long as its host: what it decided for a history serves every later read. */
+export const ReleasedFieldPathsLive = Layer.effect(
+  ReleasedFieldPaths,
+  CoreDatabase.pipe(Effect.map(makeReleasedFieldPaths)),
+);

@@ -1,6 +1,6 @@
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
-import type { PgTransactionConfig } from 'drizzle-orm/pg-core';
 import { Context, DateTime, Effect, Match, Option, Result } from 'effect';
+import { SqlClient } from 'effect/sql';
 import type { SqlError } from 'effect/sql/SqlError';
 
 import { isDatabaseIntegrityRefusal, isDatabaseUnavailableFailure } from '../../database/driver-failure.ts';
@@ -170,18 +170,17 @@ const scopeInstalledIn = <Value>(
  */
 export const requestTransactions = (database: AccessIntentDatabase): AccessTransactions => {
   const open = <Value>(
-    config: PgTransactionConfig | undefined,
     scope: OperationalScope,
     constraints: ReadonlySet<string>,
     body: ScopedTransactionBody<Value>,
   ): Effect.Effect<Value, AccessIntentError> =>
     database.executor
-      .transaction((transaction) => scopeInstalledIn(transaction, scope, database.enrollment, body), config)
+      .transaction((transaction) => scopeInstalledIn(transaction, scope, database.enrollment, body))
       .pipe(durable(constraints));
   return {
     readIsolation: 'request-repeatable-read',
     scoped: <Value>(scope: OperationalScope, constraints: ReadonlySet<string>, body: ScopedTransactionBody<Value>) =>
-      open(undefined, scope, constraints, body),
+      open(scope, constraints, body),
     scopedRead: <Value>(
       scope: OperationalScope,
       constraints: ReadonlySet<string>,
@@ -189,9 +188,13 @@ export const requestTransactions = (database: AccessIntentDatabase): AccessTrans
     ) =>
       // A read asks for its own snapshot. Inside a caller's transaction Effect SQL would make this a
       // savepoint on the caller's client, where PostgreSQL refuses the isolation level once the caller
-      // has run a statement (SQLSTATE 25001), so the read leaves that transaction for the pool.
-      Effect.updateContext(open({ isolationLevel: 'repeatable read' }, scope, constraints, body), (context) =>
-        Context.omit(database.executor.$client.transactionService)(context),
+      // has run a statement (SQLSTATE 25001), so the read leaves that transaction for the pool. `BEGIN` carries the
+      // level, which a `SET TRANSACTION` would cost every read another round trip for.
+      Effect.updateContext(open(scope, constraints, body), (context) =>
+        context.pipe(
+          Context.omit(database.executor.$client.transactionService),
+          Context.add(SqlClient.BeginTransaction, 'BEGIN ISOLATION LEVEL REPEATABLE READ'),
+        ),
       ),
   };
 };

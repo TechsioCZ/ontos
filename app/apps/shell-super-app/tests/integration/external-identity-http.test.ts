@@ -10,9 +10,9 @@ import {
 } from '@app/core-runtime';
 import type { ActionRuntimeService, ReadRuntimeService } from '@app/core-runtime';
 import {
-  AuthenticationAdmissionObservationSchema,
   AuthenticationNamespaceRegistrationSchema,
   ChangePrincipalBindingStatusResultSchema,
+  ExternalIdentityError,
   ExternalAuthenticationSubjectSchema,
   ExternalSubjectAdmissionObservationSchema,
   ReadPrincipalBindingPayloadSchema,
@@ -22,17 +22,12 @@ import {
 import {
   AuthenticationNamespaceRegistry,
   TrustedAdmissionObservation,
-  TrustedAuthenticationAdmissionService,
   TrustedExternalSubjectAdmissionService,
   externalIdentityFailure,
   makeAuthenticationNamespaceRegistry,
-  makeTrustedAuthenticationAdmissionService,
   makeTrustedExternalSubjectAdmissionService,
 } from '@app/core-runtime/auth/external-identity-admission';
-import type {
-  TrustedAdmissionObservationService,
-  TrustedAuthenticationAdmissionServiceContract,
-} from '@app/core-runtime/auth/external-identity-admission';
+import type { TrustedAdmissionObservationService } from '@app/core-runtime/auth/external-identity-admission';
 import {
   STAFF_AUTHENTICATION_NAMESPACE_ID,
   staffAuthenticationNamespaceRegistration,
@@ -203,12 +198,20 @@ interface AdmissionProbe {
   readonly observed: ObservedAdmission[];
 }
 
-const makeAuthenticationAdmissionService = (probe: AdmissionProbe): TrustedAuthenticationAdmissionServiceContract => {
+/** What Core answers about the subject's binding: the governed binding Read, then the Read that decides it. */
+interface SubjectRefusal {
+  readonly binding: Effect.Effect<typeof ReadPrincipalBindingResultSchema.Type, ExternalIdentityError>;
+  readonly resolve: ExternalIdentityError['code'];
+}
+
+const makeSubjectAdmissionService = (observedAudiences: string[], probe: AdmissionProbe) => {
   const timeline = makeAdmissionClock(admissionNow);
   const observer: TrustedAdmissionObservationService = {
-    observeAuthentication: (input) =>
-      Effect.gen(function* observeFixtureAuthentication() {
+    observeAuthentication: () => Effect.die('The subject observer does not authenticate sessions'),
+    observeExternalSubject: (input) =>
+      Effect.gen(function* observeFixtureSubject() {
         const context = yield* Effect.serviceOption(ExternalIdentityHttpWorkloadContext);
+        observedAudiences.push(input.audience);
         probe.observed.push({
           admissionInput: inspect(input, { depth: 8 }),
           sessionCredential: Option.getOrUndefined(context)?.sessionCredential,
@@ -216,45 +219,6 @@ const makeAuthenticationAdmissionService = (probe: AdmissionProbe): TrustedAuthe
         if (probe.failure !== undefined) {
           return yield* Effect.fail(externalIdentityFailure(probe.failure, 'The fixture provider refused'));
         }
-        return decode(AuthenticationAdmissionObservationSchema, {
-          audience: input.audience,
-          authBindingId: input.authBindingId,
-          authContextRef: input.authContextRef,
-          authenticationNamespaceId: input.authenticationNamespaceId,
-          bindingRevision: customerBindingRevision,
-          expiresAt: DateTime.add(admissionNow, { milliseconds: 4000 }),
-          nonce: input.nonce,
-          observedAt: admissionNow,
-          operationRef: input.operationRef,
-          principalId: input.principalId,
-          tenantId: input.tenantId,
-        });
-      }),
-    observeExternalSubject: () => Effect.die('The HTTP fixture must not call external subject admission'),
-  };
-  const service = makeTrustedAuthenticationAdmissionService({
-    attesterPrincipalId,
-    maxAdmissionWindowMillis: 5000,
-  });
-  return {
-    verify: (input) =>
-      service
-        .verify(input)
-        .pipe(
-          Effect.provideService(AuthenticationNamespaceRegistry, authenticationNamespaceRegistry),
-          Effect.provideService(TrustedAdmissionObservation, observer),
-          Effect.provideService(Clock.Clock, timeline),
-        ),
-  };
-};
-
-const makeSubjectAdmissionService = (observedAudiences: string[]) => {
-  const timeline = makeAdmissionClock(admissionNow);
-  const observer: TrustedAdmissionObservationService = {
-    observeAuthentication: () => Effect.die('The subject observer does not authenticate sessions'),
-    observeExternalSubject: (input) =>
-      Effect.sync(() => {
-        observedAudiences.push(input.audience);
         return decode(ExternalSubjectAdmissionObservationSchema, {
           ...input,
           expiresAt: DateTime.add(admissionNow, { milliseconds: 4000 }),
@@ -278,17 +242,20 @@ const makeSubjectAdmissionService = (observedAudiences: string[]) => {
 const makeReadRuntime = (
   readPayloads: Schema.Schema.Type<typeof ReadPrincipalBindingPayloadSchema>[],
   resolvedSubjects: Schema.Schema.Type<typeof ExternalAuthenticationSubjectSchema>[],
+  refusal: SubjectRefusal | undefined,
 ): ReadRuntimeService => ({
   runRead: (input) => {
     if (input.registration.descriptor.readKey === 'core.identity.read-principal-binding') {
       const decodedInput = Schema.decodeUnknownSync(ReadPrincipalBindingPayloadSchema)(input.input);
       readPayloads.push(decodedInput);
-      return Effect.succeed(bindingReadResult);
+      return refusal === undefined ? Effect.succeed(bindingReadResult) : refusal.binding;
     }
     if (input.registration.descriptor.readKey === 'core.identity.resolve-external-subject') {
       const decodedSubject = Schema.decodeUnknownSync(ExternalAuthenticationSubjectSchema)(input.input);
       resolvedSubjects.push(decodedSubject);
-      return Effect.succeed(resolveResult);
+      return refusal === undefined
+        ? Effect.succeed(resolveResult)
+        : Effect.fail(new ExternalIdentityError({ code: refusal.resolve }));
     }
     if (input.registration.descriptor.readKey === 'core.identity.read-binding-subject') {
       return Effect.succeed(
@@ -306,8 +273,8 @@ const makeReadRuntime = (
 /** The storefront edge of a case: its released contract, module credential and the access token verifier. */
 interface ChannelEdge {
   readonly admission: Partial<StorefrontClientAdmissionService>;
-  /** A read the workload itself is not permitted to make. */
-  readonly deniedRead?: string | undefined;
+  /** The reads the workload itself is not permitted to make. */
+  readonly deniedReads?: readonly string[] | undefined;
   readonly keys: ReturnType<typeof createLocalJWKSet>;
 }
 const edgeAppId = 'commerce-storefront-api';
@@ -325,6 +292,7 @@ const makeServer = (
   deploymentConfiguration = configuration,
   probe?: AdmissionProbe,
   channel?: ChannelEdge,
+  refusal?: SubjectRefusal,
 ) =>
   Effect.gen(function* makeHttpServer() {
     const snapshot = yield* makeCompositionSnapshot(
@@ -361,7 +329,7 @@ const makeServer = (
             })
           : Effect.die('Unexpected provider key in the HTTP fixture'),
     });
-    const readRuntime = makeReadRuntime(readPayloads, resolvedSubjects);
+    const readRuntime = makeReadRuntime(readPayloads, resolvedSubjects, refusal);
     // Real Core scope admission, with repository facts controlled only by this unit fixture.
     // STAFF is registered for the actual Shell receiver; the provider remains a different audience.
     const receivingRegistry = makeAuthenticationNamespaceRegistry([
@@ -408,7 +376,7 @@ const makeServer = (
             correlationId: transport.correlationId,
             legalEntityScope: input.registration.descriptor.legalEntityScope,
           });
-          if (input.registration.descriptor.readKey === channel?.deniedRead) {
+          if (channel?.deniedReads?.includes(input.registration.descriptor.readKey) === true) {
             return yield* new ReadPermissionDenied({
               code: 'read_permission_denied',
               reason: 'Denied to the workload',
@@ -433,8 +401,7 @@ const makeServer = (
         }),
     };
     const providerAudiences: string[] = [];
-    const admissionService = makeSubjectAdmissionService(providerAudiences);
-    const authenticationAdmissionService = makeAuthenticationAdmissionService(probe ?? { observed: [] });
+    const admissionService = makeSubjectAdmissionService(providerAudiences, probe ?? { observed: [] });
     const issuedPrincipals: string[] = [];
     const gatewayIssuer: GatewayIssuer['Service'] = {
       issue: (input) => {
@@ -459,7 +426,6 @@ const makeServer = (
       Layer.succeed(PrincipalResolver, principalResolver),
       Layer.succeed(ReadRuntime, scopedReadRuntime),
       Layer.succeed(SecureRandom.SecureRandom, testCrypto),
-      Layer.succeed(TrustedAuthenticationAdmissionService, authenticationAdmissionService),
       Layer.succeed(TrustedExternalSubjectAdmissionService, admissionService),
       Layer.succeed(StorefrontClientAdmission, makeStorefrontClientAdmissionDouble(channel?.admission)),
       Layer.succeed(GatewayDelegationVerification, {
@@ -662,21 +628,57 @@ it.live('projects resolve and gateway subjects before the Core read decoder', ()
         subjectType: 'user',
       },
     ]);
-    expect(readPayloads).toEqual([
-      {
-        authenticationNamespaceId: customerNamespace,
-        lookup: 'subject',
-        providerSubjectId: customerProviderSubjectId,
-        subjectType: 'user',
-      },
-      {
-        authenticationNamespaceId: customerNamespace,
-        lookup: 'subject',
-        providerSubjectId: customerProviderSubjectId,
-        subjectType: 'user',
-      },
-    ]);
+    // One governed Read each: an admitted subject needs no binding Read before the provider answers.
+    expect(readPayloads).toEqual([]);
     expect(fixture.authorityCalls()).toBe(2);
+  }),
+);
+
+it.live('refuses a missing, foreign, revoked or ineligible binding as before, with its binding Read on record', () =>
+  Effect.gen(function* refusedBindings() {
+    const missing = {
+      binding: Effect.succeed(decode(ReadPrincipalBindingResultSchema, { outcome: 'NOT_FOUND' })),
+      resolve: 'identity_not_found',
+    } as const;
+    const revoked = {
+      binding: Effect.succeed(
+        decode(ReadPrincipalBindingResultSchema, { ...bindingReadWireResult, bindingStatus: 'revoked' }),
+      ),
+      resolve: 'identity_unusable',
+    } as const;
+    const ineligible = {
+      binding: Effect.fail(new ExternalIdentityError({ code: 'identity_ineligible' })),
+      resolve: 'identity_ineligible',
+    } as const;
+    for (const { failure, refusal, status } of [
+      // Another tenant's or namespace's binding is indistinguishable from none.
+      { failure: null, refusal: missing, status: 404 },
+      { failure: null, refusal: revoked, status: 422 },
+      { failure: null, refusal: ineligible, status: 422 },
+      // A subject without a binding is unknown whatever the provider says about its session.
+      { failure: 'identity_forbidden', refusal: missing, status: 404 },
+      { failure: 'identity_forbidden', refusal: revoked, status: 403 },
+    ] as const) {
+      for (const requestOf of [resolveRequest, gatewayRequest]) {
+        const readPayloads: Schema.Schema.Type<typeof ReadPrincipalBindingPayloadSchema>[] = [];
+        const resolvedSubjects: Schema.Schema.Type<typeof ExternalAuthenticationSubjectSchema>[] = [];
+        const probe: AdmissionProbe = failure === null ? { observed: [] } : { failure, observed: [] };
+        const fixture = yield* makeServer([], readPayloads, resolvedSubjects, configuration, probe, undefined, refusal);
+        const server = yield* acquireServer(fixture);
+        const response = yield* Effect.promise(() =>
+          server.handler(requestOf(fixture.compositionRevision), emptyRequestContext),
+        );
+        const body = yield* Effect.promise(() => response.text());
+
+        expect(response.status, body).toBe(status);
+        expect(body).not.toContain(workloadRefusal);
+        expect(body).not.toContain(customerPrincipalId);
+        expect(probe.observed).toHaveLength(1);
+        expect(resolvedSubjects).toHaveLength(failure === null ? 1 : 0);
+        expect(readPayloads).toHaveLength(1);
+        expect(fixture.issuedPrincipals).toEqual([]);
+      }
+    }
   }),
 );
 
@@ -1020,9 +1022,9 @@ it.live('keeps the Shell workload receiving audience separate from the Commerce 
       server.handler(resolveRequest(fixture.compositionRevision), emptyRequestContext),
     );
     expect(resolved.status).toBe(200);
-    expect(readPayloads).toHaveLength(4);
+    expect(readPayloads).toHaveLength(3);
     expect(fixture.actionRuntime.invocationCount()).toBe(3);
-    expect(fixture.providerAudiences).toEqual([gatewayAudience, gatewayAudience]);
+    expect(fixture.providerAudiences).toEqual([gatewayAudience, gatewayAudience, gatewayAudience]);
     const workload = decode(TrustedPrincipalContextSchema, {
       authBindingId: workloadBindingId,
       authContextRef: 'better-auth-api-key:better-auth-workload-key',
@@ -1051,7 +1053,7 @@ const dropNulls = (body: Readonly<Record<string, string | null>>) =>
 
 const channelClientCase = Effect.fn('ExternalIdentityHttpTest.channelClient')(function* channelClientCase(
   admission: ChannelEdge['admission'],
-  deniedRead?: string,
+  deniedReads?: readonly string[],
 ) {
   const { privateKey, publicKey } = yield* Effect.promise(
     async () => await generateKeyPair('EdDSA', { crv: 'Ed25519' }),
@@ -1077,7 +1079,7 @@ const channelClientCase = Effect.fn('ExternalIdentityHttpTest.channelClient')(fu
       providerEndpointAudience: audience,
     }),
     undefined,
-    { admission, deniedRead, keys },
+    { admission, deniedReads, keys },
   );
   const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
   const accessToken = yield* Effect.promise(
@@ -1187,16 +1189,15 @@ it.live(
 
 it.live('marks a workload that may not read the customer as its own refusal, never as an unknown customer', () =>
   Effect.gen(function* channelWorkloadReadDenied() {
-    for (const deniedRead of ['core.identity.read-principal-binding', 'core.identity.resolve-external-subject']) {
-      const { fixture, request } = yield* channelClientCase(
-        { requireCurrentAccessToken: () => Effect.void },
-        deniedRead,
-      );
-      const answer = yield* request({});
-      expect(answer.status, answer.text).toBe(403);
-      expect(answer.text).toContain(workloadRefusal);
-      expect(fixture.issuedPrincipals).toHaveLength(0);
-    }
+    // One workload carrier admits both Reads, so a denied workload is denied both.
+    const { fixture, request } = yield* channelClientCase({ requireCurrentAccessToken: () => Effect.void }, [
+      'core.identity.read-principal-binding',
+      'core.identity.resolve-external-subject',
+    ]);
+    const answer = yield* request({});
+    expect(answer.status, answer.text).toBe(403);
+    expect(answer.text).toContain(workloadRefusal);
+    expect(fixture.issuedPrincipals).toHaveLength(0);
   }),
 );
 

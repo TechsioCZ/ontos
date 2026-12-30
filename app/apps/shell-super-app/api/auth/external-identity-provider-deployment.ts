@@ -8,7 +8,6 @@ import { ContextAccessLive } from '@app/core-runtime';
 import type { ContextAccess } from '@app/core-runtime';
 import type {
   AuthenticationNamespaceRegistry,
-  TrustedAuthenticationAdmissionService,
   TrustedExternalSubjectAdmissionService,
 } from '@app/core-runtime/auth/external-identity-admission';
 import { Config, ConfigProvider, Effect, Layer, Option, Schema } from 'effect';
@@ -94,14 +93,11 @@ export interface ExternalIdentityProviderDeployment {
     ShellInstalledModuleCatalog
   >;
   /**
-   * Provider client, fresh workload assertions, and admission services; with a provider installed it also carries the
+   * Provider client, fresh workload assertions, and the admission service; with a provider installed it also carries the
    * delegated session authority, which the delegation issuer reads as an optional service.
    */
   readonly externalIdentityDeploymentLayer: Layer.Layer<
-    | SessionSubjectInstallation
-    | ExternalIdentityHttpConfigurationService
-    | TrustedAuthenticationAdmissionService
-    | TrustedExternalSubjectAdmissionService,
+    SessionSubjectInstallation | ExternalIdentityHttpConfigurationService | TrustedExternalSubjectAdmissionService,
     never,
     ShellInstalledModuleCatalog
   >;

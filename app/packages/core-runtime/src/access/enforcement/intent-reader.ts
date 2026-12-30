@@ -10,6 +10,8 @@ import { withOptional } from '../decision/optional.ts';
 import type { AccessIntentError } from '../intent/errors.ts';
 import { TenantIntentLoader } from '../intent/tenant-intent-loader.ts';
 import type { TenantIntentLoaderService } from '../intent/tenant-intent-loader.ts';
+import { admissionQuestion, rememberedReadAdmissionRead } from './admission-reads.ts';
+import { scopeReadKey } from './checked-scope-reads.ts';
 
 /** The four decision reads of the intent loader, seen as a port rather than as a service. */
 export type AccessIntentReads = Pick<
@@ -37,6 +39,10 @@ export type AccessIntentReads = Pick<
 const intentUnavailable = (cause: AccessIntentError) =>
   accessDecisionUnavailable('The access intent of this request could not be read', cause);
 
+/** The access scope and the memberships of its holders, read in the request's scope. */
+const AccessScopeQuestion =
+  admissionQuestion<Effect.Success<ReturnType<DecisionAuthorityPort['readScope']>>>('access-scope');
+
 /** The engine's ports for one request scope, answered by the intent loader. */
 export const decisionAuthorityOf = (
   reads: AccessIntentReads,
@@ -55,8 +61,22 @@ export const decisionAuthorityOf = (
         reads.loadConfigureBases(scope, query).pipe(Effect.mapError(intentUnavailable)),
       readConnection: (query: Parameters<DecisionAuthorityPort['readConnection']>[0]) =>
         reads.loadConnection(scope, query).pipe(Effect.mapError(intentUnavailable)),
-      readScope: (query: Parameters<DecisionAuthorityPort['readScope']>[0]) =>
-        reads.loadScope(scope, query).pipe(Effect.mapError(intentUnavailable)),
+      readScope: (query: Parameters<DecisionAuthorityPort['readScope']>[0]) => {
+        const read = reads.loadScope(scope, query).pipe(Effect.mapError(intentUnavailable));
+        // A read through the caller's transaction is that transaction's own, never kept.
+        return joined
+          ? read
+          : rememberedReadAdmissionRead(
+              AccessScopeQuestion,
+              [
+                scope.tenantId,
+                scope.principalId,
+                scope.legalEntityId ?? '',
+                scopeReadKey(query, query.checkedCompany ?? ''),
+              ],
+              read,
+            );
+      },
       readTeamIds: (query: Parameters<DecisionAuthorityPort['readTeamIds']>[0]) =>
         reads.loadTeamIds(scope, query).pipe(Effect.mapError(intentUnavailable)),
     },

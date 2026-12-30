@@ -30,7 +30,8 @@ export const readWorkloadPrincipal = (core: CoreExecutor, input: PlatformWorkloa
   core
     .transaction(
       Effect.fn('PlatformWorkloadKeyAdmission.readPrincipal')(function* readPrincipal(transaction) {
-        yield* transaction.execute(sql`select set_config('ontos.tenant_id', ${input.tenantId}, true)`);
+        // An 'objects' statement carries the transaction's BEGIN with it.
+        yield* transaction.execute(sql`select set_config('ontos.tenant_id', ${input.tenantId}, true)`, 'objects');
         return yield* transaction.execute(
           sql`
             select

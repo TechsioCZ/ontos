@@ -4,6 +4,7 @@ import { Context, Effect, Option, Predicate, Schedule } from 'effect';
 import type { DateTime, Duration } from 'effect';
 
 import { AccessPrincipalKindSource } from '../access/enforcement/actor.ts';
+import { withAdmissionReads } from '../access/enforcement/admission-reads.ts';
 import type { AccessPrincipalKinds, PrincipalKindQuery } from '../access/enforcement/actor.ts';
 import { AccessDecisionLog } from '../access/enforcement/decision-log.ts';
 import type { AccessDecisionLogEntry, AccessDecisionLogWriter } from '../access/enforcement/decision-log.ts';
@@ -329,7 +330,10 @@ export const bindAccessGate = (gate: UnboundAccessGate, ports: AccessEnforcement
     // can give the fence back. A Ready authority takes the single pass it always took.
     const capability = input.carrier.accessDeclaration?.key ?? 'an undeclared Action';
     let writerRefusals = 0;
-    const waitingForWriter = prepareOnce.pipe(
+    // A pass after a refusal reads the identity again: what the admission read before the wait may be the writer's past.
+    const waitingForWriter = Effect.suspend(() =>
+      writerRefusals === 0 ? prepareOnce : withAdmissionReads(prepareOnce),
+    ).pipe(
       Effect.tapErrorTag('AccessAuthorityChanging', () =>
         Effect.sync(() => {
           writerRefusals += 1;

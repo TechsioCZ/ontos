@@ -11,7 +11,7 @@ import {
 } from '../external-identity-contracts.ts';
 import { GrantedProvisioningNamespaces, authorizeReadNamespace } from './namespace-authority.ts';
 import { externalIdentityRepositoryFromTransaction, externalIdentitySubjectForBinding } from './repository.ts';
-import { ExternalIdentityAdmission, resolveExternalSubjectFromTransaction } from './resolve.ts';
+import { ExternalIdentityAdmission } from './resolve.ts';
 import type { ExternalAuthenticationSubject } from '../external-identity-contracts.ts';
 import type { ExternalIdentityFailure } from './errors.ts';
 import type { ExternalIdentityAdmissionContext, ExternalIdentityRepositoryService } from './repository.ts';
@@ -269,5 +269,13 @@ export const resolveExternalSubjectRead = defineRead<
       ),
       Effect.map((result) => ({ evidence: { resultCount: 1 }, result })),
     ),
-  (transaction) => Effect.succeed({ resolve: resolveExternalSubjectFromTransaction(transaction) }),
+  Effect.fn('ResolveExternalSubject.services')(function* makeServices(transaction, scope) {
+    const granted = yield* Effect.serviceOption(GrantedProvisioningNamespaces);
+    return {
+      resolve: externalIdentityRepositoryFromTransaction(transaction, {
+        authorizeReadNamespace: (authenticationNamespaceId) =>
+          authorizeReadNamespace({ authenticationNamespaceId, granted, scope }),
+      }).resolve,
+    };
+  }),
 );

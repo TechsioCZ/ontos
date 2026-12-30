@@ -375,7 +375,11 @@ const withBootReadRuntime = Effect.fn('CoreHostedOperationTest.bootReadRuntime')
   }
   const harness = yield* makeReadTestHarness({
     compositionRevision,
-    executeOwnerQuery: ({ params }) => {
+    executeOwnerQuery: ({ params, sql }) => {
+      // Which release history the database holds; the read then walks it by its own key.
+      if (sql.includes('"access_catalog_field_paths"') && !params.includes(current.accessDeclaration.key)) {
+        return Effect.succeed([{ newest: compositionRevision, recordedPaths: 0, releases: 1 }]);
+      }
       if (params.includes(current.accessDeclaration.key)) {
         // The query may bind the key more than once, but it must ask for no other operation.
         expect([...new Set(params)]).toEqual([current.accessDeclaration.key]);

@@ -1,15 +1,14 @@
 import { SessionSubjectVerifier } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
-import type { AuthenticationAdmissionRequest } from '@app/core-runtime/auth/external-identity-admission';
+import type { ExternalSubjectAdmissionMatch } from '@app/core-runtime/auth/external-identity-admission';
 import {
   AuthenticationNamespaceRegistry,
   TrustedAdmissionObservation,
   TrustedExternalSubjectAdmissionService,
 } from '@app/core-runtime/auth/external-identity-admission';
 import {
-  AuthenticationAdmissionObservationSchema,
   AuthenticationNamespaceIdSchema,
-  AuthBindingIdSchema,
+  ExternalSubjectAdmissionObservationSchema,
   PrincipalIdSchema,
   ProviderSubjectIdSchema,
   TenantIdSchema,
@@ -126,7 +125,6 @@ const namespaceId = decode(AuthenticationNamespaceIdSchema, PROVIDER_NAMESPACE);
 const workloadNamespaceId = decode(AuthenticationNamespaceIdSchema, 'ontos.staff.gateway-api-key.v1');
 const tenantId = decode(TenantIdSchema, '10000000-0000-4000-8000-000000000001');
 const workloadPrincipalId = decode(PrincipalIdSchema, '10000000-0000-4000-8000-000000000002');
-const authBindingId = decode(AuthBindingIdSchema, '10000000-0000-4000-8000-000000000003');
 const boundPrincipalId = decode(PrincipalIdSchema, '10000000-0000-4000-8000-000000000004');
 const attesterPrincipalId = decode(PrincipalIdSchema, '10000000-0000-4000-8000-000000000005');
 const providerSubjectId = 'portal-user-01';
@@ -206,11 +204,6 @@ const rawSessionCredential = 'example-portal.session_token=shell-relayed-credent
 
 const makeContext = (overrides: Partial<ExternalIdentityHttpWorkloadContextValue> = {}) => ({
   authenticationRef: sessionRef,
-  binding: {
-    authBindingId,
-    bindingRevision: 7,
-    principalId: boundPrincipalId,
-  },
   compositionRevision,
   operation: 'gateway-context' as const,
   principal: workloadPrincipal,
@@ -441,7 +434,7 @@ it.effect('refuses a provider workload assertion when its captured composition r
   }),
 );
 
-it.effect('projects an ALLOWED provider response into a binding revision bound to the request context', () =>
+it.effect('projects an ALLOWED provider response into the exact admitted subject, without any binding', () =>
   Effect.gen(function* providerObservation() {
     const calls: ExternalIdentityVerificationRequest[] = [];
     const client: ExternalIdentityVerificationClientService = {
@@ -456,25 +449,19 @@ it.effect('projects an ALLOWED provider response into a binding revision bound t
       ),
     );
     const service = Context.get(context, TrustedAdmissionObservation);
-    const request: AuthenticationAdmissionRequest = {
+    const request: ExternalSubjectAdmissionMatch = {
       audience: providerEndpointAudience,
-      authBindingId,
       authContextRef: sessionRef,
       authenticationNamespaceId: namespaceId,
       nonce: '20000000-0000-4000-8000-000000000002',
       operationRef: 'provider-operation-02',
-      principalId: boundPrincipalId,
+      providerSubjectId: decode(ProviderSubjectIdSchema, providerSubjectId),
       subjectType: 'user',
       tenantId,
     };
-    const observation = yield* service.observeAuthentication(request).pipe(
+    const observation = yield* service.observeExternalSubject(request).pipe(
       Effect.provideService(ExternalIdentityHttpWorkloadContext, {
         authenticationRef: sessionRef,
-        binding: {
-          authBindingId,
-          bindingRevision: 7,
-          principalId: boundPrincipalId,
-        },
         compositionRevision,
         operation: 'resolve',
         principal: workloadPrincipal,
@@ -491,13 +478,12 @@ it.effect('projects an ALLOWED provider response into a binding revision bound t
       tenantId,
     });
     expect(observation).toMatchObject({
-      authBindingId,
       authenticationNamespaceId: namespaceId,
-      bindingRevision: 7,
-      principalId: boundPrincipalId,
+      providerSubjectId,
+      subjectType: 'user',
       tenantId,
     });
-    expect(Schema.is(AuthenticationAdmissionObservationSchema)(observation)).toBe(true);
+    expect(Schema.is(ExternalSubjectAdmissionObservationSchema)(observation)).toBe(true);
   }),
 );
 
@@ -516,19 +502,18 @@ it.effect('sends the provider receiving audience while preserving a downstream g
       ),
     );
     const service = Context.get(context, TrustedAdmissionObservation);
-    const request: AuthenticationAdmissionRequest = {
+    const request: ExternalSubjectAdmissionMatch = {
       audience: gatewayAudience,
-      authBindingId,
       authContextRef: sessionRef,
       authenticationNamespaceId: namespaceId,
       nonce: '20000000-0000-4000-8000-000000000003',
       operationRef: 'provider-operation-03',
-      principalId: boundPrincipalId,
+      providerSubjectId: decode(ProviderSubjectIdSchema, providerSubjectId),
       subjectType: 'user',
       tenantId,
     };
     const observation = yield* service
-      .observeAuthentication(request)
+      .observeExternalSubject(request)
       .pipe(Effect.provideService(ExternalIdentityHttpWorkloadContext, makeContext()));
 
     expect(calls[0]).toMatchObject({
@@ -538,20 +523,19 @@ it.effect('sends the provider receiving audience while preserving a downstream g
       sessionRef,
       tenantId,
     });
-    expect(observation).toMatchObject({ audience: gatewayAudience, bindingRevision: 7 });
+    expect(observation).toMatchObject({ audience: gatewayAudience, providerSubjectId });
     expect(Redacted.value(calls[0]?.sessionCredential ?? Redacted.make(''))).toBe(rawSessionCredential);
     expect(inspect(observation, { depth: 8 })).not.toContain('shell-relayed-credential');
   }),
 );
 
-const gatewayAdmissionRequest: AuthenticationAdmissionRequest = {
+const gatewayAdmissionRequest: ExternalSubjectAdmissionMatch = {
   audience: gatewayAudience,
-  authBindingId,
   authContextRef: sessionRef,
   authenticationNamespaceId: namespaceId,
   nonce: '20000000-0000-4000-8000-000000000005',
   operationRef: 'provider-operation-05',
-  principalId: boundPrincipalId,
+  providerSubjectId: decode(ProviderSubjectIdSchema, providerSubjectId),
   subjectType: 'user',
   tenantId,
 };
@@ -573,7 +557,7 @@ const observeGatewayContext = Effect.fn(function* observeGatewayContext(
     ),
   );
   return yield* Context.get(built, TrustedAdmissionObservation)
-    .observeAuthentication(gatewayAdmissionRequest)
+    .observeExternalSubject(gatewayAdmissionRequest)
     .pipe(Effect.provideService(ExternalIdentityHttpWorkloadContext, context), Effect.flip);
 });
 
@@ -584,6 +568,26 @@ it.effect('refuses a gateway context without a session credential before calling
     const failure = yield* observeGatewayContext(makeAllowedResult, referenceOnly, calls);
 
     expect(failure.code).toBe('identity_forbidden');
+    expect(calls).toEqual([]);
+  }),
+);
+
+it.effect('refuses a binding named before the provider answered for the subject', () =>
+  Effect.gen(function* prematureBinding() {
+    const calls: ExternalIdentityVerificationRequest[] = [];
+    const failure = yield* observeGatewayContext(
+      makeAllowedResult,
+      makeContext({
+        binding: {
+          authBindingId: '10000000-0000-4000-8000-000000000003',
+          bindingRevision: 7,
+          principalId: boundPrincipalId,
+        },
+      }),
+      calls,
+    );
+
+    expect(failure.code).toBe('identity_invalid');
     expect(calls).toEqual([]);
   }),
 );

@@ -39,6 +39,11 @@ export interface WorkloadBindingQuery {
 export interface WorkloadAuthority {
   /** Every company an active registration of an active binding names right now, each an active company of this tenant. */
   readonly activeCompanyIds: ReadonlySet<LegalEntityId>;
+  /**
+   * The registered companies this read also proved to be the tenant's own, by the access scope the company ownership
+   * rule asks for (O66, O88). The gate asks that rule on its own for every company not named here.
+   */
+  readonly ownedCompanyIds?: ReadonlySet<LegalEntityId>;
   /** The workload keys of this actor's active bindings. */
   readonly workloadKeys: ReadonlySet<string>;
 }
