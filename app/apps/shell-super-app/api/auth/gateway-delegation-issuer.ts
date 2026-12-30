@@ -489,6 +489,7 @@ const issueForSubject = Effect.fn('GatewayDelegation.issueForSubject')(function*
     audience: payload.audience,
     compositionRevision: payload.compositionRevision,
     principal,
+    repeatableRead: payload.repeatableRead,
     sourceValidity: subject.sourceValidity,
   });
 });

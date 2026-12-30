@@ -2,12 +2,14 @@ import { organizationProcessingReadPrincipal } from '../support/organization-pro
 import { organizationGovernanceReadPrincipal } from '../support/organization-governance-read-principal.ts';
 import { privacyDispatchPrincipal } from '../support/privacy-dispatch-principal.ts';
 import { registeredGatewayRecoveryPrincipal } from '../support/registered-gateway-recovery.ts';
-import { Effect, Exit, Redacted, Schema } from 'effect';
+import { Effect, Exit, Redacted, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
+import { validatePrincipal } from '../../src/actions/runtime.ts';
 import {
   decodeTrustedPrincipalContext,
+  isRepeatableReadPrincipalContext,
   isTrustedSupportRecoveryPrincipalContext,
   freezeRegisteredGatewayWorkload,
   isTrustedSystemPrincipalContext,
@@ -23,6 +25,7 @@ import {
   RegisteredGatewayWorkloadSchema,
   RegisteredGatewayPrivacyDispatchSchema,
   readVerifiedGatewayScopeAssertion,
+  trustRepeatableReadPrincipalContext,
   trustResolvedSystemPrincipalContext,
   trustSupportRecoveryPrincipalContext,
   trustVerifiedGatewayPrincipalContext,
@@ -47,6 +50,25 @@ const transplantProvenance = (source: TrustedPrincipalContext, target: TrustedPr
   expect(descriptor).toBeDefined();
   return Object.defineProperty({ ...target }, property, descriptor ?? {});
 };
+
+it.effect('never executes an Action for a repeatable read, however its context is carried on', () =>
+  Effect.gen(function* repeatableReadAction() {
+    const delegated = trustVerifiedGatewayPrincipalContext(context, compositionRevision, undefined, {
+      appId: 'pricing',
+      buildMarker: 'pricing@1',
+      principalId: '10000000-0000-4000-8000-000000000002',
+    });
+    const repeatable = trustRepeatableReadPrincipalContext(delegated);
+    expect(Result.isSuccess(yield* Effect.result(validatePrincipal(delegated)))).toBe(true);
+    for (const principal of [repeatable, preserveSystemPrincipalContextTrust(repeatable, { ...context })]) {
+      expect(isRepeatableReadPrincipalContext(principal)).toBe(true);
+      expect(Result.isFailure(yield* Effect.result(validatePrincipal(principal)))).toBe(true);
+    }
+    expect(() =>
+      trustRepeatableReadPrincipalContext(trustVerifiedGatewayPrincipalContext(context, compositionRevision)),
+    ).toThrow();
+  }),
+);
 
 it('carries a sealed invitation handoff only for the current claim of a company-scoped worker (#2380)', () => {
   const base = readVerifiedGatewayWorkload(organizationProcessingReadPrincipal('c'.repeat(64), false));

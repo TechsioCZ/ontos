@@ -18,6 +18,7 @@ import {
   readVerifiedGatewayRecovery,
   isTrustedSupportRecoveryPrincipalContext,
   readVerifiedGatewayCompositionRevision,
+  isRepeatableReadPrincipalContext,
   readVerifiedStorefrontSearchRead,
 } from '../auth/system-principal-context-provenance.ts';
 import type { VerifiedStorefrontSearchRead } from '../auth/system-principal-context-provenance.ts';
@@ -1685,6 +1686,12 @@ const readRuntimeFromDependencies = <
           )
         : Effect.void;
     yield* refuseStorefrontSearchReadElsewhere();
+    if (isRepeatableReadPrincipalContext(principal) && descriptor.entrypoint.access !== 'read') {
+      return yield* new ReadPermissionDenied({
+        code: 'read_permission_denied',
+        reason: 'A repeatable read assertion admits only a plain read',
+      });
+    }
     const usesAccessGate = descriptor.entrypoint.authorization.kind === 'protected';
     /**
      * The registered, decoded carriers of this read: definition time already decoded, validated and

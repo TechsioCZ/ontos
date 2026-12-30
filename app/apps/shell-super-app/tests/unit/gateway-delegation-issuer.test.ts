@@ -6,7 +6,7 @@ import type {
   GatewayRefusalReason,
   GatewayTrustedPrincipalContextSchema,
 } from '@app/shared-contracts';
-import { GatewayDelegatedContextRequestSchema } from '@app/shared-contracts';
+import { GatewayDelegatedContextRequestSchema, REPEATABLE_READ_SECONDS } from '@app/shared-contracts';
 import {
   LegalEntityContext,
   OperationContextDenied,
@@ -744,6 +744,31 @@ it.effect(
       // The calling module reaches the approved owner release at its own backend, not through the Shell's relay.
       expect(exit.value.apiBaseUrl).toBe('https://party-registry.example.test/party-registry-api');
     }),
+);
+
+it.effect('signs a repeatable read window only for a module that asked for one, and claims its exchange as usual', () =>
+  Effect.gen(function* repeatableReadDelegation() {
+    for (const [target, until] of [
+      [{ repeatableRead: true }, delegationUnitNow + REPEATABLE_READ_SECONDS],
+      [{}, undefined],
+    ] as const) {
+      const result = yield* delegationCase({ target });
+      const exit = result.result;
+      expect(Exit.isSuccess(exit)).toBe(true);
+      if (Exit.isSuccess(exit)) {
+        const { payload } = yield* Effect.promise(() =>
+          jwtVerify(exit.value.token, result.publicKey, {
+            audience: 'party-registry',
+            currentDate: DateTime.toDateUtc(DateTime.makeUnsafe(delegationUnitNow * 1000)),
+            issuer,
+          }),
+        );
+        expect(payload['repeatableReadUntil']).toBe(until);
+        expect(payload.exp).toBe(delegationUnitNow + 280);
+      }
+      expect(result.ledgerClaims).toBe(1);
+    }
+  }),
 );
 
 it.effect('ignores the act of an incoming version 3 assertion and names the calling module as the actor', () =>

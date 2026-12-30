@@ -127,13 +127,8 @@ const ESTABLISH_GATEWAY_SCOPE_SQL =
   "select established_tenant_id::text as tenant_id, coalesce(established_legal_entity_id::text, '') as legal_entity_id from trust.establish_gateway_scope($1)";
 const READ_GATEWAY_SCOPE_SQL =
   "select current_user::text as role, coalesce(trust.current_tenant_id()::text, '') as tenant_id, coalesce(trust.current_legal_entity_id()::text, '') as legal_entity_id";
-const INSTALL_TEST_SCOPE_SQL =
-  "select set_config('ontos.tenant_id', $1, true), set_config('ontos.legal_entity_id', $2, true)";
 const INSTALL_AND_READ_TEST_SCOPE_SQL =
   "select current_user::text as role, set_config('ontos.tenant_id', $1, true) as tenant_id, set_config('ontos.legal_entity_id', $2, true) as legal_entity_id";
-const READ_TEST_SCOPE_SQL =
-  "select current_user::text as role, current_setting('ontos.tenant_id', true) as tenant_id, current_setting('ontos.legal_entity_id', true) as legal_entity_id";
-/** The trusted statement time the governed opener's scope read-back also observes (`installGovernedOperationalScope`). */
 /**
  * The publication fence of a governed transaction, matched by exact text: the READ COMMITTED-guarded shared lock and
  * the active authority read after it (fence columns only, or with the subscriptions a match consumes).
@@ -163,16 +158,17 @@ const compositionFenceRows = (statement: string, revision: string): readonly obj
         },
       ];
 
+/** The trusted statement time the governed opener's scope read-back also observes (`installGovernedOperationalScope`). */
 const OBSERVED_OPERATION_TIME = ', statement_timestamp() as operation_at';
+const GOVERNED_INSTALL_AND_READ_TEST_SCOPE_SQL = `${INSTALL_AND_READ_TEST_SCOPE_SQL}${OBSERVED_OPERATION_TIME}`;
 const OBSERVED_SCOPE_READ_BACKS: ReadonlySet<string> = new Set([
-  `${READ_TEST_SCOPE_SQL}${OBSERVED_OPERATION_TIME}`,
+  GOVERNED_INSTALL_AND_READ_TEST_SCOPE_SQL,
   `${READ_GATEWAY_SCOPE_SQL}${OBSERVED_OPERATION_TIME}`,
 ]);
 /** The scope statements a connection answers from its own installed scope, each matched by its exact text. */
 const SESSION_SCOPE_STATEMENTS: ReadonlySet<string> = new Set([
   INSTALL_AND_READ_TEST_SCOPE_SQL,
-  INSTALL_TEST_SCOPE_SQL,
-  READ_TEST_SCOPE_SQL,
+  GOVERNED_INSTALL_AND_READ_TEST_SCOPE_SQL,
 ]);
 /** Every scope statement the harness answers from the connection's installed scope. */
 const SCOPE_STATEMENTS: ReadonlySet<string> = new Set([
@@ -183,7 +179,7 @@ const SCOPE_STATEMENTS: ReadonlySet<string> = new Set([
 
 /**
  * One scope statement on the test connection: installing records the scope from its parameters, and the one-statement
- * install and every read-back answer the connected role with it. The plain install answers no row.
+ * install and every read-back answer the connected role with it.
  */
 const scopeStatementRows = Effect.fn('ActionTestHarness.scopeStatementRows')(function* scopeStatementRows<Values>(
   scope: ActionTestConnectionScope,
@@ -191,13 +187,10 @@ const scopeStatementRows = Effect.fn('ActionTestHarness.scopeStatementRows')(fun
   transactionTime: () => Date,
   values?: Values,
 ) {
-  if (statement === INSTALL_AND_READ_TEST_SCOPE_SQL || statement === INSTALL_TEST_SCOPE_SQL) {
+  if (SESSION_SCOPE_STATEMENTS.has(statement)) {
     const [tenantId, legalEntityId] = yield* Schema.decodeUnknownEffect(scopeValuesSchema)(values);
     scope.tenantId = tenantId;
     scope.legalEntityId = legalEntityId;
-  }
-  if (statement === INSTALL_TEST_SCOPE_SQL) {
-    return { rows: [] };
   }
   const row = { legal_entity_id: scope.legalEntityId, role: scope.role, tenant_id: scope.tenantId };
   return { rows: [OBSERVED_SCOPE_READ_BACKS.has(statement) ? { ...row, operation_at: transactionTime() } : row] };

@@ -1578,8 +1578,8 @@ export const makeAccessDecisionService = (
 
   /**
    * The companies a workload may select (D6, O73): a workload holds no v2 tuple and selects no company by kind, so it
-   * selects only the companies registered for its active bindings, intersected with the tenant's own companies, and
-   * none while it holds no active binding. The rule is the same standalone and as the subject of a module call, so the
+   * selects only the companies registered for its active bindings, which the registry reads as active companies of this
+   * tenant, and none while it holds no active binding. The rule is the same standalone and as the subject of a module call, so the
    * company list the Shell resolves while issuing a module call never offers a company the decision would refuse.
    */
   const selectableWorkloadCompanies = Effect.fn('AccessDecisionGate.selectableWorkloadCompanies')(
@@ -1590,16 +1590,7 @@ export const makeAccessDecisionService = (
       if (Option.isNone(authority)) {
         return yield* accessDecisionUnavailable('The workload registry could not be read');
       }
-      if (authority.value.workloadKeys.size === 0 || authority.value.activeCompanyIds.size === 0) {
-        return [];
-      }
-      const companies = yield* Effect.option(ports.legalEntities.listCandidateIds(scope));
-      if (Option.isNone(companies)) {
-        return yield* accessDecisionUnavailable('The companies of this tenant could not be read');
-      }
-      return companies.value.legalEntityIds.filter((legalEntityId) =>
-        authority.value.activeCompanyIds.has(legalEntityId),
-      );
+      return authority.value.workloadKeys.size === 0 ? [] : [...authority.value.activeCompanyIds];
     },
   );
 

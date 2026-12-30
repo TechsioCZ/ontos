@@ -103,6 +103,17 @@ export const STOREFRONT_SEARCH_READ_AUDIENCE = 'commerce-search' as const;
 export const STOREFRONT_SEARCH_READ_TTL_SECONDS = 5 as const;
 
 /**
+ * How long a receiver accepts one repeatable read assertion again without redeeming it, from its issuance. A calling
+ * module asks for one (`repeatableRead`) when it reads another module for the requester it already serves: every read
+ * of that request then presents the same assertion instead of asking Shell to prove the same two parties again. The
+ * receiver still decides the permission of every read; Core refuses the assertion for every Action. After this window
+ * it is an ordinary assertion, redeemed once.
+ */
+export const REPEATABLE_READ_SECONDS = 10 as const;
+/** How long the calling module itself presents one again; the rest of the window covers a slow delivery. */
+export const REPEATABLE_READ_REUSE_SECONDS = 5 as const;
+
+/**
  * The one owner operation a customer assertion may be restricted to (ADR-0034 amendment of 8 December 2026): a signed-in
  * Commerce portal customer accepting a Counterparty access invitation, who may hold no portal role in the inviting
  * company yet. Shell issues such an assertion without asking whether the customer may select the company, and only for
@@ -281,6 +292,8 @@ const delegatedClaims = Schema.Struct({
   membershipAdmission: Schema.optionalKey(RegisteredGatewayRouteScopeSchema),
   /** A storefront search read assertion (`STOREFRONT_SEARCH_READ_USE`); only Shell's delegation of one sets it. */
   readUse: Schema.optionalKey(Schema.Literal(STOREFRONT_SEARCH_READ_USE)),
+  /** Until when a receiver accepts this read assertion again (`REPEATABLE_READ_SECONDS`); only Shell sets it. */
+  repeatableReadUntil: Schema.optionalKey(epochSeconds),
   sub: uuid,
   targetBuildMarker,
   ver: Schema.Literal(DELEGATED_GATEWAY_ASSERTION_VERSION),
@@ -304,6 +317,14 @@ const membershipAdmissionHolds = (claims: typeof delegatedClaims.Type): boolean 
     claims.membershipAdmission.operations[0]?.entrypointKey === 'privacy.core.admit-source-processing-subjects' &&
     claims.membershipAdmission.operations[0].schemaVersion === '1');
 
+/** A repeatable read stays inside the assertion's own life and never carries another special use. */
+const repeatableReadHolds = (claims: typeof delegatedClaims.Type): boolean =>
+  claims.repeatableReadUntil === undefined ||
+  (claims.repeatableReadUntil > claims.iat &&
+    claims.repeatableReadUntil <= claims.exp &&
+    claims.readUse === undefined &&
+    claims.membershipAdmission === undefined);
+
 /** Version 3 names the subject in `sub`/`principal` and the calling module in `act`. */
 export const GatewayContextV3ClaimsSchema = delegatedClaims.check(
   Schema.makeFilter((claims) => [
@@ -325,6 +346,9 @@ export const GatewayContextV3ClaimsSchema = delegatedClaims.check(
             path: ['readUse'],
           },
         ]),
+    ...(repeatableReadHolds(claims)
+      ? []
+      : [{ issue: 'A repeatable read ends within its own plain assertion', path: ['repeatableReadUntil'] }]),
     ...(claims.sub === claims.principal.principalId ? [] : [{ issue: SUBJECT_IS_PRINCIPAL_ISSUE, path: ['sub'] }]),
     ...(claims.principal.authenticationNamespaceId === undefined
       ? [{ issue: 'version 3 requires an explicit authentication namespace', path: ['principal'] }]
@@ -984,8 +1008,16 @@ export const GatewayDelegatedContextRequestSchema = Schema.Struct({
    * none; `tenant` carries no Legal Entity.
    */
   legalEntityScope: Schema.Literals(['subject', 'tenant']),
+  /** The calling module will only read with the context, so it may present it again (`REPEATABLE_READ_SECONDS`). */
+  repeatableRead: Schema.optionalKey(Schema.Literal(true)),
   subject: GatewayDelegatedSubjectSchema,
-});
+}).check(
+  Schema.makeFilter((request) =>
+    request.repeatableRead === undefined || Schema.is(GatewayAssertionSubjectSchema)(request.subject)
+      ? undefined
+      : 'Only a read for the requester being served is repeatable',
+  ),
+);
 export type GatewayDelegatedContextRequest = typeof GatewayDelegatedContextRequestSchema.Encoded;
 
 const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);

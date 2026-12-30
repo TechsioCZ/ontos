@@ -467,13 +467,13 @@ const noHop = { causalDepth: 0, mints: 0, ownerCallTargets: [], redemptions: 0 }
 
 /*
  * The measured statements of each part: the module states are one statement; the staff page is
- * one REPEATABLE READ snapshot, its mode in its BEGIN, of seven statements (the enrolled scope install in two,
+ * one REPEATABLE READ snapshot, its mode in its BEGIN, of six statements (the enrolled scope install in one,
  * the corpus scope, the units, the typo lookup, caller-visible frequencies, the page; full hits add a details statement); the
  * evidence settlement is one fenced transaction of six (transaction mode, the fence, the post-lock
  * authority, the scope install and its read-back with the trusted time, one insert of every row).
  */
 const MODULE_STATE_STATEMENTS = 1;
-const STAFF_PAGE_STATEMENTS = 8;
+const STAFF_PAGE_STATEMENTS = 7;
 const REFERENCE_PAGE_STATEMENTS = STAFF_PAGE_STATEMENTS - 1;
 const EVIDENCE_STATEMENTS = 6;
 /** A governed callee transaction: transaction mode, fence, authority, gateway install, read-back, one body statement. */

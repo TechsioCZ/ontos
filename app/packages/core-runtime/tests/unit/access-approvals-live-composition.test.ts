@@ -455,16 +455,15 @@ const tripwired = (what: string): AccessTransactions => ({
 /** A statement the seam is never expected to send through the transaction it was handed. */
 const unexpectedStatement = (what: string) => () => Effect.die(new Error(`the seam ran a ${what} of its own`));
 
-const roleProbeSql = 'select current_user::text as role';
 const installAndReadScopeSql =
   "select current_user::text as role, set_config('ontos.tenant_id', $1, true) as tenant_id, set_config('ontos.legal_entity_id', $2, true) as legal_entity_id";
-/** One transaction's scope statements: the connected role chooses the authority, then one install-and-read. */
-const scopeStatements = [roleProbeSql, installAndReadScopeSql];
+/** One transaction's scope statement: it installs the settings and answers the connected role with them. */
+const scopeStatements = [installAndReadScopeSql];
 
 /**
  * A transaction that answers the operational scope installation and nothing else: the row it returns is
  * the scope the request installed, which is the only statement an access source issues before its body
- * (`installOperationalScope`: the connected role is probed, then one statement installs the session settings and reads
+ * (`installOperationalScope`: one statement installs the session settings and reads
  * back the connected role).
  */
 const seamTransaction = (scope: OperationalScope, statements: string[]): CoreTransaction =>
@@ -473,9 +472,6 @@ const seamTransaction = (scope: OperationalScope, statements: string[]): CoreTra
     execute: (statement: SQL) => {
       const query = new PgDialect().sqlToQuery(statement);
       statements.push(query.sql);
-      if (query.sql === roleProbeSql) {
-        return Effect.succeed([{ role: 'ontos_runtime' }]);
-      }
       if (query.sql !== installAndReadScopeSql) {
         return Effect.die(new Error(`the seam ran an unexpected statement: ${query.sql}`));
       }

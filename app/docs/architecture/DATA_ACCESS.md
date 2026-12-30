@@ -11,7 +11,7 @@ identity. The scope contains only revalidated tenant, principal, optional auth b
 legal entity, optional gateway-verified Storefront identity, authentication metadata, correlation
 ID, and optional trace ID; it is never persisted as generic JSON or exposed through browser-safe
 contracts. Storefront scope requires a selected legal entity and may be used only when it survives
-audience-bound assertion verification and single-use redemption; a business payload can name an
+audience-bound assertion verification and redemption (single-use, except a repeatable read within its window); a business payload can name an
 authorization target but can never promote that target into trusted Storefront scope.
 
 Every descriptor declares both dimensions explicitly:

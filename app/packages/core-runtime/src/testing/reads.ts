@@ -93,33 +93,30 @@ const scopeValuesSchema = Schema.Tuple([Schema.String, Schema.String]);
 
 const SESSION_INSTALL_AND_READ_SCOPE_SQL =
   "select current_user::text as role, set_config('ontos.tenant_id', $1, true) as tenant_id, set_config('ontos.legal_entity_id', $2, true) as legal_entity_id";
-const SESSION_INSTALL_SCOPE_SQL =
-  "select set_config('ontos.tenant_id', $1, true), set_config('ontos.legal_entity_id', $2, true)";
-const SESSION_READ_SCOPE_SQL =
-  "select current_user::text as role, current_setting('ontos.tenant_id', true) as tenant_id, current_setting('ontos.legal_entity_id', true) as legal_entity_id";
+/** The governed opener's install also observes the trusted time after the fence wait. */
+const GOVERNED_INSTALL_AND_READ_SCOPE_SQL = `${SESSION_INSTALL_AND_READ_SCOPE_SQL}, statement_timestamp() as operation_at`;
 
 /**
- * A session-setting role's scope statements, each matched by its exact text: installing records the scope from its
- * parameters, and the one-statement install and the read-back answer the connected role with it. None for any other
- * statement.
+ * A session-setting role's scope statements, each matched by its exact text: one records the scope from its parameters
+ * and answers the connected role with it. None for any other statement.
  */
 const sessionScopeRows = Effect.fn('ReadTestHarness.sessionScopeRows')(function* sessionScopeRows(
   text: string,
   params: readonly unknown[],
   scope: { legalEntityId: string; tenantId: string },
   role: string,
+  operationTime: Date,
 ) {
-  if (text === SESSION_INSTALL_AND_READ_SCOPE_SQL || text === SESSION_INSTALL_SCOPE_SQL) {
-    const [tenantId, legalEntityId] = yield* Schema.decodeUnknownEffect(scopeValuesSchema)(params).pipe(Effect.orDie);
-    scope.tenantId = tenantId;
-    scope.legalEntityId = legalEntityId;
+  if (text !== SESSION_INSTALL_AND_READ_SCOPE_SQL && text !== GOVERNED_INSTALL_AND_READ_SCOPE_SQL) {
+    return Option.none<readonly object[]>();
   }
-  if (text === SESSION_INSTALL_SCOPE_SQL) {
-    return Option.some<readonly object[]>([]);
-  }
-  return text === SESSION_INSTALL_AND_READ_SCOPE_SQL || text === SESSION_READ_SCOPE_SQL
-    ? Option.some<readonly object[]>([{ legal_entity_id: scope.legalEntityId, role, tenant_id: scope.tenantId }])
-    : Option.none<readonly object[]>();
+  const [tenantId, legalEntityId] = yield* Schema.decodeUnknownEffect(scopeValuesSchema)(params).pipe(Effect.orDie);
+  scope.tenantId = tenantId;
+  scope.legalEntityId = legalEntityId;
+  const installed = { legal_entity_id: legalEntityId, role, tenant_id: tenantId };
+  return Option.some<readonly object[]>([
+    text === GOVERNED_INSTALL_AND_READ_SCOPE_SQL ? { ...installed, operation_at: operationTime } : installed,
+  ]);
 });
 const readCommittedIsolation = 'read committed';
 const fencedScopeValuesSchema = Schema.Tuple([Schema.String, Schema.String, Schema.Literal(readCommittedIsolation)]);
@@ -165,21 +162,16 @@ const GOVERNED_FENCE_SQL =
   "select current_setting('transaction_isolation') as isolation, current_user::text as role from pg_advisory_xact_lock_shared(hashtextextended('ontos.application-composition-authority', 0)) as composition_fence";
 const GOVERNED_AUTHORITY_SQL =
   'select "core"."application_composition_authority"."phase" as phase, "core"."application_composition_authority"."revision" as revision, "core"."application_composition_authority"."valid_until" > clock_timestamp() as unexpired from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = \'active\'';
-const GOVERNED_READ_BACK_SQL =
-  "select current_user::text as role, current_setting('ontos.tenant_id', true) as tenant_id, current_setting('ontos.legal_entity_id', true) as legal_entity_id, statement_timestamp() as operation_at";
 
 /**
  * The governed opener's own statements, each matched by its exact text: the connected role, the fence (isolation and
- * connected role), the post-lock authority read, and the scope read-back with the trusted time after the fence wait.
+ * connected role) and the post-lock authority read. Its scope statement is one of `sessionScopeRows`.
  */
 const governedOpenerRows = (
   text: string,
   state: {
     readonly compositionRevision: string | undefined;
-    readonly legalEntityId: string;
-    readonly operationTime: Date;
     readonly role: string;
-    readonly tenantId: string;
   },
 ): Option.Option<readonly object[]> => {
   // The opener of an execution without a fence reads only the connected role.
@@ -189,18 +181,8 @@ const governedOpenerRows = (
   if (text === GOVERNED_FENCE_SQL) {
     return Option.some([{ isolation: readCommittedIsolation, role: state.role }]);
   }
-  if (text === GOVERNED_AUTHORITY_SQL) {
-    return Option.some([{ phase: 'active', revision: state.compositionRevision, unexpired: true }]);
-  }
-  return text === GOVERNED_READ_BACK_SQL
-    ? Option.some([
-        {
-          legal_entity_id: state.legalEntityId,
-          operation_at: state.operationTime,
-          role: state.role,
-          tenant_id: state.tenantId,
-        },
-      ])
+  return text === GOVERNED_AUTHORITY_SQL
+    ? Option.some([{ phase: 'active', revision: state.compositionRevision, unexpired: true }])
     : Option.none();
 };
 
@@ -267,10 +249,7 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
       }
       const opened = governedOpenerRows(text, {
         compositionRevision: options.compositionRevision,
-        legalEntityId: scope.legalEntityId,
-        operationTime: options.operationTime,
         role: connection.role,
-        tenantId: scope.tenantId,
       });
       if (Option.isSome(opened)) {
         return opened.value;
@@ -290,7 +269,7 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
           },
         ];
       }
-      const sessionScope = yield* sessionScopeRows(text, params, scope, connection.role);
+      const sessionScope = yield* sessionScopeRows(text, params, scope, connection.role, options.operationTime);
       if (Option.isSome(sessionScope)) {
         return sessionScope.value;
       }

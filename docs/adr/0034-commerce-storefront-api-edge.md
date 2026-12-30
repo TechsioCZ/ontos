@@ -226,6 +226,29 @@ Widened the same day by decision OD2 of the #1599 delivery
 with the optional `retail` or `b2b` selection the preview is a signed-in Full Search question, so its
 `Ontos-Customer-Session` is verified exactly as there; without either it stays the Guest question above.
 
+## Amendment, 30 December 2026: a module's repeatable read
+
+**Why.** One Buyer Cart journey asked Shell for 1,799 delegated assertions, for 820 different combinations of
+requester, calling module, receiving module and scope. A module that already held an assertion asked for another one
+for its next read of the same request, and each cost an HTTP exchange, 18 SQL statements and a redemption. The product
+owner asked on that day to remove the repeated proof and simplify the database work; the times below are the
+implementation's choice.
+
+**Decision.** A calling module that only reads another module for the requester it is serving marks the exchange
+`repeatableRead`. Shell decides it exactly as before and signs `repeatableReadUntil`, at most ten seconds ahead
+(`REPEATABLE_READ_SECONDS`) and never past the requester's own assertion.
+
+- The calling module presents the same assertion for at most five seconds, only for the same source assertion, calling
+  module, receiving module, scope and release. Another request or requester never shares it.
+- The receiver accepts it again until `repeatableReadUntil` without redeeming it. Afterwards it is an ordinary
+  assertion, redeemed once.
+- Every read still decides its own permission, module state and owner rule at the receiver. Core refuses the assertion
+  for every Action. Only an `Assertion` subject may ask for one.
+
+**What it gives up.** A calling module's revoked credential, or a requester whose session ended, can go on reading inside
+the request already under way for up to five more seconds. An intercepted assertion can repeat reads, never a write, for
+up to ten seconds instead of being used once.
+
 ## Owner capabilities added by the rework
 
 Amendment accepted by the product owner, 2026-12-09. The Storefront REST rework (branch `feat/storefront-rest-api`,

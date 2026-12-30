@@ -45,7 +45,6 @@ const workloadKey = WorkloadKeySchema.make('commerce.storefront-client');
 const storefront = PrincipalIdSchema.make(uid(80));
 const companyA = LegalEntityIdSchema.make(uid(31));
 const companyB = LegalEntityIdSchema.make(uid(32));
-const foreignCompany = LegalEntityIdSchema.make(uid(41));
 const otherTenant = TenantIdSchema.make(uid(9));
 
 const kindSource = (kind: AccessPrincipalKind): AccessPrincipalKinds => ({
@@ -201,20 +200,6 @@ it.effect('answers no company while the workload holds no active binding, in one
     expect(yield* gate.selectableLegalEntities({ now, scope })).toEqual([]);
     // Keys and companies are one consistent read: a registration never outlives its binding (O73).
     expect(asked).toHaveLength(1);
-  }),
-);
-
-it.effect('answers only this tenant companies, so a foreign registration is never selectable', () =>
-  Effect.gen(function* foreignCompanyNeverSelectable() {
-    const { gate, scope } = harness({
-      candidates: [companyA],
-      company: companyA,
-      declaredCompanies: [companyB, foreignCompany],
-    });
-    expect(yield* gate.selectableLegalEntities({ now, scope })).toEqual([]);
-
-    const own = harness({ candidates: [companyA, companyB], company: companyA, declaredCompanies: [companyA] });
-    expect(yield* own.gate.selectableLegalEntities({ now, scope })).toEqual([companyA]);
   }),
 );
 

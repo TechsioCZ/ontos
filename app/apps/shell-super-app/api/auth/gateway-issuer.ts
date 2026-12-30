@@ -28,6 +28,7 @@ import {
   GatewayContextResponseSchema,
   GatewayTrustedPrincipalContextSchema,
   INVITATION_ACCEPTANCE_GATEWAY_AUDIENCE,
+  REPEATABLE_READ_SECONDS,
   SymmyGatewayRouteScopeSchema,
   organizationGovernanceReadOperationContract,
   privacyDispatchOperationContract,
@@ -154,6 +155,8 @@ export interface IssueGatewayAssertionInput<Principal = GatewayTrustedPrincipalC
   readonly principal: Principal;
   readonly privacyDispatch?: RegisteredGatewayPrivacyDispatch;
   readonly [privacyDispatchIssuance]?: true;
+  /** A module's read for the requester it serves, accepted again within `REPEATABLE_READ_SECONDS`. */
+  readonly repeatableRead?: true | undefined;
   readonly routeScope?: RegisteredGatewayRouteScope;
   readonly [routeScopedIssuance]?: true;
   /** Delegated paths keep the requester's exact signing interval; fresh issuance uses the default window. */
@@ -583,6 +586,18 @@ const decodeStorefrontSearchRead = <Principal>(
   return Effect.succeed(Option.some(STOREFRONT_SEARCH_READ_USE));
 };
 
+/** Only a plain delegated assertion of a requester is repeatable: nothing finite, restricted or workload-bound. */
+const repeatableReadRefused = <Principal>(input: IssueGatewayAssertionInput<Principal>): boolean =>
+  input.repeatableRead === true &&
+  (input.actor === undefined ||
+    input.membershipAdmission !== undefined ||
+    input.operation !== undefined ||
+    input.organizationGovernanceRead !== undefined ||
+    input.privacyDispatch !== undefined ||
+    input.routeScope !== undefined ||
+    input.workload !== undefined ||
+    input[storefrontSearchReadIssuance] === true);
+
 const decodeIssuanceIdentity = Effect.fn('GatewayIssuer.decodeIdentity')(function* decodeIdentity<Principal>(
   input: IssueGatewayAssertionInput<Principal>,
 ) {
@@ -597,7 +612,10 @@ const decodeIssuanceIdentity = Effect.fn('GatewayIssuer.decodeIdentity')(functio
     // Keep the retired audience reserved even if an old composition lists it.
     return yield* storefrontConsumerAudienceForbidden();
   }
-  if ((input.membershipAdmission !== undefined) !== (input[membershipAdmissionIssuance] === true)) {
+  if (
+    repeatableReadRefused(input) ||
+    (input.membershipAdmission !== undefined) !== (input[membershipAdmissionIssuance] === true)
+  ) {
     return yield* unavailable('principal');
   }
   const routeScope = Option.getOrUndefined(yield* decodeRouteScopedIssuance(input, principal));
@@ -759,7 +777,9 @@ const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssue
       readUse !== undefined,
       'readUse',
       readUse,
-      { targetBuildMarker },
+      input.repeatableRead === true
+        ? { repeatableReadUntil: Math.min(now + REPEATABLE_READ_SECONDS, expiresAt), targetBuildMarker }
+        : { targetBuildMarker },
     );
     const signer = new SignJWT(
       withOptionalProperty(

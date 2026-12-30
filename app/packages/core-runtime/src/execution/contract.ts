@@ -156,6 +156,11 @@ export interface OwnerBinding<Services, Requirements> {
     transaction: ScopedTransactionExecutor,
     operationAt: DateTime.Utc,
   ) => Effect.Effect<OwnerAuthorizationDecision>;
+  /**
+   * The same rule for an owner whose rule reads no owner state (`OwnerAuthorizationOverlayService.decideWithoutState`):
+   * the session decides it at its opening without a transaction. Absent when the rule reads owner state.
+   */
+  readonly decideWithoutState?: (() => OwnerAuthorizationDecision) | undefined;
   /** Seals the scoped executor with the kind's admission (a read: `bindScopedWorkloadAdmission`). */
   readonly seal: (
     transaction: ScopedTransactionExecutor,

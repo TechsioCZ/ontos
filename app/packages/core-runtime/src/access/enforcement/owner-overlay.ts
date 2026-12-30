@@ -85,6 +85,9 @@ export interface OwnerAuthorizationInput {
   readonly targets: readonly OwnerAuthorizationTarget[];
 }
 
+/** One owner question before a transaction gave it its time. */
+export type OwnerAuthorizationRequest = Omit<OwnerAuthorizationInput, 'operationAt'>;
+
 /**
  * A decided owner-rule refusal that says why. `reasons` are the owner's stable, non-secret codes
  * (`deny.owner.*`, then `requires.<owner right>` naming the owner-local right the actor lacks). The
@@ -238,6 +241,11 @@ export interface OwnerAuthorizationOverlayService {
     transaction: ScopedTransactionExecutor,
     input: OwnerAuthorizationInput,
   ) => Effect.Effect<OwnerAuthorizationDecision>;
+  /**
+   * Only for a rule that reads no owner state: the same decision `authorize` gives in any transaction, so a read
+   * decides it before its module code without opening a transaction for it.
+   */
+  readonly decideWithoutState?: (question: OwnerAuthorizationRequest) => OwnerAuthorizationDecision;
 }
 
 export class OwnerAuthorizationOverlay extends Context.Service<
@@ -248,6 +256,7 @@ export class OwnerAuthorizationOverlay extends Context.Service<
 /** The explicit default keeps deployments without owner state fail-safe for owner-neutral targets. */
 export const allowOwnerAuthorizationOverlay: OwnerAuthorizationOverlayService = Object.freeze({
   authorize: () => Effect.succeed('allowed' as const),
+  decideWithoutState: () => 'allowed' as const,
 });
 
 /**
@@ -262,7 +271,7 @@ export const allowOwnerAuthorizationOverlay: OwnerAuthorizationOverlayService = 
  * An owner may explicitly declare a target whose authority requires only trusted scope and Current
  * Permission, with no owner-held record. That declaration still cannot bypass scope validation.
  */
-export const failClosedOwnerAuthorizationDecision = (input: OwnerAuthorizationInput): OwnerAuthorizationDecision =>
+export const failClosedOwnerAuthorizationDecision = (input: OwnerAuthorizationRequest): OwnerAuthorizationDecision =>
   input.targets.some((target) =>
     Match.value(target).pipe(
       Match.when(
@@ -284,6 +293,7 @@ export const failClosedOwnerAuthorizationDecision = (input: OwnerAuthorizationIn
 export const failClosedOwnerAuthorizationOverlay: OwnerAuthorizationOverlayService = Object.freeze({
   authorize: (_transaction: ScopedTransactionExecutor, input: OwnerAuthorizationInput) =>
     Effect.succeed(failClosedOwnerAuthorizationDecision(input)),
+  decideWithoutState: failClosedOwnerAuthorizationDecision,
 });
 
 export const OwnerAuthorizationOverlayAllowLive = Layer.succeed(

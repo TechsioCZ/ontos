@@ -393,6 +393,7 @@ describe('Manufacturer Current relation caller identity', () => {
             // Demo: the delegation names the calling app, whose own module credential authenticates it.
             callingAppId: 'catalog',
             legalEntityScope: 'subject',
+            repeatableRead: true,
             requestCorrelation: executionScope.correlationId,
             subject: { _tag: 'Assertion', scope: principal },
           },

@@ -189,7 +189,7 @@ intent generation (`core.access_intent_generations`, advanced by a statement tri
 the writer's own transaction), the revision and state of every access scope fence, the tenant's module states and
 legal entities, and the principal with its auth bindings, as one digest, plus the tenant's next time-bounded access
 edge. The caller's next request is answered from the kept admission: the one Core page, then one governed evidence
-transaction (fence, authority, scope install, read-back with the trusted time, the fence statement, the evidence row)
+transaction (fence, authority, scope install with the trusted time, the fence statement, the evidence row)
 that commits only while the digest is unchanged, every scope fence is Ready and the trusted time is before the memo's
 end (15 minutes or the next edge). Otherwise nothing is released or written, the memo is dropped and the request runs
 the governed read again, so revocation lag is zero. A warm request costs 2 transactions and no access engine call,

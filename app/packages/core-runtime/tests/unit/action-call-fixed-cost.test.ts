@@ -263,12 +263,11 @@ it.layer(NodeCrypto.layer)('The fixed SQL cost of one governed Action call', (su
       expect(Exit.isSuccess(exit)).toBe(true);
       // Before, the invocation's savepoint read the connected role and installed the same scope again: 23 statements in
       // all, 11 of them under the fence, with three scope installs.
-      expect(statements).toHaveLength(21);
+      expect(statements).toHaveLength(19);
       const fenced = transactionOf(statements, 0);
-      expect(fenced).toHaveLength(9);
+      expect(fenced).toHaveLength(8);
       const order = [
         'BEGIN',
-        'select current_user::text as role',
         'set_config',
         'lock_source_execution_fence',
         'SAVEPOINT',
@@ -294,7 +293,7 @@ it.layer(NodeCrypto.layer)('The fixed SQL cost of one governed Action call', (su
       expect(Exit.isSuccess(exit)).toBe(true);
       // The event insert itself takes the Tenant's event order lock in the database. Before, a third statement locked
       // the Tenant row FOR UPDATE ahead of the inserts: 24 statements in all.
-      expect(statements).toHaveLength(23);
+      expect(statements).toHaveLength(21);
       const event = statements.findIndex((statement) => statement.startsWith('insert into "core"."domain_events"'));
       expect(event).toBeGreaterThan(0);
       expect(statements[event + 1]).toMatch(/^insert into "core"\."outbox_messages"/u);

@@ -75,6 +75,7 @@ export const purchasePurposeMarketPortFromEnvironment = Effect.fn('PurchasePurpo
               audience: 'commerce-market-catalog',
               callingAppId: 'commerce-customer-context',
               legalEntityScope: 'subject',
+              repeatableRead: true,
               requestCorrelation: requestContext.requestCorrelation,
               subject: requestContext.subject,
             },

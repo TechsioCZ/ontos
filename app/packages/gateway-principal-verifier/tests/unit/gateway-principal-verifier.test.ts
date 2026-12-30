@@ -4,6 +4,7 @@ import {
   readVerifiedGatewayWorkload,
   readVerifiedGatewayRouteScope,
   readVerifiedGatewayRecovery,
+  isRepeatableReadPrincipalContext,
   readVerifiedStorefrontSearchRead,
   RegisteredGatewayWorkloadSchema,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
@@ -140,6 +141,7 @@ const makeFixture = (
     readonly compositionRevision?: string;
     readonly expiresAt?: number;
     readonly readUse?: string;
+    readonly repeatableReadUntil?: number;
     readonly routeScope?: unknown;
     readonly targetBuildMarker?: string;
     readonly tokenUse?: string;
@@ -161,6 +163,7 @@ const makeFixture = (
         compositionRevision: releaseClaims.compositionRevision ?? snapshot.composition.revision,
         principal: fixturePrincipal,
         readUse: releaseClaims.readUse,
+        repeatableReadUntil: releaseClaims.repeatableReadUntil,
         routeScope: releaseClaims.routeScope,
         targetBuildMarker: releaseClaims.targetBuildMarker ?? GATEWAY_FIXTURE_BUILD_MARKER,
         tokenUse: releaseClaims.tokenUse,
@@ -1713,4 +1716,38 @@ it.effect('accepts a remembered storefront search read within its life only', ()
       expect(Schema.is(ActionPrincipalExpiredErrorSchema)(expired)).toBe(true);
     }),
   ).pipe(withGatewayComposition),
+);
+
+it.effect('accepts a repeatable read again within its window, then redeems it once like any other assertion', () =>
+  Effect.gen(function* verifyRepeatableRead() {
+    const fixture = yield* makeFixture(
+      'party-registry',
+      DELEGATED_GATEWAY_ASSERTION_VERSION,
+      storefrontApplicationPrincipal,
+      { act: calledBy, repeatableReadUntil: 1_700_000_010 },
+    );
+    const verifier = bindGatewayPrincipalVerifier('party-registry', {
+      appId: 'party-registry',
+      buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
+    });
+    const authorization = Redacted.make(`Bearer ${fixture.token}`);
+    const redemptions = makeRedemptionCounter();
+    const at = (seconds: number) =>
+      verifier.verifyAndRedeem(authorization, {
+        currentTimeSeconds: Effect.succeed(seconds),
+        environment: fixture.environment,
+        redemption: { consume: redemptions.consume },
+      });
+
+    const first = yield* at(1_700_000_001);
+    const again = yield* at(1_700_000_009);
+    expect(redemptions.count()).toBe(0);
+    expect(isRepeatableReadPrincipalContext(first)).toBe(true);
+    expect(isRepeatableReadPrincipalContext(again)).toBe(true);
+    expect(isRepeatableReadPrincipalContext({ ...first })).toBe(false);
+
+    // Late delivery is still one ordinary use, and it stays a read.
+    expect(isRepeatableReadPrincipalContext(yield* at(1_700_000_010))).toBe(true);
+    expect(redemptions.count()).toBe(1);
+  }).pipe(withGatewayComposition),
 );

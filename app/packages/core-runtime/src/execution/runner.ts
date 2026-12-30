@@ -405,6 +405,40 @@ function asCallCapability(call: UntypedCall): UntypedCall {
 
 /* Session ---------------------------------------------------------------------------------------- */
 
+/**
+ * Authority before module code: no session exists for an execution its owner rule denies, whatever the rollback of the
+ * check left behind. A rule that reads no owner state needs no transaction to be decided.
+ */
+const decideAtOpening = Effect.fnUntraced(function* decideAtOpening<
+  Services,
+  Calls extends DeclaredCalls,
+  Requirements,
+>(
+  ports: KernelPorts,
+  execution: KernelExecution<Calls>,
+  owner: OwnerBinding<Services, Requirements>,
+): Effect.fn.Return<void, TransactionAborted> {
+  if (owner.decideWithoutState !== undefined) {
+    const decision = owner.decideWithoutState();
+    return yield* decision === 'allowed'
+      ? Effect.void
+      : new TransactionAborted({ reason: decision === 'denied' ? 'owner_denied' : 'owner_unavailable' });
+  }
+  let deniedAtOpen = false;
+  const checkExit = yield* Effect.exit(
+    ports.checkOwner(
+      { execution: transactionExecution(execution), sequence: 0 },
+      observingDenial(owner, () => {
+        deniedAtOpen = true;
+      }),
+    ),
+  );
+  if (Exit.isFailure(checkExit)) {
+    return yield* deniedAtOpen ? checkExit.cause.pipe(ownerDeniedFrom, Effect.fail) : Effect.failCause(checkExit.cause);
+  }
+  return yield* Effect.void;
+});
+
 const openSession = Effect.fn('KernelSessions.open')(function* openSession<
   Services,
   Calls extends DeclaredCalls,
@@ -418,20 +452,7 @@ const openSession = Effect.fn('KernelSessions.open')(function* openSession<
   const captured = yield* Effect.context<Requirements>();
   const sessionScope = yield* Scope.Scope;
   const startedAt = yield* Clock.currentTimeMillis;
-  // Authority before module code: no session exists for an execution its owner rule denies, whatever
-  // the rollback of the check left behind.
-  let deniedAtOpen = false;
-  const checkExit = yield* Effect.exit(
-    ports.checkOwner(
-      { execution: transactionExecution(execution), sequence: 0 },
-      observingDenial(owner, () => {
-        deniedAtOpen = true;
-      }),
-    ),
-  );
-  if (Exit.isFailure(checkExit)) {
-    return yield* deniedAtOpen ? checkExit.cause.pipe(ownerDeniedFrom, Effect.fail) : Effect.failCause(checkExit.cause);
-  }
+  yield* decideAtOpening(ports, execution, owner);
 
   const workScope = yield* Scope.fork(sessionScope, 'parallel');
   const ledger: Ledger = {

@@ -319,6 +319,7 @@ interface RedeemedGatewayProvenance {
   readonly organizationGovernanceRead?: RegisteredGatewayOrganizationGovernanceRead | undefined;
   readonly originalAdmissionCustody?: GatewayOriginalAdmissionCustody | undefined;
   readonly privacyDispatch?: RegisteredGatewayPrivacyDispatch | undefined;
+  readonly repeatableRead?: true;
   readonly routeScope?: RegisteredGatewayRouteScope | undefined;
   readonly scopeAssertion?: GatewayScopeAssertion | undefined;
   readonly storefrontSearchRead?: VerifiedStorefrontSearchRead | undefined;
@@ -755,6 +756,29 @@ export const trustStorefrontSearchReadPrincipalContext = <Context extends Truste
 export const readVerifiedStorefrontSearchRead = <Context>(context: Context): VerifiedStorefrontSearchRead | undefined =>
   readRedeemedGatewayProvenance(context)?.storefrontSearchRead;
 
+/**
+ * Marks a verified gateway context as admitted by a repeatable read assertion (`REPEATABLE_READ_SECONDS` of
+ * `@app/shared-contracts`). Only the gateway verifier calls it. Core admits such a context to reads alone.
+ */
+export const trustRepeatableReadPrincipalContext = <Context extends TrustedPrincipalContext>(
+  context: Context,
+): Context => {
+  const redeemedGateway = readRedeemedGatewayProvenance(context);
+  if (redeemedGateway === undefined || redeemedGateway.actor === undefined) {
+    return failProvenanceInvariant('A repeatable read requires a verified delegated gateway context');
+  }
+  return Object.freeze(
+    attachPrincipalContextProvenance(context, {
+      redeemedGateway: Object.freeze({ ...redeemedGateway, repeatableRead: true }),
+      token: redeemedGatewayProvenance,
+    }),
+  );
+};
+
+/** Whether this exact verified context was admitted by a repeatable read assertion. */
+export const isRepeatableReadPrincipalContext = <Context>(context: Context): boolean =>
+  readRedeemedGatewayProvenance(context)?.repeatableRead === true;
+
 export const isVerifiedGatewayPrincipalContext = <Context>(context: Context): boolean =>
   hasRedeemedGatewayProvenance(context);
 
@@ -820,6 +844,9 @@ export const preserveSystemPrincipalContextTrust = <Source, Context extends Trus
       redeemedGateway.organizationGovernanceRead,
       redeemedGateway.originalAdmissionCustody,
     );
+    if (redeemedGateway.repeatableRead === true) {
+      return trustRepeatableReadPrincipalContext(trusted);
+    }
     return redeemedGateway.storefrontSearchRead === undefined
       ? trusted
       : trustStorefrontSearchReadPrincipalContext(trusted, redeemedGateway.storefrontSearchRead);

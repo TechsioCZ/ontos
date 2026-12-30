@@ -18,6 +18,7 @@ import {
   GatewayTrustedPrincipalContextSchema,
   GatewayUnavailableProblemSchema,
   STOREFRONT_ACCESS_TOKEN_USE,
+  REPEATABLE_READ_SECONDS,
   STOREFRONT_SEARCH_READ_AUDIENCE,
   STOREFRONT_SEARCH_READ_TTL_SECONDS,
   STOREFRONT_SEARCH_READ_USE,
@@ -592,6 +593,20 @@ it.effect('admits a storefront search read only for Commerce Search, one Storefr
       { ...searchRead, principal: { ...storefrontClient, authMethod: 'session' as const } },
       { ...searchRead, principal: withoutStorefront },
       { ...searchRead, readUse: 'storefront_search_write' },
+    ]) {
+      expect(yield* Effect.flip(decodeSupportedGatewayContextClaims(invalid))).toBeDefined();
+    }
+  }),
+);
+
+it.effect('admits a repeatable read only within its own plain delegated assertion', () =>
+  Effect.gen(function* repeatableReadContractTest() {
+    const repeatable = { ...delegatedClaims, repeatableReadUntil: claims.iat + REPEATABLE_READ_SECONDS };
+    expect(yield* decodeSupportedGatewayContextClaims(repeatable)).toEqual(repeatable);
+    for (const invalid of [
+      { ...repeatable, repeatableReadUntil: claims.iat },
+      { ...repeatable, repeatableReadUntil: delegatedClaims.exp + 1 },
+      { ...claims, repeatableReadUntil: claims.iat + REPEATABLE_READ_SECONDS },
     ]) {
       expect(yield* Effect.flip(decodeSupportedGatewayContextClaims(invalid))).toBeDefined();
     }

@@ -22,9 +22,13 @@ import {
 import type { SecureRandom } from 'effect/crypto';
 import type { Cause } from 'effect';
 import {
+  Clock,
   ConfigProvider,
   Context,
+  Deferred,
+  Duration,
   Effect,
+  Exit,
   Layer,
   Match,
   Option,
@@ -40,6 +44,7 @@ import {
   GatewaySourceActionKeySchema,
   GatewayRecoveryIntentFields,
   GatewayPrivacyDispatchOperationSchema,
+  REPEATABLE_READ_REUSE_SECONDS,
   organizationGovernanceReadOperationContract,
   privacyDispatchOperationContract,
 } from './gateway-context.ts';
@@ -280,6 +285,12 @@ export interface GatewayDelegationRequest {
    */
   readonly callingAppId: string;
   readonly legalEntityScope: 'subject' | 'tenant';
+  /**
+   * The caller only reads with the context, for the requester it serves (`Assertion`). Its reads of one request then
+   * share one context for `REPEATABLE_READ_REUSE_SECONDS` instead of asking Shell for each. The receiver still decides
+   * the permission of every read, and refuses the context for an Action. Ignored for any other subject.
+   */
+  readonly repeatableRead?: true;
   readonly requestCorrelation: string;
   readonly subject: GatewayDelegationSubject;
 }
@@ -916,7 +927,100 @@ export const withOwnModuleCredential = Effect.fn('GatewayDelegation.withOwnModul
   },
 );
 
-/** Requests a fresh module-to-module context authenticated by this deployment's own module credential. */
+/** One Shell exchange for one delegated context, exactly as the calling module stated it. */
+const issueFreshContext = Effect.fn('GatewayDelegation.issueFresh')(function* issueFresh(
+  payload: GatewayDelegatedContextRequest,
+  transport: OwnModuleGatewayTransport,
+  repeatableRead: boolean,
+) {
+  const { baseUrl } = transport;
+  const response = yield* issueDelegatedGatewayContext(
+    repeatableRead ? { ...payload, repeatableRead } : payload,
+    transport,
+  );
+  if (response.compositionRevision !== payload.compositionRevision) {
+    return yield* new GatewayDelegationSourceError({ reason: 'Gateway delegation changed the admitted release' });
+  }
+  const authorization: `Bearer ${string}` = `Bearer ${response.token}`;
+  const destination = {
+    apiBaseUrl: new URL(response.apiBaseUrl, baseUrl).toString(),
+    authorization,
+    compositionRevision: response.compositionRevision,
+    expiresAt: response.expiresAt,
+  };
+  let metadata: AcquiredDelegatedGatewayMetadata = {};
+  if (response.machineContext !== undefined) {
+    metadata = { ...metadata, machineContext: response.machineContext };
+  }
+  if (response.recovery !== undefined) {
+    metadata = { ...metadata, recovery: response.recovery };
+  }
+  return { ...destination, ...metadata };
+});
+
+type AcquiredDelegatedGatewayContext = Effect.Success<ReturnType<typeof issueFreshContext>>;
+
+/** How many held contexts one process keeps before it drops the ones past their reuse. */
+const HELD_READ_CONTEXT_SWEEP_SIZE = 1024;
+
+/**
+ * The repeatable read contexts this process holds, by the exact two parties, scope and source assertion they were
+ * issued for. The source assertion belongs to one admitted request, so a context never serves another requester. Reads
+ * that ask while one is being issued wait for it; a refused or failed issuance is never kept.
+ */
+const makeHeldReadContexts = () => {
+  const held = new Map<
+    string,
+    { readonly context: Redacted.Redacted<AcquiredDelegatedGatewayContext>; readonly reuseUntil: number }
+  >();
+  const issuing = new Map<string, Deferred.Deferred<Option.Option<AcquiredDelegatedGatewayContext>>>();
+  const keep = (key: string, context: AcquiredDelegatedGatewayContext, nowMillis: number) => {
+    if (held.size >= HELD_READ_CONTEXT_SWEEP_SIZE) {
+      for (const [candidate, { reuseUntil }] of held) {
+        if (reuseUntil <= nowMillis) {
+          held.delete(candidate);
+        }
+      }
+    }
+    held.set(key, {
+      context: Redacted.make(context),
+      reuseUntil: nowMillis + Duration.toMillis(Duration.seconds(REPEATABLE_READ_REUSE_SECONDS)),
+    });
+  };
+  return Effect.fnUntraced(function* share<Failure, Requirements>(
+    key: string,
+    issue: Effect.Effect<AcquiredDelegatedGatewayContext, Failure, Requirements>,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    const kept = held.get(key);
+    if (kept !== undefined && now < kept.reuseUntil) {
+      return Redacted.value(kept.context);
+    }
+    const pending = issuing.get(key);
+    if (pending !== undefined) {
+      const answered = yield* Deferred.await(pending);
+      return Option.isSome(answered) ? answered.value : yield* issue;
+    }
+    const answer = Deferred.makeUnsafe<Option.Option<AcquiredDelegatedGatewayContext>>();
+    issuing.set(key, answer);
+    return yield* issue.pipe(
+      // The window starts before Shell signed the context, so it always ends before the receiver's.
+      Effect.tap((context) => Effect.sync(() => keep(key, context, now))),
+      Effect.onExit((exit) =>
+        Effect.suspend(() => {
+          issuing.delete(key);
+          return Deferred.succeed(answer, Exit.isSuccess(exit) ? Option.some(exit.value) : Option.none());
+        }),
+      ),
+    );
+  });
+};
+const shareHeldReadContext = makeHeldReadContexts();
+
+/**
+ * A module-to-module context authenticated by this deployment's own module credential: a fresh one, or for a repeatable
+ * read the one this process already holds for the same requester, target and scope.
+ */
 export const acquireDelegatedGatewayContext = Effect.fn('GatewayDelegation.acquire')(
   function* acquire(request: GatewayDelegationRequest, crypto: SecureRandom.SecureRandom['Service']) {
     // Every delegated call reads its caller's own key from the slot the host claimed for that module, whichever
@@ -1073,36 +1177,40 @@ export const acquireDelegatedGatewayContext = Effect.fn('GatewayDelegation.acqui
       ),
       Match.orElse(() => Effect.void),
     );
-    const payload = {
-      audience: request.audience,
-      compositionRevision: source.compositionRevision,
-      exchangeId: yield* crypto.uuidV4(),
-      legalEntityScope: request.legalEntityScope,
-      subject: source.subject,
-    };
-    const response = yield* issueDelegatedGatewayContext(payload, {
-      apiKey: apiKey.value,
-      baseUrl,
-      requestCorrelation: request.requestCorrelation,
+    const { subject } = source;
+    const repeatedSource =
+      request.repeatableRead === true
+        ? Match.value(subject).pipe(
+            Match.tag('Assertion', ({ sourceAssertion }) => Option.some(sourceAssertion)),
+            Match.orElse(() => Option.none<string>()),
+          )
+        : Option.none<string>();
+    const issue = issueFreshContext(
+      {
+        audience: request.audience,
+        compositionRevision: source.compositionRevision,
+        exchangeId: yield* crypto.uuidV4(),
+        legalEntityScope: request.legalEntityScope,
+        subject,
+      },
+      { apiKey: apiKey.value, baseUrl, requestCorrelation: request.requestCorrelation },
+      Option.isSome(repeatedSource),
+    );
+    return yield* Option.match(repeatedSource, {
+      onNone: () => issue,
+      onSome: (sourceAssertion) =>
+        shareHeldReadContext(
+          [
+            request.callingAppId,
+            request.audience,
+            request.legalEntityScope,
+            source.compositionRevision,
+            baseUrl.href,
+            sourceAssertion,
+          ].join('\u0000'),
+          issue,
+        ),
     });
-    if (response.compositionRevision !== source.compositionRevision) {
-      return yield* new GatewayDelegationSourceError({ reason: 'Gateway delegation changed the admitted release' });
-    }
-    const authorization: `Bearer ${string}` = `Bearer ${response.token}`;
-    const destination = {
-      apiBaseUrl: new URL(response.apiBaseUrl, baseUrl).toString(),
-      authorization,
-      compositionRevision: response.compositionRevision,
-      expiresAt: response.expiresAt,
-    };
-    let metadata: AcquiredDelegatedGatewayMetadata = {};
-    if (response.machineContext !== undefined) {
-      metadata = { ...metadata, machineContext: response.machineContext };
-    }
-    if (response.recovery !== undefined) {
-      metadata = { ...metadata, recovery: response.recovery };
-    }
-    return { ...destination, ...metadata };
   },
   (effect, request) =>
     effect.pipe(

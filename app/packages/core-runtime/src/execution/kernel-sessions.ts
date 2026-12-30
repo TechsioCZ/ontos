@@ -9,8 +9,9 @@ import type { KernelExecution, KernelSession, OwnerBinding } from './contract.ts
  *
  * - Captures `Effect.context<Requirements>()` when it opens and provides it to every
  *   `KernelTransactions.open`, so `capabilities.transaction` needs only the body's own requirements.
- * - Authority before module code: decides the owner rule once with `KernelTransactions.checkOwner`
- *   (sequence 0) before returning the session, so a `{ run }` read with no transaction, or one that
+ * - Authority before module code: decides the owner rule once before returning the session, with
+ *   `OwnerBinding.decideWithoutState` when the rule reads no owner state (no transaction opens then) and
+ *   otherwise with `KernelTransactions.checkOwner` (sequence 0), so a `{ run }` read with no transaction, or one that
  *   calls first, never runs module code or a call for an execution its owner rule denies. Its failure
  *   (`owner_denied`, `owner_unavailable`, `composition_changed`, `database_unavailable`) is the failure
  *   of `open`; no session exists then. The check opens like every transaction of the session, through

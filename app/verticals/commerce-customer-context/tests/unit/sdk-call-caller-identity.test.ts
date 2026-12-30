@@ -111,6 +111,7 @@ describe('caller identity of the calls the Payment Terms and Market bootstrap re
               // Demo: the delegation names the calling app, whose own module credential authenticates it.
               callingAppId: 'commerce-customer-context',
               legalEntityScope: 'subject',
+              repeatableRead: true,
               requestCorrelation: executionScope.correlationId,
               subject: { _tag: 'Assertion', scope: principal },
             },

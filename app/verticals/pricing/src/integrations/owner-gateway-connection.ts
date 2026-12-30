@@ -155,6 +155,7 @@ export const acquireOwnerGatewayConnection = (
           audience: input.audience,
           callingAppId: 'pricing',
           legalEntityScope: input.legalEntityScope,
+          repeatableRead: true,
           requestCorrelation: input.requestCorrelation,
           subject,
         },

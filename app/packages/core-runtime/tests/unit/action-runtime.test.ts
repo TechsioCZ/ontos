@@ -495,15 +495,13 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
           },
         ];
   };
-  /** The scope read-back; the governed opener's also carries the trusted operation time. */
-  const scopeReadBack = Effect.fn(function* scopeReadBack(text: string) {
-    if (text.includes('statement_timestamp()')) {
-      operationTimeReadCount += 1;
-      if (options.failOperationTime === true) {
-        return yield* new SqlError({
-          reason: new ConnectionError({ cause: new Error('statement clock unavailable') }),
-        });
-      }
+  /** The governed opener's scope statement, which also carries the trusted operation time. */
+  const scopeReadBack = Effect.fn(function* scopeReadBack() {
+    operationTimeReadCount += 1;
+    if (options.failOperationTime === true) {
+      return yield* new SqlError({
+        reason: new ConnectionError({ cause: new Error('statement clock unavailable') }),
+      });
     }
     return [
       {
@@ -573,8 +571,8 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
       // The governed opener's fence statement also reports the connected role.
       return [{ isolation: options.compositionIsolation ?? 'read committed', role: 'ontos_runtime' }];
     }
-    if (text.includes('current_setting')) {
-      return yield* scopeReadBack(text);
+    if (text.includes('statement_timestamp()')) {
+      return yield* scopeReadBack();
     }
     if (text.includes('lock_access_scope_fence')) {
       return [{ state: 'Ready' }];

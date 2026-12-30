@@ -1,6 +1,7 @@
 import type { ApplicationComposition } from '@app/core-runtime';
 import { OntosModuleDeploymentContractSchema } from '@app/core-runtime/modules/manifest';
 import {
+  trustRepeatableReadPrincipalContext,
   trustStorefrontSearchReadPrincipalContext,
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
@@ -350,8 +351,10 @@ interface VerifiedGatewayPrincipal {
   readonly prerequisiteRoute?: RegisteredGatewayRouteScope | undefined;
   readonly principal: TrustedPrincipalContext;
   readonly privacyDispatch?: RegisteredGatewayPrivacyDispatch | undefined;
-  /** Set only for a storefront search read, the one assertion accepted more than once within its life. */
+  /** Set only for a storefront search read, which is accepted more than once for its whole life. */
   readonly readUse?: typeof STOREFRONT_SEARCH_READ_USE | undefined;
+  /** Set only for a repeatable read: until when it is accepted again without redemption. */
+  readonly repeatableReadUntil?: number | undefined;
   readonly routeScope?: RegisteredGatewayRouteScope | undefined;
   /** Set only for a storefront access token, which is never an ordinary assertion. */
   readonly tokenUse?: typeof STOREFRONT_ACCESS_TOKEN_USE | undefined;
@@ -619,6 +622,7 @@ const makeAuthenticatedTokenVerifier = Effect.fn('GatewayPrincipalVerifier.makeA
       let privacyDispatch: RegisteredGatewayPrivacyDispatch | undefined;
       let tokenUse: typeof STOREFRONT_ACCESS_TOKEN_USE | undefined;
       let readUse: typeof STOREFRONT_SEARCH_READ_USE | undefined;
+      let repeatableReadUntil: number | undefined;
       let principalFromClaims: TrustedPrincipalContext;
       if (claims.ver === GATEWAY_ASSERTION_VERSION) {
         // Mapping occurs only after jwtVerify and claim decoding.  The mapping
@@ -719,7 +723,7 @@ const makeAuthenticatedTokenVerifier = Effect.fn('GatewayPrincipalVerifier.makeA
         }
         yield* refuseExpiredStorefrontSearchRead(claims, now);
         principalFromClaims = claims.principal;
-        ({ membershipAdmission: prerequisiteRoute, readUse } = claims);
+        ({ membershipAdmission: prerequisiteRoute, readUse, repeatableReadUntil } = claims);
         actor = {
           appId: claims.act.appId,
           buildMarker: claims.act.buildMarker,
@@ -743,6 +747,7 @@ const makeAuthenticatedTokenVerifier = Effect.fn('GatewayPrincipalVerifier.makeA
         principal: principalFromClaims,
         privacyDispatch,
         readUse,
+        repeatableReadUntil,
         routeScope,
         tokenUse,
         workload,
@@ -811,8 +816,8 @@ interface RememberedVerification {
 const REMEMBERED_VERIFICATION_SWEEP_SIZE = 1024;
 
 /**
- * The assertions a storefront presents again and again: its access token at the edge on every request, and a
- * storefront search read at Commerce Search for its five seconds. One accepted under the same verifier configuration
+ * The assertions presented again and again: a storefront's access token at the edge on every request, its search read
+ * at Commerce Search for five seconds, and a module's repeatable read for its window. One accepted under the same verifier configuration
  * and the same active composition is the same verification until it expires, so it is not verified again. Every other
  * assertion is verified each time it is presented; nothing refused is kept.
  */
@@ -873,14 +878,18 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
       }
     }
     const verified = yield* verifyAuthenticatedToken(expectedAudience, receivingDeployment, token, options);
-    if (verified.readUse !== undefined || verified.tokenUse !== undefined) {
+    const repeatedUntil =
+      verified.readUse === undefined && verified.tokenUse === undefined
+        ? verified.repeatableReadUntil
+        : verified.expiresAtEpochSeconds;
+    if (repeatedUntil !== undefined) {
       const basis = yield* currentBasis(options);
       remembered.keep(
         token,
         {
           compositionRevision: basis.compositionRevision,
           configuration: basis.configuration,
-          expiresAtMillis: Duration.toMillis(Duration.seconds(verified.expiresAtEpochSeconds)),
+          expiresAtMillis: Duration.toMillis(Duration.seconds(repeatedUntil)),
           verified,
         },
         basis.nowMillis,
@@ -1008,16 +1017,21 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
   > {
     return verifyPrincipal(authorization, options).pipe(
       Effect.flatMap(refuseStorefrontAccessToken),
-      // A storefront search read is accepted again within its life; every other assertion is redeemed exactly once.
-      Effect.tap(({ expiresAtEpochSeconds, issuer, jti, readUse }) =>
-        readUse === undefined
-          ? options.redemption.consume({ audience: expectedAudience, expiresAtEpochSeconds, issuer, jti }).pipe(
-              Effect.catchTags({
-                GatewayAssertionRedemptionUnavailableError: mapRedemptionUnavailable,
-                GatewayAssertionReplayError: mapRedemptionReplay,
-              }),
-            )
-          : Effect.void,
+      // A storefront search read is accepted again within its life and a repeatable read within its window; every
+      // other presentation redeems the assertion, exactly once.
+      Effect.tap(({ expiresAtEpochSeconds, issuer, jti, readUse, repeatableReadUntil }) =>
+        currentEpochSeconds(options).pipe(
+          Effect.flatMap((now) =>
+            readUse !== undefined || (repeatableReadUntil !== undefined && now < repeatableReadUntil)
+              ? Effect.void
+              : options.redemption.consume({ audience: expectedAudience, expiresAtEpochSeconds, issuer, jti }).pipe(
+                  Effect.catchTags({
+                    GatewayAssertionRedemptionUnavailableError: mapRedemptionUnavailable,
+                    GatewayAssertionReplayError: mapRedemptionReplay,
+                  }),
+                ),
+          ),
+        ),
       ),
       Effect.map(
         ({
@@ -1032,6 +1046,7 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
           principal,
           privacyDispatch,
           readUse,
+          repeatableReadUntil,
           routeScope,
           workload,
         }) => {
@@ -1048,6 +1063,9 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
             organizationGovernanceRead,
             originalAdmissionCustody,
           );
+          if (repeatableReadUntil !== undefined) {
+            return trustRepeatableReadPrincipalContext(trusted);
+          }
           return readUse === undefined
             ? trusted
             : trustStorefrontSearchReadPrincipalContext(trusted, { expiresAtEpochSeconds, jti });

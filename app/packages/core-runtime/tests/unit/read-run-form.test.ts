@@ -154,15 +154,11 @@ const answered = <Value>(value: Value) => readAnswer(value, { resultCount: 1 });
 
 /** Statements the scripted database answers; everything else answers no rows. */
 const answer = (statement: string): readonly object[] => {
-  if (statement.includes("current_setting('ontos.tenant_id', true) as tenant_id")) {
-    return [{ legal_entity_id: '', operation_at: operationAt, role: 'ontos_runtime', tenant_id: tenantId }];
-  }
-  if (statement.includes('statement_timestamp()')) {
-    return [{ operation_at: operationAt }];
-  }
-  // A session-setting role installs its scope and reads back the connected role in one statement.
+  // A session-setting role installs its scope and reads back the connected role in one statement, with the trusted
+  // time where the governed opener asks for it.
   if (statement.includes("set_config('ontos.tenant_id', $1, true) as tenant_id")) {
-    return [{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: tenantId }];
+    const installed = { legal_entity_id: '', role: 'ontos_runtime', tenant_id: tenantId };
+    return [statement.includes('statement_timestamp()') ? { ...installed, operation_at: operationAt } : installed];
   }
   return [];
 };

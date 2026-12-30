@@ -133,6 +133,10 @@ interface RecordedStatement {
   readonly sql: string;
 }
 
+/** The one statement that reads the connected role while it installs the session settings. */
+const INSTALL_SCOPE_SQL =
+  "select current_user::text as role, set_config('ontos.tenant_id', $1, true) as tenant_id, set_config('ontos.legal_entity_id', $2, true) as legal_entity_id";
+
 const isTransactionControl = (statement: string): boolean =>
   /^(?:begin|commit|rollback|start transaction)/iu.test(statement);
 
@@ -174,7 +178,7 @@ it.effect('a redeemed party-registry assertion establishes the scope through the
     });
     expect(Exit.isSuccess(result)).toBe(true);
     expect(statements).toEqual([
-      { params: [], sql: 'select current_user::text as role' },
+      { params: [tenantId, ''], sql: INSTALL_SCOPE_SQL },
       {
         params: [assertionValue],
         sql: "select established_tenant_id::text as tenant_id, coalesce(established_legal_entity_id::text, '') as legal_entity_id from trust.establish_gateway_scope($1)",
@@ -219,15 +223,8 @@ it.effect('non-enrolled audiences and contexts without an assertion keep the ses
         tenant_id: tenantId,
       });
       expect(Exit.isSuccess(result)).toBe(true);
-      // The connected role is probed first; then one round trip installs the settings and reads back the connected
-      // role with what was set.
-      expect(statements.length).toBe(2);
-      expect(statements[0]?.sql).toBe('select current_user::text as role');
-      expect(statements[1]?.sql).toContain('current_user::text as role');
-      expect(statements[1]?.sql).toContain("set_config('ontos.tenant_id'");
-      expect(statements[1]?.params).toEqual([tenantId, '']);
-      expect(statements.some(({ sql: statementSql }) => statementSql.includes('trust.'))).toBe(false);
-      expect(statements.some(({ params }) => params.includes(assertionValue))).toBe(false);
+      // One round trip installs the settings and reads back the connected role with what was set.
+      expect(statements).toEqual([{ params: [tenantId, ''], sql: INSTALL_SCOPE_SQL }]);
     }
   }),
 );
@@ -250,7 +247,7 @@ it.effect('a gateway-grant role never trusts session settings, even when they ma
         tenant_id: tenantId,
       });
       expectOperationContextUnavailable(result);
-      expect(statements).toEqual([{ params: [], sql: 'select current_user::text as role' }]);
+      expect(statements).toEqual([{ params: [tenantId, ''], sql: INSTALL_SCOPE_SQL }]);
     }
   }),
 );
@@ -263,9 +260,7 @@ it.effect('a session-setting role installs a genuine gateway context with its ow
       tenant_id: tenantId,
     });
     expect(Exit.isSuccess(result)).toBe(true);
-    expect(statements[1]?.params).toEqual([tenantId, legalEntityId]);
-    expect(statements.some((statement) => statement.sql.includes('trust.'))).toBe(false);
-    expect(statements.some(({ params }) => params.includes(assertionValue))).toBe(false);
+    expect(statements).toEqual([{ params: [tenantId, legalEntityId], sql: INSTALL_SCOPE_SQL }]);
   }),
 );
 
@@ -336,7 +331,6 @@ for (const installer of ['scope', 'timestamp'] as const) {
         expect(statements.some((statement) => statement.includes('trust.establish_gateway_scope'))).toBe(
           installer === 'timestamp',
         );
-        expect(statements.some((statement) => statement.includes('set_config'))).toBe(false);
         expect(statements.at(-1)).toBe('ROLLBACK');
       }),
     );
@@ -446,7 +440,7 @@ it('renders gateway-grant and session read policies with their exact predicates 
   );
 });
 
-it.effect('refuses a missing actual database role before installing settings or a grant', () =>
+it.effect('refuses a missing actual database role before asking for a grant', () =>
   Effect.gen(function* missingDatabaseRoleIsUnavailable() {
     const statements: string[] = [];
     const database = yield* makeTestDatabase(
@@ -464,6 +458,6 @@ it.effect('refuses a missing actual database role before installing settings or 
       ),
     );
     expectOperationContextUnavailable(result);
-    expect(statements).toEqual(['select current_user::text as role']);
+    expect(statements).toEqual([INSTALL_SCOPE_SQL]);
   }),
 );

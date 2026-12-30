@@ -118,22 +118,15 @@ interface TestServices {
 
 /** Statements the scripted database answers; everything else answers no rows. */
 const scriptedRows = (statement: string): readonly object[] => {
-  if (statement.includes("current_setting('ontos.tenant_id', true) as tenant_id")) {
-    return [
-      {
-        legal_entity_id: '',
-        operation_at: DateTime.toDateUtc(operationTime),
-        role: 'ontos_runtime',
-        tenant_id: tenantId,
-      },
-    ];
-  }
-  if (statement.includes('statement_timestamp()')) {
-    return [{ operation_at: DateTime.toDateUtc(operationTime) }];
-  }
-  // A session-setting role installs its scope and reads back the connected role in one statement.
+  // A session-setting role installs its scope and reads back the connected role in one statement, with the trusted
+  // time where the governed opener asks for it.
   if (statement.includes("set_config('ontos.tenant_id', $1, true) as tenant_id")) {
-    return [{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: tenantId }];
+    const installed = { legal_entity_id: '', role: 'ontos_runtime', tenant_id: tenantId };
+    return [
+      statement.includes('statement_timestamp()')
+        ? { ...installed, operation_at: DateTime.toDateUtc(operationTime) }
+        : installed,
+    ];
   }
   return [];
 };
@@ -159,7 +152,11 @@ const recordRequest = (requests: CallExecutionRequest[], request: CallExecutionR
     requests.push(request);
   });
 
-const makeHarness = (decisions: OwnerAuthorizationDecision[], execute?: KernelCallsService['execute']) =>
+const makeHarness = (
+  decisions: OwnerAuthorizationDecision[],
+  execute?: KernelCallsService['execute'],
+  decideWithoutState?: () => OwnerAuthorizationDecision,
+) =>
   Effect.gen(function* makeRunnerHarness() {
     const statements: string[] = [];
     const executor = yield* makeTestDatabase((statement) =>
@@ -181,6 +178,7 @@ const makeHarness = (decisions: OwnerAuthorizationDecision[], execute?: KernelCa
           return { executor: transaction, label: dependency.label };
         }),
       decide: () => Effect.sync(() => decisions.shift() ?? 'allowed'),
+      decideWithoutState,
       seal: (transaction) => ({
         close: () => {
           sealCloses.count += 1;
@@ -518,6 +516,22 @@ it.effect('open fails owner_unavailable when the owner rule cannot answer', () =
   ),
 );
 
+it.effect('a rule that reads no owner state is decided before module code without opening a transaction', () =>
+  Effect.scoped(
+    Effect.gen(function* openWithoutState() {
+      for (const [decision, reason] of [
+        ['denied', 'owner_denied'],
+        ['unavailable', 'owner_unavailable'],
+        ['allowed', null],
+      ] as const) {
+        const harness = yield* makeHarness([], undefined, () => decision);
+        expect(abortedReason(yield* Effect.exit(harness.open(execution(calls))))).toBe(reason);
+        expect(harness.statements).toEqual([]);
+      }
+    }),
+  ),
+);
+
 it.effect('an owner denial the body swallowed stays: transactions fail at once and calls answer Forbidden', () =>
   Effect.scoped(
     Effect.gen(function* stickyDenial() {
@@ -569,7 +583,8 @@ it.effect('a session_default transaction is a plain BEGIN, as main opens a read,
       const clock = statements.findIndex((statement) => statement.includes('statement_timestamp()'));
       const scopeInstall = statements.findIndex((statement) => statement.includes('set_config'));
       expect(scopeInstall).toBeGreaterThan(0);
-      expect(clock).toBeGreaterThan(scopeInstall);
+      // One statement installs the scope and answers the trusted time.
+      expect(clock).toBe(scopeInstall);
       expect(statements.at(-1)).toMatch(/^commit/iu);
       // Seal closed for the owner check and for the transaction.
       expect(harness.sealCloses.count).toBe(2);

@@ -27,23 +27,24 @@ const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '30000000-0000-4000-8000-000000000001';
 const otherId = '90000000-0000-4000-8000-000000000009';
 const compositionRevision = 'a'.repeat(64);
-const sourceAssertion = 'verified-original-assortment-person';
 const correlationId = 'assortment-currentness-http';
-const scope = trustVerifiedGatewayPrincipalContext(
-  {
-    ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-      authBindingId: '80000000-0000-4000-8000-000000000001',
-      authContextRef: 'better-auth-session:assortment-person',
-      authMethod: 'session',
-      legalEntityId,
-      principalId: '20000000-0000-4000-8000-000000000001',
-      tenantId,
-    }),
-    correlationId,
-  },
-  compositionRevision,
-  { assertion: Redacted.make(sourceAssertion), audience: 'assortment' },
-);
+/** The scope of one admitted request: its source assertion is its own, so no request reuses another's context. */
+const scopeOf = (sourceAssertion: string) =>
+  trustVerifiedGatewayPrincipalContext(
+    {
+      ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+        authBindingId: '80000000-0000-4000-8000-000000000001',
+        authContextRef: 'better-auth-session:assortment-person',
+        authMethod: 'session',
+        legalEntityId,
+        principalId: '20000000-0000-4000-8000-000000000001',
+        tenantId,
+      }),
+      correlationId,
+    },
+    compositionRevision,
+    { assertion: Redacted.make(sourceAssertion), audience: 'assortment' },
+  );
 const origin = 'https://shell.example.test';
 const gatewayPath = '/shell-super-app-api/auth/delegated/gateway-context';
 const moduleKey = 'assortment-module-key';
@@ -69,49 +70,57 @@ interface OwnerRead {
   readonly response: unknown;
 }
 
+type RequestScope = ReturnType<typeof scopeOf>;
+let admittedRequests = 0;
+
 const exercise = <A, E, R>(
   reads: readonly OwnerRead[],
-  prove: (crypto: SecureRandom.SecureRandom['Service']) => Effect.Effect<A, E, R>,
+  prove: (crypto: SecureRandom.SecureRandom['Service'], scope: RequestScope) => Effect.Effect<A, E, R>,
 ) =>
   Effect.gen(function* exerciseOwnerReads() {
     yield* handOverModuleKey;
+    admittedRequests += 1;
+    const sourceAssertion = `verified-original-assortment-person-${admittedRequests}`;
     const requests: Request[] = [];
     let sequence = 0;
     const crypto = SecureRandom.make((size) => {
       sequence += 1;
       return new Uint8Array(size).fill(sequence);
     });
+    const issuers: Request[] = [];
     const fakeFetch: typeof fetch = (input, init) => {
       const request = new Request(input, init);
-      const index = requests.length;
-      requests.push(request);
-      const read = reads[Math.floor(index / 2)];
+      const read = reads[requests.length];
       if (read === undefined) {
         return Promise.resolve(new Response(null, { status: 500 }));
       }
+      const issuing = new URL(request.url).pathname === gatewayPath;
+      (issuing ? issuers : requests).push(request);
       return Promise.resolve(
         Response.json(
-          index % 2 === 0
+          issuing
             ? {
                 apiBaseUrl: `/module-api/${read.moduleId}`,
                 compositionRevision,
                 expiresAt: 2_000_000_000,
-                token: `owner-token-${index}`,
+                token: `owner-token-${read.audience}-${read.legalEntityScope}`,
               }
             : read.response,
         ),
       );
     };
-    const result = yield* prove(crypto).pipe(
+    const result = yield* prove(crypto, scopeOf(sourceAssertion)).pipe(
       Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
       Effect.provideService(ConfigProvider.ConfigProvider, configuration),
     );
 
-    expect(requests).toHaveLength(reads.length * 2);
+    expect(requests).toHaveLength(reads.length);
+    // The reads of one request share one context for each owner and scope they ask.
+    const contexts = [...new Map(reads.map((read) => [`${read.audience}-${read.legalEntityScope}`, read])).values()];
+    expect(issuers).toHaveLength(contexts.length);
     const exchangeIds = new Set<string>();
-    for (const [index, read] of reads.entries()) {
-      const issuer = yield* Effect.fromNullishOr(requests[2 * index]);
-      const owner = yield* Effect.fromNullishOr(requests[2 * index + 1]);
+    for (const [index, read] of contexts.entries()) {
+      const issuer = yield* Effect.fromNullishOr(issuers[index]);
       expect(issuer.url).toBe(`${origin}${gatewayPath}`);
       expect(issuer.method).toBe('POST');
       expect(issuer.headers.get('x-api-key')).toBe(moduleKey);
@@ -123,18 +132,22 @@ const exercise = <A, E, R>(
         compositionRevision,
         exchangeId: expect.any(String),
         legalEntityScope: read.legalEntityScope,
+        repeatableRead: true,
         subject: { _tag: 'Assertion', sourceAssertion },
       });
       exchangeIds.add((yield* Schema.decodeUnknownEffect(GatewayDelegatedContextRequestSchema)(exchange)).exchangeId);
+    }
+    for (const [index, read] of reads.entries()) {
+      const owner = yield* Effect.fromNullishOr(requests[index]);
       expect(owner.url).toBe(`${origin}/module-api/${read.moduleId}/reads/${read.read}`);
       expect(owner.method).toBe('POST');
-      expect(owner.headers.get('authorization')).toBe(`Bearer owner-token-${2 * index}`);
+      expect(owner.headers.get('authorization')).toBe(`Bearer owner-token-${read.audience}-${read.legalEntityScope}`);
       expect(owner.headers.get('x-api-key')).toBeNull();
       expect(owner.headers.get('x-ontos-composition-revision')).toBe(compositionRevision);
       expect(owner.headers.get('x-correlation-id')).toBe(correlationId);
       expect(yield* Effect.promise(() => owner.json())).toEqual(read.request);
     }
-    expect(exchangeIds.size).toBe(reads.length);
+    expect(exchangeIds.size).toBe(contexts.length);
     return result;
   });
 
@@ -163,7 +176,7 @@ const observe = productRead(observeRequest, { observation, operation: 'OBSERVE',
 const verify = (response: typeof AssortmentProductCurrentResponseSchema.Encoded) =>
   productRead({ effectiveAt, observation, operation: 'VERIFY_CURRENT' }, response);
 const verified = { observation, operation: 'VERIFY_CURRENT', status: 'CURRENT' } as const;
-const proveProduct = (crypto: SecureRandom.SecureRandom['Service']) =>
+const proveProduct = (crypto: SecureRandom.SecureRandom['Service'], scope: RequestScope) =>
   proveProposedProductCurrent({ at, crypto, product, scope });
 
 it.effect('observes and verifies the same ACTIVE Product revision at the same instant', () =>
@@ -177,7 +190,7 @@ it.effect('answers a Product Catalog does not hold as ACTIVE as not active, with
 );
 
 it.effect('declines cross-tenant proposals without delegation', () =>
-  exercise([], (crypto) =>
+  exercise([], (crypto, scope) =>
     proveProposedProductCurrent({ at, crypto, product: parseProductRef({ ...productRef, tenantId: otherId }), scope }),
   ).pipe(Effect.map((result) => expect(result).toBe('unavailable'))),
 );
@@ -336,7 +349,7 @@ const registryRead = (response: typeof CurrentStorefrontApplicationResponseSchem
   request: registryRequest,
   response,
 });
-const proveBinding = (crypto: SecureRandom.SecureRandom['Service']) =>
+const proveBinding = (crypto: SecureRandom.SecureRandom['Service'], scope: RequestScope) =>
   proveProposedBindingScope({ at, binding, crypto, scope });
 
 it.effect('requires an exact Current Market and B2C association plus Registry Current', () =>
@@ -467,7 +480,7 @@ it('delegates profile currentness only for Binding creation under the person’s
 });
 
 const proveRetailBinding = (response: Schema.JsonObject) =>
-  exercise([marketRead(market), registryRead(registryCurrent), profileRead(response)], (crypto) =>
+  exercise([marketRead(market), registryRead(registryCurrent), profileRead(response)], (crypto, scope) =>
     proveProposedBindingScope({ at, binding: profileBinding(), crypto, scope }),
   );
 
@@ -497,9 +510,9 @@ it.effect('rejects foreign or malformed retail profile references without delega
       profileBinding(tenantId, 'not-a-uuid'),
       profileBinding(tenantId, 'A0000000-0000-4000-8000-000000000003'),
     ]) {
-      expect(yield* exercise([], (crypto) => proveProposedBindingScope({ at, binding: proposed, crypto, scope }))).toBe(
-        false,
-      );
+      expect(
+        yield* exercise([], (crypto, scope) => proveProposedBindingScope({ at, binding: proposed, crypto, scope })),
+      ).toBe(false);
     }
   }),
 );
@@ -524,7 +537,7 @@ const counterpartyRead = (response: typeof CounterpartyCurrentResponseSchema.Enc
   request: { counterpartyRef: counterpartyRefInput },
   response,
 });
-const proveCounterparty = (crypto: SecureRandom.SecureRandom['Service']) =>
+const proveCounterparty = (crypto: SecureRandom.SecureRandom['Service'], scope: RequestScope) =>
   proveProposedCounterpartyCurrent({ counterpartyRef, crypto, scope });
 const currentCounterparty = {
   counterpartyRef: counterpartyRefInput,
@@ -570,7 +583,7 @@ it.effect('proves nothing from a Current answer about another company or Counter
 );
 
 it.effect('declines a Counterparty of another Tenant without delegation', () =>
-  exercise([], (crypto) =>
+  exercise([], (crypto, scope) =>
     proveProposedCounterpartyCurrent({
       counterpartyRef: parseCounterpartyRef({ ...counterpartyRefInput, tenantId: otherId }),
       crypto,
@@ -619,7 +632,7 @@ const b2bRegistryCurrent = { ...registryCurrent, allowedChannels: ['B2C', 'B2B']
 it.effect('proves a SHARED or company Binding on B2B from a Market selling and associating B2B and Registry', () =>
   Effect.gen(function* proveB2b() {
     for (const proposed of [b2bBinding, companyBinding]) {
-      const result = yield* exercise([marketRead(b2bMarket), b2bRegistryRead(b2bRegistryCurrent)], (crypto) =>
+      const result = yield* exercise([marketRead(b2bMarket), b2bRegistryRead(b2bRegistryCurrent)], (crypto, scope) =>
         proveProposedBindingScope({ at, binding: proposed, crypto, scope }),
       );
       expect(result).toBe(true);
@@ -634,14 +647,14 @@ it.effect('declines a B2B Binding whose Market sells or associates only B2C, or 
       { ...b2bMarket, markets: [definition] },
       { ...b2bMarket, associations: [association] },
     ] as const) {
-      const result = yield* exercise([marketRead(snapshot)], (crypto) =>
+      const result = yield* exercise([marketRead(snapshot)], (crypto, scope) =>
         proveProposedBindingScope({ at, binding: b2bBinding, crypto, scope }),
       );
       expect(result).toBe(false);
     }
     const notB2b = yield* exercise(
       [marketRead(b2bMarket), b2bRegistryRead({ ...b2bRegistryCurrent, requestedChannel: 'B2C' })],
-      (crypto) => proveProposedBindingScope({ at, binding: b2bBinding, crypto, scope }),
+      (crypto, scope) => proveProposedBindingScope({ at, binding: b2bBinding, crypto, scope }),
     );
     expect(notB2b).toBe(false);
   }),
@@ -655,9 +668,9 @@ it.effect('never proves a company on B2C or a Retail profile on B2B, without ask
     );
     const companyOnB2c = bindingOf(companyAudience, 'B2C');
     for (const proposed of [retailOnB2b, companyOnB2c]) {
-      expect(yield* exercise([], (crypto) => proveProposedBindingScope({ at, binding: proposed, crypto, scope }))).toBe(
-        false,
-      );
+      expect(
+        yield* exercise([], (crypto, scope) => proveProposedBindingScope({ at, binding: proposed, crypto, scope })),
+      ).toBe(false);
     }
   }),
 );

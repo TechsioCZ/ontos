@@ -192,15 +192,16 @@ export const makeModuleCallRoute = Effect.fn('ModuleCallRoute.make')(function* m
     if (Option.isNone(route) || Option.isNone(subject) || request.caller.kind === 'in_process') {
       return problem(500, 'This call cannot be sent over the module route', 'module_route_unsupported');
     }
+    const delegated: GatewayDelegationRequest = {
+      audience: request.requirement.providerAppId,
+      // The calling module's own credential authenticates the delegation.
+      callingAppId: request.requirement.consumerAppId,
+      legalEntityScope: request.caller.legalEntityScope,
+      requestCorrelation: request.execution.scope.correlationId,
+      subject: subject.value,
+    };
     const issued = yield* delegation
-      .acquire({
-        audience: request.requirement.providerAppId,
-        // The calling module's own credential authenticates the delegation.
-        callingAppId: request.requirement.consumerAppId,
-        legalEntityScope: request.caller.legalEntityScope,
-        requestCorrelation: request.execution.scope.correlationId,
-        subject: subject.value,
-      })
+      .acquire(request.operation.kind === 'read' ? { ...delegated, repeatableRead: true } : delegated)
       .pipe(
         Effect.tapCause((cause) =>
           logRouteFailure('The gateway delegated no credential for a module call', request, cause),

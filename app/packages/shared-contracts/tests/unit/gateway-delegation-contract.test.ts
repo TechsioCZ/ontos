@@ -4,17 +4,20 @@ import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/sys
 import { OutboxMessageCompany } from '@app/core-runtime/outbox/message-company';
 import { readFileSync } from 'node:fs';
 
-import { ConfigProvider, Effect, Match, Option, Redacted, Schema } from 'effect';
+import { ConfigProvider, Duration, Effect, Match, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
+import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { holdTestModuleCredentials } from '../../../core-runtime/tests/support/module-credentials.ts';
 import { GatewayDelegationSourceError, acquireDelegatedGatewayContext } from '../../src/gateway-context-server.ts';
+import type { GatewayDelegationRequest } from '../../src/gateway-context-server.ts';
 import {
   GATEWAY_AUDIENCE_MAX_LENGTH,
   GatewayAudienceSchema,
   GatewayDelegatedContextRequestSchema,
+  REPEATABLE_READ_REUSE_SECONDS,
 } from '../../src/gateway-context.ts';
 
 type DecodedSubject = Schema.Schema.Type<typeof GatewayDelegatedContextRequestSchema>['subject'];
@@ -206,6 +209,52 @@ it.effect('authenticates with the module credential and sends the Originator sub
       actionInvocationId: originatorInvocationId,
       tenantId: principal.tenantId,
     });
+  }),
+);
+
+const repeatableScopeOf = (assertion: string) =>
+  trustVerifiedGatewayPrincipalContext(principal, compositionRevision, {
+    assertion: Redacted.make(assertion),
+    audience: 'commerce-market-catalog',
+  });
+
+it.effect('reads of one requester share one repeatable context for its reuse window, and nothing else shares it', () =>
+  Effect.gen(function* sharedRepeatableRead() {
+    yield* holdCallerKey;
+    const requests: Request[] = [];
+    const read = (
+      overrides: { readonly assertion?: string; readonly audience?: string; readonly once?: true } = {},
+    ) => {
+      const delegated: GatewayDelegationRequest = {
+        audience: overrides.audience ?? 'party-registry',
+        callingAppId: 'catalog',
+        legalEntityScope: 'subject',
+        requestCorrelation: 'delegation-repeatable-read',
+        subject: { _tag: 'Assertion', scope: repeatableScopeOf(overrides.assertion ?? 'fixture-repeatable-source') },
+      };
+      return acquireDelegatedGatewayContext(
+        overrides.once === true ? delegated : { ...delegated, repeatableRead: true },
+        crypto,
+      ).pipe(
+        Effect.provideService(ConfigProvider.ConfigProvider, configuration),
+        Effect.provideService(FetchHttpClient.Fetch, recordingFetch(compositionRevision, requests)),
+      );
+    };
+
+    yield* Effect.all([read(), read(), read()], { concurrency: 'unbounded' });
+    yield* read();
+    expect(requests).toHaveLength(1);
+    expect((yield* requestBodyOf(requests[0])).repeatableRead).toBe(true);
+
+    yield* read({ assertion: 'fixture-another-requester' });
+    yield* read({ audience: 'inventory' });
+    yield* read({ once: true });
+    expect(requests).toHaveLength(4);
+    expect((yield* requestBodyOf(requests[3])).repeatableRead).toBeUndefined();
+
+    yield* TestClock.adjust(Duration.seconds(REPEATABLE_READ_REUSE_SECONDS));
+    yield* read();
+    expect(requests).toHaveLength(5);
   }),
 );
 

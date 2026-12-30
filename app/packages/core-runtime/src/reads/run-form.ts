@@ -260,6 +260,7 @@ const executeRunFormReadEffect = Effect.fn('ReadRuntime.executeRunFormRead')(fun
   const runEvidence = yield* ReadRunEvidence;
 
   // 1. The owner side, closed over everything read-specific; the engine never sees a read.
+  const { decideWithoutState } = overlay;
   const owner: OwnerBinding<Services, Requirements> = {
     // A registered Shell system read gets its access gate bound to this owner transaction, after its owner
     // rule allowed it: in that transaction's scope, at its trusted instant, and only while its body runs.
@@ -272,6 +273,7 @@ const executeRunFormReadEffect = Effect.fn('ReadRuntime.executeRunFormRead')(fun
         Effect.flatMap(ownerAuthorizationFromExit(input.ownerQuestion)),
         Effect.map(({ decision }) => decision),
       ),
+    decideWithoutState: decideWithoutState === undefined ? undefined : () => decideWithoutState(input.ownerQuestion),
     seal: (transaction) =>
       bindScopedWorkloadAdmission(
         transaction,

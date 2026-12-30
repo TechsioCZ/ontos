@@ -368,7 +368,8 @@ Therefore, all _Implemented_:
 
 Target for the edge: verify signature, issuer, audience, expiry, build and revision without
 redeeming, and require version 2, no `act`, the claim, `api_key`, `legalEntityId` and
-`trustedStorefrontId`. Every downstream assertion is single-use and redeemed by its owner. An API
+`trustedStorefrontId`. Every downstream assertion is redeemed once by its owner, except a storefront search read and
+a module's repeatable read, which their receiver accepts again for a few seconds (ADR-0034). An API
 key presented to the edge is refused.
 
 ### Revocation on the next request
@@ -386,7 +387,7 @@ suspension, workload revocation, module deactivation, application suspension and
 all stop the next request. Individual access tokens are not revocable; their credential is.
 
 The full recheck applies to the exchange that presents the access token. A later owner-to-owner hop
-relays the single-use delegated assertion and rechecks the credential only, as for any API-key
+relays the delegated assertion and rechecks the credential only, as for any API-key
 subject. A relayed customer is different: see
 [Delegating a signed-in customer](#delegating-a-signed-in-customer).
 
@@ -535,7 +536,7 @@ access) exactly as for any direct call. There is no staff, workload or Guest fal
 **Residual risk, no claim in v1.** The customer assertion cannot show that it came through the
 channel, so owners cannot restrict it to the edge's routes: an edge holding a live session
 credential can invoke whatever that customer may do on a granted audience. Per-issuance session
-verification, per-Tenant audience grants and single-use short-lived assertions bound this. A
+verification, per-Tenant audience grants and short-lived assertions bound this. A
 channel-actor claim would need a new assertion shape and owner admission and is not specified.
 
 ### Signed-in customer's profiles

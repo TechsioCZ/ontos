@@ -108,6 +108,7 @@ const ownerClient = <ApiId extends string, Groups extends HttpApiGroup.Constrain
       audience: input.appId,
       callingAppId: 'assortment',
       legalEntityScope: input.legalEntityScope,
+      repeatableRead: true,
       requestCorrelation: input.scope.correlationId,
       subject: { _tag: 'Assertion', scope: input.scope },
     },

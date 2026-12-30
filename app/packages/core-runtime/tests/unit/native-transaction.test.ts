@@ -24,8 +24,17 @@ import { persistScopedReadEvidence } from '../../src/reads/repository.ts';
 import { makeTestDatabase } from '../support/database.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT, FIXTURE_REQUEST_IDENTITY } from '../support/database-identities.ts';
 
+const installAndReadScopeSql =
+  "select current_user::text as role, set_config('ontos.tenant_id', $1, true) as tenant_id, set_config('ontos.legal_entity_id', $2, true) as legal_entity_id";
+/** A gateway-grant login: its first scope statement answers the connected role, whatever the script does after it. */
 const makeGatewayTestDatabase = (execute: Parameters<typeof makeTestDatabase>[0]) =>
-  makeTestDatabase(execute, { currentRole: FIXTURE_REQUEST_IDENTITY.role });
+  makeTestDatabase(
+    (statement, params) =>
+      statement === installAndReadScopeSql
+        ? Effect.succeed([{ legal_entity_id: params[1], role: FIXTURE_REQUEST_IDENTITY.role, tenant_id: params[0] }])
+        : execute(statement, params),
+    { currentRole: FIXTURE_REQUEST_IDENTITY.role },
+  );
 
 // Failures and defects a retained cause records, so a test can prove which SQL error recovery kept.
 const retainedFailures = (cause: Cause.Cause<never> | undefined): readonly unknown[] =>
@@ -93,8 +102,6 @@ const expectScopeLookup = (
   expect(lookup?.params).toEqual(expectedParams);
 };
 
-const installAndReadScopeSql =
-  "select current_user::text as role, set_config('ontos.tenant_id', $1, true) as tenant_id, set_config('ontos.legal_entity_id', $2, true) as legal_entity_id";
 const establishGatewayScopeSql =
   "select established_tenant_id::text as tenant_id, coalesce(established_legal_entity_id::text, '') as legal_entity_id from trust.establish_gateway_scope($1)";
 const readGatewayScopeSql =
@@ -144,6 +151,7 @@ for (const [audience, role, gatewayGrant] of [
         gatewayGrant
           ? [
               { params: [], sql: 'BEGIN' },
+              { params: [principal.tenantId, ''], sql: installAndReadScopeSql },
               { params: ['verified-audience-test-assertion'], sql: establishGatewayScopeSql },
               { params: [], sql: readGatewayScopeSql },
             ]
@@ -152,7 +160,7 @@ for (const [audience, role, gatewayGrant] of [
               { params: [principal.tenantId, ''], sql: installAndReadScopeSql },
             ],
       );
-      expect(statements).toHaveLength(gatewayGrant ? 5 : 4);
+      expect(statements).toHaveLength(gatewayGrant ? 6 : 4);
       expectScopeLookup(statements.at(-2), principal, gatewayGrant);
       expect(statements.at(-1)?.sql).toBe('COMMIT');
     }),
@@ -188,13 +196,12 @@ for (const [audience, role, gatewayGrant] of [
           .load(principal)
           .pipe(Effect.flip);
         expect(Predicate.isTagged(failure, 'OperationContextUnavailable')).toBe(true);
-        // The connected role is probed first: a login with another authority is refused before any install. Past
-        // the probe, the gateway grant refuses its verification read; the session-setting role refuses the row its one
-        // install-and-read statement answered.
-        const installStatements = gatewayGrant
-          ? [establishGatewayScopeSql, readGatewayScopeSql]
-          : [installAndReadScopeSql];
-        expect(statements).toEqual(['BEGIN', ...(installedRole === role ? installStatements : []), 'ROLLBACK']);
+        // The first statement answers the connected role with the settings: a login with another authority is refused
+        // there, before any grant. The gateway grant then refuses its verification read; the session-setting role
+        // refuses the row that first statement answered.
+        const grantStatements =
+          gatewayGrant && installedRole === role ? [establishGatewayScopeSql, readGatewayScopeSql] : [];
+        expect(statements).toEqual(['BEGIN', installAndReadScopeSql, ...grantStatements, 'ROLLBACK']);
         expect(statements.some((statement) => statement.includes('from "core"."tenants"'))).toBe(false);
       }),
     );
@@ -226,7 +233,9 @@ for (const [connectedRole, gatewayGrant] of [
       yield* makeOperationalScopeRepository({ executor }, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).load(scopedPrincipal);
 
       expect(statements.map(({ sql: statementSql }) => statementSql).slice(0, -2)).toEqual(
-        gatewayGrant ? ['BEGIN', establishGatewayScopeSql, readGatewayScopeSql] : ['BEGIN', installAndReadScopeSql],
+        gatewayGrant
+          ? ['BEGIN', installAndReadScopeSql, establishGatewayScopeSql, readGatewayScopeSql]
+          : ['BEGIN', installAndReadScopeSql],
       );
       expectScopeLookup(statements.at(-2), scopedPrincipal, gatewayGrant);
       expect(statements.at(-1)?.sql).toBe('COMMIT');

@@ -255,7 +255,7 @@ export interface GovernedTransactionFence {
 export interface GovernedTransactionOpening {
   /** The scoped executor whose tenant and legal entity the database read back. */
   readonly executor: ScopedTransactionExecutor;
-  /** `statement_timestamp()` of the scope read-back, a statement after the fence wait and the scope install. */
+  /** `statement_timestamp()` of the scope read-back, a statement after the fence wait. */
   readonly operationAt: DateTime.Utc;
 }
 
@@ -370,21 +370,18 @@ export const enterGovernedTransaction = Effect.fn('ApplicationCompositionAuthori
 );
 
 /**
- * The opener of a governed transaction. With a composition fence it is four statements after BEGIN, in
- * this order: the fence and the post-lock authority (`enterGovernedTransaction`), then:
- *
- * 3. Scope install for the role the fence statement reported (session settings, or the gateway grant of
- *    the role's audience).
- * 4. Read-back: the installed scope under the role's own authority and `statement_timestamp()`. It starts
- *    after the lock wait and after the install, so `operationAt` is a trusted post-wait instant.
+ * The opener of a governed transaction. With a composition fence it is the fence and the post-lock authority
+ * (`enterGovernedTransaction`), then one statement that installs the scope for the role the fence statement
+ * reported, reads it back under that role's own authority and answers `statement_timestamp()`. It starts after
+ * the lock wait, so `operationAt` is a trusted post-wait instant. A gateway-grant role establishes its scope from
+ * its assertion in a statement of its own before it.
  *
  * The authority is not read after the install: admission decides first, so a replaced, expired, sealed or
  * draining composition is refused as a composition change even when the install itself would fail (an
- * expired gateway grant), and no scope is installed for a composition that is not admitted. Install and
- * read-back stay two statements: combining them needs a real-role proof per scope authority.
+ * expired gateway grant), and no scope is installed for a composition that is not admitted.
  *
- * Without a fence (an execution without an admitted revision) the opener is the role, the install and the
- * same read-back with the trusted time: three statements. A scope or clock that cannot be established, or
+ * Without a fence (an execution without an admitted revision) the opener is the role and then the same scope
+ * statement. A scope or clock that cannot be established, or
  * an opener statement the database refuses, fails `OperationContextUnavailable`. No Outbox subscription
  * authority is read. The caller decides the owner rule on the returned executor at `operationAt`, in this
  * transaction.

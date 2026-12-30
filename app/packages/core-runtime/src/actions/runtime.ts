@@ -83,6 +83,7 @@ import {
   isTrustedSupportRecoveryPrincipalContext,
   preserveSystemPrincipalContextTrust,
   readVerifiedGatewayCompositionRevision,
+  isRepeatableReadPrincipalContext,
   readVerifiedStorefrontSearchRead,
 } from '../auth/system-principal-context-provenance.ts';
 import { isDatabaseCommitAcknowledgementAmbiguous } from '../database/driver-failure.ts';
@@ -1166,6 +1167,14 @@ export const validatePrincipal = <Input, Registration extends object = object, P
         new ActionTrustedContextValidationError({
           code: 'action_trusted_context_invalid',
           reason: 'A storefront search read cannot execute an Action',
+        }),
+    ),
+    Effect.filterOrFail(
+      (principal) => !isRepeatableReadPrincipalContext(principal),
+      () =>
+        new ActionTrustedContextValidationError({
+          code: 'action_trusted_context_invalid',
+          reason: 'A repeatable read cannot execute an Action',
         }),
     ),
     Effect.filterOrFail(

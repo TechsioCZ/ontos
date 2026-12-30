@@ -73,26 +73,29 @@ const revision = 'e'.repeat(64);
 const legalEntityId = '44444444-4444-4444-8444-444444444444';
 const sourceAssertion = 'verified-order-source-assertion';
 // The Order module acting for its buyer, as Core verified it from a redeemed Shell assertion.
-const orderScope: OperationalScope = trustVerifiedGatewayPrincipalContext(
-  {
-    ...Schema.decodeSync(TrustedPrincipalContextSchema)({
-      authBindingId: '11111111-1111-4111-8111-111111111111',
-      authContextRef: 'unit:pricing-production-factory',
-      authMethod: 'session',
-      legalEntityId,
+/** The scope of one admitted request, by its own source assertion. */
+const orderScopeOf = (assertion: string): OperationalScope =>
+  trustVerifiedGatewayPrincipalContext(
+    {
+      ...Schema.decodeSync(TrustedPrincipalContextSchema)({
+        authBindingId: '11111111-1111-4111-8111-111111111111',
+        authContextRef: 'unit:pricing-production-factory',
+        authMethod: 'session',
+        legalEntityId,
+        principalId: '22222222-2222-4222-8222-222222222222',
+        tenantId: '33333333-3333-4333-8333-333333333333',
+      }),
+      correlationId: 'pricing-production-factory-order',
+    },
+    revision,
+    { assertion: Redacted.make(assertion), audience: 'commerce-pricing' },
+    {
+      appId: 'commerce-order',
+      buildMarker: 'pricing-production-factory-order',
       principalId: '22222222-2222-4222-8222-222222222222',
-      tenantId: '33333333-3333-4333-8333-333333333333',
-    }),
-    correlationId: 'pricing-production-factory-order',
-  },
-  revision,
-  { assertion: Redacted.make(sourceAssertion), audience: 'commerce-pricing' },
-  {
-    appId: 'commerce-order',
-    buildMarker: 'pricing-production-factory-order',
-    principalId: '22222222-2222-4222-8222-222222222222',
-  },
-);
+    },
+  );
+const orderScope = orderScopeOf(sourceAssertion);
 // Order answers the binding read with a governed refusal, so issuance stops after the owner call.
 const preparedBindingPath = '/reads/prepared-order-pricing-binding';
 const orderTransport = makeOwnerTransport(revision, [
@@ -294,12 +297,16 @@ const checkFactory = (
     expect(harness.snapshot().ownerQueries).toEqual([]);
   });
 
-const checkCurrentProbe = (probe: (forScopeCalls: () => number) => FactoryProbe, installedAuthority: boolean) =>
+const checkCurrentProbe = (
+  probe: (forScopeCalls: () => number) => FactoryProbe,
+  installedAuthority: boolean,
+  requestScope = orderScope,
+) =>
   Effect.gen(function* probeAfterRead() {
     const installed: InstalledProduction[] = [];
     const received: FreshCurrentOwners[] = [];
     let forScopeCalls = 0;
-    const install = checkFactory(production(revision, installed), orderScope, revision);
+    const install = checkFactory(production(revision, installed), requestScope, revision);
     yield* installedAuthority
       ? install.pipe(
           Effect.provideService(PricingCommitmentConfirmationCurrentAuthority, {
@@ -406,11 +413,16 @@ const directGuest = () =>
     const transport = makeOwnerTransport(revision, [
       { path: preparedBindingPath, respond: () => Response.json(response) },
     ]);
-    yield* checkCurrentProbe(guestProbe(binding, makeIssue788Quotation(total)), true).pipe(
+    yield* checkCurrentProbe(
+      guestProbe(binding, makeIssue788Quotation(total)),
+      true,
+      orderScopeOf('verified-guest-order-assertion'),
+    ).pipe(
       Effect.provideService(FetchHttpClient.Fetch, (input, init) => Promise.resolve(transport.answer(input, init))),
     );
     expect(transport.requestsTo(preparedBindingPath)).toHaveLength(2);
-    expect(transport.delegations.map(({ audience }) => audience)).toEqual(['commerce-order', 'commerce-order']);
+    // Both reads of the request share the one context issued for its own source.
+    expect(transport.delegations.map(({ audience }) => audience)).toEqual(['commerce-order']);
   });
 
 const withOwnerProofConfiguration = (configuration: ConfigProvider.ConfigProvider) =>
