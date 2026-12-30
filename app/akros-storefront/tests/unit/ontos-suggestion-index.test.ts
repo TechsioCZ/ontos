@@ -431,6 +431,17 @@ describe("the owner's announcements", () => {
     expect(await ids("vrut")).toEqual(["vypadek"]);
   });
 
+  it("whose revision check failed are read soon after the owner recovers, not a minute later", async () => {
+    edit("prvni");
+    await pass(20_000);
+    outage = true;
+    edit("druha");
+    await pass(3000);
+    outage = false;
+    await pass(8000);
+    expect(await ids("vrut")).toEqual(["druha"]);
+  });
+
   it("missing: a reconnect compares only the revision, and the minute check finds a change", async () => {
     setLiveConnected(false);
     await pass(3000);

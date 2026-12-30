@@ -195,7 +195,7 @@ const CHANGE_GAP_MS = 15_000;
  */
 const UNMOVED_GAP_MS = 60_000;
 interface Pace {
-  /** When the owner was last asked for its revision or its catalogue. */
+  /** When the last answered check of the owner's revision, or the last catalogue read, started. */
   checkedAt: number;
   /** A change is known and not read yet: when it may be, or be tried again. */
   dueAt?: number;
@@ -214,12 +214,13 @@ const mustRead = async (
   if (now - held.readAt >= REREAD_MS) {
     return true;
   }
-  pace.checkedAt = now;
   const announced = namedChangeAt(MERCHANDISE_OWNERS) > held.readAt;
   if (!announced || now < pace.readForChangeAt + UNMOVED_GAP_MS) {
     const { revision } = await decodeHead(
       await readRecords(scope, { includeCategories: false, mode: "categories" }, operation),
     );
+    // Only an answered check settles an announcement; after a failed one it is still owed.
+    pace.checkedAt = now;
     const moved = revision !== held.revision;
     delete pace.dueAt;
     if (!moved && !announced) {
