@@ -18,6 +18,15 @@ const extraImageHosts = (process.env.STOREFRONT_IMAGE_HOSTS ?? "")
 const isProductionBuild = (phase: string) =>
   phase === PHASE_PRODUCTION_BUILD && process.title.startsWith("next-build");
 
+// Importing a contract module only declares schemas. The packages do not say so, so webpack would keep a whole module
+// graph for one import: an order schema brought the BFF client into every page.
+const declarationOnlyModules =
+  /[\\/]packages[\\/](?:core-runtime|merchandise-storefront-contracts|pricing-contracts|shared-contracts)[\\/]src[\\/]/u;
+
+interface ModuleRules {
+  module: { rules: { sideEffects: boolean; test: RegExp }[] };
+}
+
 const sourceRevisionFor = (phase: string) => {
   if (isProductionBuild(phase)) {
     const revision = process.env.ONTOS_SOURCE_REVISION;
@@ -75,6 +84,13 @@ export default function akrosStorefrontConfig(phase: string): NextConfig {
           headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow, noarchive" }],
           source: "/:path*",
         },
+        // Files in public/ keep their names when they change, so an hour without asking again, then a background check.
+        {
+          headers: [
+            { key: "Cache-Control", value: "public, max-age=3600, stale-while-revalidate=86400" },
+          ],
+          source: "/:directory(akros|sroubshop|storefront)/:path*",
+        },
       ];
     },
     async rewrites() {
@@ -104,6 +120,12 @@ export default function akrosStorefrontConfig(phase: string): NextConfig {
           source: "/matice-sestihranna-m8-din-934-a2",
         },
       ];
+    },
+    webpack: (config: ModuleRules, { isServer }) => {
+      if (!isServer) {
+        config.module.rules.push({ sideEffects: false, test: declarationOnlyModules });
+      }
+      return config;
     },
   };
 
