@@ -1,4 +1,5 @@
-import { Effect, Fiber, Layer } from 'effect';
+import { partySubjectKeyFromString } from '../../shared/domain/identity-contracts.ts';
+import { DateTime, Effect, Fiber, Layer } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -17,6 +18,30 @@ it('excludes source persons and birth-number DIČ before single or bulk VIES pre
   } as const;
   expect(candidateViesIdentifiers({ ...source, partyType: 'PERSON' })).toEqual([]);
   expect(candidateViesIdentifiers({ ...source, partyType: 'ORGANIZATION' })).toEqual([company]);
+});
+
+it('keeps ABRA company identifiers out of synchronous preparation without suppressing other feeds', () => {
+  const company = { identifierType: 'CZ_DIC', value: 'CZ01234567' } as const;
+  const identifiers = (issuer: string) =>
+    candidateViesIdentifiers({
+      partyType: 'ORGANIZATION',
+      officialIdentifiers: [company],
+      provenance: { method: 'CLIENT_SOURCE_ASSERTION', source: 'route' },
+      subjectEvidence: [
+        {
+          kind: 'CLIENT_SOURCE_ASSERTION',
+          observedSubject: 'ORGANIZATION',
+          occurrenceId: 'occurrence',
+          recordId: 'record',
+          source: { issuer, namespace: 'akros-erp', recordType: 'CUSTOMER', routeRef: 'route' },
+          sourceObservedAt: DateTime.makeUnsafe('2026-12-31T00:00:00.000Z'),
+          statement: 'Declared organization',
+          subjectKey: partySubjectKeyFromString('record'),
+        },
+      ],
+    });
+  expect(identifiers('symmy-akros')).toEqual([]);
+  expect(identifiers('other')).toEqual([company]);
 });
 
 const dic = 'CZ01234567';

@@ -14,6 +14,19 @@ export const candidateViesIdentifiers = (
   ) {
     return candidate.officialIdentifiers;
   }
+  // The AKROS ABRA customer feed must not spend a provider timeout per imported company.
+  if (
+    candidate.subjectEvidence?.some(
+      (item) =>
+        item.kind === 'CLIENT_SOURCE_ASSERTION' &&
+        item.source.issuer === 'symmy-akros' &&
+        item.source.namespace === 'akros-erp' &&
+        item.source.recordType === 'CUSTOMER' &&
+        item.source.routeRef === candidate.provenance.source,
+    ) === true
+  ) {
+    return [];
+  }
   return candidate.partyType === 'ORGANIZATION'
     ? candidate.officialIdentifiers.filter(Schema.is(OrganizationBusinessSourceIdentifierSchema))
     : [];
