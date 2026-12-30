@@ -45,6 +45,7 @@ export const storefrontOrdersChannelEntrypoint = defineTenantModuleEntrypoint({
 });
 
 type PlaceStorefrontOrderPayload = typeof PlaceStorefrontOrderPayloadSchema.Type;
+const MERCHANDISE = 'merchandise';
 const PLACE_STOREFRONT_ORDER_PATH = '/merchandise/actions/place-storefront-order';
 
 /** Merchandise's Action answer: the records it wrote and the storefront order result, which alone is answered. */
@@ -81,7 +82,7 @@ const provesOutcome = ({ entityIds, storefrontOrder }: typeof PlacedOrderAnswerS
 /**
  * A guest order names no customer; one that does names exactly the proven account and, if any, its Party. Settling a
  * submission or opening a payment names the account its order may belong to: the same proof, so no client learns
- * another customer's order.
+ * another customer's order. Answers the channel the order is forwarded on.
  */
 const admitCustomer = (
   { command }: PlaceStorefrontOrderPayload,
@@ -96,21 +97,21 @@ const admitCustomer = (
       ? command
       : undefined;
   if (named === undefined) {
-    return Effect.void;
+    return Effect.succeed(channel);
   }
   const namedAccount: string | undefined = named.customerAccountId;
   const namedParty: string | undefined = Schema.is(ApplyPlaceStorefrontOrderCommandSchema)(named)
     ? named.partyId
     : undefined;
   if (namedAccount === undefined && namedParty === undefined) {
-    return Effect.void;
+    return Effect.succeed(channel);
   }
-  return shopperAccount(channel, request).pipe(
-    Effect.flatMap((account) => {
+  return shopperAccount(channel, request, MERCHANDISE).pipe(
+    Effect.flatMap(({ account, delegateNext }) => {
       const provenAccount: string = account.id;
       const provenParty: string = account.partyId;
       return namedAccount === provenAccount && (namedParty === undefined || namedParty === provenParty)
-        ? Effect.void
+        ? Effect.succeed({ ...channel, delegate: delegateNext })
         : channel.refuse({ code: 'CUSTOMER_SESSION_INVALID' });
     }),
   );
@@ -124,10 +125,10 @@ const placeOrder = Effect.fn('StorefrontOrdersIngress.place')(function* placeOrd
   channel: StorefrontPublicChangeChannelContext,
   acceptedCurrencies?: readonly string[],
 ) {
-  yield* admitCustomer(payload, request, channel);
+  const admitted = yield* admitCustomer(payload, request, channel);
   const answer = yield* forwardCustomerChange(
     channel,
-    ownerJson(channel, {
+    ownerJson(admitted, {
       answer: Schema.Union([PlacedOrderAnswerSchema, ProposalAnswerSchema]),
       body:
         acceptedCurrencies !== undefined &&
@@ -137,7 +138,7 @@ const placeOrder = Effect.fn('StorefrontOrdersIngress.place')(function* placeOrd
           : payload,
       idempotencyKey: channel.change.idempotencyKey,
       method: 'POST',
-      owner: 'merchandise',
+      owner: MERCHANDISE,
       path: PLACE_STOREFRONT_ORDER_PATH,
     }),
     ownerChangeCause,
@@ -152,7 +153,7 @@ const placeOrder = Effect.fn('StorefrontOrdersIngress.place')(function* placeOrd
     yield* markIdempotentReplay;
   }
   return answer.storefrontOrder;
-});
+}, Effect.scoped);
 
 const saveCarts = Effect.fn('StorefrontOrdersIngress.saveCarts')(function* saveCarts(
   {
@@ -164,21 +165,24 @@ const saveCarts = Effect.fn('StorefrontOrdersIngress.saveCarts')(function* saveC
   },
   channel: StorefrontPublicChangeChannelContext,
 ) {
-  const account = yield* shopperAccount(channel, request);
+  const { account, delegateNext } = yield* shopperAccount(channel, request, MERCHANDISE);
   const subject: string = account.id;
   if (subject !== payload.command.customerAccountId) {
     return yield* channel.refuse({ code: 'CUSTOMER_SESSION_INVALID' });
   }
   const answer = yield* forwardCustomerChange(
     channel,
-    ownerJson(channel, {
-      answer: Schema.Union([Schema.Struct({ revision: Schema.Int }), ProposalAnswerSchema]),
-      body: payload,
-      idempotencyKey: channel.change.idempotencyKey,
-      method: 'POST',
-      owner: 'merchandise',
-      path: PLACE_STOREFRONT_ORDER_PATH,
-    }),
+    ownerJson(
+      { ...channel, delegate: delegateNext },
+      {
+        answer: Schema.Union([Schema.Struct({ revision: Schema.Int }), ProposalAnswerSchema]),
+        body: payload,
+        idempotencyKey: channel.change.idempotencyKey,
+        method: 'POST',
+        owner: MERCHANDISE,
+        path: PLACE_STOREFRONT_ORDER_PATH,
+      },
+    ),
     ownerChangeCause,
   );
   if (Schema.is(ProposalAnswerSchema)(answer)) {
@@ -188,7 +192,7 @@ const saveCarts = Effect.fn('StorefrontOrdersIngress.saveCarts')(function* saveC
     return yield* channel.refuse({ code: 'ACTION_COMMIT_UNCONFIRMED' });
   }
   return answer;
-});
+}, Effect.scoped);
 
 const withdraw = Effect.fn('StorefrontOrdersIngress.withdraw')(function* withdrawStatement(
   { payload }: { readonly payload: StorefrontWithdrawalRequest },
@@ -204,7 +208,7 @@ const withdraw = Effect.fn('StorefrontOrdersIngress.withdraw')(function* withdra
       },
       idempotencyKey: channel.change.idempotencyKey,
       method: 'POST',
-      owner: 'merchandise',
+      owner: MERCHANDISE,
       path: PLACE_STOREFRONT_ORDER_PATH,
     }),
     ownerChangeCause,

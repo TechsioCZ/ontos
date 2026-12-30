@@ -38,7 +38,8 @@ import { FetchHttpClient } from 'effect/http';
 
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { answerChanged, answerRemoved } from '../../api/ingress/change-semantics.ts';
-import { ChannelRequestState, channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
+import { channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
+import { ChannelRequestState } from '../../api/ingress/channel-request-state.ts';
 import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
 import { ownerFactsOf } from '../../api/ingress/channel-telemetry.ts';
 import type { ChannelRequestRecord, OwnerTrail } from '../../api/ingress/channel-telemetry.ts';

@@ -6,7 +6,8 @@ import { Effect, Logger, Redacted, Ref, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
-import { ChannelRequestState, channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
+import { channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
+import { ChannelRequestState } from '../../api/ingress/channel-request-state.ts';
 import type { ChannelRequestRecord, OwnerTrail } from '../../api/ingress/channel-telemetry.ts';
 import { acceptInvitationPayload, answerAccept } from '../../api/ingress/invitation-acceptance-ingress.ts';
 

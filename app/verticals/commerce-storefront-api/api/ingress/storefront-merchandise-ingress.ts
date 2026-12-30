@@ -116,19 +116,20 @@ const customerOrders = Effect.fn('StorefrontMerchandiseIngress.customerOrders')(
   }: { readonly query: StorefrontCustomerOrdersQuery; readonly request: HttpServerRequest.HttpServerRequest },
   channel: StorefrontChannelRequestContext,
 ) {
-  const account = yield* shopperAccount(channel, request);
+  const { account, delegateNext } = yield* shopperAccount(channel, request, MERCHANDISE);
   const lookup = yield* decodeLookup({ ...query, customerAccountId: account.id }).pipe(
     Effect.catchTag('SchemaError', () => channel.refuse(unavailable)),
   );
-  const answer = yield* readStorefrontRecords(channel, {
-    view: { storefront: true, storefrontCustomerOrders: lookup },
-  });
+  const answer = yield* readStorefrontRecords(
+    { ...channel, delegate: delegateNext },
+    { view: { storefront: true, storefrontCustomerOrders: lookup } },
+  );
   // Only orders of the proven account are answered.
   if (answer.orders.some((order) => order.customerAccountId !== account.id)) {
     return yield* channel.refuse(unavailable);
   }
   return answer;
-});
+}, Effect.scoped);
 
 const customerCarts = Effect.fn('StorefrontMerchandiseIngress.customerCarts')(function* customerCarts(
   {
@@ -140,27 +141,30 @@ const customerCarts = Effect.fn('StorefrontMerchandiseIngress.customerCarts')(fu
   },
   channel: StorefrontChannelRequestContext,
 ) {
-  const account = yield* shopperAccount(channel, request);
+  const { account, delegateNext } = yield* shopperAccount(channel, request, MERCHANDISE);
   const lookup = yield* Schema.decodeUnknownEffect(CartLookupSchema)({
     customerAccountId: account.id,
     marketId: query.marketId,
   }).pipe(Effect.catchTag('SchemaError', () => channel.refuse(unavailable)));
   const { customerCarts: carts } = yield* callStorefrontOwner(
     channel,
-    ownerJson(channel, {
-      answer: CartRecordsAnswerSchema,
-      body: { view: { storefront: true, storefrontCustomerCarts: lookup } },
-      method: 'POST',
-      owner: MERCHANDISE,
-      path: '/reads/records',
-    }),
+    ownerJson(
+      { ...channel, delegate: delegateNext },
+      {
+        answer: CartRecordsAnswerSchema,
+        body: { view: { storefront: true, storefrontCustomerCarts: lookup } },
+        method: 'POST',
+        owner: MERCHANDISE,
+        path: '/reads/records',
+      },
+    ),
     readCause({ code: 'STOREFRONT_NOT_PERMITTED' }),
   );
   if (carts.customerAccountId !== lookup.customerAccountId || carts.marketId !== lookup.marketId) {
     return yield* channel.refuse(unavailable);
   }
   return carts;
-});
+}, Effect.scoped);
 
 export const storefrontMerchandiseChannelIngressLive = HttpApiBuilder.group(
   commerceStorefrontApiApi,

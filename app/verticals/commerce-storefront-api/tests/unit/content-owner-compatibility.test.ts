@@ -15,7 +15,8 @@ import { Aead, Mac, SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
-import { ChannelRequestState, channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
+import { channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
+import { ChannelRequestState } from '../../api/ingress/channel-request-state.ts';
 import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
 import type { ChannelRequestRecord, OwnerTrail } from '../../api/ingress/channel-telemetry.ts';
 import { answerChanges, answerList, answerRead, answerVariantRead } from '../../api/application/read-content.ts';

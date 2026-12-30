@@ -17,7 +17,8 @@ import {
   requireExpectedRevision,
 } from '../../api/ingress/change-semantics.ts';
 import { admitChannelRequestHeaders } from '../../api/ingress/channel-admission.ts';
-import { ChannelRequestState, channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
+import { channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
+import { ChannelRequestState } from '../../api/ingress/channel-request-state.ts';
 import type { ChannelRequestRecord, OwnerTrail } from '../../api/ingress/channel-telemetry.ts';
 import { answerRevoke } from '../../api/ingress/counterparty-access-change-ingress.ts';
 import { clearRetailBillingDefault } from '../../api/ingress/retail-address-book-changes.ts';

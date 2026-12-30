@@ -1,6 +1,6 @@
 import { Context, Effect, Fiber, Option, Ref } from 'effect';
 
-import { ChannelRequestState } from './channel-gateway.ts';
+import { ChannelRequestState } from './channel-request-state.ts';
 import type { OwnerTrail } from './channel-telemetry.ts';
 
 type RequestState = typeof ChannelRequestState.Service;
@@ -38,14 +38,19 @@ export const beginOwnerWork = Effect.fnUntraced(function* beginOwnerWork<Value, 
   const answer = Fiber.join(fiber).pipe(
     Effect.flatten,
     Effect.onInterrupt(() => Fiber.interrupt(fiber)),
+    // Noted on whoever takes it: work begun inside other begun work leaves its failure with that work, not the request.
     Effect.ensuring(
-      request === undefined
-        ? Effect.void
-        : takeTrail.pipe(
-            Effect.flatMap((trail) =>
-              Ref.get(retryAfter).pipe(Effect.flatMap((delay) => addToRequest(request, trail, delay))),
-            ),
-          ),
+      Effect.serviceOption(ChannelRequestState).pipe(
+        Effect.flatMap(
+          Option.match({
+            onNone: () => Effect.void,
+            onSome: (taker) =>
+              Effect.all([takeTrail, Ref.get(retryAfter)], { concurrency: 1 }).pipe(
+                Effect.flatMap(([trail, delay]) => addToRequest(taker, trail, delay)),
+              ),
+          }),
+        ),
+      ),
     ),
   );
   return { answer };

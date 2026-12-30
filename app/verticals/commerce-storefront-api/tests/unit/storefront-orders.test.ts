@@ -54,6 +54,66 @@ const owners: Owners = ({ pathname }) => {
 };
 
 describe('Storefront orders (demo)', () => {
+  it.live('takes one Merchandise credential per order, begun beside the fresh admission of the storefront', () =>
+    Effect.gen(function* credentialAhead() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+      const sent = place(
+        { customerAccountId: account.id, partyId: account.partyId },
+        { 'ontos-customer-session': SESSION },
+      );
+      for (const round of [1, 2]) {
+        expect((yield* wire.send({ ...sent, path: '/currency-aware/orders' })).status).toBe(200);
+        expect(wire.delegations).toHaveLength(3 * round);
+        expect(wire.delegations.slice(-3)).toMatchObject([
+          { audience: 'merchandise' },
+          { audience: 'storefront-registry' },
+          { audience: 'commerce-customer-context' },
+        ]);
+      }
+      expect(wire.calls.map(({ pathname }) => pathname)).toStrictEqual([
+        ACCOUNT_PATH,
+        ACTION_PATH,
+        ACCOUNT_PATH,
+        ACTION_PATH,
+      ]);
+    }),
+  );
+
+  it.live('states no delay of the Merchandise credential when the account proof ends the order first', () =>
+    Effect.gen(function* untakenThrottle() {
+      const wire = yield* makeWire(
+        makeCommerceStorefrontApiApiRuntime,
+        ({ pathname }) => (pathname === ACCOUNT_PATH ? json(503, { status: 503, title: 'unavailable' }) : undefined),
+        {
+          exchange: (audience) =>
+            audience === 'merchandise'
+              ? json(429, {
+                  _tag: 'GatewayRateLimitedProblem',
+                  code: 'gateway_rate_limited',
+                  detail: 'throttled',
+                  retryAfterSeconds: 77,
+                  status: 429,
+                  title: 'Too many requests',
+                  type: 'https://ontos.dev/problems/gateway-rate-limited',
+                })
+              : null,
+        },
+      );
+      const path = '/currency-aware/orders';
+      const unproven = yield* wire.send({
+        ...place({ customerAccountId: account.id }, { 'ontos-customer-session': SESSION }),
+        path,
+      });
+      expect(unproven.status).toBe(503);
+      expect(decodeJson(unproven.text)).toMatchObject({ code: 'AUTHORIZATION_UNAVAILABLE' });
+      expect(unproven.headers['retry-after']).toBeUndefined();
+      expect(wire.calls.map(({ pathname }) => pathname)).toStrictEqual([ACCOUNT_PATH]);
+      // An order that takes the credential states its delay.
+      const throttled = yield* wire.send({ ...place({}, {}), path });
+      expect(throttled.headers['retry-after']).toBe('77');
+    }),
+  );
+
   it.live('ACT-01 preserves market currency and the idempotency key on currency-aware orders', () =>
     Effect.gen(function* currencyOrder() {
       const market = { configured: true, currency: 'GBP', marketId: '11111111-1111-4111-8111-111111111111' };

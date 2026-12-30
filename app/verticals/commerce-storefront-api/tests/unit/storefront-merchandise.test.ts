@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
@@ -50,7 +50,43 @@ const owners: Owners = ({ pathname }) => {
     : undefined;
 };
 
+const audiencesOf = (delegations: readonly unknown[]) =>
+  delegations.map((asked) => Schema.decodeUnknownSync(Schema.Struct({ audience: Schema.String }))(asked).audience);
+
 describe('Storefront Merchandise reads (demo)', () => {
+  it.live('asks for the owner credential beside the admission of the storefront, once, and never for a held one', () =>
+    Effect.gen(function* credentialAhead() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+      const view = { storefront: true, storefrontCatalog: { fields: 'card', page: 1 } };
+      const read = ask('/currency-aware/merchandise/records', { view });
+      const foreign = yield* wire.send({ ...read, headers: { origin: 'https://evil.example' } });
+      expect(foreign.status).toBe(403);
+      // The credential was begun before Storefront Registry was asked, and the owner was not called with it.
+      expect(audiencesOf(wire.delegations)).toStrictEqual(['merchandise', 'storefront-registry']);
+      expect(wire.calls).toStrictEqual([]);
+      expect((yield* wire.send(read)).status).toBe(200);
+      expect(audiencesOf(wire.delegations).slice(2)).toStrictEqual(['merchandise']);
+      expect(wire.calls.map(({ pathname }) => pathname)).toStrictEqual([RECORDS_PATH]);
+    }),
+  );
+
+  it.live('asks for the Merchandise credential while the realm proves the account, once per read', () =>
+    Effect.gen(function* credentialBesideProof() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+      yield* wire.send(ask('/merchandise/records', { view: { storefront: true } }));
+      const before = { calls: wire.calls.length, delegations: wire.delegations.length };
+      expect((yield* wire.send(customerOrders('', { 'ontos-customer-session': SESSION }))).status).toBe(200);
+      expect(audiencesOf(wire.delegations.slice(before.delegations))).toStrictEqual([
+        'merchandise',
+        'commerce-customer-context',
+      ]);
+      expect(wire.calls.slice(before.calls).map(({ pathname }) => pathname)).toStrictEqual([
+        ACCOUNT_PATH,
+        RECORDS_PATH,
+      ]);
+    }),
+  );
+
   it.live('RD-01 RD-06 preserves market currency and account proof on currency-aware reads', () =>
     Effect.gen(function* currencyReads() {
       const market = { configured: true, currency: 'GBP', marketId: '11111111-1111-4111-8111-111111111111' };

@@ -5,6 +5,7 @@ import type { HttpServerRequest } from 'effect/http';
 
 import { callStorefrontOwner } from './channel-gateway.ts';
 import { portalCredential } from './customer-session.ts';
+import { beginOwnerWork } from './overlapped-owner-work.ts';
 import { ownerJson } from './owner-json.ts';
 import type { OwnerJsonFailure } from './owner-json.ts';
 
@@ -45,16 +46,21 @@ const accountRefusal = <Failure extends { readonly _tag: string }>(failure: Fail
  * The shopper's customer account: the portal realm's account for the session the storefront presents in
  * `Ontos-Customer-Session`, with only its portal cookies and the origin the boundary admitted. Refused without a
  * session (`CUSTOMER_SESSION_REQUIRED`) and for one the realm does not admit (`CUSTOMER_SESSION_INVALID`).
+ *
+ * `delegateNext` is the credential of `nextOwner`, which the route asks for this account: Shell issues it while the
+ * realm proves the account, and it is taken once, so the owner is still called only after the proof.
  */
 export const shopperAccount = Effect.fn('StorefrontShopper.account')(function* shopperAccount(
   channel: Pick<StorefrontChannelRequestContext, 'correlationId' | 'delegate' | 'refuse'>,
   request: Pick<HttpServerRequest.HttpServerRequest, 'headers'>,
+  nextOwner: string,
 ) {
   const presented = request.headers['ontos-customer-session'];
   const cookie = presented === undefined ? Option.none() : portalCredential(Redacted.make(presented));
   if (Option.isNone(cookie)) {
     return yield* channel.refuse(presented === undefined ? sessionRequired : sessionInvalid);
   }
+  const next = yield* beginOwnerWork(channel.delegate(nextOwner));
   const answer = yield* callStorefrontOwner(
     channel,
     ownerJson(channel, {
@@ -66,5 +72,5 @@ export const shopperAccount = Effect.fn('StorefrontShopper.account')(function* s
     }),
     accountRefusal,
   );
-  return answer.account;
+  return { account: answer.account, delegateNext: () => next.answer };
 });

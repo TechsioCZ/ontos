@@ -9,7 +9,7 @@ import { Clock, Context, Effect, Option, Redacted, Ref, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
-import { ChannelRequestState } from '../../api/ingress/channel-gateway.ts';
+import { ChannelRequestState } from '../../api/ingress/channel-request-state.ts';
 import { readTaxInclusivePrice } from '../../api/ingress/product-price-tax.ts';
 import {
   classifyQuantityPreparation,

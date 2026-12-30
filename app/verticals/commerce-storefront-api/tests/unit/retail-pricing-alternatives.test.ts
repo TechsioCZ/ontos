@@ -33,7 +33,7 @@ import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
-import { ChannelRequestState } from '../../api/ingress/channel-gateway.ts';
+import { ChannelRequestState } from '../../api/ingress/channel-request-state.ts';
 import { answeredOutcome, ownerFactsOf } from '../../api/ingress/channel-telemetry.ts';
 import type { OwnerTrail } from '../../api/ingress/channel-telemetry.ts';
 import { AdmittedRouteDeadline } from '../../api/ingress/channel-routes.ts';

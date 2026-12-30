@@ -3,7 +3,8 @@ import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import { Cause, Context, Deferred, Effect, Exit, Ref } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { ChannelRequestState, refuseOwnerFailure } from '../../api/ingress/channel-gateway.ts';
+import { refuseOwnerFailure } from '../../api/ingress/channel-gateway.ts';
+import { ChannelRequestState } from '../../api/ingress/channel-request-state.ts';
 import { answeredOutcome } from '../../api/ingress/channel-telemetry.ts';
 import type { OwnerTrail } from '../../api/ingress/channel-telemetry.ts';
 import { beginOwnerWork } from '../../api/ingress/overlapped-owner-work.ts';
