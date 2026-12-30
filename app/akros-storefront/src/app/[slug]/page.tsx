@@ -6,6 +6,7 @@ import { ArticleImage, PageBlocks } from "@/components/content-blocks";
 import { ContactForm } from "@/components/contact-form";
 import { ContactSlot } from "@/components/contact-slot";
 import { ShippingSlot } from "@/components/shipping-slot";
+import { WithdrawalSection } from "@/components/withdrawal-section";
 import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
 import { StorefrontShell } from "@/components/storefront-shell";
 import { getDictionary, marketHref } from "@/ontos/active-market";
@@ -57,7 +58,12 @@ const PageSlot = ({
       return <ShippingSlot />;
     }
     case "reklamace": {
-      return <ContactForm kind="COMPLAINT" />;
+      return (
+        <>
+          <WithdrawalSection />
+          <ContactForm kind="COMPLAINT" />
+        </>
+      );
     }
     default: {
       return null;

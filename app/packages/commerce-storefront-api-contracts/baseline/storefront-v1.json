@@ -21176,6 +21176,16 @@
           ],
           "required": false,
           "type": "string"
+        },
+        "200.orders[].erpState.shipments[].deliveredAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].withdrawalInstructionProvided": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         }
       }
     },
@@ -24368,6 +24378,16 @@
           ],
           "required": false,
           "type": "string"
+        },
+        "200.orders[].erpState.shipments[].deliveredAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].withdrawalInstructionProvided": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         }
       }
     },
@@ -27948,6 +27968,16 @@
           ],
           "required": false,
           "type": "string"
+        },
+        "200.orders[].erpState.shipments[].deliveredAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].withdrawalInstructionProvided": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         }
       }
     },
@@ -31352,6 +31382,16 @@
           ],
           "required": false,
           "type": "string"
+        },
+        "200.orders[].erpState.shipments[].deliveredAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].withdrawalInstructionProvided": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         }
       }
     },
@@ -31375,7 +31415,8 @@
             "ChangeStorefrontPayment",
             "PlaceStorefrontOrder",
             "RecordStorefrontPayment",
-            "StartStorefrontPayment"
+            "StartStorefrontPayment",
+            "SubmitStorefrontWithdrawal"
           ],
           "required": true,
           "type": "string"
@@ -31785,6 +31826,26 @@
           "type": "string"
         },
         "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.customerEmail": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.customerName": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.orderNumber": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.requestId": {
           "enum": [],
           "required": false,
           "type": "string"
@@ -32277,7 +32338,8 @@
             "ChangeStorefrontPayment",
             "PlaceStorefrontOrder",
             "RecordStorefrontPayment",
-            "StartStorefrontPayment"
+            "StartStorefrontPayment",
+            "SubmitStorefrontWithdrawal"
           ],
           "required": true,
           "type": "string"
@@ -32687,6 +32749,26 @@
           "type": "string"
         },
         "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.customerEmail": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.customerName": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.orderNumber": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.requestId": {
           "enum": [],
           "required": false,
           "type": "string"
@@ -33532,6 +33614,111 @@
           "enum": [],
           "required": true,
           "type": "integer"
+        }
+      }
+    },
+    "storefront-orders.withdraw": {
+      "method": "POST",
+      "path": "/storefront/v1/withdrawals",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.customerEmail": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.customerName": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.orderNumber": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.requestId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.deadlineAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.deadlineReason": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.deadlineState": {
+          "enum": [
+            "EXPIRED",
+            "LEGAL_EXCEPTION",
+            "TIMELY",
+            "UNKNOWN_DELIVERY_DATE"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.outcome": {
+          "enum": [
+            "NOT_VERIFIED",
+            "RECORDED",
+            "REPLAYED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.submittedAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.withdrawalId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
         }
       }
     }

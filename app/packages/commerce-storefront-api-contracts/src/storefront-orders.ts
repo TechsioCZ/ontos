@@ -11,6 +11,8 @@ import {
   SaveCustomerCartsPayloadSchema,
   PlaceStorefrontOrderPayloadSchema,
   StorefrontOrderResultSchema,
+  StorefrontWithdrawalRequestSchema,
+  StorefrontWithdrawalResultSchema,
 } from '@app/merchandise-storefront-contracts/storefront-order';
 
 import { storefrontEndpoints } from './annotations.ts';
@@ -84,6 +86,11 @@ const storefrontOrdersEndpoints = [
     payload: PlaceStorefrontOrderPayloadSchema,
     success: StorefrontOrderResultSchema,
   }),
+  HttpApiEndpoint.post('withdraw', '/storefront/v1/withdrawals', {
+    error: storefrontProblemSchemas,
+    payload: StorefrontWithdrawalRequestSchema,
+    success: StorefrontWithdrawalResultSchema,
+  }),
 ] as const;
 
 export const StorefrontOrdersChannelApi = HttpApi.make('StorefrontOrdersChannelApi').add(
@@ -103,6 +110,16 @@ export const StorefrontOrdersChannelApi = HttpApi.make('StorefrontOrdersChannelA
           positive: [edgeTest(TEST_FILE, 'ACT-10')],
           purpose:
             'Replaces the signed-in customer’s own market cart collection at the revision read, atomically. Stale revisions are refused. Prices are display snapshots, not order authority.',
+        }),
+        withdraw: publicAction({
+          audience: { actors: ['guest'], channels: ['B2C', 'B2B'] },
+          errorCodes: placeCodes,
+          negative: [edgeTest(TEST_FILE, 'ID-03', 'ID-04', 'RD-08')],
+          ownerOperations: [PLACE_STOREFRONT_ORDER],
+          permission: `${PLACE_STOREFRONT_ORDER}; ${PERMISSION_RELAY}`,
+          positive: [edgeTest(TEST_FILE, 'ACT-01')],
+          purpose:
+            'Records a guest’s withdrawal from a consumer contract once under the Idempotency-Key and answers its receipt: recorded, replayed, or not verified. Merchandise verifies the order exists in the storefront’s company and belongs to the entered e-mail, evaluates the statutory 14-day period and legal exceptions, stores the exact declaration, date and time linked to the order, and queues the confirmation e-mail. A mismatch answers the same empty result and exposes no foreign order data; a repeated declaration returns the stored record without another record or e-mail. No order is cancelled or refunded automatically.',
         }),
       }),
     ),

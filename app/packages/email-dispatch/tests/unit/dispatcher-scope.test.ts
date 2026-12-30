@@ -25,6 +25,10 @@ describe('delivery ids', () => {
     });
     expect(parseDeliveryId('person-invitation:')).toBeNull();
     expect(parseDeliveryId('storefront-inquiry:task-1')).toEqual({ source: 'storefront-inquiry', subjectId: 'task-1' });
+    expect(parseDeliveryId('storefront-withdrawal:withdrawal-1')).toEqual({
+      source: 'storefront-withdrawal',
+      subjectId: 'withdrawal-1',
+    });
     expect(parseDeliveryId('rent-reminder:r-1')).toEqual({ source: 'rent-reminder', subjectId: 'r-1' });
     expect(parseDeliveryId('akros-order:o:1:SHIPPED')).toEqual({ source: 'akros-order', subjectId: 'o:1' });
     expect(parseDeliveryId('akros-order:o1:ERP_DOCUMENT:INVOICE:FV:12/2026')).toEqual({
@@ -67,6 +71,7 @@ describe('scope schedule', () => {
       'person-invitation': [],
       'rent-reminder': ['a1'],
       'storefront-inquiry': [],
+      'storefront-withdrawal': [],
     });
     expect([...second.keys]).toEqual(['rent-reminder:b1']);
     expect(second.subjects['akros-order']).toEqual([]);

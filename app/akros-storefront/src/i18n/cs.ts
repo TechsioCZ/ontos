@@ -1129,6 +1129,28 @@ export const cs = {
     productLine: (name: string) => `Produkt: ${name}`,
     question: "Můj dotaz:",
     variantLine: (sku: string, label: string) => `Varianta: ${sku} — ${label}`,
+    withdrawal: {
+      button: "Odstoupit od smlouvy",
+      cancel: "Zrušit",
+      close: "Zavřít",
+      declarationTitle: "Text prohlášení",
+      emailLabel: "E-mail pro potvrzení",
+      expiredWarning:
+        "Podle dostupných údajů již uplynula lhůta pro odstoupení od smlouvy. Pokud se domníváte, že máte na odstoupení stále právo, kontaktujte nás nebo odešlete své prohlášení k ověření.",
+      info: "Prostřednictvím tohoto formuláře můžete odstoupit od kupní smlouvy uzavřené v našem e-shopu. Lhůta pro odstoupení u běžného zboží činí 14 dnů od jeho převzetí. Důvod odstoupení nemusíte uvádět.",
+      invalid: "Vyplňte jméno a příjmení, číslo objednávky a platný e-mail pro potvrzení.",
+      nameLabel: "Jméno a příjmení",
+      notVerified:
+        "Údaje neodpovídají žádné objednávce. Zkontrolujte číslo objednávky a e-mail pro potvrzení.",
+      orderLabel: "Číslo objednávky",
+      sending: "Odesílání…",
+      submit: "Potvrdit odstoupení od smlouvy",
+      success:
+        "Vaše odstoupení od smlouvy jsme přijali. Na uvedenou e-mailovou adresu vám zasíláme potvrzení a informace o dalším postupu.",
+      title: "Odstoupení od smlouvy",
+      unconfirmed:
+        "Přijetí odstoupení se nepodařilo potvrdit. Údaje zachovejte a zkuste odeslání znovu.",
+    },
   },
   /** Banner on every live page (prototype boundary). */
   demoBanner:
@@ -1674,6 +1696,13 @@ export const cs = {
       noAccountIdentifier: "Požadavek nesmí obsahovat identifikátor účtu.",
       tooLarge: "Požadavek je příliš velký.",
       unknown: "Neznámý požadavek.",
+    },
+    withdrawal: {
+      invalid: "Vyplňte jméno a příjmení, číslo objednávky a platný e-mail pro potvrzení.",
+      notVerified:
+        "Údaje neodpovídají žádné objednávce. Zkontrolujte číslo objednávky a e-mail pro potvrzení.",
+      unconfirmed:
+        "Přijetí odstoupení se nepodařilo potvrdit. Údaje zachovejte a zkuste odeslání znovu.",
     },
   },
   tracking: {

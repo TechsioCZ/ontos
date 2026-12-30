@@ -100,7 +100,12 @@ type OrderViewDraft = {
   -readonly [Key in keyof NonNullable<RecordsRequestEncoded['view']>]: NonNullable<RecordsRequestEncoded['view']>[Key];
 };
 export const ordersView = (query: OrdersQuery) => {
-  const view: OrderViewDraft = { limit: 0, ordersLimit: query.limit, ordersOffset: query.offset };
+  const view: OrderViewDraft = {
+    limit: 0,
+    ordersLimit: query.limit,
+    ordersOffset: query.offset,
+    withdrawals: true,
+  };
   if (query.search.trim() !== '') {
     view.orderSearch = query.search.trim();
     if (query.customerPartyIds.length !== 0) {

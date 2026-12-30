@@ -37,6 +37,7 @@ import {
   VariantIdSchema,
 } from './domain/merchandise-model.ts';
 import { MAX_QUANTITY, MAX_STOREFRONT_CART_LINES, hasQuantityPrecision } from './domain/order-quantity.ts';
+import { SubmitStorefrontWithdrawalCommandSchema } from './withdrawal.ts';
 
 export const QuantitySchema = Schema.Finite.check(
   Schema.isBetween({ maximum: MAX_QUANTITY, minimum: 0.001 }),
@@ -222,8 +223,24 @@ export const StorefrontOrderCommandSchema = Schema.Union([
   StartStorefrontPaymentCommandSchema,
   ChangeStorefrontPaymentCommandSchema,
   AbandonStorefrontSubmissionCommandSchema,
+  SubmitStorefrontWithdrawalCommandSchema,
 ]);
 export type StorefrontOrderCommand = typeof StorefrontOrderCommandSchema.Type;
+export type SubmitStorefrontWithdrawalCommand = typeof SubmitStorefrontWithdrawalCommandSchema.Type;
+
+export {
+  StorefrontWithdrawalDeadlineStateSchema,
+  StorefrontWithdrawalRecordSchema,
+  StorefrontWithdrawalRequestSchema,
+  StorefrontWithdrawalResultSchema,
+  SubmitStorefrontWithdrawalCommandSchema,
+} from './withdrawal.ts';
+export type {
+  StorefrontWithdrawalDeadlineState,
+  StorefrontWithdrawalRecord,
+  StorefrontWithdrawalRequest,
+  StorefrontWithdrawalResult,
+} from './withdrawal.ts';
 
 export const StorefrontOrderResultSchema = Schema.Struct({
   issues: Schema.Array(StorefrontIssueSchema),

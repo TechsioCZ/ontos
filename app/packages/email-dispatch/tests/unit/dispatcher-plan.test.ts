@@ -1,6 +1,12 @@
 import { Effect, Option } from 'effect';
 import { describe, expect, it as test } from 'effect-rstest';
-import type { AgendaRecipientInput, AkrosOrderInput, RentReminderInput } from '../../src/dispatcher/contract.ts';
+import type {
+  AgendaRecipientInput,
+  AkrosOrderInput,
+  RentReminderInput,
+  StorefrontWithdrawalInput,
+} from '../../src/dispatcher/contract.ts';
+import { StorefrontWithdrawalInputSchema } from '../../src/dispatcher/contract.ts';
 import {
   deliveryOutcomeOf,
   orderEmailEvents,
@@ -8,6 +14,7 @@ import {
   planAkrosOrderEmails,
   planRentReminderEmail,
   planStorefrontInquiryEmail,
+  planStorefrontWithdrawalEmail,
 } from '../../src/dispatcher/plan.ts';
 import { recipientKind, testCaptureFromEnvironment } from '../../src/dispatcher/recipients.ts';
 import { addressOf, agendaSenderFor, senderFor } from '../../src/dispatcher/senders.ts';
@@ -645,5 +652,48 @@ describe('storefront inquiry notification', () => {
       email: { event: 'INQUIRY_RECEIVED', source: 'storefront-inquiry', subjectId: task.ref.resourceId },
       kind: 'SEND',
     });
+  });
+});
+
+describe('storefront withdrawal confirmation', () => {
+  const withdrawal: StorefrontWithdrawalInput = {
+    customerEmail: 'jana@example.cz',
+    customerName: 'Jana Nováková',
+    declarationText:
+      'Jméno a příjmení: Jana Nováková\nČíslo objednávky: OBJ-2026-0030\nE-mail: jana@example.cz\nDatum a čas odeslání: 29. 12. 2026 10:00\n\nTímto odstupuji od kupní smlouvy vztahující se k výše uvedené objednávce.',
+    id: StorefrontWithdrawalInputSchema.fields.id.make('withdrawal-1'),
+    orderNumber: 'OBJ-2026-0030',
+    submittedAt: '2026-12-29T10:00:00.000Z',
+  };
+  test('copies the exact accepted declaration into the Czech confirmation e-mail', () => {
+    const planned = planStorefrontWithdrawalEmail(withdrawal, {
+      legalEntityId: planOptions.legalEntityId,
+      tenantId: planOptions.tenantId,
+    });
+    expect(planned).not.toBeNull();
+    expect(planned?.dedupeKey).toBe('storefront-withdrawal:withdrawal-1');
+    expect(planned?.event).toBe('WITHDRAWAL_RECEIVED');
+    expect(planned?.source).toBe('storefront-withdrawal');
+    expect(planned?.subject).toBe('Potvrzení přijetí odstoupení od smlouvy – objednávka č. OBJ-2026-0030');
+    expect(planned?.text).toContain('Obsah přijatého prohlášení');
+    expect(planned?.text).toContain(withdrawal.declarationText);
+    expect(planned?.text).toContain('AKROS, s.r.o., Chřibská 2017/41, 182 00 Praha 8');
+    expect(planned?.text).toContain('S pozdravem\nAKROS');
+    expect(planned?.html).toContain('Jana Nováková');
+    expect(planned?.recipient).toBe('jana@example.cz');
+  });
+  test('escapes declaration HTML and refuses an empty recipient', () => {
+    const escaped = planStorefrontWithdrawalEmail(
+      { ...withdrawal, declarationText: '<b>Jana & syn</b>' },
+      { legalEntityId: planOptions.legalEntityId, tenantId: planOptions.tenantId },
+    );
+    expect(escaped?.html).toContain('&lt;b&gt;Jana &amp; syn&lt;/b&gt;');
+    expect(escaped?.html).not.toContain('<b>Jana');
+    expect(
+      planStorefrontWithdrawalEmail(
+        { ...withdrawal, customerEmail: '   ' },
+        { legalEntityId: planOptions.legalEntityId, tenantId: planOptions.tenantId },
+      ),
+    ).toBeNull();
   });
 });

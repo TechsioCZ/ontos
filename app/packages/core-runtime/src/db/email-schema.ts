@@ -36,7 +36,7 @@ export const emailDeliveries = emailSchema.table.withRLS(
     primaryKey({ columns: [table.tenantId, table.legalEntityId, table.dedupeKey], name: 'deliveries_pkey' }),
     check(
       'deliveries_source_check',
-      sql`${table.source} in ('akros-order', 'facility-agenda', 'rent-reminder', 'storefront-inquiry', 'person-invitation')`,
+      sql`${table.source} in ('akros-order', 'facility-agenda', 'rent-reminder', 'storefront-inquiry', 'storefront-withdrawal', 'person-invitation')`,
     ),
     check(
       'deliveries_status_check',

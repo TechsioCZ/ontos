@@ -58,6 +58,12 @@ const seeded = Effect.gen(function* seed() {
   });
   return placed.state;
 });
+it.effect('marks a newly placed storefront order as informed of the right to withdraw', () =>
+  Effect.gen(function* withdrawalInstruction() {
+    const state = yield* seeded;
+    expect(state.orders[0]?.withdrawalInstructionProvided).toBe(true);
+  }),
+);
 it.effect('saves a note on a 1 000-piece order without modifying quantity or stock', () =>
   Effect.gen(function* unchangedQuantity() {
     const state = yield* seeded;

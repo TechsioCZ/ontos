@@ -7,10 +7,12 @@ import {
   StartStorefrontPaymentCommandSchema,
   ChangeStorefrontPaymentCommandSchema,
   StorefrontOrderResultSchema,
+  StorefrontWithdrawalResultSchema,
 } from '@app/merchandise-storefront-contracts/storefront-order';
 import type {
-  SaveCustomerCartsPayloadSchema,
   PlaceStorefrontOrderPayloadSchema,
+  SaveCustomerCartsPayloadSchema,
+  StorefrontWithdrawalRequest,
 } from '@app/merchandise-storefront-contracts/storefront-order';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
@@ -43,6 +45,7 @@ export const storefrontOrdersChannelEntrypoint = defineTenantModuleEntrypoint({
 });
 
 type PlaceStorefrontOrderPayload = typeof PlaceStorefrontOrderPayloadSchema.Type;
+const PLACE_STOREFRONT_ORDER_PATH = '/merchandise/actions/place-storefront-order';
 
 /** Merchandise's Action answer: the records it wrote and the storefront order result, which alone is answered. */
 const PlacedOrderAnswerSchema = Schema.Struct({
@@ -52,6 +55,12 @@ const PlacedOrderAnswerSchema = Schema.Struct({
 
 /** Merchandise parked the order for approval: nothing is placed until someone approves it. */
 const ProposalAnswerSchema = Schema.TaggedStruct('ActionProposalAccepted', {});
+
+/** Merchandise's withdrawal answer: the records it named and the receipt it returns. */
+const WithdrawalAnswerSchema = Schema.Struct({
+  entityIds: Schema.Array(Schema.String.pipe(Schema.brand('MerchandiseEntityId'))),
+  storefrontWithdrawal: StorefrontWithdrawalResultSchema,
+});
 
 /**
  * A placed order is one of the records the Action wrote; an opened payment names its order and wrote nothing; any other
@@ -129,7 +138,7 @@ const placeOrder = Effect.fn('StorefrontOrdersIngress.place')(function* placeOrd
       idempotencyKey: channel.change.idempotencyKey,
       method: 'POST',
       owner: 'merchandise',
-      path: '/merchandise/actions/place-storefront-order',
+      path: PLACE_STOREFRONT_ORDER_PATH,
     }),
     ownerChangeCause,
   );
@@ -168,7 +177,7 @@ const saveCarts = Effect.fn('StorefrontOrdersIngress.saveCarts')(function* saveC
       idempotencyKey: channel.change.idempotencyKey,
       method: 'POST',
       owner: 'merchandise',
-      path: '/merchandise/actions/place-storefront-order',
+      path: PLACE_STOREFRONT_ORDER_PATH,
     }),
     ownerChangeCause,
   );
@@ -179,6 +188,28 @@ const saveCarts = Effect.fn('StorefrontOrdersIngress.saveCarts')(function* saveC
     return yield* channel.refuse({ code: 'ACTION_COMMIT_UNCONFIRMED' });
   }
   return answer;
+});
+
+const withdraw = Effect.fn('StorefrontOrdersIngress.withdraw')(function* withdrawStatement(
+  { payload }: { readonly payload: StorefrontWithdrawalRequest },
+  channel: StorefrontPublicChangeChannelContext,
+) {
+  const answer = yield* forwardCustomerChange(
+    channel,
+    ownerJson(channel, {
+      answer: WithdrawalAnswerSchema,
+      body: {
+        command: { _tag: 'SubmitStorefrontWithdrawal', ...payload },
+        expectedRevision: 0,
+      },
+      idempotencyKey: channel.change.idempotencyKey,
+      method: 'POST',
+      owner: 'merchandise',
+      path: PLACE_STOREFRONT_ORDER_PATH,
+    }),
+    ownerChangeCause,
+  );
+  return answer.storefrontWithdrawal;
 });
 
 export const storefrontOrdersChannelIngressLive = HttpApiBuilder.group(
@@ -207,7 +238,8 @@ export const storefrontOrdersChannelIngressLive = HttpApiBuilder.group(
               ),
             ),
         ),
-      ),
+      )
+      .handle('withdraw', publicAction({ channels: ['B2C', 'B2B'], routeKey: 'storefront-orders.withdraw' }, withdraw)),
 ).pipe(
   Layer.provide(storefrontChannelBoundaryLive(storefrontOrdersChannelEntrypoint)),
   Layer.provide(FetchHttpClient.layer),

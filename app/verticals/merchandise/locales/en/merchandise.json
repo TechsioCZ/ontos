@@ -360,6 +360,24 @@
           },
           "hintGeneric": "Change the line as its reason says; the order is passed on at the next run.",
           "hintQuantity": "Change the quantity to a multiple of {{multiple}}; the order is passed on at the next run."
+        },
+        "withdrawals": {
+          "columns": {
+            "customer": "Customer",
+            "deadline": "Period",
+            "declaration": "Declaration",
+            "order": "Order",
+            "submittedAt": "Date and time"
+          },
+          "empty": "No withdrawal from a contract has been received yet.",
+          "openOrder": "Open order",
+          "states": {
+            "LEGAL_EXCEPTION": "Legal exception – for assessment",
+            "EXPIRED": "After the period – for verification",
+            "TIMELY": "Timely",
+            "UNKNOWN_DELIVERY_DATE": "Verify delivery date"
+          },
+          "title": "Withdrawals from contract"
         }
       },
       "productDetail": {

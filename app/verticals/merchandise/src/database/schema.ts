@@ -317,6 +317,38 @@ export const orders = merchandiseSchema.table.withRLS(
   ],
 );
 
+/** One guest's persisted withdrawal statement, kept separately from complaints and linked to one order. */
+export const withdrawals = merchandiseSchema.table.withRLS(
+  'withdrawals',
+  {
+    ...scopeColumns,
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    customerEmail: text('customer_email').notNull(),
+    customerName: text('customer_name').notNull(),
+    deadlineAt: text('deadline_at'),
+    deadlineReason: text('deadline_reason'),
+    deadlineState: text('deadline_state').notNull(),
+    declarationText: text('declaration_text').notNull(),
+    deliveryDate: text('delivery_date'),
+    id: text('id').notNull(),
+    orderId: text('order_id').notNull(),
+    orderNumber: text('order_number').notNull(),
+    requestId: text('request_id').notNull(),
+    submittedAt: timestamp('submitted_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.legalEntityId, table.id] }),
+    uniqueIndex('demo_merchandise_withdrawals_order').on(table.tenantId, table.legalEntityId, table.orderId),
+    uniqueIndex('demo_merchandise_withdrawals_request').on(table.tenantId, table.legalEntityId, table.requestId),
+    index('demo_merchandise_withdrawals_submitted').on(table.tenantId, table.legalEntityId, table.submittedAt),
+    check(
+      'demo_merchandise_withdrawal_deadline_state',
+      sql`${table.deadlineState} in ('TIMELY', 'UNKNOWN_DELIVERY_DATE', 'EXPIRED', 'LEGAL_EXCEPTION')`,
+    ),
+    ...tenantLegalEntityRlsPolicies('demo_merchandise_withdrawal_scope', table.tenantId, table.legalEntityId),
+  ],
+);
+
 /**
  * Offer and price list of one commerce market (`market_id` = opaque commerce.market-catalog market reference, the code
  * a snapshot). Market prices are the CZK gross price × `exchange_rate`, rounded half-up to `rounding_minor`.
@@ -404,4 +436,5 @@ export const merchandiseRelations = defineRelations({
   products,
   productVariants,
   stockMovements,
+  withdrawals,
 });

@@ -34,6 +34,7 @@ import {
   WarehouseDisplayReadSchema,
   StorefrontCatalogSettingsSchema,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { StorefrontWithdrawalRecordSchema } from '@app/merchandise-storefront-contracts/withdrawal';
 import {
   MarketCurrencySchema,
   MarketIdSchema,
@@ -219,6 +220,8 @@ export const RecordsViewSchema = Schema.Struct({
   totals: RecordsTotalSchema.pipe(Schema.Array, Schema.optionalKey),
   /** Staff catalog administration: also return the per-storefront listing settings. */
   storefrontCatalogSettings: Schema.optionalKey(Schema.Boolean),
+  /** Staff records: also return the company's latest withdrawal statements, newest first. */
+  withdrawals: Schema.optionalKey(Schema.Boolean),
   /** Trusted storefront server supplies the verified portal subject, never a browser-supplied identity. */
   storefrontCheckout: Schema.optionalKey(Schema.Boolean),
   storefrontCustomerCarts: Schema.optionalKey(CartLookupSchema),
@@ -449,6 +452,8 @@ export const RecordsResponseSchema = Schema.Struct({
   /** Staff reads: the detail variant budget, not `limit`, ended this page (see `RecordsViewSchema`). */
   productsTruncatedByBudget: Schema.optionalKey(Schema.Boolean),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  /** Staff `withdrawals: true`: the company's latest withdrawal statements, newest first. */
+  withdrawals: StorefrontWithdrawalRecordSchema.pipe(Schema.Array, Schema.optionalKey),
   /** Storefront reads with `storefrontCatalog.marketId`: the market every returned price is in. */
   /** Only an explicit public decision permits anonymous access. An absent decision must never authorize a feed request. */
   feedAccess: Schema.optionalKey(FeedAccessSchema),
