@@ -180,4 +180,4 @@ export default function usedKitCss(): PostcssPlugin {
 }
 usedKitCss.postcss = true;
 // Next's CommonJS PostCSS loader accepts an ES module's named postcss plugin object.
-export const postcss = usedKitCss();
+export const postcss: PostcssPlugin = usedKitCss();
