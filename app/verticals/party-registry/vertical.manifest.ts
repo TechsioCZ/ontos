@@ -4,6 +4,7 @@
 import { defineOntosModuleManifest } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 import ContactsPage from './src/routes/[lang]/contacts/page.tsx';
+import { B2bRequestsPage } from './src/routes/[lang]/prodej/b2b-zadosti/page.tsx';
 import { CustomerDetailPage } from './src/routes/[lang]/prodej/zakaznici/[id]/page.tsx';
 import { CustomersPage } from './src/routes/[lang]/prodej/zakaznici/page.tsx';
 import { PartyIdentityPage } from './src/routes/[lang]/prodej/strany/[partyId]/page.tsx';
@@ -45,6 +46,7 @@ export const partyRegistryManifest: OntosModuleManifestInput = defineOntosModule
     ...partyRegistryRuntimeManifest.publicSurface,
     components: {
       // <generated-module-manifest-components>
+      'page-b2b-requests': B2bRequestsPage,
       'page-contacts': ContactsPage,
       'page-customer-detail': CustomerDetailPage,
       'page-customers': CustomersPage,
