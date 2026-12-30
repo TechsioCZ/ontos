@@ -1,6 +1,6 @@
 import type { Effect } from 'effect';
 
-import type { IngestedTest } from '../playwright.ts';
+import type { IngestedTest } from '../browser-result.ts';
 import type { Observation } from '../runner.ts';
 import type { PublishedPage, PublishedTextPage } from '../addresses.ts';
 import type { RelayedCall } from '../owner-relay.ts';
@@ -17,7 +17,7 @@ import type { AcceptanceWorld } from '../world.ts';
 export interface RunContext {
   readonly acceptance: AcceptanceWorld;
   readonly addressRevision: (deployment: string) => number;
-  /** The tests of the Playwright result ingested for this run, each with the trace a row may cite; empty when none was. */
+  /** The browser tests of this run, each with the trace a row may cite; empty when none was. */
   readonly browser: readonly IngestedTest[];
   /** The calls the deployments made of the Storefront API while the browser project ran. */
   readonly browserCalls: () => readonly RelayedCall[];

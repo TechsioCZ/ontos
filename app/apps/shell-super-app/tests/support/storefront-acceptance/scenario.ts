@@ -82,7 +82,7 @@ export type ExchangeOrigin = typeof ExchangeOriginSchema.Type;
 
 /**
  * What a row's PASS has to show, declared by the row and checked by the report verifier against the files it cites: an
- * exchange of the stated side, method, path and status, or the trace of a passed Playwright test of the row. A row
+ * exchange of the stated side, method, path and status, or the trace of a passed browser test of the row. A row
  * cannot be passed by an exchange of the wrong side, path or host, of another row, or with a status it did not declare,
  * and one artifact never stands for two expectations.
  */
@@ -137,11 +137,11 @@ export const HttpExchangeArtifactSchema = Schema.Struct({
   sha256: Sha256Schema,
 });
 
-/** A browser trace archive (Playwright `trace.zip`) of one test, and the verdict the test reported. */
+/** The trace page of one browser test, and the verdict the test reported. */
 export const BrowserTraceArtifactSchema = Schema.Struct({
   file: Schema.String.check(Schema.isNonEmpty()),
   kind: Schema.Literal('BROWSER_TRACE'),
-  /** The Playwright project the test ran in. */
+  /** The target the test ran on. */
   project: Schema.String.check(Schema.isNonEmpty()),
   sha256: Sha256Schema,
   test: Schema.String.check(Schema.isNonEmpty()),

@@ -13,8 +13,8 @@ import { clientFilesOfBuild, digestsOfBuild, startDeployments } from './deployme
 import type { buildApplication, ChildOutput, DeploymentEntry } from './deployments.ts';
 import { deploymentOf, substitutedSeeds, substitutionsOfFixtures } from './fixtures.ts';
 import { redactText } from './exchange.ts';
-import { ingestPlaywrightResult } from './playwright.ts';
-import type { IngestedTest } from './playwright.ts';
+import { ingestBrowserResult } from './browser-result.ts';
+import type { IngestedTest } from './browser-result.ts';
 import { openOwnerRelay } from './owner-relay.ts';
 import type { RelayedCall } from './owner-relay.ts';
 import { openRecorder } from './recorder.ts';
@@ -213,7 +213,7 @@ export const runAcceptance = Effect.fn('StorefrontAcceptance.run')(function* run
   let browser: readonly IngestedTest[] = [];
   if (browsed) {
     const before = relay.calls().length;
-    const result = yield* runBrowserProject({
+    const tests = yield* runBrowserProject({
       canaries: runCanaries({ ...context, browser }),
       deployments: deployments.map(({ fixture, port }) => ({ hosts: fixture.hosts, id: fixture.id, port })),
       pages: pages.map(({ deployment, host, language, path: at, state }) => ({
@@ -226,7 +226,9 @@ export const runAcceptance = Effect.fn('StorefrontAcceptance.run')(function* run
       textPages,
     });
     browserCalls = relay.calls().slice(before);
-    browser = yield* ingestPlaywrightResult(directory, result, (text) => withoutMachinePaths(text, replacements));
+    browser = yield* ingestBrowserResult(directory, tests, (text) =>
+      withoutMachinePaths(redactText(text, secrets), replacements),
+    );
   }
 
   const run = yield* timePhase(
@@ -266,7 +268,7 @@ export const runAcceptance = Effect.fn('StorefrontAcceptance.run')(function* run
       environment: {
         application: `apps/storefront-reference, ${build}, one \`modern serve\` process per deployment with its own deployment profile`,
         browser: browsed
-          ? 'the composed browser project ran in Chromium over these deployments (`playwright-storefront-composed.config.mts`)'
+          ? 'the composed browser project ran in Chromium over these deployments (`e2e-storefront-composed.config.mts`)'
           : 'no browser ran (ONTOS_STOREFRONT_ACCEPTANCE_BROWSER is not `on`): a browser row cannot pass',
         'build digest': buildDigest,
         'composition revision': world.compositionRevision,

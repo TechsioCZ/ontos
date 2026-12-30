@@ -21,9 +21,9 @@ the medium findings). Where the first version over-claimed, it is corrected here
 | Upstream detection                                  | `upstream.ts`: reads the OpenAPI document **the running Storefront API edge serves** and compares it with the versioned file; an unreadable document fails the run (`UpstreamProbeFailure`), it is never a block. Two blocks are declared by the plan and carry the date they were last confirmed  |
 | Composed world                                      | `world.ts` over the existing `makeWorld`: two Tenants, three storefront applications, Products with Variants V1/V2, a DENY policy, Content in four states                                                                                                                                          |
 | Deployments                                         | `deployments.ts` and `profiles.ts`: the reference storefront **built once** (`modern build --deploy-target node`) and served by `modern serve`, one process per deployment fixture, each with its own valid deployment profile and its Tenant's client credentials                                 |
-| Browser bridge                                      | `playwright.ts`: ingests a Playwright JSON result and its traces into the run directory; the verifier reads that copy                                                                                                                                                                              |
+| Browser bridge                                      | `browser-result.ts`: ingests the result and trace pages of the browser run into the run directory; the verifier reads that copy                                                                                                                                                                    |
 | Helpers                                             | `raw-http.ts`, `redirects.ts`, `faults.ts`, `scanners.ts`, `html.ts`, `concurrency.ts`, `report-directory.ts` (the guard of the report directory), `repository.ts` (checkout, git revision)                                                                                                        |
-| Browser project                                     | `playwright-storefront.config.mts`, `tests/storefront-e2e/serve-storefront.mts` and `storefront-first-html.spec.ts`                                                                                                                                                                                |
+| Browser project                                     | `e2e-storefront.config.mts`, `tests/storefront-e2e/serve-storefront.mts` and `storefront-first-html.spec.ts`                                                                                                                                                                                       |
 
 ## What is real and what is substituted
 
@@ -35,7 +35,7 @@ the medium findings). Where the first version over-claimed, it is corrected here
 | Raw HTTP to the deployments                                                  | **Real** loopback port with the deployment's `*.localhost` Host header; no fixture host has a port or is `127.0.0.1`                                                                                                                                                                                                                  |
 | Seeding of the Registry and the Market Catalog                               | **Substituted by SQL**, see below                                                                                                                                                                                                                                                                                                     |
 | Reads of Variant ids, Categories and the Tenant B company                    | **Substituted by SQL reads**, see below                                                                                                                                                                                                                                                                                               |
-| Browser                                                                      | **Real** Chromium in the separate Playwright project. The composed run can ingest its result, but **no registry row cites a browser trace today** because every browser row waits for a rendered page (`c2.rendered-pages`)                                                                                                           |
+| Browser                                                                      | **Real** Chromium in the separate E2E project. The composed run can ingest its result, but **no registry row cites a browser trace today** because every browser row waits for a rendered page (`c2.rendered-pages`)                                                                                                                  |
 
 A mock-only or owner-only result is never reported as a composed PASS: a row whose evidence declares a `DEPLOYMENT`
 exchange is refused by the verifier when only `EDGE` exchanges are cited.
@@ -111,8 +111,8 @@ never served and the child output was discarded); that is the reproduction of H1
 - a PASS whose row declares a `DEPLOYMENT` exchange but cites only `EDGE` exchanges (an owner-only result is never composed);
 - a PASS whose exchanges have a status the row does not allow (declarative allow-list per expectation);
 - a PASS in which one answer would have to stand for two expectations (each expectation needs its own cited exchange);
-- a browser PASS with no trace, with a trace of a failed test, with no ingested Playwright result, with a test the result does not list, or whose
-  listed status is not `passed` (Playwright's `expected`; `flaky` and `skipped` do not count);
+- a browser PASS with no trace, with a trace of a failed test, with no ingested browser result, with a test the result does not list, or whose
+  listed status is not `passed` (`flaky` and `skipped` do not count);
 - a duplicate row id, a report without a commit as revision in CI (`requireRevision`; `unknown` is accepted only outside CI), a secret of the run in the text.
 
 A runner that records exchanges and asserts nothing is NOT_RUN with a defect: a check list is part of every PASS.
@@ -199,7 +199,7 @@ Run from `app/` with mise's pnpm and `caffeinate -i`, slot 5, `CI=true`.
 ## Not done, and things to know
 
 - Owner Actions for seeding (see above): kept as SQL, marked SUBSTITUTED, and every PASS names it.
-- A browser trace is never produced by the composed run itself; the bridge exists and is unit-tested end to end with real Playwright result shapes, but no row
+- A browser trace is never produced by the composed run itself; the bridge exists and is unit-tested end to end with real E2E result shapes, but no row
   cites a trace until the first page scenario (e1).
 - The state-changing browser-origin check cannot be exercised on plain `http` `*.localhost`; see the https-origin substitution.
 - The full `pnpm check` and `pnpm test:deployment-impact` as a whole were not run (the orchestrator runs the merge gate); `actionlint` was not run

@@ -4,8 +4,8 @@ import { answeredRead } from './callers.ts';
 import { sha256OfBytes } from './digest.ts';
 import { ExchangeSchema, redactText } from './exchange.ts';
 import type { Exchange } from './exchange.ts';
-import { PLAYWRIGHT_RESULT_FILE, browserTestName, browserTestsOf } from './playwright.ts';
-import type { BrowserTest } from './playwright.ts';
+import { BROWSER_RESULT_FILE, browserTestName, browserTestsOf, isTracePage } from './browser-result.ts';
+import type { BrowserTest } from './browser-result.ts';
 import { substitutionsOfFixtures } from './fixtures.ts';
 import type { RunnerDefect, ScenarioResult } from './runner.ts';
 import { EvidenceExpectationSchema, ScenarioOutcomeSchema } from './scenario.ts';
@@ -26,7 +26,7 @@ import type { UpstreamFinding } from './upstream.ts';
  * upstream blocks, substituted seeds and the summary are recomputed; and every cited artifact is opened. The file must
  * exist and hash to the digest the row states; an exchange must decode, belong to this row and have reached the side it
  * names. A page a PASS cites as served was answered for by an owner. A PASS needs, for every expectation of the registry row, an artifact of its own that meets it: side, method,
- * path, host and status, or the zip trace of a passed browser test of the row, attached by that test. `writeReport`
+ * path, host and status, or the trace page of a passed browser test of the row, attached by that test. `writeReport`
  * verifies first and refuses to write a report that does not hold.
  */
 
@@ -124,8 +124,6 @@ const artifactsOf = (outcome: ScenarioOutcome): readonly Artifact[] =>
   );
 
 const decodeExchange = Schema.decodeUnknownEffect(Schema.fromJsonString(ExchangeSchema));
-/** The local file header every zip archive starts with. */
-const ZIP_SIGNATURE = [0x50, 0x4b, 0x03, 0x04];
 
 type ReportRow = Report['rows'][number];
 
@@ -150,7 +148,7 @@ interface ReportProblem {
     | 'invalid_exchange'
     | 'invalid_health'
     | 'invalid_revision'
-    | 'invalid_zip'
+    | 'invalid_trace'
     | 'missing_evidence'
     | 'missing_location'
     | 'missing_row'
@@ -205,13 +203,18 @@ const openArtifact = Effect.fn('StorefrontAcceptance.openArtifact')(function* op
     } satisfies OpenedArtifact;
   }
   if (artifact.kind === 'BROWSER_TRACE') {
-    const zip = ZIP_SIGNATURE.every((byte, index) => bytes.value[index] === byte);
     return {
       artifact,
       exchange: Option.none<Exchange>(),
-      problems: zip
+      problems: isTracePage(new TextDecoder().decode(bytes.value), artifact)
         ? []
-        : [problem('invalid_zip', row.id, `${row.id}: artifact ${artifact.file} is not a zip archive`)],
+        : [
+            problem(
+              'invalid_trace',
+              row.id,
+              `${row.id}: artifact ${artifact.file} is not the trace page of a test that ${artifact.testStatus}`,
+            ),
+          ],
     } satisfies OpenedArtifact;
   }
   const decoded = yield* decodeExchange(new TextDecoder().decode(bytes.value)).pipe(Effect.option);
@@ -237,11 +240,11 @@ const openArtifact = Effect.fn('StorefrontAcceptance.openArtifact')(function* op
   return { artifact, exchange: Option.some(decoded.value), problems: own } satisfies OpenedArtifact;
 });
 
-/** The tests of the Playwright result copied into the run directory; none when the run ingested no result. */
+/** The browser tests copied into the run directory; none when the run ingested no result. */
 const readBrowserTests = Effect.fn('StorefrontAcceptance.readBrowserTests')(function* read(directory: string) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const text = yield* fileSystem.readFileString(path.join(directory, PLAYWRIGHT_RESULT_FILE)).pipe(Effect.option);
+  const text = yield* fileSystem.readFileString(path.join(directory, BROWSER_RESULT_FILE)).pipe(Effect.option);
   return text.pipe(Option.flatMap((content) => browserTestsOf(content)));
 });
 
@@ -452,7 +455,7 @@ const unmetExpectations = (
       ];
 };
 
-/** A trace a row cites must be of a test of the row, attached by it in the Playwright result, which agrees on it. */
+/** A trace a row cites must be of a test of the row, kept by the run for it, whose result agrees on it. */
 const traceProblems = (
   row: ReportRow,
   opened: readonly OpenedArtifact[],
@@ -467,7 +470,7 @@ const traceProblems = (
         problem(
           'browser_result_missing',
           row.id,
-          `${row.id}: cites browser test "${artifact.test}" but this run ingested no Playwright result`,
+          `${row.id}: cites browser test "${artifact.test}" but this run ingested no browser result`,
         ),
       ];
     }
@@ -477,7 +480,7 @@ const traceProblems = (
         problem(
           'browser_test_missing',
           row.id,
-          `${row.id}: browser test "${artifact.test}" is not in the Playwright result of this run`,
+          `${row.id}: browser test "${artifact.test}" is not in the browser result of this run`,
         ),
       ];
     }
@@ -491,12 +494,12 @@ const traceProblems = (
         ),
       );
     }
-    if (!listed.traces.includes(artifact.file)) {
+    if (listed.trace !== artifact.file) {
       found.push(
         problem(
           'unattached_trace',
           row.id,
-          `${row.id}: artifact ${artifact.file} was not attached by browser test "${artifact.test}"`,
+          `${row.id}: artifact ${artifact.file} is not the trace of browser test "${artifact.test}"`,
         ),
       );
     }
@@ -505,7 +508,7 @@ const traceProblems = (
         problem(
           'browser_status_mismatch',
           row.id,
-          `${row.id}: the Playwright result lists browser test "${artifact.test}" as ${listed.status}, not passed`,
+          `${row.id}: the browser result lists browser test "${artifact.test}" as ${listed.status}, not passed`,
         ),
       );
     } else if (row.outcome.status === 'PASS' && listed.status !== 'passed') {

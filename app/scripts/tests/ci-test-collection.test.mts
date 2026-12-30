@@ -301,7 +301,7 @@ const manual = new Map([
   ...['first-html-js-off', 'own-bff-js-on', 'untrusted-text-js-on', 'variant-states-js-on'].map(
     (name): [string, string] => [
       `apps/shell-super-app/tests/storefront-composed/${name}.spec.ts`,
-      'Composed browser row the D25 storefront acceptance (whole:storefront-acceptance) starts itself through playwright-storefront-composed.config.mts over the deployments it built; not a suite of its own.',
+      'Composed browser row the D25 storefront acceptance (whole:storefront-acceptance) starts itself through e2e-storefront-composed.config.mts over the deployments it built; not a suite of its own.',
     ],
   ),
   [
