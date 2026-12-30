@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto';
 import { GatewayAssertionRedemptionService, ReadRuntime, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { preserveSystemPrincipalContextTrust } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
-import { ResolveExternalSubjectResultSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import {
   ActiveApplicationCompositionService,
   makeActiveApplicationCompositionService,
@@ -18,10 +17,7 @@ import {
 } from '@app/gateway-principal-verifier/server';
 import { ExternalIdentityForbiddenProblemSchema } from '@app/shared-contracts/external-identity';
 import { ExternalIdentityClient } from '@app/shared-contracts/server/external-identity-client';
-import type {
-  ExternalIdentityClientPort,
-  ResolveExternalSubjectRequest,
-} from '@app/shared-contracts/server/external-identity-client';
+import type { ExternalIdentityClientPort } from '@app/shared-contracts/server/external-identity-client';
 import { Context, Clock, ConfigProvider, Effect, Layer, Redacted, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -65,15 +61,7 @@ const input: CustomerAuthorityInput = {
   tenantId,
 };
 const unused = () => Effect.die('Unexpected mutation or legacy authority lookup');
-const identity = Schema.decodeUnknownSync(ResolveExternalSubjectResultSchema)({
-  authBindingId,
-  authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
-  bindingRevision: 2,
-  bindingStatus: 'active',
-  outcome: 'RESOLVED',
-  principalId,
-  tenantId,
-});
+const retainedAccount = { authBindingId, principalId, tenantId };
 const actor = Schema.decodeSync(TrustedPrincipalContextSchema)({
   authBindingId,
   authContextRef: input.sessionRef,
@@ -85,6 +73,8 @@ const actor = Schema.decodeSync(TrustedPrincipalContextSchema)({
 });
 
 interface CustomerAuthorityFixtureState {
+  /** The composition of each next load, in order; the last one stays. */
+  activeSnapshots: Effect.Success<ReturnType<typeof makeApplicationCompositionSnapshotFixture>>[];
   actor: typeof actor;
   authorizationState: string;
   bindingPrincipal: string;
@@ -92,11 +82,11 @@ interface CustomerAuthorityFixtureState {
   bindingState: string;
   coreDenied: boolean;
   gate: AccessDecision['outcome'];
-  identity: typeof identity;
   invalidSignature: boolean;
   malformedBinding: boolean;
   permissionRevoked: boolean;
   retained: boolean;
+  retainedAccount: typeof retainedAccount;
   revision: string;
 }
 
@@ -113,6 +103,7 @@ const harness = Effect.fnUntraced(function* authorityHarness() {
     ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({ keys: [{ ...jwk, alg: 'EdDSA', kid: 'customer-test', use: 'sig' }] }),
   };
   const state: CustomerAuthorityFixtureState = {
+    activeSnapshots: [snapshot],
     actor,
     authorizationState: 'ACTIVE',
     bindingPrincipal: principalId,
@@ -120,11 +111,11 @@ const harness = Effect.fnUntraced(function* authorityHarness() {
     bindingState: 'ACTIVE',
     coreDenied: false,
     gate: 'ALLOWED',
-    identity,
     invalidSignature: false,
     malformedBinding: false,
     permissionRevoked: false,
     retained: true,
+    retainedAccount,
     revision: snapshot.composition.revision,
   };
   const sign = () =>
@@ -160,7 +151,6 @@ const harness = Effect.fnUntraced(function* authorityHarness() {
     );
   const ownerSql: string[] = [];
   const observedReads: unknown[][] = [];
-  const requests: ResolveExternalSubjectRequest[] = [];
   const correlations: string[] = [];
   const gatewayRequests: unknown[] = [];
   const redeemed: string[] = [];
@@ -258,7 +248,10 @@ const harness = Effect.fnUntraced(function* authorityHarness() {
       expect(routine.name).toBe('read_retail_enrollment_account_party');
       observedReads.push([...values]);
       const exact =
-        values.at(0) === input.providerSubjectId && values.at(1) === principalId && values.at(2) === authBindingId;
+        values.at(0) === input.providerSubjectId &&
+        values.at(1) === state.retainedAccount.principalId &&
+        values.at(2) === state.retainedAccount.authBindingId &&
+        state.retainedAccount.tenantId === tenantId;
       return yield* Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(
         state.retained && exact ? [{ party_id: partyId, profile_id: profileId }] : [],
       ).pipe(Effect.orDie);
@@ -266,42 +259,32 @@ const harness = Effect.fnUntraced(function* authorityHarness() {
   const client: ExternalIdentityClientPort = {
     activatePrincipalBinding: unused,
     changePrincipalBindingStatus: unused,
-    issueExternalGatewayContext: (request) => {
-      gatewayRequests.push(request);
-      return state.invalidSignature
-        ? Effect.succeed({
-            apiBaseUrl: '/commerce-customer-context-api',
-            compositionRevision: state.revision,
-            expiresAt: 300,
-            token: 'not-a-signed-assertion',
-          })
-        : sign().pipe(
-            Effect.map((token) => ({
-              apiBaseUrl: '/commerce-customer-context-api',
-              compositionRevision: state.revision,
-              expiresAt: 300,
-              token,
-            })),
-          );
-    },
-    readPrincipalBinding: unused,
-    reservePrincipalBinding: unused,
-    resolveExternalSubject: (request, options) =>
-      Effect.suspend(() => {
-        requests.push(request);
+    issueExternalGatewayContext: (request, options) =>
+      Effect.gen(function* issueContext() {
+        gatewayRequests.push(request);
         if (options?.requestCorrelation !== undefined) {
           correlations.push(options.requestCorrelation);
         }
-        return state.coreDenied
-          ? Schema.decodeUnknownEffect(ExternalIdentityForbiddenProblemSchema)({
-              _tag: 'ExternalIdentityForbiddenProblem',
-              detail: 'Current identity refused',
-              status: 403,
-              title: 'Forbidden',
-              type: 'https://ontos.dev/problems/external-identity-forbidden',
-            }).pipe(Effect.orDie, Effect.flatMap(Effect.fail))
-          : Effect.succeed(state.identity);
+        if (state.coreDenied) {
+          return yield* Schema.decodeUnknownEffect(ExternalIdentityForbiddenProblemSchema)({
+            _tag: 'ExternalIdentityForbiddenProblem',
+            detail: 'Current identity refused',
+            status: 403,
+            title: 'Forbidden',
+            type: 'https://ontos.dev/problems/external-identity-forbidden',
+          }).pipe(Effect.orDie, Effect.flatMap(Effect.fail));
+        }
+        return {
+          apiBaseUrl: '/commerce-customer-context-api',
+          compositionRevision: state.revision,
+          expiresAt: 300,
+          token: state.invalidSignature ? 'not-a-signed-assertion' : yield* sign(),
+        };
       }),
+    readPrincipalBinding: unused,
+    reservePrincipalBinding: unused,
+    // Core's signed context already proves the binding; a second Core call for the same fact is a defect.
+    resolveExternalSubject: unused,
   };
   const dependencies = Layer.mergeAll(
     commercePortalAuthPlatformCryptoLive,
@@ -326,7 +309,14 @@ const harness = Effect.fnUntraced(function* authorityHarness() {
     }),
     Layer.succeed(
       ActiveApplicationCompositionService,
-      makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+      makeActiveApplicationCompositionService(
+        Effect.sync(
+          () =>
+            (state.activeSnapshots.length > 1 ? state.activeSnapshots.shift() : undefined) ??
+            state.activeSnapshots[0] ??
+            snapshot,
+        ),
+      ),
     ),
     Layer.succeed(CommerceEnrollmentOwnerTransactionRunner, {
       run: (scope, operation) => {
@@ -345,7 +335,6 @@ const harness = Effect.fnUntraced(function* authorityHarness() {
     observedReads,
     ownerSql,
     redeemed,
-    requests,
     runtime,
     services,
     snapshot,
@@ -367,10 +356,14 @@ it.effect('redeems a real customer assertion and runs the original registered re
     });
     expect(h.gatewayRequests).toEqual([
       {
-        ...h.requests[0],
         audience: 'commerce-customer-context',
+        authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+        authenticationRef: input.sessionRef,
+        compositionRevision: h.snapshot.composition.revision,
         legalEntityId,
+        providerSubjectId: input.providerSubjectId,
         sessionCredential: input.sessionCredential,
+        subjectType: 'user',
       },
     ]);
     expect(h.observedReads).toEqual([[input.providerSubjectId, principalId, authBindingId]]);
@@ -437,13 +430,13 @@ const negatives = {
     s.gate = 'UNAVAILABLE';
   },
   'identity-binding': (s: HarnessState) => {
-    s.identity = Schema.decodeUnknownSync(ResolveExternalSubjectResultSchema)({ ...identity, authBindingId: otherId });
+    s.retainedAccount = { ...retainedAccount, authBindingId: otherId };
   },
   'identity-principal': (s: HarnessState) => {
-    s.identity = Schema.decodeUnknownSync(ResolveExternalSubjectResultSchema)({ ...identity, principalId: otherId });
+    s.retainedAccount = { ...retainedAccount, principalId: otherId };
   },
   'identity-tenant': (s: HarnessState) => {
-    s.identity = Schema.decodeUnknownSync(ResolveExternalSubjectResultSchema)({ ...identity, tenantId: otherId });
+    s.retainedAccount = { ...retainedAccount, tenantId: otherId };
   },
   'invalid-signature': (s: HarnessState) => {
     s.invalidSignature = true;
@@ -495,3 +488,61 @@ for (const [reason, change] of Object.entries(negatives)) {
     }),
   );
 }
+
+// The context schema lets no `session` name an impersonator or a delegator, so these are the forms Core can sign.
+const oauthGrantRef = `oauth-grant:${otherId}`;
+it.effect.each([
+  {
+    changes: { authMethod: 'support_impersonation', impersonatedByPrincipalId: otherId },
+    name: 'support impersonation',
+    sessionRef: input.sessionRef,
+  },
+  {
+    changes: {
+      authContextRef: oauthGrantRef,
+      authMethod: 'oauth_connection',
+      connection: {
+        clientId: 'agent-client',
+        clientName: 'Agent',
+        grantId: otherId,
+        modules: 'all',
+        writePolicy: 'read_only',
+      },
+      delegatedByPrincipalId: otherId,
+    },
+    name: 'a delegated connection',
+    // The same reference on both sides leaves only the delegation to refuse.
+    sessionRef: oauthGrantRef,
+  },
+])('refuses validly signed $name before any owner read', ({ changes, sessionRef }) =>
+  Effect.gen(function* actingForAnother() {
+    const h = yield* harness();
+    h.state.actor = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({ ...actor, ...changes });
+    const refused = yield* h.authority
+      .admit({ ...input, sessionRef })
+      .pipe(Effect.provideContext(h.services), Effect.flip);
+    expect(Schema.is(CustomerAuthorityRejected)(refused)).toBe(true);
+    expect(h.redeemed).toHaveLength(1);
+    expect(h.observedReads).toEqual([]);
+    expect(h.ownerSql).toEqual([]);
+  }),
+);
+
+it.effect('refuses a context validly signed for another revision than the admission started with', () =>
+  Effect.gen(function* changedSignedRevision() {
+    const h = yield* harness();
+    const next = yield* makeApplicationCompositionSnapshotFixture(
+      ['commerce-customer-context', 'pricing'],
+      ultramodernApiMarker.buildMarker,
+    );
+    expect(next.composition.revision).not.toBe(h.snapshot.composition.revision);
+    // The release changes while Core signs: the assertion is valid for the new release, not for this admission.
+    h.state.activeSnapshots = [h.snapshot, next];
+    h.state.revision = next.composition.revision;
+    const refused = yield* h.authority.admit(input).pipe(Effect.provideContext(h.services), Effect.flip);
+    expect(Schema.is(CustomerAuthorityRejected)(refused)).toBe(true);
+    expect(h.redeemed).toHaveLength(1);
+    expect(h.observedReads).toEqual([]);
+    expect(h.ownerSql).toEqual([]);
+  }),
+);

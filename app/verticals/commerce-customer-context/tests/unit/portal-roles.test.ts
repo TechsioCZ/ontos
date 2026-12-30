@@ -127,6 +127,20 @@ describe('Commerce portal roles', () => {
     }
   });
 
+  it('opens the own subject list of `GET /storefront/v1/me` in run mode to a Retail customer', () => {
+    const pinned = Result.getOrThrow(
+      portalRoleRelease(RETAIL_CUSTOMER_PORTAL_ROLE, releaseRowsOf(RETAIL_CUSTOMER_PORTAL_ROLE)),
+    );
+    const cells = Result.getOrThrow(compilePortalRole(RETAIL_CUSTOMER_PORTAL_ROLE, pinned));
+    expect(
+      cells.flatMap(({ capabilityKey, mode, selector }) =>
+        String(capabilityKey) === capabilityOfEntrypoint.get('commerce.customer-context.api.portal-access-subjects')
+          ? [{ mode, selector }]
+          : [],
+      ),
+    ).toEqual([{ mode: 'run', selector: { _tag: 'all' } }]);
+  });
+
   it('never gives a Retail customer an administrative capability', () => {
     for (const capability of RETAIL_CUSTOMER_PORTAL_ROLE.capabilities) {
       expect(declarations.get(capability)?.kind, capability).not.toBe('admin');

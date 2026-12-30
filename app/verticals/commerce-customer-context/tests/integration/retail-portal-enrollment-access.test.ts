@@ -45,6 +45,7 @@ import { user } from '../../src/portal-auth/persistence/portal-auth-tables.ts';
 import { acquireOutlivingCleanup } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { localEmailDeliveryLive } from '../support/local-email-delivery.ts';
 import { CustomerProfileReadResponseSchema } from '../../shared/apis/customer-profile-read.ts';
+import { PortalAccessSubjectsResponseSchema } from '../../shared/apis/portal-access-subjects.ts';
 import { RetailAccessDecisionResponseSchema } from '../../shared/apis/retail-access-decision.ts';
 import {
   EnrollmentActionInvocationIdSchema,
@@ -660,6 +661,27 @@ const checkConsent = (scenario: RetailScenario) =>
     ),
   );
 
+/** The person's own subject list, as `GET /storefront/v1/me` asks it: the request names nobody. */
+const readSubjects = (scenario: RetailScenario, person: 'customer' | 'administrator') =>
+  personAssertion(scenario, person).pipe(
+    Effect.flatMap((assertion) => send(scenario, post('/reads/portal-access-subjects', {}, assertion))),
+  );
+
+/** Ends the customer's Retail role assignment, as revoking its binding does; its memberships stay. */
+const endRetailRole = (scenario: RetailScenario) =>
+  scenario.fixture.admin
+    .execute<{ readonly id: string }>(
+      sql`update core.access_assignments assignment set status = 'revoked'
+            from core.access_role_revisions role
+           where role.tenant_id = assignment.tenant_id and role.role_revision_id = assignment.role_revision_id
+             and role.template_key = 'commerce.customer-context.retail-customer'
+             and assignment.tenant_id = ${scenario.realm.tenantId}::uuid
+             and assignment.principal_id = ${scenario.customerId}::uuid and assignment.status = 'active'
+          returning assignment.incarnation_id::text as id`,
+      'objects',
+    )
+    .pipe(Effect.orDie);
+
 const customerAccessExecutors = (scenario: RetailScenario) =>
   scenario.fixture.admin
     .execute<{ readonly change: string; readonly executor: string; readonly kind: string; readonly record: string }>(
@@ -809,6 +831,22 @@ it.live(
 
         // A person the enrollment did not bind holds no portal role, so the profile stays closed to it.
         expect((yield* readProfile(scenario, 'administrator')).status).toBe(403);
+
+        // The customer's role opens its own subject list, which names exactly its own profile; nobody else's does.
+        const subjects = yield* readSubjects(scenario, 'customer');
+        expect(subjects.status).toBe(200);
+        const listed = yield* Schema.decodeUnknownEffect(PortalAccessSubjectsResponseSchema)(subjects.body);
+        expect(
+          Match.value(listed).pipe(
+            Match.tag('SUBJECTS_AVAILABLE', ({ retailProfiles }) => retailProfiles),
+            Match.orElse(() => null),
+          ),
+        ).toStrictEqual([{ profileRef: profileRefOf(scenario), state: 'ACTIVE' }]);
+        expect((yield* readSubjects(scenario, 'administrator')).status).toBe(403);
+
+        // Once its role assignment ended, the very next request is refused.
+        expect(yield* endRetailRole(scenario)).toHaveLength(1);
+        expect((yield* readSubjects(scenario, 'customer')).status).toBe(403);
       }),
     ),
   300_000,

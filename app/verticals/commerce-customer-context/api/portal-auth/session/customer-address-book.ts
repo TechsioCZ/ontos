@@ -94,7 +94,7 @@ export const readCustomerOwnAddressBook = Effect.fn('CustomerOwnAddressBook.read
       Effect.catchTag('SchemaError', () => Effect.fail(unavailable())),
     );
   // Resolve generic read channels before Effect.all's contextual Effect<any> constraint.
-  // Admission already checked both permissions. Validate the pair only after both owner reads finish.
+  // Each Read checks `retail.address_book.use` itself. Validate the pair only after both owner reads finish.
   const { addresses, defaults } = yield* Effect.all(
     { addresses: addressesRead, defaults: defaultsRead },
     { concurrency: 2 },
