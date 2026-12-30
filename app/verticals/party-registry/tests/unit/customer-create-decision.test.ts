@@ -4,6 +4,7 @@ import { expect, it } from 'effect-rstest';
 import { CustomerListItemSchema } from '../../shared/apis/customer-list.ts';
 import { PartyRefSchema } from '../../shared/resources/party.ts';
 import {
+  customersWithCompanyId,
   decideAmbiguousCustomerCreate,
   existingCustomerWithCompanyId,
 } from '../../src/api/customer-create-decision.ts';
@@ -43,6 +44,10 @@ const customer = (companyId: string | null, status: 'ACTIVE' | 'ARCHIVED' = 'ACT
 it('reuses the active customer that already carries the IČO', () => {
   const found = existingCustomerWithCompanyId([customer('12345678'), customer('27082440')], ' 2708 2440 ');
   expect(Option.getOrNull(found)?.companyId).toBe('27082440');
+});
+
+it('warns about all active matches even when none may be reused automatically', () => {
+  expect(customersWithCompanyId([customer('27082440'), customer('27082440')], '2708 2440')).toHaveLength(2);
 });
 
 it('does not choose between active customers sharing an IČO', () => {
