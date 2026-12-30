@@ -5,6 +5,8 @@ they send to. That page is generated from the routes' own schemas; its guide and
 [`apps/shell-super-app/api/symmy/docs.ts`](../../apps/shell-super-app/api/symmy/docs.ts). This page is only for the
 OntOS side.
 
+Unless stated otherwise, ABRA via Symmy is the source of truth for AKROS data, including customer VAT status.
+
 ## Customer upload readiness
 
 `POST /api/symmy/v1/customers/batch` requires the Symmy integration principal for the AKROS company to hold the
