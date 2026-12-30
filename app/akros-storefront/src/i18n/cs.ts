@@ -1325,6 +1325,7 @@ export const cs = {
     buyPackageOf: (label: string) => `Koupit celé balení ${label}`,
     buyWholePackage: "Koupit celé balení",
     cannotBuyNow: "Koupit ji proto nyní nelze.",
+    choosePackage: (count: string, unit: string) => `Zvolit balení (${count} ${unit})`,
     chooseVariant: "Vybrat variantu",
     code: "Kód",
     cutting: {
@@ -1383,6 +1384,7 @@ export const cs = {
     packagesOf: (label: string) => `Počet celých balení ${label}`,
     partialStock: "Částečně skladem, zbytek na objednání",
     perUnit: "za jednotku",
+    piecesOnly: "Pouze po kusech",
     price: "Cena",
     priceExcludingVat: "Cena bez DPH",
     priceIncludingVat: "Cena s DPH",
@@ -1415,10 +1417,13 @@ export const cs = {
     },
     table: {
       availability: "Dostupnost",
+      buy: "Do košíku",
       code: "Kód",
       name: "Název",
+      order: "Odběr",
       price: "Cena",
       quantity: "Množství",
+      total: "Celkem",
       unit: "M.J.",
     },
     tags: {

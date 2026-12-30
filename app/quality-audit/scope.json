@@ -1,9 +1,10 @@
 {
   "patterns": [
-    "{akros-storefront,n1-storefront,apps,database,verticals,packages,scripts,tools,quality-audit}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+    "{akros-storefront,n1-storefront,apps,database,verticals,packages,scripts,tools,quality-audit,e2e}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
     "*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"
   ],
   "exclude": [
+    "e2e/akros/**",
     "**/node_modules/**",
     "**/@mf-types/**",
     "**/dist/**",
