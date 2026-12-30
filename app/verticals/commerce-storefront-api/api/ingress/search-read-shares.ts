@@ -10,6 +10,9 @@
  * Search admits every search against Storefront Registry itself (its Guest admission, and the Registry generation it
  * is admitted under, which a revocation advances), so only the origin list the edge checks may lag the Registry by up
  * to five seconds.
+ *
+ * The Current application alone is shared by every other read too (ADR-0034, 30 December 2026): there a suspension may
+ * lag by the same five seconds. A change asks it every time.
  */
 import type { StorefrontOwnerDelegation } from '@app/commerce-storefront-api-contracts/channel-request';
 import type { CurrentStorefrontApplicationResponse } from '@app/storefront-registry-contracts/current-storefront-application';
@@ -168,7 +171,7 @@ interface IssuedSearchDelegation {
 }
 
 /**
- * The shared answers of one edge process, for the storefront search routes only. Each is asked by the request that
+ * The shared answers of one edge process. Each is asked by the request that
  * needs it (`ask`) and renewed off every request (`renew`), in `renewals`, which ends with the process.
  */
 export const makeSearchReadShares = (renewals: Scope.Scope) => {

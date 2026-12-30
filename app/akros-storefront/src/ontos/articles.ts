@@ -7,13 +7,15 @@ import type {
   StorefrontContent,
   StorefrontContentPage,
 } from "@app/commerce-storefront-api-contracts/product-content";
-import type { OperationOptions } from "@ontos/storefront-runtime";
+import type { Operation } from "@ontos/storefront-runtime";
 import { OWNER_WORK_LIMIT } from "@ontos/storefront-runtime";
 import { Effect, Result, Schema } from "effect";
 
 import { getMarketResolution } from "./active-market";
+import { requestChannel } from "./channel";
 import { OntosError, OperationError, storefrontRead } from "./gateway";
 import { storefrontRuntime } from "./runtime";
+import { createSharedReader } from "./shared-read";
 
 /**
  * Blog articles are OntOS Content (kind `ARTICLE`) that staff select for a use named `blog-<slug>`, one variant per
@@ -145,30 +147,15 @@ const query = (params: Readonly<Record<string, string | undefined>>) => {
   return search.toString();
 };
 
+/** Published Content is the same for every visitor of a channel: shared like the catalogue, stale while refreshing. */
+const CONTENT_TTL_MS = 15_000;
+
 /** Content that is not there in this language, or is no longer published, is a missing page. */
 const MISSING = new Set(["CONTENT_LANGUAGE_MISSING", "CONTENT_NOT_FOUND"]);
-
-const readUse = async (
-  useKey: string | undefined,
-  language: string,
-  options: OperationOptions & { readonly contentId?: string },
-): Promise<StorefrontContent | undefined> => {
-  if (useKey === undefined) {
-    return undefined;
-  }
-  const { contentId, ...operation } = options;
+/** `read`'s text, or none when it is missing; any other failure stands. */
+const unlessMissing = async <A>(read: () => Promise<A>): Promise<A | undefined> => {
   try {
-    const raw = await storefrontRead(
-      `/contents/${useKey}?${query({ contentId, language })}`,
-      undefined,
-      operation,
-    );
-    const content = answerOf(decodeContent(raw), "contents.read");
-    return content.useKey === useKey &&
-      content.language === language &&
-      content.subject === undefined
-      ? content
-      : undefined;
+    return await read();
   } catch (error) {
     if (OntosError.is(error) && error.code !== undefined && MISSING.has(error.code)) {
       return undefined;
@@ -177,22 +164,56 @@ const readUse = async (
   }
 };
 
-export const readArticle = async (
-  slug: string,
+const loadUse = async (
+  useKey: string,
   language: string,
-  options: OperationOptions & { readonly contentId?: string } = {},
-) => {
-  const content = await readUse(articleUseKey(slug), language, options);
+  contentId?: string,
+  operation?: Operation,
+): Promise<StorefrontContent> => {
+  const raw = await storefrontRead(
+    `/contents/${useKey}?${query({ contentId, language })}`,
+    undefined,
+    { operation },
+  );
+  return answerOf(decodeContent(raw), "contents.read");
+};
+
+const sharedUse = createSharedReader<StorefrontContent>();
+
+/** A missing text is a failed read, so it is never kept: the page is there as soon as its text is published. */
+const readUse = async (
+  useKey: string | undefined,
+  language: string,
+): Promise<StorefrontContent | undefined> => {
+  if (useKey === undefined) {
+    return undefined;
+  }
+  const content = await unlessMissing(
+    async () =>
+      await sharedUse(
+        JSON.stringify([language, useKey]),
+        CONTENT_TTL_MS,
+        async (operation) => await loadUse(useKey, language, undefined, operation),
+        { stale: true },
+      ),
+  );
+  return content?.useKey === useKey &&
+    content.language === language &&
+    content.subject === undefined
+    ? content
+    : undefined;
+};
+
+export const readArticle = async (slug: string, language: string) => {
+  const content = await readUse(articleUseKey(slug), language);
   return content && articleOf(content);
 };
 
-export const readPage = async (
-  slug: string,
-  language: string,
-  options: OperationOptions & { readonly contentId?: string } = {},
-) => {
-  const content = await readUse(keyFor(slug, PAGE_PREFIX), language, options);
-  return content && ["PAGE", "LEGAL_PAGE", "SERVICE_PAGE"].includes(content.kind)
+const PAGE_KINDS: ReadonlySet<string> = new Set(["PAGE", "LEGAL_PAGE", "SERVICE_PAGE"]);
+
+export const readPage = async (slug: string, language: string) => {
+  const content = await readUse(keyFor(slug, PAGE_PREFIX), language);
+  return content && PAGE_KINDS.has(content.kind)
     ? {
         ...content,
         seoDescription: seoText(content, "description"),
@@ -210,28 +231,93 @@ const isPublishedUse =
     entry.subject === undefined &&
     slugOf(entry.useKey, prefix) !== undefined;
 
+const sharedUses = createSharedReader<readonly PublishedEntry[]>();
+
 /** Numbered links need the full count of blog uses, not the count of all Content. Preserve cursor order. */
 const publishedUses = async (
   prefix: string,
   filter: { readonly language?: string; readonly useKey?: string },
-  options: OperationOptions,
-): Promise<readonly PublishedEntry[]> => {
-  const uses: PublishedEntry[] = [];
-  const collect = async (cursor?: string): Promise<readonly PublishedEntry[]> => {
-    const answer = answerOf(
-      decodePage(
-        await storefrontRead(
-          `/contents?${query({ ...filter, cursor, limit: String(DISCOVERY_PAGE_SIZE) })}`,
-          undefined,
-          options,
-        ),
-      ),
-      "contents.list",
-    );
-    uses.push(...answer.entries.filter(isPublishedUse(prefix)));
-    return answer.nextCursor === undefined ? uses : await collect(answer.nextCursor);
+): Promise<readonly PublishedEntry[]> =>
+  await sharedUses(
+    JSON.stringify([prefix, filter.language, filter.useKey]),
+    CONTENT_TTL_MS,
+    async (operation) => {
+      const uses: PublishedEntry[] = [];
+      const collect = async (cursor?: string): Promise<readonly PublishedEntry[]> => {
+        const answer = answerOf(
+          decodePage(
+            await storefrontRead(
+              `/contents?${query({ ...filter, cursor, limit: String(DISCOVERY_PAGE_SIZE) })}`,
+              undefined,
+              { operation },
+            ),
+          ),
+          "contents.list",
+        );
+        uses.push(...answer.entries.filter(isPublishedUse(prefix)));
+        return answer.nextCursor === undefined ? uses : await collect(answer.nextCursor);
+      };
+      return await collect();
+    },
+    { stale: true },
+  );
+
+/** What a list shows of one published revision. */
+interface ListedRevision {
+  readonly card: ArticleCard | undefined;
+  readonly isPage: boolean;
+}
+
+const listedOf = (content: StorefrontContent): ListedRevision => {
+  const article = articleOf(content);
+  return {
+    card: article && {
+      ...(article.coverImage && { coverImage: article.coverImage }),
+      perex: article.perex,
+      slug: article.slug,
+      title: article.title,
+      updatedOn: article.updatedOn,
+    },
+    isPage: content.subject === undefined && PAGE_KINDS.has(content.kind),
   };
-  return await collect();
+};
+
+const LISTED_LIMIT = 1000;
+const listedRevisions = new Map<string, ListedRevision>();
+
+/**
+ * A published revision never changes, and what the edge withholds from it follows the products its entry names. So the
+ * entry says whether the held answer still holds, and a list reads only the texts published since the last one.
+ */
+const readListed = async (entry: PublishedEntry): Promise<ListedRevision | undefined> => {
+  const { contentId, dependencies, language, revisionId, useKey, variantId } = entry;
+  const key = JSON.stringify([
+    await requestChannel(),
+    language,
+    useKey,
+    contentId,
+    variantId,
+    revisionId,
+    dependencies,
+  ]);
+  const held = listedRevisions.get(key);
+  if (held !== undefined) {
+    return held;
+  }
+  const content = await unlessMissing(async () => await loadUse(useKey, language, contentId));
+  if (content?.useKey !== useKey || content.language !== language) {
+    return undefined;
+  }
+  const listed = listedOf(content);
+  // A text published again since the list was read is shown, but not held as the revision the list named.
+  if (content.revisionId === revisionId) {
+    const [oldest] = listedRevisions.keys();
+    if (oldest !== undefined && listedRevisions.size >= LISTED_LIMIT) {
+      listedRevisions.delete(oldest);
+    }
+    listedRevisions.set(key, listed);
+  }
+  return listed;
 };
 
 /** Article bodies are read this many at a time, the width of the owner work the gateway admits at once. */
@@ -245,17 +331,10 @@ const isError = Schema.is(Schema.instanceOf(Error));
  * the failure's tag. The end of the request's own operation (cancelled, deadline, overloaded) is not about the text:
  * it ends the whole list.
  */
-const readListed = async (
-  entry: PublishedEntry,
-  language: string,
-  options: OperationOptions,
-): Promise<Article | undefined> => {
-  const slug = articleSlugOf(entry.useKey);
-  if (slug === undefined) {
-    return undefined;
-  }
+const readCard = async (entry: PublishedEntry): Promise<ArticleCard | undefined> => {
   try {
-    return await readArticle(slug, language, { ...options, contentId: entry.contentId });
+    const listed = await readListed(entry);
+    return listed?.card;
   } catch (error) {
     if (isOperationError(error)) {
       throw error;
@@ -276,15 +355,11 @@ const readListed = async (
 };
 
 /** Read full article bodies only for the requested page. */
-export const listArticles = async (
-  language: string,
-  requested: number,
-  options: OperationOptions = {},
-) => {
-  const published = await publishedUses(ARTICLE_USE_PREFIX, { language }, options);
+export const listArticles = async (language: string, requested: number) => {
+  const published = await publishedUses(ARTICLE_USE_PREFIX, { language });
   const page = Math.min(requested, Math.max(1, Math.ceil(published.length / ARTICLE_PAGE_SIZE)));
   const uses = published.slice((page - 1) * ARTICLE_PAGE_SIZE, page * ARTICLE_PAGE_SIZE);
-  const articles: (Article | undefined)[] = [];
+  const cards: (ArticleCard | undefined)[] = [];
   let next = 0;
   // Each worker takes the next use when its previous read is answered; results keep Content's order.
   const worker = async (): Promise<void> => {
@@ -293,45 +368,34 @@ export const listArticles = async (
     }
     const index = next;
     next += 1;
-    articles[index] = await readListed(uses[index], language, options);
+    cards[index] = await readCard(uses[index]);
     await worker();
   };
   await Promise.all(
     Array.from({ length: Math.min(ARTICLE_READ_CONCURRENCY, uses.length) }, worker),
   );
-  const cards: ArticleCard[] = articles
-    .filter((article) => article !== undefined)
-    .map(({ coverImage, perex, slug, title, updatedOn }) => ({
-      ...(coverImage && { coverImage }),
-      perex,
-      slug,
-      title,
-      updatedOn,
-    }));
-  return { cards, page, total: published.length };
+  return { cards: cards.filter((card) => card !== undefined), page, total: published.length };
 };
 
 /** The languages one article is published in, for its alternates. */
-export const articleLanguages = async (
-  slug: string,
-  options: OperationOptions = {},
-): Promise<readonly string[]> => {
+export const articleLanguages = async (slug: string): Promise<readonly string[]> => {
   const useKey = articleUseKey(slug);
   if (useKey === undefined) {
     return [];
   }
-  const uses = await publishedUses(ARTICLE_USE_PREFIX, { useKey }, options);
+  const uses = await publishedUses(ARTICLE_USE_PREFIX, { useKey });
   return [...new Set(uses.map((entry) => entry.language))];
 };
 
 /** Discovery does not carry kind. Confirm each selection still names a page, not an unrelated use. */
 export const publishedPages = async (language: string) => {
-  const entries = await publishedUses(PAGE_PREFIX, { language }, {});
+  const entries = await publishedUses(PAGE_PREFIX, { language });
   const pages = await Promise.all(
-    entries.map(async ({ contentId, useKey }) => {
-      const slug = pageSlugOf(useKey);
-      return slug !== undefined && (await readPage(slug, language, { contentId }))
-        ? { contentId, slug }
+    entries.map(async (entry) => {
+      const slug = pageSlugOf(entry.useKey);
+      const listed = await readListed(entry);
+      return slug !== undefined && listed?.isPage === true
+        ? { contentId: entry.contentId, slug }
         : undefined;
     }),
   );

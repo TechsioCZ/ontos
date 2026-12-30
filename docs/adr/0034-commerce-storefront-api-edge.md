@@ -202,7 +202,11 @@ other route, every write and staff search keep the decisions above unchanged.
   generation it holds that admission under); only the origin list the edge checks may lag. The edge reads no Registry
   generation of its own: `storefront_registry.registry_generation()` answers for the session Tenant, so reading it
   would cost the edge a scoped transaction per request that Search's fence statement already pays.
+  *Extended on 30 December 2026:* every read route shares the Current application the same way, because asking it again
+  cost each read a credential exchange and a Registry read (about 60 SQL statements). A change, and a signed-in
+  customer's search, still ask it every time. Shell still admits the client's binding before every owner credential.
 - **Revocation lag.** A revoked credential or client binding may keep serving storefront searches for up to five
+  seconds. A suspended or retired Storefront, or a changed origin list, may keep serving other reads for up to five
   seconds. Nothing else lags.
 - **Guest admission and release in Commerce Search.** Commerce Search keeps each slice's Guest admission per process
   while the Storefront Registry, Market Catalog and Customer Context generations it was made under are unchanged,

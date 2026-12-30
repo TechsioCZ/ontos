@@ -983,39 +983,44 @@ const catalogInCzk = (catalog: StorefrontCatalogQuery, pricing: Option.Option<St
     onSome: (market) => ({ ...catalog, ...czkBoundsForMarket(catalog, market) }),
   });
 
-/** Mirror storefrontSearchWords. Separate fields so a trailing DIN or digit cannot consume the next field. */
-const technicalSearchSql = (doc: SQL | AnyPgColumn, sku: SQL | AnyPgColumn, extra: SQL) => sql`regexp_replace(
-  regexp_replace(lower(regexp_replace(normalize(concat_ws(chr(31),
-    ${doc}->>'name', ${doc}#>>'{localized,en,name}', ${doc}#>>'{localized,sk,name}', ${sku},
-    ${doc}->>'description', ${extra}, (select string_agg(concat_ws(' ', p->>'label', p->>'value', p->>'unit'), chr(31))
-      from jsonb_array_elements(${doc}->'parameters') p)), NFD), '[\u0300-\u036F]', '', 'g')),
-    '([0-9])\\s*[x×]\\s*(?=[0-9])', '\\1x', 'g'), '\\m(din|iso|csn)\\s+(?=[0-9])', '\\1', 'g')`;
+/** `storefrontSearchWords` in PostgreSQL, over one document's search fields. */
+const storefrontSearchTextSql = (doc: SQL, sku: SQL, extra: SQL) =>
+  sql`"demo_merchandise"."storefront_search_text"(${doc}, ${sku}, ${extra})`;
 
-/** Fold the parent once per candidate, then stop at the first qualifying leaf. Never expand offers for the count. */
+/** The SKU a product lends its variant that has none. */
+const lentSku = (variantId: SQL) => sql`${products.sku} || '-' || ${variantId}`;
+
+/**
+ * The stored texts carry the search, so a query folds no document. Only a variant without a SKU of its own (it answers
+ * to its product's) and a historical inline leaf (no variant row) are folded here.
+ */
 const storefrontSearchFilter = (scope: StoreScope, words: readonly string[]) => {
   if (words.length === 0) {
     return sql`true`;
   }
   const patterns = textArray(words.map((word) => `%${likeEscape(word)}%`));
-  const parent = technicalSearchSql(products.document, products.sku, sql`${products.document}->>'shortDescription'`);
-  const leaf = technicalSearchSql(
-    sql`leaf.doc`,
-    sql`coalesce(leaf.doc->>'sku', ${products.sku} || '-' || (leaf.doc->>'id'))`,
-    sql`leaf.doc->>'attributes'`,
+  const parent = products.storefrontText;
+  const lent = storefrontSearchTextSql(sql`'{}'::jsonb`, lentSku(sql`v.variant_id`), sql`null`);
+  const inlineSku = lentSku(sql`(legacy.value->>'id')`);
+  const inline = storefrontSearchTextSql(
+    sql`legacy.value`,
+    sql`coalesce(legacy.value->>'sku', ${inlineSku})`,
+    sql`legacy.value->>'attributes'`,
   );
   const owned = sql`v.tenant_id = ${scope.tenantId}::uuid and v.legal_entity_id = ${scope.legalEntityId}::uuid
     and v.product_id = ${outerProductId}`;
-  return sql`exists (select 1 from (select ${parent} as body offset 0) parent
-    where parent.body like all (${patterns}) or exists (
-      select 1 from (
-        select v.document as doc from ${productVariants} v
-        where ${owned} and v.active and v.variant_id is not null and v.price_minor is not null
-        union all
-        select legacy.value from jsonb_array_elements(${products.document}->'variants') legacy
-        where jsonb_typeof(legacy.value->'id') = 'string' and jsonb_typeof(legacy.value->'priceMinor') = 'number'
-          and coalesce((legacy.value->>'active')::boolean, true)
-          and not exists (select 1 from ${productVariants} v where ${owned})
-      ) leaf where (parent.body || ' ' || ${leaf}) like all (${patterns})
+  return sql`(${parent} like all (${patterns}) or exists (
+      select 1 from ${productVariants} v
+      where ${owned} and v.active and v.variant_id is not null and v.price_minor is not null
+        and (${parent} || ' ' || v.storefront_text || case when v.document->>'sku' is null
+          then ' ' || ${lent}
+          else '' end) like all (${patterns})
+    ) or exists (
+      select 1 from jsonb_array_elements(${products.document}->'variants') legacy
+      where jsonb_typeof(legacy.value->'id') = 'string' and jsonb_typeof(legacy.value->'priceMinor') = 'number'
+        and coalesce((legacy.value->>'active')::boolean, true)
+        and not exists (select 1 from ${productVariants} v where ${owned})
+        and (${parent} || ' ' || ${inline}) like all (${patterns})
     ))`;
 };
 

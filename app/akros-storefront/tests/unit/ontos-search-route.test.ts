@@ -183,6 +183,7 @@ let omitEvidence: boolean;
 let hideProduct: boolean;
 let returnedVariantCount: number;
 let productGate: PromiseWithResolvers<null> | null;
+let contentGate: Promise<null> | null;
 let contentReply: (() => Response | Promise<Response>) | null;
 
 // Market-directory and market-offer discovery are genuine prerequisite HTTP reads, not search reads.
@@ -237,6 +238,7 @@ const serveSearch = (catalog: ReturnType<typeof ownerDouble>) =>
     if (!new URL(request.url).pathname.endsWith("/search-suggestions")) {
       return await catalog(request);
     }
+    await contentGate;
     if (contentReply) {
       return await contentReply();
     }
@@ -269,6 +271,7 @@ beforeEach(async () => {
   hideProduct = false;
   returnedVariantCount = 2;
   productGate = null;
+  contentGate = null;
   contentReply = null;
   network = await serveSearch(
     ownerDouble(async (owner) => {
@@ -466,14 +469,12 @@ describe("header search BFF", () => {
     expect(request.headers.has("ontos-customer-session")).toBe(false);
     expect(request.headers.has("cookie")).toBe(false);
   });
-  it("keeps ready hits partial when only content times out, then recovers on the next ask", async () => {
+  it("keeps ready hits partial when only content times out, then gives the next ask that same read", async () => {
     await context.run(() => server.getCategoryTree());
-    const content = Promise.withResolvers<Response>();
-    contentReply = () => content.promise;
+    const slow = Promise.withResolvers<null>();
+    contentGate = slow.promise;
     const started = Date.now();
-    const first = await ask("din").finally(() =>
-      content.resolve(Response.json({ state: "disabled" })),
-    );
+    const first = await ask("din").finally(() => slow.resolve(null));
     expect(Date.now() - started).toBeLessThan(1000);
     expect(first.status).toBe(200);
     expect(first.headers.get("cache-control")).toBe("no-store");
@@ -485,7 +486,6 @@ describe("header search BFF", () => {
       total: 37,
     });
     expect(partial).not.toHaveProperty("content");
-    contentReply = null;
     const second = await ask("din");
     const recovered: unknown = await second.json();
     expect(recovered).not.toHaveProperty("partial");
@@ -495,7 +495,7 @@ describe("header search BFF", () => {
       total: 37,
     });
     await network.idle();
-    expect(contentRequests()).toHaveLength(2);
+    expect(contentRequests()).toHaveLength(1);
   });
   it.each([
     { body: { code: "unavailable" }, status: 503 },

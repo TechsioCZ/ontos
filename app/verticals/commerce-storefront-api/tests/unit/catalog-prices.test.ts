@@ -169,6 +169,11 @@ const ownersFor =
   };
 const owners = ownersFor(items, [net, absent]);
 
+const decodeAudience = Schema.decodeUnknownSync(Schema.Struct({ audience: Schema.String }));
+/** Credentials issued for the owners of a price; the shared Current application may renew in the background. */
+const ownerDelegations = (delegations: readonly Schema.Json[]) =>
+  delegations.filter((body) => decodeAudience(body).audience !== 'storefront-registry').length;
+
 describe('exact page prices', () => {
   it.live(
     'RD-04 reads a public price list once, preserving Tax, breaks, business absence and the portal admission',
@@ -335,7 +340,7 @@ describe('exact page prices', () => {
             variantId: `33333333-3333-4333-8333-${String(i).padStart(12, '0')}`,
           }));
           const callsBefore = wire.calls.length;
-          const delegationsBefore = wire.delegations.length;
+          const delegationsBefore = ownerDelegations(wire.delegations);
           for (let offset = 0; offset < size; offset += 30) {
             current = selected.slice(offset, offset + 30);
             const answer = yield* wire.send(ask(customer, current));
@@ -346,9 +351,9 @@ describe('exact page prices', () => {
             expect(pageAnswer.items.filter((item) => item.outcome === 'PRICED')).toHaveLength(current.length);
           }
           const pages = Math.ceil(size / 30);
-          // The wire handles Registry separately.
+          // The wire handles Registry separately; its Current application is shared between pages.
           expect(wire.calls.length - callsBefore).toBe((customer ? 8 : 7) * pages);
-          expect(wire.delegations.length - delegationsBefore).toBe((customer ? 9 : 8) * pages);
+          expect(ownerDelegations(wire.delegations) - delegationsBefore).toBe((customer ? 8 : 7) * pages);
         }
       }
     }),

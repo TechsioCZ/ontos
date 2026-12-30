@@ -147,6 +147,16 @@ const shiftedClock = (real: Clock.Clock, offsetMillis: number): Clock.Clock => {
     sleep: (duration) => real.sleep(duration),
   };
 };
+/** The columns a copied row is written with: PostgreSQL computes a generated column and refuses a value for it. */
+const writtenColumns = (admin: PgClient.PgClient, table: string) =>
+  admin
+    .unsafe<{ readonly columns: string }>(
+      `select string_agg(quote_ident(attname), ', ' order by attnum) as columns from pg_catalog.pg_attribute
+        where attrelid = $1::regclass and attnum > 0 and not attisdropped and attgenerated = ''`,
+      [`demo_merchandise.${table}`],
+    )
+    .pipe(Effect.map(([row]) => row?.columns ?? ''));
+
 const calendarDateOf = (millis: number) => new Date(millis).toISOString().slice(0, 10);
 
 it.live('the old release keeps reading and writing whole while the new release migrated its database', () =>
@@ -187,8 +197,9 @@ it.live('the old release keeps reading and writing whole while the new release m
     // The company's catalog as the old release stored it before the deploy, then as the migration left it: the rows
     // pass the migration's own triggers, and the company's rates come from the migration's own function.
     for (const table of TABLES) {
+      const columns = yield* writtenColumns(adminPg, table);
       yield* adminPg.unsafe(
-        `insert into demo_merchandise.${table} select * from jsonb_populate_recordset(null::demo_merchandise.${table}, $1::jsonb)`,
+        `insert into demo_merchandise.${table} (${columns}) select ${columns} from jsonb_populate_recordset(null::demo_merchandise.${table}, $1::jsonb)`,
         [
           JSON.stringify(
             (fixture.rows[table] ?? []).map((row) => ({ ...row, legal_entity_id: companyId, tenant_id: tenantId })),
@@ -312,22 +323,24 @@ it.live('the old release keeps reading and writing whole while the new release m
 
     // A product whose variant has no gross price, as two of stage's 45,501 variants: stored before the deploy in the old
     // shape (copied from p1, its variant's gross dropped from column and document), through the migration's triggers.
+    const productColumns = yield* writtenColumns(adminPg, 'products');
     yield* adminPg.unsafe(
-      `insert into demo_merchandise.products
-         select (jsonb_populate_record(null::demo_merchandise.products, to_jsonb(p) || jsonb_build_object(
+      `insert into demo_merchandise.products (${productColumns})
+         select ${productColumns} from (select (jsonb_populate_record(null::demo_merchandise.products, to_jsonb(p) || jsonb_build_object(
            'id', 'stage-no-gross', 'sku', 'STAGE-NG', 'sku_key', 'stage-ng', 'slug', 'stage-no-gross',
            'document', p.document || '{"sku":"STAGE-NG","slug":"stage-no-gross"}'::jsonb))).*
-           from demo_merchandise.products p where p.tenant_id = $1 and p.legal_entity_id = $2 and p.id = 'p1'`,
+           from demo_merchandise.products p where p.tenant_id = $1 and p.legal_entity_id = $2 and p.id = 'p1') copy`,
       [tenantId, companyId],
     );
+    const variantColumns = yield* writtenColumns(adminPg, 'product_variants');
     yield* adminPg.unsafe(
-      `insert into demo_merchandise.product_variants
-         select (jsonb_populate_record(null::demo_merchandise.product_variants, to_jsonb(v) || jsonb_build_object(
+      `insert into demo_merchandise.product_variants (${variantColumns})
+         select ${variantColumns} from (select (jsonb_populate_record(null::demo_merchandise.product_variants, to_jsonb(v) || jsonb_build_object(
            'product_id', 'stage-no-gross', 'variant_id', 'stage-no-gross-v', 'gross_price_minor', null,
            'document', (v.document - 'grossPriceMinor') || '{"id":"stage-no-gross-v","sku":"STAGE-NG-V"}'::jsonb))).*
            from demo_merchandise.product_variants v
           where v.tenant_id = $1 and v.legal_entity_id = $2 and v.product_id = 'p1' and v.variant_id is not null
-          limit 1`,
+          limit 1) copy`,
       [tenantId, companyId],
     );
 

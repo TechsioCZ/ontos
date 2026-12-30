@@ -1,7 +1,8 @@
 // What the VAT transition fixture (`../fixtures/vat-transition-pre-migration.json`) is compared on: the storefront
 // requests its answers were recorded for by the release before classifications
 // (`scripts/integration/tests/vat-fixture.old-release.mts`), and the checks every consumer runs on the answers.
-import { Schema } from 'effect';
+import type { PgClient } from '@effect/sql-pg';
+import { Effect, Schema } from 'effect';
 import { expect } from 'effect-rstest';
 import { grossUnitPriceMinor } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { marketNetMinor } from '@app/merchandise-storefront-contracts/market-offers';
@@ -161,3 +162,13 @@ export const expectMarketNetFirst = (responses: Readonly<Record<string, Schema.J
     expect(bookIt?.grossPriceMinor).toBe(grossUnitPriceMinor(bookItNet, bookItRate));
   }
 };
+
+/** The columns a copied row is written with: PostgreSQL computes a generated column and refuses a value for it. */
+export const writtenColumns = (admin: PgClient.PgClient, table: string) =>
+  admin
+    .unsafe<{ readonly columns: string }>(
+      `select string_agg(quote_ident(attname), ', ' order by attnum) as columns from pg_catalog.pg_attribute
+        where attrelid = $1::regclass and attnum > 0 and not attisdropped and attgenerated = ''`,
+      [`demo_merchandise.${table}`],
+    )
+    .pipe(Effect.map(([row]) => row?.columns ?? ''));

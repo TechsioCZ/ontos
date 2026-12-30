@@ -848,7 +848,7 @@ const askCurrentApplication = Effect.fn('ChannelGateway.askCurrentApplication')(
 });
 
 /**
- * The Current application asked again for a Guest search's shared answer, in the background: with a credential, a
+ * The Current application asked again for a read's shared answer, in the background: with a credential, a
  * record and an identity of its own (`detachedFrom`, `renewal`), so its owner calls, its correlation and any refusal
  * stay off the request that started it.
  */
@@ -866,15 +866,16 @@ const renewCurrentApplication = (channel: StorefrontChannelRequestContext, deleg
   );
 
 /**
- * Storefront Registry's Current registration and Channel, asked on every request; a Guest search route shares a
- * Current answer for at most five seconds (`SearchReadShares`), renewed off the request path while it is held.
+ * Storefront Registry's Current registration and Channel. A read shares a Current answer for at most five seconds
+ * (`SearchReadShares`), renewed off the request path while it is held: it is a fact of the storefront, no customer's,
+ * and Shell still admits the client itself before every owner. A change, and a customer's search, ask it every time.
  */
 const requireCurrentApplication = Effect.fn('ChannelGateway.currentApplication')(function* currentApplication(
   channel: StorefrontChannelRequestContext,
-  searchDelegation: DelegationInput | undefined,
+  sharedBy: DelegationInput | undefined,
 ) {
   const ask = askCurrentApplication(channel);
-  if (searchDelegation === undefined) {
+  if (sharedBy === undefined) {
     return yield* ask;
   }
   const shares = yield* SearchReadShares;
@@ -882,7 +883,7 @@ const requireCurrentApplication = Effect.fn('ChannelGateway.currentApplication')
     channel,
     yield* Clock.currentTimeMillis,
     ask,
-    renewCurrentApplication(channel, searchDelegation),
+    renewCurrentApplication(channel, sharedBy),
   );
 });
 
@@ -1154,7 +1155,8 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const { admittedHeaders, application, channel, delegation } = yield* search === undefined
         ? prepare
         : timeSearchPhase(search.timings, 'searchPreRegistryMillis', prepare, search.start);
-      const checkApplication = requireCurrentApplication(application, searchRead ? delegation : undefined);
+      const sharesApplication = !isChangeForm(route.form) && !isCustomerDiscovery(discovery);
+      const checkApplication = requireCurrentApplication(application, sharesApplication ? delegation : undefined);
       const registration = yield* search === undefined
         ? checkApplication
         : timeSearchPhase(search.timings, 'searchRegistryMillis', checkApplication);

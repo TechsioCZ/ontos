@@ -46,6 +46,7 @@ import { TaxRateSource } from '../../verticals/merchandise/src/services/tax-rate
 import type { FetchedTaxRates, TaxRateBook } from '../../verticals/merchandise/src/services/tax-rates.ts';
 import { persistenceService } from '../../verticals/merchandise/src/services/persistence.service.ts';
 import type { PreparedTax } from '../../verticals/merchandise/src/services/persistence.service.ts';
+import { writtenColumns } from '../../verticals/merchandise/tests/support/vat-transition-fixture.ts';
 import { merchandiseRegistration } from '../../verticals/merchandise/vertical.registration.ts';
 
 const FixtureSchema = Schema.Struct({
@@ -152,8 +153,9 @@ const newReleaseWritesScenario = Effect.gen(function* newReleaseWrites() {
   const companyId = legalEntityId ?? '';
   // The company's catalog as the deploy migrated it (the transition fixture's rows, through the migration's triggers).
   for (const table of TABLES) {
+    const columns = yield* writtenColumns(adminPg, table);
     yield* adminPg.unsafe(
-      `insert into demo_merchandise.${table} select * from jsonb_populate_recordset(null::demo_merchandise.${table}, $1::jsonb)`,
+      `insert into demo_merchandise.${table} (${columns}) select ${columns} from jsonb_populate_recordset(null::demo_merchandise.${table}, $1::jsonb)`,
       [
         JSON.stringify(
           (fixture.rows[table] ?? []).map((row) => ({ ...row, legal_entity_id: companyId, tenant_id: tenantId })),
@@ -162,14 +164,15 @@ const newReleaseWritesScenario = Effect.gen(function* newReleaseWrites() {
     );
   }
   // A second product the old release stored at 10 % (held like BOOK-IT), for a person to reclassify to standard.
+  const productColumns = yield* writtenColumns(adminPg, 'products');
   yield* adminPg.unsafe(
-    `insert into demo_merchandise.products
-         select (jsonb_populate_record(p, jsonb_build_object(
+    `insert into demo_merchandise.products (${productColumns})
+         select ${productColumns} from (select (jsonb_populate_record(p, jsonb_build_object(
            'id', 'held-2', 'sku', 'HELD-2', 'sku_key', 'held-2', 'slug', 'held-2', 'ordinal', p.ordinal + 1000,
            'document', (p.document - 'taxClassificationCode')
              || jsonb_build_object('id', 'held-2', 'sku', 'HELD-2', 'slug', 'held-2', 'vatRate', 10)))).*
            from demo_merchandise.products p
-          where p.tenant_id = $1 and p.legal_entity_id = $2 and p.id = 'book-it'`,
+          where p.tenant_id = $1 and p.legal_entity_id = $2 and p.id = 'book-it') copy`,
     [tenantId, companyId],
   );
   yield* adminPg.unsafe(

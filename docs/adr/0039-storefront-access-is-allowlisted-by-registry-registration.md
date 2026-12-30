@@ -37,7 +37,9 @@ storefront client that D24 no longer issues.
    `search.suggestions` the edge shares the Current application for at most five seconds. A suspended or retired
    Storefront still stops at once, because Commerce Search admits each search against Storefront Registry itself; a
    changed origin list may take up to five seconds to apply to those three routes
-   ([ADR-0034 amendment](0034-commerce-storefront-api-edge.md#amendment-11-december-2026-the-storefront-search-read)).*
+   ([ADR-0034 amendment](0034-commerce-storefront-api-edge.md#amendment-11-december-2026-the-storefront-search-read)).
+   Since 30 December 2026 every read shares it so, and there a suspension too may take up to five seconds; a change
+   asks it every time.*
 3. **Preflight answers any well-formed origin.** `OPTIONS` of a published path is answered by the edge's server
    guard with the path's methods, the request headers the edge reads and `Max-Age: 600`. A preflight carries no
    token, so it has no application to check; the real request is where the list is enforced.

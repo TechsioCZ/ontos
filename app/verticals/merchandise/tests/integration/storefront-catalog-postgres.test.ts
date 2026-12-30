@@ -897,6 +897,37 @@ it.live('rewrites variant search text on activity changes through the owner pers
   ),
 );
 
+it.live('answers from the texts as last written, and to its product for a variant without a SKU of its own', () =>
+  withMerchandise(
+    decodeState({
+      ...catalogInput,
+      products: [
+        {
+          ...catalogInput.products[0],
+          sku: 'VRUT 5 × 10',
+          variants: [{ id: 'bez-kodu', name: 'DIN  7997', priceMinor: 100 }],
+        },
+      ],
+    }),
+    (fixture) =>
+      Effect.gen(function* writtenSearchTexts() {
+        for (const q of ['din7997', 'DIN 7997 5x10', 'vrut 5x10-bez-kodu']) {
+          expect([q, yield* idsOf(fixture, { q })]).toEqual([q, ['p1']]);
+        }
+        yield* fixture.db
+          .update(products)
+          .set({ document: sql`${products.document} || '{"name":"Závitová tyč"}'::jsonb` })
+          .where(whereScope(products, fixture.scope));
+        yield* fixture.db
+          .update(productVariants)
+          .set({ document: sql`${productVariants.document} || '{"name":"DIN 976"}'::jsonb` })
+          .where(whereScope(productVariants, fixture.scope));
+        expect(yield* idsOf(fixture, { q: 'zavitova tyc din976' })).toEqual(['p1']);
+        expect(yield* idsOf(fixture, { q: 'din 7997' })).toEqual([]);
+      }),
+  ),
+);
+
 /** Test-only runtime transaction: exercise the existing session-setting RLS policy, not the admin fixture. */
 const scopedSearchRead = <A, E>(
   db: MerchandiseFixture['db'],
