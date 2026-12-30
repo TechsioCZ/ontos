@@ -2,7 +2,7 @@ import { activeMarketCatalog, catalogMarket } from "../support/active-market-cat
 import { Window } from "happy-dom";
 import assert from "node:assert/strict";
 import type { ReactNode } from "react";
-import { renderToReadableStream } from "react-dom/server.node";
+import { prerender } from "react-dom/static.node";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { adaptForAppRouterInstance } from "next/dist/shared/lib/router/adapters";
 import { getURLFromRedirectError } from "next/dist/client/components/redirect";
@@ -135,7 +135,8 @@ const renderPage = async (page: () => Promise<ReactNode>) =>
     const appRouter = adaptForAppRouterInstance(singletonRouter);
     const content = await page();
     const errors: unknown[] = [];
-    const stream = await renderToReadableStream(
+    // DOMParser cannot run React’s stream reveal scripts. Assert the fully resolved HTML.
+    const { prelude } = await prerender(
       <AppRouterContext.Provider value={appRouter}>
         <StorefrontProviders>
           <CartProvider storage={null}>{content}</CartProvider>
@@ -145,10 +146,11 @@ const renderPage = async (page: () => Promise<ReactNode>) =>
         onError: (error) => {
           errors.push(error);
         },
+        progressiveChunkSize: Number.MAX_SAFE_INTEGER,
       },
     );
-    await stream.allReady;
-    const html = await new Response(stream).text();
+
+    const html = await new Response(prelude).text();
     if (errors.length) {
       throw new AggregateError(errors, "Catalog server render failed");
     }

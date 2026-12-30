@@ -53,10 +53,12 @@ const renderHistory = (order: CustomerOrder, copy: Dictionary["tracking"]) => {
 };
 
 const TrackingPage = async ({ searchParams }: { searchParams: Promise<{ order?: string }> }) => {
-  const [account, dictionary] = await Promise.all([requireCustomerAccount(), getDictionary()]);
-  const copy = dictionary.tracking;
   const { order: id } = await searchParams;
-  const { orders } = await readCustomerOrders(account, id);
+  const [{ orders }, dictionary] = await Promise.all([
+    readCustomerOrders(requireCustomerAccount(), id),
+    getDictionary(),
+  ]);
+  const copy = dictionary.tracking;
   const order = orders.at(0);
   if (id !== undefined && id !== "" && order === undefined) {
     notFound();

@@ -311,6 +311,10 @@ it.live('lists only main source products where the storefront policy says so and
       expect(yield* idsOf(fixture, { ...akros, categorySlug: 'srouby' })).toEqual(['main', 'legacy']);
       expect(yield* idsOf(fixture, { ...akros, q: 'orphan' })).toEqual([]);
       expect(yield* idsOf(fixture, { ...akros, slug: 'orphan' })).toEqual(['orphan']);
+      const detail = yield* catalogPage(fixture, { ...akros, pageSize: 1, slug: 'orphan' });
+      expect(detail.products).toEqual(
+        (yield* catalogPage(fixture, { ...akros, pageSize: 2, slug: 'orphan' })).products,
+      );
       expect(yield* idsOf(fixture, { ...akros, productIds: ['orphan'] })).toEqual(['orphan']);
       expect(yield* idsOf(fixture, sroubshop)).toEqual(['main', 'legacy']);
       expect(yield* idsOf(fixture, n1)).toHaveLength(3);

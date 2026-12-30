@@ -660,7 +660,9 @@ export const priceProductSelection = async (
   const unit = partial ? { ...source, detail: { ...source.detail, variants: shown } } : source;
   const units = partial && shown.length === 0 ? [] : [unit];
   const products = [...units, ...(selected?.page.products ?? [])];
-  const priced = await withCustomerPrices({ ...detail, products }, operation);
+  // The offer slot has its own unavailable state. Never turn a failed price read into a
+  // buyable public offer. An explicitly refused session (401/403) still receives guest prices.
+  const priced = await withCustomerPrices({ ...detail, products }, operation, true);
   const cards = priced.products.slice(units.length);
   let product = source;
   if (units.length > 0) {

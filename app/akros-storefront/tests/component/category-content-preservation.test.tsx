@@ -2,7 +2,7 @@ import { activeMarketCatalog, catalogMarket } from "../support/active-market-cat
 import { Schema } from "effect";
 import { Window } from "happy-dom";
 import type { Document } from "happy-dom";
-import { renderToReadableStream } from "react-dom/server.node";
+import { prerender } from "react-dom/static.node";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { adaptForAppRouterInstance } from "next/dist/shared/lib/router/adapters";
 import { expect, it, rstest } from "@rstest/core";
@@ -133,6 +133,7 @@ const renderCategory = async (compact: boolean) => {
   );
   const content = categories.filter((node) => node.id === "srouby" || node.parentId === "srouby");
   const headers = {};
+  const cards = Promise.withResolvers<boolean>();
   const network = await serveHttp(
     ownerDouble(async (owner) => {
       const body = readGateway(owner);
@@ -142,6 +143,9 @@ const renderCategory = async (compact: boolean) => {
       const query = body.query?.view?.storefrontCatalog;
       if (query === undefined) {
         throw new Error("Missing storefront catalog query");
+      }
+      if (query.includeCategoryContent === true) {
+        await cards.promise;
       }
       const categoryContent = (() => {
         if (query.mode === "categories") {
@@ -198,6 +202,8 @@ const renderCategory = async (compact: boolean) => {
         params: Promise.resolve({ slug: "srouby" }),
         searchParams: Promise.resolve({}),
       });
+      // The page can hand React its main and breadcrumb before cold content is ready.
+      cards.resolve(true);
       const pageNavigation = await navigationQueries();
       expect(pageNavigation.slice(shellNavigation.length)).toEqual([]);
       const Component = () => (
@@ -222,7 +228,8 @@ const renderCategory = async (compact: boolean) => {
       const errors: unknown[] = [];
       const { default: singletonRouter } = await import("next/router");
       const router = adaptForAppRouterInstance(singletonRouter);
-      const stream = await renderToReadableStream(
+      // DOMParser cannot run React’s stream reveal scripts. Assert the fully resolved HTML.
+      const { prelude } = await prerender(
         <AppRouterContext.Provider value={router}>
           <Component />
         </AppRouterContext.Provider>,
@@ -230,10 +237,11 @@ const renderCategory = async (compact: boolean) => {
           onError: (error) => {
             errors.push(error);
           },
+          progressiveChunkSize: Number.MAX_SAFE_INTEGER,
         },
       );
-      await stream.allReady;
-      const html = await new Response(stream).text();
+
+      const html = await new Response(prelude).text();
       if (errors.length) {
         throw new AggregateError(errors, "Category server render failed");
       }
@@ -250,6 +258,7 @@ const renderCategory = async (compact: boolean) => {
           .filter((query) => query?.mode === "categories" && query.includeCategories !== false)
           .slice(pageNavigation.length),
       ).toEqual([]);
+      expect(queries.filter((query) => query?.includeCategoryContent === true)).toHaveLength(1);
       expect(queries).toContainEqual(
         expect.objectContaining({
           categorySlug: "srouby",
@@ -261,6 +270,7 @@ const renderCategory = async (compact: boolean) => {
     });
   } finally {
     // The second render evicts this reader before the test-level teardown can reach it.
+    cards.resolve(true);
     clearFreshReads();
     const { clearSharedReads } = await import("@/ontos/shared-read");
     clearSharedReads();

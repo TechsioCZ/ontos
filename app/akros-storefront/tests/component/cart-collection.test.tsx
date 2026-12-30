@@ -185,6 +185,23 @@ beforeEach(async () => {
 });
 
 describe("named demo carts", () => {
+  it("admits the header with one cart GET without replacing the document subtree", async () => {
+    document.body.dataset.sfCartAdmission = "";
+    try {
+      renderStorefront(
+        <SessionCartProvider hasPortalCookie storageScope="">
+          <span data-testid="stable" />
+        </SessionCartProvider>,
+      );
+      const child = screen.getByTestId("stable");
+      await waitFor(() => expect(revision).toBe(1));
+      expect(screen.getByTestId("stable")).toBe(child);
+      expect(calls("/api/ontos/account")).toHaveLength(0);
+      expect(calls("/api/ontos/carts").map(({ method }) => method)).toEqual(["GET", "POST"]);
+    } finally {
+      delete document.body.dataset.sfCartAdmission;
+    }
+  });
   it("overlaps cart hydration with one admission shared by checkout and the header", async () => {
     const admission = Promise.withResolvers<Response>();
     admissionResponse = admission.promise;

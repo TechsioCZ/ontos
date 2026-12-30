@@ -9,6 +9,7 @@ import { AdmitSymmySyncPayloadSchema } from '../../shared/actions/admit-symmy-sy
 import { SymmyFixtureExecutionPlanSchema, SymmyPinnedJobPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-execution.ts';
 import { admitSymmySyncAction } from '../../src/actions/admit-symmy-sync.action.ts';
+import { symmyImportsServices } from '../../src/api/symmy-imports.read.ts';
 import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import { stockOperation } from '../../src/persistence/symmy-stock-plan.ts';
 
@@ -453,3 +454,33 @@ describe('database work of the Symmy job store', () => {
     }),
   );
 });
+
+it.live('pages job keys before projecting staff status and excludes the lookahead from status work', () =>
+  Effect.gen(function* importPage() {
+    const caller = { ...scope, legalEntityId: governanceLegalEntityId };
+    const statements: string[] = [];
+    const db = yield* makeTestDatabase((text) =>
+      Effect.sync(() => {
+        if (text.includes("set_config('ontos.tenant_id'")) {
+          return [{ legal_entity_id: governanceLegalEntityId, role: 'ontos_runtime', tenant_id: tenantId }];
+        }
+        if (text.includes('import_jobs')) {
+          statements.push(text);
+        }
+        return [];
+      }),
+    );
+    yield* db.transaction((transaction) =>
+      Effect.gen(function* readPage() {
+        const executor = yield* installOperationalScope(transaction, caller, defineDatabaseIdentityEnrollment([]));
+        const services = yield* symmyImportsServices(executor, caller);
+        yield* services.list({ page: 50, route: 'all', state: 'unfinished' });
+      }),
+    );
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).toMatch(
+      /case when row_number\(\) over .*?then .*read_symmy_job_staff_facts.*from \(select .*limit .*offset .*\) "import_window"/su,
+    );
+    expect(statements[0]).toContain('"job_effects"."job_id" = "symmy_integration"."import_jobs"."job_id"');
+  }),
+);

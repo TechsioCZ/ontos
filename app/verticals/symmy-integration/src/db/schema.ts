@@ -420,6 +420,7 @@ export const symmyImportJobs = symmyIntegrationSchema.table.withRLS(
     tenantId: uuid('tenant_id').notNull(),
   },
   (table) => [
+    index('symmy_import_jobs_page_ix').on(table.tenantId, table.legalEntityId, table.admittedAt, table.jobId),
     unique('symmy_import_jobs_tenant_job_uq').on(table.tenantId, table.jobId),
     unique('symmy_import_jobs_admission_uq').on(table.tenantId, table.routeId, table.routeKey, table.idempotencyDigest),
     unique('symmy_import_jobs_request_part_uq').on(

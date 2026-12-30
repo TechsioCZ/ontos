@@ -111,6 +111,37 @@ const readSnapshot = async (signal: AbortSignal) => {
 // One document has one market. Overlap the two independently authorized reads on document load and sign-in,
 // but never merge, show or write a draft before the header proves the same customer.
 let preparedRead: ReturnType<typeof readSnapshot> | null = null;
+// The edge obtains this id from fresh portal admission, never from browser storage or a caller.
+// A successful cart read can therefore also answer the header's signed-in question.
+export const admitFromCart = async (signal: AbortSignal) => {
+  const read = async () => {
+    try {
+      return await readSnapshot(signal);
+    } catch {
+      return null;
+    }
+  };
+  const pending = read();
+  preparedRead = pending;
+  const snapshot = await pending;
+  if (signal.aborted) {
+    if (preparedRead === pending) {
+      preparedRead = null;
+    }
+    return null;
+  }
+  signal.addEventListener(
+    "abort",
+    () => {
+      if (preparedRead === pending) {
+        preparedRead = null;
+      }
+    },
+    { once: true },
+  );
+  return snapshot?.customerAccountId ?? null;
+};
+
 export const prepareAccountCarts = ({
   accountId,
   signal,

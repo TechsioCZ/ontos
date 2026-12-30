@@ -163,16 +163,11 @@ export const customerOrderPage = (
   return { orders, total: body.totalOrders };
 };
 
-/**
- * The orders of the customer the presented portal session proves: the edge asks the portal realm for the account and
- * reads only its orders (`GET /storefront/v1/currency-aware/merchandise/customer-orders`); the storefront never names the customer.
- */
-export const readCustomerOrders = async (
-  account: CustomerAccount,
-  orderId?: string,
-  offset = 0,
-  options: OperationOptions = {},
-): Promise<{ orders: CustomerOrder[]; total: number }> => {
+const readOrderBody = async (
+  orderId: string | undefined,
+  offset: number,
+  options: OperationOptions,
+) => {
   const query = new URLSearchParams({ offset: String(offset) });
   if (orderId !== undefined && orderId.length > 0) {
     query.set("orderId", orderId);
@@ -189,7 +184,26 @@ export const readCustomerOrders = async (
   if (!isCustomerOrders(body)) {
     throw new Error("OntOS customer order response is malformed");
   }
-  return customerOrderPage(account, body);
+  return body;
+};
+
+/**
+ * The orders of the customer the presented portal session proves: the edge asks the portal realm for the account and
+ * reads only its orders (`GET /storefront/v1/currency-aware/merchandise/customer-orders`); the storefront never names the customer.
+ */
+export const readCustomerOrders = async (
+  account: CustomerAccount | Promise<CustomerAccount>,
+  orderId?: string,
+  offset = 0,
+  options: OperationOptions = {},
+): Promise<{ orders: CustomerOrder[]; total: number }> => {
+  const pending = Promise.allSettled([readOrderBody(orderId, offset, options)]);
+  const admitted = await account;
+  const [result] = await pending;
+  if (result.status === "rejected") {
+    throw result.reason;
+  }
+  return customerOrderPage(admitted, result.value);
 };
 
 const invoicesOf = (order: CustomerOrder) => {
@@ -211,7 +225,11 @@ const invoicesOf = (order: CustomerOrder) => {
 export const readCustomerInvoices = async (
   account: CustomerAccount,
   requestedPage: number,
-  readOrders = readCustomerOrders,
+  readOrders: (
+    customer: CustomerAccount,
+    id?: string,
+    offset?: number,
+  ) => ReturnType<typeof readCustomerOrders> = readCustomerOrders,
 ) => {
   // A new order can shift the offsets between reads. Keep one snapshot per order.
   const byOrder = new Map<string, ReturnType<typeof invoicesOf>>();

@@ -101,7 +101,10 @@ import type { DatabaseIdentityEnrollment } from '../db/database-identity-manifes
 import { installOperationalScope } from '../db/scoped-transaction.ts';
 import type { CoreDbExecutor, CoreTransaction } from '../db/types.ts';
 import { insideDatabaseTransaction } from '../db/transaction-io-guard.ts';
-import { lockApplicationCompositionAuthority } from '../modules/application-composition-authority.ts';
+import {
+  lockApplicationCompositionAuthority,
+  lockApplicationCompositionReadScope,
+} from '../modules/application-composition-authority.ts';
 import { trustedTransactionTime } from '../operations/transaction-time.ts';
 import type { ModuleEntrypointGatewayService } from '../modules/module-entrypoint-gateway.ts';
 import { ModuleEntrypointGateway } from '../modules/module-entrypoint-gateway.ts';
@@ -1342,8 +1345,11 @@ export const bindRunFormShellSystemReadAccess = (
   });
 };
 
-const fenceReadRevision = Effect.fn('ReadRuntime.fenceNativeRevision')(function* fenceNativeRevision(
+/** Each scoped phase reacquires the fence and admits from a fresh statement after the lock wait. */
+const openReadScope = Effect.fn('ReadRuntime.openReadScope')(function* openReadScope(
   transaction: CoreTransaction,
+  scope: OperationalScope,
+  enrollment: DatabaseIdentityEnrollment,
   inboundRevision: string | undefined,
   admittedRevision: string | undefined,
 ) {
@@ -1351,12 +1357,12 @@ const fenceReadRevision = Effect.fn('ReadRuntime.fenceNativeRevision')(function*
     return yield* unavailableReadComposition();
   }
   const revision = admittedRevision ?? inboundRevision;
-  if (revision !== undefined) {
-    yield* lockApplicationCompositionAuthority(transaction, revision, 'read').pipe(
-      Effect.mapError(unavailableReadComposition),
-    );
+  if (revision === undefined) {
+    return { operationAt: null, scoped: yield* installOperationalScope(transaction, scope, enrollment) };
   }
-  return yield* Effect.void;
+  return yield* lockApplicationCompositionReadScope(transaction, revision, scope, enrollment).pipe(
+    Effect.mapError(unavailableReadComposition),
+  );
 });
 
 const readEvidenceFailure = (cause: unknown) =>
@@ -1380,8 +1386,7 @@ const persistReadEvidenceForComposition = (
   }
   return executor
     .transaction((transaction) =>
-      fenceReadRevision(transaction, revision, revision).pipe(
-        Effect.andThen(() => installOperationalScope(transaction, input.scope, enrollment)),
+      openReadScope(transaction, input.scope, enrollment, revision, revision).pipe(
         Effect.andThen(() => persistReadEvidence(transaction, input)),
         insideDatabaseTransaction(input.readKey),
       ),
@@ -2416,9 +2421,14 @@ const readRuntimeFromDependencies = <
         Effect.andThen(requireFinish, () =>
           executor
             .transaction((transaction) =>
-              fenceReadRevision(transaction, compositionRevision, admittedCompositionRevision).pipe(
-                Effect.andThen(() => installOperationalScope(transaction, scope, options.databaseIdentities)),
-                Effect.flatMap((installed) => {
+              openReadScope(
+                transaction,
+                scope,
+                options.databaseIdentities,
+                compositionRevision,
+                admittedCompositionRevision,
+              ).pipe(
+                Effect.flatMap(({ scoped: installed }) => {
                   // A fresh transaction needs its own live witness to recheck source receipts.
                   // Never reuse load's executor or infer a workload from the caller's credentials.
                   const admission = bindScopedWorkloadAdmission(
@@ -2479,8 +2489,13 @@ const readRuntimeFromDependencies = <
         const readTransactionBody = Effect.fn('ReadRuntime.readTransactionBody')(function* readTransactionBodyEffect(
           transaction: CoreTransaction,
         ) {
-          yield* fenceReadRevision(transaction, compositionRevision, admittedCompositionRevision);
-          const installed = yield* installOperationalScope(transaction, scope, options.databaseIdentities);
+          const { operationAt: scopedTime, scoped: installed } = yield* openReadScope(
+            transaction,
+            scope,
+            options.databaseIdentities,
+            compositionRevision,
+            admittedCompositionRevision,
+          );
           stage('scope_installed');
           // The gate's actual main decision selects the workload branches this transaction admits; the
           // admission closes with the transaction, so the after-commit `finish` never observes it.
@@ -2491,7 +2506,7 @@ const readRuntimeFromDependencies = <
           );
           closeWorkloadAdmission = workloadAdmission.close;
           const scoped = workloadAdmission.transaction;
-          const operationAt = yield* trustedTransactionTime(transaction);
+          const operationAt = scopedTime ?? (yield* trustedTransactionTime(transaction));
           // Decoded through the closed owner contract: an answer outside it is unavailable (fail closed).
           const ownerAuthorizationExit = yield* Effect.exit(
             Effect.suspend(() =>

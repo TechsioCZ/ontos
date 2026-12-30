@@ -10,6 +10,7 @@ import { getBrand } from "@/brand";
 import { ContentLink } from "@/components/content-link";
 import { ProductDetailActions } from "@/components/product-detail-actions";
 import { ProductDocuments } from "@/components/product-documents";
+import { OfferSlot, ProductOffers } from "@/components/product-offers";
 import { ProductGrid } from "@/components/product-grid";
 import { ProductVariantDetail } from "@/components/product-variant-detail";
 import { StockLocations } from "@/components/stock-locations";
@@ -268,7 +269,7 @@ const getVariantTableState = (
     variantPage,
   };
 };
-const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
+const loadProductPage = async ({ params, searchParams }: ProductPageProps, offers = false) => {
   const { slug } = await params;
   const [{ page, product }, categories, cs, money, search, requestHeaders, businessChannel] =
     await Promise.all([
@@ -307,28 +308,30 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
     ...table.tableVariants,
     ...(table.detailVariant ? [table.detailVariant] : []),
   ];
-  const pricing =
-    portalCookie(requestHeaders.get("cookie")) === ""
-      ? undefined
-      : priceProductSelection(
-          page,
-          product,
-          renderOperation(),
-          new Set(shownVariants.map(({ id }) => id)),
-        );
-  const readRecommendations = async () => {
-    if (!pricing) {
-      return await getRecommendations({ source: product });
-    }
-    const result = await pricing;
-    return result.recommendations;
-  };
-  const recommendations = Promise.allSettled([readRecommendations()]);
+  const pending = !offers && portalCookie(requestHeaders.get("cookie")) !== "";
+  // The document owns simple stock; the table owns variant locations, alongside its prices.
+  const units = purchase.hasMultipleVariants ? shownVariants : [purchase.purchaseItem];
+  const needsStock = purchase.hasMultipleVariants ? !pending : !offers;
   const withStock = pendingWarehouseStock(
-    [purchase.purchaseItem, ...shownVariants],
+    needsStock ? units : [],
     renderOperation(),
     page.warehouseDisplay,
   );
+  const pricing = offers
+    ? await priceProductSelection(
+        page,
+        product,
+        renderOperation(),
+        new Set(shownVariants.map(({ id }) => id)),
+      )
+    : undefined;
+  const recommendations = pending
+    ? undefined
+    : Promise.allSettled([
+        pricing
+          ? Promise.resolve(pricing.recommendations)
+          : getRecommendations({ source: product }),
+      ]);
   const productDescriptionParagraphs = getProductDescriptionParagraphs(
     product.detail.descriptionParagraphs,
   );
@@ -356,29 +359,10 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
       tableVariants: selection.tableVariants.map(withStock),
     };
   };
-  const data = build(product);
-  const finish = async (read: NonNullable<typeof pricing>) => {
-    const { product: priced } = await read;
-    return build(priced);
-  };
-  return { data, pending: pricing && Promise.allSettled([finish(pricing)]) };
+  return { data: build(pricing?.product ?? product), pending };
 };
 type ProductPageData = Awaited<ReturnType<typeof loadProductPage>>["data"];
-type Pending = Awaited<ReturnType<typeof loadProductPage>>["pending"];
-const Priced = async ({
-  children,
-  cs,
-  pending,
-}: {
-  children: (data: ProductPageData) => React.ReactElement;
-  cs?: Dictionary;
-  pending: NonNullable<Pending>;
-}) => {
-  const [result] = await pending;
-  return result.status === "fulfilled"
-    ? children(result.value)
-    : cs && <p role="alert">{cs.product.priceUnavailable}</p>;
-};
+
 const PriceBoundary = ({
   children,
   data,
@@ -387,31 +371,25 @@ const PriceBoundary = ({
 }: {
   children: (data: ProductPageData) => React.ReactElement;
   data: ProductPageData;
-  pending: Pending;
+  pending: boolean;
   table?: boolean;
 }) =>
-  pending === undefined ? (
-    children(data)
+  pending ? (
+    <OfferSlot failed={data.cs.product.priceUnavailable} name={table ? "variants" : "buying"}>
+      <output
+        aria-busy="true"
+        className="block"
+        style={{
+          minHeight: table
+            ? `calc(8rem + ${data.tableVariants.length} * (var(--sf-variant-table-row-height) + var(--sf-variant-table-row-gap)))`
+            : "14rem",
+        }}
+      >
+        {data.cs.product.priceLoading}
+      </output>
+    </OfferSlot>
   ) : (
-    <Suspense
-      fallback={
-        <output
-          aria-busy="true"
-          className="block"
-          style={{
-            minHeight: table
-              ? `calc(8rem + ${data.tableVariants.length} * (var(--sf-variant-table-row-height) + var(--sf-variant-table-row-gap)))`
-              : "14rem",
-          }}
-        >
-          {data.cs.product.priceLoading}
-        </output>
-      }
-    >
-      <Priced cs={data.cs} pending={pending}>
-        {children}
-      </Priced>
-    </Suspense>
+    children(data)
   );
 const getVariantStockLabel = (data: ProductPageData) => {
   const { availableVariantCount, belowPackageVariantCount, cs, detail, unknownVariantCount } = data;
@@ -738,7 +716,7 @@ const ProductBuying = ({ data }: { data: ProductPageData }) => {
   );
 };
 
-const ProductStock = ({ data, pending }: { data: ProductPageData; pending: Pending }) => {
+const ProductStock = ({ data, pending }: { data: ProductPageData; pending: boolean }) => {
   const {
     availableVariantCount,
     cs,
@@ -778,7 +756,7 @@ const ProductStock = ({ data, pending }: { data: ProductPageData; pending: Pendi
   );
 };
 
-const ProductSummary = ({ data, pending }: { data: ProductPageData; pending: Pending }) => {
+const ProductSummary = ({ data, pending }: { data: ProductPageData; pending: boolean }) => {
   const { cs, hasMultipleVariants, product } = data;
   return (
     <div className="sf-product-detail__summary">
@@ -888,6 +866,9 @@ const ProductVariantTable = ({ data }: { data: ProductPageData }) => {
 
 const ProductRecommendations = async ({ data }: { data: ProductPageData }) => {
   const { cs } = data;
+  if (!data.recommendations) {
+    return null;
+  }
   const [read] = await data.recommendations;
   if (read.status === "rejected") {
     return null;
@@ -967,8 +948,43 @@ const ProductPrintSheet = ({ data }: { data: ProductPageData }) => {
   );
 };
 
+const Variants = ({ data: priced }: { data: ProductPageData }) => (
+  <>
+    <ProductVariantTable data={priced} />
+    <ProductVariantDetail
+      allowConfiguredCutting={priced.allowConfiguredCutting}
+      descriptionParagraphs={priced.productDescriptionParagraphs}
+      detailVariant={priced.detailVariant}
+      product={priced.purchaseProduct}
+      variants={priced.tableVariants}
+    />
+  </>
+);
+
 const ProductPage = async (props: ProductPageProps) => {
   const { data, pending } = await loadProductPage(props);
+  // Bind only public selection inputs. The action re-reads the live request's own session and market.
+  const { slug } = await props.params;
+  const { variant, variantDetail, variantIds } = await props.searchParams;
+  const loadOffers = async () => {
+    "use server";
+    const { data: priced } = await loadProductPage(
+      {
+        params: Promise.resolve({ slug }),
+        searchParams: Promise.resolve({ variant, variantDetail, variantIds }),
+      },
+      true,
+    );
+    return {
+      buying:
+        !priced.hasMultipleVariants && !priced.invalidSingleSelection ? (
+          <ProductBuying data={priced} />
+        ) : null,
+      print: <ProductPrintSheet data={priced} />,
+      recommendations: <ProductRecommendations data={priced} />,
+      variants: priced.hasMultipleVariants ? <Variants data={priced} /> : null,
+    };
+  };
   const { category, categoryTrail, cs, hasMultipleVariants, invalidSingleSelection, product } =
     data;
   const page = (
@@ -1004,47 +1020,39 @@ const ProductPage = async (props: ProductPageProps) => {
 
         {hasMultipleVariants && (
           <PriceBoundary data={data} pending={pending} table>
-            {(priced) => (
-              <>
-                <ProductVariantTable data={priced} />
-                <ProductVariantDetail
-                  allowConfiguredCutting={priced.allowConfiguredCutting}
-                  descriptionParagraphs={priced.productDescriptionParagraphs}
-                  detailVariant={priced.detailVariant}
-                  product={priced.purchaseProduct}
-                  variants={priced.tableVariants}
-                />
-              </>
-            )}
+            {(priced) => <Variants data={priced} />}
           </PriceBoundary>
         )}
 
-        <Suspense
-          fallback={
+        {pending ? (
+          <OfferSlot name="recommendations">
             <div aria-busy="true" className="block min-h-96">
               {cs.catalog.recommendations}
             </div>
-          }
-        >
-          <ProductRecommendations data={data} />
-        </Suspense>
+          </OfferSlot>
+        ) : (
+          <Suspense
+            fallback={
+              <div aria-busy="true" className="block min-h-96">
+                {cs.catalog.recommendations}
+              </div>
+            }
+          >
+            <ProductRecommendations data={data} />
+          </Suspense>
+        )}
       </article>
-
-      {pending === undefined ? (
-        <ProductPrintSheet data={data} />
-      ) : (
-        <Suspense fallback={null}>
-          <Priced pending={pending}>{(priced) => <ProductPrintSheet data={priced} />}</Priced>
-        </Suspense>
-      )}
+      {pending ? <OfferSlot name="print" /> : <ProductPrintSheet data={data} />}
     </StorefrontShell>
   );
   // The browser navigation gets only this category branch, not the whole tree. The variant table and the
   // variant detail dialog share one on-demand read of every variant.
   return (
-    <CategoryBranch activeSlug={category?.slug}>
-      <ProductVariantsProvider slug={product.slug}>{page}</ProductVariantsProvider>
-    </CategoryBranch>
+    <ProductOffers loadAction={pending ? loadOffers : undefined}>
+      <CategoryBranch activeSlug={category?.slug}>
+        <ProductVariantsProvider slug={product.slug}>{page}</ProductVariantsProvider>
+      </CategoryBranch>
+    </ProductOffers>
   );
 };
 

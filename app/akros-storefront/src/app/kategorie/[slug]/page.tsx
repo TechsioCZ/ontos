@@ -37,8 +37,11 @@ interface CategoryPageProps {
 const productsPerPage = CATEGORY_PAGE_SIZE;
 
 export const generateMetadata = async ({ params }: CategoryPageProps): Promise<Metadata> => {
-  const { slug } = await params;
-  const [catalog, cs] = await Promise.all([getCategoryModel(slug), getDictionary()]);
+  const [{ slug }, catalog, cs] = await Promise.all([
+    params,
+    getCategoryModel(""),
+    getDictionary(),
+  ]);
   const category = catalog.getCategoryBySlug(slug);
   if (category === undefined) {
     return { title: cs.catalog.title };
@@ -69,27 +72,6 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
     getCategoryListing({ ...listingQuery, page: requested }, { shared: true }),
   ]);
   const featuredRead = Promise.allSettled([readFeaturedSelection(renderOperation())]);
-  const { getCategoryBySlug, getCategoryTrail, getChildCategories, toProductSummary } =
-    await getCategoryModel(slug);
-  const category = getCategoryBySlug(slug);
-  if (!category) {
-    notFound();
-  }
-  await redirectToShownSlug(slug, category.slug, categoryPath, searchOf(query));
-  const description = categoryDescription(category.description);
-  // The staff-edited page heading and long text; the name stays the navigation label.
-  const heading = category.heading?.trim() ?? "";
-  const longDescription = (categoryDescription(category.longDescription) ?? "")
-    .split(/\n\s*\n/u)
-    .map((paragraph) => paragraph.trim())
-    .filter(Boolean);
-
-  const childCategories = getChildCategories(category.id);
-  const hasVisualChildCategories =
-    childCategories.length > 0 &&
-    childCategories.every(
-      (childCategory) => Boolean(childCategory.imageSrc) && Boolean(childCategory.imageAlt),
-    );
   const readListing = async () => {
     const [result] = await listingRead;
     if (result.status === "rejected") {
@@ -105,105 +87,158 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
     return { currentPage, itemCount, listing };
   };
   const listingResult = Promise.allSettled([readListing()]);
-  const renderListing = async () => {
-    const [result] = await listingResult;
-    if (result.status === "rejected") {
-      throw result.reason;
+  // The warmed navigation tree proves the slug and supplies breadcrumbs. The first cold
+  // card/content read is already running; it need not hold back the shell or navigation.
+  const navigation = await getCategoryModel("");
+  const node = navigation.getCategoryBySlug(slug);
+  if (!node) {
+    notFound();
+  }
+  await redirectToShownSlug(slug, node.slug, categoryPath, searchOf(query));
+  const content = async () => {
+    const { getCategoryBySlug, getChildCategories, toProductSummary } =
+      await getCategoryModel(slug);
+    const category = getCategoryBySlug(slug);
+    if (!category) {
+      notFound();
     }
-    const { currentPage, itemCount, listing } = result.value;
-    const { products } = await withCustomerPrices(listing, renderOperation());
-    return (
-      <CategoryFilters count={itemCount} filters={filters} pathname={`/kategorie/${category.slug}`}>
-        {itemCount > 0 && products.length > 0 ? (
+    const description = categoryDescription(category.description);
+    // The staff-edited page heading and long text; the name stays the navigation label.
+    const heading = category.heading?.trim() ?? "";
+    const longDescription = (categoryDescription(category.longDescription) ?? "")
+      .split(/\n\s*\n/u)
+      .map((paragraph) => paragraph.trim())
+      .filter(Boolean);
+
+    const childCategories = getChildCategories(category.id);
+    const hasVisualChildCategories =
+      childCategories.length > 0 &&
+      childCategories.every(
+        (childCategory) => Boolean(childCategory.imageSrc) && Boolean(childCategory.imageAlt),
+      );
+    const renderListing = async () => {
+      const [result] = await listingResult;
+      if (result.status === "rejected") {
+        throw result.reason;
+      }
+      const { currentPage, itemCount, listing } = result.value;
+      const { products } = await withCustomerPrices(listing, renderOperation());
+      return (
+        <CategoryFilters
+          count={itemCount}
+          filters={filters}
+          pathname={`/kategorie/${category.slug}`}
+        >
+          {itemCount > 0 && products.length > 0 ? (
+            <section
+              aria-label={`Produkty: ${category.name}`}
+              className="sf-section sf-product-listing-section"
+            >
+              <ProductGrid products={products.map(toProductSummary)} />
+              <CatalogPagination
+                currentPage={currentPage}
+                itemCount={itemCount}
+                pageSize={productsPerPage}
+                pathname={`/kategorie/${category.slug}`}
+                searchParams={categoryFilterParams(filters)}
+              />
+            </section>
+          ) : (
+            <p className="sf-empty-state">
+              {filtersActive ? cs.catalog.noFilteredProducts : cs.catalog.emptyCategory}
+            </p>
+          )}
+        </CategoryFilters>
+      );
+    };
+    const renderRecommendations = async () => {
+      const [[result], [featured]] = await Promise.all([listingResult, featuredRead]);
+      if (result.status === "rejected" || featured.status === "rejected") {
+        return null;
+      }
+      const excludedIds = new Set(result.value.listing.products.map(({ id }) => id));
+      const selected = featured.value.products.filter(({ id }) => !excludedIds.has(id)).slice(0, 4);
+      const priced = await withCustomerPrices(
+        { ...featured.value, products: selected },
+        renderOperation(),
+      ).catch(() => null);
+      if (!priced) {
+        return null;
+      }
+      const { products: recommendations } = priced;
+      return (
+        recommendations.length > 0 && (
           <section
-            aria-label={`Produkty: ${category.name}`}
+            aria-labelledby="recommendations-title"
             className="sf-section sf-product-listing-section"
           >
-            <ProductGrid products={products.map(toProductSummary)} />
-            <CatalogPagination
-              currentPage={currentPage}
-              itemCount={itemCount}
-              pageSize={productsPerPage}
-              pathname={`/kategorie/${category.slug}`}
-              searchParams={categoryFilterParams(filters)}
-            />
+            <h2 id="recommendations-title">{cs.catalog.recommendations}</h2>
+            <ProductGrid products={recommendations.map(toProductSummary)} />
           </section>
-        ) : (
-          <p className="sf-empty-state">
-            {filtersActive ? cs.catalog.noFilteredProducts : cs.catalog.emptyCategory}
-          </p>
-        )}
-      </CategoryFilters>
-    );
-  };
-  const renderRecommendations = async () => {
-    const [[result], [featured]] = await Promise.all([listingResult, featuredRead]);
-    if (result.status === "rejected" || featured.status === "rejected") {
-      return null;
-    }
-    const excludedIds = new Set(result.value.listing.products.map(({ id }) => id));
-    const selected = featured.value.products.filter(({ id }) => !excludedIds.has(id)).slice(0, 4);
-    const priced = await withCustomerPrices(
-      { ...featured.value, products: selected },
-      renderOperation(),
-    ).catch(() => null);
-    if (!priced) {
-      return null;
-    }
-    const { products: recommendations } = priced;
+        )
+      );
+    };
     return (
-      recommendations.length > 0 && (
-        <section
-          aria-labelledby="recommendations-title"
-          className="sf-section sf-product-listing-section"
-        >
-          <h2 id="recommendations-title">{cs.catalog.recommendations}</h2>
-          <ProductGrid products={recommendations.map(toProductSummary)} />
+      <>
+        <section aria-labelledby="category-title" className="sf-section sf-product-listing-section">
+          <div className="sf-category-heading sf-category-heading--centered">
+            <h1 id="category-title">{heading === "" ? category.name : heading}</h1>
+            {description !== undefined && <p>{description}</p>}
+          </div>
+          {hasVisualChildCategories && (
+            <CategoryGrid categories={childCategories} dictionary={cs} />
+          )}
         </section>
-      )
+
+        <CustomerPriceSection label={cs.product.priceLoading}>
+          {renderListing()}
+        </CustomerPriceSection>
+        {longDescription.length > 0 && (
+          <section aria-label={category.name} className="sf-section sf-category-description">
+            {longDescription.map((paragraph) => (
+              <p key={paragraph}>{paragraph}</p>
+            ))}
+          </section>
+        )}
+
+        <Suspense
+          fallback={
+            <div aria-busy="true" className="min-h-96">
+              {cs.catalog.recommendations}
+            </div>
+          }
+        >
+          {renderRecommendations()}
+        </Suspense>
+      </>
     );
   };
   const breadcrumbItems = [
     { href: "/", label: cs.header.home },
-    ...getCategoryTrail(category).map((item, index, trail) => ({
+    ...navigation.getCategoryTrail(node).map((item, index, trail) => ({
       href: index === trail.length - 1 ? undefined : `/kategorie/${item.slug}`,
       label: item.name,
     })),
   ];
 
-  const page = (
-    <StorefrontShell activeCategorySlug={category.slug}>
-      <StorefrontBreadcrumbs items={breadcrumbItems} />
-      <section aria-labelledby="category-title" className="sf-section sf-product-listing-section">
-        <div className="sf-category-heading sf-category-heading--centered">
-          <h1 id="category-title">{heading === "" ? category.name : heading}</h1>
-          {description !== undefined && <p>{description}</p>}
-        </div>
-        {hasVisualChildCategories && <CategoryGrid categories={childCategories} dictionary={cs} />}
-      </section>
-
-      <CustomerPriceSection label={cs.product.priceLoading}>{renderListing()}</CustomerPriceSection>
-      {longDescription.length > 0 && (
-        <section aria-label={category.name} className="sf-section sf-category-description">
-          {longDescription.map((paragraph) => (
-            <p key={paragraph}>{paragraph}</p>
-          ))}
-        </section>
-      )}
-
-      <Suspense
-        fallback={
-          <div aria-busy="true" className="min-h-96">
-            {cs.catalog.recommendations}
-          </div>
-        }
-      >
-        {renderRecommendations()}
-      </Suspense>
-    </StorefrontShell>
+  return (
+    <CategoryBranch activeSlug={node.slug}>
+      <StorefrontShell activeCategorySlug={node.slug}>
+        <StorefrontBreadcrumbs items={breadcrumbItems} />
+        <Suspense
+          fallback={
+            <section aria-busy="true" className="sf-section sf-product-listing-section min-h-96">
+              <div className="sf-category-heading sf-category-heading--centered">
+                <h1>{node.name}</h1>
+              </div>
+            </section>
+          }
+        >
+          {content()}
+        </Suspense>
+      </StorefrontShell>
+    </CategoryBranch>
   );
-  // The browser navigation gets only this category branch, not the whole tree.
-  return <CategoryBranch activeSlug={category.slug}>{page}</CategoryBranch>;
 };
 
 export default CategoryPage;

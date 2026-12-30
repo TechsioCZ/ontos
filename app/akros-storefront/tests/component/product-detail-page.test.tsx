@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { within } from "@testing-library/react";
 import { Window } from "happy-dom";
@@ -223,56 +224,50 @@ const renderPage = async (
       const { default: singletonRouter } = await import("next/router");
       const router = adaptForAppRouterInstance(singletonRouter);
       const localizedPathname = `/cs${pathname}`;
-      const stream = await renderToReadableStream(
-        <AppRouterContext.Provider value={router}>
-          <PathnameContext.Provider value={localizedPathname}>
-            <SearchParamsContext.Provider value={urlSearchParams}>
-              <MarketProvider market={{ ...unmarketedMarket, live: [] }}>
-                <BrandProvider brand={toClientBrand(akros, "cs")}>
-                  <CatalogProvider
-                    snapshot={{
-                      catalog: { homepageFeaturedProductIds: [], products: [] },
-                      categories: {
-                        categories: categories.filter(
-                          (category) =>
-                            category.parentId === undefined ||
-                            category.parentId === null ||
-                            category.parentId === "",
-                        ),
-                      },
-                    }}
-                  >
-                    <CartProvider storage={null}>
-                      <ProductPage
-                        params={Promise.resolve({ slug: product.slug })}
-                        searchParams={Promise.resolve(searchParams)}
-                      />
-                    </CartProvider>
-                  </CatalogProvider>
-                </BrandProvider>
-              </MarketProvider>
-            </SearchParamsContext.Provider>
-          </PathnameContext.Provider>
-        </AppRouterContext.Provider>,
-        {
-          onError: (error) => {
-            errors.push(error);
+      const page = await ProductPage({
+        params: Promise.resolve({ slug: product.slug }),
+        searchParams: Promise.resolve(searchParams),
+      });
+      const render = async (content: ReactNode) =>
+        await renderToReadableStream(
+          <AppRouterContext.Provider value={router}>
+            <PathnameContext.Provider value={localizedPathname}>
+              <SearchParamsContext.Provider value={urlSearchParams}>
+                <MarketProvider market={{ ...unmarketedMarket, live: [] }}>
+                  <BrandProvider brand={toClientBrand(akros, "cs")}>
+                    <CatalogProvider
+                      snapshot={{
+                        catalog: { homepageFeaturedProductIds: [], products: [] },
+                        categories: {
+                          categories: categories.filter(
+                            (category) =>
+                              category.parentId === undefined ||
+                              category.parentId === null ||
+                              category.parentId === "",
+                          ),
+                        },
+                      }}
+                    >
+                      <CartProvider storage={null}>{content}</CartProvider>
+                    </CatalogProvider>
+                  </BrandProvider>
+                </MarketProvider>
+              </SearchParamsContext.Provider>
+            </PathnameContext.Provider>
+          </AppRouterContext.Provider>,
+          {
+            onError: (error) => {
+              errors.push(error);
+            },
           },
-        },
-      );
+        );
+      const stream = await render(page);
+      await stream.allReady;
+      const shell = await new Response(stream).text();
       if (prices) {
-        const reader = stream.getReader();
-        const decoder = new TextDecoder();
-        let shell = "";
+        expect(asked).toEqual([]);
+        expect(shell.match(/<main\b/gu)).toHaveLength(1);
         try {
-          while (!shell.includes("Načítám vaši cenu…")) {
-            // oxlint-disable-next-line no-await-in-loop -- A stream reader advances one chunk at a time.
-            const chunk = await reader.read();
-            if (chunk.done) {
-              break;
-            }
-            shell += decoder.decode(chunk.value, { stream: true });
-          }
           expect(shell).toContain(personal.name);
           expect(shell).toContain("Načítám vaši cenu…");
           expect(shell).not.toMatch(
@@ -295,19 +290,19 @@ const renderPage = async (
             }),
           );
         }
-        let rest = "";
-        while (true) {
-          // oxlint-disable-next-line no-await-in-loop -- Drain the same reader after releasing the price answer.
-          const chunk = await reader.read();
-          if (chunk.done) {
-            break;
-          }
-          rest += decoder.decode(chunk.value, { stream: true });
-        }
-        return shell + rest;
+        const sections = await page.props.loadAction();
+        const offers = await render(
+          <>
+            {sections.buying}
+            {sections.variants}
+            {sections.print}
+            {sections.recommendations}
+          </>,
+        );
+        await offers.allReady;
+        return shell + (await new Response(offers).text());
       }
-      await stream.allReady;
-      return await new Response(stream).text();
+      return shell;
     });
     if (errors.length) {
       throw new AggregateError(errors, "Product server render failed");

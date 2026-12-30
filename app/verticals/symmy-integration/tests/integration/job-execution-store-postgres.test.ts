@@ -1184,12 +1184,12 @@ const verifyLedgerScenario = Effect.gen(function* verifyLedger() {
     sleScope,
   );
   expect(scopedAdmission).toMatchObject({ executionReady: true, inserted: true });
-  const imports = (caller: OperationalScope, state: 'unfinished' | 'completed') =>
+  const imports = (caller: OperationalScope, state: 'unfinished' | 'completed', pageNumber = 1) =>
     runtime.transaction((transaction) =>
       Effect.gen(function* listImports() {
         const executor = yield* installOperationalScope(transaction, caller, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
         const services = yield* symmyImportsServices(executor, caller);
-        return yield* services.list({ page: 1, route: 'productsBatch', state });
+        return yield* services.list({ page: pageNumber, route: 'productsBatch', state });
       }),
     );
   const page = yield* imports(sleScope, 'unfinished');
@@ -1225,7 +1225,34 @@ const verifyLedgerScenario = Effect.gen(function* verifyLedger() {
       makeScope(tenantId, scope.principalId, crypto.randomUUID()),
     ),
   ).toEqual(Option.none());
-  expect(yield* admin.select().from(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))).toHaveLength(2);
+  const admittedJobs = yield* admin.select().from(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId));
+  expect(admittedJobs).toHaveLength(2);
+  const seed = admittedJobs.find((row) => row.jobId === scopedAdmission.jobId);
+  assert.isDefined(seed);
+  const older = Array.from({ length: 25 }, (_, index) => ({
+    ...seed,
+    admittedAt: new Date(0),
+    executionPlan: null,
+    idempotencyDigest: index.toString(16).padStart(64, '0'),
+    jobId: crypto.randomUUID(),
+  }));
+  yield* admin.insert(symmyImportJobs).values(older);
+  const firstPage = yield* imports(sleScope, 'unfinished');
+  const lastPage = yield* imports(sleScope, 'unfinished', 2);
+  expect([firstPage.hasMore, firstPage.jobs.length, lastPage.hasMore, lastPage.jobs.length]).toEqual([
+    true,
+    25,
+    false,
+    1,
+  ]);
+  expect([...firstPage.jobs, ...lastPage.jobs].map((row) => row.jobId)).toEqual([
+    scopedAdmission.jobId,
+    ...older
+      .map((row) => row.jobId)
+      .toSorted()
+      .toReversed(),
+  ]);
+  expect(lastPage.jobs[0]).toMatchObject({ status: 'blocked' });
   const maybeJob = yield* scoped((_admission, execution) => execution.load(admitted.jobId));
   if (Option.isNone(maybeJob)) {
     return yield* Effect.die('admitted execution must exist');

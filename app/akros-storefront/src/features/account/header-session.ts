@@ -1,5 +1,7 @@
 "use client";
 
+import { resetCustomerData } from "@/features/cart/reset-customer-data";
+import { admitFromCart } from "@/features/cart/account-carts";
 import { useSyncExternalStore } from "react";
 import { Result, Schema } from "effect";
 
@@ -40,14 +42,15 @@ const readSession = async (signal: AbortSignal) => {
 const listeners = new Set<() => void>();
 let current: Session | null = null;
 let reading: AbortController | null = null;
-let checkoutAccount: { email: string | null } | null = null;
+let checkoutAccount: { cartOwner?: string; email: string | null } | null = null;
 let initialRead: ReturnType<typeof refreshHeaderSession> | null = null;
 
 export const pendingInitialAdmission = () => initialRead;
 
-const notify = (session: Session | null, accountEmail?: string) => {
+const notify = (session: Session | null, accountEmail?: string, cartOwner?: string) => {
   initialRead = null;
   checkoutAccount = {
+    cartOwner,
     email: session === "authenticated" && accountEmail !== "" ? (accountEmail ?? null) : null,
   };
   current = session;
@@ -63,7 +66,7 @@ export const publishHeaderSession = (session: Session | null) => {
 };
 
 /** Reads who is signed in again, for every mounted header entry. */
-export const refreshHeaderSession = () => {
+export const refreshHeaderSession = (fromCart = false) => {
   reading?.abort();
   initialRead = null;
   reading = new AbortController();
@@ -71,6 +74,17 @@ export const refreshHeaderSession = () => {
   const load = async () => {
     let session = null;
     try {
+      if (fromCart) {
+        const id = await admitFromCart(signal);
+        if (signal.aborted) {
+          return null;
+        }
+        if (id) {
+          notify("authenticated", undefined, id);
+          return id;
+        }
+        // A refusal could mean an expired cookie or unfinished enrollment; only the portal knows.
+      }
       session = await readSession(signal);
     } catch {
       // A failed admission stays unknown, never anonymous.
@@ -81,13 +95,13 @@ export const refreshHeaderSession = () => {
     notify(session?.state ?? null, session?.account?.email);
     return session?.state === "authenticated" ? (session.account?.id ?? null) : null;
   };
-  return { accountId: load(), signal };
+  return { accountId: load(), fromCart, signal };
 };
 
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   if (listeners.size === 1) {
-    initialRead = refreshHeaderSession();
+    initialRead = refreshHeaderSession(document.body.dataset.sfCartAdmission !== undefined);
   }
   return () => {
     listeners.delete(listener);
@@ -122,3 +136,25 @@ export const useCheckoutAccount = () =>
     () => checkoutAccount,
     () => null,
   );
+
+// A soft navigation from a catalogue page needs the email only when checkout opens.
+export const loadCheckoutEmail = async (owner: string, signal: AbortSignal) => {
+  let session = null;
+  try {
+    session = await readSession(signal);
+  } catch {
+    /* No admission. */
+  }
+  if (signal.aborted || checkoutAccount?.cartOwner !== owner) {
+    return;
+  }
+  if (session?.state === "authenticated" && session.account?.id === owner) {
+    notify("authenticated", session.account.email);
+    return;
+  }
+  // The other tab may have changed accounts. Never join a new email to the old cart.
+  if (session) {
+    resetCustomerData();
+  }
+  notify(session?.state === "authenticated" ? null : (session?.state ?? null));
+};

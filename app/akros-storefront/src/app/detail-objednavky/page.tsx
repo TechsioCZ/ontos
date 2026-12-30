@@ -17,17 +17,19 @@ export const generateMetadata = async (): Promise<Metadata> => {
   return { title: account.shell.orderDetail };
 };
 const OrderDetailPage = async ({ searchParams }: { searchParams: Promise<{ order?: string }> }) => {
-  const account = await requireCustomerAccount();
   const { order: id } = await searchParams;
   if (id === undefined || id.length === 0) {
+    await requireCustomerAccount();
     notFound();
   }
-  const { orders } = await readCustomerOrders(account, id);
+  const [{ orders }, dictionary] = await Promise.all([
+    readCustomerOrders(requireCustomerAccount(), id),
+    getDictionary(),
+  ]);
   const order = orders.at(0);
   if (order === undefined) {
     notFound();
   }
-  const dictionary = await getDictionary();
   const cutLines = order.lines.flatMap((line) =>
     line.cut === undefined || line.variantId === undefined || line.variantId === ""
       ? []

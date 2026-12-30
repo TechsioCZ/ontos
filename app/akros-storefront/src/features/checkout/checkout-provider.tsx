@@ -31,7 +31,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { useCheckoutAccount } from "@/features/account/header-session";
+import { onCustomerDataReset } from "@/features/cart/reset-customer-data";
+import { loadCheckoutEmail, useCheckoutAccount } from "@/features/account/header-session";
 import { useCart } from "@/features/cart/cart-provider";
 import {
   createCheckoutDraft,
@@ -359,9 +360,13 @@ const retainCheckoutReads = (reads: ReturnType<typeof createCheckoutReads>) => r
 const useCheckoutReads = (dispatch: Dispatch<CheckoutAction>) => {
   const account = useCheckoutAccount();
   useEffect(() => {
-    if (account !== null) {
+    const controller = new AbortController();
+    if (account?.cartOwner !== undefined) {
+      void loadCheckoutEmail(account.cartOwner, controller.signal);
+    } else if (account !== null) {
       dispatch({ email: account.email, type: "account" });
     }
+    return () => controller.abort();
   }, [dispatch, account]);
   const [reads] = useReducer(retainCheckoutReads, undefined, createCheckoutReads);
   const snapshot = useSyncExternalStore(
@@ -1014,7 +1019,9 @@ const CheckoutCartProvider = ({
 
 export const CheckoutProvider = (props: { children: ReactNode; storage?: CheckoutStorage }) => {
   const { activeCartId } = useCart();
-  return <CheckoutCartProvider key={activeCartId} {...props} />;
+  const [reset, clear] = useReducer((generation: number) => generation + 1, 0);
+  useEffect(() => onCustomerDataReset(clear), []);
+  return <CheckoutCartProvider key={`${reset}:${activeCartId}`} {...props} />;
 };
 
 /** Chosen delivery id, or "" outside the checkout (the cart quote also runs in isolated tests). */

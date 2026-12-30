@@ -19,7 +19,7 @@ import { SessionCartProvider } from "@/features/cart/cart-provider";
 import { CartNotifications } from "@/features/cart/cart-notifications";
 import { NavigationProgress } from "@/components/navigation-progress";
 import { dictionaryFor, dictionaryLanguage } from "@/i18n";
-import { resolveActiveStorefrontMarket } from "@/ontos/market";
+import { selectMarketEntry } from "@/ontos/market";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { renderOperation } from "@/ontos/render-operation";
 import {
@@ -70,14 +70,14 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
   }
   const [requestHeaders, channel] = await Promise.all([headers(), requestChannel()]);
   const companyPage = isCompanyInfoPage(path) && channel === "B2B";
-  // The selected offer and directory are shared with the switcher. Other currencies must not delay navigation reads.
+  // Navigation needs only the live directory entry. Start it alongside the switcher’s offer reads.
   const navigation = async () => {
     if (companyPage) {
       return null;
     }
-    const selected = await resolveActiveStorefrontMarket(
+    const selected = selectMarketEntry(
       requestHeaders.get(MARKET_LOCALE_HEADER) ?? "",
-      marketReadsFor(renderOperation()),
+      await marketReadsFor(renderOperation()).directory(),
     );
     return selected.kind === "live" ? await getShellSnapshot() : null;
   };
@@ -142,7 +142,7 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
       data-theme={previewTheme}
       lang={market.locale}
     >
-      <body>
+      <body data-sf-cart-admission={hasPortalCookie && !path.startsWith("/kosik") ? "" : undefined}>
         {themeSelector}
         <BrandProvider brand={toClientBrand(brand, market.locale)}>
           <MarketProvider market={market}>

@@ -16,15 +16,23 @@ const OrderHistoryPage = async ({
 }: {
   searchParams: Promise<{ offset?: string }>;
 }) => {
-  const [account, params, cs] = await Promise.all([
-    requireCustomerAccount(),
-    searchParams,
-    getDictionary(),
-  ]);
-  const parsed = Number(params.offset ?? 0);
-  const offset = Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
+  // The edge independently verifies this request's cookie. Never release the result before
+  // page admission and the account-id check, including when orders finish first.
+  const admission = requireCustomerAccount();
+  const load = async () => {
+    const params = await searchParams;
+    const parsed = Number(params.offset ?? 0);
+    const offset = Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
+    return { ...(await readCustomerOrders(admission, undefined, offset)), offset };
+  };
+  const ordersRead = Promise.allSettled([load()]);
+  const [, cs] = await Promise.all([admission, getDictionary()]);
   const renderOrders = async () => {
-    const { orders, total } = await readCustomerOrders(account, undefined, offset);
+    const [result] = await ordersRead;
+    if (result.status === "rejected") {
+      throw result.reason;
+    }
+    const { offset, orders, total } = result.value;
     return <AccountOrders offset={offset} orders={orders} total={total} />;
   };
   return (

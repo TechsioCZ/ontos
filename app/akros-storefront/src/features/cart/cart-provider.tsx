@@ -116,6 +116,7 @@ interface CartProviderState extends CartCollection {
 
 type CartProviderAction =
   | CartEdit
+  | { state: CartProviderState; type: "change-owner" }
   | { cart: CartState; item: CartSelection; quantity: number; type: "verified-add" }
   | { collection: CartCollection; type: "hydrate" }
   | { collection: CartCollection; type: "reset-customer" }
@@ -276,7 +277,7 @@ const reduceCartAction = (
   state: CartProviderState,
   action: Exclude<
     CartProviderAction,
-    { type: "reset-customer" | "transfer" | "rename-cart" | "verified-import" }
+    { type: "change-owner" | "reset-customer" | "transfer" | "rename-cart" | "verified-import" }
   >,
 ): CartProviderState => {
   if (action.type === "verified-add") {
@@ -364,6 +365,9 @@ const providerReducer = (
   state: CartProviderState,
   action: CartProviderAction,
 ): CartProviderState => {
+  if (action.type === "change-owner") {
+    return action.state;
+  }
   if (action.type === "verified-import") {
     if (
       !state.ready ||
@@ -481,7 +485,7 @@ const useCartContextValue = (
   const cs = useDictionary();
   const { commission, default: defaultName } = cs.cart.defaultCarts;
 
-  const [state, providerDispatch] = useReducer(providerReducer, {
+  const initial: CartProviderState = {
     ...createGuestCart(createEmptyCart(), defaultName),
     backorders,
     cart: createEmptyCart(),
@@ -489,7 +493,9 @@ const useCartContextValue = (
     ready: false,
     removedItem: null,
     sequence: 0,
-  });
+  };
+  const [state, providerDispatch] = useReducer(providerReducer, initial);
+  const [owner, setOwner] = useState(accountBacked);
   const { activeCartId, cart, feedback, ready, removedItem } = state;
   const [adding, setAdding] = useState(false);
   const [purchaseError, setPurchaseError] = useState("");
@@ -566,6 +572,14 @@ const useCartContextValue = (
   const undoRemove = (id: number) => providerDispatch({ id, type: "undo-remove" });
   const dismissRemove = (id: number) => providerDispatch({ id, type: "dismiss-remove" });
   const [syncFailed, setSyncFailed] = useState(false);
+  // Reset only the cart, before descendants can observe a previous owner's state. Replacing
+  // the provider itself also replaced the hydrated header, checkout subscriptions and main.
+  if (owner !== accountBacked) {
+    setOwner(accountBacked);
+    setSyncFailed(false);
+    setPurchaseError("");
+    providerDispatch({ state: initial, type: "change-owner" });
+  }
   const writer = useRef<((collection: CartCollection) => Promise<boolean>) | null>(null);
   const previous = useRef<CartCollection | null>(null);
   useEffect(() => {
@@ -727,17 +741,13 @@ export const SessionCartProvider = ({
   useEffect(() => {
     // The cookie is only a hint to start the read. The two owners still have to agree on the customer.
     const admission = pendingInitialAdmission();
-    if (hasPortalCookie && admission) {
+    if (hasPortalCookie && admission && !admission.fromCart) {
       prepareAccountCarts(admission);
     }
   }, [hasPortalCookie]);
   const accountBacked = session === null ? null : session === "authenticated";
   return (
-    <CartProvider
-      accountBacked={accountBacked}
-      key={`${storageScope}:${accountBacked === true ? "customer" : "guest"}`}
-      storageScope={storageScope}
-    >
+    <CartProvider accountBacked={accountBacked} key={storageScope} storageScope={storageScope}>
       {children}
     </CartProvider>
   );

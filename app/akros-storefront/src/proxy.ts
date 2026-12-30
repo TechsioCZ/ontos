@@ -58,7 +58,7 @@ const probeItem = async (
   if (b2b || !ITEM_PATH.test(internal) || internal.startsWith("/kategorie/akroscz-vyroba")) {
     return undefined;
   }
-  if (headers.has("rsc") || headers.has("next-router-prefetch")) {
+  if (headers.has("next-action") || headers.has("rsc") || headers.has("next-router-prefetch")) {
     return undefined;
   }
   const probe = new URL("/api/ontos/exists", `http://127.0.0.1:${process.env.PORT ?? "3000"}`);

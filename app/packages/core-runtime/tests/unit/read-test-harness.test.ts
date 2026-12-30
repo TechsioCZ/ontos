@@ -359,32 +359,32 @@ it.layer(NodeCrypto.layer)('read test harness', (suite) => {
       });
       expect(yield* harness.runtime.runRead(composedInvocation)).toEqual([scope.tenantId]);
       const { evidenceWrites, ownerQueries, stages, statements } = harness.snapshot();
+      // Each harness statement is one sequential driver call, including BEGIN and COMMIT.
+      // Previously 4 + 7 + 6: separate scope installs and one extra transaction clock read.
       expect(ownerQueries).toHaveLength(1);
-      const fenceIndex = statements.findIndex((statement) => statement.includes('as publication_lock'));
-      expect(fenceIndex).toBeGreaterThan(-1);
-      expect(statements[fenceIndex]).toContain("current_setting('transaction_isolation')");
-      expect(statements[fenceIndex]).toContain('pg_advisory_xact_lock_shared');
-      expect(statements[fenceIndex]).not.toContain('from "core"."application_composition_authority"');
-      expect(statements[fenceIndex + 1]).toContain('from "core"."application_composition_authority"');
-      const ownerIndex = statements.indexOf(ownerQueries[0]?.sql ?? '');
-      const scopeIndex = statements.findIndex((statement) => statement.includes('set_config'));
-      expect(scopeIndex).toBeGreaterThan(fenceIndex + 1);
-      expect(ownerIndex).toBeGreaterThan(scopeIndex);
-      // The scope install reads back the connected role in the same statement; no separate verification read.
-      expect(statements[scopeIndex]).toBe(
-        "select current_user::text as role, set_config('ontos.tenant_id', $1, true) as tenant_id, set_config('ontos.legal_entity_id', $2, true) as legal_entity_id",
+      const lock = expect.stringContaining('pg_advisory_xact_lock_shared');
+      const authority = expect.stringContaining('from "core"."application_composition_authority"');
+      const scopedLock = expect.stringMatching(
+        /set_config.*transaction_timestamp\(\) as operation_at.*pg_advisory_xact_lock_shared/u,
       );
-      expect(statements.slice(scopeIndex + 1, ownerIndex)).toEqual(['select transaction_timestamp() as operation_at']);
-      expect(statements[ownerIndex + 1]).toBe('COMMIT');
-      expect(statements.some((statement) => statement.includes('SAVEPOINT'))).toBe(false);
+      expect(statements).toEqual([
+        'BEGIN',
+        lock,
+        authority,
+        'COMMIT',
+        'BEGIN',
+        scopedLock,
+        authority,
+        ownerQueries[0]?.sql,
+        'COMMIT',
+        'BEGIN',
+        scopedLock,
+        authority,
+        expect.stringContaining('data_access_events'),
+        'COMMIT',
+      ]);
       expect(evidenceWrites).toBe(1);
       expect(stages.slice(-3)).toEqual(['handler_executed', 'result_decoded', 'evidence_persisted']);
-      const evidenceIndex = statements.findIndex((statement) => statement.includes('data_access_events'));
-      expect(evidenceIndex).toBeGreaterThan(ownerIndex + 1);
-      expect(
-        statements.slice(ownerIndex + 1, evidenceIndex).some((statement) => statement.includes('set_config')),
-      ).toBe(true);
-      expect(statements.at(-1)).toBe('COMMIT');
     }),
   );
 
@@ -499,11 +499,14 @@ it.layer(NodeCrypto.layer)('read test harness', (suite) => {
 
 const fencedReadScenarios = [
   {
+    calls: 14,
     databaseIdentities: defineDatabaseIdentityEnrollment([]),
     name: 'session settings',
     principal: trustVerifiedGatewayPrincipalContext(scope, compositionRevision),
   },
   {
+    // Both scoped transactions first establish the grant, then verify it under the fence.
+    calls: 16,
     databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
     name: 'registered gateway grant',
     principal: trustVerifiedGatewayPrincipalContext(scope, compositionRevision, {
@@ -537,17 +540,17 @@ it.layer(NodeCrypto.layer)('read publication fencing', (suite) => {
         const snapshot = harness.snapshot();
         expect(snapshot.ownerQueries).toHaveLength(1);
         expect(snapshot.evidenceWrites).toBe(1);
-        const fenceIndex = snapshot.statements.findIndex((statement) => statement.includes('as publication_lock'));
-        expect(fenceIndex).toBeGreaterThan(-1);
-        expect(snapshot.statements[fenceIndex]).toContain("current_setting('transaction_isolation') as isolation");
-        expect(snapshot.statements[fenceIndex]).toContain('then pg_advisory_xact_lock_shared');
-        const admissionIndex = snapshot.statements.findIndex(
-          (statement, index) =>
-            index > fenceIndex && statement.includes('from "core"."application_composition_authority"'),
+        expect(snapshot.statements).toHaveLength(scenario.calls);
+        const fences = snapshot.statements.flatMap((statement, index) =>
+          statement.includes('as publication_lock') ? [index] : [],
         );
-        const ownerIndex = snapshot.statements.findIndex((statement) => statement.includes('from "core"."tenants"'));
-        expect(admissionIndex).toBeGreaterThan(fenceIndex);
-        expect(ownerIndex).toBeGreaterThan(admissionIndex);
+        expect(fences).toHaveLength(3);
+        for (const index of fences) {
+          expect(snapshot.statements[index]).toContain("current_setting('transaction_isolation') as isolation");
+          expect(snapshot.statements[index]).toContain('then pg_advisory_xact_lock_shared');
+          expect(snapshot.statements[index]).not.toContain('application_composition_authority');
+          expect(snapshot.statements[index + 1]).toContain('from "core"."application_composition_authority"');
+        }
         expect(snapshot.stages.slice(-3)).toEqual(['handler_executed', 'result_decoded', 'evidence_persisted']);
       }),
     );

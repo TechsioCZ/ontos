@@ -239,6 +239,7 @@ const makeHarness = Effect.fn(function* makeHarness(
   let contextPermissionChecks = 0;
   let evidence = 0;
   let legalEntityReads = 0;
+  const isolation = options.compositionIsolation ?? 'read committed';
   let authorityLocks = 0;
   let authorityReads = 0;
   let scopeInstalls = 0;
@@ -311,15 +312,12 @@ const makeHarness = Effect.fn(function* makeHarness(
       // The publication fence is one combined statement (isolation probe + guarded lock) and, on the
       // older form, two separate statements. The CASE never acquires the lock under an unsupported
       // isolation, so the lock counts only when this transaction is READ COMMITTED.
-      if (
-        text.includes('pg_advisory_xact_lock_shared') &&
-        (options.compositionIsolation ?? 'read committed') === 'read committed'
-      ) {
+      if (text.includes('pg_advisory_xact_lock_shared') && isolation === 'read committed') {
         authorityLocks += 1;
         options.authorityEvents?.push('authority_locked');
       }
-      if (text.includes("current_setting('transaction_isolation')")) {
-        return [{ isolation: options.compositionIsolation ?? 'read committed' }];
+      if (text.includes("current_setting('transaction_isolation')") && !text.includes('set_config')) {
+        return [{ isolation }];
       }
       if (text.includes('application_composition_authority')) {
         authorityReads += 1;
@@ -350,7 +348,13 @@ const makeHarness = Effect.fn(function* makeHarness(
             reason: new ConnectionError({ cause: new Error('transaction clock unavailable') }),
           });
         }
-        return [{ operation_at: transactionOperationAt }];
+        return [
+          {
+            ...databaseScopeRow(),
+            isolation,
+            operation_at: transactionOperationAt,
+          },
+        ];
       }
       if (text.includes('data_access_events')) {
         if (options.failEvidence === true) {

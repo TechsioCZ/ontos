@@ -1,9 +1,15 @@
 // A staff detail page of products (with their variants) holds up to `limit` products while their variants fit the
 // budget. A product with more variants than the budget still goes on its own page, so paging always advances, and
 // following `productsNextOffset` to the end yields every product exactly once.
+import { Effect } from 'effect';
+import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { expect, it } from 'effect-rstest';
 
-import { DETAIL_VARIANT_BUDGET, rowsWithinVariantBudget } from '../../src/services/merchandise-queries.ts';
+import {
+  DETAIL_VARIANT_BUDGET,
+  rowsWithinVariantBudget,
+  storefrontProducts,
+} from '../../src/services/merchandise-queries.ts';
 
 interface Row {
   readonly id: string;
@@ -77,3 +83,23 @@ it('pages a catalog of one-variant products by the variant budget, not the limit
   const pages = pageThrough(rows, 250);
   expect(pages.map((page) => page.length)).toEqual([200, 200, 200, 200, 200, 200, 106]);
 });
+
+it.live('hydrates variants in the first statement for a single full product', () =>
+  Effect.gen(function* singleProduct() {
+    const statements: string[] = [];
+    const db = yield* makeTestDatabase((text) =>
+      Effect.sync(() => {
+        statements.push(text);
+        return [];
+      }),
+    );
+    const scope = {
+      legalEntityId: '00000000-0000-4000-8000-000000000001',
+      tenantId: '00000000-0000-4000-8000-000000000002',
+    };
+    yield* storefrontProducts(db, scope, { query: { pageSize: 1 } }).pipe(Effect.flip);
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).toContain("'document', v.document");
+    expect(statements[0]).toContain('null::int as "variant_count"');
+  }),
+);

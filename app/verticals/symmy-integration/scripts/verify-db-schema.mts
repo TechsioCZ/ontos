@@ -181,11 +181,9 @@ const verifyRouteEnrollmentRecords = Effect.fn('SymmySchema.verifyRouteEnrollmen
   }
 });
 
-/** The poll and the callback of a request find an open part by this index, so it covers the unsettled effects alone. */
-const verifyUnsettledEffectIndex = Effect.fn('SymmySchema.verifyUnsettledEffectIndex')(function* verifyIndex(
-  client: PgClient.PgClient,
-) {
-  const [index] = yield* client<{ readonly unsettled_index: boolean }>`
+/** Check the company page order and the partial index used to find unsettled effects. */
+const verifyJobIndexes = Effect.fn('SymmySchema.verifyJobIndexes')(function* verifyIndex(client: PgClient.PgClient) {
+  const [index] = yield* client<{ readonly page_index: boolean; readonly unsettled_index: boolean }>`
     select exists(select 1 from pg_catalog.pg_index i join pg_catalog.pg_class x on x.oid = i.indexrelid
       where i.indrelid = 'symmy_integration.job_effects'::regclass
         and x.relname = 'symmy_job_effects_unsettled_ix' and not i.indisunique and i.indisvalid
@@ -193,8 +191,17 @@ const verifyUnsettledEffectIndex = Effect.fn('SymmySchema.verifyUnsettledEffectI
         and (select array_agg(a.attname::text order by k.ord)
           from unnest(i.indkey) with ordinality k(attnum, ord)
           join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum)
-          = array['tenant_id', 'job_id']) as unsettled_index
+          = array['tenant_id', 'job_id']) as unsettled_index,
+      exists(select 1 from pg_catalog.pg_index i
+        where i.indrelid = 'symmy_integration.import_jobs'::regclass
+          and i.indexrelid = to_regclass('symmy_integration.symmy_import_jobs_page_ix')
+          and i.indisvalid and not i.indisunique and i.indpred is null and i.indnkeyatts = 4
+          and (select array_agg(pg_catalog.pg_get_indexdef(i.indexrelid, n, true) order by n)
+            from generate_series(1,4) n) = array['tenant_id','legal_entity_id','admitted_at','job_id']) as page_index
   `;
+  if (index?.page_index !== true) {
+    yield* new SymmySchemaVerificationError({ reason: 'Symmy import page index is absent or mismatched' });
+  }
   if (index?.unsettled_index !== true) {
     yield* new SymmySchemaVerificationError({ reason: 'Symmy unsettled job effect index is absent or mismatched' });
   }
@@ -512,7 +519,7 @@ const verification = Effect.gen(function* verifySymmySchema() {
     yield* new SymmySchemaVerificationError({ reason: 'Membership ledger or effect pin triggers mismatch' });
   }
   yield* verifyRouteEnrollmentRecords(client);
-  yield* verifyUnsettledEffectIndex(client);
+  yield* verifyJobIndexes(client);
   yield* verifyRequestKeyBinding(client);
   const routines = yield* client<SymmyExecutionRoutineFacts>`
     select p.proname as name, p.prosecdef as definer, pg_catalog.pg_get_function_result(p.oid) as result_type,

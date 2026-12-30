@@ -6,7 +6,7 @@ import {
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime';
 import type { ReadRuntimeService } from '@app/core-runtime';
-import { Effect, Logger, Result, Schema } from 'effect';
+import { Deferred, Effect, Logger, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { readCustomerOwnAddressBook } from '../../api/portal-auth/session/customer-address-book.ts';
@@ -163,6 +163,8 @@ it.layer(commercePortalAuthPlatformCryptoLive)((suite) => {
     'reads only the admitted customer profile under the customer principal, preserving every address field',
     () =>
       Effect.gen(function* ownAddressBook() {
+        const started = yield* Deferred.make<boolean>();
+        const running = new Set<string>();
         const calls: { readonly input: unknown; readonly principal: unknown; readonly readKey: string }[] = [];
         const runtime: ReadRuntimeService = {
           runRead: (input) => {
@@ -174,7 +176,16 @@ it.layer(commercePortalAuthPlatformCryptoLive)((suite) => {
             const result = input.registration.descriptor.readKey.endsWith('saved-address-list')
               ? { addresses: [address] }
               : { defaults };
-            return Schema.decodeUnknownEffect(input.registration.descriptor.resultSchema)(result).pipe(Effect.orDie);
+            return Effect.gen(function* concurrentRead() {
+              running.add(input.registration.descriptor.readKey);
+              if (running.size === 2) {
+                yield* Deferred.succeed(started, true);
+              }
+              yield* Deferred.await(started);
+              return yield* Schema.decodeUnknownEffect(input.registration.descriptor.resultSchema)(result).pipe(
+                Effect.orDie,
+              );
+            });
           },
         };
         const result = yield* readCustomerOwnAddressBook(scope).pipe(Effect.provideService(ReadRuntime, runtime));

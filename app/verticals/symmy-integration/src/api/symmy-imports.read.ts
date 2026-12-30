@@ -26,12 +26,13 @@ export const symmyImportsServices = (transaction: ScopedTransactionExecutor, sco
       const unfinished = sql`(${jobs.executionPlan} is null or exists (select 1 from ${effects}
       where ${effects.tenantId} = ${jobs.tenantId} and ${effects.jobId} = ${jobs.jobId} and ${effects.state} <> 'settled'))`;
       const filter = { completed: not(unfinished), unfinished };
-      const rows = yield* transaction
+      // OFFSET discards rows after projection. Keep the expensive staff facts outside that boundary.
+      const windowRows = transaction
         .select({
           admittedAt: jobs.admittedAt,
           jobId: jobs.jobId,
           route: jobs.routeKey,
-          status: sql<string>`(select facts->>'status' from symmy_integration.read_symmy_job_staff_facts(${jobs.tenantId}, ${jobs.jobId}))`,
+          tenantId: jobs.tenantId,
         })
         .from(jobs)
         .where(
@@ -44,7 +45,20 @@ export const symmyImportsServices = (transaction: ScopedTransactionExecutor, sco
         )
         .orderBy(desc(jobs.admittedAt), desc(jobs.jobId))
         .limit(pageSize + 1)
-        .offset((page - 1) * pageSize);
+        .offset((page - 1) * pageSize)
+        .as('import_window');
+      const order = [desc(windowRows.admittedAt), desc(windowRows.jobId)];
+      const windowOrder = sql.join(order, sql`, `);
+      const rows = yield* transaction
+        .select({
+          admittedAt: windowRows.admittedAt,
+          jobId: windowRows.jobId,
+          route: windowRows.route,
+          status: sql<string | null>`case when row_number() over (order by ${windowOrder}) <= ${pageSize}
+          then (select facts->>'status' from symmy_integration.read_symmy_job_staff_facts(${windowRows.tenantId}, ${windowRows.jobId})) end`,
+        })
+        .from(windowRows)
+        .orderBy(...order);
       return yield* Schema.decodeUnknownEffect(SymmyImportsResponseSchema)({
         hasMore: rows.length > pageSize,
         jobs: rows.slice(0, pageSize).map((row) => ({ ...row, admittedAt: row.admittedAt.toISOString() })),

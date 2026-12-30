@@ -1253,7 +1253,8 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
   const variantIds = catalog.variantIds === undefined ? undefined : new Set(catalog.variantIds);
   // A detail page (no `variantIds`) holds `pageSize` products while their variants fit the budget, as staffProducts
   // does: the rows are chosen by their variant counts first, and only the chosen products are read with their variants.
-  const detail = fields === 'full' && catalog.variantIds === undefined;
+  // The budget always admits the first product, so a one-product page needs no counting pass.
+  const detail = fields === 'full' && catalog.variantIds === undefined && pageSize > 1;
   const readPage = (address?: SQL) =>
     storefrontPage(db, scope, {
       detail,
