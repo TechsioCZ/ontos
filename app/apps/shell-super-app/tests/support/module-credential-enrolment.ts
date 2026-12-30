@@ -54,10 +54,11 @@ export const enrolledModuleCredentials = (
     };
   });
   return Layer.succeed(ModuleCredentialEnrolmentSource, {
-    load: Effect.succeed(enrolment),
     loadAttested: Effect.succeed(attested),
     loadAttestedOf: (providerKeyId) =>
       Effect.succeed(attested.filter((credential) => credential.providerKeyId === providerKeyId)),
+    loadOf: (providerKeyId) =>
+      Effect.succeed(enrolment.filter((credential) => credential.providerKeyId === providerKeyId)),
   });
 };
 
@@ -68,7 +69,7 @@ const unreadable = Effect.fail(
 /** An enrolment the Shell cannot read, which it answers as unavailable. */
 export const unreadableModuleCredentialEnrolment: Layer.Layer<ModuleCredentialEnrolmentSource> = Layer.succeed(
   ModuleCredentialEnrolmentSource,
-  { load: unreadable, loadAttested: unreadable, loadAttestedOf: () => unreadable },
+  { loadAttested: unreadable, loadAttestedOf: () => unreadable, loadOf: () => unreadable },
 );
 
 /** No principal these tests use is a module's internal workload: every key passes the platform workload check. */

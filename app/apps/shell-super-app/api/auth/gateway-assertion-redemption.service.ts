@@ -34,7 +34,7 @@ const unavailableError = (cause?: unknown) => {
  * no token, principal, tenant or business payload is stored.
  */
 export const makeShellGatewayAssertionRedemption = (
-  executor: Pick<AuthDatabaseExecutor, 'transaction'>,
+  executor: Pick<AuthDatabaseExecutor, 'execute'>,
 ): GatewayAssertionRedemption => ({
   consume: Effect.fn('ShellGatewayAssertionRedemption.consume')(function* consume(
     input: GatewayAssertionRedemptionInput,
@@ -57,23 +57,25 @@ export const makeShellGatewayAssertionRedemption = (
       ),
     );
     const expiresAt = DateTime.toDateUtc(DateTime.makeUnsafe(input.expiresAtEpochSeconds * 1000));
-    // Cleanup and claim are one transaction: a claim never races a cleanup of the evidence it is compared with.
+    // Cleanup and claim are one statement: a claim never races a cleanup of the evidence it is compared with, the
+    // unique (issuer, audience, jti) index alone decides it, and it never waits for rows another redemption removes.
     const inserted = yield* executor
-      .transaction(
-        Effect.fn('ShellGatewayAssertionRedemption.redeem')(function* redeem(transaction) {
-          yield* transaction.execute(
-            sql`delete from ${gatewayAssertionRedemptions}
-              where (issuer, audience, jti) in (
-                select issuer, audience, jti from ${gatewayAssertionRedemptions}
-                where expires_at < ${expiredBefore} order by expires_at limit ${CLEANUP_BATCH}
-              )`,
-          );
-          return yield* transaction
-            .insert(gatewayAssertionRedemptions)
-            .values({ audience: input.audience, expiresAt, issuer: input.issuer, jti: input.jti })
-            .onConflictDoNothing()
-            .returning({ jti: gatewayAssertionRedemptions.jti });
-        }),
+      .execute(
+        sql`
+        with expired as (
+          delete from ${gatewayAssertionRedemptions}
+          where (issuer, audience, jti) in (
+            select issuer, audience, jti from ${gatewayAssertionRedemptions}
+            where expires_at < ${expiredBefore} order by expires_at limit ${CLEANUP_BATCH}
+            for update skip locked
+          )
+        )
+        insert into ${gatewayAssertionRedemptions} (issuer, audience, jti, expires_at)
+        values (${input.issuer}, ${input.audience}, ${input.jti}, ${expiresAt})
+        on conflict do nothing
+        returning jti
+      `,
+        'objects',
       )
       .pipe(
         recoverSqlTransactionError,

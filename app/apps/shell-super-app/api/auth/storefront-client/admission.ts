@@ -41,6 +41,14 @@ export interface StorefrontClientPorts {
   readonly workload: (
     identity: StorefrontClientIdentity,
   ) => Effect.Effect<{ readonly active: boolean; readonly held: boolean }, StorefrontClientUnavailable>;
+  /**
+   * Whether a client acting for this company holds the storefront workload now. It is the registration Core reads for
+   * the same Principal and company when it resolves the exchange's scope, so one exchange reads it once.
+   */
+  readonly workloadActive: (
+    identity: StorefrontClientIdentity,
+    legalEntityId: string,
+  ) => Effect.Effect<boolean, StorefrontClientUnavailable>;
 }
 
 export interface CurrentStorefrontClient {
@@ -192,13 +200,23 @@ export const storefrontClientAdmissionOf = (ports: StorefrontClientPorts): Store
     if (!binding.sellingLegalEntityIds.some((configured) => configured === legalEntityId)) {
       return yield* storefrontClientRefused('company_not_allowed');
     }
-    if (!(yield* ports.workload(input)).active) {
+    // Three independent facts: they are read at once and judged in order, so the client is refused for the same reason
+    // as when they were read one after another.
+    const [workloadActive, companyActive, edgeModuleReadable] = yield* Effect.all(
+      [
+        Effect.exit(ports.workloadActive(input, legalEntityId)),
+        Effect.exit(ports.companyActive(input.tenantId, legalEntityId)),
+        Effect.exit(ports.edgeModuleReadable(input.tenantId)),
+      ],
+      { concurrency: 3 },
+    );
+    if (!(yield* workloadActive)) {
       return yield* storefrontClientRefused('workload');
     }
-    if (!(yield* ports.companyActive(input.tenantId, legalEntityId))) {
+    if (!(yield* companyActive)) {
       return yield* storefrontClientRefused('company_inactive');
     }
-    if (!(yield* ports.edgeModuleReadable(input.tenantId))) {
+    if (!(yield* edgeModuleReadable)) {
       return yield* storefrontClientRefused('module_state');
     }
     const { storefrontAppId, storefrontApplicationId } = binding;
@@ -257,7 +275,23 @@ export const storefrontClientAdmissionOf = (ports: StorefrontClientPorts): Store
         if (principal.authMethod !== 'api_key' || reference?.startsWith(API_KEY_REFERENCE_PREFIX) !== true) {
           return yield* storefrontClientRefused('credential');
         }
-        const identity = yield* ports.credential(reference.slice(API_KEY_REFERENCE_PREFIX.length), now);
+        const { legalEntityId, trustedStorefrontId, trustedStorefrontResourceId } = principal;
+        const bound =
+          legalEntityId === undefined || trustedStorefrontId === undefined || trustedStorefrontResourceId === undefined
+            ? storefrontClientRefused('unbound')
+            : requireCurrent({
+                legalEntityId,
+                principalId: principal.principalId,
+                storefrontAppId: trustedStorefrontId,
+                storefrontApplicationId: trustedStorefrontResourceId,
+                tenantId: principal.tenantId,
+              });
+        // The credential and the client are independent facts: read at once, the credential judged first.
+        const [credential, client] = yield* Effect.all(
+          [Effect.exit(ports.credential(reference.slice(API_KEY_REFERENCE_PREFIX.length), now)), Effect.exit(bound)],
+          { concurrency: 2 },
+        );
+        const identity = yield* credential;
         if (
           identity.principalId !== principal.principalId ||
           identity.tenantId !== principal.tenantId ||
@@ -265,20 +299,7 @@ export const storefrontClientAdmissionOf = (ports: StorefrontClientPorts): Store
         ) {
           return yield* storefrontClientRefused('credential');
         }
-        if (
-          principal.legalEntityId === undefined ||
-          principal.trustedStorefrontId === undefined ||
-          principal.trustedStorefrontResourceId === undefined
-        ) {
-          return yield* storefrontClientRefused('unbound');
-        }
-        yield* requireCurrent({
-          legalEntityId: principal.legalEntityId,
-          principalId: principal.principalId,
-          storefrontAppId: principal.trustedStorefrontId,
-          storefrontApplicationId: principal.trustedStorefrontResourceId,
-          tenantId: principal.tenantId,
-        });
+        yield* client;
         return yield* Effect.void;
       },
     ),

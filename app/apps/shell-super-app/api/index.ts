@@ -3,7 +3,6 @@ import {
   loadGatewayModuleBindingOf,
   admitIntegrationCredential,
   ModuleCredentialEnrolmentSourceLive,
-  loadGatewayModuleBindings,
 } from './auth/gateway-delegation-policy.ts';
 import { PeopleSearchReadLive } from '@app/core-runtime/people/search';
 import { ShellPeopleSystemSearchLive } from './modules/shell-system-search.ts';
@@ -21,7 +20,6 @@ import { withRelayParent } from './relay-parent.ts';
 import { isTelemetryRequest } from '../server/telemetry-route.ts';
 import { TelemetryTransportLive } from './telemetry.ts';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
-import { AuthenticationNamespaceRegistry } from '@app/core-runtime/auth/external-identity-admission';
 import { logDelegationRefusal } from './auth/gateway-delegation-errors.ts';
 import { authenticationRequestId, isValidRequestId } from './auth/observability.ts';
 import { withShellGatewayReleaseDiagnostic } from './auth/gateway-release-diagnostic.ts';
@@ -32,13 +30,14 @@ import type { GatewayReleaseRefusalHeaders } from './auth/gateway-release-refusa
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { GatewayDelegationExchangeLedgerLive } from './auth/gateway-delegation-exchanges.service.ts';
 import { issueDelegatedGatewayContextAssertion } from './auth/gateway-delegation-issuer.ts';
-import { delegationNamespaceRegistryEffect } from './auth/gateway-delegation-namespaces.ts';
+import { loadDelegationCaller } from './auth/gateway-delegation-namespaces.ts';
 import { isTenantLevelAudience } from './auth/gateway-tenant-level.ts';
 import { admitAssertionSubject } from './auth/gateway-assertion-evidence.ts';
 import {
   acquireSymmyRouteScopeProof,
   readSymmyRouteScope,
   decideSymmyOwnerRouteAdmission,
+  isSymmyReadRoute,
   requireSymmyRouteWorkload,
 } from './auth/gateway-symmy-route-scope.ts';
 import type { SymmyRouteScopeProof } from './auth/gateway-symmy-route-scope.ts';
@@ -3266,30 +3265,22 @@ const resolveStorefrontLiveChangeScope = Effect.fn('Shell.resolveStorefrontLiveC
     const verified = yield* (yield* ApiKeyService)
       .verify(rawKey)
       .pipe(Effect.catch((error) => failApiKeyGatewayProblem(apiKeyProviderGatewayProblem(error))));
-    const bindings = yield* loadGatewayModuleBindings.pipe(
-      Effect.catch((error) =>
-        Effect.logWarning('Storefront live changes: the module bindings are unavailable', error).pipe(
-          Effect.andThen(failApiKeyGatewayProblem(gatewayAuthenticationUnavailableProblem())),
+    const { binding, namespaceContext } = yield* loadDelegationCaller(verified.providerKeyId, 'caller').pipe(
+      Effect.tapError((error) =>
+        error.code === 'forbidden'
+          ? Effect.void
+          : Effect.logWarning('Storefront live changes: the module binding is unavailable', error),
+      ),
+      Effect.catchTag('GatewayDelegationError', (error) =>
+        failApiKeyGatewayProblem(
+          error.code === 'forbidden' ? gatewayForbiddenProblem() : gatewayAuthenticationUnavailableProblem(),
         ),
       ),
     );
-    const binding = bindings.find((candidate) => candidate.providerKeyId === verified.providerKeyId);
-    if (binding?.sourceAppId !== STOREFRONT_EDGE_APP_ID) {
+    if (binding.sourceAppId !== STOREFRONT_EDGE_APP_ID) {
       return yield* failApiKeyGatewayProblem(gatewayForbiddenProblem());
     }
-    const [catalog, namespaces] = yield* Effect.all(
-      [
-        captureShellRelease(),
-        delegationNamespaceRegistryEffect.pipe(
-          Effect.catch((error) =>
-            Effect.logWarning('Storefront live changes: the authentication namespaces are unavailable', error).pipe(
-              Effect.andThen(failApiKeyGatewayProblem(gatewayAuthenticationUnavailableProblem())),
-            ),
-          ),
-        ),
-      ],
-      { concurrency: 2 },
-    );
+    const catalog = yield* captureShellRelease();
     const currentDate = DateTime.toDateUtc(yield* DateTime.now);
     const admitted = yield* admitAssertionSubject({
       assertion: accessToken,
@@ -3298,7 +3289,7 @@ const resolveStorefrontLiveChangeScope = Effect.fn('Shell.resolveStorefrontLiveC
       now: Math.floor(currentDate.getTime() / 1000),
       requestedCompositionRevision: catalog.composition.revision,
     }).pipe(
-      Effect.provideService(AuthenticationNamespaceRegistry, namespaces),
+      Effect.provideContext(namespaceContext),
       Effect.catchTag('GatewayDelegationError', (error) => error.pipe(storefrontLiveRefusal, failApiKeyGatewayProblem)),
     );
     const { legalEntityId, principalId, tenantId } = admitted.principal;
@@ -3461,16 +3452,16 @@ const symmyCorrelationId = Effect.fn('SymmyIngress.correlationId')(function* sym
 });
 
 /** Verifies the caller's key and resolves its Integration Principal: once for every assertion acquired with it. */
-const resolveSymmyCaller = Effect.fn('ShellGateway.resolveSymmyCaller')(function* resolveSymmyCaller(
-  rawKey: string,
-  legalEntityId?: string,
-) {
-  const { keyExpiresAt, principal, principalKind } = yield* resolveApiKeyGatewayPrincipal(rawKey, legalEntityId);
+const resolveSymmyCaller = Effect.fn('ShellGateway.resolveSymmyCaller')(function* resolveSymmyCaller(rawKey: string) {
+  const { keyExpiresAt, principal, principalKind } = yield* resolveApiKeyGatewayPrincipal(rawKey);
   return principalKind === 'integration'
     ? { keyExpiresAt, principal, principalKind }
     : yield* Effect.fail(gatewayForbiddenProblem());
 });
 type SymmyCaller = Effect.Success<ReturnType<typeof resolveSymmyCaller>>;
+
+/** How long the reads of one read request act for the caller it was admitted with, before its key is verified again. */
+const SYMMY_READ_CALLER_MILLIS = 5000;
 
 /**
  * Refuses a verified key that ended since. Between its verification and a mint a caller may wait for another unit's
@@ -3564,6 +3555,7 @@ export const admitSymmyIngress = Effect.fn('ShellGateway.admitSymmyIngress')(fun
   /** The Symmy endpoint being admitted, whose tenant-local workload is checked before its request is decoded. */
   endpoint: string,
 ) {
+  const admittedAt = yield* Clock.currentTimeMillis;
   const admitted = yield* resolveSymmyCaller(rawKey);
   yield* requireSymmyRouteWorkload(admitted.principal, endpoint).pipe(
     Effect.catchTag('GatewayDelegationError', (error) =>
@@ -3579,6 +3571,21 @@ export const admitSymmyIngress = Effect.fn('ShellGateway.admitSymmyIngress')(fun
       >
     >();
   const routes = symmyProvenRoutes();
+  /**
+   * The caller a call under `routeKey` acts for. A read request verified its key moments ago, before anything else, so
+   * its own reads act for that caller; the mint still refuses a key that ended since. Every other call verifies the key
+   * again: each unit of a write, and every call of a background run, its reads included.
+   */
+  const callerFor = Effect.fn('ShellGateway.symmyCallerFor')(function* callerForRoute(routeKey: string | undefined) {
+    const readsOwnRequest =
+      request.method === 'GET' &&
+      routeKey !== undefined &&
+      !(yield* routes.inBackgroundRun) &&
+      (yield* isSymmyReadRoute(routeKey));
+    return readsOwnRequest && (yield* Clock.currentTimeMillis) - admittedAt < SYMMY_READ_CALLER_MILLIS
+      ? admitted
+      : yield* resolveSymmyCaller(rawKey);
+  });
   const prove = (caller: SymmyCaller, routeRequest: typeof SymmyRouteContextRequestSchema.Encoded) =>
     routes.provenFor(
       routeRequest,
@@ -3587,7 +3594,7 @@ export const admitSymmyIngress = Effect.fn('ShellGateway.admitSymmyIngress')(fun
   const acquireRoute = Effect.fn('ShellGateway.acquireSymmyRouteAssertion')(function* acquireRouteAssertion(
     input: typeof SymmyRouteContextRequestSchema.Encoded,
   ) {
-    const caller = yield* resolveSymmyCaller(rawKey);
+    const caller = yield* callerFor(input.routeKey);
     const proven = yield* prove(caller, input);
     const { proof, route } = proven;
     const target = withOptionalProperty(
@@ -3608,13 +3615,15 @@ export const admitSymmyIngress = Effect.fn('ShellGateway.admitSymmyIngress')(fun
     const selected = yield* routes.selected();
     const routeAdmission = decideSymmyOwnerRouteAdmission(selected.request, input);
     if (routeAdmission.kind === 'unscoped') {
-      const caller = yield* resolveSymmyCaller(rawKey, input.legalEntityId);
+      // The merchandise copy's watch asks the integration for its jobs this way, outside any unit and after the
+      // request: such a call never acts for the caller the request was admitted with.
+      const caller = yield* callerFor(input.audience === 'symmy-integration' ? undefined : selected.request?.routeKey);
       return yield* mintSymmyOwnerAssertion(caller, input, admission.compositionRevision);
     }
     if (routeAdmission.kind === 'refused') {
       return yield* Effect.fail(gatewayForbiddenProblem());
     }
-    const caller = yield* resolveSymmyCaller(rawKey);
+    const caller = yield* callerFor(routeAdmission.routeRequest.routeKey);
     const proof = Option.isSome(selected.proof)
       ? selected.proof.value
       : (yield* prove(caller, routeAdmission.routeRequest)).proof;
@@ -6686,6 +6695,7 @@ export const makeShellAuthenticationApiRuntime = (
         selectedModuleStateLayer,
         moduleCatalogLayer,
         storefrontClientRegistryBindingLive,
+        accessEnforcementLive,
       ),
     ),
   );

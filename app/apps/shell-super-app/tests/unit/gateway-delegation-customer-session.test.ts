@@ -347,12 +347,13 @@ const storefrontAdmission = (input: CustomerCase) =>
       if (input.storefront?.unavailable === true) {
         return Effect.fail(new StorefrontClientUnavailable({}));
       }
-      if (principalId === storefrontPrincipalId) {
-        return Effect.succeed({ active: input.storefront?.workloadRevoked !== true, held: true });
-      }
       const held = principalId === verifierPrincipalId && input.verifier?.storefrontClient === true;
       return Effect.succeed({ active: held, held });
     },
+    workloadActive: ({ principalId }) =>
+      input.storefront?.unavailable === true
+        ? Effect.fail(new StorefrontClientUnavailable({}))
+        : Effect.succeed(principalId === storefrontPrincipalId && input.storefront?.workloadRevoked !== true),
   });
 
 /** What the Commerce owner answers: it knows one live session of one subject in one Tenant. */

@@ -6,10 +6,7 @@ import { makeModuleContractFixture } from '@app/core-runtime/testing/module-cont
 import { Context, Effect, Layer, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import {
-  delegationNamespaceRegistryEffect,
-  loadDelegationCaller,
-} from '../../api/auth/gateway-delegation-namespaces.ts';
+import { loadDelegationCaller } from '../../api/auth/gateway-delegation-namespaces.ts';
 import { makeInstalledModuleCatalogLayer } from '../../api/modules/installed-module-catalog.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { enrolledModuleCredentials } from '../support/module-credential-enrolment.ts';
@@ -24,7 +21,7 @@ it.effect('registers only the staff namespace for the delegation endpoint', () =
   Effect.gen(function* staffOnly() {
     const snapshot = yield* compositionWithPrivacy;
     const [privacy] = snapshot.composition.modules;
-    const registry = yield* delegationNamespaceRegistryEffect.pipe(
+    const { namespaceContext } = yield* loadDelegationCaller('privacy-module-key', 'caller').pipe(
       Effect.provideContext(
         yield* Layer.build(
           Layer.merge(
@@ -43,6 +40,7 @@ it.effect('registers only the staff namespace for the delegation endpoint', () =
         ),
       ),
     );
+    const registry = Context.get(namespaceContext, AuthenticationNamespaceRegistry);
     expect(Option.isSome(yield* registry.lookup(STAFF_AUTHENTICATION_NAMESPACE_ID))).toBe(true);
     expect(
       Option.isNone(

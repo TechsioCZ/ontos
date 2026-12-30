@@ -43,7 +43,7 @@ const replay = () =>
 
 /** Authentication mechanics only: no token, credential, business payload or permission decision is stored. */
 export const makeGatewayDelegationExchangeLedger = (
-  executor: Pick<AuthDatabaseExecutor, 'execute' | 'insert'>,
+  executor: Pick<AuthDatabaseExecutor, 'execute'>,
 ): typeof GatewayDelegationExchangeLedger.Service => ({
   reserve: Effect.fn('GatewayDelegationExchangeLedger.reserve')(function* reserve(
     input: GatewayDelegationExchangeInput,
@@ -60,30 +60,32 @@ export const makeGatewayDelegationExchangeLedger = (
     const cleanupBefore = DateTime.toDateUtc(
       DateTime.makeUnsafe(now - Duration.toMillis(Duration.seconds(GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS))),
     );
-    yield* executor
-      .execute(sql`
-      delete from ${gatewayRelayExchanges}
-      where (source_jti, exchange_id) in (
-        select source_jti, exchange_id from ${gatewayRelayExchanges}
-        where expires_at < ${cleanupBefore}
-        order by expires_at limit 256
-      )
-    `)
-      .pipe(recoverSqlTransactionError, Effect.mapError(unavailable));
+    const expiresAt = Duration.seconds(decoded.expiresAtEpochSeconds).pipe(
+      Duration.toMillis,
+      DateTime.makeUnsafe,
+      DateTime.toDateUtc,
+    );
+    // One statement claims the slot and removes expired ones: the unique (source_jti, exchange_id) index alone decides
+    // the claim, and no exchange waits for the expired rows another one is removing.
     const inserted = yield* executor
-      .insert(gatewayRelayExchanges)
-      .values({
-        exchangeId: decoded.exchangeId,
-        expiresAt: Duration.seconds(decoded.expiresAtEpochSeconds).pipe(
-          Duration.toMillis,
-          DateTime.makeUnsafe,
-          DateTime.toDateUtc,
-        ),
-        requestFingerprint: decoded.requestFingerprint,
-        sourceJti: decoded.sourceJti,
-      })
-      .onConflictDoNothing({ target: [gatewayRelayExchanges.sourceJti, gatewayRelayExchanges.exchangeId] })
-      .returning({ exchangeId: gatewayRelayExchanges.exchangeId })
+      .execute(
+        sql`
+        with expired as (
+          delete from ${gatewayRelayExchanges}
+          where (source_jti, exchange_id) in (
+            select source_jti, exchange_id from ${gatewayRelayExchanges}
+            where expires_at < ${cleanupBefore}
+            order by expires_at limit 256
+            for update skip locked
+          )
+        )
+        insert into ${gatewayRelayExchanges} (source_jti, exchange_id, request_fingerprint, expires_at)
+        values (${decoded.sourceJti}, ${decoded.exchangeId}, ${decoded.requestFingerprint}, ${expiresAt})
+        on conflict (source_jti, exchange_id) do nothing
+        returning exchange_id
+      `,
+        'objects',
+      )
       .pipe(recoverSqlTransactionError, Effect.mapError(unavailable));
     yield* Effect.succeed(inserted).pipe(Effect.filterOrFail((rows) => rows.length === 1, replay));
   }),

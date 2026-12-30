@@ -23,14 +23,19 @@ export interface AttestedModuleCredential extends ModuleCredentialEnrolment {
 export class ModuleCredentialEnrolmentSource extends Context.Service<
   ModuleCredentialEnrolmentSource,
   {
-    /** Every active module credential; enough to refuse a module key as an ordinary key. */
-    readonly load: Effect.Effect<readonly ModuleCredentialEnrolment[], GatewayDelegationPolicyUnavailable>;
-    /** The same, each with the build and release its issuing host attested, to derive bindings from. */
+    /** Every active module credential with the build and release its issuing host attested, to derive bindings from. */
     readonly loadAttested: Effect.Effect<readonly AttestedModuleCredential[], GatewayDelegationPolicyUnavailable>;
     /** The one attested credential of a key, or none when the key is no active module credential. */
     readonly loadAttestedOf: (
       providerKeyId: string,
     ) => Effect.Effect<readonly AttestedModuleCredential[], GatewayDelegationPolicyUnavailable>;
+    /**
+     * The one active module credential of a key, attested or not, or none: enough to refuse a module key as an ordinary
+     * key. It asks for that key alone; the whole enrolment also walks every binding kept from earlier releases.
+     */
+    readonly loadOf: (
+      providerKeyId: string,
+    ) => Effect.Effect<readonly ModuleCredentialEnrolment[], GatewayDelegationPolicyUnavailable>;
   }
 >()('@app/shell-super-app/api/auth/module-credential-enrolment.service/ModuleCredentialEnrolmentSource') {}
 
@@ -93,9 +98,10 @@ export const ModuleCredentialEnrolmentSourceLive = Layer.effect(
     const database = yield* CoreDatabase;
     const { executor: auth } = yield* AuthDatabase;
     return {
-      load: loadModuleCredentialEnrolment(database.executor).pipe(Effect.mapError(unavailable)),
       loadAttested: loadAttestedModuleCredentials(database.executor, auth),
       loadAttestedOf: (providerKeyId) => loadAttestedModuleCredentialOf(database.executor, auth, providerKeyId),
+      loadOf: (providerKeyId) =>
+        loadModuleCredentialEnrolmentOf(database.executor, providerKeyId).pipe(Effect.mapError(unavailable)),
     };
   }),
 );

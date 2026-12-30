@@ -19,7 +19,7 @@ import type {
 import { DelegatedExternalSessionAuthority } from './external-identity/delegated-session.ts';
 import { validateDelegationAuthentication } from './gateway-delegation-authentication.service.ts';
 import { GatewayDelegationError, delegationForbidden, delegationUnavailable } from './gateway-delegation-errors.ts';
-import { isGatewayModuleCredential, ModuleCredentialEnrolmentSource } from './gateway-delegation-policy.ts';
+import { ModuleCredentialEnrolmentSource } from './gateway-delegation-policy.ts';
 import type { GatewayModuleBinding } from './gateway-delegation-policy.ts';
 import { observeSessionFailure } from './gateway-session-diagnostic.ts';
 import { API_KEY_REFERENCE_PREFIX, optionalStorefrontClientAdmission } from './storefront-client/admission.ts';
@@ -289,10 +289,11 @@ const requireRevalidationPrincipal = Effect.fn('GatewayDelegation.requireRevalid
       .resolveServicePrincipalApiKeys({ principalId, tenantId })
       .pipe(Effect.mapError(resolutionFailure));
     // Every enrolled module credential, attested or not: none may stand in for the revalidation Principal.
-    const moduleCredentials = yield* (yield* ModuleCredentialEnrolmentSource).load.pipe(
-      Effect.mapError(delegationUnavailable('module_enrolment_unavailable')),
-    );
-    if (keys.some((key) => isGatewayModuleCredential(moduleCredentials, key.providerKeyId))) {
+    const enrolment = yield* ModuleCredentialEnrolmentSource;
+    const moduleCredentials = yield* Effect.forEach(keys, (key) => enrolment.loadOf(key.providerKeyId), {
+      concurrency: 4,
+    }).pipe(Effect.mapError(delegationUnavailable('module_enrolment_unavailable')));
+    if (moduleCredentials.some((credentials) => credentials.length > 0)) {
       return yield* delegationForbidden('subject_not_delegable')();
     }
     const contexts = yield* Schema.decodeEffect(Schema.Array(TrustedPrincipalContextSchema))(

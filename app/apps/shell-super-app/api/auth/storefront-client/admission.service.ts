@@ -6,6 +6,8 @@ import {
   tenantStatesAllowingAccess,
 } from '@app/core-runtime';
 import type { PrincipalResolutionError } from '@app/core-runtime';
+import { AccessWorkloadBindingSource } from '@app/core-runtime/access/enforcement';
+import { PrincipalIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
 import { CoreDatabase } from '@app/core-runtime/db/client';
 import { STOREFRONT_API_AUDIENCE, STOREFRONT_CLIENT_WORKLOAD_KEY } from '@app/shared-contracts';
 import { eq, sql } from 'drizzle-orm';
@@ -50,6 +52,7 @@ export const StorefrontClientAdmissionLive = Layer.effect(
     const moduleStates = yield* TenantModuleStateService;
     const catalog = yield* ShellInstalledModuleCatalog;
     const registry = yield* StorefrontClientRegistryBinding;
+    const workloads = yield* AccessWorkloadBindingSource;
 
     const workload: StorefrontClientPorts['workload'] = Effect.fn('StorefrontClientAdmission.workload')(
       function* workload({ principalId, tenantId }) {
@@ -93,12 +96,24 @@ export const StorefrontClientAdmissionLive = Layer.effect(
           }),
         ),
       credential: Effect.fn('StorefrontClientAdmission.credential')(function* credential(providerKeyId, now) {
-        const [key] = yield* authentication.executor
-          .select({ enabled: apikey.enabled, expiresAt: apikey.expiresAt })
-          .from(apikey)
-          .where(eq(apikey.id, providerKeyId))
-          .limit(1)
-          .pipe(recoverSqlTransactionError, Effect.mapError(storefrontClientUnavailable));
+        // The key and the Principal it is bound to are separate stores: both are read at once, the key judged first.
+        const [keys, identity] = yield* Effect.all(
+          [
+            Effect.exit(
+              authentication.executor
+                .select({ enabled: apikey.enabled, expiresAt: apikey.expiresAt })
+                .from(apikey)
+                .where(eq(apikey.id, providerKeyId))
+                .limit(1)
+                .pipe(recoverSqlTransactionError, Effect.mapError(storefrontClientUnavailable)),
+            ),
+            Effect.exit(
+              resolver.resolveBetterAuthApiKey(providerKeyId).pipe(Effect.mapError(credentialResolutionFailure)),
+            ),
+          ],
+          { concurrency: 2 },
+        );
+        const [key] = yield* keys;
         if (
           key === undefined ||
           key.enabled !== true ||
@@ -106,9 +121,7 @@ export const StorefrontClientAdmissionLive = Layer.effect(
         ) {
           return yield* storefrontClientRefused('credential');
         }
-        return yield* resolver
-          .resolveBetterAuthApiKey(providerKeyId)
-          .pipe(Effect.mapError(credentialResolutionFailure));
+        return yield* identity;
       }),
       edgeModuleReadable: Effect.fn('StorefrontClientAdmission.edgeModule')(function* edgeModuleReadable(tenantId) {
         const installed = yield* catalog.load.pipe(Effect.mapError(storefrontClientUnavailable));
@@ -124,6 +137,17 @@ export const StorefrontClientAdmissionLive = Layer.effect(
         return states.some((state) => state.moduleKey === moduleKey && readable.has(state.state));
       }),
       workload,
+      workloadActive: ({ principalId, tenantId }, legalEntityId) =>
+        workloads
+          .readWorkloadAuthority({
+            principalId: PrincipalIdSchema.make(principalId),
+            scope: { authMethod: 'api_key', correlationId: '', legalEntityId, principalId, tenantId },
+            tenantId: TenantIdSchema.make(tenantId),
+          })
+          .pipe(
+            Effect.map(({ workloadKeys }) => workloadKeys.has(STOREFRONT_CLIENT_WORKLOAD_KEY)),
+            Effect.mapError(storefrontClientUnavailable),
+          ),
     });
   }),
 );

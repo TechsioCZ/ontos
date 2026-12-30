@@ -334,6 +334,11 @@ const answerOwner = (state: WorldState, name: string, request: OwnerRequest): Re
     Match.orElse(() => problem('UnknownOperationProblem', 500)),
   );
 
+const ingressRequest = (method: 'GET' | 'POST') =>
+  HttpServerRequest.fromWeb(
+    new Request('https://shell.test/api/symmy/v1/products', { headers: { 'x-api-key': apiKey }, method }),
+  );
+
 /**
  * The real Symmy ingress admission (`admitSymmyIngress`), issuer and route proof over counted doubles of what they
  * call: the auth and Core stores, and the owners behind the relay. The owners redeem every assertion once, as
@@ -530,9 +535,6 @@ const makeWorld = Effect.fn('SymmyUnitCostTest.world')(function* makeWorld() {
       }),
     ),
   );
-  const ingressRequest = HttpServerRequest.fromWeb(
-    new Request('https://shell.test/api/symmy/v1/products/batch', { headers: { 'x-api-key': apiKey }, method: 'POST' }),
-  );
   const reset = Effect.sync(() => {
     calls.length = 0;
     grants.inputs.length = 0;
@@ -540,10 +542,10 @@ const makeWorld = Effect.fn('SymmyUnitCostTest.world')(function* makeWorld() {
   });
   return {
     /** Admits the caller as the ingress does, then forgets that cost: it is paid once per HTTP request. */
-    admit: (endpoint: string) =>
-      admitSymmyIngress(apiKey, ingressRequest, endpoint).pipe(
+    admit: (endpoint: string, method: 'GET' | 'POST' = 'POST') =>
+      admitSymmyIngress(apiKey, ingressRequest(method), endpoint).pipe(
         Effect.tap(() => reset),
-        Effect.provideService(HttpServerRequest.HttpServerRequest, ingressRequest),
+        Effect.provideService(HttpServerRequest.HttpServerRequest, ingressRequest(method)),
         Effect.provideService(
           ConfigProvider.ConfigProvider,
           ConfigProvider.fromUnknown({ ONTOS_GATEWAY_MODULE_BINDINGS: '[]' }),
@@ -885,6 +887,72 @@ it.effect('proves a route again after the budget of its request, and for every c
         yield* run;
         expect(proofs()).toBe(before + 3);
       }
+    }).pipe(Effect.provideContext(world.context));
+  }),
+);
+
+/** The two mints of one products page: its route with the integration, then Catalog under that route. */
+const readPage = (admission: Effect.Success<ReturnType<World['admit']>>) =>
+  admission
+    .acquireRouteAssertion({ routeKey: 'adminProducts' })
+    .pipe(Effect.andThen(admission.acquireOwnerAssertion({ audience: 'catalog' })));
+
+it.effect('verifies the key of a read request once, and again for every write and after five seconds', () =>
+  Effect.gen(function* readRequestCaller() {
+    const world = yield* makeWorld();
+    const verifications = () => world.cost().keyVerifications;
+    yield* Effect.gen(function* reads() {
+      const read = yield* world.admit('adminProducts', 'GET');
+      yield* readPage(read);
+      expect(verifications()).toBe(0);
+      // A storefront copy the read started writes under a write route: its key is verified for every call.
+      yield* asSymmyBackgroundRun(read.acquireRouteAssertion({ routeKey: 'productsBatch' }));
+      expect(verifications()).toBe(1);
+      // The key is revoked: a write route refuses at once, the next request at its admission.
+      world.state.keyActive = false;
+      expect(yield* read.acquireRouteAssertion({ routeKey: 'productsBatch' }).pipe(Effect.flip)).toMatchObject({
+        status: 401,
+      });
+      expect(yield* world.admit('adminProducts', 'GET').pipe(Effect.flip)).toMatchObject({ status: 401 });
+      // The read request itself does not outlive five seconds on the caller it was admitted with.
+      yield* TestClock.adjust('5 seconds');
+      expect(yield* readPage(read).pipe(Effect.flip)).toMatchObject({ status: 401 });
+      world.state.keyActive = true;
+      const write = yield* world.admit('productsBatch');
+      yield* readPage(write);
+      expect(verifications()).toBe(2);
+    }).pipe(Effect.provideContext(world.context));
+  }),
+);
+
+/** What a mint answered: the status of its refusal, or that it was served. */
+const outcomeOf = <A, E, R>(mint: Effect.Effect<A, E, R>) =>
+  mint.pipe(Effect.match({ onFailure: (refusal) => refusal, onSuccess: () => 'served' as const }));
+
+it.effect('refuses a revoked key at once in the background reads a read request left behind', () =>
+  Effect.gen(function* backgroundReads() {
+    const world = yield* makeWorld();
+    yield* Effect.gen(function* reads() {
+      const read = yield* world.admit('adminProducts', 'GET');
+      yield* readPage(read);
+      // The copy selected its read route while the key was active; the key is revoked before its next owner read.
+      const ownerRead = yield* asSymmyBackgroundRun(
+        Effect.gen(function* copyRead() {
+          yield* read.acquireRouteAssertion({ routeKey: 'adminProducts' });
+          world.state.keyActive = false;
+          return yield* outcomeOf(read.acquireOwnerAssertion({ audience: 'catalog' }));
+        }),
+      );
+      const routeRead = yield* asSymmyBackgroundRun(
+        outcomeOf(read.acquireRouteAssertion({ routeKey: 'adminProducts' })),
+      );
+      // The copy's watch of its jobs asks the integration outside any unit, under the route the request selected.
+      const jobRead = yield* outcomeOf(read.acquireOwnerAssertion({ audience: 'symmy-integration' }));
+      expect({ jobRead, ownerRead, routeRead }).toMatchObject({
+        jobRead: { status: 401 },
+        ownerRead: { status: 401 },
+        routeRead: { status: 401 },
+      });
     }).pipe(Effect.provideContext(world.context));
   }),
 );

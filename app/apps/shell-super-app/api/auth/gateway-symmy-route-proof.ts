@@ -78,6 +78,14 @@ export const requireSymmyRouteWorkload = Effect.fn('SymmyRouteScope.requireWorkl
   yield* validateRoutePrincipal(principal, yield* symmyRouteWorkloadPurpose(route), route);
 });
 
+/** Whether the named route only reads for its caller; an unknown one does not. */
+export const isSymmyReadRoute = Effect.fn('SymmyRouteScope.isReadRoute')(
+  function* isReadRoute(route: string) {
+    return (yield* symmyRouteWorkloadPurpose(route)) === 'read';
+  },
+  Effect.orElseSucceed(() => false),
+);
+
 export const validateCompany = Effect.fn('SymmyRouteScope.validateCompany')(function* company(
   route: Route,
   tenantId: string,

@@ -295,9 +295,9 @@ it.effect('carries no call for a key whose attestation does not match the instal
 
 const unreadable = Effect.fail(new GatewayDelegationPolicyUnavailable({ cause: 'unreadable' }));
 const unavailableEnrolment = ModuleCredentialEnrolmentSource.of({
-  load: unreadable,
   loadAttested: unreadable,
   loadAttestedOf: () => unreadable,
+  loadOf: () => unreadable,
 });
 const orderEnrolment = {
   appId: 'commerce-order',
@@ -308,10 +308,11 @@ const orderEnrolment = {
 };
 const attestedOrder = { ...orderEnrolment, attestation: orderCredential.attestation };
 const enrolledOrder = ModuleCredentialEnrolmentSource.of({
-  load: Effect.succeed([orderEnrolment]),
   loadAttested: Effect.succeed([attestedOrder]),
   loadAttestedOf: (providerKeyId: string) =>
     Effect.succeed(providerKeyId === attestedOrder.providerKeyId ? [attestedOrder] : []),
+  loadOf: (providerKeyId: string) =>
+    Effect.succeed(providerKeyId === orderEnrolment.providerKeyId ? [orderEnrolment] : []),
 });
 
 it.effect('derives the bindings of the live release from the enrolment and the installed catalog', () =>

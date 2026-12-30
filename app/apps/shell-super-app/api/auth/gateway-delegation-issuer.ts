@@ -417,12 +417,20 @@ const issueForSubject = Effect.fn('GatewayDelegation.issueForSubject')(function*
     .pipe(Effect.mapError(scopeFailure));
   // The endpoint's registry knows staff alone. An external namespace is added for a session just revalidated and for
   // nothing else, so no recorded invocation (`Originator`) can act for an external subject.
-  yield* subject.revalidatedContext === undefined
-    ? scopeResolution
-    : scopeResolution.pipe(Effect.provideContext(subject.revalidatedContext));
-
-  const moduleKeys = [sourceContract.manifest.module.id, ...destinationModules];
-  const states = yield* loadModuleStates(principal.tenantId, moduleKeys);
+  const resolvedScope =
+    subject.revalidatedContext === undefined
+      ? scopeResolution
+      : scopeResolution.pipe(Effect.provideContext(subject.revalidatedContext));
+  // The scope and the module states are independent reads: they run at once, and the scope is judged first.
+  const [scope, moduleStates] = yield* Effect.all(
+    [
+      Effect.exit(resolvedScope),
+      Effect.exit(loadModuleStates(principal.tenantId, [sourceContract.manifest.module.id, ...destinationModules])),
+    ],
+    { concurrency: 2 },
+  );
+  yield* scope;
+  const states = yield* moduleStates;
   yield* requireModuleStates(states, [{ access: 'read', moduleKey: sourceContract.manifest.module.id }]);
   // A calling module may read the refusal as "not installed" when the module it calls is absent for the tenant, or in a
   // lasting, deliberate state: switched off (`inactive`) or retired with its tenant (`archived`). One that is only

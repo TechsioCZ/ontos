@@ -6,26 +6,14 @@ import { staffAuthenticationNamespaceRegistration } from '@app/core-runtime/auth
 import { Context, Effect, Option } from 'effect';
 
 import { bindingsUnavailable, delegationForbidden, delegationUnavailable } from './gateway-delegation-errors.ts';
-import { loadGatewayModuleBindingOf, loadGatewayModuleBindings } from './gateway-delegation-policy.ts';
+import { loadGatewayModuleBindingOf } from './gateway-delegation-policy.ts';
 
 /**
- * The namespaces the delegation endpoint accepts: staff only, for exactly the source apps the attested module
- * credentials are bound to. Without a bound module credential it registers none, and the issuer refuses the key as
- * unbound. An external namespace is never registered here; customer delegation adds one for a single resolution.
+ * The calling module of one verified key and the namespaces its delegation accepts: staff only, for exactly the module
+ * the key is bound to; a key without a bound module credential is refused. An external namespace is never registered
+ * here; customer delegation adds one for a single resolution. The attestation is read once, so the namespace and the
+ * actor always come from the very same binding.
  */
-export const delegationNamespaceRegistryEffect = loadGatewayModuleBindings.pipe(
-  Effect.mapError(bindingsUnavailable),
-  Effect.flatMap((bindings) =>
-    (bindings.length === 0
-      ? makeAuthenticationNamespaceRegistryEffect([])
-      : staffAuthenticationNamespaceRegistration([...new Set(bindings.map((binding) => binding.sourceAppId))]).pipe(
-          Effect.flatMap((registration) => makeAuthenticationNamespaceRegistryEffect([registration])),
-        )
-    ).pipe(Effect.mapError(delegationUnavailable('module_enrolment_unavailable'))),
-  ),
-);
-
-/** One mint reads the attestation once, so its namespace and actor always come from the very same binding. */
 export const loadDelegationCaller = Effect.fn('GatewayDelegation.loadCaller')(function* loadCaller(
   providerKeyId: string,
   subject: 'caller' | 'privacy-originator',

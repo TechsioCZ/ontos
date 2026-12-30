@@ -320,6 +320,7 @@ const ports = (bound: Readonly<Record<string, string>>): StorefrontClientPorts =
   credential: () => Effect.die('No credential is rechecked here'),
   edgeModuleReadable: () => Effect.succeed(true),
   workload: () => Effect.succeed({ active: true, held: true }),
+  workloadActive: () => Effect.succeed(true),
 });
 
 it.effect('finds the client of a Storefront among the candidates by what Registry says of each', () =>

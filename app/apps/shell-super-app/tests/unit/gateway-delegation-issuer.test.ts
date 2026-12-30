@@ -613,13 +613,14 @@ const delegationCase = Effect.fn('DelegationIssuerTest.case')(function* delegati
         Effect.provideService(GatewayNativeRoutePolicy, symmyNativeRoutePolicy),
         // The platform enrolled the catalog module's credential; its binding is derived from the installed release.
         Effect.provideService(ModuleCredentialEnrolmentSource, {
-          load: Effect.succeed([catalogEnrolment]),
           loadAttested: Effect.succeed([attestedCatalog]),
           loadAttestedOf: (providerKeyId: string) =>
             Effect.sync(() => {
               enrolmentReads.push(providerKeyId);
               return attestedCatalog.providerKeyId === providerKeyId ? [attestedCatalog] : [];
             }),
+          loadOf: (providerKeyId: string) =>
+            Effect.succeed(catalogEnrolment.providerKeyId === providerKeyId ? [catalogEnrolment] : []),
         }),
         Effect.provideService(ShellInstalledModuleCatalog, {
           load:

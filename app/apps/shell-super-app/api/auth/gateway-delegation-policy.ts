@@ -186,7 +186,9 @@ export const admitIntegrationCredentialFrom = (source: typeof ModuleCredentialEn
   Effect.fn('GatewayDelegationPolicy.admitIntegrationCredential')(function* admitIntegrationCredential(
     providerKeyId: string,
   ) {
-    const enrolment = yield* source.load.pipe(Effect.mapError(delegationUnavailable('module_enrolment_unavailable')));
+    const enrolment = yield* source
+      .loadOf(providerKeyId)
+      .pipe(Effect.mapError(delegationUnavailable('module_enrolment_unavailable')));
     if (isGatewayModuleCredential(enrolment, providerKeyId)) {
       return yield* delegationForbidden('module_credential_not_admitted')();
     }

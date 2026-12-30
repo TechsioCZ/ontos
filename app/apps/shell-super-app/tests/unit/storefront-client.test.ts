@@ -69,6 +69,7 @@ const ports = (
   credential: () => Effect.succeed({ authBindingId, principalId, tenantId }),
   edgeModuleReadable: () => Effect.succeed(true),
   workload: () => Effect.succeed({ active: true, held: true }),
+  workloadActive: () => Effect.succeed(true),
   ...overrides,
 });
 
@@ -112,12 +113,12 @@ it.effect('refuses every client fact that is not Current, and never turns an out
       ['unbound', {}, { principalId, tenantId: otherTenantId }, [binding]],
       ['unbound', {}, { ...current, storefrontAppId: 'storefront-b' }, [binding]],
       ['company_not_allowed', {}, { ...current, legalEntityId: secondLegalEntityId }, [binding]],
-      ['workload', { workload: () => Effect.succeed({ active: false, held: true }) }, current, [binding]],
+      ['workload', { workloadActive: () => Effect.succeed(false) }, current, [binding]],
       ['company_inactive', { companyActive: () => Effect.succeed(false) }, current, [binding]],
       ['module_state', { edgeModuleReadable: () => Effect.succeed(false) }, current, [binding]],
       [
         'StorefrontClientUnavailable',
-        { workload: () => Effect.fail(new StorefrontClientUnavailable({})) },
+        { workloadActive: () => Effect.fail(new StorefrontClientUnavailable({})) },
         current,
         [binding],
       ],
@@ -192,6 +193,41 @@ it.effect('rechecks the credential and the client of a presented access token', 
       ports({}, [{ ...binding, sellingLegalEntityIds: [secondLegalEntityId] }]),
     );
     expect(yield* refusalOf(relisted.requireCurrentAccessToken(accessTokenPrincipal, 1))).toBe('company_not_allowed');
+  }),
+);
+
+it.effect('reads the independent facts of a client at once and still refuses for the first reason', () =>
+  Effect.gen(function* readsAtOnce() {
+    const together = yield* Deferred.make<boolean>();
+    let waiting = 0;
+    // Each fact answers only once all three wait: read one after another they would never answer.
+    const whenAllWait = <A>(answer: A) =>
+      Effect.suspend(() => {
+        waiting += 1;
+        return waiting === 3 ? Deferred.succeed(together, true) : Deferred.await(together);
+      }).pipe(Effect.as(answer));
+    const companies: string[] = [];
+    const admission = storefrontClientAdmissionOf(
+      ports({
+        companyActive: () => whenAllWait(false),
+        edgeModuleReadable: () => whenAllWait(false),
+        workloadActive: (_identity, company) => {
+          companies.push(company);
+          return whenAllWait(false);
+        },
+      }),
+    );
+    expect(yield* refusalOf(admission.requireCurrentAccessToken(accessTokenPrincipal, 1))).toBe('workload');
+    // The registration is asked for the company the token acts for.
+    expect(companies).toEqual([legalEntityId]);
+    // A credential that ended is the reason, whatever else is refused beside it.
+    const ended = storefrontClientAdmissionOf(
+      ports({
+        credential: () => Effect.fail(new StorefrontClientRefused({ reason: 'credential' })),
+        workloadActive: () => Effect.succeed(false),
+      }),
+    );
+    expect(yield* refusalOf(ended.requireCurrentAccessToken(accessTokenPrincipal, 1))).toBe('credential');
   }),
 );
 

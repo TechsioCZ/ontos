@@ -34,6 +34,7 @@ import type { RouteScopeFacts, SymmyRouteScopeProof } from './gateway-symmy-rout
 
 export {
   acquireSymmyRouteScopeProof,
+  isSymmyReadRoute,
   readSymmyRouteScope,
   requireSymmyRouteWorkload,
 } from './gateway-symmy-route-proof.ts';

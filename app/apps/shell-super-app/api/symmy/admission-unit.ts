@@ -157,6 +157,8 @@ export const symmyProvenRoutes = () => {
     Effect.map((unit) => (Option.isSome(unit) ? unit.value.selected : sharedSelection)),
   );
   return {
+    /** Whether the caller runs in a background run, which verifies the key and proves its route for every call. */
+    inBackgroundRun: SymmyAdmissionUnit.pipe(Effect.map((unit) => Option.isSome(unit) && !unit.value.reusesProofs)),
     provenFor,
     select: (request: RouteRequest, proven: ProvenRoute) =>
       selection.pipe(Effect.flatMap((selected) => Ref.set(selected, Option.some({ proven, request: { ...request } })))),
