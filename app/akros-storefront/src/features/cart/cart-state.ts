@@ -395,3 +395,19 @@ export const getCartSubtotal = (cart: CartState): number | null => {
 
 export const formatQuantity = (quantity: number): string =>
   quantity.toLocaleString("cs-CZ", { maximumFractionDigits: 6 });
+
+const salesUnitForms = new Map<string, readonly [string, string, string]>([
+  ["tab", ["tabule", "tabule", "tabulí"]],
+  ["rol", ["role", "role", "rolí"]],
+  ["sada", ["sada", "sady", "sad"]],
+  ["pár", ["pár", "páry", "párů"]],
+  ["Pal.", ["paleta", "palety", "palet"]],
+  ["m2", ["m²", "m²", "m²"]],
+  ["m3", ["m³", "m³", "m³"]],
+  ["gr", ["g", "g", "g"]],
+]);
+/** Display only: order snapshots retain the ERP code. */
+export const salesUnitLabel = (unit: string, quantity = 1): string => {
+  const plural = quantity >= 2 && quantity <= 4 ? 1 : 2;
+  return salesUnitForms.get(unit)?.[quantity === 1 ? 0 : plural] ?? unit;
+};

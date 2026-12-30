@@ -1,7 +1,22 @@
 import { Option, Schema } from 'effect';
 
 /** The shop units an ERP card's unit maps to. Merchandise's ProductUnit holds the same list. */
-export const SymmyShopUnitSchema = Schema.Literals(['ks', 'm', 'kg', 'l', 'bal', 'pár', 'sada']);
+export const SymmyShopUnitSchema = Schema.Literals([
+  'ks',
+  'm',
+  'kg',
+  'l',
+  'bal',
+  'pár',
+  'sada',
+  'tab',
+  'm2',
+  'rol',
+  'cm',
+  'm3',
+  'gr',
+  'Pal.',
+]);
 export type SymmyShopUnit = typeof SymmyShopUnitSchema.Type;
 
 /**
@@ -10,6 +25,24 @@ export type SymmyShopUnit = typeof SymmyShopUnitSchema.Type;
  * spelling of a piece and is an alias of `ks`.
  */
 const SYMMY_UNIT_TABLE: ReadonlyMap<string, SymmyShopUnit> = new Map<string, SymmyShopUnit>([
+  ['pcs', 'ks'],
+  ['pc', 'ks'],
+  ['st', 'ks'],
+  ['ks.', 'ks'],
+  ['kss', 'ks'],
+  ['set', 'sada'],
+  ['sad', 'sada'],
+  ['bal.', 'bal'],
+  ['bm', 'm'],
+  ['tab', 'tab'],
+  ['tab.', 'tab'],
+  ['rol', 'rol'],
+  ['role', 'rol'],
+  ['m2', 'm2'],
+  ['m3', 'm3'],
+  ['cm', 'cm'],
+  ['gr', 'gr'],
+  ['Pal.', 'Pal.'],
   ['ks', 'ks'],
   ['St.', 'ks'],
   ['m', 'm'],

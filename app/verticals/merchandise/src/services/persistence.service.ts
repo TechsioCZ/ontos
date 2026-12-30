@@ -1304,7 +1304,8 @@ export const symmyProductIdOf = (catalogProductId: string) => `symmy-${catalogPr
 const symmyVariantIdOf = (catalogVariantId: string) => `symmy-${catalogVariantId}`;
 const isSourceUnit = Schema.is(ProductUnitSchema);
 const sourceUnitOf = (unit: string | undefined, fallback: Product['unit']): Product['unit'] => {
-  const normalized = unit?.trim().toLowerCase();
+  const code = unit?.trim();
+  const normalized = isSourceUnit(code) ? code : code?.toLowerCase();
   return isSourceUnit(normalized) ? normalized : fallback;
 };
 /** The fields a Symmy import owns, compared to tell a replay (no write at all) from a real change. */
@@ -2547,6 +2548,9 @@ const refuseOffErpMultiple = Effect.fn('Merchandise.refuseOffErpMultiple')(funct
   unit: Product | ProductVariant,
   quantity: number,
 ) {
+  if ((unit.unit === 'tab' || unit.unit === 'rol' || unit.unit === 'Pal.') && !Number.isInteger(quantity)) {
+    return yield* conflict('Tabule, role a palety lze objednat pouze celé.');
+  }
   const multiple = unit.sourceOrderMultiple;
   if (multiple !== undefined && (quantity <= 0 || !isQuantityMultipleOf(quantity, multiple))) {
     return yield* conflict(
