@@ -14,6 +14,7 @@ import {
   addContactPointRecord as addRecord,
   endContactPointRecord as endRecord,
   findPartyContactPointRecord,
+  listPartyContactPointRecords,
   updateContactPointRecord as updateRecord,
 } from '../../src/services/party-contact-point-persistence.service.ts';
 
@@ -1107,5 +1108,52 @@ it.effect('ends a declared REGISTERED purpose without inventing a registry conte
       expect(result.contactPoint.value.purposes[0]?.end?.reason).toBe('Party retired this mailbox');
       expect(result.contactPoint.value.purposes[0]).not.toHaveProperty('registryContext');
     }
+  }),
+);
+
+it.effect('lists every contact of a Party with one purpose read and one alias resolution', () =>
+  Effect.gen(function* listInOnePass() {
+    yield* DateTime.makeUnsafe('2026-06-01T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    const storedAddress = (id: string) =>
+      contactRow({
+        addressLine1: 'Main 1',
+        city: 'Praha',
+        contactPointId: id,
+        contactPointType: 'ADDRESS',
+        countryCode: 'CZ',
+        displayValue: null,
+        normalizationVersion: null,
+        normalizedValue: null,
+        preferred: false,
+      });
+    const first = '30000000-0000-4000-8000-000000000011';
+    const second = '30000000-0000-4000-8000-000000000012';
+    const harness = transactionHarness([
+      [],
+      [{ partyId }],
+      [contactRow(), storedAddress(first), storedAddress(second)],
+      [
+        purposeRow({ contactPointId: second, purposeKey: 'BILLING' }),
+        purposeRow({ contactPointId: first, purposeKey: 'DELIVERY' }),
+      ],
+    ]);
+
+    const contacts = yield* listPartyContactPointRecords(harness.transaction, scope, {
+      includeHistorical: true,
+      partyId,
+    });
+
+    expect(
+      contacts.map(({ contactPointRef, value }) => [
+        contactPointRef.resourceId,
+        value.type === 'ADDRESS' ? value.purposes.map(({ purpose }) => purpose) : [],
+      ]),
+    ).toEqual([
+      [contactPointId, []],
+      [first, ['DELIVERY']],
+      [second, ['BILLING']],
+    ]);
+    // Alias, Party, contacts and purposes: independent of how many contacts the Party has.
+    expect(harness.selectWheres).toHaveLength(4);
   }),
 );

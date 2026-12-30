@@ -2,8 +2,8 @@
 /* eslint-disable prefer-destructuring, unicorn/prefer-ternary -- One closed owner-local service keeps type, temporal, duplicate, purpose, and preference invariants transactional; the Update purpose-end variant delegates to the same End implementation declared below. expires: 2026-12-31. */
 /* eslint-disable anti-slop/no-conditional-empty-object-spread -- Optional DTO fields must remain absent rather than undefined. expires: 2026-12-31. */
 import type { OperationalScope } from '@app/core-runtime';
-import { and, asc, eq, ne, sql } from 'drizzle-orm';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { Array as Arr, DateTime, Effect, Match, Option, Schema } from 'effect';
 
 import { AresAppliedEvidenceSchema } from '../../shared/domain/ares-application.ts';
 import {
@@ -283,18 +283,21 @@ const contactPointDto = Effect.fn('PartyContactPointPersistenceService.contactPo
   },
 );
 
-const loadPurposes = (transaction: PartyScopedTransaction, tenantId: string, contactPointId: string) =>
+const loadPurposesOf = (transaction: PartyScopedTransaction, tenantId: string, contactPointIds: readonly string[]) =>
   transaction
     .select()
     .from(partyContactPointPurposes)
     .where(
       and(
         eq(partyContactPointPurposes.tenantId, tenantId),
-        eq(partyContactPointPurposes.contactPointId, contactPointId),
+        inArray(partyContactPointPurposes.contactPointId, [...contactPointIds]),
       ),
     )
     .orderBy(asc(partyContactPointPurposes.recordedAt))
     .pipe(Effect.mapError(unavailable));
+
+const loadPurposes = (transaction: PartyScopedTransaction, tenantId: string, contactPointId: string) =>
+  loadPurposesOf(transaction, tenantId, [contactPointId]);
 
 const loadDto = Effect.fn('PartyContactPointPersistenceService.loadDto')(function* loadContactPointDto(
   transaction: PartyScopedTransaction,
@@ -1055,9 +1058,17 @@ export const listPartyContactPointRecords = Effect.fn(
     .orderBy(asc(partyContactPoints.recordedAt))
     .pipe(Effect.mapError(unavailable));
   const now = yield* DateTime.nowAsDate;
-  const dtos = yield* Effect.forEach(rows, (row) => loadDto(transaction, row, now, aliases), {
-    concurrency: 1,
-  });
+  // Only an address has purposes. Every row belongs to the canonical Party resolved above, so none is resolved again.
+  const addressIds = rows.flatMap((row) => (row.contactPointType === 'ADDRESS' ? [row.contactPointId] : []));
+  const purposes = Arr.groupBy(
+    addressIds.length === 0 ? [] : yield* loadPurposesOf(transaction, scope.tenantId, addressIds),
+    ({ contactPointId }) => contactPointId,
+  );
+  const dtos = yield* Effect.forEach(
+    rows,
+    (row) => contactPointDto({ now, purposes: purposes[row.contactPointId] ?? [], row }),
+    { concurrency: 1 },
+  );
   return input.includeHistorical ? dtos : dtos.filter(({ current }) => current);
 });
 

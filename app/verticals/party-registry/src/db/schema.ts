@@ -579,6 +579,8 @@ export const partyContactPointPurposes = enableGovernedRls(
         foreignColumns: [partyContactPoints.tenantId, partyContactPoints.partyId, partyContactPoints.contactPointId],
         name: 'party_contact_point_purposes_contact_fk',
       }).onDelete('restrict'),
+      // The purposes of the addresses a read shows or a write changes, ended ones included.
+      index('party_contact_point_purposes_contact_idx').on(table.tenantId, table.contactPointId),
       index('party_contact_point_purposes_current_idx')
         .on(table.tenantId, table.partyId, table.purposeKey)
         .where(sql`${table.state} = 'ACTIVE' and ${table.isCurrent}`),

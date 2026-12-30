@@ -166,16 +166,16 @@ export const loadCustomerDetailPageRecord = Effect.fn('CustomerDetailPage.load')
   if (warmed !== undefined) {
     return warmed;
   }
-  // Current identity only: fact history needs `review_party_identity`, which read-only roles do not hold.
-  const identity = yield* section(executePartyDetail({ partyRef: counterparty.party.canonicalPartyRef }, id));
-  const partyRef =
-    identity.status === 'ready' ? identity.value.resolution.canonicalPartyRef : counterparty.party.canonicalPartyRef;
-  const { contacts, identifiers } = yield* Effect.all(
+  // The Counterparty read already resolved the canonical Party, so the three Party reads do not wait for each other.
+  const partyRef = counterparty.party.canonicalPartyRef;
+  const { contacts, identifiers, identity } = yield* Effect.all(
     {
       contacts: section(executePartyContactPoints({ includeHistorical: true, partyRef }, id)),
       identifiers: section(executePartyOfficialIdentifierHistory({ partyRef }, id)),
+      // Current identity only: fact history needs `review_party_identity`, which read-only roles do not hold.
+      identity: section(executePartyDetail({ partyRef }, id)),
     },
-    { concurrency: 1 },
+    { concurrency: 3 },
   );
   return { contacts, counterparty, identifiers, identity, now: yield* DateTime.now };
 });

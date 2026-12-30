@@ -560,6 +560,15 @@ const customerListStats = Effect.fn('CustomerListPersistenceService.stats')(func
   } satisfies CustomerListStats;
 });
 
+const PAGE_ORDER = [asc(counterparties.createdAt), asc(counterparties.counterpartyId)];
+
+const customerPageRow = {
+  archivedAt: counterparties.archivedAt,
+  counterpartyId: counterparties.counterpartyId,
+  createdAt: counterparties.createdAt,
+  partyId: counterparties.partyId,
+};
+
 /**
  * One page of the matching customers together with how many match: PostgreSQL evaluates the filter, and so a costly
  * search, once for both. Even an offset beyond the last match must return the total.
@@ -572,17 +581,11 @@ const matchingCustomers = Effect.fn('CustomerListPersistenceService.matchingCust
 ) {
   // Put skipped rows last instead of dropping them with OFFSET. On a short or empty page they
   // carry the total, but are trimmed before we load any Party facts. The first page needs no ranking.
-  const order = [asc(counterparties.createdAt), asc(counterparties.counterpartyId)];
-  const ranking = sql.join(order, sql`, `);
-  const pageOrder = offset === 0 ? order : [sql`row_number() over (order by ${ranking}) <= ${offset}`, ...order];
+  const ranking = sql.join(PAGE_ORDER, sql`, `);
+  const pageOrder =
+    offset === 0 ? PAGE_ORDER : [sql`row_number() over (order by ${ranking}) <= ${offset}`, ...PAGE_ORDER];
   const rows = yield* transaction
-    .select({
-      archivedAt: counterparties.archivedAt,
-      counterpartyId: counterparties.counterpartyId,
-      createdAt: counterparties.createdAt,
-      partyId: counterparties.partyId,
-      total: sql<number>`(count(*) over ())::int`,
-    })
+    .select({ ...customerPageRow, total: sql<number>`(count(*) over ())::int` })
     .from(counterparties)
     .leftJoin(partyAliases, aliasJoin)
     .innerJoin(canonicalParty, canonicalPartyJoin)
@@ -593,6 +596,42 @@ const matchingCustomers = Effect.fn('CustomerListPersistenceService.matchingCust
   const total = rows[0]?.total ?? 0;
   return { rows: rows.slice(0, Math.max(0, total - offset)), total };
 });
+
+/**
+ * One page of customers whose total the tiles already counted. Without a count over every match, PostgreSQL walks
+ * `party_counterparties_scope_created_idx` and stops at the end of the page.
+ */
+const countedCustomers = Effect.fn('CustomerListPersistenceService.countedCustomers')(function* countedCustomers(
+  transaction: CustomerListTransaction,
+  where: SQL | undefined,
+  limit: number,
+  offset: number,
+  total: number,
+) {
+  if (offset >= total) {
+    return { rows: [], total };
+  }
+  const rows = yield* transaction
+    .select(customerPageRow)
+    .from(counterparties)
+    .leftJoin(partyAliases, aliasJoin)
+    .innerJoin(canonicalParty, canonicalPartyJoin)
+    .where(where)
+    .orderBy(...PAGE_ORDER)
+    .limit(limit)
+    .offset(offset)
+    .pipe(Effect.mapError(unavailable));
+  return { rows, total };
+});
+
+/** How many customers of one status the tiles counted. */
+const statusTotal = (stats: CustomerListStats, status: CustomerListStatus): number =>
+  Match.value(status).pipe(
+    Match.when('ACTIVE', () => stats.total - stats.archived),
+    Match.when('ARCHIVED', () => stats.archived),
+    Match.when('ALL', () => stats.total),
+    Match.exhaustive,
+  );
 
 /**
  * Lists one bounded page of Counterparties of the trusted Legal Entity that hold a CUSTOMER role period
@@ -642,8 +681,7 @@ export const listCustomerRecords = Effect.fn('CustomerListPersistenceService.lis
 
     // Whole-register tiles: independent of the current page, search and status filter, but not of list access.
     const threshold = nowInstant.pipe(DateTime.subtractDuration(NEW_CUSTOMER_WINDOW), DateTime.toDateUtc);
-    const tiles =
-      query.stats === false ? {} : { stats: yield* customerListStats(transaction, scopeWhere, threshold, now) };
+    const stats = query.stats === false ? undefined : yield* customerListStats(transaction, scopeWhere, threshold, now);
     const filteredWhere = customerListFilterWhere({
       foldedNeedle,
       matching,
@@ -653,7 +691,12 @@ export const listCustomerRecords = Effect.fn('CustomerListPersistenceService.lis
       scopeWhere,
     });
 
-    const { rows: matchingRows, total } = yield* matchingCustomers(transaction, filteredWhere, limit, offset);
+    // Only the status narrows the register: the tiles already counted it, so the page does not count again.
+    const statusOnly = foldedNeedle === undefined && matching === undefined && query.hasCompanyId === undefined;
+    const { rows: matchingRows, total } =
+      statusOnly && stats !== undefined
+        ? yield* countedCustomers(transaction, filteredWhere, limit, offset, statusTotal(stats, query.status))
+        : yield* matchingCustomers(transaction, filteredWhere, limit, offset);
     // Non-overlapping CUSTOMER periods admit one current period, but stay correct if that ever changes.
     const counterpartyRows: readonly CustomerCounterpartyRow[] = [
       ...new Map(matchingRows.map((row) => [row.counterpartyId, row])).values(),
@@ -665,7 +708,7 @@ export const listCustomerRecords = Effect.fn('CustomerListPersistenceService.lis
       now,
       resolveCanonicalPartyIds,
     );
-    return { items, ...tiles, total };
+    return stats === undefined ? { items, total } : { items, stats, total };
   },
 );
 
