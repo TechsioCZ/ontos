@@ -641,6 +641,25 @@ const releaseAttempt = (
     store.markIndeterminate(job.jobId, effect.ref.effectId, claimToken, version, availability),
   );
 
+const deniedEffect = ({
+  ref: {
+    effectId,
+    operation: { moduleId },
+  },
+}: SymmyPinnedEffect): SymmyExecutionOutcome => {
+  const denied = { effectId, owner: moduleId, status: 'denied' } as const;
+  if (moduleId === 'party.registry') {
+    return { ...denied, reasonCode: 'party_command_denied' };
+  }
+  if (moduleId === 'commerce.customer-context') {
+    return { ...denied, reasonCode: 'customer_context_denied' };
+  }
+  if (moduleId === 'commerce.tax') {
+    return { ...denied, reasonCode: 'action_permission_denied' };
+  }
+  return denied;
+};
+
 const recordExecutionFailure = Effect.fn('SymmyJobWorker.recordExecutionFailure')(function* recordFailure(
   attempt: EffectAttempt,
   error: SymmyJobWorkerError,
@@ -661,7 +680,7 @@ const recordExecutionFailure = Effect.fn('SymmyJobWorker.recordExecutionFailure'
   }
   // The owner was never called and refused the call for authority: the step ends denied, its dependents unsupported.
   if (unsent && error.code === 'symmy_job_worker_refused') {
-    return { effectId: effect.ref.effectId, owner: effect.ref.operation.moduleId, status: 'denied' };
+    return deniedEffect(effect);
   }
   // The delivery's last attempt: a step ends unavailable (settled by the caller) instead of waiting for a retry that
   // will not come, whether it was never sent or sent without an answer the owner confirmed.
@@ -1278,7 +1297,7 @@ const storeAnswers = (
 };
 
 const deniedMember = ({ attempt: { effect } }: CallMember): AnsweredEffect => ({
-  outcome: { effectId: effect.ref.effectId, owner: effect.ref.operation.moduleId, status: 'denied' },
+  outcome: deniedEffect(effect),
   settled: false,
 });
 /** The owner refused the call itself and wrote nothing, which denies each of its effects as it denies a single call. */
