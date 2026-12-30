@@ -43,6 +43,11 @@ export interface OutboxWorkerDescriptor<
 > {
   /** Owner-local background work is not a user capability and cannot declare catalog access. */
   readonly accessDeclaration?: never;
+  /**
+   * For a worker that changes data its owner's pages show: each completed delivery tells open pages that the owner's
+   * data changed (`liveChangeNotification`). Leave it out of a search projection, which changes no shown owner data.
+   */
+  readonly announcesLiveChange?: true;
   readonly consumerModuleKey: Consumer;
   readonly entrypoint:
     | SystemModuleEntrypoint<'worker', 'background', Consumer, OwnerLocalBackgroundAuthorization>

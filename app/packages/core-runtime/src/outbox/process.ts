@@ -31,6 +31,7 @@ import type { InstalledModuleCatalog } from '../modules/catalog.ts';
 import { OutboxSubscriptionAuthoritySchema } from '../modules/manifest.ts';
 import { CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS } from './core-system-subscriptions.ts';
 import { isCoreSystemOutboxSubscription } from './definition.ts';
+import { OutboxDueBoard, outboxDueBoardLayer } from './due-board.ts';
 import { OutboxWorkerDescriptorError } from './errors.ts';
 import { ActiveApplicationCompositionUnavailableError } from '../modules/active-application-composition-errors.ts';
 
@@ -232,12 +233,20 @@ export const defineOutboxWorkerEntry = <Registration extends AnyOutboxWorkerRegi
       });
       return Effect.acquireUseRelease(
         Effect.sync(() => ManagedRuntime.make(input.layer)),
-        // The owner runtime's context replaces the host's, so the host's admission report crosses explicitly.
+        // The owner runtime's context replaces the host's, so what the host shares with its loops crosses explicitly.
         (runtime) =>
-          Effect.all([runtime.contextEffect, Effect.service(OutboxWorkerAdmissionReport)], { concurrency: 1 }).pipe(
-            Effect.flatMap(([context, report]) =>
+          Effect.all(
+            [runtime.contextEffect, Effect.service(OutboxWorkerAdmissionReport), Effect.service(OutboxDueBoard)],
+            { concurrency: 1 },
+          ).pipe(
+            Effect.flatMap(([context, report, board]) =>
               (startup ?? Effect.void).pipe(
-                Effect.andThen(Effect.provideContext(loop, Context.add(context, OutboxWorkerAdmissionReport, report))),
+                Effect.andThen(
+                  Effect.provideContext(
+                    loop,
+                    context.pipe(Context.add(OutboxWorkerAdmissionReport, report), Context.add(OutboxDueBoard, board)),
+                  ),
+                ),
               ),
             ),
           ),
@@ -397,6 +406,9 @@ export const runOutboxWorkerHost = <
         { concurrency: 1, discard: true },
       );
 
+      const board = yield* Layer.build(
+        outboxDueBoardLayer(Math.min(...configs.map(({ pollIntervalMs }) => pollIntervalMs))),
+      );
       const runLoops = Effect.forEach(
         loops,
         ({ admission, config, entry, health }) =>
@@ -413,7 +425,7 @@ export const runOutboxWorkerHost = <
             ),
         // Every hosted loop polls forever, so the host needs exactly one fiber per loop.
         { concurrency: loops.length, discard: true },
-      );
+      ).pipe(Effect.provideContext(board));
       const signal = yield* waitForShutdownSignal.pipe(
         Effect.raceFirst(runLoops.pipe(Effect.as<ShutdownSignal>('SIGTERM'))),
         Effect.raceFirst(input.watch ?? Effect.never),

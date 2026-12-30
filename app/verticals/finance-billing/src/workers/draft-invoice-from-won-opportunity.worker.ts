@@ -344,6 +344,7 @@ export const handleDraftInvoiceFromWonOpportunity = Effect.fn('DraftInvoiceFromW
 
 export const draftInvoiceFromWonOpportunityWorker = defineOutboxWorker(
   {
+    announcesLiveChange: true,
     consumerModuleKey: moduleKey,
     entrypoint: defineTenantModuleEntrypoint({
       access: 'background',

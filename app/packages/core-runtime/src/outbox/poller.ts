@@ -148,31 +148,38 @@ const hasActivity = (result: OutboxCycleResult): boolean =>
 const foundWork = (result: OutboxCycleResult): boolean =>
   hasActivity(result) && !(result.failed > 0 && result.succeeded === 0);
 
-/** Idle polling settles at this multiple of the configured interval (2 s at the 1 s default). */
+/** Idle polling settles at no more than this multiple of the configured interval (2 s at the 1 s default). */
 const IDLE_BACKOFF_FACTOR = 2;
-const MAX_IDLE_STREAK = 32;
+/** The streak at which idle polling has settled; a longer one paces the same. */
+const SETTLED_IDLE_STREAK = 2;
 
 /**
- * The wait before the next poll. A poll that found work is followed at once, so a burst drains without pauses. Each
- * consecutive poll that found nothing (or failed) doubles the wait, from the configured interval up to
- * {@link IDLE_BACKOFF_FACTOR} times it. This is idle pacing only: the retry delay of a failed delivery is its
- * `available_at`, written by the repository, and is not affected.
+ * The wait before the next poll. A poll that found work is followed at once, so a burst drains without pauses. The
+ * first poll that found nothing (or failed) waits the configured interval. Every further one waits for the boundary
+ * {@link IDLE_BACKOFF_FACTOR} intervals after the start of the current interval of the clock: more than one interval,
+ * at most {@link IDLE_BACKOFF_FACTOR}. Idle loops of one host so poll at the same instants and share one answer (see
+ * `OutboxDueBoard`). This is idle pacing only: the retry delay of a failed delivery is its `available_at`, written by
+ * the repository, and is not affected.
  */
-const nextPollDelayMs = (idleStreak: number, pollIntervalMs: number): number =>
-  idleStreak <= 0
-    ? 0
-    : Math.min(pollIntervalMs * IDLE_BACKOFF_FACTOR, pollIntervalMs * 2 ** (Math.min(idleStreak, MAX_IDLE_STREAK) - 1));
+const nextPollDelayMs = (idleStreak: number, pollIntervalMs: number, now: number): number => {
+  if (idleStreak <= 0) {
+    return 0;
+  }
+  return idleStreak < SETTLED_IDLE_STREAK
+    ? pollIntervalMs
+    : pollIntervalMs * IDLE_BACKOFF_FACTOR - (now % pollIntervalMs);
+};
 
 /** The idle pacing as a Schedule over each poll's answer to "did this poll find work". */
 const idleBackoffSchedule = (pollIntervalMs: number): Schedule.Schedule<number, boolean> =>
   Schedule.fromStep(
     Effect.sync(() => {
       let idleStreak = 0;
-      return (_now: number, found: boolean) => {
-        idleStreak = found ? 0 : Math.min(idleStreak + 1, MAX_IDLE_STREAK);
+      return (now: number, found: boolean) => {
+        idleStreak = found ? 0 : Math.min(idleStreak + 1, SETTLED_IDLE_STREAK);
         const step: [number, Duration.Duration] = [
           idleStreak,
-          Duration.millis(nextPollDelayMs(idleStreak, pollIntervalMs)),
+          Duration.millis(nextPollDelayMs(idleStreak, pollIntervalMs, now)),
         ];
         return Effect.succeed(step);
       };

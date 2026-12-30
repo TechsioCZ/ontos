@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { Effect, Option } from 'effect';
 
 import type { CoreTransaction } from '../db/types.ts';
@@ -63,3 +64,13 @@ export const notifyLiveChange = (transaction: CoreTransaction, change: LiveChang
     ? Effect.void
     : transaction.execute(sql`select pg_notify(${LIVE_CHANGE_CHANNEL}, ${payload.value})`).pipe(Effect.asVoid);
 };
+
+/**
+ * The select-list item that queues the notification with the statement it is part of, on that statement's own
+ * transaction: it is delivered only if the transaction commits. A change that names no valid scope queues nothing.
+ */
+export const liveChangeNotification = (change: LiveChange): SQL =>
+  Option.match(encodeLiveChange(change), {
+    onNone: () => sql`null`,
+    onSome: (payload) => sql`pg_notify(${LIVE_CHANGE_CHANNEL}, ${payload})`,
+  });

@@ -23,10 +23,13 @@ import {
   lockApplicationCompositionAuthority,
 } from '../modules/application-composition-authority.ts';
 import type { AnyOutboxWorkerRegistration, OutboxWorkerRetryPolicy } from './definition.ts';
+import { OutboxDueBoard } from './due-board.ts';
+import type { WatchedOutboxWorker } from './due-board.ts';
 import { OutboxWake } from './wake.ts';
 import type { OutboxWakeService } from './wake.ts';
 import { isCoreSystemOutboxSubscription, retryBackoffMs } from './definition.ts';
 import { PersistenceFailure } from '../database/persistence-failure.ts';
+import { liveChangeNotification } from '../live/change-notification.ts';
 import { OutboxClaimLostError, sanitizeOutboxErrorMessage } from './errors.ts';
 
 const withOptionalProperty = <Base extends object, Key extends PropertyKey, Value, Trailing extends object>(
@@ -42,6 +45,8 @@ interface OutboxMatchResult {
 }
 export interface OutboxClaim {
   readonly actorPrincipalId?: string;
+  /** The worker's own declaration; see `OutboxWorkerDescriptor.announcesLiveChange`. */
+  readonly announcesLiveChange?: true | undefined;
   readonly attemptId: string;
   readonly attemptNumber: number;
   readonly claimId: string;
@@ -166,18 +171,14 @@ const expiredLease = (now: Date) =>
  * delivery held back by an inactive provider is not work: it neither makes every poll take the fence nor is claimed.
  */
 const intrinsicProvidersActive = (
-  registrations: readonly AnyOutboxWorkerRegistration[],
+  { descriptor }: AnyOutboxWorkerRegistration,
   intrinsic: ReadonlyMap<string, readonly string[]>,
 ) =>
-  or(
-    ...registrations.map((registration) =>
-      and(
-        eq(outboxDeliveries.workerKey, registration.descriptor.workerKey),
-        ...(intrinsic.get(registration.descriptor.consumerModuleKey) ?? []).map(
-          (provider) =>
-            sql`exists (select 1 from ${tenantModuleStates} where ${tenantModuleStates.tenantId} = ${outboxMessages.tenantId} and ${tenantModuleStates.moduleKey} = ${provider} and ${tenantModuleStates.state} = 'active')`,
-        ),
-      ),
+  and(
+    eq(outboxDeliveries.workerKey, descriptor.workerKey),
+    ...(intrinsic.get(descriptor.consumerModuleKey) ?? []).map(
+      (provider) =>
+        sql`exists (select 1 from ${tenantModuleStates} where ${tenantModuleStates.tenantId} = ${outboxMessages.tenantId} and ${tenantModuleStates.moduleKey} = ${provider} and ${tenantModuleStates.state} = 'active')`,
     ),
   );
 
@@ -186,6 +187,69 @@ const probeFailure = <Value, Failure, Requirements>(effect: Effect.Effect<Value,
     Effect.catchDefect((defect) => (isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect))),
     Effect.mapError(outboxPersistenceFailure),
   );
+
+/** What "a delivery one of these workers could claim now" means, for every statement that asks it. */
+const claimableNow = (
+  claimable: SQL | undefined,
+  workerKeys: readonly string[],
+  coreSystemConsumers: readonly OutboxConsumerKey[],
+  now: Date,
+) => {
+  // A scalar subquery, not a join: PostgreSQL would reorder a join and, on statistics older than a burst, read and
+  // sort the whole queue to find its first row.
+  const eligible = sql`(select ${and(backgroundEligibleConsumer(coreSystemConsumers), claimable, activeMessageTenant)} from ${outboxMessages} where ${outboxMessages.outboxMessageId} = ${outboxDeliveries.outboxMessageId})`;
+  return {
+    expired: and(inArray(outboxDeliveries.workerKey, [...workerKeys]), expiredLease(now), eligible),
+    /** Of the one `worker` row this is laterally joined to. */
+    pending: and(
+      sql`${outboxDeliveries.workerKey} = worker.worker_key`,
+      pendingStatus,
+      lte(outboxDeliveries.availableAt, now),
+      consumerRunsForSomeTenant(coreSystemConsumers),
+      eligible,
+    ),
+    workers: sql`unnest(array[${sql.join(
+      workerKeys.map((key) => sql`${key}`),
+      sql`, `,
+    )}]::text[]) as worker(worker_key)`,
+  };
+};
+
+/**
+ * The workers of a whole host that have a delivery to claim, in one statement: each worker's pending work is one step
+ * into its own end of `core_outbox_deliveries_worker_due_idx`. It takes no fence and no lock; a worker named here still
+ * probes and claims for itself.
+ */
+const dueWorkerKeys = Effect.fnUntraced(
+  function* dueWorkerKeys(executor: CoreDbExecutor, workers: readonly WatchedOutboxWorker[], now: Date) {
+    const registrations = workers.map(({ registration }) => registration);
+    const question = claimableNow(
+      or(...workers.map(({ claimable }) => claimable)),
+      registrations.map(({ descriptor }) => descriptor.workerKey),
+      coreSystemConsumersOf(registrations),
+      now,
+    );
+    const pending = executor
+      .select({ instant: sql`${outboxDeliveries.availableAt}`.as('instant') })
+      .from(outboxDeliveries)
+      .where(question.pending)
+      .orderBy(asc(outboxDeliveries.availableAt))
+      .limit(1)
+      .as('pending');
+    const rows = yield* executor
+      .select({ workerKey: sql<string>`worker.worker_key`.as('worker_key') })
+      .from(question.workers)
+      .crossJoinLateral(pending)
+      .unionAll(
+        executor
+          .select({ workerKey: sql<string>`${outboxDeliveries.workerKey}`.as('worker_key') })
+          .from(outboxDeliveries)
+          .where(question.expired),
+      );
+    return new Set(rows.map(({ workerKey }) => workerKey));
+  },
+  (effect) => effect.pipe(probeFailure),
+);
 
 /**
  * The earliest instant at which any of these admitted workers has a delivery it could claim now. At one instant an
@@ -214,41 +278,25 @@ const nextDueInstant = Effect.fnUntraced(
     now: Date,
     mode: 'probe' | 'reserve',
   ) {
-    // A scalar subquery, not a join: PostgreSQL would reorder a join and, on statistics older than a burst, read and
-    // sort the whole queue to find its first row.
-    const eligible = sql`(select ${and(backgroundEligibleConsumer(coreSystemConsumers), claimable, activeMessageTenant)} from ${outboxMessages} where ${outboxMessages.outboxMessageId} = ${outboxDeliveries.outboxMessageId})`;
+    const question = claimableNow(claimable, workerKeys, coreSystemConsumers, now);
     const earliest = (due: SQL | undefined) => {
       const first = executor
         .select({ instant: sql`${outboxDeliveries.availableAt}`.as('instant') })
         .from(outboxDeliveries)
-        .where(and(due, eligible))
+        .where(due)
         .orderBy(asc(outboxDeliveries.availableAt))
         .limit(1);
       return mode === 'reserve' ? first.for('update', { skipLocked: true }) : first;
     };
-    const expired = earliest(and(inArray(outboxDeliveries.workerKey, [...workerKeys]), expiredLease(now))).as(
-      'expired',
-    );
-    const pending = earliest(
-      and(
-        sql`${outboxDeliveries.workerKey} = worker.worker_key`,
-        pendingStatus,
-        lte(outboxDeliveries.availableAt, now),
-        consumerRunsForSomeTenant(coreSystemConsumers),
-      ),
-    ).as('pending');
+    const expired = earliest(question.expired).as('expired');
+    const pending = earliest(question.pending).as('pending');
     const instants = executor
       .select({ expired: sql<boolean>`true`.as('expired'), instant: expired.instant })
       .from(expired)
       .unionAll(
         executor
           .select({ expired: sql<boolean>`false`.as('expired'), instant: pending.instant })
-          .from(
-            sql`unnest(array[${sql.join(
-              workerKeys.map((key) => sql`${key}`),
-              sql`, `,
-            )}]::text[]) as worker(worker_key)`,
-          )
+          .from(question.workers)
           .crossJoinLateral(pending),
       )
       .as('due');
@@ -358,7 +406,18 @@ export const makeOutboxRepository = (
               }),
           ),
         );
-        const claimable = intrinsicProvidersActive(registrations, admission.intrinsic);
+        const watched = registrations.map((registration) => ({
+          claimable: intrinsicProvidersActive(registration, admission.intrinsic),
+          registration,
+        }));
+        const board = yield* OutboxDueBoard;
+        if (
+          Option.isSome(board) &&
+          !(yield* board.value.anyDue(watched, (workers, at) => dueWorkerKeys(executor, workers, at)))
+        ) {
+          return Option.none<OutboxClaim>();
+        }
+        const claimable = or(...watched.map((worker) => worker.claimable));
         const nextInstant = (reader: CoreDbExecutor, mode: 'probe' | 'reserve') =>
           nextDueInstant(reader, claimable, [...byWorkerKey.keys()], coreSystemConsumers, now, mode);
         const due = yield* nextInstant(executor, 'probe');
@@ -488,6 +547,7 @@ export const makeOutboxRepository = (
               return Option.some(
                 attestNativeOutboxClaim(
                   Object.freeze({
+                    announcesLiveChange: registration.descriptor.announcesLiveChange,
                     attemptId: attempt.attemptId,
                     attemptNumber: claimed.attemptsCount,
                     claimId,
@@ -559,7 +619,18 @@ export const makeOutboxRepository = (
                   eq(outboxDeliveries.claimedBy, claim.claimId),
                 ),
               )
-              .returning({ deliveryId: outboxDeliveries.outboxDeliveryId });
+              .returning({
+                deliveryId: outboxDeliveries.outboxDeliveryId,
+                // Tenant-wide: one delivery may have written in several companies.
+                notified:
+                  claim.announcesLiveChange === true
+                    ? liveChangeNotification({
+                        legalEntityId: null,
+                        moduleKeys: [claim.consumerModuleKey],
+                        tenantId: claim.tenantId,
+                      })
+                    : sql`null`,
+              });
             if (completed.length !== 1) {
               return yield* claimLost();
             }
