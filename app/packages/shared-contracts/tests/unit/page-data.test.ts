@@ -9,6 +9,7 @@ import {
   pageDataScopeKey,
   pageDataTenantScopeKey,
   pageDataWorkEvent,
+  setLiveStreamOpen,
 } from '@app/shared-contracts/page-data';
 import type { ModuleChangeDetail, PageData, PageDataWork } from '@app/shared-contracts/page-data';
 import { Deferred, Effect, Exit, Fiber, ManagedRuntime, Result } from 'effect';
@@ -495,6 +496,129 @@ it.live('a shown strict scoped store reloads once 20 s old, also when its view s
     expect(loads).toBe(3);
     expect(store.snapshot('shown')).toMatchObject({ state: 'ready', value: 'shown#3' });
     expect(store.snapshot('hidden')).toMatchObject({ state: 'pending' });
+  }),
+);
+
+const showDocument = (state: DocumentVisibilityState) =>
+  Effect.sync(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+
+it.live('a hidden tab reloads nothing however long it stays open, and what it shows once when it is shown again', () =>
+  Effect.gen(function* hiddenTab() {
+    const clock = yield* pageRuntime;
+    let loads = 0;
+    const store = definePageData({
+      cancelWhenUnused: true,
+      changesFrom: ['party-registry'],
+      key: (id: string) => id,
+      load: (id: string) =>
+        Effect.sync(() => {
+          loads += 1;
+          return `${id}#${loads}`;
+        }),
+      retainStale: false,
+      runtime: clock,
+    });
+    yield* observeStore(
+      store,
+      () => {
+        store.snapshot('shown');
+      },
+      'shown',
+    );
+    yield* store.preload('shown');
+    yield* Effect.acquireRelease(showDocument('hidden'), () => showDocument('visible'));
+    yield* advance(clock, '1 hour');
+    expect(loads).toBe(1);
+    yield* showDocument('visible');
+    yield* advance(clock, '1 second');
+    expect(loads).toBe(2);
+    expect(store.snapshot('shown')).toMatchObject({ state: 'ready', value: 'shown#2' });
+    yield* advance(clock, '20 seconds');
+    expect(loads).toBe(3);
+  }),
+);
+
+const liveStream = Effect.acquireRelease(
+  Effect.sync(() => {
+    setLiveStreamOpen(true);
+  }),
+  () =>
+    Effect.sync(() => {
+      setLiveStreamOpen(false);
+    }),
+);
+
+const makeShownStore = Effect.fnUntraced(function* makeShownStore(clock: PageRuntime, changesFrom: readonly string[]) {
+  let loads = 0;
+  const store = definePageData({
+    changesFrom,
+    key: (id: string) => id,
+    load: (id: string) =>
+      Effect.sync(() => {
+        loads += 1;
+        return `${id}#${loads}`;
+      }),
+    retainStale: false,
+    runtime: clock,
+  });
+  const unsubscribe = store.subscribe(() => {
+    store.snapshot('shown');
+  }, 'shown');
+  yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+  yield* store.preload('shown');
+  return { loads: () => loads, store, unsubscribe };
+});
+
+it.live('while the live channel is open, a shown value reloads on a change and never on a timer', () =>
+  Effect.gen(function* openChannel() {
+    const clock = yield* pageRuntime;
+    yield* liveStream;
+    const { loads, store, unsubscribe } = yield* makeShownStore(clock, ['party-registry', 'tagging']);
+    yield* advance(clock, '1 hour');
+    expect(loads()).toBe(1);
+    expect(store.snapshot('shown')).toMatchObject({ state: 'ready', value: 'shown#1' });
+    dispatchChange(['tagging']);
+    expect(loads()).toBe(2);
+    yield* advance(clock, '1 hour');
+    expect(loads()).toBe(2);
+    // Without the channel nothing reports a change: the timed reload is back within 20 s.
+    setLiveStreamOpen(false);
+    yield* advance(clock, '20 seconds');
+    expect(loads()).toBe(3);
+    setLiveStreamOpen(true);
+    // A value no view shows any more expires as before.
+    unsubscribe();
+    yield* advance(clock, '20 seconds');
+    yield* store.read('shown');
+    expect(loads()).toBe(4);
+  }),
+);
+
+it.live(
+  'a value loaded before the live channel opened reloads once, as a change in between was reported to nobody',
+  () =>
+    Effect.gen(function* openedLater() {
+      const clock = yield* pageRuntime;
+      const { loads } = yield* makeShownStore(clock, ['party-registry']);
+      yield* Effect.sleep('5 millis');
+      yield* liveStream;
+      yield* advance(clock, '20 seconds');
+      expect(loads()).toBe(2);
+      yield* advance(clock, '1 hour');
+      expect(loads()).toBe(2);
+    }),
+);
+
+it.live('a shown value of an app that also writes without a live change keeps its timed reload', () =>
+  Effect.gen(function* silentWrites() {
+    const clock = yield* pageRuntime;
+    yield* liveStream;
+    const { loads } = yield* makeShownStore(clock, ['inventory', 'party-registry']);
+    yield* advance(clock, '20 seconds');
+    expect(loads()).toBe(2);
   }),
 );
 

@@ -151,6 +151,37 @@ export interface ModuleChangeDetail {
 /** A ready value this young is served without loading again. */
 const FRESH_FOR = '20 seconds';
 
+/**
+ * Apps whose shown data is also written without a live change: Symmy's job worker, Inventory's reservation and stock
+ * workers, Customer Context's portal accounts and invitation workers, a Market retirement settled after its Action,
+ * and the Shell's own accounts and agents. A view of their data keeps the timed reload. Actions always announce their
+ * change, and so does an Outbox Worker declared with `announcesLiveChange`.
+ */
+const APPS_WITH_SILENT_WRITES: ReadonlySet<string> = new Set([
+  'commerce-customer-context',
+  'commerce-market-catalog',
+  'inventory',
+  'shell',
+  'symmy-integration',
+]);
+
+/**
+ * Counts how often the live channel opened or closed: an odd number means open. On the document element, because every
+ * remote bundles its own copy of this module.
+ */
+const LIVE_STREAM_ATTRIBUTE = 'data-ontos-live-changes';
+const liveStreamTurn = (): number =>
+  Number(globalThis.document.documentElement.getAttribute(LIVE_STREAM_ATTRIBUTE) ?? '0');
+const isOpenTurn = (turn: number): boolean => turn % 2 === 1;
+
+/** The Shell states whether its live channel is open, so that stores may rely on it instead of a timed reload. */
+export const setLiveStreamOpen = (open: boolean): void => {
+  const turn = liveStreamTurn();
+  if (isOpenTurn(turn) !== open) {
+    globalThis.document.documentElement.setAttribute(LIVE_STREAM_ATTRIBUTE, String(turn + 1));
+  }
+};
+
 interface WriteInvalidator {
   /** Apps whose changes concern the store; undefined = every change. */
   readonly changesFrom: ReadonlySet<string> | undefined;
@@ -220,6 +251,25 @@ interface Entry<I, A, E> {
 
 const isBrowser = (): boolean => 'document' in globalThis;
 
+/** Completes at once in a visible document, otherwise when it is shown again. */
+const untilVisible = Effect.callback<undefined>((resume) => {
+  if (!isBrowser() || globalThis.document.visibilityState !== 'hidden') {
+    resume(Effect.undefined);
+    return Effect.void;
+  }
+  const { document } = globalThis;
+  const onVisibility = (): void => {
+    if (document.visibilityState !== 'hidden') {
+      document.removeEventListener('visibilitychange', onVisibility);
+      resume(Effect.undefined);
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibility);
+  return Effect.sync(() => {
+    document.removeEventListener('visibilitychange', onVisibility);
+  });
+});
+
 const supersede = <I, A, E>(entry: Entry<I, A, E>): Option.Option<Fiber.Fiber<unknown, unknown>> => {
   const previous = entry.inFlight;
   entry.generation += 1;
@@ -253,9 +303,11 @@ export const definePageData = <I, A, E, R>(options: {
    * Deployment app ids (`appId` of a vertical's package.json, the `<appId>` of `/module-api/<appId>/…`; `shell` for
    * Shell/Core data) whose data `load` shows: its own app plus every app it reads directly or whose data its own API
    * returns. A live change naming none of them leaves the store untouched. Omitted: every live change concerns the
-   * store. Writes (`moduleWriteEvent`, `invalidate`) and changes without an app list always concern it. A value a
-   * mounted view shows reloads once it is 20 s old, and 20 s after a failed or abandoned load, so a write that sends
-   * no live change is not missed.
+   * store. Writes (`moduleWriteEvent`, `invalidate`) and changes without an app list always concern it. While the
+   * live channel is open, a value a mounted view shows stays until such a change. It reloads once it is 20 s old when
+   * the channel is not open or opened only after that load began, or when one of the apps also writes without a live
+   * change (`APPS_WITH_SILENT_WRITES`), and always 20 s after a failed or abandoned load. A hidden tab waits with that
+   * reload until it is shown.
    */
   readonly changesFrom?: readonly string[];
   readonly key: (input: I) => string;
@@ -267,6 +319,8 @@ export const definePageData = <I, A, E, R>(options: {
   readonly runtime: ManagedRuntime.ManagedRuntime<R, never>;
 }): PageData<I, A, E> => {
   const changesFrom = options.changesFrom === undefined ? undefined : new Set(options.changesFrom);
+  const announcesEveryWrite =
+    changesFrom !== undefined && [...changesFrom].every((app) => !APPS_WITH_SILENT_WRITES.has(app));
   const entries = new Map<string, Entry<I, A, E>>();
   const listeners = new Set<() => void>();
   const mountedKeys = new Map<string, number>();
@@ -328,18 +382,19 @@ export const definePageData = <I, A, E, R>(options: {
     }
   };
 
-  const expireLater = (entry: Entry<I, A, E>, generation: number, onExpired: () => void): Effect.Effect<void> =>
-    Effect.forkDetach(
-      Effect.sleep(FRESH_FOR).pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            if (entry.generation === generation) {
-              onExpired();
-            }
-          }),
+  /** `onExpired` answers whether the value is still current, and is then asked again after the same time. */
+  const expire = (entry: Entry<I, A, E>, generation: number, onExpired: () => boolean): Effect.Effect<void> =>
+    Effect.sleep(FRESH_FOR).pipe(
+      // Nobody sees a hidden tab: what it shows reloads once, when it is shown again.
+      Effect.andThen(untilVisible),
+      Effect.andThen(
+        Effect.suspend(() =>
+          entry.generation === generation && onExpired() ? expire(entry, generation, onExpired) : Effect.void,
         ),
       ),
-    ).pipe(Effect.asVoid);
+    );
+  const expireLater = (entry: Entry<I, A, E>, generation: number, onExpired: () => boolean): Effect.Effect<void> =>
+    Effect.forkDetach(expire(entry, generation, onExpired)).pipe(Effect.asVoid);
 
   /** Whether a mounted reader shows `key` now: re-reading snapshots changes nothing, so no view re-renders. */
   const shownNow = (key: string): boolean => {
@@ -356,11 +411,12 @@ export const definePageData = <I, A, E, R>(options: {
   };
 
   const startLoad = (entry: Entry<I, A, E>): Fiber.Fiber<void> => {
-    const onExpired = (): void => {
+    const startedIn = liveStreamTurn();
+    const onExpired = (): boolean => {
       const key = options.key(entry.input);
       if (entries.get(key) !== entry) {
         entry.stale = true;
-        return;
+        return false;
       }
       // A store that ignores unrelated live changes no longer hears every commit, so a change that never sends one
       // (an Outbox Worker's write) is picked up by expiry, also where a view subscribes without an input.
@@ -368,10 +424,15 @@ export const definePageData = <I, A, E, R>(options: {
       const shown =
         (options.retainStale === false && mountedKeys.has(key)) ||
         (changesFrom !== undefined && (mountedKeys.has(key) || (options.cancelWhenUnused !== true && shownNow(key))));
+      // Every change since this load began arrives on the channel: nothing to ask.
+      if (shown && announcesEveryWrite && !entry.stale && isOpenTurn(startedIn) && liveStreamTurn() === startedIn) {
+        return true;
+      }
       entry.stale = true;
       if (shown) {
         startLoad(entry);
       }
+      return false;
     };
     const obsolete = supersede(entry);
     const { changed, generation } = entry;

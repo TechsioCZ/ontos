@@ -9,7 +9,9 @@ import type { LiveScope } from './live-scope.ts';
 /**
  * One server-push channel per browser document (Server-Sent Events), fed by committed changes.
  *
- * Core publishes an invalidation key with `pg_notify` inside every committing Action and Outbox delivery transaction.
+ * Core publishes an invalidation key with `pg_notify` inside every committing Action transaction and every completed
+ * delivery of an Outbox Worker declared with `announcesLiveChange`. Any other write publishes none
+ * (`APPS_WITH_SILENT_WRITES` in shared-contracts `page-data.ts` lists the apps that have such writes).
  * The hub runs ONE change tail for the whole Shell process — acquired with the first connection, released a minute
  * after the last one closes — and fans each change out to the connections whose tenant, legal entity and allowed
  * module APIs it concerns. A connection only ever receives app ids to revalidate, never data.

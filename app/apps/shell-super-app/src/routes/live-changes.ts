@@ -1,4 +1,4 @@
-import { moduleChangeEvent } from '@app/shared-contracts/page-data';
+import { moduleChangeEvent, setLiveStreamOpen } from '@app/shared-contracts/page-data';
 import { Clock, Context, Effect, Fiber, Match, Queue } from 'effect';
 import { useEffect } from 'react';
 
@@ -15,8 +15,9 @@ import { staffRoutePreloads } from './route-preload-scheduler.ts';
  * reloads on navigation. Batches are coalesced (300 ms) and at most one revalidation per second runs. A hidden tab
  * closes its stream after a minute and revalidates once when it is shown again, as does a stream the server refused.
  * A stream cut by a proxy or a deploy is resumed by the browser itself with `Last-Event-ID`; the server then replays
- * what it missed or sends `reset`, so a reconnect alone reloads nothing. While the stream is open, focusing the tab
- * needs no reload: the server has reported every change. Nothing polls.
+ * what it missed or sends `reset`, so a reconnect asks for no revalidation. While the stream is open, focusing the tab
+ * needs no reload: the server has reported every change, and page-data stores drop their timed reload for apps that
+ * announce every write. What they loaded before the stream opened they reload once. Nothing polls.
  */
 
 export const LIVE_CHANGES_URL = '/shell-super-app-api/live-changes';
@@ -41,6 +42,8 @@ export interface LiveSource {
 export interface LiveChannelService {
   readonly open: () => LiveSource;
   readonly revalidate: (apps: LiveRevalidation) => Effect.Effect<void>;
+  /** Tells the page-data stores whether changes are being reported; without it they reload on their own timer. */
+  readonly streaming: (open: boolean) => Effect.Effect<void>;
 }
 
 const browserLiveChannel: LiveChannelService = {
@@ -55,6 +58,10 @@ const browserLiveChannel: LiveChannelService = {
         ),
       ),
     ),
+  streaming: (open) =>
+    Effect.sync(() => {
+      setLiveStreamOpen(open);
+    }),
 };
 
 /** The channel's collaborators: the document's `EventSource` and page-data revalidation by default; tests replace it. */
@@ -69,6 +76,7 @@ export type LiveSignal =
   | { readonly kind: 'flush' }
   | { readonly kind: 'hidden' }
   | { readonly kind: 'hidden-timeout' }
+  | { readonly kind: 'interrupted'; readonly source: LiveSource }
   | { readonly kind: 'online' }
   | { readonly kind: 'open'; readonly source: LiveSource }
   | { readonly kind: 'reconnect' }
@@ -101,9 +109,7 @@ const listen = (source: LiveSource, signals: Queue.Queue<LiveSignal>) => {
   });
   source.addEventListener('error', () => {
     // CONNECTING: the browser resumes by itself after the server's `retry`, and the server covers the gap.
-    if (source.readyState === CLOSED) {
-      signal(signals, { kind: 'closed', source });
-    }
+    signal(signals, { kind: source.readyState === CLOSED ? 'closed' : 'interrupted', source });
   });
 };
 
@@ -154,9 +160,10 @@ export const runLiveChanges = Effect.fn('LiveChanges.run')(function* runLiveChan
     state.source = source;
     listen(source, signals);
   });
-  const close = Effect.sync(() => {
+  const close = Effect.suspend(() => {
     state.source?.close();
     state.source = null;
+    return channel.streaming(false);
   });
   const queue = Effect.fn('LiveChanges.queue')(function* queueRevalidation(apps: LiveRevalidation) {
     state.pending = mergeApps(state.pending, apps);
@@ -181,12 +188,14 @@ export const runLiveChanges = Effect.fn('LiveChanges.run')(function* runLiveChan
       return Effect.void;
     }
     state.refusals = 0;
+    const streaming = channel.streaming(true);
     if (!state.missed) {
-      return Effect.void;
+      return streaming;
     }
     state.missed = false;
-    return queue('all');
+    return streaming.pipe(Effect.andThen(queue('all')));
   };
+  const onInterrupted = (source: LiveSource) => (source === state.source ? channel.streaming(false) : Effect.void);
   const onRefused = (source: LiveSource) => {
     if (source !== state.source) {
       return Effect.void;
@@ -242,6 +251,7 @@ export const runLiveChanges = Effect.fn('LiveChanges.run')(function* runLiveChan
         flush: () => flush,
         hidden: () => onHidden,
         'hidden-timeout': () => onHiddenTimeout,
+        interrupted: ({ source }) => onInterrupted(source),
         online: () => onOnline,
         open: ({ source }) => onOpen(source),
         reconnect: () => onReconnect,

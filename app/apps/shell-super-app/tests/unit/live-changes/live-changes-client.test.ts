@@ -36,6 +36,7 @@ const names = (apps: LiveRevalidation) => (apps === 'all' ? apps : [...apps].toS
 const startChannel = Effect.gen(function* startChannel() {
   const sources: FakeSource[] = [];
   const revalidations: LiveRevalidation[] = [];
+  const streaming: boolean[] = [];
   const signals = yield* Queue.unbounded<LiveSignal>();
   const loop = yield* runLiveChanges(signals).pipe(
     Effect.provideService(LiveChannel, {
@@ -48,12 +49,16 @@ const startChannel = Effect.gen(function* startChannel() {
         Effect.sync(() => {
           revalidations.push(apps);
         }),
+      streaming: (open) =>
+        Effect.sync(() => {
+          streaming.push(open);
+        }),
     }),
     Effect.forkChild,
   );
   yield* TestClock.adjust('1 millis');
   const source = (index: number) => sources.at(index) ?? new FakeSource();
-  return { loop, revalidations, signals, source, sources };
+  return { loop, revalidations, signals, source, sources, streaming };
 });
 
 it.effect('coalesces pushed changes into one revalidation of the named apps, at most once per second', () =>
@@ -106,6 +111,25 @@ it.effect('closes the stream of a hidden tab and revalidates once when it is sho
     yield* advance(300);
     expect(revalidations).toEqual(['all']);
     yield* Fiber.interrupt(loop);
+  }),
+);
+
+it.effect('states that changes are reported only while the stream is open', () =>
+  Effect.gen(function* streamState() {
+    const { loop, source, streaming } = yield* startChannel;
+    expect(streaming).toEqual([]);
+    source(0).emit('open');
+    yield* advance(1);
+    expect(streaming.at(-1)).toBe(true);
+    // Cut, but resumed by the browser itself: nothing reports a change in between.
+    source(0).emit('error');
+    yield* advance(1);
+    expect(streaming.at(-1)).toBe(false);
+    source(0).emit('open');
+    yield* advance(1);
+    expect(streaming.at(-1)).toBe(true);
+    yield* Fiber.interrupt(loop);
+    expect(streaming.at(-1)).toBe(false);
   }),
 );
 
