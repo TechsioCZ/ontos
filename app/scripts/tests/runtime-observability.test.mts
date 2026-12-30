@@ -2,10 +2,11 @@ import { channel, tracingChannel } from 'node:diagnostics_channel';
 import { format } from 'node:util';
 
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
-import { Console, Effect, Logger, Schema, Scope } from 'effect';
+import { Console, Effect, FileSystem, Logger, Option, PlatformError, Schema, Scope } from 'effect';
 import { TestConsole } from 'effect/testing';
 import { expect, it, rstest } from 'effect-rstest';
 
+import { hostPressure } from '../zerops/host-pressure.mts';
 import { runtimeObservabilityCapabilities, startProcessObservability } from '../zerops/process-observability.mts';
 import { createRuntimeSummary, isRuntimeStall, isSlowRuntimeJob } from '../zerops/runtime-observability-model.mts';
 
@@ -38,6 +39,41 @@ it('does not report Bun performance stubs or missing GC events as real measureme
     gc: false,
     heapLimit: true,
   });
+});
+
+it.effect('reads what the machine was short of and leaves out what the kernel does not show', () => {
+  const files = new Map([
+    ['/proc/meminfo', 'MemTotal:       8000000 kB\nMemAvailable:    512000 kB\n'],
+    [
+      '/proc/pressure/cpu',
+      'some avg10=1.00 avg60=0.50 avg300=0.10 total=700\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=9\n',
+    ],
+    [
+      '/proc/pressure/io',
+      'some avg10=0.00 avg60=0.00 avg300=0.00 total=80\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=60\n',
+    ],
+    ['/proc/stat', 'cpu  10 20 30 40 50 60 70 88 0 0\ncpu0 1 2 3 4 5 6 7 8 0 0\n'],
+    ['/proc/vmstat', 'pgfault 1000\npgmajfault 12\npswpin 3\n'],
+  ]);
+  const kernel = FileSystem.makeNoop({
+    readFileString: (file) =>
+      Option.match(Option.fromUndefinedOr(files.get(file)), {
+        onNone: () =>
+          Effect.fail(PlatformError.systemError({ _tag: 'NotFound', method: 'readFileString', module: 'FileSystem' })),
+        onSome: Effect.succeed,
+      }),
+  });
+  return Effect.gen(function* pressure() {
+    expect(yield* hostPressure()).toEqual({
+      cpuStolenTicks: 88,
+      cpuWaitedUs: 700,
+      diskAllWaitedUs: 60,
+      diskWaitedUs: 80,
+      majorPageFaults: 12,
+      memoryAvailableKb: 512_000,
+      swappedInPages: 3,
+    });
+  }).pipe(Effect.provideService(FileSystem.FileSystem, kernel));
 });
 
 it('uses strict stall and job thresholds and ignores invalid measurements', () => {
