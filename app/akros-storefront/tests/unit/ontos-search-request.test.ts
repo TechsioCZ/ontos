@@ -1,5 +1,5 @@
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
-import { Layer, ManagedRuntime, Schema } from "effect";
+import { Layer, ManagedRuntime } from "effect";
 import { createOperation, INGRESS_BYTES } from "@ontos/storefront-runtime";
 import { jsonBody, jsonValue } from "@/ontos/http";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
@@ -7,15 +7,11 @@ import { POST } from "@/app/api/ontos/search/route";
 import { clearSharedReads } from "@/ontos/shared-read";
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
+import { suggestionRow } from "../support/suggestion-fixture";
 import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
 
 const searchPath = "/api/ontos/search";
-const catalogQuery = Schema.Struct({
-  view: Schema.Struct({
-    storefront: Schema.Boolean,
-    storefrontCatalog: Schema.Record(Schema.String, Schema.Unknown),
-  }),
-});
+const limit = "x".repeat(200);
 let network: Awaited<ReturnType<typeof serveHttp>>;
 
 const ask = (body: string) =>
@@ -35,17 +31,16 @@ const owners = ownerDouble((owner) => {
   return Response.json(
     owner.owner === "commerce-market-catalog"
       ? activeMarketCatalog
-      : { categories: [], market: catalogMarket, page: 1, pageSize: 6, products: [], total: 0 },
+      : {
+          categories: [],
+          market: catalogMarket,
+          products: [],
+          revision: 1,
+          suggestions: [suggestionRow({ id: "long", name: limit, sku: "L" })],
+          total: 1,
+        },
   );
 });
-
-const productQueries = async () => {
-  const requests = await ownerRequests();
-  return requests
-    .filter(({ owner }) => owner === "merchandise")
-    .map(({ query }) => Schema.decodeUnknownSync(catalogQuery)(query).view.storefrontCatalog)
-    .filter((query) => query.mode !== "categories");
-};
 
 beforeEach(async () => {
   clearSharedReads();
@@ -166,34 +161,17 @@ describe("public storefront search query ingress", () => {
     },
   );
 
-  const limit = "x".repeat(200);
   it.each([
-    ["šš", "šš"],
-    ["Český šroub", "Český šroub"],
-    [limit, limit],
-    [`${limit}yyy`, limit],
-  ] as const)(
-    "trims and caps the query at 200 characters without stripping accents: %s",
-    async (input, query) => {
-      const response = await ask(JSON.stringify({ q: `  ${input}  ` }));
-      expect(response.status).toBe(200);
-      expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(await response.json()).toEqual(empty);
-      await network.idle();
-      // One real card read, with no full-variant hydration for the empty result.
-      expect(await productQueries()).toEqual([
-        {
-          fields: "card",
-          includeCategories: false,
-          marketId: catalogMarket.marketId,
-          page: 1,
-          pageSize: 6,
-          q: query,
-          storefrontAppId: "akros-storefront",
-        },
-      ]);
-    },
-  );
+    ["šš", 0],
+    [limit, 1],
+    [`${limit}yyy`, 1],
+    [`${limit.slice(1)}y`, 0],
+  ] as const)("trims and caps the query at 200 characters: %s", async (input, total) => {
+    const response = await ask(JSON.stringify({ q: `  ${input}  ` }));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toMatchObject({ total });
+  });
 
   it.each(
     [

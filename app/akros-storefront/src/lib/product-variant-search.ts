@@ -15,6 +15,10 @@ const technicalText = (value: string) =>
     .replaceAll(/(?<digit>\d)\s*[x×]\s*(?=\d)/gu, "$<digit>x")
     .replaceAll(/\b(?<standard>din|iso|csn)\s+(?=\d)/gu, "$<standard>");
 
+/** The words of a query folded as the owner folds its stored search texts (`storefrontSearchWords` in merchandise). */
+export const catalogSearchWords = (query: string) =>
+  technicalText(query).split(/\s+/u).filter(Boolean);
+
 export const matchesProductVariantSearch = (
   variant: Pick<CatalogProductVariant, "sku" | "label" | "parameters" | "description">,
   normalizedQuery: string,
@@ -27,7 +31,5 @@ export const matchesProductVariantSearch = (
   ]
     .map(technicalText)
     .join(" ");
-  return technicalText(normalizedQuery)
-    .split(/\s+/u)
-    .every((word) => text.includes(word));
+  return catalogSearchWords(normalizedQuery).every((word) => text.includes(word));
 };

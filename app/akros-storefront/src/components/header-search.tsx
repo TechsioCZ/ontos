@@ -1,7 +1,7 @@
 "use client";
 
 import { MarketCurrencySchema } from "@app/merchandise-storefront-contracts/market-offers";
-import { Predicate, Result, Schema } from "effect";
+import { Predicate, Result, Schema, Struct } from "effect";
 import Image from "next/image";
 import StoreLink from "@/components/store-link";
 import { useRouter } from "next/navigation";
@@ -62,6 +62,7 @@ const responseSchema = Schema.Struct({
       priceIsFrom: Schema.Boolean,
       priceMinor: Schema.Number,
       priceUnavailableReason: Schema.optionalKey(Schema.String),
+      priceWithheld: Schema.optionalKey(Schema.Literal(true)),
       productId: Schema.String,
       slug: Schema.String,
       stockLabel: Schema.optionalKey(Schema.String),
@@ -70,7 +71,7 @@ const responseSchema = Schema.Struct({
       variantSku: Schema.optionalKey(Schema.String),
     }),
   ),
-  partial: Schema.optionalKey(Schema.Literal(true)),
+  pricesPending: Schema.optionalKey(Schema.Literal(true)),
   total: Schema.optionalKey(Schema.Number),
 });
 const failureSchema = Schema.Struct({ message: Schema.String });
@@ -86,27 +87,40 @@ type SuggestionData =
       priceIsFrom: boolean;
       priceMinor: number;
       priceUnavailableReason?: string;
+      priceWithheld?: boolean;
       stockLabel?: string;
       stockTone?: RemoteSearchResponse["items"][number]["stockTone"];
     };
 
+/** One width for „loading“, the price and „unavailable“: the name beside it does not wrap anew when the price comes. */
+const PRICE_SLOT = "min-w-28 shrink-0 whitespace-nowrap text-end sm:min-w-36";
 const SuggestionPrice = (data: Extract<SuggestionData, { kind: "product" }>) => {
   const dictionary = useDictionary();
   const price = describeCatalogPrice(data, dictionary, useMoney());
   if (data.onOrder === true) {
     return null;
   }
+  if (data.priceWithheld === true) {
+    return (
+      <span
+        className={`${PRICE_SLOT} text-xs text-(--color-fg-secondary)`}
+        data-sf-search-price-loading=""
+      >
+        {dictionary.product.priceLoading}
+      </span>
+    );
+  }
   return price.kind === "unavailable" ? (
     <span
-      aria-label={price.reason}
-      className="shrink-0 whitespace-nowrap text-xs text-(--color-fg-secondary)"
+      aria-label={`${price.label}. ${price.reason}`}
+      className={`${PRICE_SLOT} text-xs text-(--color-fg-secondary)`}
       data-sf-search-price-unavailable=""
       role="note"
     >
       {price.label}
     </span>
   ) : (
-    <strong className="shrink-0 whitespace-nowrap text-sm">
+    <strong className={`${PRICE_SLOT} text-sm`}>
       {data.priceExcludesVat === true
         ? `${price.label} ${dictionary.product.excludingVat}`
         : price.label}
@@ -165,28 +179,39 @@ const renderSuggestion: NonNullable<SearchSuggestionsProps<SuggestionData>["resu
     </span>
   );
 
-const emptySuggestions = (results: typeof responseSchema.Type) =>
-  results.items.length === 0 &&
-  (results.categories?.length ?? 0) === 0 &&
-  (results.content?.length ?? 0) === 0;
+/** A short pause in typing: the server answers from memory, so waiting longer only delays the hits. */
+const TYPING_PAUSE_MS = 120;
+interface SuggestionRequest {
+  attempt: number;
+  query: string;
+  /** Changes when the box is emptied: the hits of the search before it are not shown again. */
+  search: number;
+}
 
-const useRemoteSuggestions = (
-  request: { attempt: number; query: string },
-  idle: boolean,
-  market: string,
-) => {
+type AnsweredItem = (typeof responseSchema.Type)["items"][number];
+/** The price a hit was waiting for is not coming. */
+const withoutPendingPrice = (item: AnsweredItem): AnsweredItem =>
+  item.priceWithheld === true
+    ? { ...Struct.omit(item, ["priceWithheld"]), priceUnavailableReason: "missing-price" }
+    : item;
+
+const withoutPendingPrices = <Shown extends { items: readonly AnsweredItem[] }>(shown: Shown) => ({
+  ...shown,
+  items: shown.items.map(withoutPendingPrice),
+});
+
+const useRemoteSuggestions = (request: SuggestionRequest, idle: boolean, market: string) => {
   const cs = useDictionary();
   const admission = useCheckoutAccount();
   // The browser only holds featured products and navigation, so all suggestions come from the BFF.
   const [remote, setRemote] = useState<
-    Omit<typeof responseSchema.Type, "categories" | "content" | "partial" | "total"> & {
+    Omit<typeof responseSchema.Type, "categories" | "content" | "pricesPending" | "total"> & {
       admission: typeof admission;
       categories: RemoteCategorySuggestion[];
       content: NonNullable<typeof responseSchema.Type.content>;
       /** Set when the OntOS search failed: shown as an error with „Zkusit znovu“, never as 0 results. */
       error?: string;
       market: string;
-      partial?: true;
       query: string;
       request: typeof request;
       total: number;
@@ -207,11 +232,31 @@ const useRemoteSuggestions = (
       return undefined;
     }
     const controller = new AbortController();
-    let again: number | undefined;
-    const search = async (asked: number) => {
+    const search = async (prices: boolean) => {
+      const fail = (error: string) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        if (prices) {
+          // The hits stand; only the prices they were waiting for are not coming.
+          setRemote(withoutPendingPrices);
+        } else {
+          setRemote({
+            admission,
+            categories: [],
+            content: [],
+            error,
+            items: [],
+            market,
+            query: trimmedQuery,
+            request,
+            total: 0,
+          });
+        }
+      };
       try {
         const response = await fetch("/api/ontos/search", {
-          body: JSON.stringify({ q: trimmedQuery }),
+          body: JSON.stringify(prices ? { prices, q: trimmedQuery } : { q: trimmedQuery }),
           headers: { "content-type": "application/json", ...marketRequestHeaders() },
           method: "POST",
           signal: controller.signal,
@@ -220,29 +265,18 @@ const useRemoteSuggestions = (
         const parsed = Schema.decodeUnknownResult(responseSchema)(body);
         if (!response.ok || Result.isFailure(parsed)) {
           const failure = Schema.decodeUnknownResult(failureSchema)(body);
-          if (!controller.signal.aborted) {
-            setRemote({
-              admission,
-              categories: [],
-              content: [],
-              error:
-                Result.isSuccess(failure) && failure.success.message.length > 0
-                  ? failure.success.message
-                  : cs.search.unavailable,
-              items: [],
-              market,
-              query: trimmedQuery,
-              request,
-              total: 0,
-            });
-          }
+          fail(
+            Result.isSuccess(failure) && failure.success.message.length > 0
+              ? failure.success.message
+              : cs.search.unavailable,
+          );
           return;
         }
         const answer = parsed.success;
         if (controller.signal.aborted) {
           return;
         }
-        const next: typeof remote = {
+        setRemote({
           admission,
           categories: answer.categories === undefined ? [] : [...answer.categories],
           content: answer.content ?? [],
@@ -251,65 +285,43 @@ const useRemoteSuggestions = (
           query: trimmedQuery,
           request,
           total: answer.total ?? 0,
-        };
-        if (answer.partial === true) {
-          // A partial answer is never shown as the whole answer: it stays loading (or its hits stay without the
-          // „all results“ total) while the header asks again, and an answer still partial after the last ask is
-          // an outage with „Zkusit znovu“, not „nothing found“.
-          if (asked < 8) {
-            again = window.setTimeout(() => {
-              void search(asked + 1);
-            }, 300);
-          }
-          if (asked >= 8 && emptySuggestions(next)) {
-            next.error = cs.search.unavailable;
-          } else {
-            next.partial = true;
-          }
-        }
-        setRemote(next);
-      } catch (error) {
-        if (controller.signal.aborted) {
-          return;
-        }
-        setRemote({
-          admission,
-          categories: [],
-          content: [],
-          error:
-            Predicate.isError(error) && error.name === "Error" && error.message.length > 0
-              ? error.message
-              : cs.search.unavailable,
-          items: [],
-          market,
-          query: trimmedQuery,
-          request,
-          total: 0,
         });
+        if (answer.pricesPending === true && !prices) {
+          await search(true);
+        }
+      } catch (error) {
+        fail(
+          Predicate.isError(error) && error.name === "Error" && error.message.length > 0
+            ? error.message
+            : cs.search.unavailable,
+        );
       }
     };
     const timer = window.setTimeout(() => {
-      void search(0);
-    }, 300);
+      void search(false);
+    }, TYPING_PAUSE_MS);
     return () => {
       window.clearTimeout(timer);
-      window.clearTimeout(again);
       controller.abort();
     };
   }, [request, idle, cs, admission, market]);
-  const current =
+  const known =
     remote.admission === admission &&
     remote.market === market &&
-    remote.request === request &&
-    remote.query === request.query.trim();
-  const pending = current && remote.partial === true;
+    remote.request.search === request.search &&
+    remote.query !== "";
+  const current = known && remote.request === request && remote.query === request.query.trim();
+  // While the next word loads, the hits of the word before it stay in place.
+  const shown =
+    known &&
+    (current || remote.items.length + remote.categories.length + remote.content.length > 0);
   return {
-    categories: current ? remote.categories : [],
-    content: current ? remote.content : [],
+    categories: shown ? remote.categories : [],
+    content: shown ? remote.content : [],
+    current,
     error: current ? remote.error : undefined,
-    items: current ? remote.items : [],
-    loading: !current || (pending && emptySuggestions(remote)),
-    pending,
+    items: shown ? remote.items : [],
+    loading: !shown,
     total: current ? remote.total : 0,
   };
 };
@@ -365,7 +377,11 @@ export const HeaderSearch = ({ initialQuery = "" }: { initialQuery?: string }) =
     market?.configured,
   ]);
   const id = useId();
-  const [request, setRequest] = useState({ attempt: 0, query: initialQuery });
+  const [request, setRequest] = useState<SuggestionRequest>({
+    attempt: 0,
+    query: initialQuery,
+    search: 0,
+  });
   const { query } = request;
   const serverQuery = useRef(initialQuery);
   const [open, setOpen] = useState(false);
@@ -400,10 +416,10 @@ export const HeaderSearch = ({ initialQuery = "" }: { initialQuery?: string }) =
   const {
     categories: remoteCategories,
     content,
+    current: answered,
     error: searchError,
     items: remoteItems,
     loading,
-    pending: remotePending,
     total: remoteTotal,
   } = useRemoteSuggestions(request, !open, searchMarket);
   const searchLoading = ready && loading;
@@ -443,6 +459,7 @@ export const HeaderSearch = ({ initialQuery = "" }: { initialQuery?: string }) =
             priceIsFrom: item.priceIsFrom,
             priceMinor: item.priceMinor,
             priceUnavailableReason: item.priceUnavailableReason,
+            priceWithheld: item.priceWithheld,
             stockLabel: item.stockLabel,
             stockTone: item.stockTone,
           },
@@ -485,7 +502,7 @@ export const HeaderSearch = ({ initialQuery = "" }: { initialQuery?: string }) =
     remember(term ?? "");
     const [hit] = remoteItems;
     const exact =
-      !remotePending &&
+      answered &&
       remoteTotal === 1 &&
       remoteItems.length === 1 &&
       hit.variantSku?.trim() === term &&
@@ -532,10 +549,7 @@ export const HeaderSearch = ({ initialQuery = "" }: { initialQuery?: string }) =
           <div className="min-w-0 flex-1 [&_[data-part=trigger]]:hidden [&_[data-part=content]]:max-h-[min(70vh,var(--dimension-container-xl),var(--available-height))]">
             <SearchSuggestions
               allResultsLink={
-                !ready ||
-                (searchError ?? "").length > 0 ||
-                searchLoading ||
-                remotePending ? null : (
+                !ready || (searchError ?? "").length > 0 || !answered ? null : (
                   <Link
                     as={StoreLink}
                     href={resultsHref}
@@ -579,8 +593,13 @@ export const HeaderSearch = ({ initialQuery = "" }: { initialQuery?: string }) =
               }}
               noResultsMessage={cs.search.noSuggestions}
               onInputValueChange={(value) => {
-                setRequest((current) => ({ ...current, query: value }));
-                setOpen(value.trim().length >= 2);
+                const searched = value.trim().length >= 2;
+                setRequest((current) => ({
+                  ...current,
+                  query: value,
+                  search: searched ? current.search : current.search + 1,
+                }));
+                setOpen(searched);
               }}
               onOpenChange={setOpen}
               onRetry={() => {

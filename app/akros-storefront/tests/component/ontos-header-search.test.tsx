@@ -1,6 +1,7 @@
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { setTimeout as delay } from "node:timers/promises";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, rstest } from "@rstest/core";
+import { afterEach, describe, expect, it } from "@rstest/core";
 
 import { publicAppRouterInstance } from "next/dist/client/components/app-router-instance";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
@@ -49,71 +50,85 @@ describe("SiteHeader search through the OntOS BFF", () => {
     }
   });
 
-  it("shows a partial answer at once and fills in its missing part when it asks again", async () => {
-    const erp = suggestion("e1", "Vrut z ERP", "/novinky-z-erp/e1");
+  it("shows a signed-in customer's hits at once without an amount and asks once for the prices", async () => {
     const shop = suggestion("p1", "Vrut z katalogu", "/produkt/vrut");
-    let asks = 0;
-    network = await serveHttp((request) => {
-      // Only the search asks count; the header's signed-in check is not one.
+    const asked: unknown[] = [];
+    const own = Promise.withResolvers<null>();
+    network = await serveHttp(async (request) => {
       if (new URL(request.url).pathname !== "/api/ontos/search") {
         return Response.json({ account: null, state: "anonymous" });
       }
-      asks += 1;
-      return Response.json(
-        asks === 1 ? { items: [erp], partial: true, total: 1 } : { items: [erp, shop], total: 2 },
-      );
+      const body: unknown = await request.json();
+      asked.push(body);
+      if (asked.length === 1) {
+        return Response.json({
+          items: [{ ...shop, priceMinor: 0, priceWithheld: true }],
+          pricesPending: true,
+          total: 1,
+        });
+      }
+      await own.promise;
+      return Response.json({
+        items: [{ ...shop, priceMinor: 500 }],
+        pricesPending: true,
+        total: 1,
+      });
     });
     browserAt(`${network.origin}/cs`);
     const user = userEvent.setup();
     renderHeader();
-    await user.type(screen.getByRole("combobox"), "vrut");
-    const firstOption = await screen.findByRole("option");
-    expect(firstOption.getAttribute("href")).toBe("/cs/novinky-z-erp/e1");
-    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(2));
-    expect(screen.getAllByRole("link").map((link) => link.getAttribute("href"))).toContain(
-      `/cs/vyhledavani?${new URLSearchParams({ q: "vrut" })}`,
-    );
-    expect(asks).toBe(2);
+    await user.click(screen.getByRole("combobox"));
+    await user.paste("vrut");
+    const option = await screen.findByRole("option");
+    expect(option.textContent).toContain("Vrut z katalogu");
+    expect(option.textContent).toContain("Načítám vaši cenu…");
+    expect(option.textContent).not.toMatch(/Kč|Cena/u);
+    own.resolve(null);
+    await waitFor(() => expect(screen.getByRole("option").textContent).toMatch(/5,00\sKč/u));
+    await network.idle();
+    expect(asked).toEqual([{ q: "vrut" }, { prices: true, q: "vrut" }]);
   });
 
-  it("never reports „nothing found“ for an answer that stays partial", async () => {
+  it("keeps the hits when the prices cannot be read, and never repeats a failed search by itself", async () => {
     let asks = 0;
     network = await serveHttp((request) => {
       if (new URL(request.url).pathname !== "/api/ontos/search") {
         return Response.json({ account: null, state: "anonymous" });
       }
       asks += 1;
-      return Response.json({ categories: [], items: [], partial: true, total: 0 });
+      return asks === 1
+        ? Response.json({
+            items: [
+              {
+                ...suggestion("p1", "Vrut z katalogu", "/produkt/vrut"),
+                priceMinor: 0,
+                priceWithheld: true,
+              },
+            ],
+            pricesPending: true,
+            total: 1,
+          })
+        : Response.json({ message: "Výpadek" }, { status: 503 });
     });
     browserAt(`${network.origin}/cs`);
+    const user = userEvent.setup();
     renderHeader();
     const input = screen.getByRole("combobox");
-    await userEvent.click(input);
-    rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      fireEvent.input(input, { target: { value: "10093300050040" } });
-      // Let each real response arrive before advancing the next retry. Keep observing past the cap.
-      const observe = async (remaining: number): Promise<void> => {
-        if (remaining === 0) {
-          return;
-        }
-        await act(async () => {
-          await rstest.advanceTimersByTimeAsync(500);
-        });
-        await network?.idle();
-        expect(
-          screen.queryByText("Pro zadaný výraz jsme nenašli žádné produkty ani kategorie."),
-        ).toBeNull();
-        await observe(remaining - 500);
-      };
-      await observe(8000);
-      expect(asks).toBe(9);
-      expect(screen.getByText("Vyhledávání se nepodařilo.")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Zkusit znovu" })).toBeTruthy();
-    } finally {
-      rstest.useRealTimers();
-    }
-  }, 12_000);
+    await user.click(input);
+    await user.paste("vrut");
+    await waitFor(() => expect(asks).toBe(2));
+    await network.idle();
+    await waitFor(() =>
+      expect(screen.getByRole("option").textContent).toContain("Cena není dostupná"),
+    );
+    expect(screen.getByRole("option").textContent).not.toMatch(/Načítám|Kč/u);
+    expect(screen.queryByText("Vyhledávání se nepodařilo.")).toBeNull();
+    await user.paste("y");
+    expect(await screen.findByText("Vyhledávání se nepodařilo.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Zkusit znovu" })).toBeTruthy();
+    await act(async () => await delay(700));
+    expect(asks).toBe(3);
+  });
 
   it("shows „Cena není dostupná“ instead of 0,00 Kč for a zero or foreign-currency suggestion", async () => {
     network = await serveHttp(() =>

@@ -11,17 +11,31 @@ let instrumentationRuntime:
 
 // Shared owner reads are served stale for at most 10 minutes (shared-read.ts). One request to the landing page every
 // few minutes keeps the market directory, the category tree and the featured products inside that window, so the first
-// shopper after a deploy or a quiet spell gets a warm answer instead of a chain of blocking owner reads. A header search
-// right after it warms the shared search reads the same way, and so do the pages below. A new container takes traffic only once the first visit
-// was answered (src/app/api/ontos/ready/route.ts).
+// shopper after a deploy or a quiet spell gets a warm answer instead of a chain of blocking owner reads. The header's
+// suggestion indexes (suggestion-index.ts) are filled right after it, and the pages below are read the same way. A new
+// container takes traffic only once the landing and a header search were answered, or after a minute
+// (src/app/api/ontos/ready/route.ts).
 const WARM_EVERY_MS = 4 * 60_000;
 const WARM_PAGES = [
   "/cs/blog",
   "/cs/novinky-a-akce",
   "/cs/kontakty",
   "/cs/faq",
+  "/cs/o-nas",
+  "/cs/obchodni-podminky",
+  "/cs/gdpr",
+  "/cs/reklamace",
   "/cs/doprava-a-platba",
 ] as const;
+// The categories the landing itself links to are the ones a shopper opens first. Each costs one owner read, and its answer
+// stays usable for 10 minutes, so every second round is enough.
+const WARM_CATEGORIES = 12;
+const categoryPaths = (html: string) =>
+  [
+    ...new Set(
+      Array.from(html.matchAll(/href="(?<path>\/cs\/kategorie\/[^"?#]+)"/gu), ([, path]) => path),
+    ),
+  ].slice(0, WARM_CATEGORIES);
 let warming = false;
 const warmLanding = (runtime: ManagedRuntime.ManagedRuntime<InstrumentationServices, never>) => {
   if (warming) {
@@ -43,6 +57,7 @@ const warmLanding = (runtime: ManagedRuntime.ManagedRuntime<InstrumentationServi
     await (page.ok ? page.arrayBuffer() : page.body?.cancel());
     await visitInTurn(rest);
   };
+  let categoriesDue = true;
   const visit = async () => {
     try {
       const landing = await fetch(`${origin}/cs`, {
@@ -50,12 +65,10 @@ const warmLanding = (runtime: ManagedRuntime.ManagedRuntime<InstrumentationServi
         headers: { "user-agent": agent },
         signal: AbortSignal.timeout(30_000),
       });
-      await landing.arrayBuffer();
-      // Any answer: the process has rendered its landing once (an owner outage must not hold a deploy).
-      markLandingAnswered();
-      if (!landing.ok) {
-        return false;
-      }
+      const html = await landing.text();
+      // Read here, not by a request: the B2B shop answers no search without a signed-in customer.
+      const { fillSuggestionIndexes } = await import("./ontos/suggestion-index.ts");
+      await fillSuggestionIndexes();
       const search = await fetch(`${origin}/api/ontos/search`, {
         body: JSON.stringify({ q: "vrut" }),
         cache: "no-store",
@@ -68,8 +81,18 @@ const warmLanding = (runtime: ManagedRuntime.ManagedRuntime<InstrumentationServi
         signal: AbortSignal.timeout(30_000),
       });
       await search.arrayBuffer();
-      await visitInTurn(WARM_PAGES);
-      return search.ok;
+      if (!search.ok) {
+        return false;
+      }
+      // Any landing: the process has rendered it once. An owner outage holds a deploy only for the route's one minute.
+      markLandingAnswered();
+      if (!landing.ok) {
+        return false;
+      }
+      const categories = categoriesDue ? categoryPaths(html) : [];
+      categoriesDue = !categoriesDue;
+      await visitInTurn([...categories, ...WARM_PAGES]);
+      return true;
     } catch {
       return false;
     }

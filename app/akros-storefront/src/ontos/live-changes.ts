@@ -70,6 +70,18 @@ export const isCurrent = (startedAt: number, owners: readonly string[]): boolean
 
 export const liveConnected = (): boolean => feed.connected;
 
+/** When the stream last named one of `owners` itself: its (re)connect or reset names nobody. */
+export const namedChangeAt = (owners: readonly string[]): number =>
+  Math.max(0, ...owners.map((owner) => feed.changedAt.get(owner) ?? 0));
+
+/** Calls `listener` at every change the stream reports, its connect and its loss, until the returned stop. */
+export const onLiveChange = (listener: () => void): (() => void) => {
+  feed.listeners.add(listener);
+  return () => {
+    feed.listeners.delete(listener);
+  };
+};
+
 /** Resolves at the next change the stream reports (or its connect or loss), or after `ms`. */
 export const nextLiveChange = async (ms: number): Promise<void> => {
   const pending: PromiseWithResolvers<void> = Promise.withResolvers();

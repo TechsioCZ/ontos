@@ -38,6 +38,8 @@ export interface RemoteSearchSuggestion {
   priceMinor: number;
   /** Set when the price is missing, zero or in another currency; the suggestion then shows no amount. */
   priceUnavailableReason?: string;
+  /** A signed-in customer's own price is not known (yet): no amount is shown, never the public one. */
+  priceWithheld?: true;
   productId: string;
   slug: string;
   /** The stock line of the product's card by the shop's one stock rule, in the market language. */
@@ -64,11 +66,8 @@ export interface RemoteSearchResponse {
   categories?: RemoteCategorySuggestion[];
   content?: RemoteContentSuggestion[];
   items: RemoteSearchSuggestion[];
-  /**
-   * A part (the shop catalogue page, the category tree or the ERP snapshot) was not read within the search's wait:
-   * the header shows the answer, never keeps it, and asks again.
-   */
-  partial?: true;
+  /** Own prices of a signed-in customer are still to be read: the header asks once more with `prices`. */
+  pricesPending?: true;
   total: number;
 }
 
@@ -291,6 +290,21 @@ export const toRemoteSuggestion = (
   }
   return suggestion;
 };
+
+/** The suggestion without its public amount: a signed-in customer's own price is still to be read, or cannot be. */
+export const withheldPrice = (
+  suggestion: RemoteSearchSuggestion,
+  state: "pending" | "unavailable",
+): RemoteSearchSuggestion =>
+  suggestion.onOrder === true || suggestion.priceUnavailableReason !== undefined
+    ? suggestion
+    : {
+        ...Struct.omit(suggestion, ["priceExcludesVat", "priceWithheld"]),
+        priceMinor: 0,
+        ...(state === "pending"
+          ? { priceWithheld: true }
+          : { priceUnavailableReason: "missing-price" }),
+      };
 
 /**
  * One search-results card. A single matching variant shows that variant's image, price and stock and opens it
