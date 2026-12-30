@@ -89,7 +89,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): public product detail and empty Cart read by a visitor in a browser",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -168,7 +168,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): first add from the reference Storefront through its BFF",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -211,7 +211,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): add, quantity 3, remove the last line, add again, READY, Continue (Checkout entry)",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -248,7 +248,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: the Cart screen states the merchandise Tax D24 states (Cart Readiness READY)",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -327,7 +327,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): a direct request to D24 and the UI message of the refusal",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -364,7 +364,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): the Product page shows the Display Price, the stock is gone, the add is refused in the page and straight to D24, no Cart is created",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -401,7 +401,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): the Product page shows the Display Price, the Current price period is ended, the add is refused in the page and straight to D24, no Cart is created",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -485,7 +485,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): change, reload and removal in a browser session",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -582,7 +582,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): two real browser sessions against one CartRef",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -619,7 +619,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): a second session with its own Cart sends a change and a removal of the line of the first Cart from its browser, at the revision it read and at its own",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -724,7 +724,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): session cookie lost and revoked in a browser",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -761,7 +761,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): the Guest session ended by Customer Context's own routine; the Cart is not shown, an earlier stored reply is not replayed, a new visitor gets nothing",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -799,7 +799,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): a Guest Cart one second short of 30 days is still shown; past 30 days it is no open Cart",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -837,7 +837,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): two visits that send one Idempotency-Key, and the visit that comes back with the session its first reply issued",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -887,7 +887,7 @@
               "kind": "tests",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): a Guest of a Storefront that states no Market is asked to choose one (SELECTION_REQUIRED), holds a Cart for each Market and loses neither",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -1044,7 +1044,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): Retail sign-in, add, change, remove and return through the reference Storefront",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -1081,7 +1081,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: the signed-in customer changes the quantity, reloads, removes the last line and returns",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "production Shell gateway and the Commerce Storefront API edge (D24, a process)",
                 "Customer Context",
@@ -1118,7 +1118,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: the Retail customer enrolls through POST /customer-enrollments of D24, follows the verification link of the realm's mail, the owners' continuation makes the Party, the Retail profile and its binding and Core assigns the portal roles; the customer then signs in through the real sign-in page and adds to the Cart (i2.signin.lifecycle)",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve: its real sign-in page and its real BFF (the session cookie is the one the backend sets)",
                 "Commerce Portal Auth realm of Customer Context (e-mail and password sign-in, session, sign-out)",
                 "production Shell gateway and the Commerce Storefront API edge (D24, a process)",
@@ -1161,7 +1161,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: the Retail customer signs in through the real sign-in page (e-mail and password of its portal account), adds, reads, changes, reloads, reaches readiness and Continue, signs out, signs in again and removes",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve: its real sign-in page and its real BFF (the session cookie is the one the backend sets)",
                 "Commerce Portal Auth realm of Customer Context (e-mail and password sign-in, session, sign-out)",
                 "Core (the portal roles are the ones Core assigned at the customer's binding; no test role is granted on top)",
@@ -1199,7 +1199,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: reads, a sign-out and a sign-in do not move the owner's 90 day clock; a change does",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve: its real sign-in page and its real BFF (the session cookie is the one the backend sets)",
                 "Commerce Portal Auth realm of Customer Context (e-mail and password sign-in, session, sign-out)",
                 "Core (the portal roles are the ones Core assigned at the customer's binding; no test role is granted on top)",
@@ -1318,7 +1318,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront B2B product page and BFF, real D24 as Channel B2B): a Buyer adds from /b2b/product/<id>, the Cart shows the NET amount “bez DPH”, change, reload, a second device, remove, add again, Checkout entry",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -1357,7 +1357,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: two Buyers of one company in two browser contexts each hold their own Cart",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -1396,7 +1396,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: a Buyer of another company and the Retail customer on the B2B deployment get no Cart of the Buyers",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -1552,7 +1552,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): revocation at the owner and a stale browser tab",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -1590,7 +1590,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: the rights matrix of a Buyer (only counterparty.cart.read, only counterparty.purchase.prepare, neither) on real operations",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -1629,7 +1629,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: counterparty.purchase.prepare revoked between the page and the write and from an old tab, counterparty.cart.read revoked, no Guest fallback",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -1667,7 +1667,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: rights matrix of the signed-in Retail customer (both, read only, prepare only, none, granted again), each right changed through the owner's Action",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve: its real sign-in page and its real BFF (the session cookie is the one the backend sets)",
                 "Commerce Portal Auth realm of Customer Context (e-mail and password sign-in, session, sign-out)",
                 "Core (the portal roles are the ones Core assigned at the customer's binding; no test role is granted on top)",
@@ -1706,7 +1706,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: the right removed through the owner's Action between an applied write and its lost reply; the repeat is refused and the owner holds one effect",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve: its real sign-in page and its real BFF (the session cookie is the one the backend sets)",
                 "Commerce Portal Auth realm of Customer Context (e-mail and password sign-in, session, sign-out)",
                 "Core (the portal roles are the ones Core assigned at the customer's binding; no test role is granted on top)",
@@ -1745,7 +1745,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: the session of a device that signed out is refused at the owner and no Guest Cart takes over",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve: its real sign-in page and its real BFF (the session cookie is the one the backend sets)",
                 "Commerce Portal Auth realm of Customer Context (e-mail and password sign-in, session, sign-out)",
                 "Core (the portal roles are the ones Core assigned at the customer's binding; no test role is granted on top)",
@@ -1783,7 +1783,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: an old tab after a sign-out from another tab; its change is refused and nothing is written",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve: its real sign-in page and its real BFF (the session cookie is the one the backend sets)",
                 "Commerce Portal Auth realm of Customer Context (e-mail and password sign-in, session, sign-out)",
                 "Core (the portal roles are the ones Core assigned at the customer's binding; no test role is granted on top)",
@@ -1821,7 +1821,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: an account that holds no Cart role signs in and cannot use the Cart",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve: its real sign-in page and its real BFF (the session cookie is the one the backend sets)",
                 "Commerce Portal Auth realm of Customer Context (e-mail and password sign-in, session, sign-out)",
                 "Core (the portal roles are the ones Core assigned at the customer's binding; no test role is granted on top)",
@@ -1859,7 +1859,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: the binding revoked through the owner's Action ends the roles; the session stays and the Cart is refused without a Guest fallback",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve: its real sign-in page and its real BFF (the session cookie is the one the backend sets)",
                 "Commerce Portal Auth realm of Customer Context (e-mail and password sign-in, session, sign-out)",
                 "Core (the portal roles are the ones Core assigned at the customer's binding; no test role is granted on top)",
@@ -2003,7 +2003,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: a Guest signs in with an empty own Cart; the intent is moved without a choice and the Guest Cart is CLOSED",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve: its real sign-in page and its real BFF (the session cookie is the one the backend sets)",
                 "Commerce Portal Auth realm of Customer Context (e-mail and password sign-in, session, sign-out)",
                 "Core (the portal roles are the ones Core assigned at the customer's binding; no test role is granted on top)",
@@ -2041,7 +2041,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: a Guest signs in with a non-empty own Cart and keeps it; nothing is merged, the Guest Cart stays open",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve: its real sign-in page and its real BFF (the session cookie is the one the backend sets)",
                 "Commerce Portal Auth realm of Customer Context (e-mail and password sign-in, session, sign-out)",
                 "Core (the portal roles are the ones Core assigned at the customer's binding; no test role is granted on top)",
@@ -2079,7 +2079,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: a Guest signs in with a non-empty own Cart and uses the Guest Cart; the Guest Cart is CLOSED",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve: its real sign-in page and its real BFF (the session cookie is the one the backend sets)",
                 "Commerce Portal Auth realm of Customer Context (e-mail and password sign-in, session, sign-out)",
                 "Core (the portal roles are the ones Core assigned at the customer's binding; no test role is granted on top)",
@@ -2147,7 +2147,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: a second device with the same Principal",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "production Shell gateway and the Commerce Storefront API edge (D24, a process)",
                 "Customer Context",
@@ -2184,7 +2184,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners: a second device signs in as the same customer and restores the own Cart",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve: its real sign-in page and its real BFF (the session cookie is the one the backend sets)",
                 "Commerce Portal Auth realm of Customer Context (e-mail and password sign-in, session, sign-out)",
                 "Core (the portal roles are the ones Core assigned at the customer's binding; no test role is granted on top)",
@@ -2347,7 +2347,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): the Cart screen states the merchandise Tax, the display mode and the total D24 states",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -2496,7 +2496,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): a requested 1,3 of a Unit sold in steps of 0,5 is shown with both quantities, the owner holds the decimal and a returning Guest sees 1,5",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -2617,7 +2617,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): a Guest applies a 10% Cart Voucher, reloads, tries an invalid replacement, changes Quantity and clears it; the displayed discount, tax and total agree with each verified read",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -2796,7 +2796,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): the Current price of the held Variant changes at its owner up and then down; the Cart names the new price, holds Continue back and offers the confirmation",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -2834,7 +2834,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): the Current price of the held Variant rises at its owner; the Cart names the new price, holds Continue back and offers the confirmation; the customer changes the quantity of the line and the answer and the page after it are recorded",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -3126,7 +3126,7 @@
               "kind": "browser",
               "level": "Composed run, D24 to owners: two real HTTP changes of one revision overlapping on one stored Guest Cart, the same add delivered twice at once, then an independent read",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -3294,7 +3294,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): a reply lost on the real transport and a retry from the browser",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -3472,7 +3472,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): fault injection per owner boundary",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -3594,7 +3594,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): 412, 428, 422 and 409 over HTTP with real owners",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -3744,7 +3744,7 @@
               "kind": "browser",
               "level": "Composed run, browser to owners (Chromium, reference Storefront BFF, real D24): after a Guest session ended nothing of that Guest is shown to it, a replay or a new visitor",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -3812,7 +3812,7 @@
               "journey": "i5.a11y-states",
               "level": "Composed run, browser to owners: the accessibility of the sign-in, Product and Cart pages by Playwright's accessibility snapshot and DOM rules (no axe-core in the repository; colour contrast not checked)",
               "real": [
-                "Chromium (Playwright)",
+                "Chromium (E2E)",
                 "reference Storefront Application served by its own modern serve, with its real BFF and its real storefront credentials",
                 "Shell gateway",
                 "Commerce Storefront API edge (D24, a process)",
@@ -4126,8 +4126,8 @@
       "needs": [
         "browser"
       ],
-      "project": "javascript and no-javascript",
-      "runner": "playwright"
+      "project": "javascript",
+      "runner": "e2e"
     },
     "reference-unit": {
       "cwd": "apps/storefront-reference",

@@ -28,6 +28,7 @@
     "*.config.ts",
     "*.config.mts"
   ],
+  "exclude": ["e2e*.config.*"],
   "files": [
     "../../topology/reference-topology.json"
   ],

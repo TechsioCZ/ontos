@@ -12,7 +12,8 @@
     "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json",
     "test:served": "rstest --project served",
     "test:unit": "rstest --project unit",
-    "test:browser": "playwright test"
+    "test:browser": "e2e run --target javascript --exclude-tag scripts-off-only && e2e run --target no-javascript --tag scripts-off --tag scripts-off-only",
+    "test:live": "e2e run --config e2e-live.config.ts --target javascript --exclude-tag scripts-off-only && e2e run --config e2e-live.config.ts --target no-javascript --tag scripts-off --tag scripts-off-only"
   },
   "dependencies": {
     "@app/commerce-storefront-api-contracts": "workspace:*",
@@ -36,11 +37,12 @@
   "devDependencies": {
     "@modern-js/app-tools": "catalog:ultramodern",
     "@modern-js/app-tools-extensions": "catalog:ultramodern",
-    "@playwright/test": "1.61.0",
+    "@e2e-dev/web": "catalog:",
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
     "@types/node": "26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
+    "e2e": "catalog:",
     "effect-rstest": "1.0.0",
     "esbuild": "0.28.2",
     "hono": "4.13.19",

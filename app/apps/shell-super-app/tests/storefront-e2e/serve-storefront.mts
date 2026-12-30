@@ -6,8 +6,8 @@ import { deploymentProfileOf } from '../support/storefront-acceptance/profiles.t
 
 /*
  * The server of the storefront browser project: builds the reference storefront and serves it with the deployment profile
- * of the first deployment of the composed world, in the foreground, so Playwright can start and stop it as its web
- * server. The profile is the one `deploymentProfileOf` builds, decoded by the foundation's own schema before it is
+ * of the first deployment of the composed world, in the foreground, so the browser run can start and stop it as one of its
+ * servers. The profile is the one `deploymentProfileOf` builds, decoded by the foundation's own schema before it is
  * used. The loopback fixture supports token acquisition and a single homepage request. The guard must refuse unknown hosts before it needs
  * a Market, and return 503 for admitted hosts because the Market is offline. This is separate from composed E1.
  */
@@ -61,8 +61,8 @@ const environment = {
   ...nodeProcess.env,
   NODE_ENV: 'production' as const,
   ONTOS_CI_TYPECHECK_SEPARATE: '1',
-  ONTOS_STOREFRONT_CLIENT_ID: 'playwright-client',
-  ONTOS_STOREFRONT_CLIENT_SECRET: 'playwright-secret',
+  ONTOS_STOREFRONT_CLIENT_ID: 'browser-test-client',
+  ONTOS_STOREFRONT_CLIENT_SECRET: 'browser-test-secret',
   ONTOS_STOREFRONT_DEPLOYMENT_PROFILE: JSON.stringify({
     ...profile,
     d24: { ...profile.d24, apiBaseUrl: `${origin}/api`, tokenUrl: `${origin}/token` },

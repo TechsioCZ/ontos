@@ -36,7 +36,7 @@ Configure `d24.marketId` and `d24.sellingLegalEntityId` together for fresh brows
 
 ### Mandatory signed journeys on DEV
 
-From `app/apps/storefront-reference`, run `pnpm exec playwright test -c playwright-signed.config.ts` with Chromium installed. Inject credentials privately into the process environment, never command arguments. Do not enable debugging, recording, filters or retries. `--list` only checks discovery. Require both PASS lines and a successful exit.
+From `app/apps/storefront-reference`, run `pnpm exec e2e run --config e2e-signed.config.ts` with Chromium installed (`pnpm exec e2e-web install chromium`). Inject credentials privately into the process environment, never command arguments. Do not enable debugging, recording, filters or retries. The run prints only the two journeys and their outcomes. Require both PASS lines and a successful exit. `pnpm exec e2e list --config e2e-signed.config.ts` only checks discovery.
 
 Set `RUN_PRODUCT_NAME` to a linked public Product returned by the Retail shop's guest query. All names below have the **`STOREFRONT_LIVE_` prefix**:
 

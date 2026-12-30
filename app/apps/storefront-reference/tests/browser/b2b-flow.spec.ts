@@ -2,8 +2,10 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
-import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import { expect } from 'e2e';
+import { backendRequest, browserAnswer } from '../support/backend-route.ts';
+import { test } from '../support/shop-page.ts';
+import type { ShopPage } from '../support/shop-page.ts';
 import { Option } from 'effect';
 import { build } from 'esbuild';
 
@@ -49,26 +51,10 @@ const documentOf = (screen: 'cart' | 'product') =>
     `<script src="/client.js">${SCRIPT_END}</body></html>`,
   ].join('');
 
-const kept = (setCookie: string) => {
-  const [pair = '', ...attributes] = setCookie.split(';').map((part) => part.trim());
-  const flags = new Set(attributes.map((attribute) => attribute.toLowerCase()));
-  const separator = pair.indexOf('=');
-  return {
-    domain: HOST,
-    httpOnly: flags.has('httponly'),
-    name: pair.slice(0, separator),
-    path: '/',
-    sameSite: 'Lax' as const,
-    secure: flags.has('secure'),
-    value: pair.slice(separator + 1),
-  };
-};
-
 /** A B2B deployment of the storefront: its pages, and its backend over the scripted API. */
-const serveB2b = async (page: Page, owner: Owner) => {
+const serveB2b = async (page: ShopPage, owner: Owner) => {
   const world = cartWorld(owner, 'B2B');
-  const context = page.context();
-  await context.addCookies([
+  await page.browser.setCookies([
     { domain: HOST, name: 'ontos-market', path: '/', value: `${MARKET}:${SELLER}` },
     {
       domain: HOST,
@@ -80,9 +66,9 @@ const serveB2b = async (page: Page, owner: Owner) => {
       value: CUSTOMER_SESSION,
     },
   ]);
-  await page.route(`${ORIGIN}/**`, async (route) => {
-    const request = route.request();
-    const url = new URL(request.url());
+  await page.browser.route(`${ORIGIN}/**`, async (route) => {
+    const { request } = route;
+    const url = new URL(request.url);
     const file = files.get(url.pathname);
     if (file !== undefined) {
       await route.fulfill({ body: file.body, contentType: file.type });
@@ -95,11 +81,7 @@ const serveB2b = async (page: Page, owner: Owner) => {
       });
       return;
     }
-    const cookies = await context.cookies(ORIGIN);
-    const headers = new Headers(request.headers());
-    headers.set('cookie', cookies.map(({ name, value }) => `${name}=${value}`).join('; '));
-    headers.set('host', HOST);
-    const asked = new Request(request.url(), { body: request.postData(), headers, method: request.method() });
+    const asked = backendRequest(request);
     const cart = await world.runtime.runPromise(answerCartBff(asked.clone()));
     const answered = Option.isSome(cart) ? cart : await world.runtime.runPromise(answerB2bBff(asked));
     if (Option.isNone(answered)) {
@@ -107,9 +89,7 @@ const serveB2b = async (page: Page, owner: Owner) => {
       return;
     }
     const response = answered.value;
-    await context.addCookies(response.headers.getSetCookie().map(kept));
-    const sent = Object.fromEntries([...response.headers].filter(([name]) => name !== 'set-cookie'));
-    await route.fulfill({ body: Buffer.from(await response.arrayBuffer()), headers: sent, status: response.status });
+    await route.fulfill(browserAnswer(response, await response.arrayBuffer()));
   });
   return { apiCalls: world.apiCalls };
 };
@@ -117,35 +97,27 @@ const serveB2b = async (page: Page, owner: Owner) => {
 const callsOf = (calls: ReturnType<Awaited<ReturnType<typeof serveB2b>>['apiCalls']>) =>
   calls.map(({ method, url }) => `${method} ${url.pathname.replace(/^.*\/storefront\/v1/u, '')}`);
 
-test.skip(
-  () => test.info().project.name === 'no-javascript',
-  'the B2B product page is a client island: it needs JavaScript',
-);
-
-// Finish in-flight requests while the browser cookie jar is still available.
-test.afterEach(({ page }) => page.unrouteAll({ behavior: 'wait' }));
-
 test('a Buyer sees the public price labelled as public, adds the Product, and the Cart shows it without VAT', async ({
   page,
 }) => {
   const owner = newOwner();
   owner.displayMode = 'NET';
   const world = await serveB2b(page, owner);
-  await page.goto(`${ORIGIN}/b2b/product/${B2B_PRODUCT}`);
-  await expect(page.getByRole('heading', { name: 'Vrtačka' })).toBeVisible();
+  await page.browser.goto(`${ORIGIN}/b2b/product/${B2B_PRODUCT}`);
+  await expect(page.screen.getByRole('heading', { name: 'Vrtačka' })).toBeVisible();
   // The PUBLIC price including Tax, labelled so, and said not to be the buyer's own.
-  await expect(page.getByText('Veřejná cena s DPH')).toBeVisible();
-  await expect(page.getByText(/121/u)).toBeVisible();
-  await expect(page.getByText(/ne cena pro vás jako odběratele/u)).toBeVisible();
-  await expect(page.getByText('Dostupné', { exact: true })).toBeVisible();
+  await expect(page.screen.getByText('Veřejná cena s DPH')).toBeVisible();
+  await expect(page.screen.getByText(/121/u)).toBeVisible();
+  await expect(page.screen.getByText(/ne cena pro vás jako odběratele/u)).toBeVisible();
+  await expect(page.screen.getByText('Dostupné', { exact: true })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Přidat do košíku' }).click();
-  await expect(page.getByText('Přidáno do košíku.')).toBeVisible();
-  await page.getByRole('link', { name: 'Zobrazit košík' }).click();
+  await page.screen.getByRole('button', { name: 'Přidat do košíku' }).click();
+  await expect(page.screen.getByText('Přidáno do košíku.')).toBeVisible();
+  await page.screen.getByRole('link', { name: 'Zobrazit košík' }).click();
 
   // The Cart states the Buyer's amounts in the owners' own display mode: net, "without VAT", the Tax shown beside it.
-  await expect(page.getByText(/Cena bez DPH/u)).toBeVisible();
-  await expect(page.getByText('DPH (připočte se)')).toBeVisible();
+  await expect(page.screen.getByText(/Cena bez DPH/u)).toBeVisible();
+  await expect(page.screen.getByText('DPH (připočte se)')).toBeVisible();
   const [detail, ...rest] = callsOf(world.apiCalls());
   expect(detail).toBe(`GET /b2b-products/${B2B_PRODUCT}`);
   expect(rest.slice(0, 2).toSorted()).toEqual([
@@ -174,16 +146,16 @@ test('a Buyer who holds several Counterparties chooses one in the Cart, and the 
   ];
   owner.requireSubject = true;
   const world = await serveB2b(page, owner);
-  await page.goto(`${ORIGIN}/cart`);
-  await expect(page.getByText(/Máte více nákupních subjektů/u).first()).toBeVisible();
-  await page.getByRole('button', { name: /Nakupovat jako/u }).click();
-  await expect(page.getByText(/Cena bez DPH/u)).toBeVisible();
+  await page.browser.goto(`${ORIGIN}/cart`);
+  await expect(page.screen.getByText(/Máte více nákupních subjektů/u).first()).toBeVisible();
+  await page.screen.getByRole('button', { name: /Nakupovat jako/u }).click();
+  await expect(page.screen.getByText(/Cena bez DPH/u)).toBeVisible();
   expect(world.apiCalls().at(-1)?.url.searchParams.get('subject')).toBe(SUBJECT);
 });
 
 test('a Product the owners do not disclose is not shown, and cannot be added', async ({ page }) => {
   await serveB2b(page, newOwner());
-  await page.goto(`${ORIGIN}/b2b/product/${B2B_HIDDEN_PRODUCT}`);
-  await expect(page.getByText('Tento produkt tu není k dispozici.')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Přidat do košíku' })).toHaveCount(0);
+  await page.browser.goto(`${ORIGIN}/b2b/product/${B2B_HIDDEN_PRODUCT}`);
+  await expect(page.screen.getByText('Tento produkt tu není k dispozici.')).toBeVisible();
+  await expect(page.screen.getByRole('button', { exact: false, name: 'Přidat do košíku' })).toHaveCount(0);
 });

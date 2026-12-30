@@ -36,4 +36,6 @@ app/node_modules/.pnpm/oxlint*
 app/node_modules/.pnpm/@oxlint*
 app/node_modules/.pnpm/@fallow-cli*
 app/node_modules/.pnpm/playwright*
+app/node_modules/.pnpm/e2e@*
+app/node_modules/.pnpm/@e2e-dev+*
 app/node_modules/.pnpm/happy-dom@*

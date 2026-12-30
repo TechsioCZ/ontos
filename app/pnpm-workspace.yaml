@@ -4,6 +4,7 @@ catalog:
   '@app/shared-contracts': workspace:*
   '@app/work-tasks': workspace:*
   '@lucas-barake/effect-form': 1.1.1
+  '@e2e-dev/web': 0.17.2
   '@techsio/ui-kit': 0.73.1
   '@tiptap/core': 3.35.3
   '@tiptap/extension-bold': 3.35.3
@@ -15,6 +16,7 @@ catalog:
   '@tiptap/pm': 3.35.3
   '@tiptap/react': 3.35.3
   '@tiptap/starter-kit': 3.35.3
+  e2e: 0.26.1
   image-size: 2.0.2
   parse5: 8.1.1
 catalogMode: strict
@@ -91,6 +93,8 @@ overrides:
   '@rsbuild/core@>=2.3.2 <2.3.10': 2.3.10
   # The cohort's Rust toolchain supplies type-aware lint and type checking; these are optional peer backends.
   'oxlint@1.99.0>oxlint-tsgolint': '-'
+  # The e2e runner brings its own image codec; the application build must not pick it up as an optional minimizer.
+  'minimizer-webpack-plugin>@napi-rs/image': '-'
   '@effect/tsgo': 0.80.0
   tsrs: 7.1.0
   '@tanstack/router-core': 'https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz'

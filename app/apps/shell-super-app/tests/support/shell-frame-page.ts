@@ -1,25 +1,31 @@
-import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import { expect } from 'e2e';
 
-const sidebar = (page: Page, part: 'content' | 'header') => page.locator(`[data-scope="sidebar"][data-part="${part}"]`);
+import { test } from './shell-page.ts';
+import type { ShellPage } from './shell-page.ts';
 
-export const appNavigation = (page: Page) => sidebar(page, 'content').getByRole('navigation');
-export const appSwitch = (page: Page) => sidebar(page, 'header').getByRole('combobox');
+const SIDEBAR = '[data-scope="sidebar"]';
+
+export const appNavigation = ({ browser }: ShellPage) =>
+  browser.locator(`${SIDEBAR}[data-part="content"]`).getByRole('navigation');
+/** One link of the app's navigation. */
+export const appNavigationLink = ({ browser }: ShellPage, selector: string) =>
+  browser.locator(`${SIDEBAR}[data-part="content"] >> role=navigation >> ${selector}`);
+export const appSwitch = ({ browser }: ShellPage) =>
+  browser.locator(`${SIDEBAR}[data-part="header"]`).getByRole('combobox');
 
 /** The card choice mirrors its app key into the form's native select. */
-export const showApp = (page: Page, app: string) =>
+export const showApp = (page: ShellPage, app: string) =>
   test.step(`Show the app ${app}`, async () => {
-    const selected = sidebar(page, 'header').locator('select[name="app"]');
+    const selected = page.browser.locator(`${SIDEBAR}[data-part="header"] select[name="app"]`);
     await expect(appSwitch(page)).toBeVisible();
     if ((await selected.inputValue()) !== app) {
       await appSwitch(page).click();
-      await page
-        .getByRole('option')
-        .and(page.locator(`[data-value="${app}"]`))
-        .click();
+      await page.browser.locator(`[role="option"][data-value="${app}"]`).click();
     }
     await expect(selected).toHaveValue(app);
   });
 
-export const contextSwitch = (page: Page) => page.locator('nav button[data-scope="popover"][data-part="trigger"]');
-export const contextSwitchPanel = (page: Page) => page.getByRole('dialog').filter({ has: page.getByRole('listbox') });
+export const contextSwitch = ({ browser }: ShellPage) =>
+  browser.locator('nav button[data-scope="popover"][data-part="trigger"]');
+export const contextSwitchPanel = ({ screen }: ShellPage) =>
+  screen.getByRole('dialog').filter({ has: screen.getByRole('listbox') });

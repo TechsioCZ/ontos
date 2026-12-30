@@ -764,16 +764,14 @@ operator command, run from `app/` against the deployed reference shop:
 ```sh
 STOREFRONT_LIVE_BASE_URL=<shop origin> STOREFRONT_LIVE_LANGUAGE=cs STOREFRONT_LIVE_QUERY=<published word> \
 RUN_PRODUCT_NAME=<first selectable Product for that word> \
-  pnpm --filter @app/storefront-reference exec playwright test search-live catalog-live --reporter=list
+  pnpm --filter @app/storefront-reference test:live
 ```
 
-Without the first three variables every journey is skipped (as in CI), and each further journey is skipped until its
-own variable is set (see the headers of `search-live.spec.ts` and `catalog-live.spec.ts`), so an exit status of 0 says
-nothing on its own: the list reporter's passed and skipped lines are the evidence. Signed-in journeys sign in through
-the shop's own page with `STOREFRONT_LIVE_LOGIN_PATH`, `STOREFRONT_LIVE_EMAIL` and `STOREFRONT_LIVE_PASSWORD` from the
-operator's shell; `catalog-live` turns traces, screenshots and video off, and the command must also carry
-`PLAYWRIGHT_NO_COPY_PROMPT=1` whenever they are set, because on a failure Playwright otherwise writes a page snapshot
-(`error-context.md`) that can hold the e-mail of a sign-in form the shop shows again. Revocation runs alone and headed with
+Without the first three variables the run stops and names the missing one, and each journey is skipped until its own
+variable is set (see the headers of `tests/live/search.spec.ts` and `tests/live/catalog.spec.ts`), so an exit status of 0
+says nothing on its own: the passed and skipped lines are the evidence. Signed-in journeys sign in through the shop's own
+page with `STOREFRONT_LIVE_LOGIN_PATH`, `STOREFRONT_LIVE_EMAIL` and `STOREFRONT_LIVE_PASSWORD` from the operator's shell;
+the suite keeps no trace or video, and e2e masks both credentials in what it prints and writes. Revocation runs alone and headed with
 `STOREFRONT_LIVE_REVOKE=operator`: the operator revokes the buyer's grant when the private suggestion appears and
 restores it afterwards; the journey changes no grant itself.
 

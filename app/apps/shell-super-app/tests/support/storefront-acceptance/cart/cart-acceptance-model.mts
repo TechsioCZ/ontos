@@ -22,7 +22,7 @@ export type Verdict = typeof VerdictSchema.Type;
 export const VERDICT_ORDER: readonly Verdict[] = ['FAIL', 'BLOCKED_UPSTREAM', 'NOT_RUN', 'SUBSTITUTED', 'PASS'];
 
 /*
- * One suite is one package and one Rstest project (or the Playwright project of the reference Storefront): the unit of
+ * One suite is one package and one Rstest project (or the E2E target of the reference Storefront): the unit of
  * one process of the final proof. The key names the package and the project: `<package>-unit`, `<package>-integration`,
  * and `composed-world` for the Shell's composed integration project. The four keys that stood alone first keep their names
  * where they are still exact; `cart-integration` and `context-integration` no longer hold files of `tests/unit`, which
@@ -100,19 +100,19 @@ export const SuiteNeedSchema = Schema.Literals(['postgres', 'docker', 'spicedb',
 export type SuiteNeed = typeof SuiteNeedSchema.Type;
 
 /**
- * How a suite runs and what it needs: its package folder (under `app/`), its Rstest project (the Playwright project
+ * How a suite runs and what it needs: its package folder (under `app/`), its Rstest project (the E2E target
  * for `reference-browser`), the runner whose JSON the results parser reads, and the needs of the environment.
  * - postgres: `DATABASE_ADMIN_URL` and the database variables of `pnpm db:migrate` name a reachable PostgreSQL 17
  * - docker: fixtures that run `pg_dump` through `docker exec` of `ONTOS_TEST_DB_CONTAINER`
  * - spicedb: `SPICEDB_ENDPOINT` and `SPICEDB_CA_CERT` (PEM text) name a SpiceDB; restart it before each composed suite
  * - build: a `pnpm build` of the exact clean commit
- * - browser: Chromium installed for Playwright
+ * - browser: Chromium installed for `@e2e-dev/web`
  */
 const SuiteSpecSchema = Schema.Struct({
   cwd: Text,
   needs: Schema.Array(SuiteNeedSchema),
   project: Text,
-  runner: Schema.Literals(['rstest', 'playwright']),
+  runner: Schema.Literals(['rstest', 'e2e']),
 });
 export type SuiteSpec = typeof SuiteSpecSchema.Type;
 

@@ -2,8 +2,9 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
-import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import { expect } from 'e2e';
+import { test } from '../support/shop-page.ts';
+import type { ShopPage } from '../support/shop-page.ts';
 import { build } from 'esbuild';
 
 /*
@@ -33,54 +34,52 @@ const files = new Map([
 const PAGE =
   '<!doctype html><html lang="cs"><head><meta charset="utf-8"/><title>cart</title><link rel="stylesheet" href="/styles.css"/><link rel="stylesheet" href="/theme.css"/></head><body><div id="root"></div><pre id="calls"></pre><script src="/client.js"></script></body></html>';
 
-const mount = async (page: Page, scenario: string, pending = false) => {
-  await page.route(`${ORIGIN}/**`, async (route) => {
-    const file = files.get(new URL(route.request().url()).pathname);
+const mount = async (page: ShopPage, scenario: string, pending = false) => {
+  await page.browser.route(`${ORIGIN}/**`, async (route) => {
+    const file = files.get(new URL(route.request.url).pathname);
     await (file === undefined
       ? route.fulfill({ body: PAGE, contentType: 'text/html; charset=utf-8' })
       : route.fulfill({ body: file.body, contentType: file.type }));
   });
-  await page.goto(`${ORIGIN}/?scenario=${scenario}${pending ? '&pending=1' : ''}`);
-  await page.waitForFunction(() => document.documentElement.dataset['ready'] === 'true');
+  await page.browser.goto(`${ORIGIN}/?scenario=${scenario}${pending ? '&pending=1' : ''}`);
+  await expect(page.browser.locator('html')).toHaveAttribute('data-ready', 'true');
 };
 
 /** What the screen sent, as the client wrote it into the page. */
-const sent = async (page: Page): Promise<string> => (await page.locator('#calls').textContent()) ?? '';
-
-test.beforeEach(({ browserName: _browser }, testInfo) => {
-  test.skip(testInfo.project.name === 'no-javascript', 'the screen is a client island: it needs JavaScript');
-});
+const sent = async (page: ShopPage): Promise<string> => (await page.browser.locator('#calls').textContent()) ?? '';
 
 test('an empty Cart says so and offers no way on', async ({ page }) => {
   await mount(page, 'empty');
-  await expect(page.getByText('Košík je prázdný. Přidejte produkt.')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Pokračovat' })).toHaveCount(0);
-  await expect(page.getByRole('spinbutton')).toHaveCount(0);
+  await expect(page.screen.getByText('Košík je prázdný. Přidejte produkt.')).toBeVisible();
+  await expect(page.screen.getByRole('button', { exact: false, name: 'Pokračovat' })).toHaveCount(0);
+  await expect(page.screen.getByRole('spinbutton')).toHaveCount(0);
 });
 
 test('a rejected change keeps every line and says why once, on its own row', async ({ page }) => {
   await mount(page, 'rejected');
-  await expect(page.getByText('Kladivo').first()).toBeVisible();
-  await expect(page.getByText('Hřebíky').first()).toBeVisible();
-  await expect(page.getByRole('spinbutton')).toHaveCount(2);
-  await expect(page.getByText('Produkt není dostupný, proto nebyl přidán.')).toHaveCount(1);
+  await expect(page.screen.getByText('Kladivo').first()).toBeVisible();
+  await expect(page.screen.getByText('Hřebíky').first()).toBeVisible();
+  await expect(page.screen.getByRole('spinbutton')).toHaveCount(2);
+  await expect(page.screen.getByText('Produkt není dostupný, proto nebyl přidán.')).toHaveCount(1);
 });
 
 test('an owner outage keeps the lines, Remove and Verify again, and is not an empty Cart', async ({ page }) => {
   await mount(page, 'outage');
-  await expect(page.getByText('Dostupnost se teď nepodařilo ověřit. Nic nebylo odebráno.')).toBeVisible();
-  await expect(page.getByText('Kladivo').first()).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Odebrat z košíku' })).toHaveCount(2);
-  await expect(page.getByRole('button', { name: 'Ověřit znovu' })).toBeVisible();
-  await expect(page.getByText('Košík je prázdný. Přidejte produkt.')).toHaveCount(0);
+  await expect(page.screen.getByText('Dostupnost se teď nepodařilo ověřit. Nic nebylo odebráno.')).toBeVisible();
+  await expect(page.screen.getByText('Kladivo').first()).toBeVisible();
+  await expect(page.screen.getByRole('button', { name: /Odebrat z košíku/u })).toHaveCount(2);
+  await expect(page.screen.getByRole('button', { name: 'Ověřit znovu' })).toBeVisible();
+  await expect(page.screen.getByText('Košík je prázdný. Přidejte produkt.', { exact: false })).toHaveCount(0);
 });
 
 test('a stale Cart keeps the lines, cannot continue, and Verify again works from the keyboard', async ({ page }) => {
   await mount(page, 'stale');
-  await expect(page.getByText('Tyto částky nemusí být aktuální. Před pokračováním košík znovu ověřte.')).toHaveCount(1);
-  await expect(page.getByRole('button', { name: 'Pokračovat' })).toBeDisabled();
-  await page.getByRole('button', { name: 'Ověřit znovu' }).focus();
-  await page.keyboard.press('Enter');
+  await expect(
+    page.screen.getByText('Tyto částky nemusí být aktuální. Před pokračováním košík znovu ověřte.'),
+  ).toHaveCount(1);
+  await expect(page.screen.getByRole('button', { name: 'Pokračovat' })).toBeDisabled();
+  await page.screen.getByRole('button', { name: 'Ověřit znovu' }).focus();
+  await page.browser.keyboard.press('Enter');
   expect(await sent(page)).toBe(JSON.stringify([['reverify', '7']]));
 });
 
@@ -89,7 +88,7 @@ for (const scenario of ['outage', 'stale', 'rejected']) {
     page,
   }) => {
     await mount(page, scenario);
-    const live = await page.evaluate(() => {
+    const live = await page.browser.evaluate(() => {
       const selector = '[role="alert"], [role="status"], [aria-live]';
       const regions = [...document.querySelectorAll(selector)];
       return {
@@ -105,39 +104,42 @@ for (const scenario of ['outage', 'stale', 'rejected']) {
 
 test('the quantity is operated by the keyboard alone: typing sends nothing, Tab commits once', async ({ page }) => {
   await mount(page, 'filled');
-  const field = page.getByRole('spinbutton', { name: /Množství/u }).first();
+  const field = page.screen.getByRole('spinbutton', { name: /Množství/u }).first();
   await field.focus();
   await expect(field).toBeFocused();
-  await page.keyboard.press('ControlOrMeta+a');
-  await page.keyboard.type('5');
+  await page.browser.keyboard.press('ControlOrMeta+a');
+  await page.browser.keyboard.type('5');
   expect(await sent(page)).toBe('');
-  await page.keyboard.press('Tab');
+  await page.browser.keyboard.press('Tab');
   expect(await sent(page)).toBe(JSON.stringify([['change', 'line-1', '5', '7']]));
 });
 
 test('Remove is reachable by the keyboard and sends one intent for its own line', async ({ page }) => {
   await mount(page, 'filled');
-  await page.getByRole('button', { name: 'Odebrat z košíku' }).first().focus();
-  await page.keyboard.press('Enter');
+  await page.screen
+    .getByRole('button', { name: /Odebrat z košíku/u })
+    .first()
+    .focus();
+  await page.browser.keyboard.press('Enter');
   expect(await sent(page)).toBe(JSON.stringify([['remove', 'line-1', '7']]));
 });
 
 test('a zero quantity sends nothing, says so on the field and restores the quantity', async ({ page }) => {
   await mount(page, 'filled');
-  const field = page.getByRole('spinbutton', { name: /Množství/u }).first();
+  const field = page.screen.getByRole('spinbutton', { name: /Množství/u }).first();
   await field.focus();
-  await page.keyboard.press('ControlOrMeta+a');
-  await page.keyboard.type('0');
-  await page.keyboard.press('Tab');
+  await page.browser.keyboard.press('ControlOrMeta+a');
+  await page.browser.keyboard.type('0');
+  await page.browser.keyboard.press('Tab');
   expect(await sent(page)).toBe('');
-  await expect(page.getByText(/větší než nula/u)).toBeVisible();
+  await expect(page.screen.getByText(/větší než nula/u)).toBeVisible();
   await expect(field).toHaveValue('3');
 });
 
 test('while a write is pending every control that writes is disabled and the screen is busy', async ({ page }) => {
   await mount(page, 'outage', true);
-  await expect(page.locator('section[aria-busy="true"]')).toHaveCount(1);
-  const enabled = await page.locator('button:enabled, input:enabled').count();
+  await expect(page.browser.locator('section[aria-busy="true"]')).toHaveCount(1);
+  const enabled = await page.browser.locator('button:enabled, input:enabled').count();
   expect(enabled, 'controls still enabled while pending').toBe(0);
   expect(await sent(page)).toBe('');
 });

@@ -191,9 +191,17 @@ export const rule = defineRule({
       return null;
     };
     const importedExportName = (def: any): string | undefined => def.node.imported?.name ?? def.node.imported?.value;
+    /** An e2e suite imports the `test` its fixtures file extends, as the framework documents, beside `e2e` itself. */
+    const isE2eSuite =
+      testFile &&
+      (context.sourceCode.ast.body as readonly any[]).some(
+        (statement) =>
+          statement.type === 'ImportDeclaration' && statement.importKind !== 'type' && statement.source.value === 'e2e',
+      );
     const importBindingPath = (def: any): string => {
       const source = def.parent?.source?.value;
       const name = importedExportName(def);
+      if (isE2eSuite && name === 'test' && /^\.\.?\//u.test(source ?? '')) return 'e2e:test';
       if (source === 'effect' || matchesGlobs(source ?? '', options.effectModules)) return `effect:${name ?? 'root'}`;
       if (source === 'effect/Effect') return `effect:Effect${name ? `.${name}` : ''}`;
       return `${source}:${name ?? '*'}`;
@@ -244,9 +252,11 @@ export const rule = defineRule({
         const key = staticMemberKey(node);
         return left && key !== null ? `${left}.${key}` : null;
       }
-      // Playwright's extend factory preserves test identity, unlike arbitrary factories.
-      if (node.type === 'CallExpression')
-        return imported(node.callee, seen) === '@playwright/test:test.extend' ? '@playwright/test:test' : null;
+      // A browser runner's extend factory preserves test identity, unlike arbitrary factories.
+      if (node.type === 'CallExpression') {
+        const factory = imported(node.callee, seen);
+        return /^(?:@playwright\/test|e2e|@e2e-dev\/web):test\.extend$/u.test(factory ?? '') ? 'e2e:test' : null;
+      }
       return importedIdentifier(node, seen);
     };
     const walk = (node: any, visit: (node: any) => void): void => {
@@ -453,7 +463,7 @@ export const rule = defineRule({
         if (
           call.type === 'CallExpression' &&
           call.arguments.includes(current) &&
-          /^(?:node:test:(?:test|it|before|after|beforeEach|afterEach|\*)(?:\.|$)|(?:@playwright\/test|@rstest\/core|vitest):(?:test|it|beforeAll|afterAll|beforeEach|afterEach|rstest\.mock)(?:\.|$)|effect-rstest:(?:\*\.)?(?:beforeAll|afterAll|beforeEach|afterEach)$)/u.test(
+          /^(?:node:test:(?:test|it|before|after|beforeEach|afterEach|\*)(?:\.|$)|(?:@playwright\/test|e2e|@e2e-dev\/web|@rstest\/core|vitest):(?:test|it|beforeAll|afterAll|beforeEach|afterEach|rstest\.mock)(?:\.|$)|e2e:defineService$|effect-rstest:(?:\*\.)?(?:beforeAll|afterAll|beforeEach|afterEach)$)/u.test(
             imported(call.callee) ?? '',
           )
         )

@@ -232,6 +232,7 @@ const executable = (directory: string, name: string, content: string) => {
   chmodSync(file, 0o755);
 };
 
+const driverPackage = 'playwright-core';
 it.effect('proves the pinned Chromium on the runner itself, without the apt mirror, and fails closed', () =>
   Effect.gen(function* chromiumSetup() {
     const inherited = yield* childEnvironment;
@@ -239,7 +240,9 @@ it.effect('proves the pinned Chromium on the runner itself, without the apt mirr
     // The setup's own probe runs in real Node and resolves the module from the package directory, as pnpm exec does.
     for (const [location, name] of [
       ['shell', '@playwright/test'],
-      ['root', 'playwright-core'],
+      ['root', driverPackage],
+      ['storefront', '@e2e-dev/web'],
+      ['storefront/node_modules/@e2e-dev/web', driverPackage],
     ] as const) {
       const probe = `import { appendFileSync } from 'node:fs';
       import { runInNewContext } from 'node:vm';
@@ -290,8 +293,11 @@ it.effect('proves the pinned Chromium on the runner itself, without the apt mirr
       `[[ "$1 $2 $3" == 'exec -- pnpm' ]]
       shift 3
       if [[ "$1" == --filter ]]; then
-        [[ "$2" == @app/shell-super-app ]]
-        cd "$RUNNER_TEMP/shell"
+        case "$2" in
+          @app/shell-super-app) cd "$RUNNER_TEMP/shell" ;;
+          @app/storefront-reference) cd "$RUNNER_TEMP/storefront" ;;
+          *) exit 1 ;;
+        esac
         shift 2
       else
         cd "$RUNNER_TEMP/root"
@@ -325,10 +331,21 @@ it.effect('proves the pinned Chromium on the runner itself, without the apt mirr
       expect(ready.status, ready.output).toBe(0);
       expect(ready.steps).toEqual([download, 'launch @playwright/test', 'loaded', 'painted', 'capture', 'close']);
 
-      const n1 = setup({}, ['playwright-core']);
+      const n1 = setup({}, [driverPackage]);
       expect(n1.status, n1.output).toBe(0);
       expect(n1.steps).toEqual([
         'root: playwright-core install chromium',
+        'launch playwright-core',
+        'loaded',
+        'painted',
+        'capture',
+        'close',
+      ]);
+
+      const storefront = setup({}, ['@e2e-dev/web', '--filter', '@app/storefront-reference']);
+      expect(storefront.status, storefront.output).toBe(0);
+      expect(storefront.steps).toEqual([
+        'storefront: e2e-web install chromium',
         'launch playwright-core',
         'loaded',
         'painted',

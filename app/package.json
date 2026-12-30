@@ -233,6 +233,7 @@
     "@app/shell-super-app": "workspace:*",
     "@app/tax": "workspace:*",
     "@babel/types": "8.1.8",
+    "@e2e-dev/web": "catalog:",
     "@effect/opentelemetry": "4.2.2",
     "@effect/platform-node": "4.2.2",
     "@effect/tsgo": "0.80.0",

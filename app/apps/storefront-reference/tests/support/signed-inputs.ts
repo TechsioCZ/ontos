@@ -15,7 +15,7 @@ const originOf = (key: string) => {
   }
   return value;
 };
-const person = (prefix: string) => ({ email: field(`${prefix}EMAIL`), password: field(`${prefix}PASSWORD`) });
+const person = (prefix: string) => ({ password: field(`${prefix}PASSWORD`), username: field(`${prefix}EMAIL`) });
 export const inputs = () => {
   const publicName = env['RUN_PRODUCT_NAME'];
   const path = field('LOGIN_PATH');
@@ -54,7 +54,7 @@ export const inputs = () => {
   }
   if (
     business.origin === retail.origin ||
-    business.a.email.toLowerCase() === business.b.email.toLowerCase() ||
+    business.a.username.toLowerCase() === business.b.username.toLowerCase() ||
     business.companyA === business.companyB ||
     business.hidden === business.shared ||
     business.hidden === publicName ||
@@ -68,20 +68,4 @@ export const inputs = () => {
     }
   }
   return { business, path, retail };
-};
-
-export const prepareSignedRun = () => {
-  const { argv } = process.getBuiltinModule('node:process');
-  if (
-    env['DEBUG'] !== undefined ||
-    env['PWDEBUG'] !== undefined ||
-    env['NODE_DEBUG'] !== undefined ||
-    (argv[2] === 'test' &&
-      argv.slice(3).some((arg) => !['-c', '--config', 'playwright-signed.config.ts', '--list'].includes(arg)))
-  ) {
-    throw new Error('BLOCKED: use test -c playwright-signed.config.ts without filters, debugging or recording');
-  }
-  env['PLAYWRIGHT_NO_COPY_PROMPT'] = '1';
-  inputs();
-  return argv.includes('--list');
 };

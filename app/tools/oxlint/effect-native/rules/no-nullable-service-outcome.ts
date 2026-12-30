@@ -349,7 +349,7 @@ export const rule = defineRule({
           (definition) =>
             definition.type === 'ImportBinding' &&
             definition.parent?.type === 'ImportDeclaration' &&
-            /^(?:react(?:\/|$)|@tanstack\/|@modern-js\/|(?:@playwright\/test|playwright)(?:\/|$)|drizzle-orm(?:\/|$)|node:)/u.test(
+            /^(?:react(?:\/|$)|@tanstack\/|@modern-js\/|(?:@playwright\/test|playwright|e2e|@e2e-dev\/web)(?:\/|$)|drizzle-orm(?:\/|$)|node:)/u.test(
               definition.parent.source.value,
             ),
         ) === true

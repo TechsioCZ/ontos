@@ -23,6 +23,7 @@ import { demoRelayExceptions, recordIntegrationLaunches } from './support/integr
  * shell options passed through a step's environment, an argument quoted so that pnpm matches nothing, or a task moved
  * to a row whose job never dispatches it are left to review.
  */
+const browserOption = 'browser-option';
 const app = path.resolve(import.meta.dirname, '../..');
 const read = (file: string) => readFileSync(path.join(app, file), 'utf-8');
 const packageManifest = 'package.json';
@@ -92,42 +93,18 @@ const literalDirectoryMutation = 'changed literal working directory';
 const browserShardMutation = 'incomplete shard family';
 const browserTitleMutation = 'title filter';
 const browserInvertedTitleMutation = 'inverted title filter';
-const browserProjectGrepMutation = 'project config grep';
-const browserConfigGrepInvertMutation = 'inherited config grepInvert';
-const projectArrayAnchor = 'projects: [';
-const chromiumAnchor = "name: 'chromium',";
-const unmodelledProjectOption = 'unmodelled project option';
-const browserConfigFilters = new Map([
-  [
-    browserProjectGrepMutation,
-    { anchor: chromiumAnchor, option: 'grep: /reloads failed Contacts into a genuinely published R2/,' },
-  ],
-  ['project config grepInvert', { anchor: chromiumAnchor, option: 'grepInvert: /login/,' }],
-  ['inherited config grep', { anchor: projectArrayAnchor, option: 'grep: /login/,' }],
-  [browserConfigGrepInvertMutation, { anchor: projectArrayAnchor, option: 'grepInvert: /login/,' }],
-]);
+const browserConfig = 'browser-config';
+const targetArrayAnchor = 'targets: [';
+const chromiumAnchor = "name: 'chromium' }";
+const testsAnchor = "tests: 'tests/e2e/*.spec.ts',";
 const unsupportedBrowserConfig = new Map([
-  ['config shard', 'shard: { current: 1, total: 2 },'],
-  ['config test list', "testList: 'selected-tests.txt',"],
-  ['config inverted test list', "testListInverted: 'excluded-tests.txt',"],
-  ['config git ignore', 'respectGitIgnore: true,'],
-  ['config zero repeats', 'repeatEach: 0,'],
-  ['config max failures', 'maxFailures: 1,'],
+  ['config test filter', 'filters: [],'],
+  ['config last failures', 'lastFailed: true,'],
   ['config unknown selector', 'futureCollectionSelector: true,'],
 ]);
 const browserConfigMutation = (mutation: string, original: string) => {
-  const filter = browserConfigFilters.get(mutation);
-  if (filter !== undefined) {
-    const { anchor, option } = filter;
-    return original.replace(anchor, anchor === projectArrayAnchor ? `${option} ${anchor}` : `${anchor} ${option}`);
-  }
   const unsupported = unsupportedBrowserConfig.get(mutation);
-  if (unsupported !== undefined) {
-    return original.replace(projectArrayAnchor, `${unsupported} ${projectArrayAnchor}`);
-  }
-  return mutation === unmodelledProjectOption
-    ? original.replace(chromiumAnchor, `${chromiumAnchor} dependencies: ['setup'],`)
-    : null;
+  return unsupported === undefined ? null : original.replace(targetArrayAnchor, `${unsupported} ${targetArrayAnchor}`);
 };
 const browserDispatchMutation = (mutation: string, workflow: string, shell: string) => {
   const anchor = 'run: mise exec -- pnpm --filter @app/shell-super-app test:e2e';
@@ -159,10 +136,10 @@ const browserMutationFailure = (mutation: string) => {
     return unsupportedDispatchStep;
   }
   if (mutation === browserShardMutation) {
-    return 'browser-option';
+    return browserOption;
   }
-  if (unsupportedBrowserConfig.has(mutation) || mutation === unmodelledProjectOption) {
-    return 'browser-config';
+  if (unsupportedBrowserConfig.has(mutation)) {
+    return browserConfig;
   }
   return uncollectedBrowser;
 };
@@ -284,6 +261,10 @@ const manual = new Map([
     name === 'newsletter-consent'
       ? 'Operator-run proof requiring CI runner variables and a prepared stage customer; no checked-in CI job invokes it.'
       : akrosBrowserManualReason,
+  ]),
+  ...['catalog', 'search'].map((name): [string, string] => [
+    `apps/storefront-reference/tests/live/${name}.spec.ts`,
+    'Operator journeys on a deployed shop (test:live); each needs the inputs scripts/search-dev-proof/README.md names, which CI does not hold.',
   ]),
   [
     'akros-storefront/tests/browser/variant-filter-checks.mjs',
@@ -701,7 +682,7 @@ const unwrapCommand = (input: readonly string[]) => {
 // in that order, exactly as unwrapCommand models them. Runner/pnpm options are parsed separately below.
 // Whitespace separates words; backslash-newline continues a line. Quotes may concatenate literal word parts.
 // Single-quoted words containing $ are rejected too, so literal paths cannot masquerade as expanded adapters.
-// Simple commands are pnpm, rstest, playwright, echo (no credit), the exact node/bash adapters below, and the
+// Simple commands are pnpm, rstest, playwright, e2e, echo (no credit), the exact node/bash adapters below, and the
 // shared-contracts typecheck. No other shell executable, expansion, control operator or redirection is accepted.
 // Other AND lists (including the root test:unit script, unused by today's matrices) fail with the complete input.
 // These exact package scripts are the only AND lists in the credited call graph today. They have a known
@@ -735,7 +716,7 @@ const nativeNodeTestFiles = (args: readonly string[]) => {
 const supportedShellCommand = (command: readonly string[]) => {
   const [executable = '', ...args] = unwrapCommand(command);
   return (
-    ['pnpm', 'rstest', 'playwright'].includes(executable) ||
+    ['pnpm', 'rstest', 'playwright', 'e2e'].includes(executable) ||
     creditlessCommand(executable, args) ||
     (executable === 'bash' && [weightedShardScript, absoluteWeightedShardScript].includes(args[0] ?? '')) ||
     (executable === 'node' &&
@@ -1049,7 +1030,7 @@ const validateOptions = (object: ObjectExpression): void => {
       keys.has(key) ||
       (!playwrightSelectionOptions.has(key) && !playwrightRuntimeOptions.has(key))
     ) {
-      rejectCollection('browser-config', key);
+      rejectCollection(browserConfig, key);
     }
     keys.add(key);
   }
@@ -1179,7 +1160,7 @@ const playwrightArguments = (tokens: readonly string[]) => {
         }
       }
     } else if (token.startsWith('-')) {
-      return rejectCollection('browser-option', token);
+      return rejectCollection(browserOption, token);
     } else {
       filters.push(new RegExp(token, 'u'));
     }
@@ -1194,28 +1175,151 @@ interface BrowserInputs {
   tests: readonly string[];
   workflow: typeof WorkflowSchema.Type;
 }
-const browserInvocation = (input: readonly string[], directory: string, packages: BrowserInputs['packages']) => {
+const e2eRunCommand = 'e2e run';
+interface E2eInvocation {
+  readonly config: string;
+  readonly files: readonly string[];
+  readonly root: string;
+  /** Tests of any other tag or title than these run only in a command without the selection. */
+  readonly selective: boolean;
+  readonly targets: readonly string[];
+}
+const e2eTitleOptions = ['--grep', '--grep-invert'];
+/** The options and the file arguments of one `e2e run`. */
+const e2eOptions = (tokens: readonly string[]) => {
+  const values = new Map<string, string[]>();
+  const files: string[] = [];
+  for (let index = 2; index < tokens.length; index += 1) {
+    const token = tokens[index] ?? '';
+    if (token.startsWith('-')) {
+      index += 1;
+      const value = tokens[index] ?? '';
+      const known = ['--config', '--exclude-tag', '--tag', '--target', '--workers', ...e2eTitleOptions].includes(token);
+      if (!known || value === '' || (token === '--workers' && !/^[1-9]\d*$/u.test(value))) {
+        rejectCollection(browserOption, token);
+      }
+      values.set(token, [...(values.get(token) ?? []), value]);
+    } else {
+      files.push(token);
+    }
+  }
+  return { files, values };
+};
+/**
+ * The commands of one script that runs e2e. A command that leaves a tag out runs every file only while another command
+ * of the script runs that tag; a command that selects tags or titles earns no file credit of its own.
+ */
+const e2eInvocations = (root: string, commands: readonly (readonly string[])[]): E2eInvocation[] => {
+  const options = commands.map(e2eOptions);
+  const selected = new Set(options.flatMap(({ values }) => values.get('--tag') ?? []));
+  return options.map(({ files, values }) => {
+    for (const excluded of values.get('--exclude-tag') ?? []) {
+      expect(selected, `No e2e command of ${root} runs the excluded tag`).toContain(excluded);
+    }
+    return {
+      config: values.get('--config')?.[0] ?? 'e2e.config.ts',
+      files,
+      root,
+      selective: ['--tag', ...e2eTitleOptions].some((option) => values.has(option)),
+      targets: values.get('--target') ?? [],
+    };
+  });
+};
+const e2eConfigOptions = new Set([
+  'cleanupTimeout',
+  'credentials',
+  'fullyParallel',
+  'output',
+  'reporters',
+  'retries',
+  'services',
+  'targets',
+  'tests',
+  'timeout',
+  'trace',
+  'workers',
+]);
+/** The literal object a config file exports, with `satisfies E2EConfig` or through `defineConfig`. */
+const e2eConfig = (file: string, text: string) => {
+  const source = parseSync(file, text);
+  expect(source.errors, file).toEqual([]);
+  const exported = source.program.body.find((node) => node.type === 'ExportDefaultDeclaration');
+  const declared = exported?.type === 'ExportDefaultDeclaration' ? exported.declaration : undefined;
+  const defined =
+    declared?.type === 'CallExpression' &&
+    declared.arguments.length === 1 &&
+    declared.callee.type === 'Identifier' &&
+    declared.callee.name === 'defineConfig'
+      ? declared.arguments[0]
+      : declared;
+  const config = defined?.type === 'TSSatisfiesExpression' ? defined.expression : defined;
+  if (config?.type !== 'ObjectExpression') {
+    return expect.fail(`${file}: expected a literal e2e config`);
+  }
+  for (const property of config.properties) {
+    const key = propertyName(property);
+    if (property.type !== 'Property' || !Schema.is(Schema.String)(key) || !e2eConfigOptions.has(key)) {
+      rejectCollection(browserConfig, key);
+    }
+  }
+  return config;
+};
+const e2eTargets = (config: ObjectExpression) => {
+  const targets = initializer(config, 'targets');
+  return (targets?.type === 'ArrayExpression' ? targets.elements : []).flatMap((target) => {
+    const name = target?.type === 'ObjectExpression' ? initializer(target, 'name') : undefined;
+    return name?.type === 'Literal' && Schema.is(Schema.String)(name.value) ? [name.value] : [];
+  });
+};
+const e2eFiles = (
+  { config, files, root, selective, targets }: E2eInvocation,
+  inputs: Pick<BrowserInputs, 'read' | 'tests'>,
+) => {
+  const file = path.posix.join(root, config);
+  const object = e2eConfig(file, inputs.read(file));
+  for (const target of targets) {
+    if (!e2eTargets(object).includes(target)) {
+      rejectCollection(uncollectedBrowser, target);
+    }
+  }
+  const tests = initializer(object, 'tests');
+  if (tests?.type !== 'Literal' || !Schema.is(Schema.String)(tests.value)) {
+    return expect.fail(`${file}: expected one literal tests glob`);
+  }
+  const glob = path.posix.join(root, tests.value);
+  return selective
+    ? []
+    : inputs.tests.filter(
+        (candidate) =>
+          path.posix.matchesGlob(candidate, glob) &&
+          (files.length === 0 || files.some((named) => path.posix.join(root, named) === candidate)),
+      );
+};
+/** The tokens of each command one browser step starts in its package. */
+const browserCommands = (input: readonly string[], directory: string, packages: BrowserInputs['packages']) => {
   const [executable, filter, selector = '', ...command] = unwrapCommand(input);
   if (executable !== 'pnpm' || filter !== '--filter') {
     return null;
   }
   const root = pnpmTarget(directory, selector, packages);
-  const manifest = packages.get(root);
-  let tokens = command[0] === 'run' ? command.slice(1) : command;
+  const tokens = command[0] === 'run' ? command.slice(1) : command;
   const [script = '', ...extra] = tokens;
-  if (/^test(?::[\w-]+)*$/u.test(script)) {
-    const parts = shellCommands(manifest?.scripts?.[script] ?? '');
-    expect(parts.length, `Unsupported browser script chain: ${root}:${script}`).toBe(1);
-    tokens = [...(parts[0] ?? []), ...extra];
+  if (!/^test(?::[\w-]+)*$/u.test(script)) {
+    return { commands: [tokens[0] === 'exec' ? tokens.slice(1) : tokens], root };
   }
-  if (tokens[0] === 'exec') {
-    tokens = tokens.slice(1);
+  const text = packages.get(root)?.scripts?.[script] ?? '';
+  // One suite may take several e2e runs, one per target and tag selection; a failed one stops the script.
+  const parts = (text.startsWith(e2eRunCommand) ? text.split(' && ') : [text]).flatMap(shellCommands);
+  if (parts.length > 1) {
+    expect(
+      extra.length === 0 && parts.every((part) => part.slice(0, 2).join(' ') === e2eRunCommand),
+      `Unsupported browser script chain: ${root}:${script}`,
+    ).toBe(true);
+    return { commands: parts, root };
   }
-  return tokens.slice(0, 2).join(' ') === playwrightTestCommand
-    ? { root, ...playwrightArguments(tokens.slice(2)) }
-    : null;
+  return { commands: [[...(parts[0] ?? []), ...extra]], root };
 };
-type BrowserInvocation = NonNullable<ReturnType<typeof browserInvocation>>;
+type BrowserInvocation = { readonly root: string } & ReturnType<typeof playwrightArguments>;
 const playwrightFiles = (
   invocation: Omit<BrowserInvocation, 'nameFiltered'>,
   inputs: Pick<BrowserInputs, 'read' | 'tests' | 'appRoot'>,
@@ -1248,6 +1352,19 @@ const playwrightFiles = (
 };
 const collectPlaywright = (invocation: BrowserInvocation, inputs: BrowserInputs) =>
   invocation.nameFiltered ? [] : playwrightFiles(invocation, inputs);
+const browserFiles = (input: readonly string[], directory: string, inputs: BrowserInputs) => {
+  const started = browserCommands(input, directory, inputs.packages);
+  if (started === null) {
+    return [];
+  }
+  const { commands, root } = started;
+  if (commands.every((tokens) => tokens.slice(0, 2).join(' ') === e2eRunCommand)) {
+    return e2eInvocations(root, commands).flatMap((invocation) => e2eFiles(invocation, inputs));
+  }
+  return commands
+    .filter((tokens) => tokens.slice(0, 2).join(' ') === playwrightTestCommand)
+    .flatMap((tokens) => collectPlaywright({ root, ...playwrightArguments(tokens.slice(2)) }, inputs));
+};
 
 // This is a file census. A nested, title-filtered run needs a concrete test registration in that
 // file and a matching journey call, not merely a config whose testDir contains the file.
@@ -1560,7 +1677,7 @@ const isBrowserRunner = (step: WorkflowInputStep) => {
   const { run } = step;
   return (
     Schema.is(Schema.String)(run) &&
-    (run.split(/\s+/u).some((token) => browserRunners.has(token)) || /(?:^|\s)playwright\s+test(?:\s|$)/u.test(run))
+    (run.split(/\s+/u).some((token) => browserRunners.has(token)) || /(?:^|\s)e2e\s+run(?:\s|$)/u.test(run))
   );
 };
 const browserRole = (step: WorkflowInputStep) => {
@@ -1608,11 +1725,8 @@ const browserCollection = (inputs: BrowserInputs) => {
       `Browser working directory is outside the app workspace: ${directory}`,
     ).toBe(false);
     for (const command of shellCommands(step.run ?? '')) {
-      const invocation = browserInvocation(command, directory, inputs.packages);
-      if (invocation !== null) {
-        for (const file of collectPlaywright(invocation, inputs)) {
-          collected.add(file);
-        }
+      for (const file of browserFiles(command, directory, inputs)) {
+        collected.add(file);
       }
     }
   }
@@ -2873,28 +2987,21 @@ it.each([
   browserUnknownDefaults,
   'invocation removed',
   'uninvoked package',
-  'testIgnore',
-  'testMatch',
-  'project selection',
+  'narrowed tests glob',
+  'target selection',
   'URL-only reference',
   browserShardMutation,
   browserTitleMutation,
   browserInvertedTitleMutation,
-  ...browserConfigFilters.keys(),
   ...unsupportedBrowserConfig.keys(),
-  unmodelledProjectOption,
 ])('rejects a scratch CI input with %s, then accepts the restored inputs', (mutation) => {
   const scratch = mkdtempSync(path.join(os.tmpdir(), 'ontos-browser-collection-'));
   const root = path.join(scratch, 'app');
   const shell = 'apps/shell-super-app';
   const storefrontReference = 'apps/storefront-reference';
-  const configFile = `${shell}/playwright.config.ts`;
+  const configFile = `${shell}/e2e.config.ts`;
   // The browser job also runs the Shell's storefront project and the reference storefront's own browser checks.
-  const configFiles = [
-    configFile,
-    `${shell}/playwright-storefront.config.mts`,
-    `${storefrontReference}/playwright.config.ts`,
-  ];
+  const configFiles = [configFile, `${shell}/e2e-storefront.config.mts`, `${storefrontReference}/e2e.config.ts`];
   const files = [
     ...walk(shell).filter(
       (file) => testFilename.test(file) && (file.includes('/tests/e2e/') || file.includes('/tests/storefront-e2e/')),
@@ -2963,38 +3070,15 @@ it.each([
       files.push(`${directory}/tests/e2e/uninvoked.spec.ts`);
       write(
         manifests.at(-1) ?? '',
-        JSON.stringify({ name: '@app/uninvoked-browser', scripts: { 'test:e2e': playwrightTestCommand } }),
+        JSON.stringify({ name: '@app/uninvoked-browser', scripts: { 'test:e2e': e2eRunCommand } }),
       );
-      write(`${directory}/playwright.config.ts`, "export default defineConfig({ testDir: './tests/e2e' });");
-      write(files.at(-1) ?? '', "import { test } from '@playwright/test'; test('not invoked', () => {});");
-    } else if (mutation === 'testIgnore') {
-      const ignored = files.find((file) => !file.endsWith('/login.spec.ts'));
-      expect(ignored).toBeDefined();
-      write(
-        configFile,
-        readInput(configFile).replace(
-          chromiumAnchor,
-          `name: 'chromium', testIgnore: ['**/${path.posix.basename(ignored ?? '')}'],`,
-        ),
-      );
-    } else if (mutation === 'testMatch') {
-      write(
-        configFile,
-        readInput(configFile).replace(chromiumAnchor, "name: 'chromium', testMatch: '**/login.spec.ts',"),
-      );
-    } else if (mutation === 'project selection') {
-      write(workflowFile, readInput(workflowFile).replace('test:e2e', 'test:e2e --project chromium'));
-      write(
-        configFile,
-        readInput(configFile).replace(
-          projectArrayAnchor,
-          "projects: [{ name: 'firefox', testDir: './tests/unselected' },",
-        ),
-      );
-      write(
-        `${shell}/tests/unselected/unselected.spec.ts`,
-        "import { test } from '@playwright/test'; test('unselected project', () => {});",
-      );
+      write(`${directory}/e2e.config.ts`, "export default defineConfig({ tests: 'tests/e2e/*.spec.ts' });");
+      write(files.at(-1) ?? '', "import { test } from 'e2e'; test('not invoked', () => {});");
+    } else if (mutation === 'narrowed tests glob') {
+      write(configFile, readInput(configFile).replace(testsAnchor, "tests: 'tests/e2e/login.spec.ts',"));
+    } else if (mutation === 'target selection') {
+      write(workflowFile, readInput(workflowFile).replace('test:e2e', 'test:e2e --target chromium'));
+      write(configFile, readInput(configFile).replace(chromiumAnchor, "name: 'firefox' }"));
     } else if (configMutation !== null) {
       write(configFile, configMutation);
     } else if (
@@ -3015,7 +3099,7 @@ it.each([
       files.push(unexecuted);
       const referrer = files[0] ?? '';
       write(referrer, `${readInput(referrer)}\nnew URL('../not-in-testDir.spec.ts', import.meta.url);\n`);
-      write(unexecuted, "import { test } from '@playwright/test'; test('URL is not execution', () => {});");
+      write(unexecuted, "import { test } from 'e2e'; test('URL is not execution', () => {});");
     }
     expectRejection(check, browserMutationFailure(mutation));
     for (const [file, text] of originals) {
