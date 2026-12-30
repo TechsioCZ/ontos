@@ -74,7 +74,10 @@ const templateInput = (defaults?: typeof priceDefaults) => {
       enroll('VARIANT', 'enrolled-variant', createVariant, variantFacts, variantSku),
       enroll('PRICE', 'enrolled-price', priceDefine),
     ],
-    priceSource: defaults === undefined ? priceSource : { ...priceSource, defaults },
+    priceSource:
+      defaults === undefined
+        ? { ...priceSource, groupPolicy: priceSource }
+        : { ...priceSource, defaults, groupPolicy: priceSource },
     pricingSourceSystem: { ownerModuleId: 'external.symmy', sourceSystemRef: 'SYMMY_PRICES' },
     sourceMappingVersion: 'mapping-v1',
     sourceRouteId: '66666666-6666-4666-8666-666666666666',
@@ -933,6 +936,55 @@ describe('Symmy product plan from the public rows', () => {
     }),
   );
 
+  it.effect('reports an ambiguous class as a PriceHint instead of choosing either list', () =>
+    Effect.gen(function* ambiguous() {
+      const rows = rowsOf(product({}, [variant({ prices: [price({ priceGroupCode: 'class' })] })]));
+      const groups = [groupRef, { ...groupRef, resourceId: unitRef.resourceId }].map((priceGroupRef) => ({
+        code: 'class',
+        priceGroupRef,
+      }));
+      const plan = Option.getOrThrow(yield* build(rows, { groups }));
+      expect(itemKeys(plan)).toEqual(['product-0']);
+      expect(itemOf(plan, 'product-0').unsupportedBranches).toEqual([{ branchKey: 'PriceHint', kind: 'PriceHint' }]);
+    }),
+  );
+
+  it.effect('uses the price-list policy for three class prices and the product policy only for base prices', () =>
+    Effect.gen(function* policies() {
+      const input = templateInput(priceDefaults);
+      const groupPolicy = {
+        ...input.priceSource.groupPolicy,
+        mapping: { mappingContractRef: 'LISTS', mappingContractVersion: 'mapping-v1' },
+      };
+      const configured = decodeTemplate({ ...input, priceSource: { ...input.priceSource, groupPolicy } });
+      const groups = ['TRIDA_0', 'SYMMY-T26-TRIDA_2', 'SYMMY-T26-TRIDA_3'].map((code, index) => ({
+        code,
+        priceGroupRef: { ...groupRef, resourceId: ref('', '', String(index + 1)).resourceId },
+      }));
+      const rows = rowsOf(
+        ...Array.from({ length: 16 }, () =>
+          product({}, [variant({ prices: [price(), ...groups.map(({ code }) => price({ priceGroupCode: code }))] })]),
+        ),
+      );
+      const plan = Option.getOrThrow(yield* build(rows, { groups, template: configured }));
+      expect(plan.items).toHaveLength(80);
+      for (const index of rows.keys()) {
+        const requests = [0, 1, 2, 3].map((position) =>
+          priceRequestOf(effectOf(plan, `product-${index}-variant-0-price-${position}`, 'price-define')),
+        );
+        expect(requests.map((request) => request?.sourceAssertion.mapping)).toEqual([
+          input.priceSource.mapping,
+          groupPolicy.mapping,
+          groupPolicy.mapping,
+          groupPolicy.mapping,
+        ]);
+        expect(requests.slice(1).map((request) => request?.identityKey.priceGroupSelector)).toEqual(
+          groups.map(({ priceGroupRef }) => ({ kind: 'PRICE_GROUP', priceGroupRef })),
+        );
+      }
+    }),
+  );
+
   it.effect('looks every price group fact up once for a unit of 128 priced products', () =>
     Effect.gen(function* factsOnce() {
       const unit = Array.from({ length: 128 }, (_, index) => index);
@@ -973,7 +1025,6 @@ describe('Symmy product plan from the public rows', () => {
       const groups = [
         { code: 'wholesale', priceGroupRef: groupRef },
         { code: 'retail', priceGroupRef: other },
-        { code: 'wholesale', priceGroupRef: other },
       ];
       const plan = Option.getOrThrow(yield* build(rows, { groups }));
       expect(yield* digest(JSON.stringify(plan))).toBe(

@@ -50,6 +50,14 @@ const productsPlan = {
   priceSource,
   pricingSourceSystem: { ownerModuleId: 'external.symmy', sourceSystemRef: authorityRef },
 };
+const listPlan = {
+  items: productsPlan.items.filter(({ source }) => source.entityKind === 'PRICE'),
+  priceSource: {
+    ...priceSource,
+    mapping: { mappingContractRef: 'price-list-fixture', mappingContractVersion: version },
+  },
+  pricingSourceSystem: productsPlan.pricingSourceSystem,
+};
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
@@ -124,10 +132,10 @@ const seedRoutes = Effect.fn('SymmyDemoSourcePolicyTest.seedRoutes')(function* s
       (${legacyStockRouteId}, ${tenantId}, ${principalId}, null, false, array['stage-fixture'],
         ${admin.json(legacyPlan)}, ${version}, 'inventoryStockBatch', ${version}, ${admin.json(lifecyclePolicy)}),
       ('9e355544-4242-4704-a9d3-0ef0832fc328', ${tenantId}, ${principalId}, ${legalEntityId}, true,
-        array['stage-fixture'], ${admin.json({ priceSource })}, ${version}, 'priceListsBatchUpsert', ${version},
+        array['stage-fixture'], ${admin.json(listPlan)}, ${version}, 'priceListsBatchUpsert', ${version},
         ${admin.json(lifecyclePolicy)}),
       ('3276fa39-f868-4be3-942c-501a6996a74a', ${tenantId}, ${principalId}, ${legalEntityId}, true,
-        array['stage-fixture'], ${admin.json({ priceSource })}, ${version}, 'priceListPricesBatch', ${version},
+        array['stage-fixture'], ${admin.json(listPlan)}, ${version}, 'priceListPricesBatch', ${version},
         ${admin.json(lifecyclePolicy)})`;
 });
 
@@ -190,6 +198,7 @@ it.layer(services, { excludeTestServices: true })((suite) => {
       expect(products['fixture_plan']).toMatchObject({
         catalogReadiness: { kind: 'AXIS_FREE_UNTYPED' },
         inventorySource: first.inventorySource,
+        priceSource: { ...priceSource, groupPolicy: listPlan.priceSource },
       });
       expect(stock['active']).toBe(true);
       expect(stock['fixture_plan']).toMatchObject({ inventorySource: first.inventorySource });

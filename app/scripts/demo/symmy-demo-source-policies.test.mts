@@ -25,6 +25,7 @@ import {
   symmyDemoCatalogReadinessConfiguration,
   symmyDemoPolicyScope,
   symmyDemoPricePolicies,
+  symmyDemoProductPriceConfiguration,
   symmyDemoStockSourceRetention,
   symmyDemoStockSourceRouteId,
   validateSymmyDemoSourceEnrollment,
@@ -43,6 +44,7 @@ const symmyIssuerId = 'symmy-akros';
 const catalogModule = 'commerce.catalog';
 const productUnitResource = 'commerce.catalog.product-unit';
 const inventoryModule = 'commerce.inventory';
+const listMapping = 'symmy-price-lists';
 const productsMapping = 'symmy-products';
 const createProductEntrypoint = 'commerce.catalog.create-product';
 const { tenantId } = symmyDemoPolicyScope;
@@ -317,7 +319,7 @@ await test('creates source-wide base and group policies without overlapping mapp
     Effect.gen(function* sourcePolicyTest() {
       const groupSource = yield* Schema.decodeUnknownEffect(SymmyPriceSourceSchema)({
         ...source,
-        mapping: { mappingContractRef: 'symmy-price-lists', mappingContractVersion: '1' },
+        mapping: { mappingContractRef: listMapping, mappingContractVersion: '1' },
       });
       const policies = yield* symmyDemoPricePolicies(
         [
@@ -332,7 +334,7 @@ await test('creates source-wide base and group policies without overlapping mapp
         policies.map((policy) => [policy.mapping.mappingContractRef, policy.priceGroupCoverage.kind]),
         [
           [productsMapping, 'NO_GROUP'],
-          ['symmy-price-lists', 'ANY_PRICE_GROUP'],
+          [listMapping, 'ANY_PRICE_GROUP'],
         ],
       );
       ok(policies.every((policy) => !('catalogSelection' in policy) && !('productRef' in policy)));
@@ -472,6 +474,22 @@ await test('source → exchange → source replay preserves approved demo author
       const first = yield* symmyDemoInventoryConfiguration(decodeLegacyConfiguration(base), inventorySource, true).pipe(
         Effect.flatMap((configuration) => symmyDemoCatalogReadinessConfiguration(configuration, inventorySource)),
       );
+      const listSource = {
+        ...source,
+        mapping: { mappingContractRef: listMapping, mappingContractVersion: '1' },
+      };
+      const lists = { ...first, priceSource: listSource };
+      const priced = yield* symmyDemoProductPriceConfiguration(first, lists);
+      deepStrictEqual(priced.priceSource, { ...source, groupPolicy: listSource });
+      deepStrictEqual(yield* symmyDemoProductPriceConfiguration(priced, lists), priced);
+      ok(
+        priced.items.some((item) =>
+          item.effects.some(
+            ({ operation }) =>
+              operation.entrypointKey === 'pricing.price-group-catalog.api.price-group-source-associations',
+          ),
+        ),
+      );
       const requestOf = (configuration: typeof SymmyFixtureExecutionPlanSchema.Type) =>
         Schema.decodeUnknownSync(SymmyRouteEnrollmentRequestSchema)({
           configuration,
@@ -484,6 +502,7 @@ await test('source → exchange → source replay preserves approved demo author
           routeRevision: 'v1',
           tenantId,
         });
+      yield* validateSymmyDemoSourceEnrollment(requestOf(priced));
       yield* validateSymmyDemoSourceEnrollment(requestOf(first));
       const exchange = yield* symmyDemoExchangeConfiguration(first, 'productsBatch');
       const replay = yield* symmyDemoInventoryConfiguration(exchange.configuration, inventorySource, true).pipe(

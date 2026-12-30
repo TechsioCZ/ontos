@@ -77,6 +77,13 @@ export const SymmyPriceSourceSchema = Schema.Struct({
       unitBasis: identity.unitBasis,
     }),
   ),
+  /** Products must name the policy of the list writer separately from the base-price policy. */
+  groupPolicy: Schema.optionalKey(
+    Schema.Struct({
+      mapping: price.sourceAssertion.fields.mapping,
+      sourceAuthority: price.sourceAssertion.fields.sourceAuthority,
+    }),
+  ),
   mapping: price.sourceAssertion.fields.mapping,
   sourceAuthority: price.sourceAssertion.fields.sourceAuthority,
 });

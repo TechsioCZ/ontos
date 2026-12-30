@@ -164,6 +164,7 @@ interface ResolvedPrice {
   readonly channelId: NonNullable<NonNullable<VariantPrice['commercialScope']>['channelId']>;
   readonly groupCode: string | undefined;
   readonly marketId: NonNullable<NonNullable<VariantPrice['commercialScope']>['marketId']>;
+  readonly policy: Pick<PriceContext['priceSource'], 'mapping' | 'sourceAuthority'>;
   readonly price: VariantPrice;
   readonly priceGroupRef: SymmyProductPriceGroupFacts[number]['priceGroupRef'] | undefined;
   readonly unitBasis: NonNullable<VariantPrice['unitBasis']>;
@@ -184,8 +185,10 @@ const resolvePrice = (
   const marketId = price.commercialScope?.marketId ?? defaults?.commercialScope.marketId;
   const unitBasis = price.unitBasis ?? defaults?.unitBasis;
   const priceGroupRef = price.priceGroupCode === undefined ? undefined : groups.get(price.priceGroupCode);
+  const policy = price.priceGroupCode === undefined ? context.priceSource : context.priceSource.groupPolicy;
   const sellingLegalEntityId = price.commercialScope?.sellingLegalEntityId;
-  return channelId === undefined ||
+  return policy === undefined ||
+    channelId === undefined ||
     marketId === undefined ||
     unitBasis === undefined ||
     (sellingLegalEntityId !== undefined && sellingLegalEntityId !== context.legalEntityId) ||
@@ -195,6 +198,7 @@ const resolvePrice = (
         channelId,
         groupCode: price.priceGroupCode,
         marketId,
+        policy,
         price,
         priceGroupRef,
         unitBasis,
@@ -412,7 +416,7 @@ const buildPriceItem = Effect.fn('SymmyProductPlan.price')(function* buildPriceI
     variant,
     variantParent,
   } = facts;
-  const { legalEntityId, priceSource, source, sourceSystem } = context;
+  const { legalEntityId, source, sourceSystem } = context;
   const { price } = resolved;
   const parts = `${idempotencyKey}\u0000${index}\u0000${position[0]}\u0000${position[1]}`;
   const [priceId, occurrence, record] = yield* Effect.all(
@@ -463,10 +467,10 @@ const buildPriceItem = Effect.fn('SymmyProductPlan.price')(function* buildPriceI
               reason: SYMMY_PRICE_REASON,
               sourceAssertion: {
                 lineage: { kind: 'INITIAL' },
-                mapping: priceSource.mapping,
+                mapping: resolved.policy.mapping,
                 originalAssertion: { monetaryAmount, monetaryBoundary: 'PRE_TAX', unitBasis: resolved.unitBasis },
                 sourceAssertionId: occurrenceId,
-                sourceAuthority: priceSource.sourceAuthority,
+                sourceAuthority: resolved.policy.sourceAuthority,
                 sourceRecord: {
                   // One source fact per asserted value: a re-sent price keeps its fact (and answers no change), a new
                   // amount or start is a new fact that supersedes the Current one, whoever wrote that.
@@ -997,10 +1001,16 @@ export const buildSymmyProductPlan = Effect.fn('SymmyProductPlan.build')(functio
     routeScope: template.sourceRouteId ?? route.routeId,
     source: source.value,
   };
-  // Reversed, so the first fact of a code is the one that stays.
-  const groups: PriceGroupsByCode = new Map(
-    priceGroups.toReversed().map(({ code, priceGroupRef }) => [code, priceGroupRef]),
-  );
+  const groups = new Map<string, SymmyProductPriceGroupFacts[number]['priceGroupRef']>();
+  const seen = new Set<string>();
+  for (const { code, priceGroupRef } of priceGroups) {
+    if (seen.has(code) || priceGroupRef.tenantId !== tenantId) {
+      groups.delete(code);
+    } else {
+      groups.set(code, priceGroupRef);
+    }
+    seen.add(code);
+  }
   const products = yield* Effect.forEach(
     rows,
     (row, index) =>

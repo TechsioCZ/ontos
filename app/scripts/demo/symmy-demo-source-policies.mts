@@ -60,6 +60,7 @@ import type {
   symmyRouteEnrollmentLockKey,
 } from '../../verticals/symmy-integration/src/ops/symmy-route-enrollment.ts';
 
+const symmyIssuerId = 'symmy-akros';
 export const symmyDemoPolicyScope = {
   legalEntityId: 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7',
   namespace: 'akros-erp',
@@ -165,7 +166,7 @@ export const validateSymmyDemoSourceEnrollment = (request: SymmyRouteEnrollmentR
         request.configuration.sourceRouteId === undefined ||
         request.configuration.items.some(
           ({ source }) =>
-            source.issuerId !== 'symmy-akros' || source.sourceNamespace !== symmyDemoPolicyScope.namespace,
+            source.issuerId !== symmyIssuerId || source.sourceNamespace !== symmyDemoPolicyScope.namespace,
         ) ||
         demoEffects.some(
           (effect) =>
@@ -292,7 +293,7 @@ export const symmyDemoCatalogReadinessConfiguration = (
       inventorySource.unitRef.tenantId !== symmyDemoPolicyScope.tenantId ||
       inventorySource.issuer.backendId !== configuration.inventoryBackendId ||
       inventorySource.namespace !== symmyDemoPolicyScope.namespace ||
-      product.source.issuerId !== 'symmy-akros' ||
+      product.source.issuerId !== symmyIssuerId ||
       product.source.sourceNamespace !== symmyDemoPolicyScope.namespace ||
       !isDeepStrictEqual(configuration.inventorySource, inventorySource)
     ) {
@@ -335,7 +336,54 @@ export const symmyDemoCatalogReadinessConfiguration = (
     });
   });
 
-/** Products assert base prices; the price-list routes assert prices of source-created groups. */
+/** A commercial key admits only one source policy. Both endpoints must use the list writer's policy. */
+export const symmyDemoProductPriceConfiguration = (
+  products: typeof SymmyFixtureExecutionPlanSchema.Type,
+  lists: typeof SymmyFixtureExecutionPlanSchema.Type,
+) =>
+  Effect.gen(function* productPriceConfiguration() {
+    const base = products.priceSource;
+    const group = lists.priceSource;
+    if (
+      base === undefined ||
+      group === undefined ||
+      products.pricingSourceSystem === undefined ||
+      !isDeepStrictEqual(products.pricingSourceSystem, lists.pricingSourceSystem) ||
+      base.mapping.mappingContractVersion !== group.mapping.mappingContractVersion ||
+      lists.items.some(
+        ({ source }) => source.issuerId !== symmyIssuerId || source.sourceNamespace !== symmyDemoPolicyScope.namespace,
+      )
+    ) {
+      return yield* fail('Class prices require the same AKROS pricing source system and mapping version');
+    }
+    const groupPolicy = { mapping: group.mapping, sourceAuthority: group.sourceAuthority };
+    if (base.groupPolicy !== undefined && !isDeepStrictEqual(base.groupPolicy, groupPolicy)) {
+      return yield* fail('An existing different class-price policy is never overwritten');
+    }
+    const price = yield* only(
+      products.items.filter(({ source }) => source.entityKind === 'PRICE'),
+      'Expected one product PRICE enrollment',
+    );
+    const operation = {
+      entrypointKey: 'pricing.price-group-catalog.api.price-group-source-associations',
+      moduleId: 'pricing.price-group-catalog',
+      schemaVersion: '1',
+    };
+    const hasRead = products.items.some(({ effects }) =>
+      effects.some((effect) => isDeepStrictEqual(effect.operation, operation)),
+    );
+    return yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+      ...products,
+      items: products.items.map((item) =>
+        item === price && !hasRead
+          ? { ...item, effects: [...item.effects, { effectKey: 'list-source-read', operation }] }
+          : item,
+      ),
+      priceSource: { ...base, groupPolicy },
+    });
+  });
+
+/** Products own the base policy; both routes share the group policy. */
 export const symmyDemoPricePolicies = (
   sources: readonly {
     readonly coverage: 'NO_GROUP' | 'ANY_PRICE_GROUP';
@@ -535,6 +583,22 @@ const readDemoSourcePolicyInputs = (transaction: CoreTransaction, enrollmentOwne
         'objects',
       )
       .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(SymmyDemoPriceDimensionSchema))));
+    const writer = yield* only(
+      enrolled.filter((route) => route.active && route.route_key === 'priceListPricesBatch'),
+      'Expected one active price-list price writer',
+    );
+    const listConfiguration = yield* transaction
+      .execute(
+        sql`select fixture_plan from symmy_integration.job_routes
+      where tenant_id=${tenantId}::uuid and route_id=${writer.route_id}::uuid`,
+        'objects',
+      )
+      .pipe(
+        Effect.flatMap(
+          Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ fixture_plan: SymmyFixtureExecutionPlanSchema })])),
+        ),
+        Effect.map(([row]) => row.fixture_plan),
+      );
     const sources = enrolled.flatMap((route) =>
       route.fixture_plan.priceSource === undefined
         ? []
@@ -546,7 +610,7 @@ const readDemoSourcePolicyInputs = (transaction: CoreTransaction, enrollmentOwne
           ],
     );
     const policies = yield* symmyDemoPricePolicies(sources, dimensions);
-    return { enrolled, input, policies };
+    return { enrolled, input, listConfiguration, policies };
   });
 
 const establishDemoStockCorrelation = (
@@ -636,6 +700,7 @@ const prepareDemoSourceRoute = (
   inventorySource: typeof SymmyInventorySourceSchema.Type,
   enrollmentOwner: EnrollmentOwner,
   mode: ProductLocaleMode,
+  listConfiguration: typeof SymmyFixtureExecutionPlanSchema.Type,
 ) =>
   Effect.gen(function* prepareSourceRoute() {
     const { principalId, tenantId } = symmyDemoPolicyScope;
@@ -662,6 +727,7 @@ const prepareDemoSourceRoute = (
     );
     if (route.route_key === 'productsBatch') {
       configuration = yield* symmyDemoCatalogReadinessConfiguration(configuration, inventorySource, mode);
+      configuration = yield* symmyDemoProductPriceConfiguration(configuration, listConfiguration);
       if (configuration.catalogReadiness?.locale === 'en') {
         yield* Console.log(
           '[symmy-demo-source-policies] product locale still en; separate cs enrollment required before storefront cutover',
@@ -882,7 +948,7 @@ const replaceDemoSourceRoute = (transaction: CoreTransaction, prepared: Prepared
       values ('replace', ${changed.change_token}, ${Option.getOrNull(route.legal_entity_id)}::uuid, ${route.change_token},
         ${route.route_revision}, ${
           route.route_key === 'productsBatch'
-            ? 'Stage-approved AKROS AXIS_FREE_UNTYPED Catalog readiness and Inventory source policy enrollment'
+            ? 'Stage-approved AKROS AXIS_FREE_UNTYPED Catalog readiness, class prices and Inventory source policy enrollment'
             : 'Stage-approved replacement of finite SKU stock enrollment with the Inventory source policy'
         },
         ${route.route_id}::uuid, ${route.route_key}, ${route.route_revision},
@@ -902,14 +968,24 @@ const applySourcePolicies = (mode: ProductLocaleMode) =>
     const database = yield* openDatabase;
     return yield* database.transaction((transaction) =>
       Effect.gen(function* bootstrapTransaction() {
-        const { enrolled, input, policies } = yield* readDemoSourcePolicyInputs(transaction, enrollmentOwner);
+        const { enrolled, input, listConfiguration, policies } = yield* readDemoSourcePolicyInputs(
+          transaction,
+          enrollmentOwner,
+        );
         const { inventory, inventorySource, prices } = yield* establishDemoOwnerPolicies(transaction, input, policies);
         const routeOutcomes = [];
         for (const route of enrolled) {
           if (route.route_key !== 'productsBatch' && route.route_key !== 'inventoryStockBatch') {
             continue;
           }
-          const prepared = yield* prepareDemoSourceRoute(transaction, route, inventorySource, enrollmentOwner, mode);
+          const prepared = yield* prepareDemoSourceRoute(
+            transaction,
+            route,
+            inventorySource,
+            enrollmentOwner,
+            mode,
+            listConfiguration,
+          );
           routeOutcomes.push(
             yield* prepared.rollover
               ? rolloverDemoStockRoute(transaction, prepared)

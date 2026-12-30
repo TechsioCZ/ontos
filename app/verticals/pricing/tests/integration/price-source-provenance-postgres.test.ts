@@ -877,6 +877,86 @@ it.live('lets the same source change its own Current Price at a bound exact key 
   ),
 );
 
+it.live('keeps one group Price when the list and product imports alternate distinct source records', () =>
+  Effect.scoped(
+    Effect.gen(function* classPrice() {
+      const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
+      const admin = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
+      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
+      yield* cleanup(admin);
+      yield* Effect.addFinalizer(() => cleanup(admin).pipe(Effect.orDie));
+      const key: PriceIdentityKey = {
+        ...identityKey,
+        priceGroupSelector: {
+          kind: 'PRICE_GROUP',
+          priceGroupRef: {
+            moduleId: 'pricing.price-group-catalog',
+            resourceId: 'e7600000-0000-4000-8000-000000000050',
+            resourceType: 'pricing.price-group-catalog.price-group',
+            tenantId,
+          },
+        },
+      };
+      const imported = (day: number, record: string, amount: string) => {
+        const actionInvocationId = `e7600000-0000-4000-8000-0000000003${day}`;
+        const importedAt = `2026-09-${day}T10:02:00.000Z`;
+        const assertion = sourceAssertion({
+          amount,
+          effectiveAt: `2026-09-${day}T10:00:00.000Z`,
+          importedAt,
+          sourceAssertionId: `e7600000-0000-4000-8000-0000000004${day}`,
+          sourceChangeCorrelation: actionInvocationId,
+        });
+        const evidence = evidenceFor(
+          Schema.decodeSync(PriceSourceAssertionInputSchema)({
+            ...assertion,
+            sourceRecord: { ...assertion.sourceRecord, sourceRecordRef: record },
+          }),
+          importedAt,
+          key,
+        );
+        const command = defineCommand({
+          actionInvocationId,
+          evidence,
+          identityKey: key,
+          priceId: actionInvocationId,
+          requestCorrelationId: actionInvocationId,
+        });
+        return withPersistence(runtime, (persistence) =>
+          persistence.define({ ...command, onExactKeyBound: 'SUPERSEDE_SAME_SOURCE' }),
+        );
+      };
+      const bound = priceRef('e7600000-0000-4000-8000-000000000326');
+      expect(yield* imported(26, 'list-row', '90.000000000')).toMatchObject({
+        definition: { priceRef: bound },
+        outcome: 'CREATED',
+      });
+      expect(yield* imported(27, 'product-row', '85.000000000')).toMatchObject({
+        definition: { priceRef: bound, revision: { revision: 2 } },
+        outcome: 'CREATED',
+      });
+      expect(yield* imported(28, 'list-row', '80.000000000')).toMatchObject({
+        definition: { priceRef: bound, revision: { revision: 3 } },
+        outcome: 'CREATED',
+      });
+      expect(yield* imported(29, 'product-row', '80.000000000')).toMatchObject({
+        definition: { priceRef: bound, revision: { revision: 3 } },
+        outcome: 'REUSED',
+      });
+      const schedule = yield* withPersistence(runtime, (persistence) =>
+        persistence.readSchedule(bound, instant('2026-09-29T10:02:00.000Z')),
+      );
+      expect(schedule).toMatchObject({
+        outcome: 'PRICE_SCHEDULE_CURRENT',
+        schedule: {
+          current: { definition: { revision: { monetaryAmount: { amount: '80.000000000' }, revision: 3 } } },
+        },
+      });
+      return null;
+    }),
+  ),
+);
+
 it.live('takes a Price staff set back onto the ERP source when the ERP sends the same amount, then reuses it', () =>
   Effect.scoped(
     Effect.gen(function* otherSourceSameAmountTakeover() {
