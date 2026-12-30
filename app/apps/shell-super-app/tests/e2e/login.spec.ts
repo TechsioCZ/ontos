@@ -57,6 +57,9 @@ const login = async (page: Page, language: 'cs' | 'en', credentials: Authenticat
   await form.locator('input[name="password"]').fill(credentials.password);
   await form.locator('button[type="submit"]').click();
   await expect(page).toHaveURL(new RegExp(`/${language}/?$`, 'u'));
+  // The URL changes while the sign-in form still says it is opening the app. A slow runner then needs seconds for the
+  // composition and the Home chunks, so the caller's first assertion starts only once the signed-in Shell is there.
+  await page.getByRole('button', { name: 'E2E user' }).waitFor({ state: 'visible' });
 };
 
 const sessionPath = `${shellAuthenticationApiContract.apiPrefix}/auth/session`;

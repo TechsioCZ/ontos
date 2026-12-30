@@ -214,7 +214,7 @@ const NODE_ARTIFACT_BUILD_JOB = 'node-artifact-build';
 /** The integration matrix row that proves the deployment bootstrap and the built topology of every delivery unit. */
 const BOOTSTRAP_SUITE = 'bootstrap';
 const NATIVE_ARTIFACTS_STEP_ID = 'native-artifacts';
-const GATE_REPOSITORY = 'TechsioCZ/ontos';
+const INTEGRATION_WORKERS_STEP_ID = 'integration-workers';
 const FORMAT_AND_LINT_JOB = 'format-and-lint';
 const STATIC_CONTRACTS_JOB = 'static-contracts';
 /** The gates the plan decides, each one job: its expected result is `success` or `skipped`. */
@@ -781,56 +781,89 @@ const shardFilters = (shard: Pick<IntegrationShard, 'tasks'>) => [
 const integrationRows = () =>
   readIntegrationJobs()[OWNER_INTEGRATION_JOB].strategy.matrix.include.filter(({ suite }) => suite === 'integration');
 
-it('fails a background integration preparation when its download, image pull or unpack fails', () => {
+it("never spends the repository's REST request limit on this run's own artifacts", () => {
+  // Every owner row downloads seven artifacts, so two REST requests each stop all rows once a few runs share an hour.
+  const sources = ['workflows/ultramodern-workspace-gates.yml', 'actions/install-app/action.yml'].map((file) =>
+    readFileSync(new URL(`../../../.github/${file}`, import.meta.url), 'utf-8'),
+  );
+  const commands = sources.flatMap((source) => source.split('\n').filter((line) => !line.trimStart().startsWith('#')));
+  expect(commands.filter((line) => line.includes('gh run download'))).toEqual([]);
+  // A token makes the action list and download through the REST API; only the seed, another run's artifact, needs one.
+  expect(commands.filter((line) => line.trimStart().startsWith('github-token:'))).toHaveLength(1);
   const { steps } = readIntegrationJobs()[OWNER_INTEGRATION_JOB];
-  const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-integration-preparation-'));
-  try {
-    const bashCommand = path.join(directory, 'bash');
-    writeFileSync(
-      bashCommand,
-      `#!/bin/sh
-case "$1" in
-  scripts/ci/restore-node-unit-artifacts.sh) touch "$RUNNER_TEMP/restore.called"; exit "$PREP_restore" ;;
-  scripts/unpack-unit-build-outputs.sh) touch "$RUNNER_TEMP/unpack.called"; exit "$PREP_unpack" ;;
-  scripts/ci/pull-images.sh) touch "$RUNNER_TEMP/pull.called"; exit "$PREP_pull" ;;
-  *) exit 99 ;;
-esac
-`,
-    );
-    chmodSync(bashCommand, 0o755);
-    // Outer step bodies still fail closed before unpack; the retry loops of restore and pull have their own fixtures.
-    for (const [id, restore, pull, unpack, status, invoked] of [
-      [NATIVE_ARTIFACTS_STEP_ID, '37', '0', '0', 37, 'restore'],
-      [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '43', 43, 'unpack'],
-      ['integration-images', '0', '29', '0', 29, 'pull'],
-      [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '0', 0, 'unpack'],
-    ] as const) {
-      for (const tool of ['restore', 'pull', 'unpack']) {
-        rmSync(path.join(directory, `${tool}.called`), { force: true });
-      }
-      const step = steps.find((candidate) => candidate.id === id);
-      const result = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', step?.run ?? 'exit 0'], {
-        cwd: directory,
-        encoding: 'utf-8',
-        env: {
-          GITHUB_REPOSITORY: GATE_REPOSITORY,
-          GITHUB_RUN_ID: '123',
-          PATH: `${directory}:${STEP_PATH}`,
-          PREP_pull: pull,
-          PREP_restore: restore,
-          PREP_unpack: unpack,
-          RUNNER_TEMP: directory,
-        },
-      });
-      expect(result.status).toBe(status);
-      expect(existsSync(path.join(directory, `${invoked}.called`))).toBe(true);
-      if (restore !== '0') {
-        expect(existsSync(path.join(directory, 'unpack.called'))).toBe(false);
-      }
-    }
-  } finally {
-    rmSync(directory, { force: true, recursive: true });
+  expect(
+    steps
+      .filter(({ id }) => id === NATIVE_ARTIFACTS_STEP_ID || id === INTEGRATION_WORKERS_STEP_ID)
+      .map(({ background, id }) => [id, background]),
+  ).toEqual([
+    [NATIVE_ARTIFACTS_STEP_ID, true],
+    [INTEGRATION_WORKERS_STEP_ID, true],
+  ]);
+  for (const id of [NATIVE_ARTIFACTS_STEP_ID, INTEGRATION_WORKERS_STEP_ID]) {
+    expect(
+      steps.some(({ wait }) => wait === id),
+      id,
+    ).toBe(true);
   }
+});
+
+const ConcurrencyStepSchema = Schema.Struct({
+  background: Schema.optional(Schema.Boolean),
+  uses: Schema.optional(Schema.String),
+});
+const ConcurrencyWorkflowSchema = Schema.Struct({
+  jobs: Schema.Record(
+    Schema.String,
+    Schema.Struct({
+      steps: Schema.optional(
+        Schema.Array(
+          Schema.Struct({
+            ...ConcurrencyStepSchema.fields,
+            parallel: Schema.optional(Schema.Array(ConcurrencyStepSchema)),
+          }),
+        ),
+      ),
+    }),
+  ),
+});
+const CompositeActionSchema = Schema.Struct({
+  runs: Schema.Struct({
+    steps: Schema.optional(Schema.Array(Schema.Struct({ uses: Schema.optional(Schema.String) }))),
+  }),
+});
+
+/** The repository actions a step runs, looking through local composite actions. */
+const actionsRunBy = (uses: string | undefined): readonly string[] => {
+  if (uses === undefined) {
+    return [];
+  }
+  if (!uses.startsWith('./')) {
+    return [uses];
+  }
+  const { runs } = Schema.decodeUnknownSync(CompositeActionSchema)(
+    parse(readFileSync(new URL(`../../../${uses.slice(2)}/action.yml`, import.meta.url), 'utf-8')),
+  );
+  return (runs.steps ?? []).flatMap((step) => actionsRunBy(step.uses));
+};
+
+it('never runs an action in a background or parallel step', () => {
+  // Every step start rewrites the one event.json a JavaScript action reads as it starts (run 52641661700), and the
+  // runner fetches a composite's nested action with no lock (run 52638695134). Only `run` work may overlap.
+  const workflows = new URL('../../../.github/workflows/', import.meta.url);
+  const overlapping = readdirSync(workflows)
+    .filter((file) => file.endsWith('.yml'))
+    .flatMap((file) => {
+      const { jobs } = Schema.decodeUnknownSync(ConcurrencyWorkflowSchema)(
+        parse(readFileSync(new URL(file, workflows), 'utf-8')),
+      );
+      return Object.entries(jobs).flatMap(([job, { steps = [] }]) =>
+        steps
+          .flatMap((step) => step.parallel ?? (step.background === true ? [step] : []))
+          .flatMap(({ uses }) => actionsRunBy(uses))
+          .map((action) => `${file} ${job}: ${action}`),
+      );
+    });
+  expect(overlapping).toEqual([]);
 });
 
 /** Every file below an app directory with this suffix, relative to the app root. */
@@ -1035,10 +1068,10 @@ it('names every package integration suite and runs no two native topology proofs
   }
 });
 
-it('restores exact-run Node shards without losing successful siblings on retry', () => {
+it('publishes a downloaded Node build set only when every shard is complete and safe', () => {
   const producer = readArtifactBuildJobs()[NODE_ARTIFACT_BUILD_JOB].strategy.matrix.shard;
   expect(producer).toEqual([1, 2, 3, 4, 5, 6]);
-  execFileSync('/bin/bash', [fileURLToPath(new URL('../ci/test-restore-node-unit-artifacts.sh', import.meta.url))], {
+  execFileSync('/bin/bash', [fileURLToPath(new URL('../ci/test-unpack-unit-build-outputs.sh', import.meta.url))], {
     encoding: 'utf-8',
     timeout: 60_000,
   });

@@ -9,7 +9,7 @@ output_name="${2:?the output directory name of a built unit (for example .output
 shift 2
 cd -P "$(dirname "$0")/.."
 
-# Also check actions/download-artifact's wildcard result, which doesn't pass through the exact-run downloader.
+# actions/download-artifact succeeds on whatever its pattern matched, so check that the set is complete here.
 shopt -s nullglob dotglob
 shards=("$artifacts_directory"/*)
 if [[ ${#shards[@]} != 6 || -L "$artifacts_directory" ]]; then
@@ -48,7 +48,7 @@ unpack_shard() {
   find "$tree" ! -type d ! -type f -print0 >"$tree.links"
 }
 export -f unpack_shard
-# As in restore-node-unit-artifacts.sh, start the largest archives first.
+# Start the largest archives first (run 52603479842: 308 MB for shard 5, 115 MB for shard 1).
 printf '%s\n' 5 2 4 3 6 1 | xargs -P 2 -n 1 bash -c 'unpack_shard "$1"' _
 
 node - "$stage" "$output_name" "$@" <<'NODE'
