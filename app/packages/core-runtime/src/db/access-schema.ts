@@ -139,6 +139,12 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
     },
     (t) => [
       primaryKey({ columns: [t.catalogSnapshotId, t.capabilityKey], name: 'access_catalog_entries_pk' }),
+      // Every governed read asks which groups the whole release history names under its own key, and what that key was
+      // called before. Few entries were ever renamed, so the second index holds only those.
+      index('access_catalog_entries_parent_ix').on(sql`(${t.entryJson}->>'parentKey')`, t.catalogSnapshotId),
+      index('access_catalog_entries_renamed_ix')
+        .on(t.capabilityKey)
+        .where(sql`${t.entryJson}->'lineage'->'renamedFrom' is not null`),
       check(
         'access_catalog_entry_key_ck',
         sql`${t.capabilityKey} ~ '^[a-z][a-z0-9]*([-_][a-z0-9]+)*(\\.[a-z][a-z0-9]*([-_][a-z0-9]+)*){2,}$' and length(${t.capabilityKey}) <= 200`,

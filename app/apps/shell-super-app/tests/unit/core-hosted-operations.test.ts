@@ -377,7 +377,8 @@ const withBootReadRuntime = Effect.fn('CoreHostedOperationTest.bootReadRuntime')
     compositionRevision,
     executeOwnerQuery: ({ params }) => {
       if (params.includes(current.accessDeclaration.key)) {
-        expect(params).toEqual([current.accessDeclaration.key]);
+        // The query may bind the key more than once, but it must ask for no other operation.
+        expect([...new Set(params)]).toEqual([current.accessDeclaration.key]);
         // The release left join returns a null entry for a read with no field groups.
         expect(current.accessFieldGroups).toEqual([]);
         return Effect.succeed([{ entry: null, snapshot: compositionRevision }]);

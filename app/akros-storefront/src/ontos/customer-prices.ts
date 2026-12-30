@@ -16,7 +16,7 @@ import { exactHundredthsOf } from "@app/pricing-contracts/domain/exact-decimal";
 // read the ERP section used), and laid over a copy of the shared catalogue answer, never into it. A guest (no portal
 // session) makes no call. The prices are those of the Price key Symmy imports under (`ONTOS_STOREFRONT_ERP_OFFERS` of
 // this storefront's company); a company without an entry has no group prices.
-import { isOperationError } from "@ontos/storefront-runtime";
+import { isOperationError, OWNER_WORK_LIMIT } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import { Console, Option, Result, Schema, Struct } from "effect";
 import { portalCookie, portalRequest, requestPortal } from "./account";
@@ -240,37 +240,30 @@ const readGroupPrices = async (
     );
   };
   try {
-    const readPage = async (index: number): Promise<CustomerPrices> => {
-      if (index >= refs.length) {
-        return { bps, groups: found };
-      }
-      operation.check();
-      const page = {
-        currencyCode: scope.currencyCode,
-        marketId: scope.marketId,
-        unit: { quantity: scope.unitQuantity, unitId: scope.unitId },
-        variants: refs.slice(index, index + PAGE).map((ref) => ({
-          productId: ref.catalogProductId,
-          variantId: ref.catalogVariantId,
-        })),
-      };
-      const response = await account.portalRequest(
+    const askPage = async (index: number): Promise<Response> =>
+      await account.portalRequest(
         "prices",
         portal.origin,
         portal.cookie,
-        page,
+        {
+          currencyCode: scope.currencyCode,
+          marketId: scope.marketId,
+          unit: { quantity: scope.unitQuantity, unitId: scope.unitId },
+          variants: refs.slice(index, index + PAGE).map((ref) => ({
+            productId: ref.catalogProductId,
+            variantId: ref.catalogVariantId,
+          })),
+        },
         undefined,
         { operation },
       );
-      // The portal no longer admits the session: the visitor is a guest.
-      if (response.status === 401 || response.status === 403) {
-        return { bps: 0, groups: new Map() };
-      }
+    /** One page of the answer; `false` once no later page may be read. */
+    const collectPage = async (response: Response, first: boolean): Promise<boolean> => {
       if (!response.ok) {
         fail(
           `HTTP ${response.status} ${/"code":"(?<code>[\w.-]+)"/u.exec(await response.text())?.groups?.code ?? ""}`,
         );
-        return { bps, groups: found };
+        return false;
       }
       const answer = decodePriceAnswer(await response.json());
       if (Option.isNone(answer) || answer.value.outcome !== "PRICED") {
@@ -280,21 +273,43 @@ const readGroupPrices = async (
             onSome: ({ outcome }) => outcome,
           }),
         );
-        return { bps, groups: found };
+        return false;
       }
       const rate = answer.value.dealerDiscountBps ?? 0;
-      if (index !== 0 && rate !== bps) {
+      if (!first && rate !== bps) {
         fail("Dealer discount changed between pages");
-        return { bps: 0, groups: new Map() };
+        bps = 0;
+        found.clear();
+        return false;
       }
       bps = rate;
       for (const price of answer.value.prices) {
         collectGroupPrice(price, scope.currencyCode, found, fail);
       }
-      // Do not request later pages after a denial, malformed page or failed read.
-      return await readPage(index + PAGE);
+      return true;
     };
-    return await readPage(0);
+    // Pages do not depend on each other: a product of 350 variants waits for one round, not for four reads in a row.
+    const readRound = async (from: number): Promise<CustomerPrices> => {
+      operation.check();
+      const indexes = Array.from({ length: OWNER_WORK_LIMIT }, (_, page) => from + page * PAGE);
+      const round = indexes.filter((index) => index < refs.length);
+      const responses = await Promise.all(round.map(askPage));
+      for (const [page, response] of responses.entries()) {
+        // The portal no longer admits the session: the visitor is a guest. In page order, so it never hides the failed
+        // read of an earlier page, which must refuse a charge.
+        if (response.status === 401 || response.status === 403) {
+          return { bps: 0, groups: new Map() };
+        }
+        // Do not request later pages after a malformed page or failed read.
+        // oxlint-disable-next-line no-await-in-loop -- The bodies are buffered; pages are laid over in their order.
+        if (!(await collectPage(response, from === 0 && page === 0))) {
+          return { bps, groups: found };
+        }
+      }
+      const next = from + OWNER_WORK_LIMIT * PAGE;
+      return next < refs.length ? await readRound(next) : { bps, groups: found };
+    };
+    return await readRound(0);
   } catch (error) {
     operation.check();
     if (isOperationError(error) || charged) {

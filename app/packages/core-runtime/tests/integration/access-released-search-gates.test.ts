@@ -278,7 +278,7 @@ const seam = (releases: typeof RELEASES) =>
         'objects',
       );
     }
-    return makeReleasedSearchPaths({ executor: runtime });
+    return { admin, releases: makeReleasedSearchPaths({ executor: runtime }), runtime };
   });
 
 it.layer(nativeServices, { excludeTestServices: true })(
@@ -288,7 +288,7 @@ it.layer(nativeServices, { excludeTestServices: true })(
       'every unit of every page, in any order, equals its own governed and other-read reads',
       () =>
         Effect.gen(function* sameAsPerUnitReads() {
-          const releases = yield* seam(RELEASES);
+          const { releases } = yield* seam(RELEASES);
           const reference = new Map<ReleasedSearchUnit, ReturnType<typeof decided>>();
           for (const unit of CREATED) {
             reference.set(unit, yield* perUnit(releases, unit));
@@ -344,10 +344,55 @@ it.layer(nativeServices, { excludeTestServices: true })(
     );
 
     suite.effect(
+      'a governed read reads only its own groups of a release history that grew with every deployment',
+      () =>
+        Effect.gen(function* grownHistory() {
+          const { admin, releases, runtime } = yield* seam(RELEASES);
+          const before = visible(yield* releases.governed(LIST, LIST_UNIT.groups));
+          yield* admin.execute(
+            sql`insert into ${accessCatalogSnapshots} (catalog_snapshot_id, digest, published_at)
+              select gen_random_uuid(), lpad(to_hex(release), 64, '0'), '2025-01-01'::timestamptz + release * interval '1 hour'
+              from generate_series(1, 60) as release`,
+            'objects',
+          );
+          yield* admin.execute(
+            sql`insert into ${accessCatalogEntries} (catalog_snapshot_id, capability_key, entry_json)
+              select older.catalog_snapshot_id, entry.key,
+                jsonb_strip_nulls(jsonb_build_object('key', entry.key, 'kind', 'read', 'parentKey', entry.parent))
+              from ${accessCatalogSnapshots} as older
+              cross join (
+                select 'filler.core.item' || number || '.read' as key,
+                  case when number % 10 = 0 then 'filler.core.item' || number - 1 || '.read' end as parent
+                from generate_series(1, 600) as number
+              ) as entry
+              where older.published_at < '2026-01-01'`,
+            'objects',
+          );
+          yield* admin.execute(sql`analyze ${accessCatalogEntries}, ${accessCatalogSnapshots}`, 'objects');
+          const grown = yield* runtime.transaction((transaction) =>
+            Effect.gen(function* countedRead() {
+              const governed = yield* releases.governed(LIST, LIST_UNIT.groups, transaction);
+              const [scanned] = yield* transaction.execute<{ readonly entries: number }>(
+                sql`select seq_tup_read::integer as entries from pg_stat_xact_user_tables
+                  where schemaname = 'core' and relname = 'access_catalog_entries'`,
+                'objects',
+              );
+              return { governed: visible(governed), scanned };
+            }),
+          );
+          expect(grown.governed).toEqual(before);
+          // 60 releases of 600 entries each were added: the read walks less than one of them, not the history.
+          expect(grown.scanned?.entries).toBeLessThan(600);
+          return yield* Effect.void;
+        }),
+      { timeout: 120_000 },
+    );
+
+    suite.effect(
       'before any release the declaration decides, for the page read as for the per-unit reads',
       () =>
         Effect.gen(function* noReleaseYet() {
-          const releases = yield* seam([]);
+          const { releases } = yield* seam([]);
           const page = [NEVER_UNIT, LIST_UNIT, LEGACY_UNIT];
           const reference: ReturnType<typeof decided>[] = [];
           for (const unit of page) {

@@ -17,6 +17,7 @@ import type {
   CatalogPagePricesRequest,
 } from '@app/pricing-contracts/catalog-page-prices';
 import { resolveCurrentSupportedCurrencies } from '../api/current-supported-currencies.read.ts';
+import { CATALOG_PAGE_ASKERS } from '../persistence/catalog-page-reads.ts';
 import type { CurrencySupportPersistence } from '../persistence/currency-support-persistence.ts';
 import type {
   ExactPriceResolutionService,
@@ -214,14 +215,20 @@ export const readCatalogPagePrices = Effect.fn('CatalogPagePrices.read')(functio
   if (!Schema.is(CurrentSupportedCurrenciesSuccessSchema)(currencySupport)) {
     return { _tag: 'CURRENCY_SUPPORT_NOT_CURRENT' as const, currencySupport, effectiveAt };
   }
-  const prices = yield* Effect.forEach(
+  // Variants ask together, so the owner answers each question of the page (the group Price, the no-group Price where the
+  // group has none, the Tiers) in one statement. All Prices come first: the one transaction never runs two statements.
+  const resolved = yield* Effect.forEach(
     variants,
     ({ item, resolutionInput }) =>
       owner
         .resolveExactPrice({ currencySupport, resolutionInput }, trusted)
-        .pipe(Effect.flatMap((resolution) => catalogPagePriceOf(item, resolution, owner.readCurrentQuantityTierSet))),
-    // Every variant is read through the one owner transaction of this Read, one statement after another.
-    { concurrency: 1 },
+        .pipe(Effect.map((resolution) => ({ item, resolution }))),
+    { concurrency: CATALOG_PAGE_ASKERS },
+  );
+  const prices = yield* Effect.forEach(
+    resolved,
+    ({ item, resolution }) => catalogPagePriceOf(item, resolution, owner.readCurrentQuantityTierSet),
+    { concurrency: CATALOG_PAGE_ASKERS },
   );
   return { _tag: 'CATALOG_PAGE_PRICED' as const, effectiveAt, prices };
 });

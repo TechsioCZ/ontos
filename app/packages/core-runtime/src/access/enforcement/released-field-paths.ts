@@ -37,20 +37,30 @@ export const readUnavailable = (cause?: unknown): AccessDecisionUnavailable =>
 // Each step moves to strictly older snapshots, so a newly reused predecessor key
 // cannot impose its future fields on the successor. This only preserves restrictions:
 // an earlier parent never supplies a live grant for a successor's field group.
+const parentLineage = (parentKey: string) => sql`
+  with recursive releases as (
+    select catalog_snapshot_id, row_number() over (order by published_at, catalog_snapshot_id) as position
+    from ${accessCatalogSnapshots}
+  ), parents(parent_key, before_position) as (
+    select ${parentKey}::text, null::bigint
+    union
+    select jsonb_array_elements_text(declaration.entry_json->'lineage'->'renamedFrom'), publication.position
+    from parents
+    join ${accessCatalogEntries} as declaration on declaration.capability_key = parents.parent_key
+      and declaration.entry_json->'lineage'->'renamedFrom' is not null
+    join releases as publication using (catalog_snapshot_id)
+    where parents.before_position is null or publication.position < parents.before_position
+  )`;
+
+// Every governed read asks this of the whole release history, which grows with every deployment. The names alone come
+// first, as an array the index on the parent key answers: PostgreSQL cannot estimate the walk, so given only the
+// pairs it reads and parses every entry of every release. The pairs then keep each name to the releases it governs.
 const historicalParent = (parentKey: string) => sql`
-  (${accessCatalogEntries.catalogSnapshotId}, ${accessCatalogEntries.entryJson}->>'parentKey') in (
-    with recursive releases as (
-      select catalog_snapshot_id, row_number() over (order by published_at, catalog_snapshot_id) as position
-      from ${accessCatalogSnapshots}
-    ), parents(parent_key, before_position) as (
-      select ${parentKey}::text, null::bigint
-      union
-      select jsonb_array_elements_text(declaration.entry_json->'lineage'->'renamedFrom'), publication.position
-      from parents
-      join ${accessCatalogEntries} as declaration on declaration.capability_key = parents.parent_key
-      join releases as publication using (catalog_snapshot_id)
-      where parents.before_position is null or publication.position < parents.before_position
-    )
+  ${accessCatalogEntries.entryJson}->>'parentKey' = any(array(
+    ${parentLineage(parentKey)} select parents.parent_key from parents
+  ))
+  and (${accessCatalogEntries.catalogSnapshotId}, ${accessCatalogEntries.entryJson}->>'parentKey') in (
+    ${parentLineage(parentKey)}
     select releases.catalog_snapshot_id, parents.parent_key
     from releases join parents on parents.before_position is null or releases.position < parents.before_position
   )`;
@@ -137,9 +147,7 @@ export const governByRelease = Effect.fn('ReleasedFieldPaths.governed')(function
       accessCatalogEntries,
       and(
         eq(accessCatalogEntries.catalogSnapshotId, accessCatalogSnapshots.catalogSnapshotId),
-        // Only children can match a parent. Filter before the history sort, not in WHERE:
-        // keep empty releases and let the recursive walk still see root declarations.
-        sql`${accessCatalogEntries.entryJson}->>'parentKey' is not null`,
+        // In the join, not in WHERE: a release that names nothing of this parent is still kept.
         historicalParent(parentKey),
       ),
     )
