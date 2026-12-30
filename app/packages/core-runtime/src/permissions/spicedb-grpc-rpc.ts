@@ -44,6 +44,13 @@ const SPICEDB_READ_RETRY_SERVICE_CONFIG = `{
   }]
 }`;
 
+/**
+ * While SpiceDB is down (its server restarts for minutes during provider maintenance) grpc-js spaces its connection
+ * attempts out to two minutes, and every check until the next attempt fails although SpiceDB answers again. One
+ * attempt per second ends the refusals with the outage.
+ */
+const SPICEDB_MAX_RECONNECT_BACKOFF_MS = 1000;
+
 /** An authzed-node gRPC client that trusts only `SPICEDB_CA_CERT`. Every Node caller opens SpiceDB through it. */
 export const newSpiceDbGrpcClient = (
   configuration: Pick<SpiceDbConfigValue, 'caCertificate' | 'endpoint' | 'preSharedKey'>,
@@ -97,6 +104,7 @@ export const openSpiceDbGrpcRpc = (configuration: SpiceDbConfigValue, timeoutMil
   // left of it. A client opened without a deadline keeps single attempts, so no retry of its can wait forever.
   // The policy is this client's own; a DNS TXT record cannot replace it.
   const client = newSpiceDbGrpcClient(configuration, {
+    'grpc.max_reconnect_backoff_ms': SPICEDB_MAX_RECONNECT_BACKOFF_MS,
     'grpc.service_config': SPICEDB_READ_RETRY_SERVICE_CONFIG,
     'grpc.service_config_disable_resolution': 1,
     ...spiceDbGrpcCallOptions(timeoutMilliseconds),
