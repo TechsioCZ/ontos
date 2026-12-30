@@ -2008,9 +2008,15 @@ export const isOwnerCall = (pathname: string, owner?: Unit) =>
 
 /**
  * The edge may admit a read on the storefront's Current application and client binding of the last five seconds
- * (ADR-0034). After this wait it admits the next one on nothing it asked before.
+ * (ADR-0034). After this wait it admits the next one on nothing it asked before the wait, so a revocation holds.
  */
 export const sharedAdmissionEnds = Effect.sleep('5100 millis');
+
+/**
+ * A read also renews that admission once in the background, up to 3.5 seconds later. After this wait without any
+ * request nothing is shared, and the next read asks every owner itself.
+ */
+export const nothingShared = Effect.sleep('8600 millis');
 
 /** The Shell with a fault for the length of one step. */
 export const during = <Value, Failure, Requirements>(

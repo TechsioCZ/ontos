@@ -23,10 +23,10 @@ import {
   expectProducts,
   isOwnerCall,
   makeWorld,
+  nothingShared,
   productRequests,
   registry,
   send,
-  sharedAdmissionEnds,
   signIn,
   storefrontCorrelationId,
   unavailableOwner,
@@ -227,7 +227,7 @@ const makesFollowedRequests = Effect.fn(function* makesFollowedRequests(
   const recovered = yield* follow('recovered');
   const refused = yield* follow('refused');
 
-  yield* sharedAdmissionEnds;
+  yield* nothingShared;
   yield* expectStatus(world, yield* shopper.read('/addresses', traceOf(read)), 200);
   // The change's Shell and owner calls carry its correlation id and stay in its trace.
   const propagated: (readonly [string, string | null, string | null])[] = [];
@@ -398,9 +398,9 @@ const followsPublicReads = Effect.fn(function* followsPublicReads(world: World, 
   const products = yield* follow('products');
   const guestCookie = `storefront-guest=visitor-${(yield* uuid).slice(0, 12)}`;
   rememberGuestCookie(ledger, guestCookie);
-  yield* sharedAdmissionEnds;
+  yield* nothingShared;
   const contextAnswer = yield* world.storefrontCall({ bearer, guestCookie, path: 'context', ...traceOf(context) });
-  yield* sharedAdmissionEnds;
+  yield* nothingShared;
   const answered = [
     contextAnswer,
     yield* world.storefrontCall({ bearer, guestCookie, path: 'products?locale=en', ...traceOf(products) }),
@@ -487,7 +487,7 @@ const boundsEveryRequest = Effect.fn(function* boundsEveryRequest(
     ['retail-address-book.add', shopper.change('addresses', addressBody(shopper, '-d'), `fan-${shopper.marker}`)],
     ['products.list', productRequests(world, shopper.bearer).list()],
   ] as const) {
-    yield* sharedAdmissionEnds;
+    yield* nothingShared;
     const { answer, calls, edgeAttempts } = yield* callsOf(world, request);
     yield* expectStatus(world, answer, routeKey === 'retail-address-book.add' ? 201 : 200);
     expect(edgeAttempts.length, routeKey).toBeGreaterThan(0);

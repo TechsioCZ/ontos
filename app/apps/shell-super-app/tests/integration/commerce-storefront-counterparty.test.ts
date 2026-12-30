@@ -35,9 +35,9 @@ import {
   edge,
   expectProblem,
   makeWorld,
+  nothingShared,
   registry,
   seedStorefront,
-  sharedAdmissionEnds,
   signIn,
   uuid,
 } from '../support/commerce-storefront-world.ts';
@@ -739,7 +739,7 @@ it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices
             yield* replacesOnlyTheChangedGrantScope(world, { bearer, otherBearer, representative }, seeded);
             yield* revokesOnlyAnInvitationItHolds(world, representative, seeded);
             const correlationId = yield* followedCorrelationId('counterparty');
-            yield* sharedAdmissionEnds;
+            yield* nothingShared;
             const path = profilePath(seeded.administered);
             yield* expectStatus(
               world,

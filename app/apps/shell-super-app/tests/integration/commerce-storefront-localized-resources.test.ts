@@ -18,6 +18,7 @@ import {
   expectProblem,
   instantAhead,
   makeWorld,
+  nothingShared,
   registry,
   seedStorefront,
   sharedAdmissionEnds,
@@ -382,7 +383,7 @@ const readsOwnBindingOnly = withAccessAdminCase((accessCase) =>
       yield* world.sql(`update auth.apikey set enabled = true where id = '${world.storefront.providerKeyId}'`);
 
       // The Registry unreachable is unavailable, never an empty list.
-      yield* sharedAdmissionEnds;
+      yield* nothingShared;
       const down = yield* during(world, unavailableOwner(registry), ask(firstToken));
       yield* expectProblem(world, down, 503, 'AUTHORIZATION_UNAVAILABLE');
       expect(down.text).not.toContain('"hosts"');

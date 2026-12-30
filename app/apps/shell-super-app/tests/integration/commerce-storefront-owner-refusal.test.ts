@@ -34,8 +34,8 @@ import {
   customerContext,
   edge,
   makeWorld,
+  nothingShared,
   registry,
-  sharedAdmissionEnds,
   signIn,
   uuid,
 } from '../support/commerce-storefront-world.ts';
@@ -154,7 +154,7 @@ it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices
             ] as const;
             for (const { correlationId, path } of followed) {
               // Each asks every owner itself, so its record lists them all.
-              yield* sharedAdmissionEnds;
+              yield* nothingShared;
               const answer = yield* world.storefrontCall({
                 bearer,
                 correlationId,
