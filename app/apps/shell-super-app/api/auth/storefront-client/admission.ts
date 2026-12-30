@@ -97,7 +97,8 @@ export const storefrontClientUnavailable = (cause?: unknown) =>
  * in several exchanges per request (the Registry gate, then the owners it serves), and each asks Storefront Registry
  * for the same client binding.
  *
- * - Within one storefront request (`storefrontRequestShare`): read once for the request's exchanges.
+ * - Within one storefront request (`storefrontRequestShare`): read once for the request's exchanges. The edge names the
+ *   read-only requests of one client together for five seconds, so those share one read.
  * - A read-only storefront search (`storefrontSearchReadShare`): read once per calling credential and client for five
  *   seconds across requests, so a revoked binding may keep serving searches up to five seconds (owner ruling).
  *

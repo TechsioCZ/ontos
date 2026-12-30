@@ -523,6 +523,11 @@ interface DelegationInput {
   readonly refuse: Refuse;
   /** Runs the renewal of a shared search answer as work of its own, never under this request's identity. */
   readonly renewal: OwnWork;
+  /**
+   * A read may share the storefront's own admission (its Current application and its client binding) with the reads of
+   * the last five seconds. A change, and a customer's search, prove both themselves.
+   */
+  readonly sharesAdmission: boolean;
   readonly token: VerifiedToken;
 }
 
@@ -657,8 +662,12 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
   const identity = Context.make(ChannelRequestIdentity, yield* ChannelRequestIdentity);
   const shares = yield* SearchReadShares;
   // Names this storefront request to Shell, which shares the client's binding read between its exchanges. Generated
-  // here, so no client can make two of its requests share one (the correlation may be the client's own).
-  const storefrontRequest = yield* crypto.uuidV4();
+  // here, so no client can make two of its requests share one (the correlation may be the client's own). The reads of
+  // five seconds go by one name, so they share one binding read.
+  const ownRequest = yield* crypto.uuidV4();
+  const storefrontRequest = input.sharesAdmission
+    ? shares.readRequest(searchDelegationKey(input.token), yield* Clock.currentTimeMillis, ownRequest)
+    : ownRequest;
   return Effect.fn('ChannelGateway.delegate')(function* delegate(
     audience: string,
     legalEntityScope: StorefrontDelegationScope = 'subject',
@@ -872,10 +881,10 @@ const renewCurrentApplication = (channel: StorefrontChannelRequestContext, deleg
  */
 const requireCurrentApplication = Effect.fn('ChannelGateway.currentApplication')(function* currentApplication(
   channel: StorefrontChannelRequestContext,
-  sharedBy: DelegationInput | undefined,
+  delegation: DelegationInput,
 ) {
   const ask = askCurrentApplication(channel);
-  if (sharedBy === undefined) {
+  if (!delegation.sharesAdmission) {
     return yield* ask;
   }
   const shares = yield* SearchReadShares;
@@ -883,7 +892,7 @@ const requireCurrentApplication = Effect.fn('ChannelGateway.currentApplication')
     channel,
     yield* Clock.currentTimeMillis,
     ask,
-    renewCurrentApplication(channel, sharedBy),
+    renewCurrentApplication(channel, delegation),
   );
 });
 
@@ -1131,7 +1140,8 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const { channel } = admittedHeaders;
       yield* Ref.update(facts, (current) => ({ ...current, channel }));
       const claimAttempt = yield* makeAttemptBudget(requestOwnerAttempts(routeKey, limits.maxOwnerAttempts), fail);
-      const delegation = { claimAttempt, discovery, refuse: fail, renewal, token };
+      const sharesAdmission = !isChangeForm(route.form) && !isCustomerDiscovery(discovery);
+      const delegation = { claimAttempt, discovery, refuse: fail, renewal, sharesAdmission, token };
       const delegate = yield* makeDelegate(delegation);
       const application = {
         channel,
@@ -1155,8 +1165,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const { admittedHeaders, application, channel, delegation } = yield* search === undefined
         ? prepare
         : timeSearchPhase(search.timings, 'searchPreRegistryMillis', prepare, search.start);
-      const sharesApplication = !isChangeForm(route.form) && !isCustomerDiscovery(discovery);
-      const checkApplication = requireCurrentApplication(application, sharesApplication ? delegation : undefined);
+      const checkApplication = requireCurrentApplication(application, delegation);
       const registration = yield* search === undefined
         ? checkApplication
         : timeSearchPhase(search.timings, 'searchRegistryMillis', checkApplication);

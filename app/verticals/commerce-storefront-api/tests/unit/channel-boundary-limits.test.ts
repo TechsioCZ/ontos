@@ -826,6 +826,26 @@ describe('Commerce Storefront Current application', () => {
   );
 });
 
+it.effect('names the reads of five seconds as one request to Shell, so they share one client binding read', () =>
+  Effect.gen(function* oneName() {
+    const edge = yield* askingEdge();
+    const names = () =>
+      new Set(
+        edge.owners.calls.flatMap(([pathname, sent]) =>
+          pathname.endsWith('/auth/delegated/gateway-context') ? [sent.get('x-ontos-storefront-request')] : [],
+        ),
+      );
+    yield* TestClock.adjust(4999);
+    expect((yield* edge.get(shopA)).status).toBe(200);
+    // The renewal of the shared Current application asks under a name of its own.
+    const shared = names().size;
+    expect(shared).toBeLessThanOrEqual(2);
+    yield* TestClock.adjust(1);
+    expect((yield* edge.get(shopA)).status).toBe(200);
+    expect(names().size).toBe(shared + 1);
+  }),
+);
+
 describe('Commerce Storefront request budgets', () => {
   it.effect('admits a declared body at the size limit and refuses one byte over before the token is read', () =>
     Effect.gen(function* declaredSize() {

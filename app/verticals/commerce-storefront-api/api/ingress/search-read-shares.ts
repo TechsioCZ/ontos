@@ -11,8 +11,9 @@
  * is admitted under, which a revocation advances), so only the origin list the edge checks may lag the Registry by up
  * to five seconds.
  *
- * The Current application alone is shared by every other read too (ADR-0034, 30 December 2026): there a suspension may
- * lag by the same five seconds. A change asks it every time.
+ * Every other read shares the Current application, and the name Shell shares its client's binding read under, too
+ * (ADR-0034, 30 December 2026): there a suspension or a revoked binding may lag by the same five seconds. A change
+ * asks both every time.
  */
 import type { StorefrontOwnerDelegation } from '@app/commerce-storefront-api-contracts/channel-request';
 import type { CurrentStorefrontApplicationResponse } from '@app/storefront-registry-contracts/current-storefront-application';
@@ -178,7 +179,24 @@ export const makeSearchReadShares = (renewals: Scope.Scope) => {
   const moduleStates = makeShelf<true>(renewals);
   const applications = makeShelf<CurrentApplication>(renewals);
   const delegations = makeShelf<IssuedSearchDelegation>(renewals);
+  const readRequests = new Map<string, { readonly endsAtMillis: number; readonly name: string }>();
   return {
+    /** The one name the reads of one Storefront Client go by at Shell for five seconds; `fresh` starts the next. */
+    readRequest: (key: string, nowMillis: number, fresh: string): string => {
+      const held = readRequests.get(key);
+      if (held !== undefined && nowMillis < held.endsAtMillis) {
+        return held.name;
+      }
+      if (readRequests.size >= SWEEP_SIZE) {
+        for (const [candidate, { endsAtMillis }] of readRequests) {
+          if (endsAtMillis <= nowMillis) {
+            readRequests.delete(candidate);
+          }
+        }
+      }
+      readRequests.set(key, { endsAtMillis: nowMillis + SEARCH_READ_SHARE_MILLIS, name: fresh });
+      return fresh;
+    },
     /** The Tenant's module state check, shared after it admitted the route; the check holds no request state. */
     moduleState: <Failure, Requirements>(
       tenantId: string,

@@ -721,7 +721,7 @@ The edge shares no cache and offers none: every answer of a published route is
 | Public token verification keys                                                                | Imported once per instance from deployment configuration                                              | with the instance                                            |
 | Product list cursor                                                                           | Not kept: the client holds it, sealed to its exact request context, with a position and a Market only | 30 minutes                                                   |
 
-A withdrawn grant or revoked credential therefore applies to the next request; a suspended application to the next
+A withdrawn grant therefore applies to the next request; a suspended application or a revoked client to the next
 change, and to reads within five seconds.
 Idempotency is no cache: repeating the key of an already recorded
 change changes nothing more; what it answers depends on the route and the customer's permission now

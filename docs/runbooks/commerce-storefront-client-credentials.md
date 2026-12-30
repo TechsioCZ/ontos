@@ -21,8 +21,8 @@ record on every token request and every exchange; only anonymous storefront sear
 `search.suggestions`) share one read per calling credential and client for up to five seconds, and read Commerce
 Search with a *storefront search read* assertion that lives at most five seconds and is reused by the edge and
 Search within that life ([ADR-0034](../adr/0034-commerce-storefront-api-edge.md#amendment-11-december-2026-the-storefront-search-read),
-amended 11 December 2026). So a revoked credential or binding may keep serving searches for up to five seconds;
-every other route stops at its next request. Suspending or retiring the Storefront application stops searches at
+amended 11 December 2026). So a revoked credential or binding may keep serving reads for up to five seconds;
+a change stops at the next request. Suspending or retiring the Storefront application stops searches at
 the next request too. Every other read may still use the previous registration, its origin list included, for up to
 five seconds; a change reads it every time. If Registry cannot answer, the token endpoint and every exchange
 answer 503; a Principal Registry does not bind is refused as `unauthorized_client`. So is one that lacks an
