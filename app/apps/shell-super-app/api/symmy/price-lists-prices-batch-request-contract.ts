@@ -9,7 +9,7 @@ import {
   symmyPriceFields,
 } from './price-request-fields.ts';
 
-/** A new Price. `commercialScope` and `unitBasis` are required, and the price list is the request's. */
+/** A new Price. `unitBasis` defaults to one enrolled sales unit, and the price list is the request's. */
 const DefinePriceSchema = Schema.Struct({
   amount: symmyPriceFields.amount,
   commercialScope: SymmyPriceCommercialScopeSchema,
@@ -17,7 +17,7 @@ const DefinePriceSchema = Schema.Struct({
   effectiveFrom: symmyPriceFields.effectiveFrom,
   operation: Schema.Literal('DEFINE'),
   productRef: symmyPriceFields.productRef,
-  unitBasis: SymmyPriceUnitBasisSchema,
+  unitBasis: Schema.optionalKey(SymmyPriceUnitBasisSchema),
   variantRef: symmyPriceFields.variantRef,
 });
 
@@ -55,8 +55,7 @@ const identityOf = (item: PriceItem): string =>
         item.currencyCode,
         item.commercialScope.channelId,
         item.commercialScope.marketId,
-        trimTrailingZeros(item.unitBasis.quantity),
-        item.unitBasis.unitRef.resourceId,
+        trimTrailingZeros(item.unitBasis?.quantity ?? '1'),
       ].join(':');
 
 /** The public body of `POST /price-lists/prices/batch`: one price list per request and any number of its prices. */
