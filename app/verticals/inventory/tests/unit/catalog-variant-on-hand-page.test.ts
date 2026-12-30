@@ -24,13 +24,11 @@ import { InventorySourceAssertionSchema } from '../../shared/domain/inventory-so
 import type { InventorySourceAssertion } from '../../shared/domain/inventory-source-assertion.ts';
 import { PhysicalStockEffectRecordSchema } from '../../shared/domain/physical-stock-effect.ts';
 import type { PhysicalStockEffectRecord } from '../../shared/domain/physical-stock-effect.ts';
+import { StockLocationSchema } from '../../shared/domain/stock-location.ts';
 import { StockPositionSchema } from '../../shared/domain/stock-position.ts';
-import type { StockPosition, StockPositionOnHandEvidenceSchema } from '../../shared/domain/stock-position.ts';
+import type { StockPositionOnHandEvidenceSchema } from '../../shared/domain/stock-position.ts';
 import { catalogVariantOnHandPageRead } from '../../src/api/catalog-variant-on-hand-page.read.ts';
-import {
-  CatalogVariantBindingSchema,
-  CatalogVariantPositionRowSchema,
-} from '../../src/persistence/catalog-variant-on-hand-page-repository.ts';
+import { CatalogVariantBindingSchema } from '../../src/persistence/catalog-variant-on-hand-page-repository.ts';
 import type {
   CatalogVariantBinding,
   CatalogVariantPositionRow,
@@ -120,18 +118,13 @@ const currentOnHand = (amount: string) =>
     quantity: { amount, unitRef },
   }) as const;
 
-interface PositionFixture {
-  readonly position: StockPosition;
-  readonly row: CatalogVariantPositionRow;
-}
-
 /** Position `n` of Stock Item `item` at Location `n`. */
 const position = (
   n: number,
   item: number,
   onHand: typeof StockPositionOnHandEvidenceSchema.Encoded,
-): PositionFixture => ({
-  position: Schema.decodeUnknownSync(StockPositionSchema)({
+): CatalogVariantPositionRow => {
+  const stored = Schema.decodeUnknownSync(StockPositionSchema)({
     createdAt: selectedAt,
     endedAt: null,
     lifecycle: 'CURRENT',
@@ -139,13 +132,15 @@ const position = (
     ref: positionRef(n),
     revision: 1,
     scope: { customerConfigurationId, stockItemRef: stockItemRef(item), stockLocationRef: locationRef(n), unitRef },
-  }),
-  row: Schema.decodeUnknownSync(CatalogVariantPositionRowSchema)({
-    positionRef: positionRef(n),
-    stockItemId: stockItemRef(item).resourceId,
-    stockLocation: { displayName: `Sklad ${n}`, ref: locationRef(n) },
-  }),
-});
+  });
+  return {
+    position: stored,
+    stockLocation: {
+      displayName: Schema.decodeUnknownSync(StockLocationSchema.fields.displayName)(`Sklad ${n}`),
+      ref: stored.scope.stockLocationRef,
+    },
+  };
+};
 
 const externalKey = (identifierKind: 'ITEM' | 'LOCATION', externalValue: string) => ({
   customerConfigurationId,
@@ -232,7 +227,7 @@ const owner = (input: {
   readonly backend?: 'external_business_system' | 'ontos_wms';
   readonly bindings?: readonly CatalogVariantBinding[];
   readonly effects?: Readonly<Record<string, readonly PhysicalStockEffectRecord[]>>;
-  readonly positions?: readonly PositionFixture[];
+  readonly positions?: readonly CatalogVariantPositionRow[];
 }): CatalogVariantOnHandPageServices => {
   const positions = input.positions ?? [];
   return {
@@ -243,17 +238,20 @@ const owner = (input: {
           : Option.none(),
       ),
     listBindings: () => Effect.succeed(input.bindings ?? []),
-    listMaterialEffects: ({ resourceId }) => Effect.succeed(input.effects?.[resourceId] ?? []),
+    listMaterialEffects: (positionRefs) =>
+      Effect.succeed(positionRefs.flatMap(({ resourceId }) => input.effects?.[resourceId] ?? [])),
     listPositions: ({ stockItemIds }) =>
-      Effect.succeed(positions.map(({ row }) => row).filter(({ stockItemId }) => stockItemIds.includes(stockItemId))),
-    readLatestSourceAssertion: ({ resourceId }) =>
       Effect.succeed(
-        Option.fromNullishOr(input.assertions?.find((candidate) => candidate.positionRef.resourceId === resourceId)),
+        positions.filter(({ position: { scope } }) => stockItemIds.includes(scope.stockItemRef.resourceId)),
       ),
-    readPosition: ({ resourceId }) =>
+    readLatestSourceAssertions: (positionRefs) =>
       Effect.succeed(
-        Option.fromNullishOr(positions.find((candidate) => candidate.row.positionRef.resourceId === resourceId)).pipe(
-          Option.map((candidate) => candidate.position),
+        new Map(
+          (input.assertions ?? [])
+            .filter((candidate) =>
+              positionRefs.some(({ resourceId }) => resourceId === candidate.positionRef.resourceId),
+            )
+            .map((candidate) => [candidate.positionRef.resourceId, candidate]),
         ),
       ),
   };
@@ -399,10 +397,18 @@ describe('Catalog Variant on-hand page', () => {
         bindings: [binding(1, 1)],
         positions: [position(1, 1, indeterminateOnHand)],
       });
+      const asked: string[] = [];
       const result = yield* read(
-        { ...services, readLatestSourceAssertion: () => Effect.die('An INDETERMINATE Position reads no assertion') },
+        {
+          ...services,
+          readLatestSourceAssertions: (positionRefs) => {
+            asked.push(...positionRefs.map(({ resourceId }) => resourceId));
+            return services.readLatestSourceAssertions(positionRefs);
+          },
+        },
         1,
       );
+      expect(asked).toEqual([]);
       expect(result.items[0]).toMatchObject({
         outcome: 'ON_HAND_UNKNOWN',
         positions: [{ onHand: { _tag: 'NOT_ESTABLISHED', state: 'INDETERMINATE' } }],
@@ -443,7 +449,7 @@ describe('Catalog Variant on-hand page', () => {
         positions: [position(1, 1, currentOnHand('0')), position(2, 2, unknownOnHand)],
       });
       const result = yield* read(
-        { ...services, readLatestSourceAssertion: () => Effect.die('The OntOS WMS reads no Source Assertion') },
+        { ...services, readLatestSourceAssertions: () => Effect.die('The OntOS WMS reads no Source Assertion') },
         1,
         2,
       );

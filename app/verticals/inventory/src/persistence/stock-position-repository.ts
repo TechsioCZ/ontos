@@ -220,7 +220,8 @@ const onHandFor = (row: StockPositionRow) => {
   return { _tag: row.onHandState, meaning: 'ON_HAND' as const, ownerConfigurationRef, unitRef };
 };
 
-const decodeRow = (row: StockPositionRow) =>
+/** The Position one stored row holds; its owner configuration is the caller's to check. */
+export const decodeStockPositionRow = (row: StockPositionRow) =>
   Schema.decodeUnknownEffect(StockPositionSchema)({
     createdAt: row.createdAt.toISOString(),
     endedAt: row.endedAt?.toISOString() ?? null,
@@ -327,7 +328,7 @@ export const stockPositionPersistenceForScope = (
   }) {
     return selectedOwnerId === null
       ? yield* reject(positionRefFor(position), 'OWNER_CONFIGURATION_MISMATCH')
-      : yield* decodeRow(position);
+      : yield* decodeStockPositionRow(position);
   });
 
   /** The owner configuration and the exact Item Unit are checked by the table's triggers in the insert itself. */
@@ -355,7 +356,7 @@ export const stockPositionPersistenceForScope = (
         .returning()
         .pipe(Effect.mapError((cause) => mapStockPositionWriteError(first.ref, cause)));
       return rows.length === positions.length
-        ? yield* Effect.forEach(rows, decodeRow, { concurrency: 1 })
+        ? yield* Effect.forEach(rows, decodeStockPositionRow, { concurrency: 1 })
         : yield* unavailable('Stock Position insert did not return every row');
     },
   );
@@ -531,7 +532,7 @@ export const stockPositionPersistenceForScope = (
           .pipe(Effect.mapError(unavailable));
         return yield* reject(next.ref, observed === undefined ? 'POSITION_NOT_FOUND' : 'POSITION_REVISION_CONFLICT');
       }
-      return yield* decodeRow(row);
+      return yield* decodeStockPositionRow(row);
     },
   );
 

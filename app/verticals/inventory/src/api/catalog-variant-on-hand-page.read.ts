@@ -9,9 +9,9 @@ import {
 import type { CatalogVariantOnHandPageRequest } from '../../shared/apis/catalog-variant-on-hand-page.ts';
 
 import { catalogVariantOnHandPagePersistenceForScope } from '../persistence/catalog-variant-on-hand-page-repository.ts';
-import { currentStockEvidenceForAvailabilityDependenciesForScope } from '../persistence/current-stock-evidence-for-availability-repository.ts';
 import { inventoryBackendConfigurationPersistenceForScope } from '../persistence/inventory-backend-configuration-repository.ts';
-import { stockPositionPersistenceForScope } from '../persistence/stock-position-repository.ts';
+import { physicalStockEffectPersistenceForScope } from '../persistence/physical-stock-effect-repository.ts';
+import { readLatestSourceAssertions } from '../persistence/source-on-hand-evidence-repository.ts';
 import {
   catalogVariantOnHandPageUnavailable,
   readCatalogVariantOnHandPage,
@@ -19,27 +19,26 @@ import {
 import type { CatalogVariantOnHandPageServices } from '../services/catalog-variant-on-hand-page.service.ts';
 
 /**
- * Main's own owner reads: the selected backend configuration, the Position, and for an External Business System the
- * latest accepted Source Assertion and the material physical effects exactly as the Availability evidence read takes
- * them. Only the bindings of the requested Variants and their Current Positions are this read's own queries.
+ * Main's own owner reads: the selected backend configuration, the bindings of the requested Variants, their Current
+ * Positions and, for an External Business System, the latest accepted Source Assertions and the material physical
+ * effects exactly as the Availability evidence read takes them. Each is asked once for the whole page.
  */
 const catalogVariantOnHandPageServices: ReadServiceFactory<CatalogVariantOnHandPageServices> = (transaction, scope) => {
   const configurations = inventoryBackendConfigurationPersistenceForScope(transaction, scope);
-  const evidence = currentStockEvidenceForAvailabilityDependenciesForScope(transaction, scope);
+  const effects = physicalStockEffectPersistenceForScope(transaction, scope);
   const page = catalogVariantOnHandPagePersistenceForScope(transaction, scope);
-  const positions = stockPositionPersistenceForScope(transaction, scope);
   return Effect.succeed({
     findConfiguration: (customerConfigurationId) =>
       configurations.findCurrent(customerConfigurationId).pipe(Effect.mapError(catalogVariantOnHandPageUnavailable)),
     listBindings: (variantIds) =>
       page.listBindings(variantIds).pipe(Effect.mapError(catalogVariantOnHandPageUnavailable)),
-    listMaterialEffects: (positionRef) =>
-      evidence.listMaterialEffects(positionRef).pipe(Effect.mapError(catalogVariantOnHandPageUnavailable)),
+    listMaterialEffects: (positionRefs) =>
+      effects.listAppliedForPositions(positionRefs).pipe(Effect.mapError(catalogVariantOnHandPageUnavailable)),
     listPositions: (input) => page.listPositions(input).pipe(Effect.mapError(catalogVariantOnHandPageUnavailable)),
-    readLatestSourceAssertion: (positionRef) =>
-      evidence.readLatestSourceAssertion(positionRef).pipe(Effect.mapError(catalogVariantOnHandPageUnavailable)),
-    readPosition: (positionRef) =>
-      positions.read(positionRef).pipe(Effect.mapError(catalogVariantOnHandPageUnavailable)),
+    readLatestSourceAssertions: (positionRefs) =>
+      readLatestSourceAssertions(transaction, scope, positionRefs).pipe(
+        Effect.mapError(catalogVariantOnHandPageUnavailable),
+      ),
   });
 };
 

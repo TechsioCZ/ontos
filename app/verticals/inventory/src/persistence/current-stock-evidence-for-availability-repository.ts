@@ -9,9 +9,6 @@ import {
   ReconciliationRequiredReservationCreateEffectSchema,
   RequestedReservationCreateEffectSchema,
 } from '../../shared/domain/inventory-reservation-create.ts';
-import { compareInventorySourceOrdering } from '../../shared/domain/inventory-source-ordering.ts';
-import { InventorySourceAssertionIdSchema } from '../../shared/domain/inventory-source-assertion.ts';
-import { PhysicalStockEffectIdSchema } from '../../shared/domain/physical-stock-effect.ts';
 import { CurrentSuccessfulAllocationQuantitySchema } from '../../shared/domain/stock-position.ts';
 import { ImportedCommittedObligationRefSchema } from '../../shared/resources/imported-committed-obligation.ts';
 import { InventoryReservationRefSchema } from '../../shared/resources/inventory-reservation.ts';
@@ -20,20 +17,16 @@ import type { CurrentStockEvidenceForAvailabilityDependencies } from '../service
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- Core invokes this adapter only inside the governed transaction-scoped Read factory; expires: 2027-03-31.
 import { makeDrizzleCatalogToStockBindingPersistence } from './catalog-to-stock-binding-repository.ts';
 import { inventoryBackendConfigurationPersistenceForScope } from './inventory-backend-configuration-repository.ts';
-import { inventoryBackendConfigurations } from './inventory-backend-configuration-table.ts';
 import { inventoryObligationPersistenceForScope } from './inventory-obligation-repository.ts';
 import { inventoryObligationAllocations, inventoryObligations } from './inventory-obligation-table.ts';
-import { inventorySourceAssertionPersistenceForScope } from './inventory-source-assertion-repository.ts';
-import { inventorySourceImportLedger } from './inventory-source-import-ledger-table.ts';
 import { physicalStockEffectPersistenceForScope } from './physical-stock-effect-repository.ts';
-import { inventoryPhysicalStockEffects } from './physical-stock-effect-table.ts';
 import { listUnresolvedReservationCreateEffects } from './reservation-create-effect-repository.ts';
 import { inventoryReservationReleaseEffects } from './reservation-release-effect-table.ts';
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- Core invokes this adapter only inside the governed transaction-scoped Read factory; expires: 2027-03-31.
 import { makeDrizzleStockItemRepository } from './stock-item-repository.ts';
+import { readLatestSourceAssertions } from './source-on-hand-evidence-repository.ts';
 import { stockLocationPersistenceForScope } from './stock-location-repository.ts';
 import { stockPositionPersistenceForScope } from './stock-position-repository.ts';
-import { inventoryStockPositions } from './stock-position-table.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
 
@@ -86,7 +79,6 @@ export const currentStockEvidenceForAvailabilityDependenciesForScope = (
   const stockLocations = stockLocationPersistenceForScope(transaction, scope);
   const positions = stockPositionPersistenceForScope(transaction, scope);
   const obligations = inventoryObligationPersistenceForScope(transaction, scope);
-  const sourceAssertions = inventorySourceAssertionPersistenceForScope(transaction, scope);
   const physicalEffects = physicalStockEffectPersistenceForScope(transaction, scope);
 
   const readCommittedObligation = Effect.fn('CurrentStockEvidenceForAvailabilityPersistence.readCommittedObligation')(
@@ -210,99 +202,17 @@ export const currentStockEvidenceForAvailabilityDependenciesForScope = (
       },
     );
 
-  const listMaterialEffects: CurrentStockEvidenceForAvailabilityDependencies['listMaterialEffects'] = Effect.fn(
-    'CurrentStockEvidenceForAvailabilityPersistence.listMaterialEffects',
-  )(function* listMaterialPhysicalEffects(positionRef) {
-    yield* requireTenant(scope, positionRef);
-    const rows = yield* transaction
-      .select({ effectId: inventoryPhysicalStockEffects.effectId })
-      .from(inventoryPhysicalStockEffects)
-      .where(
-        and(
-          eq(inventoryPhysicalStockEffects.tenantId, scope.tenantId),
-          eq(inventoryPhysicalStockEffects.positionId, positionRef.resourceId),
-          eq(inventoryPhysicalStockEffects.state, 'APPLIED'),
-        ),
-      )
-      .orderBy(asc(inventoryPhysicalStockEffects.requestedAt), asc(inventoryPhysicalStockEffects.effectId))
-      .pipe(Effect.mapError(unavailable));
-    return yield* Effect.forEach(
-      rows,
-      ({ effectId }) =>
-        Schema.decodeEffect(PhysicalStockEffectIdSchema)(effectId).pipe(
-          Effect.mapError(unavailable),
-          Effect.flatMap((id) => mapUnavailable(physicalEffects.read(id))),
-          Effect.flatMap(
-            Option.match({
-              onNone: () => Effect.fail(unavailable(`Physical Stock effect ${effectId} was not found`)),
-              onSome: Effect.succeed,
-            }),
-          ),
-        ),
-      { concurrency: 1 },
+  const listMaterialEffects: CurrentStockEvidenceForAvailabilityDependencies['listMaterialEffects'] = (positionRef) =>
+    requireTenant(scope, positionRef).pipe(
+      Effect.andThen(mapUnavailable(physicalEffects.listAppliedForPositions([positionRef]))),
     );
-  });
 
-  const readLatestSourceAssertion: CurrentStockEvidenceForAvailabilityDependencies['readLatestSourceAssertion'] =
-    Effect.fn('CurrentStockEvidenceForAvailabilityPersistence.readLatestSourceAssertion')(
-      function* readLatestAcceptedAssertion(positionRef) {
-        yield* requireTenant(scope, positionRef);
-        const accepted = yield* transaction
-          .select({
-            assertionId: inventorySourceImportLedger.assertionId,
-            orderingEvidence: inventorySourceImportLedger.proposalJson,
-          })
-          .from(inventorySourceImportLedger)
-          .innerJoin(
-            inventoryStockPositions,
-            and(
-              eq(inventoryStockPositions.tenantId, inventorySourceImportLedger.tenantId),
-              eq(inventoryStockPositions.stockPositionId, inventorySourceImportLedger.positionId),
-            ),
-          )
-          .innerJoin(
-            inventoryBackendConfigurations,
-            and(
-              eq(inventoryBackendConfigurations.tenantId, inventoryStockPositions.tenantId),
-              eq(inventoryBackendConfigurations.configurationId, inventoryStockPositions.ownerConfigurationId),
-            ),
-          )
-          .where(
-            and(
-              eq(inventorySourceImportLedger.tenantId, scope.tenantId),
-              eq(inventorySourceImportLedger.positionId, positionRef.resourceId),
-              eq(inventorySourceImportLedger.status, 'ACCEPTED'),
-              eq(inventorySourceImportLedger.customerConfigurationId, inventoryStockPositions.customerConfigurationId),
-              eq(inventorySourceImportLedger.issuerBackendKind, inventoryBackendConfigurations.backendKind),
-              eq(inventorySourceImportLedger.issuerBackendId, inventoryBackendConfigurations.backendId),
-              eq(inventorySourceImportLedger.factMeaning, 'ABSOLUTE_PHYSICAL_ON_HAND'),
-            ),
-          )
-          .pipe(Effect.mapError(unavailable));
-        const [head, ...candidates] = accepted;
-        if (head === undefined) {
-          return Option.none();
-        }
-        let latest = head;
-        for (const candidate of candidates) {
-          if (
-            compareInventorySourceOrdering(
-              candidate.orderingEvidence.orderingEvidence,
-              latest.orderingEvidence.orderingEvidence,
-            ) === 'NEWER'
-          ) {
-            latest = candidate;
-          }
-        }
-        const assertionId = yield* Schema.decodeEffect(InventorySourceAssertionIdSchema)(latest.assertionId).pipe(
-          Effect.mapError(unavailable),
-        );
-        const assertion = yield* mapUnavailable(sourceAssertions.findById(assertionId));
-        return yield* Option.match(assertion, {
-          onNone: () => Effect.fail(unavailable(`Accepted source assertion ${latest.assertionId} was not found`)),
-          onSome: Effect.succeedSome,
-        });
-      },
+  const readLatestSourceAssertion: CurrentStockEvidenceForAvailabilityDependencies['readLatestSourceAssertion'] = (
+    positionRef,
+  ) =>
+    requireTenant(scope, positionRef).pipe(
+      Effect.andThen(mapUnavailable(readLatestSourceAssertions(transaction, scope, [positionRef]))),
+      Effect.map((latest) => Option.fromNullishOr([...latest.values()][0])),
     );
 
   const findAuthority: CurrentStockEvidenceForAvailabilityDependencies['findAuthority'] = (customerConfigurationId) =>

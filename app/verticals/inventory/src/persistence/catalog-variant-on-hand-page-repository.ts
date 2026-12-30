@@ -4,19 +4,20 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { Effect, Schema } from 'effect';
 
 import { CatalogVariantStockItemSchema } from '../../shared/apis/catalog-variant-on-hand-page.ts';
+import type { CatalogVariantStockPosition } from '../../shared/apis/catalog-variant-on-hand-page.ts';
 import { CatalogToStockBindingUnavailable } from '../../shared/domain/catalog-to-stock-binding-unavailable.ts';
 import { StockLocationSchema } from '../../shared/domain/stock-location.ts';
 import { StockPositionPersistenceUnavailable } from '../../shared/domain/stock-position-persistence-unavailable.ts';
-import { StockPositionRefSchema } from '../../shared/resources/stock-position.ts';
-import { StockLocationRefSchema } from '../../shared/resources/stock-location.ts';
-import { StockItemIdSchema } from '../../shared/resources/stock-item.ts';
+import type { StockPosition } from '../../shared/domain/stock-position.ts';
 import { inventoryCatalogToStockBindings } from './catalog-to-stock-binding-table.ts';
 import { inventoryStockLocations } from './stock-location-table.ts';
+import { decodeStockPositionRow } from './stock-position-repository.ts';
 import { inventoryStockPositions } from './stock-position-table.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
 
 const INVENTORY_MODULE_ID = 'commerce.inventory';
+const decodeDisplayName = Schema.decodeUnknownEffect(StockLocationSchema.fields.displayName);
 
 const bindingUnavailable = (cause: unknown) => {
   const failure = new CatalogToStockBindingUnavailable({
@@ -43,13 +44,11 @@ export const CatalogVariantBindingSchema = Schema.Struct({
 });
 export type CatalogVariantBinding = typeof CatalogVariantBindingSchema.Type;
 
-/** One Current Stock Position of a bound Stock Item at an ACTIVE Stock Location, as the owner rows name it. */
-export const CatalogVariantPositionRowSchema = Schema.Struct({
-  positionRef: StockPositionRefSchema,
-  stockItemId: StockItemIdSchema,
-  stockLocation: Schema.Struct({ displayName: StockLocationSchema.fields.displayName, ref: StockLocationRefSchema }),
-});
-export type CatalogVariantPositionRow = typeof CatalogVariantPositionRowSchema.Type;
+/** One Current Stock Position of a bound Stock Item with the ACTIVE Stock Location it is at. */
+export interface CatalogVariantPositionRow {
+  readonly position: StockPosition;
+  readonly stockLocation: CatalogVariantStockPosition['stockLocation'];
+}
 
 /** Owner-local reads of the Catalog Variant on-hand page, in the trusted Tenant's own transaction. */
 export const catalogVariantOnHandPagePersistenceForScope = (
@@ -114,12 +113,7 @@ export const catalogVariantOnHandPagePersistenceForScope = (
     readonly stockItemIds: readonly string[];
   }) {
     const rows = yield* transaction
-      .select({
-        displayName: inventoryStockLocations.displayName,
-        stockItemId: inventoryStockPositions.stockItemId,
-        stockLocationId: inventoryStockPositions.stockLocationId,
-        stockPositionId: inventoryStockPositions.stockPositionId,
-      })
+      .select({ displayName: inventoryStockLocations.displayName, position: inventoryStockPositions })
       .from(inventoryStockPositions)
       .innerJoin(
         inventoryStockLocations,
@@ -140,25 +134,22 @@ export const catalogVariantOnHandPagePersistenceForScope = (
       )
       .orderBy(asc(inventoryStockLocations.displayName), asc(inventoryStockPositions.stockPositionId))
       .pipe(Effect.mapError(positionUnavailable));
-    return yield* Schema.decodeUnknownEffect(Schema.Array(CatalogVariantPositionRowSchema))(
-      rows.map((row) => ({
-        positionRef: {
-          moduleId: INVENTORY_MODULE_ID,
-          resourceId: row.stockPositionId,
-          resourceType: 'commerce.inventory.stock-position',
-          tenantId: scope.tenantId,
-        },
-        stockItemId: row.stockItemId,
-        stockLocation: {
-          displayName: row.displayName,
-          ref: {
-            moduleId: INVENTORY_MODULE_ID,
-            resourceId: row.stockLocationId,
-            resourceType: 'commerce.inventory.stock-location',
-            tenantId: scope.tenantId,
+    return yield* Effect.forEach(
+      rows,
+      ({ displayName, position: row }) =>
+        Effect.all(
+          {
+            displayName: decodeDisplayName(displayName).pipe(Effect.mapError(positionUnavailable)),
+            position: decodeStockPositionRow(row),
           },
-        },
-      })),
-    ).pipe(Effect.mapError(positionUnavailable));
+          { concurrency: 1 },
+        ).pipe(
+          Effect.map(({ displayName: name, position }): CatalogVariantPositionRow => ({
+            position,
+            stockLocation: { displayName: name, ref: position.scope.stockLocationRef },
+          })),
+        ),
+      { concurrency: 1 },
+    );
   }),
 });

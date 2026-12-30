@@ -1,13 +1,12 @@
 import { findPostgresFailure } from '@app/core-runtime';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 
 import {
   InventorySourceAssertionRejected,
   InventorySourceAssertionSchema,
   InventorySourceAssertionUnavailable,
-  SourceCoverageEvidenceSchema,
 } from '../../shared/domain/inventory-source-assertion.ts';
 import type {
   InventorySourceAssertion,
@@ -121,58 +120,79 @@ const coverageMatches = (
     ),
   );
 
+/** One stored assertion with the coverage its relational rows prove; a difference between the two is unavailable. */
+const decodeStored = Effect.fn('InventorySourceAssertionPersistence.decodeStored')(function* decodeStoredAssertion(
+  stored: InventorySourceAssertion,
+  coverage: readonly (typeof inventorySourceAssertionCoverage.$inferSelect)[],
+) {
+  if (!coverageMatches(stored.coverage, coverage)) {
+    return yield* unavailable(stored.assertionId);
+  }
+  return yield* Schema.decodeUnknownEffect(InventorySourceAssertionSchema)({
+    ...stored,
+    coverage: coverage.map(({ assertionId, effectId, ownerEvidenceRef, relation }) => ({
+      assertionId,
+      effectId,
+      ownerEvidenceRef,
+      relation,
+    })),
+  }).pipe(Effect.mapError((cause) => unavailable(stored.assertionId, cause)));
+});
+
+/** The set-based owner port: two statements, however many assertions are read. An unknown id is absent. */
+export interface InventorySourceAssertionSetPersistence {
+  readonly findByIds: (
+    assertionIds: readonly InventorySourceAssertionId[],
+  ) => Effect.Effect<ReadonlyMap<string, InventorySourceAssertion>, InventorySourceAssertionUnavailable>;
+}
+
 export const inventorySourceAssertionPersistenceForScope = (
   transaction: ScopedTransaction,
   scope: Pick<OperationalScope, 'tenantId'>,
-): InventorySourceAssertionPersistence => {
-  const findById: InventorySourceAssertionPersistence['findById'] = Effect.fn(
-    'InventorySourceAssertionPersistence.findById',
-  )(function* findSourceAssertionById(assertionId) {
-    return yield* Effect.gen(function* readSourceAssertion() {
-      const [row] = yield* transaction
-        .select()
-        .from(inventorySourceAssertions)
-        .where(
-          and(
-            eq(inventorySourceAssertions.tenantId, scope.tenantId),
-            eq(inventorySourceAssertions.assertionId, assertionId),
-          ),
-        )
-        .limit(1);
-      if (row === undefined) {
-        return Option.none();
-      }
-      const coverage = yield* transaction
-        .select()
-        .from(inventorySourceAssertionCoverage)
-        .where(
-          and(
-            eq(inventorySourceAssertionCoverage.tenantId, scope.tenantId),
-            eq(inventorySourceAssertionCoverage.assertionId, assertionId),
-          ),
-        );
-      if (!coverageMatches(row.assertionJson.coverage, coverage)) {
-        return yield* unavailable(assertionId);
-      }
-      const decodedCoverage = yield* Schema.decodeUnknownEffect(Schema.Array(SourceCoverageEvidenceSchema))(
-        coverage.map((entry) => ({
-          assertionId: entry.assertionId,
-          effectId: entry.effectId,
-          ownerEvidenceRef: entry.ownerEvidenceRef,
-          relation: entry.relation,
-        })),
-      );
-      const decoded = yield* Schema.decodeEffect(InventorySourceAssertionSchema)({
-        ...row.assertionJson,
-        coverage: decodedCoverage,
-      });
-      return Option.some(decoded);
-    }).pipe(
-      Effect.mapError((cause) =>
-        Schema.is(InventorySourceAssertionUnavailable)(cause) ? cause : unavailable(assertionId, cause),
-      ),
+): InventorySourceAssertionPersistence & InventorySourceAssertionSetPersistence => {
+  const findByIds: InventorySourceAssertionSetPersistence['findByIds'] = Effect.fn(
+    'InventorySourceAssertionPersistence.findByIds',
+  )(function* findSourceAssertionsByIds(assertionIds) {
+    if (assertionIds.length === 0) {
+      return new Map();
+    }
+    const rows = yield* transaction
+      .select()
+      .from(inventorySourceAssertions)
+      .where(
+        and(
+          eq(inventorySourceAssertions.tenantId, scope.tenantId),
+          inArray(inventorySourceAssertions.assertionId, [...assertionIds]),
+        ),
+      )
+      .pipe(Effect.mapError((cause) => unavailable(assertionIds[0], cause)));
+    if (rows.length === 0) {
+      return new Map();
+    }
+    const coverage = yield* transaction
+      .select()
+      .from(inventorySourceAssertionCoverage)
+      .where(
+        and(
+          eq(inventorySourceAssertionCoverage.tenantId, scope.tenantId),
+          inArray(inventorySourceAssertionCoverage.assertionId, [...assertionIds]),
+        ),
+      )
+      .pipe(Effect.mapError((cause) => unavailable(assertionIds[0], cause)));
+    const coverageByAssertion = Map.groupBy(coverage, ({ assertionId }) => assertionId);
+    const assertions = yield* Effect.forEach(
+      rows,
+      ({ assertionId, assertionJson }) =>
+        decodeStored(assertionJson, coverageByAssertion.get(assertionId) ?? []).pipe(
+          Effect.map((assertion) => [assertionId, assertion] as const),
+        ),
+      { concurrency: 1 },
     );
+    return new Map(assertions);
   });
+
+  const findById: InventorySourceAssertionPersistence['findById'] = (assertionId) =>
+    findByIds([assertionId]).pipe(Effect.map((found) => Option.fromNullishOr([...found.values()][0])));
 
   const append: InventorySourceAssertionPersistence['append'] = Effect.fn('InventorySourceAssertionPersistence.append')(
     function* appendSourceAssertion(assertion) {
@@ -207,5 +227,5 @@ export const inventorySourceAssertionPersistenceForScope = (
     },
   );
 
-  return Object.freeze({ append, findById });
+  return Object.freeze({ append, findById, findByIds });
 };

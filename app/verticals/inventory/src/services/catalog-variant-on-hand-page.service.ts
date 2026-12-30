@@ -34,20 +34,19 @@ export interface CatalogVariantOnHandPageServices {
   readonly listBindings: (
     variantIds: readonly string[],
   ) => Effect.Effect<readonly CatalogVariantBinding[], ReadHandlerUnavailable>;
+  /** The APPLIED physical effects of all the Positions. */
   readonly listMaterialEffects: (
-    positionRef: StockPositionRef,
+    positionRefs: readonly StockPositionRef[],
   ) => Effect.Effect<readonly PhysicalStockEffectRecord[], ReadHandlerUnavailable>;
   readonly listPositions: (input: {
     readonly configurationId: string;
     readonly customerConfigurationId: string;
     readonly stockItemIds: readonly string[];
   }) => Effect.Effect<readonly CatalogVariantPositionRow[], ReadHandlerUnavailable>;
-  readonly readLatestSourceAssertion: (
-    positionRef: StockPositionRef,
-  ) => Effect.Effect<Option.Option<InventorySourceAssertion>, ReadHandlerUnavailable>;
-  readonly readPosition: (
-    positionRef: StockPositionRef,
-  ) => Effect.Effect<Option.Option<StockPosition>, ReadHandlerUnavailable>;
+  /** The latest accepted Source Assertion by Position id; a Position without one is absent. */
+  readonly readLatestSourceAssertions: (
+    positionRefs: readonly StockPositionRef[],
+  ) => Effect.Effect<ReadonlyMap<string, InventorySourceAssertion>, ReadHandlerUnavailable>;
 }
 
 export const catalogVariantOnHandPageUnavailable = (cause?: unknown) => {
@@ -96,28 +95,42 @@ export const sourceReportedOnHand = (
     Match.exhaustive,
   );
 
-const positionOnHand = Effect.fn('CatalogVariantOnHandPage.positionOnHand')(function* positionOnHand(
+/** An open source conflict made the Position INDETERMINATE; an earlier accepted figure is not shown over it. */
+const hasOpenConflict = ({ onHand }: StockPosition) => Schema.is(IndeterminateOnHandEvidenceSchema)(onHand);
+
+/** The figure of every Position, from one read of each kind of source evidence for all of them. */
+const positionFigures = Effect.fn('CatalogVariantOnHandPage.positionFigures')(function* positionFigures(
   services: CatalogVariantOnHandPageServices,
   configuration: InventoryBackendConfiguration,
-  position: StockPosition,
+  positions: readonly StockPosition[],
 ) {
   if (configuration.selection.backend === 'ontos_wms') {
-    return ownerRecordedOnHand(position);
+    return positions.map(ownerRecordedOnHand);
   }
-  // An open source conflict made the Position INDETERMINATE; an earlier accepted figure is not shown over it.
-  if (Schema.is(IndeterminateOnHandEvidenceSchema)(position.onHand)) {
-    return notEstablished('INDETERMINATE');
-  }
-  const latest = yield* services.readLatestSourceAssertion(position.ref);
-  if (Option.isNone(latest)) {
-    // No accepted figure yet: a new Position starts UNKNOWN and is never shown as zero.
-    return notEstablished('UNKNOWN');
-  }
-  const materialEffects = yield* services.listMaterialEffects(position.ref);
-  const evaluation = yield* evaluateInventorySourceAssertionCoverage(latest.value, materialEffects).pipe(
-    Effect.mapError(catalogVariantOnHandPageUnavailable),
+  const latest = yield* services.readLatestSourceAssertions(
+    positions.flatMap((position) => (hasOpenConflict(position) ? [] : [position.ref])),
   );
-  return sourceReportedOnHand(latest.value, evaluation);
+  const materialEffects = Map.groupBy(
+    yield* services.listMaterialEffects(positions.flatMap(({ ref }) => (latest.has(ref.resourceId) ? [ref] : []))),
+    ({ request }) => request.positionRef.resourceId,
+  );
+  return yield* Effect.forEach(
+    positions,
+    (position) => {
+      if (hasOpenConflict(position)) {
+        return Effect.succeed(notEstablished('INDETERMINATE'));
+      }
+      const assertion = latest.get(position.ref.resourceId);
+      // No accepted figure yet: a new Position starts UNKNOWN and is never shown as zero.
+      return assertion === undefined
+        ? Effect.succeed(notEstablished('UNKNOWN'))
+        : evaluateInventorySourceAssertionCoverage(assertion, materialEffects.get(position.ref.resourceId) ?? []).pipe(
+            Effect.mapError(catalogVariantOnHandPageUnavailable),
+            Effect.map((evaluation) => sourceReportedOnHand(assertion, evaluation)),
+          );
+    },
+    { concurrency: 1 },
+  );
 });
 
 /** The bound Stock Items of the Variant itself: a Package, Set or configuration of it is another selection. */
@@ -225,22 +238,15 @@ export const readCatalogVariantOnHandPage = Effect.fn('CatalogVariantOnHandPage.
             customerConfigurationId: input.customerConfigurationId,
             stockItemIds,
           });
-    const positions = yield* Effect.forEach(
-      rows,
-      Effect.fn('CatalogVariantOnHandPage.position')(function* stockPositionOf(row) {
-        const position = yield* services.readPosition(row.positionRef);
-        if (Option.isNone(position)) {
-          return yield* catalogVariantOnHandPageUnavailable('A listed Stock Position could not be read');
-        }
-        const entry: CatalogVariantStockPosition = {
-          onHand: yield* positionOnHand(services, configuration, position.value),
-          positionRef: row.positionRef,
-          stockLocation: row.stockLocation,
-        };
-        return { entry, stockItemId: row.stockItemId };
-      }),
-      { concurrency: 1 },
+    const figures = yield* positionFigures(
+      services,
+      configuration,
+      rows.map(({ position }) => position),
     );
+    const positions = EffectArray.zipWith(rows, figures, ({ position, stockLocation }, onHand) => ({
+      entry: { onHand, positionRef: position.ref, stockLocation } satisfies CatalogVariantStockPosition,
+      stockItemId: position.scope.stockItemRef.resourceId,
+    }));
     const items = yield* Effect.forEach(
       variants,
       ({ stockItems, variantRef }) =>

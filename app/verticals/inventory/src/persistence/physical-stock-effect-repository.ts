@@ -1,7 +1,7 @@
 import { defineScopedRoutine } from '@app/core-runtime';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 
 import {
@@ -14,6 +14,7 @@ import type {
   PhysicalStockEffectRecord,
   PhysicalStockEffectRequest,
 } from '../../shared/domain/physical-stock-effect.ts';
+import type { StockPositionRef } from '../../shared/resources/stock-position.ts';
 import { inventoryPhysicalStockEffects } from './physical-stock-effect-table.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
@@ -59,6 +60,14 @@ export interface PhysicalStockEffectPersistence {
     expected: PhysicalStockEffectRequest,
     terminal: Exclude<PhysicalStockEffectRecord, { readonly _tag: 'REQUESTED' }>,
   ) => Effect.Effect<PhysicalStockEffectRecord, PhysicalStockEffectUnavailable>;
+}
+
+/** The set-based owner port: one statement, however many Positions and effects it covers. */
+export interface PhysicalStockEffectSetPersistence {
+  /** The APPLIED effects of the Positions, oldest request first. */
+  readonly listAppliedForPositions: (
+    positionRefs: readonly StockPositionRef[],
+  ) => Effect.Effect<readonly PhysicalStockEffectRecord[], PhysicalStockEffectUnavailable>;
 }
 
 const unavailable = (effectId: PhysicalStockEffectId | undefined, cause?: unknown) => {
@@ -129,7 +138,7 @@ const terminalValues = (terminal: Exclude<PhysicalStockEffectRecord, { readonly 
 export const physicalStockEffectPersistenceForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
-): PhysicalStockEffectPersistence => {
+): PhysicalStockEffectPersistence & PhysicalStockEffectSetPersistence => {
   const readRows = (effectId: PhysicalStockEffectId) =>
     transaction
       .select()
@@ -147,6 +156,30 @@ export const physicalStockEffectPersistenceForScope = (
     readRows(effectId).pipe(
       Effect.flatMap(([row]) => (row === undefined ? Effect.succeedNone : decodeRow(row).pipe(Effect.asSome))),
     );
+
+  const listAppliedForPositions: PhysicalStockEffectSetPersistence['listAppliedForPositions'] = Effect.fn(
+    'PhysicalStockEffectPersistence.listAppliedForPositions',
+  )(function* listAppliedEffectsForPositions(positionRefs) {
+    if (positionRefs.length === 0) {
+      return [];
+    }
+    const rows = yield* transaction
+      .select()
+      .from(inventoryPhysicalStockEffects)
+      .where(
+        and(
+          eq(inventoryPhysicalStockEffects.tenantId, scope.tenantId),
+          inArray(
+            inventoryPhysicalStockEffects.positionId,
+            positionRefs.map(({ resourceId }) => resourceId),
+          ),
+          eq(inventoryPhysicalStockEffects.state, 'APPLIED'),
+        ),
+      )
+      .orderBy(asc(inventoryPhysicalStockEffects.requestedAt), asc(inventoryPhysicalStockEffects.effectId))
+      .pipe(Effect.mapError((cause) => unavailable(undefined, cause)));
+    return yield* Effect.forEach(rows, decodeRow, { concurrency: 1 });
+  });
 
   const createOrRead: PhysicalStockEffectPersistence['createOrRead'] = Effect.fn(
     'PhysicalStockEffectPersistence.createOrRead',
@@ -208,7 +241,7 @@ export const physicalStockEffectPersistenceForScope = (
     return yield* Effect.fromOption(current).pipe(Effect.mapError((cause) => unavailable(expected.effectId, cause)));
   });
 
-  return Object.freeze({ createOrRead, read, saveTerminal });
+  return Object.freeze({ createOrRead, listAppliedForPositions, read, saveTerminal });
 };
 
 /** Worker adapter over the Core-verified, lifetime-bound owner scope. */

@@ -188,7 +188,7 @@ describe('Inventory Source Assertion persistence', () => {
 
   it.effect('reads immutable evidence and rebuilds coverage from the relational rows', () =>
     Effect.gen(function* readAssertion() {
-      const assertionRow = { assertionJson: assertion };
+      const assertionRow = { assertionId, assertionJson: assertion };
       const coverageRow = {
         assertionId,
         effectId: assertion.coverage[0]?.effectId,
@@ -208,7 +208,7 @@ describe('Inventory Source Assertion persistence', () => {
 
   it.effect('fails closed when relational coverage is incomplete instead of erasing JSON evidence', () =>
     Effect.gen(function* rejectIncompleteCoverage() {
-      const queuedRows = [[{ assertionJson: assertion }], []];
+      const queuedRows = [[{ assertionId, assertionJson: assertion }], []];
       const transaction = { select: () => selectRows(queuedRows.shift() ?? []) };
       // @ts-expect-error Mock implements only the exercised transaction chains.
       const persistence = inventorySourceAssertionPersistenceForScope(transaction, scope);
