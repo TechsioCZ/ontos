@@ -8,6 +8,7 @@ import type {
   CatalogQuery,
   getCatalog,
   getCatalogPage,
+  getProductRecommendations,
   getRecommendations,
   getCategoryBranch,
   getCategoryListing,
@@ -29,6 +30,7 @@ interface Server {
   getCategoryBranch: typeof getCategoryBranch;
   getCategoryListing: typeof getCategoryListing;
   getCategoryTree: typeof getCategoryTree;
+  getProductRecommendations: typeof getProductRecommendations;
   getRecommendations: typeof getRecommendations;
   getShellSnapshot: typeof getShellSnapshot;
   readCartProducts: typeof readCartProducts;
@@ -436,6 +438,24 @@ describe("OntOS catalog server reads", () => {
       includeCategories: false,
       productIds: ["p2", "p1"],
     });
+  });
+  it("chooses the recommendations of a page from the one read of its product", async () => {
+    answer = () => ({
+      homepageFeaturedProductIds: ["p1", "p2"],
+      page: 1,
+      pageSize: 20,
+      products: ["p1", "p2"].map((id) => ({ ...product(id), imageSrc: "/photo.jpg" })),
+      revision: 5,
+      total: 2,
+    });
+    const [{ cards }] = await inRequest(() =>
+      Promise.all([
+        server.getProductRecommendations("p1"),
+        server.getCatalogPage({ pageSize: 1, slug: "p1" }, { fields: "full" }),
+      ]),
+    );
+    expect(cards.map(({ id }) => id)).toEqual(["p2"]);
+    expect(calls.filter((call) => catalogOf(call).slug === "p1")).toHaveLength(1);
   });
   it("ranks the three displayed recommendations by material, excluding self and missing images", async () => {
     const source = { id: "self", name: "Bolt A2" };
