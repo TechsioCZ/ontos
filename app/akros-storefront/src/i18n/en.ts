@@ -9,6 +9,7 @@ import type {
 /** Counts in the English sentence, in the English number format (`1,234`). */
 const formatCount = (value: number) => value.toLocaleString("en-GB");
 
+const addToCartLabel = "Add to cart";
 const orderDetailTitle = "Order details";
 const orderNumberLabel = "Order number";
 const orderStatusLabel = "Order status";
@@ -423,7 +424,7 @@ export const en: Dictionary = {
     },
   },
   actions: {
-    addToCart: "Add to cart",
+    addToCart: addToCartLabel,
     backToCatalog: "Back to the catalogue",
     continueShopping: "Continue shopping",
     enter: "ENTER",
@@ -1327,10 +1328,11 @@ export const en: Dictionary = {
     buyPackageOf: (label: string) => `Buy a whole package of ${label}`,
     buyWholePackage: "Buy a whole package",
     cannotBuyNow: "It cannot be bought right now.",
+    choosePackage: (count: string, unit: string) => `Choose package (${count} ${unit})`,
     chooseVariant: "Choose a variant",
     code: "Code",
     cutting: {
-      add: "Add to cart",
+      add: addToCartLabel,
       billableCuts: (count: number) => `Paid cuts (${count}×)`,
       cuts: (count: number) => `Cutting (${count}×)`,
       excludingVat: (text: string) => `${text} excl. VAT`,
@@ -1387,6 +1389,7 @@ export const en: Dictionary = {
     packagesOf: (label: string) => `Number of whole packages ${label}`,
     partialStock: "Partly in stock, remainder on backorder",
     perUnit: "per unit",
+    piecesOnly: "Pieces only",
     price: "Price",
     priceExcludingVat: "Price excl. VAT",
     priceIncludingVat: "Price incl. VAT",
@@ -1419,10 +1422,13 @@ export const en: Dictionary = {
     },
     table: {
       availability: "Availability",
+      buy: addToCartLabel,
       code: "Code",
       name: "Name",
+      order: "Order",
       price: "Price",
       quantity: "Quantity",
+      total: "Total",
       unit: "UoM",
     },
     tags: {

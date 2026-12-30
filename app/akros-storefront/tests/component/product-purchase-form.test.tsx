@@ -349,8 +349,14 @@ describe("ProductPurchaseForm", () => {
         </CartProvider>
       </MarketProvider>,
     );
-    expect(quantityFor(chain, "package").value).toBe("1");
-    const buy = buyFor(chain, "package");
+    const quantity = quantityFor(chain);
+    const shortcut = within(rowFor(chain)).getByRole("button", {
+      name: "Zvolit balení (100 m)",
+    });
+    expect(shortcut.hasAttribute("disabled")).toBe(false);
+    await user.click(shortcut);
+    await waitFor(() => expect(quantity.value).toBe("100"));
+    const buy = buyFor(chain);
     expect(buy.disabled).toBe(false);
     await user.click(buy);
     await waitFor(() =>
@@ -451,7 +457,8 @@ describe("ProductPurchaseForm", () => {
     expect(row.textContent).toMatch(/100,00\sKč bez DPH.*121,00\sKč s DPH/u);
   });
 
-  it("names the unrounded decimal pack and step in the affected variant's warning", () => {
+  it("names the unrounded decimal pack and step in the affected variant's warning", async () => {
+    const user = userEvent.setup();
     const live = {
       ...variants[0],
       minimumQuantity: 0.001,
@@ -466,13 +473,20 @@ describe("ProductPurchaseForm", () => {
         </CartProvider>
       </MarketProvider>,
     );
-    const packs = quantityFor(live, "package");
-    expect(packs.value).toBe("2");
+    const input = quantityFor(live);
+    expect(input.value.replace(",", ".")).toBe("0.001");
+    const shortcut = within(rowFor(live)).getByRole("button", {
+      name: "Zvolit balení (0,0025 kg)",
+    });
+    expect(shortcut.hasAttribute("disabled")).toBe(false);
+    await user.click(shortcut);
+    await waitFor(() => expect(input.value.replace(",", ".")).toBe("0.005"));
     const warning = screen.getByText(/0,0025 kg.*0,001 kg/u);
-    expect(packs.getAttribute("aria-describedby")).toContain(warning.id);
+    expect(input.getAttribute("aria-describedby")).toContain(warning.id);
   });
 
-  it("does not silently invent a 300 piece pack when the AKROS pack of 250 conflicts with the step of 100", () => {
+  it("does not silently invent a 300 piece pack when the AKROS pack of 250 conflicts with the step of 100", async () => {
+    const user = userEvent.setup();
     const live = {
       ...variants[0],
       minimumQuantity: 100,
@@ -487,9 +501,16 @@ describe("ProductPurchaseForm", () => {
         </CartProvider>
       </MarketProvider>,
     );
-    expect(quantityFor(live, "package").value).toBe("2");
+    const input = quantityFor(live);
+    expect(input.value).toBe("100");
     expect(screen.getAllByText("Na objednání").length).toBeGreaterThan(0);
     expect(screen.getByText(/250 ks.*100 ks.*balení/u)).toBeTruthy();
+    const shortcut = within(rowFor(live)).getByRole("button", {
+      name: "Zvolit balení (250 ks)",
+    });
+    expect(shortcut.hasAttribute("disabled")).toBe(false);
+    await user.click(shortcut);
+    await waitFor(() => expect(input.value).toBe("500"));
     expect(buyFor(live).disabled).toBe(false);
   });
 
@@ -512,41 +533,51 @@ describe("ProductPurchaseForm", () => {
           <CartLines />
         </CartProvider>,
       );
-      const [, input] = screen.getAllByRole<HTMLInputElement>("spinbutton");
-      const buy = within(rowFor(live))
-        .getByText(/31,5 m/u, { selector: "button small" })
-        .closest("button");
-      if (!buy) {
-        throw new Error("Missing adjusted package offer");
+      const input = quantityFor(live);
+      expect(input.value.replace(",", ".")).toBe("4.5");
+      const shortcut = within(rowFor(live)).getByRole("button", {
+        name: "Zvolit balení (30 m)",
+      });
+      if (stockCount < 31.5) {
+        expect(shortcut.hasAttribute("disabled")).toBe(true);
+        await user.click(shortcut);
+        expect(input.value.replace(",", ".")).toBe("4.5");
+        return;
       }
-      expect(input.value.replace(",", ".")).toBe("31.5");
-      expect(buy.disabled).toBe(stockCount < 31.5);
-      const purchasedLine = expect.objectContaining({ quantity: 31.5 });
-      const expectedLines = stockCount >= 31.5 ? [purchasedLine] : [];
+      expect(shortcut.hasAttribute("disabled")).toBe(false);
+      await user.click(shortcut);
+      await waitFor(() => expect(input.value.replace(",", ".")).toBe("31.5"));
+      const buy = buyFor(live);
+      expect(buy.disabled).toBe(false);
       await user.click(buy);
-      await waitFor(() => expect(cartLines()).toEqual(expectedLines));
+      await waitFor(() =>
+        expect(cartLines()).toEqual([expect.objectContaining({ quantity: 31.5 })]),
+      );
     },
   );
-  it("enables compatible boxes when their fractional unit quantity has binary rounding noise", () => {
+  it("enables compatible boxes when their fractional unit quantity has binary rounding noise", async () => {
+    const user = userEvent.setup();
+    const live = {
+      ...variants[0],
+      minimumQuantity: 0.3,
+      packageQuantity: 0.2,
+      quantityStep: 0.3,
+      stockCount: 2,
+    };
     render(
       <CartProvider storage={null}>
-        <ProductPurchaseForm
-          product={product}
-          variants={[
-            {
-              ...variants[0],
-              minimumQuantity: 0.3,
-              packageQuantity: 0.2,
-              quantityStep: 0.3,
-              stockCount: 2,
-            },
-          ]}
-        />
+        <ProductPurchaseForm product={product} variants={[live]} />
       </CartProvider>,
     );
-    const [, input] = screen.getAllByRole<HTMLInputElement>("spinbutton");
-    expect(input.value).toBe("3");
-    expect(buyFor(variants[0], "package").disabled).toBe(false);
+    const input = quantityFor(live);
+    expect(input.value.replace(",", ".")).toBe("0.3");
+    const shortcut = within(rowFor(live)).getByRole("button", {
+      name: "Zvolit balení (0,2 ks)",
+    });
+    expect(shortcut.hasAttribute("disabled")).toBe(false);
+    await user.click(shortcut);
+    await waitFor(() => expect(input.value.replace(",", ".")).toBe("0.6"));
+    expect(buyFor(live).disabled).toBe(false);
   });
   it.each([
     { dimensions: [4, 4.5, 5, 6] },
@@ -963,7 +994,7 @@ describe("ProductPurchaseForm", () => {
     );
   });
 
-  it("renders a long variant code fully inside its own cell between the name and unit", () => {
+  it("renders a long variant code inside the product cell of the seven-column row", () => {
     const longSku = "SYMMY-T26-10799920060020";
     const longVariant = { ...variants[0], sku: longSku };
     render(
@@ -971,17 +1002,20 @@ describe("ProductPurchaseForm", () => {
         <ProductPurchaseForm product={product} variants={[longVariant]} />
       </CartProvider>,
     );
-    const codeCell = requiredElement(`td[aria-label="${longSku}"]`);
-    const row = codeCell.closest("tr");
+    const productCell = requiredElement(`td[aria-label="${longSku}"]`);
+    const row = productCell.closest("tr");
     if (!row) {
       throw new Error("Missing variant row");
     }
-    expect(row.children[1]).toBe(codeCell);
-    expect(within(codeCell).getByText(longSku).textContent).toBe(longSku);
-    expect(row.children[0]?.textContent).toContain(longSku);
-    expect(row.children[2]?.textContent).toBe("ks");
-    expect(row.children[3]?.textContent).toMatch(/Skladem/iu);
-    expect(row.children[4]?.textContent).toContain("Kč");
+    expect(row.children).toHaveLength(7);
+    expect(row.children[0]).toBe(productCell);
+    expect(within(productCell).getByText(longSku).textContent).toBe(longSku);
+    expect(row.children[1]?.textContent).toMatch(/Skladem/iu);
+    expect(row.children[2]?.textContent).toContain("Kč");
+    expect(row.children[3]?.textContent).toContain("Odběr po");
+    expect(row.children[4]?.querySelector("input")).toBeTruthy();
+    expect(row.children[5]?.textContent).toContain("Kč");
+    expect(row.children[6]?.querySelector("button")).toBeTruthy();
   });
 
   it("pages a long table and reads every variant once for filters and later pages", async () => {
@@ -1153,7 +1187,18 @@ describe("ProductPurchaseForm", () => {
       </CartProvider>,
     );
 
-    await user.click(buyFor(variants[0], "package"));
+    const packed = {
+      ...variants[0],
+      minimumQuantity: 100,
+      packageQuantity: 100,
+      quantityStep: 100,
+    };
+    const shortcut = within(rowFor(packed)).getByRole("button", {
+      name: "Zvolit balení (100 ks)",
+    });
+    expect(shortcut.hasAttribute("disabled")).toBe(false);
+    await user.click(shortcut);
+    await user.click(buyFor(variants[0]));
 
     await waitFor(() =>
       expect(cartLines()).toEqual([
@@ -1422,5 +1467,34 @@ describe("ProductPurchaseForm", () => {
     await user.clear(input);
     await user.type(input, "1");
     expect(notice.isConnected).toBe(false);
+  });
+
+  it("defaults loose table pieces to 10 and offers the whole-package shortcut only where a package exists", async () => {
+    await servePurchases();
+    const user = userEvent.setup();
+    const packed = {
+      ...variants[0],
+      minimumQuantity: 1,
+      packageQuantity: 200,
+      quantityStep: 1,
+      stockCount: 1000,
+    };
+    const loose = { ...variants[1], minimumQuantity: 1, quantityStep: 1, stockCount: 1000 };
+    render(
+      <CartProvider storage={null}>
+        <ProductPurchaseForm product={product} variants={[packed, loose]} />
+      </CartProvider>,
+    );
+    const packedRow = rowFor(packed);
+    const packedInput = quantityFor(packed);
+    expect(packedInput.value).toBe("10");
+    expect(within(packedRow).getByText(/8,40\s*Kč/u)).toBeTruthy();
+    const shortcut = within(packedRow).getByRole("button", { name: "Zvolit balení (200 ks)" });
+    await user.click(shortcut);
+    await waitFor(() => expect(quantityFor(packed).value).toBe("200"));
+    expect(within(packedRow).getByText(/168,00\s*Kč/u)).toBeTruthy();
+    expect(quantityFor(loose).value).toBe("10");
+    expect(within(rowFor(loose)).getByText("Pouze po kusech")).toBeTruthy();
+    expect(within(rowFor(loose)).queryByRole("button", { name: /^Zvolit balení/u })).toBeNull();
   });
 });

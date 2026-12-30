@@ -1326,6 +1326,7 @@ export const sk: Dictionary = {
     buyPackageOf: (label: string) => `Kúpiť celé balenie ${label}`,
     buyWholePackage: "Kúpiť celé balenie",
     cannotBuyNow: "Kúpiť ju preto teraz nemožno.",
+    choosePackage: (count: string, unit: string) => `Zvoliť balenie (${count} ${unit})`,
     chooseVariant: "Vybrať variant",
     code: "Kód",
     cutting: {
@@ -1384,6 +1385,7 @@ export const sk: Dictionary = {
     packagesOf: (label: string) => `Počet celých balení ${label}`,
     partialStock: "Čiastočne skladom, zvyšok na objednávku",
     perUnit: "za jednotku",
+    piecesOnly: "Iba po kusoch",
     price: "Cena",
     priceExcludingVat: "Cena bez DPH",
     priceIncludingVat: "Cena s DPH",
@@ -1416,10 +1418,13 @@ export const sk: Dictionary = {
     },
     table: {
       availability: availabilityLabel,
+      buy: "Do košíka",
       code: "Kód",
       name: "Názov",
+      order: "Odber",
       price: "Cena",
       quantity: "Množstvo",
+      total: "Celkom",
       unit: "MJ",
     },
     tags: {

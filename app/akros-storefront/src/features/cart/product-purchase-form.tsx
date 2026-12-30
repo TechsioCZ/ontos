@@ -158,6 +158,7 @@ const orderQuantityError = (
 };
 
 interface VariantOrderControlProps {
+  initialQuantity?: number;
   mode: "minimum" | "package";
   product: CatalogPurchaseProduct;
   variant?: CatalogPurchaseVariant;
@@ -246,10 +247,11 @@ const usePurchaseQuantity = (
   maximum: number,
   minimum: number,
   isPackage: boolean,
+  initialQuantity?: number,
 ) => {
   const backorders = useBackorders();
   const first = isPackage ? minimum : (typedOrderQuantity(item, minimum, backorders) ?? minimum);
-  const [quantity, setQuantity] = useState(first);
+  const [quantity, setQuantity] = useState(initialQuantity ?? first);
   const [showError, setShowError] = useState(false);
   const [adjustedFrom, setAdjustedFrom] = useState<number>();
   const [stockLimited, trackStockLimit] = useStockLimit(maximum);
@@ -683,7 +685,403 @@ const tableHeaderStyle = {
   backgroundImage:
     "linear-gradient(var(--color-data-table-header-bg), var(--color-data-table-header-bg))",
 };
+const columnHeaderStyle = (width: string) => ({ ...tableHeaderStyle, width });
 
+const tableDefaultQuantity = (
+  constraints: ReturnType<typeof getVariantOrderConstraints>,
+): number | undefined => {
+  const { backorders, isPackage, item, maximum, minimum } = constraints;
+  if (isPackage || item.unit.trim().toLowerCase() !== "ks") {
+    return undefined;
+  }
+  const preferred = 10;
+  if (preferred < minimum || preferred > maximum) {
+    return undefined;
+  }
+  return normalizeOrderQuantity(item, preferred, backorders) === preferred ? preferred : undefined;
+};
+
+/** The quantity of the first whole package a variant can sell, including any required rounding. */
+const getWholePackageSelection = ({
+  backorders,
+  product,
+  variant,
+}: {
+  backorders: boolean;
+  product: CatalogPurchaseProduct;
+  variant: CatalogPurchaseVariant;
+}) => {
+  const constraints = getVariantOrderConstraints({
+    backorders,
+    mode: "package",
+    product,
+    variant,
+  });
+  const selection = validateVariantOrder(constraints, constraints.minimum);
+  return { constraints, ...selection };
+};
+
+const hasWholePackage = (item: CatalogPurchaseVariant) => {
+  const quantity = item.packageQuantity;
+  return quantity !== undefined && quantity > 0 && quantity !== 1;
+};
+
+const orderStepFor = (constraints: ReturnType<typeof getVariantOrderConstraints>) => {
+  const { isAdjustedPackage, isPackage, packageQuantity, step } = constraints;
+  if (!isPackage || isAdjustedPackage) {
+    return step;
+  }
+  return Math.round(step * packageQuantity * 1_000_000) / 1_000_000;
+};
+
+const variantQuantityError = ({
+  countsPackages,
+  cs,
+  locale,
+  minimum,
+  quantity,
+  showError,
+  step,
+  stockLimited,
+  unit,
+  validQuantity,
+}: {
+  countsPackages: boolean;
+  cs: Dictionary;
+  locale: string;
+  minimum: number;
+  quantity: number;
+  showError: boolean;
+  step: number;
+  stockLimited: boolean;
+  unit: string;
+  validQuantity: boolean;
+}): string | undefined => {
+  let error: string | undefined;
+  if (showError && !validQuantity && !stockLimited) {
+    error = countsPackages
+      ? cs.product.packageQuantityInvalid
+      : orderQuantityError(quantity, minimum, step, unit, cs, locale);
+  }
+  return error;
+};
+
+const VariantRowOrderField = ({
+  cutting,
+  disabled,
+  inputId,
+  item,
+  onSelectPackage,
+  orderStep,
+  packageSelection,
+  product,
+  showPackage,
+}: {
+  cutting?: CuttingSettings;
+  disabled: boolean;
+  inputId: string;
+  item: CatalogPurchaseVariant;
+  onSelectPackage: (quantity: number) => void;
+  orderStep: number;
+  packageSelection?: ReturnType<typeof getWholePackageSelection>;
+  product: CatalogPurchaseProduct;
+  showPackage: boolean;
+}) => {
+  const cs = useDictionary();
+  const money = useMoney();
+  return (
+    <td className="sf-variant-row__order">
+      <div className="sf-variant-table__order-cell">
+        <span className="sf-variant-table__order-hint" id={`${inputId}-hint`}>
+          {cs.product.orderIncrement(purchaseAmount(orderStep, money.locale), item.unit)}
+        </span>
+        {showPackage ? (
+          <Button
+            appearance="solid"
+            className="sf-variant-table__package-shortcut"
+            disabled={disabled}
+            icon="icon-[mdi--package-variant-closed]"
+            iconSize="sm"
+            onClick={() => {
+              if (packageSelection !== undefined) {
+                onSelectPackage(packageSelection.quantityToAdd);
+              }
+            }}
+            severity="secondary"
+            size="sm"
+            type="button"
+          >
+            {cs.product.choosePackage(
+              purchaseAmount(item.packageQuantity ?? 1, money.locale),
+              item.unit,
+            )}
+          </Button>
+        ) : (
+          <span className="sf-variant-table__pieces-only">{cs.product.piecesOnly}</span>
+        )}
+        {cutting !== undefined && (
+          <ProductCutting
+            cartItem={getProductCartItem(product, item)}
+            cutting={cutting}
+            inVariantRow
+            variant={item}
+          />
+        )}
+      </div>
+    </td>
+  );
+};
+
+const VariantRowQuantityField = ({
+  adjustedFrom,
+  cartItem,
+  countsPackages,
+  describedBy,
+  error,
+  first,
+  hasError,
+  inputId,
+  isPackage,
+  item,
+  label,
+  maximum,
+  onChange,
+  onValueCommit,
+  packageMismatchQuantity,
+  quantity,
+  showPackageMismatch,
+  step,
+  stockLimited,
+}: {
+  adjustedFrom?: number;
+  cartItem: CartItemSnapshot;
+  countsPackages: boolean;
+  describedBy?: string;
+  error?: string;
+  first: number;
+  hasError: boolean;
+  inputId: string;
+  isPackage: boolean;
+  item: CatalogPurchaseVariant;
+  label: string;
+  maximum: number;
+  onChange: (value: number) => void;
+  onValueCommit: (value: { valueAsNumber: number }) => void;
+  packageMismatchQuantity: number;
+  quantity: number;
+  showPackageMismatch: boolean;
+  step: number;
+  stockLimited: boolean;
+}) => {
+  const cs = useDictionary();
+  const money = useMoney();
+  return (
+    <td className="sf-variant-row__quantity">
+      <NumericInput
+        clampValueOnBlur={isPackage}
+        className="sf-variant-table__row-quantity"
+        disabled={maximum <= 0}
+        id={inputId}
+        invalid={hasError}
+        locale={money.locale}
+        max={maximum}
+        min={first}
+        onChange={onChange}
+        onValueCommit={onValueCommit}
+        size="sm"
+        step={step}
+        value={quantity}
+      >
+        <NumericInput.Control className="sf-variant-table__quantity-control">
+          <NumericInput.DecrementTrigger
+            aria-label={
+              countsPackages ? cs.product.decrementPackages : cs.product.decrementQuantity
+            }
+            icon="token-icon-minus"
+          />
+          <NumericInput.Input
+            aria-describedby={describedBy}
+            aria-errormessage={hasError ? `${inputId}-error` : undefined}
+            aria-label={
+              countsPackages ? cs.product.packagesOf(label) : cs.product.quantityOf(label)
+            }
+          />
+          <NumericInput.IncrementTrigger
+            aria-label={
+              countsPackages ? cs.product.incrementPackages : cs.product.incrementQuantity
+            }
+            icon="token-icon-plus"
+          />
+        </NumericInput.Control>
+        {hasError && (
+          <NumericInput.StatusText
+            className="col-span-full text-start"
+            id={`${inputId}-error`}
+            size="sm"
+            status="error"
+          >
+            {error}
+          </NumericInput.StatusText>
+        )}
+        {showPackageMismatch && (
+          <NumericInput.StatusText
+            className="col-span-full text-start"
+            id={`${inputId}-pack`}
+            size="sm"
+            status="warning"
+          >
+            {cs.product.packageMismatch(
+              purchaseAmount(packageMismatchQuantity, money.locale),
+              purchaseAmount(item.quantityStep ?? item.minimumQuantity, money.locale),
+              item.unit,
+            )}
+          </NumericInput.StatusText>
+        )}
+        {adjustedFrom !== undefined && (
+          <QuantityAdjustment
+            from={adjustedFrom}
+            id={`${inputId}-adjustment`}
+            to={quantity}
+            unit={item.unit}
+          />
+        )}
+        {stockLimited && <StockLimitNotice item={cartItem} />}
+      </NumericInput>
+    </td>
+  );
+};
+
+const VariantRowPurchase = ({
+  cutting,
+  item,
+  product,
+  sellsInPackages,
+}: {
+  cutting?: CuttingSettings;
+  item: CatalogPurchaseVariant;
+  product: CatalogPurchaseProduct;
+  sellsInPackages: boolean;
+}) => {
+  const cs = useDictionary();
+  const money = useMoney();
+  const formatPrice = useFormatPrice();
+  const backorders = useBackorders();
+  const { adding, addItem, ready } = useCart();
+  const inputId = useId();
+  const mode = sellsInPackages ? "package" : "minimum";
+  const constraints = getVariantOrderConstraints({ backorders, mode, product, variant: item });
+  const {
+    countsPackages,
+    isPackage,
+    item: cartItem,
+    maximum,
+    minimum,
+    mismatch,
+    offer,
+    packageQuantity,
+    priceTiers,
+    step,
+  } = constraints;
+  const initialQuantity = tableDefaultQuantity(constraints);
+  const { adjustedFrom, first, onChange, onValueCommit, quantity, showError, stockLimited } =
+    usePurchaseQuantity(cartItem, maximum, minimum, isPackage, initialQuantity);
+  const showPackage = hasWholePackage(item);
+  const packageSelection = showPackage
+    ? getWholePackageSelection({ backorders, product, variant: item })
+    : undefined;
+  const { quantityToAdd, validQuantity } = validateVariantOrder(constraints, quantity);
+  const disabled = isBuyDisabled({ adding, item: offer, maximum, ready, validQuantity });
+  const label = formatVariantLabel(item);
+  const error = variantQuantityError({
+    countsPackages,
+    cs,
+    locale: money.locale,
+    minimum,
+    quantity,
+    showError,
+    step,
+    stockLimited,
+    unit: cartItem.unit,
+    validQuantity,
+  });
+  const hasError = Boolean(error);
+  const showPackageMismatch = mismatch || packageSelection?.constraints.mismatch === true;
+  const describedBy = quantityDescription(
+    inputId,
+    hasError,
+    !isPackage && step !== 1,
+    showPackageMismatch,
+    adjustedFrom !== undefined,
+  );
+  const orderStep = orderStepFor(constraints);
+  const shortcutDisabled =
+    packageSelection === undefined ||
+    !packageSelection.validQuantity ||
+    isPurchaseUnavailable(offer);
+  return (
+    <>
+      <VariantRowOrderField
+        cutting={cutting}
+        disabled={shortcutDisabled}
+        inputId={inputId}
+        item={item}
+        onSelectPackage={onChange}
+        orderStep={orderStep}
+        packageSelection={packageSelection}
+        product={product}
+        showPackage={showPackage}
+      />
+      <VariantRowQuantityField
+        adjustedFrom={adjustedFrom}
+        cartItem={cartItem}
+        countsPackages={countsPackages}
+        describedBy={describedBy}
+        error={error}
+        first={first}
+        hasError={hasError}
+        inputId={inputId}
+        isPackage={isPackage}
+        item={item}
+        label={label}
+        maximum={maximum}
+        onChange={onChange}
+        onValueCommit={onValueCommit}
+        packageMismatchQuantity={packageSelection?.constraints.packageQuantity ?? packageQuantity}
+        quantity={quantity}
+        showPackageMismatch={showPackageMismatch}
+        step={step}
+        stockLimited={stockLimited}
+      />
+      <td className="sf-variant-row__total">
+        <div className="sf-variant-table__total">
+          {validQuantity && quantityToAdd > 0 ? (
+            <>
+              <strong>{formatPrice(Math.round(cartItem.priceMinor * quantityToAdd))}</strong>
+              <small>{cs.cart.totalWithVat}</small>
+            </>
+          ) : null}
+        </div>
+      </td>
+      <td className="sf-variant-row__buy">
+        <Button
+          aria-label={countsPackages ? cs.product.buyPackageOf(label) : cs.product.buyItem(label)}
+          className="sf-variant-table__buy-button"
+          disabled={disabled}
+          icon="token-icon-cart-button"
+          iconSize="md"
+          onClick={() => {
+            void addItem(cartItem, quantityToAdd, priceTiers);
+          }}
+          severity="primary"
+          size="sm"
+          uppercase
+        >
+          {cs.product.table.buy}
+        </Button>
+      </td>
+    </>
+  );
+};
 const VariantRow = ({
   allowConfiguredCutting,
   index,
@@ -712,20 +1110,23 @@ const VariantRow = ({
     cs,
     money,
   );
-  // A package of several units is bought only whole, so it gets the one control.
   const sellsInPackages =
     item.orderQuantityMode !== "MINIMUM_MULTIPLE" &&
     item.packageQuantity !== undefined &&
     item.packageQuantity > 1;
-  const hasSeparatePackage =
-    item.orderQuantityMode === "MINIMUM_MULTIPLE" &&
-    item.packageQuantity !== undefined &&
-    item.packageQuantity > 0;
   const cutting = configuredCutting(item, allowConfiguredCutting);
+  const primaryPrice =
+    channel?.brand === "akros" && channel.business !== true
+      ? formatPrice(item.priceMinor)
+      : amounts.primary;
   // Native cells styled once in globals.css: these rows are rendered on the server.
   return (
-    <tr aria-rowindex={pageOffset + index + 2} className="sf-variant-data-table__row" key={item.id}>
-      <td aria-label={label}>
+    <tr
+      aria-rowindex={pageOffset + index + 2}
+      className={`sf-variant-data-table__row sf-variant-table__order--${sellsInPackages ? "package" : "minimum"}`}
+      key={item.id}
+    >
+      <td aria-label={item.sku} className="sf-variant-row__product">
         <div className="sf-variant-table__name">
           <strong className="sf-variant-table__label">
             <ProductVariantLink
@@ -735,19 +1136,12 @@ const VariantRow = ({
               variant={item}
             />
           </strong>
-          <p className="sf-variant-table__list-only sf-variant-table__list-sku">
-            {cs.product.code}: {item.sku}
-          </p>
+          <span className="sf-variant-table__sku">
+            <span>{item.sku}</span>
+          </span>
         </div>
       </td>
-      <td aria-label={item.sku}>
-        <span className="sf-variant-table__sku">
-          <span className="sf-variant-table__mobile-label">{cs.product.code}: </span>
-          <span>{item.sku}</span>
-        </span>
-      </td>
-      <td data-align="center">{item.unit}</td>
-      <td>
+      <td className="sf-variant-row__stock">
         <div className="sf-variant-table__stock-cell">
           <strong
             className="sf-variant-table__availability sf-variant-table__stock"
@@ -768,23 +1162,8 @@ const VariantRow = ({
           />
         </div>
       </td>
-      <td>
+      <td className="sf-variant-row__price">
         <div className="sf-variant-table__price">
-          <div className="sf-variant-table__list-only sf-variant-table__list-stock">
-            <span className="sf-variant-table__stock-cell">
-              <span className="sf-variant-table__availability" data-available={isAvailable}>
-                {stockLabel}
-              </span>
-              <StockLocations
-                dictionary={cs}
-                locale={money.locale}
-                locations={item.stockLocations}
-                mode="row"
-                pending={item.pendingStockLocations}
-                unit={item.unit}
-              />
-            </span>
-          </div>
           {item.priceUnavailableReason !== undefined && item.priceUnavailableReason !== "" ? (
             <span className="grid gap-1">
               <strong className="whitespace-normal!">{cs.product.priceUnavailable}</strong>
@@ -802,11 +1181,8 @@ const VariantRow = ({
                   </s>
                 )}
               <strong className="sf-variant-table__amount">
-                {amounts.primary.replace(/\s(?=\S+$)/u, " ")}
-                <span className="sf-variant-table__mobile-label sf-variant-table__unit">
-                  {" "}
-                  / {item.unit}
-                </span>
+                {primaryPrice.replace(/\s(?=\S+$)/u, " ")}
+                <span className="sf-variant-table__unit"> / {item.unit}</span>
               </strong>
               {amounts.secondary !== null && (
                 <small className="sf-variant-table__net">{amounts.secondary}</small>
@@ -820,45 +1196,12 @@ const VariantRow = ({
           )}
         </div>
       </td>
-      <td data-align="center">
-        <div
-          className={
-            cutting === undefined
-              ? undefined
-              : "flex items-center justify-end gap-(--dimension-8) @max-sf-variant-table/sf-variants:grid @max-sf-variant-table/sf-variants:items-start @max-sf-variant-table/sf-variants:justify-stretch"
-          }
-        >
-          <div className="sf-variant-table__purchase-cell sf-variant-table__purchase-cell--row">
-            {sellsInPackages ? (
-              <>
-                <span aria-hidden="true" className="sf-variant-table__no-package">
-                  —
-                </span>
-                <VariantOrderControl mode="package" product={product} variant={item} />
-              </>
-            ) : (
-              <>
-                <VariantOrderControl mode="minimum" product={product} variant={item} />
-                {hasSeparatePackage ? (
-                  <VariantOrderControl mode="package" product={product} variant={item} />
-                ) : (
-                  <span aria-hidden="true" className="sf-variant-table__no-package">
-                    —
-                  </span>
-                )}
-              </>
-            )}
-          </div>
-          {cutting !== undefined && (
-            <ProductCutting
-              cartItem={getProductCartItem(product, item)}
-              cutting={cutting}
-              inVariantRow
-              variant={item}
-            />
-          )}
-        </div>
-      </td>
+      <VariantRowPurchase
+        cutting={cutting}
+        item={item}
+        product={product}
+        sellsInPackages={sellsInPackages}
+      />
     </tr>
   );
 };
@@ -890,9 +1233,6 @@ const VariantPurchaseTable = ({
     visibleCount,
     waitingForAll,
   } = table;
-  const hasCutting = shownVariants.some(
-    (item) => configuredCutting(item, allowConfiguredCutting) !== undefined,
-  );
   return (
     <div className="sf-variant-purchase @container/sf-variants max-sm:gap-(--dimension-12)!">
       {filters.length > 0 && (
@@ -958,7 +1298,7 @@ const VariantPurchaseTable = ({
             appearance="line"
             aria-label={cs.product.variantsTitle}
             aria-rowcount={visibleCount + 1}
-            className="sf-variant-data-table__table @max-sf-variant-table/sf-variants:block @max-sf-variant-table/sf-variants:[&_thead]:sr-only @max-sf-variant-table/sf-variants:[&_tbody]:grid @max-sf-variant-table/sf-variants:[&_tbody]:min-w-0 @max-sf-variant-table/sf-variants:[&_tbody]:gap-(--dimension-12)"
+            className="sf-variant-data-table__table"
             showColumnBorder
             size="sm"
             style={{ tableLayout: "fixed" }}
@@ -967,10 +1307,7 @@ const VariantPurchaseTable = ({
               <Table.Row>
                 <Table.ColumnHeader
                   className="group/header relative"
-                  style={{
-                    ...tableHeaderStyle,
-                    width: "auto",
-                  }}
+                  style={columnHeaderStyle("auto")}
                 >
                   <div className="inline-flex items-center gap-100 whitespace-nowrap">
                     {cs.product.table.name}
@@ -978,33 +1315,7 @@ const VariantPurchaseTable = ({
                 </Table.ColumnHeader>
                 <Table.ColumnHeader
                   className="group/header relative"
-                  style={{
-                    ...tableHeaderStyle,
-                    width: "12%",
-                  }}
-                >
-                  <div className="inline-flex items-center gap-100 whitespace-nowrap">
-                    {cs.product.table.code}
-                  </div>
-                </Table.ColumnHeader>
-                <Table.ColumnHeader
-                  align="center"
-                  className="group/header relative"
-                  style={{
-                    ...tableHeaderStyle,
-                    width: "4%",
-                  }}
-                >
-                  <div className="inline-flex items-center gap-100 whitespace-nowrap">
-                    {cs.product.table.unit}
-                  </div>
-                </Table.ColumnHeader>
-                <Table.ColumnHeader
-                  className="group/header relative"
-                  style={{
-                    ...tableHeaderStyle,
-                    width: "10%",
-                  }}
+                  style={columnHeaderStyle("10%")}
                 >
                   <div className="inline-flex items-center gap-100 whitespace-nowrap">
                     {cs.product.table.availability}
@@ -1012,28 +1323,41 @@ const VariantPurchaseTable = ({
                 </Table.ColumnHeader>
                 <Table.ColumnHeader
                   className="group/header relative"
-                  style={{
-                    ...tableHeaderStyle,
-                    width: "11%",
-                  }}
+                  style={columnHeaderStyle("13%")}
                 >
                   <div className="inline-flex items-center gap-100 whitespace-nowrap">
                     {cs.product.table.price}
                   </div>
                 </Table.ColumnHeader>
                 <Table.ColumnHeader
-                  align="center"
                   className="group/header relative"
-                  style={{
-                    ...tableHeaderStyle,
-                    width: hasCutting
-                      ? "var(--sf-variant-table-purchase-column-with-cutting-width)"
-                      : "var(--sf-variant-table-purchase-column-width)",
-                  }}
+                  style={columnHeaderStyle("18%")}
+                >
+                  <div className="inline-flex items-center gap-100 whitespace-nowrap">
+                    {cs.product.table.order}
+                  </div>
+                </Table.ColumnHeader>
+                <Table.ColumnHeader
+                  className="group/header relative"
+                  style={columnHeaderStyle("12%")}
                 >
                   <div className="inline-flex items-center gap-100 whitespace-nowrap">
                     {cs.product.table.quantity}
                   </div>
+                </Table.ColumnHeader>
+                <Table.ColumnHeader
+                  className="group/header relative"
+                  style={columnHeaderStyle("11%")}
+                >
+                  <div className="inline-flex items-center gap-100 whitespace-nowrap">
+                    {cs.product.table.total}
+                  </div>
+                </Table.ColumnHeader>
+                <Table.ColumnHeader
+                  className="group/header relative"
+                  style={columnHeaderStyle("13%")}
+                >
+                  <div className="inline-flex items-center gap-100 whitespace-nowrap" />
                 </Table.ColumnHeader>
               </Table.Row>
             </Table.Header>
@@ -1050,7 +1374,7 @@ const VariantPurchaseTable = ({
               ))}
               {visibleCount === 0 && (
                 <Table.Row>
-                  <Table.Cell colSpan={6}>
+                  <Table.Cell colSpan={7}>
                     <p className="sf-variant-purchase__empty">{cs.product.noVariantsForFilters}</p>
                   </Table.Cell>
                 </Table.Row>

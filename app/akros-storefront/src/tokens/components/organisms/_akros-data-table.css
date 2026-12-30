@@ -5,7 +5,7 @@
 
 :root {
   --sf-variant-table-border-color: var(--color-base-dark);
-  --sf-variant-table-button-font-size: 10px;
+  --sf-variant-table-button-font-size: var(--text-xs);
   --sf-variant-table-quantity-width: calc(var(--dimension-96) + var(--dimension-32));
   --sf-variant-table-minimum-button-width: var(--dimension-80);
   --sf-variant-table-package-button-width: 128px;
@@ -30,6 +30,10 @@
   --sf-variant-table-min-width: var(--container-sf-variant-table);
   --sf-variant-table-row-gap: var(--dimension-6);
   --sf-variant-table-row-radius: var(--radius-sm);
+  --sf-variant-table-row-height: var(--dimension-72);
+  --sf-variant-table-shortcut-height: var(--dimension-26);
+  --sf-variant-table-shortcut-padding-x: var(--dimension-6);
+  --sf-variant-table-shortcut-radius: 0.375rem;
   --sf-variant-table-stock-fg: var(--color-fg-status-success);
   --sf-variant-table-compact-quantity-width: 152px;
   --sf-variant-table-compact-button-line-height: 1.2;
@@ -55,6 +59,8 @@
   --color-table-header-bg: var(--sf-variant-table-header-bg);
   --color-table-header-fg: var(--sf-variant-table-header-fg);
   --padding-button-x-sm: var(--dimension-6);
+  --font-weight-button: var(--font-weight-bold);
+  --height-form-control-sm: var(--dimension-40);
   --radius-data-table: 0;
   --text-button-sm: var(--sf-variant-table-button-font-size);
 }
@@ -70,7 +76,7 @@
   --padding-numeric-input-input-sm: var(--dimension-4);
 }
 
-.sf-variant-table__order--package {
+.sf-variant-table__order.sf-variant-table__order--package {
   --color-button-bg-secondary-active: var(--color-base-dark);
   --color-button-bg-secondary-base: var(--color-base-dark);
   --color-button-bg-secondary-hover: var(--color-neutral-800);
@@ -90,13 +96,13 @@
     --sf-variant-table-min-width: var(--dimension-0);
     --sf-variant-table-row-gap: var(--dimension-0);
     --sf-variant-table-button-font-size: var(--text-sm);
-    --height-form-control-sm: var(--dimension-48);
+    --height-form-control-sm: var(--dimension-44);
     --text-numeric-input-sm: var(--text-base);
   }
 
   .sf-variant-table__buy-button,
   .sf-variant-table__buy-button--package {
-    --height-form-control-sm: var(--dimension-48);
+    --height-form-control-sm: var(--dimension-44);
     --padding-button-sm: var(--dimension-2) var(--dimension-6);
     --text-button-sm: var(--text-sm);
     --font-weight-button: var(--font-weight-semibold);

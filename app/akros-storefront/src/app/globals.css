@@ -763,63 +763,20 @@ body {
   gap: 24px;
 }
 
-/* Shared row layout: do not repeat these utilities in every server-rendered row. */
-.sf-variant-data-table__row {
-  @apply @max-sf-variant-table/sf-variants:grid;
-  @apply @max-sf-variant-table/sf-variants:h-auto!;
-  @apply @max-sf-variant-table/sf-variants:min-w-0;
-  @apply @max-sf-variant-table/sf-variants:grid-cols-[minmax(0,1fr)_auto];
-  @apply @max-sf-variant-table/sf-variants:gap-(--dimension-8);
-  @apply @max-sf-variant-table/sf-variants:items-center;
-  @apply @max-sf-variant-table/sf-variants:border-(length:--border-sm)!;
-  @apply @max-sf-variant-table/sf-variants:border-transparent!;
-  @apply @max-sf-variant-table/sf-variants:rounded-(--sf-variant-table-row-radius)!;
-  @apply @max-sf-variant-table/sf-variants:relative;
-  @apply @max-sf-variant-table/sf-variants:bg-clip-padding;
-  @apply @max-sf-variant-table/sf-variants:before:pointer-events-none;
-  @apply @max-sf-variant-table/sf-variants:before:absolute;
-  @apply @max-sf-variant-table/sf-variants:before:-inset-(--border-sm);
-  @apply @max-sf-variant-table/sf-variants:before:rounded-[inherit];
-  @apply @max-sf-variant-table/sf-variants:before:border-(length:--border-sm);
-  @apply @max-sf-variant-table/sf-variants:before:border-(--sf-variant-table-border-color);
-  @apply @max-sf-variant-table/sf-variants:p-(--dimension-12);
-  @apply @max-sf-variant-table/sf-variants:bg-base!;
-  @apply @max-sf-variant-table/sf-variants:[&>td]:block;
-  @apply @max-sf-variant-table/sf-variants:[&>td]:w-auto!;
-  @apply @max-sf-variant-table/sf-variants:[&>td]:min-w-0;
-  @apply @max-sf-variant-table/sf-variants:[&>td]:border-0!;
-  @apply @max-sf-variant-table/sf-variants:[&>td]:rounded-none!;
-  @apply @max-sf-variant-table/sf-variants:[&>td]:p-(--dimension-0)!;
-  @apply @max-sf-variant-table/sf-variants:[&>td]:bg-(--color-bg-transparent)!;
-  @apply @max-sf-variant-table/sf-variants:[&>td:is(:nth-child(1),:nth-child(2),:nth-child(6))]:col-span-full;
-  @apply @max-sf-variant-table/sf-variants:[&>td:nth-child(3)]:hidden;
-  @apply @max-sf-variant-table/sf-variants:[&>td:nth-child(4)]:col-start-2;
-  @apply @max-sf-variant-table/sf-variants:[&>td:nth-child(4)]:row-start-3;
-  @apply @max-sf-variant-table/sf-variants:[&>td:nth-child(5)]:col-start-1;
-  @apply @max-sf-variant-table/sf-variants:[&>td:nth-child(5)]:row-start-3;
-  @apply @max-sf-variant-table/sf-variants:[&>td:nth-child(6)]:border-t-(length:--border-sm)!;
-  @apply @max-sf-variant-table/sf-variants:[&>td:nth-child(6)]:border-(--sf-variant-table-cell-separator-color)!;
-  @apply @max-sf-variant-table/sf-variants:[&>td:nth-child(6)]:pt-(--dimension-12)!;
-  @apply @min-sf-variant-list/sf-variants:@max-sf-variant-table/sf-variants:grid-cols-(--sf-variant-table-list-columns)!;
-  @apply @min-sf-variant-list/sf-variants:@max-sf-variant-table/sf-variants:[&>td:nth-child(1)]:col-span-1!;
-  @apply @min-sf-variant-list/sf-variants:@max-sf-variant-table/sf-variants:[&>td:nth-child(1)]:col-start-1!;
-  @apply @min-sf-variant-list/sf-variants:@max-sf-variant-table/sf-variants:[&>td:nth-child(1)]:row-start-1;
-  @apply @min-sf-variant-list/sf-variants:@max-sf-variant-table/sf-variants:[&>td:nth-child(2)]:hidden;
-  @apply @min-sf-variant-list/sf-variants:@max-sf-variant-table/sf-variants:[&>td:nth-child(4)]:hidden;
-  @apply @min-sf-variant-list/sf-variants:@max-sf-variant-table/sf-variants:[&>td:nth-child(5)]:col-start-2!;
-  @apply @min-sf-variant-list/sf-variants:@max-sf-variant-table/sf-variants:[&>td:nth-child(5)]:row-start-1!;
-  @apply @min-sf-variant-list/sf-variants:@max-sf-variant-table/sf-variants:[&>td:nth-child(6)]:col-span-1!;
-  @apply @min-sf-variant-list/sf-variants:@max-sf-variant-table/sf-variants:[&>td:nth-child(6)]:col-start-3!;
-  @apply @min-sf-variant-list/sf-variants:@max-sf-variant-table/sf-variants:[&>td:nth-child(6)]:row-start-1;
-  @apply @min-sf-variant-list/sf-variants:@max-sf-variant-table/sf-variants:[&>td:nth-child(6)]:border-t-0!;
-  @apply @min-sf-variant-list/sf-variants:@max-sf-variant-table/sf-variants:[&>td:nth-child(6)]:pt-(--dimension-0)!;
-}
-
 .sf-variant-data-table {
   width: 100%;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
+  --border-width-form-control: var(--border-md);
+  --border-width-input: var(--border-md);
+  --border-width-numeric-input: var(--border-md);
+  --color-form-control-bg: var(--color-neutral-100);
+  --color-form-control-border: var(--color-neutral-500);
+  --color-numeric-input-border: var(--color-neutral-500);
+  --color-numeric-input-input-bg: var(--color-neutral-100);
+  --radius-form-control-sm: var(--radius-sm);
+  --radius-numeric-input-sm: var(--radius-sm);
 }
 
 .sf-variant-data-table__table {
@@ -845,7 +802,7 @@ body {
 }
 
 .sf-variant-data-table__row {
-  height: 52px;
+  height: var(--sf-variant-table-row-height);
   border: 0;
   background: transparent;
 }
@@ -855,6 +812,7 @@ body {
   border-inline-end: 1px solid var(--sf-variant-table-cell-separator-color);
   background: var(--color-base);
   vertical-align: middle;
+  padding: var(--dimension-8) var(--dimension-12);
 }
 
 .sf-variant-data-table__row td:first-child {
@@ -867,39 +825,72 @@ body {
   border-radius: 0 var(--sf-variant-table-row-radius) var(--sf-variant-table-row-radius) 0;
 }
 
-.sf-variant-table__name,
-.sf-variant-table__price {
+.sf-variant-data-table__row > .sf-variant-row__product {
+  padding-inline-start: var(--dimension-16);
+}
+
+.sf-variant-data-table__row > .sf-variant-row__stock {
+  text-align: center;
+}
+
+.sf-variant-data-table__row > .sf-variant-row__quantity {
+  padding-inline: var(--dimension-8);
+}
+
+.sf-variant-data-table__row > .sf-variant-row__total {
+  padding-inline-end: var(--dimension-16);
+  text-align: right;
+}
+
+.sf-variant-data-table__row > .sf-variant-row__buy {
+  padding-inline: var(--dimension-12);
+  text-align: center;
+}
+
+.sf-variant-table__name {
+  display: grid;
+  gap: var(--dimension-4);
+  min-width: 0;
+}
+
+.sf-variant-table__label {
+  min-width: 0;
+  color: var(--color-fg-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-bold);
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.sf-variant-table__sku {
+  display: block;
+  min-width: 0;
+  color: var(--color-fg-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-regular);
+  line-height: var(--dimension-16);
+  letter-spacing: 0.059em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.sf-variant-table__stock-cell {
   display: grid;
   gap: var(--dimension-2);
-}
-
-.sf-variant-table__mobile-label {
-  display: none;
-}
-
-.sf-variant-table__name span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sf-variant-table__name strong {
-  font-size: var(--text-xs);
+  justify-items: center;
 }
 
 .sf-variant-table__availability {
   color: var(--color-fg-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-semibold);
+  text-align: center;
   text-transform: uppercase;
 }
 
 .sf-variant-table__availability[data-available="true"] {
   color: var(--sf-variant-table-stock-fg);
-}
-
-.sf-variant-table__stock-cell {
-  display: grid;
-  gap: var(--dimension-4);
-  justify-items: start;
 }
 
 .sf-variant-table__stock-summary {
@@ -933,14 +924,75 @@ body {
   font-weight: 600;
 }
 
+.sf-variant-table__price {
+  display: grid;
+  gap: var(--dimension-2);
+  justify-items: start;
+  min-width: 0;
+}
+
 .sf-variant-table__price strong {
-  font-size: var(--text-md);
+  font-size: var(--text-sm);
   white-space: nowrap;
 }
 
 .sf-variant-table__price small {
-  font-size: 9px;
+  color: var(--color-fg-secondary);
+  font-size: var(--text-xs);
   white-space: nowrap;
+}
+
+.sf-variant-table__unit {
+  color: var(--color-fg-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-regular);
+  white-space: nowrap;
+}
+
+.sf-variant-table__order-cell {
+  display: grid;
+  gap: var(--dimension-1);
+  align-content: center;
+  justify-items: start;
+  min-width: 0;
+}
+
+.sf-variant-table__order-hint {
+  color: var(--color-fg-primary);
+  font-size: var(--text-xs);
+  line-height: var(--dimension-16);
+  white-space: normal;
+}
+
+.sf-variant-table__pieces-only {
+  color: var(--color-fg-secondary);
+  font-size: var(--text-xs);
+  line-height: var(--dimension-16);
+}
+
+.sf-variant-table__total {
+  display: grid;
+  gap: var(--dimension-2);
+  justify-items: end;
+  min-width: 0;
+}
+
+.sf-variant-table__total strong {
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-bold);
+  white-space: nowrap;
+}
+
+.sf-variant-table__total small {
+  color: var(--color-fg-secondary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.sf-variant-table__row-quantity {
+  display: grid;
+  gap: var(--dimension-4);
+  min-width: 0;
 }
 
 .sf-variant-table__purchase-cell {
@@ -963,11 +1015,11 @@ body {
   padding-inline: var(--dimension-6);
 }
 
-.sf-variant-table__order--minimum {
+.sf-variant-table__order.sf-variant-table__order--minimum {
   padding-inline-start: 0;
 }
 
-.sf-variant-table__order--package {
+.sf-variant-table__order.sf-variant-table__order--package {
   border-inline-start: 1px solid var(--sf-variant-table-cell-separator-color);
   grid-template-columns: var(--sf-variant-table-quantity-width) var(
       --sf-variant-table-package-button-width
@@ -1045,6 +1097,151 @@ body {
   font-size: var(--text-sm);
 }
 
+@container sf-variants (width < 1000px) {
+  .sf-variant-data-table__table {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    border-spacing: 0;
+  }
+
+  .sf-variant-data-table__table tbody {
+    display: grid;
+    min-width: 0;
+    gap: var(--dimension-12);
+  }
+
+  .sf-variant-data-table__table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .sf-variant-data-table__row {
+    display: grid;
+    grid-template-areas:
+      "product product"
+      "stock price"
+      "order order"
+      "quantity total"
+      "buy buy";
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--dimension-8) var(--dimension-12);
+    width: 100%;
+    height: auto;
+    min-width: 0;
+    padding: var(--dimension-12);
+    border: 1px solid var(--sf-variant-table-border-color);
+    border-radius: var(--sf-variant-table-row-radius);
+    background: var(--color-base);
+  }
+
+  .sf-variant-data-table__row > td,
+  .sf-variant-data-table__row > td:first-child,
+  .sf-variant-data-table__row > td:last-child {
+    display: block;
+    width: auto;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    text-align: start;
+  }
+
+  .sf-variant-data-table__row > .sf-variant-row__product {
+    grid-area: product;
+    padding-inline-start: 0;
+  }
+
+  .sf-variant-data-table__row > .sf-variant-row__stock {
+    grid-area: stock;
+  }
+
+  .sf-variant-data-table__row > .sf-variant-row__price {
+    grid-area: price;
+    justify-self: end;
+  }
+
+  .sf-variant-data-table__row > .sf-variant-row__order {
+    grid-area: order;
+  }
+
+  .sf-variant-data-table__row > .sf-variant-row__quantity {
+    grid-area: quantity;
+    padding-inline: 0;
+  }
+
+  .sf-variant-data-table__row > .sf-variant-row__total {
+    grid-area: total;
+    align-self: end;
+    padding-inline-end: 0;
+  }
+
+  .sf-variant-data-table__row > .sf-variant-row__buy {
+    grid-area: buy;
+    padding-inline: 0;
+  }
+
+  .sf-variant-table__stock-cell {
+    justify-items: start;
+  }
+
+  .sf-variant-table__availability {
+    text-align: left;
+  }
+
+  .sf-variant-table__price {
+    justify-items: end;
+  }
+
+  .sf-variant-table__order-cell {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--dimension-8);
+  }
+
+  .sf-variant-table__row-quantity {
+    width: 100%;
+    max-width: 13rem;
+  }
+
+  .sf-variant-row__quantity .sf-variant-table__quantity-control {
+    width: 100%;
+  }
+
+  .sf-variant-row__buy .sf-variant-table__buy-button {
+    width: 100%;
+  }
+}
+
+@container sf-variants (width >= 640px) and (width < 1000px) {
+  .sf-variant-data-table__row {
+    grid-template-areas:
+      "product price"
+      "stock total"
+      "order order"
+      "quantity buy";
+  }
+
+  .sf-variant-data-table__row > .sf-variant-row__buy {
+    align-self: end;
+    justify-self: end;
+  }
+
+  .sf-variant-row__buy .sf-variant-table__buy-button {
+    width: auto;
+    min-width: 9rem;
+  }
+}
+
 /* Like the kit's numeric input (unlayered, as its focus foundation): one focus halo around the whole control. */
 .sf-variant-table__quantity-control:has(:focus-visible) {
   box-shadow: var(--shadow-numeric-input-focus), var(--tw-shadow, 0 0 #0000);
@@ -1061,55 +1258,36 @@ body {
  */
 @layer utilities {
   .sf-variant-data-table__row > td {
-    @apply text-start data-[align=center]:text-center p-table-cell-sm text-table-sm border-e-(length:--border-table-width) border-table-border;
+    @apply text-start text-table-sm;
   }
 
   .sf-variant-table__label {
-    @apply min-w-0 whitespace-normal wrap-anywhere @max-sf-variant-table/sf-variants:text-(length:--text-base)!;
-  }
-
-  .sf-variant-table__list-only {
-    @apply hidden @min-sf-variant-list/sf-variants:@max-sf-variant-table/sf-variants:block;
-  }
-
-  .sf-variant-table__list-sku {
-    @apply mt-(--dimension-8) min-w-0 whitespace-normal wrap-anywhere text-xs font-normal text-fg-secondary;
-  }
-
-  .sf-variant-table__list-stock {
-    @apply mb-(--dimension-8);
-  }
-
-  .sf-variant-table__list-stock .sf-variant-table__availability {
-    @apply text-xs font-normal;
+    @apply min-w-0 whitespace-normal wrap-anywhere;
   }
 
   .sf-variant-table__sku {
-    @apply block min-w-0 whitespace-normal wrap-anywhere @max-sf-variant-table/sf-variants:text-xs @max-sf-variant-table/sf-variants:font-normal @max-sf-variant-table/sf-variants:text-fg-secondary;
-  }
-
-  .sf-variant-table__sku > .sf-variant-table__mobile-label {
-    @apply @max-sf-variant-table/sf-variants:inline!;
-  }
-
-  .sf-variant-table__stock {
-    @apply @max-sf-variant-table/sf-variants:text-xs @max-sf-variant-table/sf-variants:font-normal;
+    @apply block min-w-0 whitespace-normal wrap-anywhere;
   }
 
   .sf-variant-table__amount {
-    @apply min-w-0 whitespace-normal! wrap-anywhere @max-sf-variant-table/sf-variants:text-(length:--text-base)!;
-  }
-
-  .sf-variant-table__unit {
-    @apply @max-sf-variant-table/sf-variants:inline! @max-sf-variant-table/sf-variants:text-xs @max-sf-variant-table/sf-variants:font-normal;
+    @apply min-w-0 whitespace-normal! wrap-anywhere;
   }
 
   .sf-variant-table__net {
     @apply @max-sf-variant-table/sf-variants:text-xs! @max-sf-variant-table/sf-variants:font-normal;
   }
 
-  .sf-variant-table__purchase-cell--row {
-    @apply items-start! @max-sf-variant-table/sf-variants:grid-cols-1! @max-sf-variant-table/sf-variants:gap-(--dimension-8);
+  .sf-variant-table__package-shortcut {
+    --height-form-control-sm: var(--sf-variant-table-shortcut-height);
+    --padding-button-sm: var(--dimension-0) var(--sf-variant-table-shortcut-padding-x);
+    --radius-button-sm: var(--sf-variant-table-shortcut-radius);
+    --spacing-button-sm: var(--dimension-4);
+    --text-button-sm: var(--text-xs);
+    --color-button-bg-secondary-base: var(--color-base-dark);
+    --color-button-bg-secondary-hover: var(--color-neutral-800);
+    --color-button-bg-secondary-active: var(--color-neutral-900);
+    --color-button-fg-secondary: var(--color-base-light);
+    @apply max-w-full normal-case whitespace-nowrap;
   }
 
   .sf-variant-detail-link {
@@ -1143,7 +1321,7 @@ body {
   }
 
   .sf-variant-table__buy-button:not(.sf-variant-table__buy-button--package) {
-    @apply w-full bg-button-bg-primary-base hover:bg-button-bg-primary-hover active:bg-button-bg-primary-active text-button-fg-primary @max-sf-variant-table/sf-variants:min-h-(--dimension-44) @max-sf-variant-table/sf-variants:whitespace-normal! @max-sf-variant-table/sf-variants:[&>span]:flex-col! @max-sf-variant-table/sf-variants:[&>span]:items-center! @max-sf-variant-table/sf-variants:[&>span]:leading-(--sf-variant-table-compact-button-line-height)! @max-sf-variant-table/sf-variants:[&_small]:text-xs!;
+    @apply w-full bg-button-bg-primary-base hover:bg-button-bg-primary-hover active:bg-button-bg-primary-active text-button-fg-primary;
   }
 
   .sf-variant-table__buy-button--package {
@@ -1516,10 +1694,6 @@ body {
 
   .sf-product-detail__favorite {
     min-width: 52px;
-  }
-
-  .sf-variant-data-table__row {
-    height: 64px;
   }
 
   .sf-variant-table__buy-button,
