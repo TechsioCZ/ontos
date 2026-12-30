@@ -8,6 +8,7 @@ import {
   TenantIntentLoader,
   TenantIntentLoaderLive,
 } from '../../packages/core-runtime/src/access/intent/tenant-intent-loader.ts';
+import { reportHostPressure } from './host-pressure.mts';
 import { startProcessObservability } from './process-observability.mts';
 import {
   OWNERS_SEMI_SPACE_MIB,
@@ -2477,6 +2478,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
 ) {
   const hostStarted = yield* Clock.monotonicTimeNanos;
   yield* startProcessObservability('supervisor');
+  yield* reportHostPressure;
   // First thing: a restart inside this container must know when the container first booted (restartMayPublish).
   const boot = yield* Config.String('ONTOS_APP_HOST_BOOT_MARKER').pipe(
     Config.option,

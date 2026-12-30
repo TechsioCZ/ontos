@@ -33,7 +33,7 @@ import {
 import { compareVariants, toFilterBounds, VARIANT_PAGE_SIZE } from "@/lib/product-variant-table";
 import type { VariantTablePage } from "@/lib/product-variant-table";
 import { getDictionary, getMoney, marketHref } from "@/ontos/active-market";
-import { getCatalogPage, getRecommendations } from "@/ontos/catalog-server";
+import { getCatalogPage, getProductRecommendations } from "@/ontos/catalog-server";
 import { purchaseProductOf, purchaseVariantOf } from "@/ontos/catalog-projection";
 import { renderOperation } from "@/ontos/render-operation";
 import { pendingWarehouseStock } from "@/ontos/warehouse-stock";
@@ -262,6 +262,8 @@ const getVariantTableState = (
 };
 const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
   const { slug } = await params;
+  // Settled, never rejected: the page reads them in its own boundary, after the product itself.
+  const recommendations = Promise.allSettled([getProductRecommendations(slug)]);
   const [{ getCategoryById, getCategoryTrail, getProductBySlug, warehouseDisplay }, cs, money] =
     await Promise.all([getProductDetail(slug), getDictionary(), getMoney()]);
   const search = await searchParams;
@@ -317,6 +319,7 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
     productDescriptionParagraphs,
     productPath,
     purchaseItem: withStock(purchase.purchaseItem),
+    recommendations,
     tableVariants: table.tableVariants.map(withStock),
   };
 };
@@ -791,8 +794,12 @@ const ProductVariantTable = ({ data }: { data: ProductPageData }) => {
 };
 
 const ProductRecommendations = async ({ data }: { data: ProductPageData }) => {
-  const { cs, product } = data;
-  const { cards, related } = await getRecommendations({ source: product });
+  const { cs } = data;
+  const [read] = await data.recommendations;
+  if (read.status === "rejected") {
+    throw read.reason;
+  }
+  const { cards, related } = read.value;
   return (
     cards.length > 0 && (
       <section

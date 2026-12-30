@@ -53,7 +53,7 @@ test(
       ?.replaceAll(/(?<=\d)\s+(?=\d{3}\b)/gu, '')
       .replaceAll(/\s+/gu, ' ')
       .trim();
-    expect(text).toBe(`${stock} ks skladem, 1 ks na objednání`);
+    expect(text).toBe(`${stock} ks skladem, 1 ks na objednání. Cena se může změnit do odeslání objednávky.`);
     await shop.decreaseCartQuantity(label);
     await expect.poll(async () => await shop.storedQuantity(code)).toBe(stock);
     await expect(browser.locator('[data-sf-line-state="verified"]')).toBeVisible();

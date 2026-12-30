@@ -604,6 +604,22 @@ export const getRecommendations = async ({
     return { cards: priced.products.map(model.toProductSummary), related: false };
   });
 
+/**
+ * The recommendations of one product page. They are chosen from the shared product, so a signed-in customer's prices of
+ * the product and of its recommendations are read side by side, not one after the other.
+ */
+export const getProductRecommendations = async (slug: string, options: OperationOptions = {}) =>
+  await catalogWork(options, async (operation) => {
+    const page = await readProducts({ pageSize: 1, slug }, "full", false, {
+      operation,
+      shared: true,
+    });
+    const [source] = page.products;
+    return source === undefined
+      ? { cards: [], related: false }
+      : await getRecommendations({ operation, source });
+  });
+
 /** Homepage selection (cards) with the navigation tree; `categorySlug` adds that category's content. */
 export const getCatalog = cache(
   async (categorySlug?: string, options: OperationOptions = {}): Promise<CatalogModel> => {
