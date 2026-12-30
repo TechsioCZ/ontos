@@ -765,6 +765,14 @@ const allowedCompositionSeams: readonly AllowedCompositionSeam[] = [
       'The B2B customer screen composes generated Customer Context clients; Commerce owns profile creation, invitations and access grants.',
     specifier: `${commercePackageSpecifierPrefix}/api/${operation}/client`,
   })),
+  ...['create-counterparty-access-invitation-action', 'create-counterparty-purchasing-profile-action'].map(
+    (operation) => ({
+      importer: 'verticals/party-registry/src/routes/[lang]/prodej/b2b-zadosti/page.tsx',
+      reason:
+        'The B2B request review screen composes generated Customer Context clients; Commerce owns purchasing profile creation and access invitations.',
+      specifier: `${commercePackageSpecifierPrefix}/api/${operation}/client`,
+    }),
+  ),
   {
     importer: 'apps/shell-super-app/api/symmy/membership-customer-facts.ts',
     reason:

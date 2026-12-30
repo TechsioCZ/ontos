@@ -26,6 +26,11 @@ it.layer(NodeServices.layer)('Party source component contracts', (suite) => {
       const decoded = yield* Schema.decodeUnknownEffect(Schema.Array(OntosComponentContractSchema))(components);
       expect(decoded).toEqual([
         {
+          expose: './PageB2bRequests',
+          key: 'party.registry.page-b2b-requests',
+          mfBoundaryId: 'verticalPartyRegistry',
+        },
+        {
           expose: './PageContacts',
           key: 'party.registry.page-contacts',
           mfBoundaryId: 'verticalPartyRegistry',
