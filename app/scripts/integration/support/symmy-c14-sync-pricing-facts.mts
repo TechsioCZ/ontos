@@ -175,6 +175,7 @@ export const prepareInternalSyncPricing = Effect.fn('InternalC14Sync.pricingSetu
         commercialScope: { channelId: 'B2C' as const, marketId: facts.market.marketRef.resourceId },
         unitBasis: { quantity: '1', unitRef: facts.unit.unit },
       },
+      groupPolicy: priceSource,
     },
     pricingSourceSystem: internalSyncPricingSystem,
     sourceCategory: category.category.categoryRef,
@@ -249,6 +250,7 @@ export const makeInternalSyncProducts = (
 export const assertInternalSyncPrices = Effect.fn('InternalC14Sync.persistedPrices')(function* persisted(input: {
   readonly authority: Authority;
   readonly keys: readonly InternalSyncSkuKey[];
+  readonly listRouteId: string;
   readonly sourceRouteId: string;
 }) {
   const { admin, legalEntityId, systemPrincipalId, tenantId } = input.authority;
@@ -315,7 +317,7 @@ export const assertInternalSyncPrices = Effect.fn('InternalC14Sync.persistedPric
         expect({ issuer: row.issuer, namespace: row.namespace, routeId: row.route_id }).toEqual({
           issuer: Option.some(internalSyncSource.issuerId),
           namespace: Option.some(internalSyncSource.namespace),
-          routeId: Option.some(input.sourceRouteId),
+          routeId: Option.some(input.listRouteId),
         });
       }
     }

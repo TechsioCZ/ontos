@@ -18,7 +18,7 @@ type RequestIdentifier = Effect.Effect<string, typeof symmyUnavailableProblem>;
 const priceGroupModule = 'pricing.price-group-catalog';
 
 /** The distinct price group codes the products name, in the order they first appear. */
-const namedPriceGroupCodes = (products: SymmyProductRows): readonly string[] => [
+export const namedPriceGroupCodes = (products: SymmyProductRows): readonly string[] => [
   ...new Set(
     products.flatMap(({ variants }) =>
       variants.flatMap(({ prices }) => prices.flatMap(({ priceGroupCode }) => priceGroupCode ?? [])),
@@ -28,14 +28,15 @@ const namedPriceGroupCodes = (products: SymmyProductRows): readonly string[] => 
 
 export interface ProductBatchFactsInput {
   readonly admission: SymmyIngressAdmission;
+  readonly listScope: SymmySourceReadScope | undefined;
   readonly products: SymmyProductRows;
-  /** The scope of the products route: the issuer, namespace and source route of the price lists it may name. */
+  /** The products route must independently enroll the association read. */
   readonly routeScope: SymmySourceReadScope;
 }
 
 /**
- * Resolves each price group code of the products to the price list this route's own source created under that
- * code (its source association with the route's issuer, namespace and source route). A code no such list answers
+ * Resolves each price group code of the products to the price list the same principal’s price-list route created.
+ * The catalog enforces uniqueness per tenant, issuer, namespace, source route and record key. A code no such list answers
  * to has no fact, and the price that names it ends unsupported instead of reaching an owner. Naming a code needs
  * the route to enroll the association read (403 without it).
  *
@@ -58,7 +59,20 @@ export const readSymmyProductPriceGroupFacts = Effect.fn('SymmyProductBatch.pric
   );
   // A source record key has no surrounding blanks, so no list answers to a code that has them.
   const codes = named.filter((code) => code === code.trim());
-  const routeId = routeScope.sourceRouteId ?? routeScope.routeId;
+  if (codes.length === 0) {
+    return [];
+  }
+  const lists = input.listScope;
+  if (
+    lists === undefined ||
+    lists.legalEntityId !== routeScope.legalEntityId ||
+    lists.tenantId !== routeScope.tenantId ||
+    lists.issuerId !== routeScope.issuerId ||
+    lists.sourceNamespace !== routeScope.sourceNamespace
+  ) {
+    return [];
+  }
+  const routeId = lists.sourceRouteId ?? lists.routeId;
   const readAssociations = Effect.fn('SymmyProductBatch.priceGroupAssociations')(function* readAssociations(selection: {
     readonly limit: number;
     readonly offset: number;

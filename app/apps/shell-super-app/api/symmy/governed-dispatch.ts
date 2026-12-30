@@ -29,7 +29,7 @@ import { nameSymmyRefusedRows, symmyRefusedUnitItems } from './unit-rows.ts';
 import type { SymmyRefusedRows } from './unit-rows.ts';
 import { readSymmyCustomerGroupDefinitionFacts } from './customer-group-batch-facts.ts';
 import { readSymmyPriceBatchFacts } from './price-batch-facts.ts';
-import { readSymmyProductPriceGroupFacts } from './product-batch-facts.ts';
+import { namedPriceGroupCodes, readSymmyProductPriceGroupFacts } from './product-batch-facts.ts';
 import { projectSymmyCustomerExport } from './customer-export-projections.ts';
 import {
   acquireSymmyReadAssertion,
@@ -214,6 +214,11 @@ const membershipReader = (admission: SymmyIngressAdmission, part: { readonly ind
         Effect.map(({ assertion }) => ({ ...admission, assertion })),
       );
 
+const needsListCreator = (request: Parameters<SymmyIngressDispatch['submit']>[0]['request']) =>
+  'products' in request &&
+  !('refusal' in request && request.refusal !== undefined) &&
+  namedPriceGroupCodes(request.products).length > 0;
+
 /**
  * What a durable job carries besides its key and route. The price lists carry nothing more: the adapter reads the
  * catalog head right before each create. The price batch is authorized here (403 for a list the key may not write to) and carries what the owner holds
@@ -224,6 +229,7 @@ const membershipReader = (admission: SymmyIngressAdmission, part: { readonly ind
 const submitSource = Effect.fn('SymmyGovernedDispatch.submitSource')(function* submitSource(
   request: Parameters<SymmyIngressDispatch['submit']>[0]['request'],
   selected: { readonly route: typeof SymmyRouteContextResponseSchema.Type } | undefined,
+  listScope: typeof SymmyRouteContextResponseSchema.Type | undefined,
   admission: SymmyIngressAdmission,
   newRequestIdentifier: Effect.Effect<string, typeof symmyUnavailableProblem>,
 ) {
@@ -255,7 +261,7 @@ const submitSource = Effect.fn('SymmyGovernedDispatch.submitSource')(function* s
     }
     return {
       priceGroupFacts: yield* readSymmyProductPriceGroupFacts(
-        { admission, products: request.products, routeScope: selected.route },
+        { admission, listScope, products: request.products, routeScope: selected.route },
         newRequestIdentifier,
       ),
       products: request.products,
@@ -526,6 +532,11 @@ export const makeSymmyGovernedDispatch = (
       'products' in request ||
       Schema.is(Schema.toType(SymmyInternalPlanPayloadSchema))(request) ||
       ('code' in request && Schema.is(SymmyEncodedSourceCodeSchema)(request.code));
+    // Prove the list creator first. The gateway must still select products last: its read grant
+    // authorizes the association lookup, and its assertion admits the job.
+    const listScope = needsListCreator(request)
+      ? (yield* acquireScopedRouteContext(admission, { routeKey: 'priceListsBatchUpsert' }, newRequestIdentifier)).route
+      : undefined;
     const selected = needsRoute ? yield* resolveRoute(admission, request, newRequestIdentifier) : undefined;
     const scopedAdmission = yield* selected === undefined
       ? Effect.succeed(admission)
@@ -543,7 +554,7 @@ export const makeSymmyGovernedDispatch = (
     const basePayload = {
       ...('refusal' in request && request.refusal !== undefined
         ? refusedUnitSource(request)
-        : yield* submitSource(request, selected, admission, newRequestIdentifier)),
+        : yield* submitSource(request, selected, listScope, admission, newRequestIdentifier)),
       idempotencyKey,
       routeKey: route,
     };

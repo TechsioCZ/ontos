@@ -752,7 +752,7 @@ const syncConformance = Effect.fn('InternalC14Sync.ownerConformance')(function* 
   expect(yield* diagnosticJson(stockEnrollment)).not.toContain(internalStockItemKeys[1]);
   expect(yield* diagnosticJson(productEnrollment)).not.toContain(internalStockItemKeys[0]);
   expect(yield* diagnosticJson(productEnrollment)).not.toContain(internalStockItemKeys[1]);
-  const listEnrollment = yield* makeInternalSyncListEnrollment(stockLogicalRouteId);
+  const listEnrollment = yield* makeInternalSyncListEnrollment(priceListRouteId);
   yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,principal_id,legal_entity_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision,lifecycle_policy)
           values(${priceListRouteId},${tenantId},${integration.principalId},${legalEntityId},true,array['INTERNAL_C14'],${yield* json(yield* Schema.decodeUnknownEffect(Schema.Json)(listEnrollment))}::jsonb,${internalSyncSource.mappingVersion},'priceListsBatchUpsert',${internalSyncSource.routeRevision},${yield* json(listPolicy)}::jsonb)`;
   yield* recordRetentionOf(priceListRouteId);
@@ -1011,6 +1011,7 @@ const syncConformance = Effect.fn('InternalC14Sync.ownerConformance')(function* 
   const pricedCatalog = {
     authority,
     keys: internalStockItemKeys,
+    listRouteId: priceListRouteId,
     sourceRouteId: stockLogicalRouteId,
   };
   const originalPrices = yield* assertInternalSyncPrices(pricedCatalog);

@@ -27,6 +27,7 @@ import { readSymmyCustomerGroupDefinitionFacts } from '../../api/symmy/customer-
 import { readSymmyMembershipCustomerFacts } from '../../api/symmy/membership-customer-facts.ts';
 import { findInOwnerPages } from '../../api/symmy/owner-pages.ts';
 import { readSymmyPriceBatchFacts } from '../../api/symmy/price-batch-facts.ts';
+import type { SymmySourceReadScope } from '../../api/symmy/source-read-projections.ts';
 import { readSymmyProductPriceGroupFacts } from '../../api/symmy/product-batch-facts.ts';
 import { readSymmyStockBatchFacts } from '../../api/symmy/stock-batch-facts.ts';
 import type { SymmyIngressAdmission } from '../../api/symmy/transport.ts';
@@ -160,10 +161,14 @@ const productsNaming = (codes: readonly string[]) =>
       ],
     })),
   );
-const priceGroupFacts = (codes: readonly string[], lists: number) => {
-  const owner = owners(associationsOf(lists));
+const listScope = { ...route, sourceRouteId: '55555555-5555-4555-8555-555555555555' };
+const priceGroupFacts = (codes: readonly string[], lists: number, scope: SymmySourceReadScope = listScope) => {
+  const owner = owners((path, body) => {
+    expect(body).toMatchObject({ routeId: listScope.sourceRouteId });
+    return associationsOf(lists)(path, body);
+  });
   return readSymmyProductPriceGroupFacts(
-    { admission: owner.admission, products: productsNaming(codes), routeScope: route },
+    { admission: owner.admission, listScope: scope, products: productsNaming(codes), routeScope: route },
     requestIdentifier,
   ).pipe(
     owner.provide,
@@ -172,6 +177,17 @@ const priceGroupFacts = (codes: readonly string[], lists: number) => {
 };
 
 describe('the price lists the products of a unit name', () => {
+  it.effect('never looks up a list in a foreign source scope', () =>
+    Effect.gen(function* foreignScope() {
+      for (const foreign of [
+        { issuerId: 'other' },
+        { sourceNamespace: 'other' },
+        { tenantId: listScope.sourceRouteId },
+      ]) {
+        expect(yield* priceGroupFacts(['list-0'], 1, { ...listScope, ...foreign })).toEqual({ facts: [], requests: 0 });
+      }
+    }),
+  );
   it.effect('takes one read for 128 codes of a page of lists, and one per page beyond it', () =>
     Effect.gen(function* pages() {
       const codes = unit.map((index) => `list-${index % 100}`);
