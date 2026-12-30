@@ -1568,9 +1568,7 @@ const exerciseMarketBootstrap = Effect.fn('ServerOwnerRelayNative.exerciseMarket
     const exchanges = yield* input.fixture.persistence.executor.query.gatewayRelayExchanges.findMany({
       where: { sourceJti: proof.sourceJti },
     });
-    expect(exchanges).toHaveLength(2);
-    expect(new Set(exchanges.map((row) => row.exchangeId)).size).toBe(2);
-    // Both governed Market reads carry the one request correlation and the same actor and audience, so they share a fingerprint.
+    // Both governed Market reads serve one requester, so they share one delegated context: Shell proved the two parties once.
     const expectedFingerprint = yield* Schema.encodeUnknownEffect(
       Schema.fromJsonString(
         Schema.Struct({
@@ -1596,10 +1594,7 @@ const exerciseMarketBootstrap = Effect.fn('ServerOwnerRelayNative.exerciseMarket
       principal: proof.principal,
       requestCorrelation: correlationId,
     }).pipe(Effect.map((encoded) => bytesToHex(sha256(utf8ToBytes(encoded)))));
-    expect(exchanges.map((row) => row.requestFingerprint).toSorted()).toEqual([
-      expectedFingerprint,
-      expectedFingerprint,
-    ]);
+    expect(exchanges.map((row) => row.requestFingerprint)).toEqual([expectedFingerprint]);
     for (const exchange of exchanges) {
       expect(exchange.sourceJti).toBe(proof.sourceJti);
       expect(exchange.expiresAt.getTime()).toBeGreaterThanOrEqual(proof.expiresAt * 1000);
@@ -1607,7 +1602,7 @@ const exerciseMarketBootstrap = Effect.fn('ServerOwnerRelayNative.exerciseMarket
     yield* Effect.logInfo('Actual Market Bootstrap invoked both governed Market providers', {
       compositionRevision: input.compositionRevision,
       currentEmptyEligibilityProven: true,
-      exactSourceExchangeFingerprints: 2,
+      exactSourceExchangeFingerprints: 1,
       fixtureTrust: proof.fixtureTrust,
       marketResolvedProven: false,
       originalActorPreserved: true,

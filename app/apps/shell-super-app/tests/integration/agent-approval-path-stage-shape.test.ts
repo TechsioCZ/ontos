@@ -977,20 +977,10 @@ const stepReport = (input: {
 
 type StepReport = ReturnType<typeof stepReport>;
 
-const connectedRoleFingerprint = fingerprintOf('select current_user::text as role');
-// installActualRole uses this split installation; installOperationalScopeAt includes operation_at and checks the
-// role in its existing statement instead, so it must not earn an allowance for a separate role query.
-const splitScopeInstallationFingerprint = fingerprintOf(
-  "select current_user::text as role, set_config('ontos.tenant_id', $1, true) as tenant_id, set_config('ontos.legal_entity_id', $2, true) as legal_entity_id",
-);
-const countFingerprint = (steps: readonly StepReport[], statement: string) =>
-  steps
-    .flatMap((step) => step.fingerprints)
-    .reduce((sum, entry) => sum + (entry.statement === statement ? entry.count : 0), 0);
 /**
  * Main's reviewed catalog adoption (#2249) proves an asked capability against its release lineage: one read of the
  * published releases joined to the asked catalog entries (`readDecisionCatalog` and the released field and search
- * paths). The original fences predate that read, so it is counted apart, like the role queries, and logged.
+ * paths). The original fences predate that read, so it is counted apart and logged.
  */
 const releaseLineageRead = 'from core.access_catalog_snapshots left join core.access_catalog_entries';
 const countReleaseLineageReads = (steps: readonly StepReport[]) =>
@@ -999,21 +989,15 @@ const countReleaseLineageReads = (steps: readonly StepReport[]) =>
     .reduce((sum, entry) => sum + (entry.statement.includes(releaseLineageRead) ? entry.count : 0), 0);
 const assertOriginalStatementBudget = Effect.fn('test.assertOriginalStatementBudget')(
   function* assertOriginalStatementBudget(label: string, steps: readonly StepReport[], originalBudget: number) {
-    const roleQueries = countFingerprint(steps, connectedRoleFingerprint);
-    const splitScopeInstallations = countFingerprint(steps, splitScopeInstallationFingerprint);
     const releaseLineageReads = countReleaseLineageReads(steps);
     const statements = steps.reduce((sum, step) => sum + step.statements, 0);
     yield* Effect.logInfo('Stage-shape scope cost', {
       label,
       originalBudget,
       releaseLineageReads,
-      roleQueries,
-      splitScopeInstallations,
       statements,
     });
-    expect({ label, roleQueries }).toEqual({ label, roleQueries: splitScopeInstallations });
-    expect(statements - roleQueries - releaseLineageReads).toBeLessThanOrEqual(originalBudget);
-    return roleQueries;
+    expect(statements - releaseLineageReads).toBeLessThanOrEqual(originalBudget);
   },
 );
 
@@ -1350,8 +1334,7 @@ const measureApprovalPath = Effect.fn('test.measureApprovalPath')(function* meas
     })),
   });
   // The counts are written first, so a run that breaks a bound still leaves its numbers.
-  // Count the actual role queries, not transactions: one transaction may install scope more than once.
-  // After removing only those queries, every route must still meet its original cost fence.
+  // A scope installation checks the connected role in its own statement, so every route meets its original cost fence.
   expect([totalOf(queue, 'transactions'), totalOf(decide, 'transactions'), totalOf(approve, 'transactions')]).toEqual([
     35, 40, 85,
   ]);

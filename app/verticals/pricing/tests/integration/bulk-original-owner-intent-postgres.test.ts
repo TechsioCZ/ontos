@@ -117,6 +117,7 @@ import { ActiveApplicationCompositionSource } from '@app/core-runtime/testing/ap
 import {
   EXTERNAL_GATEWAY_ASSERTION_VERSION,
   GATEWAY_ASSERTION_TTL_SECONDS,
+  REPEATABLE_READ_SECONDS,
   GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS,
   GatewayContextProtectedHeaderSchema,
   GatewayDelegatedContextRequestSchema,
@@ -1135,6 +1136,8 @@ const makeBulkTestSigningAuthority = Effect.fn('BulkOriginalIntent.makeTestSigni
       readonly compositionRevision: string;
       // Omit for every positive invocation. Supply a genuine past instant ONLY for the expired-credential control.
       readonly issuedAt?: DateTime.Utc;
+      /** The caller asked for a read assertion it may present again, as Shell issues one. */
+      readonly repeatableRead?: true;
     }) {
       const issuedAt = input.issuedAt ?? DateTime.makeUnsafe(yield* clock.currentTimeMillis);
       const now = Math.floor(DateTime.toEpochMillis(issuedAt) / 1000);
@@ -1145,7 +1148,7 @@ const makeBulkTestSigningAuthority = Effect.fn('BulkOriginalIntent.makeTestSigni
           typ: 'JWT',
         }),
       ).toString('base64url');
-      const claims = yield* decodeSupportedGatewayContextClaims({
+      const oneUse = {
         aud: input.audience,
         compositionRevision: input.compositionRevision,
         exp: now + GATEWAY_ASSERTION_TTL_SECONDS,
@@ -1156,7 +1159,10 @@ const makeBulkTestSigningAuthority = Effect.fn('BulkOriginalIntent.makeTestSigni
         sub: input.actor.principalId,
         targetBuildMarker: input.buildMarker,
         ver: EXTERNAL_GATEWAY_ASSERTION_VERSION,
-      });
+      };
+      const claims = yield* decodeSupportedGatewayContextClaims(
+        input.repeatableRead === true ? { ...oneUse, repeatableReadUntil: now + REPEATABLE_READ_SECONDS } : oneUse,
+      );
       const encoded = Buffer.from(
         yield* Schema.encodeEffect(Schema.fromJsonString(SupportedGatewayContextClaimsSchema))(claims),
       ).toString('base64url');
@@ -1332,12 +1338,15 @@ const makeRegisteredBulkHttp = Effect.fn('BulkOriginalIntent.makeRegisteredHttp'
       ) {
         return HttpServerResponse.text('Delegated gateway context refused by the fixture Shell', { status: 403 });
       }
-      const credential = yield* input.signing.issue({
+      const asked = {
         actor: input.catalog.actor,
-        audience: 'catalog',
+        audience: 'catalog' as const,
         buildMarker: input.catalog.buildMarker,
         compositionRevision: payload.compositionRevision,
-      });
+      };
+      const credential = yield* input.signing.issue(
+        payload.repeatableRead === true ? { ...asked, repeatableRead: true } : asked,
+      );
       return yield* HttpServerResponse.json({
         apiBaseUrl: catalogPath,
         compositionRevision: payload.compositionRevision,

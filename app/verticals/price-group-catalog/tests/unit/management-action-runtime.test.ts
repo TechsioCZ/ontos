@@ -328,6 +328,15 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
         if (Predicate.isString(installedLegalEntity)) {
           installedLegalEntityId = installedLegalEntity;
         }
+        // The governed opener's scope statement answers the scope it installed and the trusted operation time.
+        return Effect.succeed([
+          {
+            legal_entity_id: installedLegalEntityId,
+            operation_at: new Date('2026-11-30T00:00:00.000Z'),
+            role: 'ontos_runtime',
+            tenant_id: installedTenantId,
+          },
+        ]);
       }
       if (sql === 'commit' && options.commitIndeterminate === true) {
         return Effect.fail(new SqlError({ reason: new ConnectionError({ cause: { code: '08007' } }) }));
@@ -356,17 +365,6 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
             },
           ]),
         );
-      }
-      if (sql.includes('current_setting')) {
-        // The governed opener's scope read-back also carries the trusted operation time.
-        return Effect.succeed([
-          {
-            legal_entity_id: installedLegalEntityId,
-            operation_at: new Date('2026-11-30T00:00:00.000Z'),
-            role: 'ontos_runtime',
-            tenant_id: installedTenantId,
-          },
-        ]);
       }
       // The shared access fence every Action transaction pins its authority to: one resolved access
       // scope for this tenant/company, locked through the routine and reported Ready, as the production

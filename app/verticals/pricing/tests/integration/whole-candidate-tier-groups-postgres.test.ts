@@ -127,6 +127,7 @@ import { executeQuantityBasisCompatibilityWithAuthorization } from '@app/catalog
 import {
   EXTERNAL_GATEWAY_ASSERTION_VERSION,
   GATEWAY_ASSERTION_TTL_SECONDS,
+  REPEATABLE_READ_SECONDS,
   GatewayDelegatedContextRequestSchema,
   SupportedGatewayContextClaimsSchema,
   decodeSupportedGatewayContextClaims,
@@ -917,6 +918,8 @@ interface CatalogSigningInput {
   readonly issuer: string;
   readonly kid: string;
   readonly privateKey: Parameters<typeof globalThis.crypto.subtle.sign>[1];
+  /** The caller asked for a read assertion it may present again, as Shell issues one. */
+  readonly repeatableRead?: true;
 }
 const issueCatalogAuthorization = (input: CatalogSigningInput) =>
   Effect.gen(function* issueCatalogAuthorizationProgram() {
@@ -930,7 +933,7 @@ const issueCatalogAuthorization = (input: CatalogSigningInput) =>
     const header = Buffer.from(
       yield* Schema.encodeEffect(Schema.fromJsonString(headerSchema))({ alg: 'EdDSA', kid: input.kid, typ: 'JWT' }),
     ).toString('base64url');
-    const claims = yield* decodeSupportedGatewayContextClaims({
+    const oneUse = {
       aud: 'catalog',
       compositionRevision: input.compositionRevision,
       exp: now + GATEWAY_ASSERTION_TTL_SECONDS,
@@ -941,7 +944,10 @@ const issueCatalogAuthorization = (input: CatalogSigningInput) =>
       sub: actor.principalId,
       targetBuildMarker: input.buildMarker,
       ver: EXTERNAL_GATEWAY_ASSERTION_VERSION,
-    });
+    };
+    const claims = yield* decodeSupportedGatewayContextClaims(
+      input.repeatableRead === true ? { ...oneUse, repeatableReadUntil: now + REPEATABLE_READ_SECONDS } : oneUse,
+    );
     const payload = Buffer.from(
       yield* Schema.encodeEffect(Schema.fromJsonString(SupportedGatewayContextClaimsSchema))(claims),
     ).toString('base64url');
@@ -2026,8 +2032,9 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
         fixture.revokeResourceAccess(resource, fixture.manager.principalId).pipe(Effect.orDie),
       );
     }
-    const authorization = (issuedAt: DateTime.Utc) =>
+    const authorization = (issuedAt: DateTime.Utc, use: Pick<CatalogSigningInput, 'repeatableRead'> = {}) =>
       issueCatalogAuthorization({
+        ...use,
         actor: { ...fixture.manager, legalEntityId: fixture.legalEntityId },
         buildMarker: produced.buildMarker,
         compositionRevision: composition.composition.revision,
@@ -2307,14 +2314,15 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
       resultingUnitPrice: { amount: '75.000000000', currencyCode: 'CZK' },
     });
     const issuerCrypto1225 = yield* SecureRandom.SecureRandom;
-    const catalogAssertion1225 = Effect.gen(function* issueActualCatalogAssertion1225() {
-      return { ...endpoint, credential: Redacted.make(yield* authorization(yield* DateTime.now)) };
-    }).pipe(
-      Effect.orDie,
-      Effect.provideService(Clock.Clock, nativeClock),
-      Effect.provideService(SecureRandom.SecureRandom, issuerCrypto1225),
-    );
-    const issuer1225: OwnerGatewayConnectionAcquire = () => catalogAssertion1225;
+    const catalogAssertion1225 = (use?: Pick<CatalogSigningInput, 'repeatableRead'>) =>
+      Effect.gen(function* issueActualCatalogAssertion1225() {
+        return { ...endpoint, credential: Redacted.make(yield* authorization(yield* DateTime.now, use)) };
+      }).pipe(
+        Effect.orDie,
+        Effect.provideService(Clock.Clock, nativeClock),
+        Effect.provideService(SecureRandom.SecureRandom, issuerCrypto1225),
+      );
+    const issuer1225: OwnerGatewayConnectionAcquire = () => catalogAssertion1225();
     // Stands in for the Shell the joined read reaches through Pricing's own module credential: the
     // delegated issuance route admits only a Catalog Assertion request for this release, and the
     // Shell-relative owner path it answers forwards to the actual Catalog receiver.
@@ -2364,7 +2372,7 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
         ) {
           return HttpServerResponse.text('Delegated gateway context refused by the fixture Shell', { status: 403 });
         }
-        const issued = yield* catalogAssertion1225;
+        const issued = yield* catalogAssertion1225(payload.repeatableRead === true ? { repeatableRead: true } : {});
         return yield* HttpServerResponse.json({
           apiBaseUrl: catalogPath1225,
           compositionRevision: payload.compositionRevision,

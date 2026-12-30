@@ -145,19 +145,9 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
       installScope(values);
       return [{ legal_entity_id: installed.legalEntityId, role: 'ontos_runtime', tenant_id: installed.tenantId }];
     }
-    if (text.includes('application_composition_authority')) {
-      return [{ phase: 'active', revision: snapshot.composition.revision, subscriptionsJson: [], unexpired: true }];
-    }
-    if (text.includes("current_setting('transaction_isolation')")) {
-      // The governed opener's fence statement also reports the connected role.
-      return [{ isolation, role: 'ontos_runtime' }];
-    }
-    if (text.startsWith("select set_config('ontos.tenant_id', $1, true)")) {
+    // The governed opener's one also takes the trusted operation time.
+    if (text === `${installAndReadScopeSql}, statement_timestamp() as operation_at`) {
       installScope(values);
-      return [];
-    }
-    if (text.includes("current_setting('ontos.tenant_id', true)")) {
-      // The governed opener's scope read-back also carries the trusted operation time.
       return [
         {
           legal_entity_id: installed.legalEntityId,
@@ -166,6 +156,13 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
           tenant_id: installed.tenantId,
         },
       ];
+    }
+    if (text.includes('application_composition_authority')) {
+      return [{ phase: 'active', revision: snapshot.composition.revision, subscriptionsJson: [], unexpired: true }];
+    }
+    if (text.includes("current_setting('transaction_isolation')")) {
+      // The governed opener's fence statement also reports the connected role.
+      return [{ isolation, role: 'ontos_runtime' }];
     }
     if (text.includes('transaction_timestamp')) {
       return [{ operation_at: DateTime.toDateUtc(DateTime.makeUnsafe(Date.parse('2027-01-02T00:00:00.000Z'))) }];
