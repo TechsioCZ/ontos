@@ -13,7 +13,11 @@ import { expect, it } from 'effect-rstest';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import { symmyImportJobs, symmyIntegrationRelations, symmyJobEffects, symmyJobRoutes } from '../../src/db/schema.ts';
 import type { SymmyJobCursor } from '../../shared/apis/symmy-job-status.ts';
-import { SYMMY_REQUEST_PAGE_PARTS, symmyRequestPhase } from '../../src/persistence/symmy-job-execution-store.ts';
+import {
+  SYMMY_REQUEST_PAGE_PARTS,
+  symmyJobExecutionStore,
+  symmyRequestPhase,
+} from '../../src/persistence/symmy-job-execution-store.ts';
 import { SymmyJobCursorRefused } from '../../src/persistence/symmy-job-cursor-refused.ts';
 import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 
@@ -109,7 +113,14 @@ const makeFixture = Effect.fn('RequestPartsFixture.make')(function* makeFixture(
       caller,
     );
   };
-  return { admin, admit, other, run, tenantId };
+  const staffFacts = (jobId: string) =>
+    runtime.transaction((transaction) =>
+      installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
+        Effect.flatMap((executor) => symmyJobExecutionStore(executor).readStaffFacts(jobId)),
+        Effect.map(Option.getOrThrow),
+      ),
+    );
+  return { admin, admit, other, run, staffFacts, tenantId };
 });
 
 const outcomeSql = (status: string) =>
@@ -224,7 +235,7 @@ it.layer(NodeServices.layer)((suite) => {
 
   suite.effect('finds the status of a request above one page as its parts projected one by one have it', () =>
     Effect.gen(function* verifyStatus() {
-      const { admin, admit, run, tenantId } = yield* makeFixture([planItem('customer-0', 2)]);
+      const { admin, admit, run, staffFacts, tenantId } = yield* makeFixture([planItem('customer-0', 2)]);
       const count = SYMMY_REQUEST_PAGE_PARTS + 1;
       const parts = yield* Effect.forEach(
         Array.from({ length: count }).keys(),
@@ -303,6 +314,15 @@ it.layer(NodeServices.layer)((suite) => {
           expected,
         ).toBe(expected);
         expect((yield* poll(handle)).phase, expected).toBe(expected);
+        // Staff see the phase the partner polls, and the version grows with the versions of the effects.
+        const [versions] = yield* admin
+          .select({ sum: sql<number>`sum(version)::integer` })
+          .from(symmyJobEffects)
+          .where(ofLast);
+        expect(yield* staffFacts(last), expected).toMatchObject({
+          status: (yield* poll(last)).phase,
+          version: (versions?.sum ?? 0) + 1,
+        });
       }
     }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
   );

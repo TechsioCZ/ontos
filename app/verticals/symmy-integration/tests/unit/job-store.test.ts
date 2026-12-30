@@ -210,6 +210,8 @@ interface DatabaseState {
   readonly enrolled?: boolean;
   /** False when no job was admitted yet. */
   readonly job?: boolean;
+  /** What the poll projects of a job that holds a plan. */
+  readonly jobFacts?: object;
   readonly saved?: ReturnType<typeof savedAdmission>;
 }
 const useStore = <A, E>(
@@ -255,7 +257,11 @@ const makeStore = (state: DatabaseState = {}) => {
         },
       ],
       // The select order of the poll: job id, phase, then whether the job holds a plan.
-      'job-read': () => (state.job === false ? [] : [{ jobId, phase: 'admitted', ready: false }]),
+      // And last what its status is projected from.
+      'job-read': () =>
+        state.job === false
+          ? []
+          : [{ jobId, phase: 'admitted', ready: state.jobFacts !== undefined, statusFacts: state.jobFacts ?? null }],
       original: () => [{ actionInvocationId: id(3000), status: 'succeeded' }],
       pin: () => pinnedRows(params),
       retention: () => [retentionRow],
@@ -451,6 +457,43 @@ describe('database work of the Symmy job store', () => {
       expect(database.kinds()).toEqual(['job-read']);
       const selected = database.statements.at(-1)?.sql.split(' from ')[0];
       expect(selected).toContain('"execution_plan" is not null');
+    }),
+  );
+
+  it.effect('projects a job that holds a plan from the one statement that finds it', () =>
+    Effect.gen(function* pollPlannedJob() {
+      const [item] = encodedTemplate.items;
+      const itemId = id(1000);
+      const { source } = item ?? {};
+      const ref = {
+        effectId: id(2000),
+        mappingVersion: 'mapping-1',
+        occurrence: {
+          occurrenceId: 'row-0',
+          record: { ...source, route: { integrationRouteId: routeId, tenantId } },
+        },
+        operation: stockOperation,
+        routeRevision: 'route-1',
+      };
+      const items = [{ effects: [{ effectKey: 'stock', itemId, ref }], itemId, itemKey: 'stock' }];
+      const database = makeStore({
+        jobFacts: {
+          effects: items.flatMap(({ effects }) =>
+            effects.map((effect) => ({ effect, outcome: null, state: 'planned', version: 1 })),
+          ),
+          jobId,
+          legalEntityId: null,
+          mappingVersion: 'mapping-1',
+          originalPrincipalId: principalId,
+          plan: { items },
+          routeId,
+          routeRevision: 'route-1',
+        },
+      });
+      const projection = Option.getOrThrow(yield* database.run((store) => store.poll(jobId)));
+      expect(projection).toMatchObject({ jobId, phase: 'admitted' });
+      expect(projection.items.flatMap(({ effects }) => effects.map(({ status }) => status))).toEqual(['waiting']);
+      expect(database.kinds()).toEqual(['job-read']);
     }),
   );
 });

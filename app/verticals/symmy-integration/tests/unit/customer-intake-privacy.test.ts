@@ -3,7 +3,8 @@ import { NodeCrypto } from '@effect/platform-node';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { AdmitSourceProcessingSubjectsPayloadSchema } from '@app/privacy/api/admit-source-processing-subjects-action';
 import { OrganizationBusinessSourceStatement } from '@app/party-registry/apis/organization-record-facts';
-import { Effect, Schema, Struct } from 'effect';
+import { Effect, Redacted, Schema, Struct } from 'effect';
+import { FetchHttpClient } from 'effect/http';
 import { assert, expect, it } from 'effect-rstest';
 
 import { SymmyPinnedJobPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
@@ -14,7 +15,9 @@ import {
   projectSymmyCustomerIntakeRequests,
   settleSymmyCustomerIntake,
   customerIntakePreparationMatches,
+  recheckSymmyCustomerIntake,
   requireSymmyCustomerIntakePrivacy,
+  symmyCustomerIntakeRechecks,
 } from '../../src/services/symmy-customer-intake-privacy.ts';
 import type { SymmyCustomerIntakePrivacyCalls } from '../../src/services/symmy-customer-intake-privacy.ts';
 
@@ -740,6 +743,63 @@ it.effect('admits a customer a request names twice once, with the contacts of bo
   }),
 );
 
+it.effect('knows every recheck of the job transaction before it opens, each child under its own commitment', () =>
+  Effect.gen(function* rechecksBeforeTransaction() {
+    const intake = yield* projectSymmyCustomerIntake(scope, yield* customerWithContact('customer:one'));
+    const commitment = computeCanonicalValueHash(sourceRecord('contact:one'));
+    const rechecks = yield* symmyCustomerIntakeRechecks(intake, [commitment], attempt);
+    const [customer, contact] = intake.requests;
+    expect(intake.requests).toHaveLength(2);
+    expect(rechecks).toEqual([customer, { ...contact, preparation: { bindingCommitment: commitment, ...attempt } }]);
+    for (const commitments of [[], [commitment, commitment]]) {
+      expect(yield* symmyCustomerIntakeRechecks(intake, commitments, attempt).pipe(Effect.flip)).toMatchObject({
+        code: 'route_denied',
+        refusal: 'intake_plan_not_classifiable',
+      });
+    }
+  }),
+);
+
+it.effect('refuses the job when a use allowed before the transaction is withdrawn at the recheck', () =>
+  Effect.gen(function* withdrawnBeforeRecheck() {
+    const intake = yield* projectSymmyCustomerIntake(scope, yield* customerWithContact('customer:one'));
+    const requests = yield* symmyCustomerIntakeRechecks(
+      intake,
+      [computeCanonicalValueHash(sourceRecord('contact:one'))],
+      attempt,
+    );
+    const checks = requests.map((request, index) => ({
+      gateway: {
+        apiBaseUrl: 'https://privacy.example.test/privacy-api',
+        authorization: Redacted.make(`sealed-before-the-transaction-${index}`),
+        compositionRevision: 'a'.repeat(64),
+        requestCorrelation: `recheck-${index}`,
+      },
+      request,
+    }));
+    const recheck = (reason: 'AUTHORITY_NOT_CURRENT' | 'PROCESSING_NOT_ALLOWED') => {
+      let asked = 0;
+      const privacyNow: typeof globalThis.fetch = () => {
+        asked += 1;
+        return Promise.resolve(Response.json({ evaluatedAt: observedAt, outcome: 'DENIED', reason }));
+      };
+      return recheckSymmyCustomerIntake(checks).pipe(
+        Effect.flip,
+        Effect.provideService(FetchHttpClient.Fetch, privacyNow),
+        Effect.tap(() => Effect.sync(() => expect(asked).toBeGreaterThan(0))),
+      );
+    };
+    expect(yield* recheck('PROCESSING_NOT_ALLOWED')).toMatchObject({
+      code: 'route_denied',
+      refusal: 'privacy_use_refused',
+    });
+    expect(yield* recheck('AUTHORITY_NOT_CURRENT')).toMatchObject({
+      code: 'unavailable',
+      refusal: 'privacy_authority_not_current',
+    });
+  }),
+);
+
 it.effect('refuses an answer that leaves out a customer or a commitment', () =>
   Effect.gen(function* incompleteAnswer() {
     const intake = yield* projectSymmyCustomerIntake(scope, yield* unitOf(2, 1));
@@ -772,6 +832,7 @@ it.layer(NodeCrypto.layer)((suite) => {
       const actionInvocationId = '10000000-0000-4000-8000-000000000090';
       const prepared = {
         actionInvocationId,
+        authorizedChecks: [],
         bindingCommitments: [],
         intakeHash: computeCanonicalValueHash(intake),
         preparationId: attempt.preparationId,

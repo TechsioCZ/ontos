@@ -73,7 +73,7 @@ const PINNED_USES = [
   'verticals/privacy/src/services/organization-business-applicability.service.ts privacyEvidenceCall.organizationSourceOwnerFacts 1',
   'verticals/privacy/src/services/organization-ico-applicability.service.ts privacyEvidenceCall.organizationIcoOwnerFacts 3',
   'verticals/privacy/src/services/organization-profile-ico-applicability.service.ts privacyEvidenceCall.organizationProfileIcoOwnerFacts 3',
-  'verticals/symmy-integration/src/services/symmy-customer-intake-privacy.ts symmyIntegrationEvidenceCall.customerIntakePrivacy 2',
+  'verticals/symmy-integration/src/services/symmy-customer-intake-privacy.ts symmyIntegrationEvidenceCall.customerIntakePrivacy 1',
   'verticals/symmy-integration/src/services/symmy-job-retention.service.ts symmyIntegrationEvidenceCall.retentionPrivacyCurrent 2',
 ];
 

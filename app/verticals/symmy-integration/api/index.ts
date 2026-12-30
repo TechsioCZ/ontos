@@ -217,12 +217,17 @@ const prepareCustomerIntake = Effect.fn('SymmyCustomerIntake.prepareInvocation')
   }
   const crypto = yield* SecureRandom.SecureRandom;
   const preparationId = yield* crypto.uuidV4();
-  const { bindingCommitments, intake } = yield* prepareSymmyCustomerIntakePrivacy(source.scope, plan.value, {
-    invocationId: source.actionInvocationId,
-    preparationId,
-  });
+  const { authorizedChecks, bindingCommitments, intake } = yield* prepareSymmyCustomerIntakePrivacy(
+    source.scope,
+    plan.value,
+    {
+      invocationId: source.actionInvocationId,
+      preparationId,
+    },
+  );
   return {
     actionInvocationId: source.actionInvocationId,
+    authorizedChecks,
     bindingCommitments,
     intakeHash: computeCanonicalValueHash(intake),
     preparationId,

@@ -655,9 +655,20 @@ export const projectSymmyCustomerIntakeRequests = (scope: OperationalScope, plan
  * Admits each customer under the route's standing authorization and checks every exact use before C14 writes any new
  * personal input. Native owners still recheck at dispatch.
  */
+/** One use the job transaction rechecks, with the gateway context Shell sealed to exactly that request. */
+export interface SymmyAuthorizedIntakeCheck {
+  readonly gateway: {
+    readonly apiBaseUrl: string;
+    readonly authorization: Redacted.Redacted;
+    readonly compositionRevision: string;
+    readonly requestCorrelation: string;
+  };
+  readonly request: SourceProcessingEligibilityRequest;
+}
 /** A preparation belongs to this exact Core invocation; it never supplies a reusable Privacy allowance. */
 export interface SymmyCustomerIntakePreparation {
   readonly actionInvocationId: string;
+  readonly authorizedChecks: readonly SymmyAuthorizedIntakeCheck[];
   readonly bindingCommitments: readonly string[];
   readonly intakeHash: string;
   readonly preparationId: string;
@@ -687,82 +698,159 @@ export class SymmyPreparedCustomerIntake extends Context.Service<
       readonly intake: Effect.Success<ReturnType<typeof projectSymmyCustomerIntake>>;
       readonly scope: OperationalScope;
     }) => Effect.Effect<
-      Pick<SymmyCustomerIntakePreparation, 'bindingCommitments' | 'preparationId'>,
+      Pick<SymmyCustomerIntakePreparation, 'authorizedChecks' | 'bindingCommitments' | 'preparationId'>,
       SymmyJobStoreError
     >;
   }
 >()('@app/symmy-integration/services/symmy-customer-intake-privacy/SymmyPreparedCustomerIntake') {}
 
-const customerIntakePrivacyCalls = Effect.fn('SymmyCustomerIntakePrivacy.calls')(function* calls(
+const requireIntakeReadScope = Effect.fn('SymmyCustomerIntakePrivacy.requireReadScope')(function* requireReadScope(
   scope: OperationalScope,
-): Effect.fn.Return<SymmyCustomerIntakePrivacyCalls, SymmyJobStoreError, SecureRandom.SecureRandom> {
+) {
   if (scope.authMethod !== 'api_key' || scope.legalEntityId === undefined) {
     return yield* unavailable();
   }
-  yield* requireModuleOperation(customerIntakePrivacyRequirement).pipe(Effect.mapError(unavailable));
-  const crypto = yield* SecureRandom.SecureRandom;
-  return {
-    admit: (payload, idempotencyKey) => admitSubjects(scope, payload, idempotencyKey, crypto),
-    check: Effect.fn('SymmyCustomerIntakePrivacy.check')(function* check(request) {
-      const requestCorrelation = yield* crypto.uuidV4();
-      // Declared in-transaction evidence call (demo divergence, DEPLOYMENT.md); see ../declared-evidence-calls.ts.
-      const gateway = yield* acquireDelegatedGatewayContext(
-        {
-          audience: 'privacy',
-          callingAppId: 'symmy-integration',
-          legalEntityScope: 'subject',
-          requestCorrelation,
-          subject: {
-            _tag: 'NativeRouteRead',
-            operationRequirementKey: customerIntakePrivacyRequirement,
-            requestHash: computeCanonicalValueHash(request),
-            scope,
-          },
-        },
-        crypto,
-      ).pipe(symmyIntegrationEvidenceCall.customerIntakePrivacy, Effect.mapError(unavailable));
-      const outcome = yield* executeSourceProcessingEligibilityWithAuthorization(
-        request,
-        gateway.authorization,
-        requestCorrelation,
-        { baseUrl: gateway.apiBaseUrl, compositionRevision: gateway.compositionRevision },
-      ).pipe(symmyIntegrationEvidenceCall.customerIntakePrivacy, Effect.mapError(unavailable));
-      if (outcome.outcome === 'DENIED') {
-        yield* Effect.logWarning({
-          boundary: 'symmy-customer-intake',
-          reason: outcome.reason,
-          refusal: 'privacy_source_use',
-        });
-        return yield* outcome.reason === 'AUTHORITY_NOT_CURRENT'
-          ? new SymmyJobStoreError({ code: 'unavailable', refusal: 'privacy_authority_not_current' })
-          : denied('privacy_use_refused');
-      }
-      return yield* Effect.void;
-    }),
-  };
+  return yield* requireModuleOperation(customerIntakePrivacyRequirement).pipe(Effect.mapError(unavailable));
 });
 
-/** Runs only in Core's post-permission, pre-transaction permit phase: nested Privacy Actions must not wait on the
- * Symmy write's tenant lock. The preparations do not bind a child. */
+/** Seals one gateway context to one exact request. Shell reads the current route for it, so no transaction waits here. */
+const authorizeIntakeCheck = Effect.fn('SymmyCustomerIntakePrivacy.authorizeCheck')(function* authorizeCheck(
+  scope: OperationalScope,
+  crypto: SecureRandom.SecureRandom['Service'],
+  request: SourceProcessingEligibilityRequest,
+) {
+  const requestCorrelation = yield* crypto.uuidV4();
+  const { apiBaseUrl, authorization, compositionRevision } = yield* acquireDelegatedGatewayContext(
+    {
+      audience: 'privacy',
+      callingAppId: 'symmy-integration',
+      legalEntityScope: 'subject',
+      requestCorrelation,
+      subject: {
+        _tag: 'NativeRouteRead',
+        operationRequirementKey: customerIntakePrivacyRequirement,
+        requestHash: computeCanonicalValueHash(request),
+        scope,
+      },
+    },
+    crypto,
+  ).pipe(Effect.mapError(unavailable));
+  const check: SymmyAuthorizedIntakeCheck = {
+    gateway: { apiBaseUrl, authorization: Redacted.make(authorization), compositionRevision, requestCorrelation },
+    request,
+  };
+  return check;
+});
+
+/** Asks Privacy for its current decision on one use. */
+const readIntakeCheck = Effect.fn('SymmyCustomerIntakePrivacy.readCheck')(function* readCheck({
+  gateway,
+  request,
+}: SymmyAuthorizedIntakeCheck) {
+  const { apiBaseUrl, authorization, compositionRevision, requestCorrelation } = gateway;
+  // Declared in-transaction evidence call (demo divergence, DEPLOYMENT.md); see ../declared-evidence-calls.ts.
+  const outcome = yield* executeSourceProcessingEligibilityWithAuthorization(
+    request,
+    Redacted.value(authorization),
+    requestCorrelation,
+    { baseUrl: apiBaseUrl, compositionRevision },
+  ).pipe(symmyIntegrationEvidenceCall.customerIntakePrivacy, Effect.mapError(unavailable));
+  if (outcome.outcome === 'DENIED') {
+    yield* Effect.logWarning({
+      boundary: 'symmy-customer-intake',
+      reason: outcome.reason,
+      refusal: 'privacy_source_use',
+    });
+    return yield* outcome.reason === 'AUTHORITY_NOT_CURRENT'
+      ? new SymmyJobStoreError({ code: 'unavailable', refusal: 'privacy_authority_not_current' })
+      : denied('privacy_use_refused');
+  }
+  return yield* Effect.void;
+});
+
+/**
+ * The uses the job transaction rechecks. Privacy returned the commitments in requested CHILD order; the use of a child
+ * names the commitment of its precise source, and every commitment is named by a use of the plan.
+ */
+export const symmyCustomerIntakeRechecks = Effect.fn('SymmyCustomerIntakePrivacy.rechecks')(function* rechecks(
+  intake: Effect.Success<ReturnType<typeof projectSymmyCustomerIntake>>,
+  bindingCommitments: readonly string[],
+  preparation: Preparation,
+) {
+  const admitMemberships = yield* membershipAdmitted;
+  const childSources = intake.admissions.flatMap(childSourcesOf);
+  const bySource = new Map(
+    childSources.map((source, index) => [computeCanonicalValueHash(source), bindingCommitments[index]]),
+  );
+  if (bySource.size !== childSources.length || childSources.length !== bindingCommitments.length) {
+    return yield* denied('intake_plan_not_classifiable');
+  }
+  const named = new Set<string>();
+  const requests = yield* Effect.forEach(
+    intake.requests,
+    Effect.fnUntraced(function* recheck(request) {
+      if (
+        !isPersonalUse(request) ||
+        (request.describedSubjectSource === undefined &&
+          (request.source?.recordType !== 'CUSTOMER_GROUP_MEMBERSHIP' || !admitMemberships))
+      ) {
+        return request;
+      }
+      if (request.source === null) {
+        return yield* denied('intake_plan_not_classifiable');
+      }
+      const { occurrenceId: _occurrenceId, ...source } = request.source;
+      const bindingCommitment = bySource.get(computeCanonicalValueHash(source));
+      if (bindingCommitment === undefined) {
+        return yield* denied('intake_plan_not_classifiable');
+      }
+      named.add(bindingCommitment);
+      return { ...request, preparation: { bindingCommitment, ...preparation } };
+    }),
+    { concurrency: 1 },
+  );
+  return named.size === childSources.length ? requests : yield* denied('intake_plan_not_classifiable');
+});
+
+/**
+ * Runs only in Core's post-permission, pre-transaction permit phase: nested Privacy Actions must not wait on the
+ * Symmy write's tenant lock. The preparations do not bind a child. The contexts of the recheck are acquired here too:
+ * the write transaction holds the tenant lock every other write of the tenant waits for, so it only asks Privacy.
+ */
 export const prepareSymmyCustomerIntakePrivacy = Effect.fn('SymmyCustomerIntakePrivacy.prepare')(function* prepare(
   scope: OperationalScope,
   plan: SymmyPinnedJobPlan,
   preparation: Preparation,
 ) {
   const intake = yield* projectSymmyCustomerIntake(scope, plan);
-  if (intake.requests.length > 0) {
-    if (intake.admissions.length > 0) {
-      yield* requireModuleOperation(customerIntakeAdmissionRequirement).pipe(Effect.mapError(unavailable));
-    }
-    const bindingCommitments = yield* settleSymmyCustomerIntake(
-      intake,
-      yield* customerIntakePrivacyCalls(scope),
-      preparation,
-    );
-    return { bindingCommitments, intake };
+  if (intake.requests.length === 0) {
+    return { authorizedChecks: [], bindingCommitments: [], intake };
   }
-  return { bindingCommitments: [], intake };
+  if (intake.admissions.length > 0) {
+    yield* requireModuleOperation(customerIntakeAdmissionRequirement).pipe(Effect.mapError(unavailable));
+  }
+  yield* requireIntakeReadScope(scope);
+  const crypto = yield* SecureRandom.SecureRandom;
+  const authorize = (request: SourceProcessingEligibilityRequest) => authorizeIntakeCheck(scope, crypto, request);
+  const bindingCommitments = yield* settleSymmyCustomerIntake(
+    intake,
+    {
+      admit: (payload, idempotencyKey) => admitSubjects(scope, payload, idempotencyKey, crypto),
+      check: (request) => authorize(request).pipe(Effect.flatMap(readIntakeCheck)),
+    },
+    preparation,
+  );
+  const authorizedChecks = yield* Effect.forEach(
+    yield* symmyCustomerIntakeRechecks(intake, bindingCommitments, preparation),
+    authorize,
+    { concurrency: PRIVACY_CHECK_CONCURRENCY },
+  );
+  return { authorizedChecks, bindingCommitments, intake };
 });
+
+/** Asks Privacy again for every use; the first use it no longer allows refuses the whole intake. */
+export const recheckSymmyCustomerIntake = (checks: readonly SymmyAuthorizedIntakeCheck[]) =>
+  Effect.forEach(checks, readIntakeCheck, { concurrency: PRIVACY_CHECK_CONCURRENCY, discard: true });
 
 /** Rechecks Current Privacy inside Symmy's normal serialized write, but performs no nested write there. */
 export const requireSymmyCustomerIntakePrivacy = Effect.fn('SymmyCustomerIntakePrivacy.require')(
@@ -776,47 +864,8 @@ export const requireSymmyCustomerIntakePrivacy = Effect.fn('SymmyCustomerIntakeP
       return yield* unavailable();
     }
     const selected = yield* prepared.value.verify({ actionInvocationId, intake, scope });
-    const privacy = yield* customerIntakePrivacyCalls(scope);
-    const admitMemberships = yield* membershipAdmitted;
-    // Privacy returns commitments in requested CHILD order. Each final Read proves that its precise source,
-    // subject and active grant produce that commitment; no extra assertion on the same attempt is selected.
-    const childSources = intake.admissions.flatMap(childSourcesOf);
-    const bySource = new Map(
-      childSources.map((source, i) => [computeCanonicalValueHash(source), selected.bindingCommitments[i]]),
-    );
-    if (bySource.size !== childSources.length || childSources.length !== selected.bindingCommitments.length) {
-      return yield* denied('intake_plan_not_classifiable');
-    }
-    const confirmations = yield* Effect.forEach(
-      intake.requests,
-      Effect.fnUntraced(function* confirm(request) {
-        if (
-          !isPersonalUse(request) ||
-          (request.describedSubjectSource === undefined &&
-            (request.source?.recordType !== 'CUSTOMER_GROUP_MEMBERSHIP' || !admitMemberships))
-        ) {
-          yield* privacy.check(request);
-          return Option.none<string>();
-        }
-        if (request.source === null) {
-          return yield* denied('intake_plan_not_classifiable');
-        }
-        const { occurrenceId: _occurrenceId, ...source } = request.source;
-        const bindingCommitment = bySource.get(computeCanonicalValueHash(source));
-        if (bindingCommitment === undefined) {
-          return yield* denied('intake_plan_not_classifiable');
-        }
-        yield* privacy.check({
-          ...request,
-          preparation: { bindingCommitment, invocationId: actionInvocationId, preparationId: selected.preparationId },
-        });
-        return Option.some(bindingCommitment);
-      }),
-      { concurrency: PRIVACY_CHECK_CONCURRENCY },
-    );
-    if (new Set(EffectArray.getSomes(confirmations)).size !== childSources.length) {
-      return yield* denied('intake_plan_not_classifiable');
-    }
+    yield* requireIntakeReadScope(scope);
+    yield* recheckSymmyCustomerIntake(selected.authorizedChecks);
     return intake.admissions.some(hasChildren)
       ? Option.some({
           sourceBindingCommitments: selected.bindingCommitments,

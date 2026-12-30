@@ -2767,6 +2767,9 @@ export const symmyJobStoreFactory = (
         .select({
           ...receiptColumns,
           executionReady,
+          // A job that is one part of a cut request is projected with the other parts instead.
+          facts: sql<unknown>`case when ${symmyImportJobs.executionPlan} is not null
+            and ${symmyImportJobs.requestPart} is distinct from 0 then ${jobStatusFacts} end`,
           intentDigest: symmyImportJobs.intentDigest,
           refusal: symmyImportJobs.refusal,
           refusedItems: symmyImportJobs.refusedItems,
@@ -2788,15 +2791,7 @@ export const symmyJobStoreFactory = (
         if (cursor !== undefined) {
           return yield* new SymmyJobCursorRefused();
         }
-        const [stored] = job.executionReady
-          ? yield* transaction
-              .select({ facts: jobStatusFacts })
-              .from(symmyImportJobs)
-              .where(and(owned, eq(symmyImportJobs.jobId, job.jobId)))
-              .limit(1)
-              .pipe(Effect.mapError(unavailable))
-          : [];
-        return Option.some<SymmyJobPollResult>(yield* projectPart({ ...job, facts: stored?.facts }));
+        return Option.some<SymmyJobPollResult>(yield* projectPart(job));
       }
       const request: PolledRequest = {
         handle: yield* Schema.decodeUnknownEffect(SymmyJobIdSchema)(job.jobId).pipe(Effect.mapError(unavailable)),

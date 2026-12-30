@@ -108,8 +108,8 @@ const statementKinds = [
   ['insert', 'insert into "symmy_integration"."import_jobs"'],
   ['status', 'jsonb_path_exists(import_jobs.execution_plan'],
   ['progress', 'import_jobs.execution_plan is null or not exists'],
-  ['facts', 'jsonb_build_object('],
   ['poll', '"request_digest", "request_part", "request_parts"'],
+  ['facts', 'jsonb_build_object('],
   ['accepted', '"intent_digest", "refusal", "request_body_digest"'],
   ['request-key', 'from "symmy_integration"."import_jobs"'],
   ['route', 'from "symmy_integration"."job_routes"'],
@@ -229,16 +229,14 @@ const makeTable = ({ holder, jobs = [] }: TableState = {}) => {
           requestParts: row.request_parts,
         })),
       facts: () =>
-        sql.startsWith('select jsonb_build_object(')
-          ? selected().map((row) => ({ facts: factsOf(row) }))
-          : selected()
-              .toSorted((left, right) => (left.request_part ?? 0) - (right.request_part ?? 0))
-              .map((row) => ({
-                executionReady: row.states !== undefined,
-                facts: factsOf(row),
-                jobId: row.job_id,
-                ...refusalColumns(row),
-              })),
+        selected()
+          .toSorted((left, right) => (left.request_part ?? 0) - (right.request_part ?? 0))
+          .map((row) => ({
+            executionReady: row.states !== undefined,
+            facts: factsOf(row),
+            jobId: row.job_id,
+            ...refusalColumns(row),
+          })),
       insert: () => {
         const row = insertedRow(sql, params, id(100 + table.length));
         table.push(row);
@@ -247,6 +245,7 @@ const makeTable = ({ holder, jobs = [] }: TableState = {}) => {
       poll: () =>
         selected().map((row) => ({
           ...receipt(row),
+          facts: row.states === undefined || row.request_part === 0 ? null : factsOf(row),
           intentDigest: row.intent_digest,
           ...refusalColumns(row),
           requestDigest: row.request_digest,
@@ -619,7 +618,7 @@ describe('the status of a request cut into jobs', () => {
       expect(second.items.map(({ itemId }) => itemId)).toEqual(itemIdsOf(parts[1]));
       const alone = Option.getOrThrow(yield* jobs.run((store) => store.poll(whole.job_id)));
       expect(alone).toMatchObject({ jobId: whole.job_id, phase: 'completed_all' });
-      expect(jobs.count('progress')).toBe(0);
+      expect(jobs.kinds().filter((kind) => kind !== 'poll')).toEqual([]);
     }),
   );
 
