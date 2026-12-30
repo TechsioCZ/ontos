@@ -105,7 +105,7 @@ import {
   lockApplicationCompositionAuthority,
   lockApplicationCompositionReadScope,
 } from '../modules/application-composition-authority.ts';
-import { trustedTransactionTime } from '../operations/transaction-time.ts';
+import { trustedNowFrom, trustedTransactionTime } from '../operations/transaction-time.ts';
 import type { ModuleEntrypointGatewayService } from '../modules/module-entrypoint-gateway.ts';
 import { ModuleEntrypointGateway } from '../modules/module-entrypoint-gateway.ts';
 import type { OperationalScope, OperationalScopeResolverService } from '../operations/context.ts';
@@ -2461,7 +2461,12 @@ const readRuntimeFromDependencies = <
             withOptional(
               withOptional(
                 withOptional(
-                  { readKey: descriptor.readKey, scope, transaction: ownerTransaction },
+                  {
+                    readKey: descriptor.readKey,
+                    scope,
+                    transaction: ownerTransaction,
+                    trustedNow: trustedNowFrom(executor),
+                  },
                   'compositionRevision',
                   admittedCompositionRevision,
                 ),

@@ -7,6 +7,7 @@ import {
   commitActionThenReject,
   defineAction,
   defineTenantModuleEntrypoint,
+  requireTrustedNow,
 } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 
@@ -361,7 +362,7 @@ export const handleManageZeroFloorAuthorization = Effect.fn('ManageZeroFloorAuth
         legalEntityId: context.scope.legalEntityId,
         requestCorrelationId: context.scope.correlationId,
         tenantId: context.scope.tenantId,
-        trustedOperationAt: yield* DateTime.nowAsDate,
+        trustedOperationAt: DateTime.toDateUtc(yield* requireTrustedNow(context).pipe(Effect.orDie)),
       },
       context.services,
     ).pipe(

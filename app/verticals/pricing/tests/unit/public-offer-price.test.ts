@@ -8,7 +8,7 @@ import {
   ScheduledQuantityTierRevisionSchema,
 } from '@app/pricing-contracts/domain/quantity-tier';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { readPublicOfferPrice } from '../../src/api/public-offer-price.read.ts';
@@ -226,6 +226,7 @@ const admitted = (operationalScope: OperationalScope) =>
   readPublicOfferPrice(
     { items: [request('1')] },
     {
+      prepared: DateTime.makeUnsafe(at),
       readKey: 'commerce.pricing.api.public-offer-price',
       scope: operationalScope,
       services: sources(),
@@ -266,6 +267,7 @@ it.effect('prices a mixed page in order with the same evidence as independent of
     const answer = yield* readPublicOfferPrice(
       { items },
       {
+        prepared: DateTime.makeUnsafe(at),
         readKey: 'commerce.pricing.api.public-offer-price',
         scope: { ...systemScope, authMethod: 'session' },
         services,

@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.pricing
 // @ontos-action-slug compensate-currency-support-recovery
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, requireTrustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 
 import type { CurrencySupportRecoveryCompensationPersistence } from '../persistence/currency-support-persistence.ts';
@@ -94,7 +94,7 @@ export const handleCompensateCurrencySupportRecovery = Effect.fn('CompensateCurr
         actionInvocationId: context.actionInvocationId,
         actorPrincipalId: context.scope.principalId,
         tenantId: context.scope.tenantId,
-        trustedOperationAt: yield* DateTime.nowAsDate,
+        trustedOperationAt: DateTime.toDateUtc(yield* requireTrustedNow(context).pipe(Effect.orDie)),
       },
       context.services.compensateRecovery,
     );

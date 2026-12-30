@@ -143,6 +143,7 @@ describe('Compensate Currency Support recovery Action', () => {
             return Effect.succeed({ outcome: 'COMPENSATED' as const, result });
           },
         },
+        trustedNow: Effect.succeed(DateTime.fromDateUnsafe(trustedOperationAt)),
       });
 
       expect(actionResult).toEqual(result);
@@ -151,6 +152,7 @@ describe('Compensate Currency Support recovery Action', () => {
         actionInvocationId: compensationActionInvocationId,
         committedActionInvocationId,
         tenantId,
+        trustedOperationAt,
       });
       expect(audit).toEqual(payload);
       expect(access).toMatchObject({

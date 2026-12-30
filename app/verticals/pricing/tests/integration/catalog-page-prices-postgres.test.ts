@@ -1,5 +1,5 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { TrustedPrincipalContextSchema, trustedNowFrom } from '@app/core-runtime';
 import { getReadHandler, getReadServiceFactory } from '@app/core-runtime/testing/reads';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 import { CurrentSupportedCurrenciesSuccessSchema } from '@app/pricing-contracts/current-supported-currencies';
@@ -15,7 +15,7 @@ import { compareQuantityTierDecimalValues } from '@app/pricing-contracts/domain/
 import type { PriceRef } from '@app/pricing-contracts/resources/price';
 import { NodeCrypto } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { DateTime, Effect, Layer, Match, Schema } from 'effect';
+import { Clock, DateTime, Effect, Exit, Layer, Match, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -445,6 +445,7 @@ const readPage = (
           readKey: catalogPagePricesRead.descriptor.readKey,
           scope,
           services,
+          trustedNow: trustedNowFrom(database),
         }),
       ),
       Effect.map(({ result }) => result),
@@ -529,6 +530,79 @@ const nth = (prices: readonly CatalogPagePrice[], index: number) => {
   const price = prices[index];
   return price === undefined ? Effect.die(`Expected a variant at position ${index}`) : Effect.succeed(price);
 };
+
+it.live('prices a page while the application clock runs ahead, and still refuses an instant that has not come', () =>
+  Effect.scoped(
+    Effect.gen(function* applicationClockAhead() {
+      const crypto = yield* Layer.build(NodeCrypto.layer);
+      const withCrypto = <Value, Failure>(program: Effect.Effect<Value, Failure, SecureRandom.SecureRandom>) =>
+        program.pipe(Effect.provideContext(crypto));
+      const ids = yield* withCrypto(fixtureIds);
+      const { companyA, tenantId, variants } = ids;
+      const { runtime: runtimeClient } = yield* testDatabaseClients;
+      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
+      const supportPayload = yield* Schema.decodeEffect(SetSupportedCurrenciesV2PayloadSchema)({
+        expectedState: { state: 'ABSENT' },
+        intendedEffectivePeriod: { effectiveFrom: supportFrom, effectiveTo: null },
+        intent: 'ESTABLISH_CURRENT',
+        reason: 'Establish Currency Support for the clock comparison.',
+        schemaVersion: '2',
+        supportedCurrencies: ['CZK'],
+      });
+      const actionInvocationId = yield* withCrypto(nextId);
+      yield* withCrypto(
+        inScope(ids, runtime, companyA, (transaction, scope) =>
+          currencySupportPersistenceForScope(transaction, scope, compositionRevision).pipe(
+            Effect.flatMap((currencies) =>
+              currencies.setCurrent({
+                ...supportPayload,
+                actingPrincipalId: ids.principalId,
+                actionInvocationId,
+                tenantId,
+                trustedOperationAt: instant(supportFrom),
+              }),
+            ),
+          ),
+        ),
+      );
+      yield* withCrypto(definePrice(ids, runtime, companyA, keyOf(ids, variants.priced, companyA), '120.5'));
+      const request = yield* Schema.decodeUnknownEffect(CatalogPagePricesRequestSchema)({
+        channelId: 'B2C',
+        currencyCode: 'CZK',
+        items: [itemOf(ids, variants.priced)],
+        marketId: 'cz',
+      });
+      const clock = yield* Clock.Clock;
+      const ahead = (milliseconds: number): Clock.Clock => ({
+        currentTimeMillis: clock.currentTimeMillis.pipe(Effect.map((now) => now + milliseconds)),
+        currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe() + milliseconds,
+        currentTimeNanos: clock.currentTimeNanos,
+        currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+        monotonicTimeNanos: clock.monotonicTimeNanos,
+        monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+        sleep: (duration) => clock.sleep(duration),
+      });
+      for (const milliseconds of [20, 5000]) {
+        const page = yield* pricedPage(
+          yield* withCrypto(readPage(ids, runtime, companyA, request)).pipe(
+            Effect.provideService(Clock.Clock, ahead(milliseconds)),
+          ),
+        );
+        expect(page.prices.map(answerOf).map(({ kind }) => kind)).toEqual(['PRICE_FOUND']);
+      }
+
+      const notYet = (yield* DateTime.now).pipe(DateTime.add({ seconds: 5 }), DateTime.formatIso);
+      const refused = yield* withCrypto(
+        inScope(ids, runtime, companyA, (transaction, scope) =>
+          currencySupportPersistenceForScope(transaction, scope, compositionRevision).pipe(
+            Effect.flatMap(({ loadCurrent }) => loadCurrent({ effectiveAt: notYet, tenantId })),
+          ),
+        ),
+      ).pipe(Effect.exit);
+      expect(Exit.isFailure(refused)).toBe(true);
+    }),
+  ),
+);
 
 it.live(
   'prices a page of variants for an anonymous visitor exactly as the one-item exact resolution does, in one company only',

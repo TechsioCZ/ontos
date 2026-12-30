@@ -203,6 +203,7 @@ import {
   OperationContextInvalid,
   OperationContextUnavailable,
 } from '../operations/errors.ts';
+import { trustedNowFrom } from '../operations/transaction-time.ts';
 import type { ActionPolicy, ActionPolicyEvaluatorInput, ActionPreparationPolicyEvaluator } from './policy.ts';
 import { PolicyDenied } from './policy.ts';
 import type {
@@ -3871,6 +3872,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               recordDataAccess: collector.recordDataAccess,
               scope,
               services,
+              trustedNow: trustedNowFrom(drizzleTransaction),
             };
             const handlerContext = Object.freeze(
               accessDecision === undefined

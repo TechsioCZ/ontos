@@ -6,6 +6,7 @@ import type { GateInput } from '../access/enforcement/contract.ts';
 import type { OperationalScope } from '../operations/context.ts';
 import type { ActionCollectorError, ActionTransactionError } from './errors.ts';
 import type { OperationContextUnavailable } from '../operations/errors.ts';
+import type { TrustedNowContext } from '../operations/transaction-time.ts';
 import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
 import type {
   DataAccessEventInput,
@@ -116,7 +117,8 @@ export type ActionOwnAccessQuestion = (
 export interface ActionHandlerContext<
   DomainEvents extends DomainEventContractMap,
   Services = Readonly<Record<string, never>>,
-> extends ActionCollectorMethods<DomainEvents> {
+>
+  extends ActionCollectorMethods<DomainEvents>, TrustedNowContext {
   readonly actionInvocationId: string;
   /** The exact approved release rechecked by this owner's transaction before handler entry. */
   readonly compositionRevision: string;

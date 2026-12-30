@@ -4,6 +4,7 @@ import {
   ReadPermissionDenied,
   defineRead,
   defineTenantModuleEntrypoint,
+  requireTrustedNow,
 } from '@app/core-runtime';
 import type { OperationalScope, ReadLoadContext, ReadServiceFactory } from '@app/core-runtime';
 import {
@@ -92,7 +93,7 @@ export const publicOfferPriceSources: ReadServiceFactory<PublicOfferPriceSources
 
 export const readPublicOfferPrice = Effect.fn('PublicOfferPriceRead.handle')(function* handle(
   input: PublicOfferPriceRequest,
-  { scope, services }: ReadLoadContext<PublicOfferPriceSources>,
+  { prepared: trustedNow, scope, services }: ReadLoadContext<PublicOfferPriceSources, DateTime.Utc>,
 ) {
   const { legalEntityId, tenantId } = scope;
   if (legalEntityId === undefined || !admits(scope)) {
@@ -101,7 +102,7 @@ export const readPublicOfferPrice = Effect.fn('PublicOfferPriceRead.handle')(fun
       reason: 'The public offer price admits no other caller',
     });
   }
-  const effectiveAt = DateTime.formatIso(yield* DateTime.now);
+  const effectiveAt = DateTime.formatIso(trustedNow);
   const currency = yield* services.supportedCurrencies(effectiveAt);
   const sources = { ...services, supportedCurrencies: () => Effect.succeed(currency) };
   const items = yield* Effect.forEach(
@@ -161,6 +162,6 @@ export const publicOfferPriceRead = defineRead(
     resultSchema: PublicOfferPriceResponseSchema,
     schemaVersion: '2',
   },
-  { load: readPublicOfferPrice },
+  { load: readPublicOfferPrice, prepare: (_input, context) => requireTrustedNow(context) },
   publicOfferPriceSources,
 );
