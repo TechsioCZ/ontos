@@ -4,7 +4,7 @@ import type { ContentScope } from '@app/content-contracts/scope';
 import { subjectKeyOf } from '@app/content-contracts/subject';
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { sql } from 'drizzle-orm';
-import { Deferred, Effect, Fiber, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Fiber, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
@@ -12,6 +12,7 @@ import { changeSelectionAction } from '../../src/actions/change-selection.action
 import { createContentAction } from '../../src/actions/create-content.action.ts';
 import { renameContentAction } from '../../src/actions/rename-content.action.ts';
 import { contentExternalDomainsRead } from '../../src/api/content-external-domains.read.ts';
+import { contentHistoryRead } from '../../src/api/content-history.read.ts';
 import { contentManagementDetailRead } from '../../src/api/content-management-detail.read.ts';
 import { contentManagementListRead } from '../../src/api/content-management-list.read.ts';
 import { contentSelectionListRead } from '../../src/api/content-selection-list.read.ts';
@@ -136,6 +137,36 @@ it.layer(nativeServices, { excludeTestServices: true })('Content management list
         version: 2,
       });
       expect(listed.every((content) => !('subject' in content) || content.kind === 'MARKETING_COPY')).toBe(true);
+    }),
+  );
+
+  suite.effect('states in an overview what the detail, the head revision and the history of each page show', () =>
+    Effect.gen(function* overview() {
+      const model = yield* newModel();
+      const czech = yield* model.publishedVariant();
+      yield* model.select({ choice: 'VARIANT', variantId: czech.variantId });
+      const german = yield* model.variantOf({ contentId: czech.contentId, language: 'de' });
+      yield* model.save(german, 'Entwurf');
+      const empty = yield* createPage(model, 'Without a text');
+      const other = yield* newModel();
+      yield* other.publishedVariant();
+
+      const plain = yield* listPage(model, 100);
+      const { contents } = yield* model.actions.read(contentManagementListRead, { overview: true });
+
+      expect(plain.contents.some((content) => 'overview' in content)).toBe(false);
+      expect(contents.map(({ contentId }) => contentId)).toEqual([czech.contentId, empty.contentId].toSorted());
+      const shown = contents.find(({ contentId }) => contentId === czech.contentId);
+      const detailed = yield* model.actions.read(contentManagementDetailRead, { contentId: czech.contentId });
+      const history = yield* model.actions.read(contentHistoryRead, { contentId: czech.contentId });
+      expect(shown?.overview?.selections).toEqual(detailed.selections);
+      expect(shown?.overview?.variants.map(({ title: _title, ...variant }) => variant)).toEqual(detailed.variants);
+      expect(shown?.overview?.variants.find(({ variantId }) => variantId === german.variantId)?.title).toBe('Entwurf');
+      const changedAt = DateTime.toEpochMillis(shown?.overview?.lastChangedAt ?? DateTime.makeUnsafe(0));
+      expect(history.events.length).toBeGreaterThan(0);
+      expect(history.events.every(({ recordedAt }) => DateTime.toEpochMillis(recordedAt) <= changedAt)).toBe(true);
+      const untouched = contents.find(({ contentId }) => contentId === empty.contentId);
+      expect(untouched?.overview).toEqual({ lastChangedAt: untouched?.createdAt, selections: [], variants: [] });
     }),
   );
 

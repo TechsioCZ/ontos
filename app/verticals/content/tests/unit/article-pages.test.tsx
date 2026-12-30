@@ -127,16 +127,6 @@ const found = (contentId: string) => {
   return article;
 };
 
-const listResponse = () =>
-  Schema.decodeUnknownSync(ContentManagementListResponseSchema)({
-    contents: articles.map((article) => ({
-      contentId: article.contentId,
-      createdAt: '2026-12-01T10:00:00Z',
-      internalName: article.title,
-      kind: article.kind,
-      version: 2,
-    })),
-  });
 const detailResponse = (contentId: string) => {
   const article = found(contentId);
   return Schema.decodeUnknownSync(ContentManagementDetailResponseSchema)({
@@ -170,6 +160,29 @@ const detailResponse = (contentId: string) => {
     version: 2,
   });
 };
+const listResponse = (overview: boolean) =>
+  Schema.decodeUnknownSync(ContentManagementListResponseSchema)({
+    contents: articles.map((article) => {
+      const { selections, variants } = Schema.encodeSync(ContentManagementDetailResponseSchema)(
+        detailResponse(article.contentId),
+      );
+      return {
+        contentId: article.contentId,
+        createdAt: '2026-12-01T10:00:00Z',
+        internalName: article.title,
+        kind: article.kind,
+        ...(overview && {
+          overview: {
+            lastChangedAt:
+              article.publishedAt === null ? '2026-12-03T08:00:00Z' : DateTime.formatIso(article.publishedAt),
+            selections,
+            variants: variants.map((variant) => ({ ...variant, title: article.title })),
+          },
+        }),
+        version: 2,
+      };
+    }),
+  });
 const historyResponse = (contentId: string) => {
   const article = found(contentId);
   return Schema.decodeUnknownSync(ContentHistoryResponseSchema)({
@@ -268,7 +281,9 @@ const network = browserNetwork(
   serveApi(
     ListApi,
     HttpApiBuilder.group(ListApi, 'contentManagementList', (group) =>
-      group.handle('execute', () => (listRefused ? Effect.fail(refusal) : Effect.sync(listResponse))),
+      group.handle('execute', ({ payload }) =>
+        listRefused ? Effect.fail(refusal) : Effect.sync(() => listResponse(payload.overview === true)),
+      ),
     ),
   ),
   serveApi(

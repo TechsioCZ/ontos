@@ -137,6 +137,15 @@ it.layer(nativeServices, { excludeTestServices: true })(
           ]);
           const roles = yield* rolesOf(fixture, reader.principalId);
 
+          // The list is granted, but its overview states every record's detail, history and preview.
+          expect(statusOf(yield* read(reader, 'content-management-list', {}))).toBe(200);
+          expect(statusOf(yield* read(reader, 'content-management-list', { overview: true }))).toBe(403);
+          const overview = yield* acceptedBody(
+            ContentManagementListResponseSchema,
+            yield* read(manager, 'content-management-list', { overview: true }),
+          );
+          expect(overview.contents.every((listed) => listed.overview !== undefined)).toBe(true);
+
           const rename = (page: typeof own) => ({
             contentId: page.contentId,
             expectedVersion: 1,

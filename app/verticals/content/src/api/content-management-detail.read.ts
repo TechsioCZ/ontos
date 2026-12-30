@@ -29,13 +29,16 @@ type VariantRow = Effect.Success<ReturnType<Services['variants']>>[number];
 
 const readable = readableResponse(ContentManagementDetailResponseSchema);
 
-const variantOf = ({
+/** A stored variant as the editorial reads state it. */
+export const variantOf = <
+  Row extends Pick<VariantRow, 'headRevisionId' | 'publicationState' | 'publicationVersion' | 'publishedRevisionId'>,
+>({
   headRevisionId,
   publicationState,
   publicationVersion,
   publishedRevisionId,
   ...variant
-}: VariantRow) => ({
+}: Row) => ({
   ...variant,
   ...Record.getSomes({ headRevisionId: Option.fromNullOr(headRevisionId) }),
   publication: {
