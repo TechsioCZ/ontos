@@ -4,14 +4,18 @@ import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { useToast } from '@techsio/ui-kit/molecules/toast';
 import { DataTable } from '@techsio/ui-kit/organisms/data-table';
+import { Table } from '@techsio/ui-kit/organisms/table';
 import type { DataTableProps } from '@techsio/ui-kit/organisms/data-table';
 import { SelectTemplate } from '@app/admin-ui/select-template';
 import {
   BulkActionBar,
   DetailViewModeToggle,
   EmptyState,
+  formatDateTime,
   formatNumber,
   PageHeader,
+  ScrollRegion,
+  SectionCard,
   StatCard,
   StatRow,
   statusPresentation,
@@ -30,13 +34,14 @@ import {
   useAtomSubscribe,
   useAtomValue,
 } from '@app/core-runtime/ui/form';
-import { Effect, Option, Schema, SchemaGetter } from 'effect';
+import { DateTime, Effect, Option, Schema, SchemaGetter } from 'effect';
 import { Atom } from 'effect/reactivity';
 import { useNavigate, useRouterState } from '@modern-js/plugin-tanstack/runtime';
 import type { RegisteredRouter } from '@tanstack/react-router';
 import { useState } from 'react';
 import type { Order } from '../../../../../shared/apis/records.ts';
 import type { OrderStatus } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { StorefrontWithdrawalRecord } from '@app/merchandise-storefront-contracts/withdrawal';
 import { storefrontBrandOf } from '../../../../../shared/domain/storefront-brand.ts';
 import csResource from '../../../../../locales/cs/merchandise.json';
 import enResource from '../../../../../locales/en/merchandise.json';
@@ -592,6 +597,78 @@ const renderErpImportFilter = (
     </div>
   );
 
+const WithdrawalsPanel = ({
+  onOpenOrder,
+  withdrawals,
+}: {
+  readonly onOpenOrder: (orderId: StorefrontWithdrawalRecord['orderId']) => void;
+  readonly withdrawals: readonly StorefrontWithdrawalRecord[] | undefined;
+}) => {
+  const { t } = useModernI18n();
+  if (withdrawals === undefined) {
+    return null;
+  }
+  return (
+    <SectionCard flush title={t(key('withdrawals.title'))}>
+      {withdrawals.length === 0 ? (
+        <div className="p-250">
+          <StatusText status="default">{t(key('withdrawals.empty'))}</StatusText>
+        </div>
+      ) : (
+        <ScrollRegion label={t(key('withdrawals.title'))}>
+          <Table appearance="line" size="sm">
+            <Table.Header>
+              <Table.Row>
+                <Table.ColumnHeader>{t(key('withdrawals.columns.submittedAt'))}</Table.ColumnHeader>
+                <Table.ColumnHeader>{t(key('withdrawals.columns.order'))}</Table.ColumnHeader>
+                <Table.ColumnHeader>{t(key('withdrawals.columns.customer'))}</Table.ColumnHeader>
+                <Table.ColumnHeader>{t(key('withdrawals.columns.deadline'))}</Table.ColumnHeader>
+                <Table.ColumnHeader>{t(key('withdrawals.columns.declaration'))}</Table.ColumnHeader>
+              </Table.Row>
+            </Table.Header>
+            <Table.Body>
+              {withdrawals.map((withdrawal) => (
+                <Table.Row key={withdrawal.id}>
+                  <Table.Cell className="whitespace-nowrap">
+                    {withdrawal.submittedAt.pipe(DateTime.formatIso, formatDateTime)}
+                  </Table.Cell>
+                  <Table.Cell>
+                    <Button
+                      appearance="outline"
+                      onClick={() => onOpenOrder(withdrawal.orderId)}
+                      severity="secondary"
+                      size="sm"
+                      title={t(key('withdrawals.openOrder'))}
+                    >
+                      {withdrawal.orderNumber}
+                    </Button>
+                  </Table.Cell>
+                  <Table.Cell>
+                    <div>{withdrawal.customerName}</div>
+                    <div className="opacity-70">{withdrawal.customerEmail}</div>
+                  </Table.Cell>
+                  <Table.Cell>
+                    <div>{t(key(`withdrawals.states.${withdrawal.deadlineState}`))}</div>
+                    {withdrawal.deadlineAt === undefined ? null : (
+                      <div className="opacity-70">{withdrawal.deadlineAt}</div>
+                    )}
+                  </Table.Cell>
+                  <Table.Cell className="max-w-md">
+                    <pre className="whitespace-pre-wrap font-sans text-xs">{withdrawal.declarationText}</pre>
+                  </Table.Cell>
+                </Table.Row>
+              ))}
+            </Table.Body>
+          </Table>
+        </ScrollRegion>
+      )}
+    </SectionCard>
+  );
+};
+
+type OrdersModel = ReturnType<typeof useOrdersPage>;
+const withdrawalsOf = (model: OrdersModel) => model.ready?.records.withdrawals;
+
 const OrdersPageContent = (props: OrdersPageContentProps) => {
   const model = useOrdersPage(props);
   const {
@@ -635,6 +712,7 @@ const OrdersPageContent = (props: OrdersPageContentProps) => {
     totalOrders,
   } = model;
   const erpReporting = erpReportingOf(ready?.records);
+  const withdrawals = withdrawalsOf(model);
 
   return (
     <>
@@ -726,6 +804,8 @@ const OrdersPageContent = (props: OrdersPageContentProps) => {
           tableLayout="fixed"
           translations={ordersTranslations(t)}
         />
+
+        <WithdrawalsPanel onOpenOrder={openDetail} withdrawals={withdrawals} />
 
         <OrderCreateDialog
           customers={directory}

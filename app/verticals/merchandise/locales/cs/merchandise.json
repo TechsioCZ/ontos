@@ -360,6 +360,24 @@
           },
           "hintGeneric": "Upravte řádek podle důvodu u něj; objednávka se přenese při dalším běhu.",
           "hintQuantity": "Upravte množství na násobek {{multiple}}; objednávka se přenese při dalším běhu."
+        },
+        "withdrawals": {
+          "columns": {
+            "customer": "Zákazník",
+            "deadline": "Lhůta",
+            "declaration": "Prohlášení",
+            "order": "Objednávka",
+            "submittedAt": "Datum a čas"
+          },
+          "empty": "Zatím nebylo přijato žádné odstoupení od smlouvy.",
+          "openOrder": "Otevřít objednávku",
+          "states": {
+            "LEGAL_EXCEPTION": "Zákonná výjimka – k posouzení",
+            "EXPIRED": "Po lhůtě – k ověření",
+            "TIMELY": "Včasné",
+            "UNKNOWN_DELIVERY_DATE": "Ověřit datum převzetí"
+          },
+          "title": "Odstoupení od smlouvy"
         }
       },
       "productDetail": {

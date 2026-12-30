@@ -35,6 +35,48 @@ const decodeCart = Schema.decodeUnknownSync(
   ),
 );
 const detailLink = "[data-variant-detail-link]";
+/**
+ * Verifies that every visible variant code stays within its own table cell instead of spilling into M.J. or availability.
+ * @param {import("playwright-core").Page} page Playwright page showing the variant table.
+ * @param {string} label Context label for assertion failures.
+ */
+const assertVariantCodesContained = async (page, label) => {
+  const failures = await page.locator(".sf-variant-data-table__table").evaluate((table) => {
+    const overflowing = [];
+    for (const row of table.querySelectorAll("tbody tr")) {
+      for (const selector of [".sf-variant-table__sku", ".sf-variant-table__list-sku"]) {
+        const element = row.querySelector(selector);
+        const cell = element?.closest("td");
+        if (!element || !cell || element.getClientRects().length === 0) {
+          continue;
+        }
+        const bounds = cell.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        for (const rect of range.getClientRects()) {
+          if (!rect.width || !rect.height) {
+            continue;
+          }
+          if (
+            rect.left < bounds.left - 1 ||
+            rect.right > bounds.right + 1 ||
+            rect.top < bounds.top - 1 ||
+            rect.bottom > bounds.bottom + 1
+          ) {
+            overflowing.push({
+              cellRight: bounds.right,
+              code: element.textContent?.trim() ?? "",
+              left: rect.left,
+              right: rect.right,
+            });
+          }
+        }
+      }
+    }
+    return overflowing;
+  });
+  assert.deepEqual(failures, [], `${label}: variant codes stay inside their cells`);
+};
 const { products } = decodeCatalog(
   await readFile(
     new URL("../../src/catalog-import/generated/catalog.generated.json", import.meta.url),
@@ -97,6 +139,7 @@ try {
           window.innerWidth === expectedWidth && document.fonts.status === "loaded",
         width,
       );
+      await assertVariantCodesContained(page, `${product.slug} at ${width}px`);
       await table.locator("thead").scrollIntoViewIfNeeded();
       const tail = links.last();
       await tail.evaluate((element) => element.scrollIntoView({ block: "center" }));
@@ -237,6 +280,51 @@ try {
   };
   await checkProduct(standard);
   await checkProduct(largest);
+
+  // Real 18-character catalog codes must wrap inside KÓD instead of spilling into M.J. and DOSTUPNOST.
+  /**
+   * Checks a real long catalog code at every layout mode.
+   * @param {string} slug Product detail slug.
+   * @param {string} sku Real 18-character catalog code.
+   */
+  const checkLongCode = async (slug, sku) => {
+    const context = await browser.newContext({
+      reducedMotion: "reduce",
+      viewport: { height: 1000, width: 1920 },
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(30_000);
+    page.setDefaultNavigationTimeout(120_000);
+    const url = new URL(`${base}/produkt/${slug}`);
+    url.searchParams.set("variant", sku);
+    await page.goto(url.href, { waitUntil: "domcontentloaded" });
+    const code = page.locator(".sf-variant-table__sku > span:last-child");
+    await code.first().waitFor();
+    await page.evaluate(async () => await document.fonts.ready);
+    assert.equal(await code.first().textContent(), sku);
+    /** @param {number} width Checked viewport width. */
+    const checkWidth = async (width) => {
+      await page.setViewportSize({ height: 1000, width });
+      await page.waitForFunction(
+        (expectedWidth) =>
+          window.innerWidth === expectedWidth && document.fonts.status === "loaded",
+        width,
+      );
+      await assertVariantCodesContained(page, `${sku} at ${width}px`);
+    };
+    await checkWidth(1920);
+    await checkWidth(1440);
+    await checkWidth(1280);
+    await checkWidth(1024);
+    await checkWidth(768);
+    await checkWidth(390);
+    await context.close();
+  };
+  await checkLongCode("kohouty-kulove-typ-300-f-mat-1-4404", "3kk300280000000210");
+  await checkLongCode(
+    "plechy-brousene-povrch-k-240-s-folii-k-240-f-mat-1-4571-product-29129",
+    "3pb24f440001512525",
+  );
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

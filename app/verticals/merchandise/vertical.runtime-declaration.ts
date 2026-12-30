@@ -212,6 +212,7 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
             scope: 'tenant',
           },
           expose: './PageOrders',
+          rendering: 'browser',
           routePath: '/prodej/objednavky',
         }),
         pageContribution({

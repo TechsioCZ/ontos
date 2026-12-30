@@ -69,8 +69,8 @@ it.layer(NodeServices.layer)((suite) => {
       expect(orders).toContain("payment->>'providerRef'");
       expect(orders).toContain("WHERE NOT v_akros AND doc->'file'");
       const lookups = current.sql.match(ledgerLookup) ?? [];
-      // Reminders, orders, inquiries, invitations and agenda batches.
-      expect(lookups).toHaveLength(5);
+      // Reminders, orders, inquiries, withdrawals, invitations and agenda batches.
+      expect(lookups).toHaveLength(6);
       expect(current.sql.match(companyLookup) ?? []).toHaveLength(lookups.length);
     }),
   );

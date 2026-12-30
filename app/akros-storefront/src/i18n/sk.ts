@@ -1131,6 +1131,28 @@ export const sk: Dictionary = {
     productLine: (name: string) => `Produkt: ${name}`,
     question: "Moja otázka:",
     variantLine: (sku: string, label: string) => `Variant: ${sku} — ${label}`,
+    withdrawal: {
+      button: "Odstúpiť od zmluvy",
+      cancel: "Zrušiť",
+      close: "Zavrieť",
+      declarationTitle: "Text vyhlásenia",
+      emailLabel: "E-mail na potvrdenie",
+      expiredWarning:
+        "Podľa dostupných údajov už uplynula lehota na odstúpenie od zmluvy. Ak sa domnievate, že máte na odstúpenie stále právo, kontaktujte nás alebo odošlite svoje vyhlásenie na overenie.",
+      info: "Prostredníctvom tohto formulára môžete odstúpiť od kúpnej zmluvy uzavretej v našom e-shope. Lehota na odstúpenie pri bežnom tovare je 14 dní od jeho prevzatia. Dôvod odstúpenia nemusíte uvádzať.",
+      invalid: "Vyplňte meno a priezvisko, číslo objednávky a platný e-mail na potvrdenie.",
+      nameLabel: "Meno a priezvisko",
+      notVerified:
+        "Údaje nezodpovedajú žiadnej objednávke. Skontrolujte číslo objednávky a e-mail na potvrdenie.",
+      orderLabel: "Číslo objednávky",
+      sending: "Odosielanie…",
+      submit: "Potvrdiť odstúpenie od zmluvy",
+      success:
+        "Vaše odstúpenie od zmluvy sme prijali. Na uvedenú e-mailovú adresu vám zasielame potvrdenie a informácie o ďalšom postupe.",
+      title: "Odstúpenie od zmluvy",
+      unconfirmed:
+        "Prijatie odstúpenia sa nepodarilo potvrdiť. Údaje si ponechajte a skúste odoslanie znova.",
+    },
   },
   demoBanner:
     "DEMO – objednávky sa ukladajú do OntOS, ale v tomto prostredí sa neplatí ani nedoručuje.",
@@ -1678,6 +1700,13 @@ export const sk: Dictionary = {
       noAccountIdentifier: "Požiadavka nesmie obsahovať identifikátor účtu.",
       tooLarge: "Požiadavka je príliš veľká.",
       unknown: "Neznáma požiadavka.",
+    },
+    withdrawal: {
+      invalid: "Vyplňte meno a priezvisko, číslo objednávky a platný e-mail na potvrdenie.",
+      notVerified:
+        "Údaje nezodpovedajú žiadnej objednávke. Skontrolujte číslo objednávky a e-mail na potvrdenie.",
+      unconfirmed:
+        "Prijatie odstúpenia sa nepodarilo potvrdiť. Údaje si ponechajte a skúste odoslanie znova.",
     },
   },
   tracking: {

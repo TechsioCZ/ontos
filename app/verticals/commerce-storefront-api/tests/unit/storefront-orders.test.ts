@@ -301,3 +301,66 @@ it.live('ACT-10 saves two carts only under the proven account', () =>
     expect(wire.calls.at(-1)?.body).toStrictEqual(save(account.id).body);
   }),
 );
+
+const withdrawalRequest = {
+  customerEmail: 'jana@example.cz',
+  customerName: 'Jana Nováková',
+  orderNumber: 'OBJ-2026-0030',
+  requestId: '77777777-7777-4777-8777-777777777777',
+} as const;
+const withdrawalResult = {
+  deadlineAt: '2027-01-12',
+  deadlineReason: 'WITHIN_PERIOD',
+  deadlineState: 'TIMELY',
+  outcome: 'RECORDED',
+  submittedAt: '2026-12-29T10:00:00.000Z',
+  withdrawalId: '88888888-8888-4888-8888-888888888888',
+} as const;
+const withdraw = (headers: Readonly<Record<string, string | null>> = {}): Sent => ({
+  body: withdrawalRequest,
+  channel: 'B2C',
+  headers: { 'idempotency-key': 'withdrawal-1', origin: STOREFRONT_ORIGIN, ...headers },
+  method: 'POST',
+  path: '/withdrawals',
+});
+
+it.live('ACT-01 records a guest withdrawal once with Merchandise and answers its receipt', () =>
+  Effect.gen(function* withdrawalRecorded() {
+    const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ({ pathname }) =>
+      pathname === ACTION_PATH ? json(200, { entityIds: [], storefrontWithdrawal: withdrawalResult }) : undefined,
+    );
+    const answer = yield* wire.send(withdraw());
+    expect(answer.status).toBe(200);
+    expect(decodeJson(answer.text)).toStrictEqual(withdrawalResult);
+    expect(wire.calls.map(({ pathname }) => pathname)).toStrictEqual([ACTION_PATH]);
+    expect(wire.calls[0]?.headers).toMatchObject({ 'idempotency-key': 'withdrawal-1' });
+    expect(wire.calls[0]?.body).toStrictEqual({
+      command: { _tag: 'SubmitStorefrontWithdrawal', ...withdrawalRequest },
+      expectedRevision: 0,
+    });
+    const refused = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ({ pathname }) =>
+      pathname === ACTION_PATH
+        ? json(200, { entityIds: [], storefrontWithdrawal: { outcome: 'NOT_VERIFIED' } })
+        : undefined,
+    ).pipe(Effect.flatMap((foreign) => foreign.send(withdraw())));
+    expect(decodeJson(refused.text)).toStrictEqual({ outcome: 'NOT_VERIFIED' });
+  }),
+);
+
+it.live(
+  'ID-03 ID-04 RD-08 refuses a withdrawal without a token, origin or key and never confirms an invalid owner answer',
+  () =>
+    Effect.gen(function* refusedWithdrawal() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+      const missing = yield* wire.send(withdraw({ authorization: null }));
+      const foreign = yield* wire.send(withdraw({ origin: 'https://evil.example' }));
+      const withoutKey = yield* wire.send(withdraw({ 'idempotency-key': null }));
+      expect([missing.status, foreign.status, withoutKey.status]).toStrictEqual([401, 403, 428]);
+      expect(wire.calls).toStrictEqual([]);
+      const invalid = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ({ pathname }) =>
+        pathname === ACTION_PATH ? json(200, { entityIds: [] }) : undefined,
+      ).pipe(Effect.flatMap((owner) => owner.send(withdraw())));
+      expect(invalid.status).toBe(503);
+      expect(decodeJson(invalid.text)).toMatchObject({ code: 'ACTION_COMMIT_UNCONFIRMED' });
+    }),
+);

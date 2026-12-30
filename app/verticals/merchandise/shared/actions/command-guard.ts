@@ -64,6 +64,7 @@ const storefrontRelayCommands: ReadonlySet<string> = new Set([
   'AbandonStorefrontSubmission',
   'StartStorefrontPayment',
   'ChangeStorefrontPayment',
+  'SubmitStorefrontWithdrawal',
 ]);
 
 /** Commands only the source-catalog import Action runs; they write server-owned provenance, so no person sends them. */

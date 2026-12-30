@@ -1,10 +1,9 @@
 import { categoryReferenceId } from "@app/merchandise-storefront-contracts/category-reference";
-import { cache } from "react";
+import { cache, Fragment } from "react";
 import { getCategoryTree, getCatalogPage } from "@/ontos/catalog-server";
 import { requestChannel } from "@/ontos/channel";
 import { getConfig } from "@/ontos/config";
 import Image from "next/image";
-import type { ReactNode } from "react";
 
 import StoreLink from "@/components/store-link";
 import { articleSlugOf, pageSlugOf } from "@/ontos/articles";
@@ -311,7 +310,7 @@ const BulletList = ({
   </ul>
 );
 
-const Block = ({ block, page }: { block: ArticleBlock; page?: string }): ReactNode => {
+const Block = ({ block, page }: { block: ArticleBlock; page?: string }) => {
   if (block.type === "heading") {
     const Heading = HEADINGS[block.level];
     return <Heading>{block.text}</Heading>;
@@ -404,8 +403,36 @@ const Block = ({ block, page }: { block: ArticleBlock; page?: string }): ReactNo
   return block satisfies never;
 };
 
+/** Article IV of the AKROS terms carries the statutory online-withdrawal instruction and links to its button. */
+const blockPlainText = (block: ArticleBlock): string => {
+  if (block.type === "heading") {
+    return block.text;
+  }
+  if (block.type === "paragraph") {
+    return block.spans.map((span) => (span.type === "text" ? span.text : span.link.text)).join("");
+  }
+  return "";
+};
+
+const isArticleFourHeading = (block: ArticleBlock): boolean =>
+  /^IV\.\s*Odstoupen/iu.test(blockPlainText(block).trim());
+
+const withdrawalTermsAfter = (block: ArticleBlock, slug: string, alreadyPresent: boolean) =>
+  slug === "obchodni-podminky" && !alreadyPresent && isArticleFourHeading(block) ? (
+    <p className="sf-withdrawal-terms-instruction">
+      Od kupní smlouvy můžete rovněž odstoupit elektronicky prostřednictvím tlačítka „Odstoupit od
+      smlouvy“, které naleznete na stránce{" "}
+      <StoreLink href="/reklamace#odstoupeni-od-smlouvy">Reklamace</StoreLink>. Po odeslání
+      prohlášení Vám bez zbytečného odkladu potvrdíme jeho přijetí prostřednictvím elektronické
+      pošty, včetně jeho obsahu a data a času odeslání.
+    </p>
+  ) : null;
+
 /** Keep adjacent page photos in their source order and let them wrap as a gallery. */
 export const PageBlocks = ({ blocks, slug }: { blocks: readonly ArticleBlock[]; slug: string }) => {
+  const hasWithdrawalInstruction = blocks.some((block) =>
+    blockPlainText(block).includes("elektronicky prostřednictvím tlačítka"),
+  );
   const groups: ArticleBlock[][] = [];
   for (const block of blocks) {
     const previous = groups.at(-1);
@@ -423,7 +450,12 @@ export const PageBlocks = ({ blocks, slug }: { blocks: readonly ArticleBlock[]; 
           return null;
         }
         if (group.length === 1) {
-          return <Block block={first} key={first.blockId} page={slug} />;
+          return (
+            <Fragment key={first.blockId}>
+              <Block block={first} page={slug} />
+              {withdrawalTermsAfter(first, slug, hasWithdrawalInstruction)}
+            </Fragment>
+          );
         }
         return (
           <div className="sf-page-photos" key={first.blockId}>

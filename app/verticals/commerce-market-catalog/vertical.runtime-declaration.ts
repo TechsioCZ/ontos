@@ -280,6 +280,7 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
             scope: 'tenant',
           },
           expose: './PageEshops',
+          rendering: 'browser',
           routePath: '/prodej/eshopy',
         }),
         pageContribution({
@@ -303,6 +304,7 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
           },
           expose: './PageFeeds',
           legalEntityScope: 'optional',
+          rendering: 'browser',
           routePath: '/prodej/feedy',
         }),
         pageContribution({
@@ -325,6 +327,7 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
             scope: 'tenant',
           },
           expose: './PageMarketDetail',
+          rendering: 'browser',
           routePath: '/prodej/eshopy/trhy/:marketId',
         }),
         // </generated-module-shell-pages>

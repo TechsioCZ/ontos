@@ -817,3 +817,133 @@
     font-size: 40px;
   }
 }
+
+.sf-withdrawal-entry {
+  margin-block: var(--dimension-24) var(--dimension-32);
+}
+
+.sf-withdrawal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  padding: var(--dimension-16);
+  overflow-y: auto;
+  background: rgb(9 18 37 / 55%);
+}
+
+.sf-withdrawal-dialog {
+  display: grid;
+  width: min(100%, 720px);
+  max-height: calc(100dvh - 2 * var(--dimension-16));
+  gap: var(--dimension-16);
+  overflow-y: auto;
+  border-radius: var(--sf-radius-md);
+  padding: var(--dimension-24);
+  background: var(--color-base);
+  color: var(--color-fg-primary);
+  box-shadow: var(--shadow-md);
+}
+
+.sf-withdrawal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--dimension-16);
+}
+
+.sf-withdrawal-header h2 {
+  margin: 0;
+  font-size: var(--dimension-22);
+}
+
+.sf-withdrawal-close {
+  flex: none;
+  width: var(--dimension-36);
+  height: var(--dimension-36);
+  border: 1px solid var(--color-border-primary);
+  border-radius: 50%;
+  background: var(--color-base);
+  color: var(--color-fg-primary);
+  font-size: var(--dimension-22);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.sf-withdrawal-close:hover,
+.sf-withdrawal-close:focus-visible {
+  background: var(--color-fill-surface);
+}
+
+.sf-withdrawal-form,
+.sf-withdrawal-outcome {
+  display: grid;
+  gap: var(--dimension-16);
+}
+
+.sf-withdrawal-declaration-block {
+  display: grid;
+  gap: var(--dimension-8);
+}
+
+.sf-withdrawal-declaration-title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.sf-withdrawal-declaration {
+  margin: 0;
+  overflow-x: auto;
+  border-radius: var(--sf-radius-md);
+  padding: var(--dimension-12);
+  background: var(--color-fill-surface);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.sf-withdrawal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--dimension-12);
+}
+
+.sf-withdrawal-outcome [role="alert"] {
+  margin: 0;
+  color: var(--color-fg-accent-danger);
+}
+
+.sf-withdrawal-outcome output {
+  display: block;
+  border-left: var(--dimension-4) solid var(--color-success);
+  padding: var(--dimension-12) var(--dimension-16);
+  background: var(--color-fill-surface);
+  color: var(--color-fg-status-success);
+}
+
+@media (max-width: 640px) {
+  .sf-withdrawal-dialog {
+    padding: var(--dimension-16);
+  }
+
+  .sf-withdrawal-form .sf-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .sf-withdrawal-actions {
+    justify-content: stretch;
+  }
+
+  .sf-withdrawal-actions > button {
+    flex: 1 1 auto;
+  }
+}

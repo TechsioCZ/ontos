@@ -929,6 +929,8 @@ export type OrderErpReportedStatus = typeof OrderErpReportedStatusSchema.Type;
 /** One parcel of the order as the ERP knows it. A carrier tracking link is https only. */
 export const OrderErpShipmentSchema = Schema.Struct({
   carrier: Schema.optionalKey(TextSchema(80)),
+  /** When the shopper took this part over; absent means the receipt date is not known. */
+  deliveredAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   /** The ERP's package state as text (ABRA `X_PD_Status` label), shown as reported. */
   packageState: Schema.optionalKey(TextSchema(80)),
   shippedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
@@ -1099,6 +1101,8 @@ export const OrderSchema = Schema.Struct({
   totalMinor: MinorAmountSchema,
   totalVatMinor: MinorAmountSchema,
   updatedAt: Schema.DateTimeUtcFromString,
+  /** Proven pre-contractual withdrawal instruction; absent means the shop does not prove it for § 1829(4). */
+  withdrawalInstructionProvided: Schema.optionalKey(Schema.Boolean),
 });
 export type Order = typeof OrderSchema.Type;
 
