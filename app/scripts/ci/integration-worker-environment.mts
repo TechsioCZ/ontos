@@ -57,7 +57,7 @@ export const integrationWorkerEnvironment = (settings: IntegrationWorkerSettings
     return Option.none();
   }
   const worker = settings.ONTOS_CI_WORKER_SLOT;
-  const engine = `localhost:${55_050 + Number(worker)}`;
+  const engine = `localhost:${15_050 + Number(worker)}`;
   // With a relay, the clients under test reach the relay and the relay forwards to this lane's own engine.
   const engineEndpoints =
     settings.ONTOS_CI_ENGINE_RELAY_PORT === undefined
@@ -76,7 +76,7 @@ export const integrationWorkerEnvironment = (settings: IntegrationWorkerSettings
     PARTY_REGISTRY_WORKER_DATABASE_URL: retargetDatabase(settings.PARTY_REGISTRY_WORKER_DATABASE_URL, worker),
     POSTGRES_PORT: String(5540 + Number(worker)),
     SHELL_GATEWAY_ISSUER_DATABASE_URL: retargetDatabase(settings.SHELL_GATEWAY_ISSUER_DATABASE_URL, worker),
-    SPICEDB_GRPC_PORT: String(55_050 + Number(worker)),
-    SPICEDB_HTTP_PORT: String(58_440 + Number(worker)),
+    SPICEDB_GRPC_PORT: String(15_050 + Number(worker)),
+    SPICEDB_HTTP_PORT: String(18_440 + Number(worker)),
   });
 };

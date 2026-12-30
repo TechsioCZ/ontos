@@ -75,9 +75,9 @@ it('retargets every identity and child fixture to four distinct clusters and dat
     }
     expect(current?.ONTOS_TEST_DB_CONTAINER).toBe(`ontos-ci-db-${worker}`);
     expect(current?.ONTOS_TEST_SCHEMA_TEMPLATE_SOURCE).toBe('ontos_ci');
-    expect(current?.SPICEDB_ENDPOINT).toBe(`localhost:${55_050 + Number(worker)}`);
-    expect(current?.SPICEDB_GRPC_PORT).toBe(String(55_050 + Number(worker)));
-    expect(current?.SPICEDB_HTTP_PORT).toBe(String(58_440 + Number(worker)));
+    expect(current?.SPICEDB_ENDPOINT).toBe(`localhost:${15_050 + Number(worker)}`);
+    expect(current?.SPICEDB_GRPC_PORT).toBe(String(15_050 + Number(worker)));
+    expect(current?.SPICEDB_HTTP_PORT).toBe(String(18_440 + Number(worker)));
   }
 });
 
@@ -136,7 +136,7 @@ it('keeps a single-worker package process in the scheduler-owned lane', () => {
   );
   expect(current?.ONTOS_TEST_DB_CONTAINER).toBe(SECOND_CLUSTER);
   expect(new URL(current?.DATABASE_ADMIN_URL ?? '').port).toBe('5542');
-  expect(current?.SPICEDB_ENDPOINT).toBe('localhost:55052');
+  expect(current?.SPICEDB_ENDPOINT).toBe('localhost:15052');
 });
 
 const fields = (tokens: string[]) =>
@@ -877,7 +877,7 @@ it('uses only the first isolated cluster and engine for a serial owner', () => {
   const settings = { ...environment, ONTOS_CI_ISOLATED_WORKERS: '1', ONTOS_CI_WORKER_SLOT: '1' };
   const current = Option.getOrThrow(integrationWorkerEnvironment(Result.getOrThrow(decode(settings))));
   expect(current.ONTOS_TEST_DB_CONTAINER).toBe('ontos-ci-db-1');
-  expect(current.SPICEDB_ENDPOINT).toBe('localhost:55051');
+  expect(current.SPICEDB_ENDPOINT).toBe('localhost:15051');
   expect(Result.isFailure(decode({ ...settings, ONTOS_CI_WORKER_SLOT: '2' }))).toBe(true);
   expect(isIntegrationWorkerEndpoint({ container: 'ontos-ci-db-1', isolatedWorkers: '1', port: 5541 })).toBe(true);
   expect(isIntegrationWorkerEndpoint({ container: SECOND_CLUSTER, isolatedWorkers: '1', port: 5542 })).toBe(false);

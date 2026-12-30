@@ -44,10 +44,12 @@ start_worker() {
     # initdb's temporary server accepts Unix sockets. Only the final postmaster accepts TCP.
     probe=("$database" pg_isready --host 127.0.0.1 --username "$POSTGRES_USER" --dbname postgres)
   else
+    # The engine restarts before every task and must bind its ports again, so they stay below 32768: from there up
+    # Linux hands ports to outgoing connections, and one of those can hold the port when the engine comes back.
     docker run --pull=never --detach --name "$spice" --label ontos-ci-worker \
       --env "SPICEDB_GRPC_PRESHARED_KEY=$SPICEDB_PRESHARED_KEY" \
-      --publish "127.0.0.1:$((55050 + worker)):50051" \
-      --publish "127.0.0.1:$((58440 + worker)):8443" \
+      --publish "127.0.0.1:$((15050 + worker)):50051" \
+      --publish "127.0.0.1:$((18440 + worker)):8443" \
       --volume "$PWD/packages/core-runtime/spicedb/bootstrap.yaml:/bootstrap/bootstrap.yaml:ro" \
       --volume "$PWD/.spicedb-tls:/tls:ro" \
       "$spicedb_image" serve --datastore-engine=memory \
