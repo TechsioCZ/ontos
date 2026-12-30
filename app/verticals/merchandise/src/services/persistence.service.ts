@@ -1063,9 +1063,14 @@ const withErpVariantUnit = (variant: ProductVariant, unit: string): ProductVaria
   return { ...rest, sourceUnitOwned: true, unit };
 };
 
-const withErpProductUnit = (product: Product): Product => {
+// The published product enum is fixed. Extended ERP codes travel in the existing sales-unit field.
+const extendedSalesUnits = new Set(['m2', 'm3', 'cm', 'gr', 'rol', 'Pal.']);
+const salesUnitOf = (item: Product) => (item.sourceUnitOwned === true ? (item.sourceUnit ?? item.unit) : item.unit);
+const withErpProductUnit = (product: Product, code: string): Product => {
   const { sourceUnit: _shopUnit, ...rest } = product;
-  return { ...rest, sourceUnitOwned: true };
+  return extendedSalesUnits.has(code)
+    ? { ...rest, sourceUnit: code, sourceUnitOwned: true }
+    : { ...rest, sourceUnitOwned: true };
 };
 
 /** A unit the ERP owns stays as stored, with the storefront unit clear; otherwise the variant's unit is the client's. */
@@ -1085,7 +1090,7 @@ const withStoredProductUnit = (next: Product, stored: Product): Product => {
     return rest;
   }
   const { sourceUnit: _shopUnit, unit: _unit, ...withoutShopUnit } = rest;
-  return { ...withoutShopUnit, sourceUnitOwned: true, unit: stored.unit };
+  return withErpProductUnit({ ...withoutShopUnit, unit: stored.unit }, stored.sourceUnit ?? stored.unit);
 };
 
 const withStoredVariantSource = (variant: ProductVariant, previous: ProductVariant | undefined): ProductVariant => {
@@ -1305,8 +1310,7 @@ export const symmyProductIdOf = (catalogProductId: string) => `symmy-${catalogPr
 const symmyVariantIdOf = (catalogVariantId: string) => `symmy-${catalogVariantId}`;
 const isSourceUnit = Schema.is(ProductUnitSchema);
 const sourceUnitOf = (unit: string | undefined, fallback: Product['unit']): Product['unit'] => {
-  const code = unit?.trim();
-  const normalized = isSourceUnit(code) ? code : code?.toLowerCase();
+  const normalized = unit?.trim().toLowerCase();
   return isSourceUnit(normalized) ? normalized : fallback;
 };
 /** The fields a Symmy import owns, compared to tell a replay (no write at all) from a real change. */
@@ -1687,7 +1691,7 @@ const sourceProductPresentation = (
     stockTracked,
     unit: sourceUnitOf(single?.unit, repricedSingle.unit),
   };
-  const unitOwned = single?.unit === undefined ? withSource : withErpProductUnit(withSource);
+  const unitOwned = single?.unit === undefined ? withSource : withErpProductUnit(withSource, single.unit);
   const categorized = value.categoryName === undefined ? unitOwned : { ...unitOwned, category: value.categoryName };
   const described = sourceDescribed(categorized, value.description);
   const illustrated =
@@ -2549,7 +2553,10 @@ const refuseOffErpMultiple = Effect.fn('Merchandise.refuseOffErpMultiple')(funct
   unit: Product | ProductVariant,
   quantity: number,
 ) {
-  if (isWholeSalesUnit(unit.unit) && !Number.isInteger(quantity)) {
+  if (
+    isWholeSalesUnit(unit.sourceUnitOwned === true ? (unit.sourceUnit ?? unit.unit) : unit.unit) &&
+    !Number.isInteger(quantity)
+  ) {
     return yield* conflict('Tabule, role a palety lze objednat pouze celé.');
   }
   const multiple = unit.sourceOrderMultiple;
@@ -2593,7 +2600,7 @@ const addOrderLine = Effect.fn('Merchandise.addOrderLine')(function* addOrderLin
     productName: product.name,
     quantity: normalizeQuantity(request.quantity),
     sku: variant?.sku ?? product.sku,
-    unit: variant?.unit ?? product.unit,
+    unit: variant?.unit ?? salesUnitOf(product),
     unitPriceMinor: netForQuantity(
       priced.priceTiers,
       variant?.priceMinor ?? product.currentPriceMinor,
@@ -3379,7 +3386,7 @@ const sellableUnitOf = (
       sku: product.sku,
       sourceOrderMultiple: product.sourceOrderMultiple,
       stock: record.stockOnHand,
-      unitLabel: product.unit,
+      unitLabel: salesUnitOf(product),
     },
   };
 };
@@ -5063,7 +5070,7 @@ const addedOrderLine = Effect.fn('Merchandise.addedOrderLine')(function* addedOr
     productName: product.name,
     quantity: normalizeQuantity(request.quantity),
     sku,
-    unit: variant?.unit ?? product.unit,
+    unit: variant?.unit ?? salesUnitOf(product),
     unitPriceMinor: request.unitPriceMinor ?? currentPrice,
     ...variantFields(variant?.id, variant?.name),
     ...tax,
