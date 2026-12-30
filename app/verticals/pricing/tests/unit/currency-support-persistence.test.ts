@@ -8,7 +8,6 @@ import { DateTime, Effect, Match, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
-  catalogPageCurrencySupport,
   currencySupportPersistence,
   currencySupportCanonicalIdempotencyIntentWire,
   currencySupportRecoveryCompensationCommandWire,
@@ -959,8 +958,12 @@ describe('Tenant Currency Support persistence decoding', () => {
         },
         { tenantId: request.tenantId },
       );
-      const page = yield* catalogPageCurrencySupport(transaction)(request);
-      expect(page).toMatchObject({ current: issued.current });
+      const loaded = yield* currencySupportPersistence(
+        transaction,
+        request.tenantId,
+        establishCommand.actingPrincipalId,
+      ).loadCurrent(request);
+      expect(loaded).toMatchObject({ current: issued.current });
       expect(statements).toBe(1);
       const resolved = yield* decodeResolvedCurrencySupportProof(
         { ...payload, outcome: 'CURRENCY_SUPPORT_PROOF_RESOLVED' },

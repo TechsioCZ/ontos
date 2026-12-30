@@ -32,7 +32,7 @@ import type { PriceGroupRef } from '@app/price-group-catalog-contracts/resources
 import { commercePriceGroupResolutionPortFromEnvironment } from '../integrations/commerce-price-group-resolution.ts';
 import { catalogPageReadsForScope } from '../persistence/catalog-page-reads.ts';
 import { staffPriceListsForScope } from '../persistence/staff-price-lists.ts';
-import { catalogPageCurrencySupport } from '../persistence/currency-support-persistence.ts';
+import { loadCurrentCurrencySupport } from '../persistence/currency-support-persistence.ts';
 import {
   customerCatalogPageVariants,
   guestCatalogPageVariants,
@@ -103,7 +103,7 @@ const catalogPagePricesServiceForScope: ReadServiceFactory<CatalogPagePricesRead
     return Effect.fail(legalEntityRequired());
   }
   // The page and its exact lookups use one Currency Support proof at the same trusted instant.
-  const loadCurrencySupport = oncePerPage(sameCurrencySupportRequest, catalogPageCurrencySupport(transaction));
+  const loadCurrencySupport = oncePerPage(sameCurrencySupportRequest, loadCurrentCurrencySupport(transaction));
   const { lookupExact, readCurrentQuantityTierSet } = catalogPageReadsForScope(transaction);
   return Effect.succeed({
     legalEntityId,

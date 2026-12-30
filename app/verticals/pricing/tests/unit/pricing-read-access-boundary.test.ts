@@ -96,30 +96,17 @@ const makeHarness = Effect.fn(function* makePricingReadAccessHarness(options: Ha
           },
         ]);
       }
-      if (routine === 'read_tenant_currency_support_v1') {
+      if (routine === 'catalog_page_currency_proof_v1') {
         routineCalls.push(routine);
+        const absent = { activeRevisionCount: 0, observedAt, outcome: 'CURRENCY_SUPPORT_ABSENT' };
         return Effect.succeed([
           {
-            payload: {
-              activeRevisionCount: 0,
-              evaluatedAt: effectiveAt,
-              evaluationMode: 'HISTORICAL_AS_OF',
-              observedAt,
-              outcome: 'CURRENCY_SUPPORT_ABSENT',
-            },
-          },
-        ]);
-      }
-      if (routine === 'revalidate_tenant_currency_support_v1') {
-        routineCalls.push(routine);
-        return Effect.succeed([
-          {
-            payload: {
-              activeRevisionCount: 0,
+            historical: { ...absent, evaluatedAt: effectiveAt, evaluationMode: 'HISTORICAL_AS_OF' },
+            proof: null,
+            revalidated: {
+              ...absent,
               evaluatedAt: observedAt,
               evaluationMode: 'CURRENT_WITH_REVALIDATION',
-              observedAt,
-              outcome: 'CURRENCY_SUPPORT_ABSENT',
               revalidatedAt: observedAt,
             },
           },
@@ -269,10 +256,7 @@ describe('Pricing read access boundary', () => {
           outcome: 'SUPPORTED_CURRENCIES_UNAVAILABLE',
         });
         expect(allowed.askedCapabilities()).toEqual(['commerce.pricing.currency-support.read-current']);
-        expect(allowed.routineCalls).toEqual([
-          'read_tenant_currency_support_v1',
-          'revalidate_tenant_currency_support_v1',
-        ]);
+        expect(allowed.routineCalls).toEqual(['catalog_page_currency_proof_v1']);
 
         const crossTenant = yield* makeHarness({ readAccess: 'allowed' });
         const crossTenantFailure = yield* crossTenant.runtime

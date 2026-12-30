@@ -85,14 +85,6 @@ export const verifyTenantCurrencySupportGenerationRoutine = defineScopedRoutine(
   routineKey: 'pricing.verify-tenant-currency-support-generation-v1',
   schema: 'pricing',
 });
-export const issueTenantCurrencySupportProofRoutine = defineScopedRoutine({
-  name: 'issue_tenant_currency_support_proof_v1',
-  ownerModuleKey: MODULE_ID,
-  parameters: [...scopeParameters, { source: 'input', type: 'jsonb' }],
-  resultSchema: CurrencySupportRoutineRowSchema,
-  routineKey: 'pricing.issue-tenant-currency-support-proof-v1',
-  schema: 'pricing',
-});
 export const resolveTenantCurrencySupportProofRoutine = defineScopedRoutine({
   name: 'resolve_tenant_currency_support_proof_v1',
   ownerModuleKey: MODULE_ID,
@@ -1106,7 +1098,7 @@ const decodePayload = <Value, Failure>(
     ? Effect.fail(unavailable('Pricing Currency Support routine returned no outcome'))
     : decode(row.payload);
 };
-const pageCurrencyProof = defineScopedRoutine({
+const currentCurrencySupportRoutine = defineScopedRoutine({
   name: 'catalog_page_currency_proof_v1',
   ownerModuleKey: MODULE_ID,
   parameters: [...scopeParameters, { source: 'input', type: 'jsonb' }],
@@ -1115,15 +1107,15 @@ const pageCurrencyProof = defineScopedRoutine({
   schema: 'pricing',
 });
 
-/** A page asks at one instant and consumes one receipt. Keep the same owner decoders and reconciliation. */
-export const catalogPageCurrencySupport = (transaction: ScopedTransaction): CurrencySupportPersistence['loadCurrent'] =>
-  Effect.fn('CurrencySupportPersistence.page')(function* page(input) {
+/** The historical read, its revalidation and the proof receipt of one instant, in one round trip. */
+export const loadCurrentCurrencySupport = (transaction: ScopedTransaction): CurrencySupportPersistence['loadCurrent'] =>
+  Effect.fn('CurrencySupportPersistence.loadCurrent')(function* loadCurrent(input) {
     const rows = yield* transaction
-      .invoke(pageCurrencyProof, [{ effectiveAt: input.effectiveAt, evaluationMode: 'HISTORICAL_AS_OF' }])
+      .invoke(currentCurrencySupportRoutine, [{ effectiveAt: input.effectiveAt, evaluationMode: 'HISTORICAL_AS_OF' }])
       .pipe(Effect.mapError(unavailable));
     const [row] = rows;
     if (rows.length !== 1 || row === undefined) {
-      return yield* unavailable('Expected one page Currency Support observation');
+      return yield* unavailable('Expected one Currency Support observation');
     }
     const [historical, revalidated] = yield* Effect.all(
       [
@@ -1159,37 +1151,6 @@ const revalidateCurrentCurrencySupport = (transaction: ScopedTransaction, input:
       decodePayload(rows, (payload) => decodeTenantCurrencySupportRead(payload, input, 'CURRENT_WITH_REVALIDATION')),
     ),
   );
-const issueCurrentCurrencySupportProof = (
-  transaction: ScopedTransaction,
-  input: CurrentSupportedCurrenciesRequest,
-  expected: StoredCurrencySupport,
-) =>
-  transaction
-    .invoke(issueTenantCurrencySupportProofRoutine, [
-      {
-        effectiveAt: input.effectiveAt,
-        generation: expected.generation,
-        scheduleRevision: expected.scheduleRevision,
-        supportId: expected.supportRootRef.resourceId,
-        supportRevisionId: expected.supportRevisionRef.resourceId,
-      },
-    ])
-    .pipe(
-      Effect.mapError((cause: ScopedRoutineInvocationError) => unavailable(cause)),
-      Effect.flatMap((rows) =>
-        decodePayload(rows, (payload) => decodeIssuedCurrencySupportProof(payload, input, expected)),
-      ),
-      Effect.map(({ current }) => ({ _tag: 'current' as const, current })),
-    );
-const issueProofForReconciledCurrencySupport = (
-  transaction: ScopedTransaction,
-  input: CurrentSupportedCurrenciesRequest,
-  reconciled: CurrencySupportReadOutcome,
-) =>
-  Match.value(reconciled).pipe(
-    Match.tag('current', ({ current }) => issueCurrentCurrencySupportProof(transaction, input, current)),
-    Match.orElse((other) => Effect.succeed(other)),
-  );
 export const currencySupportPersistence = (
   transaction: ScopedTransaction,
   tenantId: string,
@@ -1209,15 +1170,7 @@ export const currencySupportPersistence = (
           decodePayload(rows, (payload) => decodeCurrencySupportRecoveryCompensationOutcome(payload, command)),
         ),
       ),
-  loadCurrent: (input) =>
-    readHistoricalCurrencySupport(transaction, input).pipe(
-      Effect.flatMap((historical) =>
-        revalidateCurrentCurrencySupport(transaction, input).pipe(
-          Effect.map((revalidated) => reconcileTenantCurrencySupportRead(historical, revalidated)),
-        ),
-      ),
-      Effect.flatMap((reconciled) => issueProofForReconciledCurrencySupport(transaction, input, reconciled)),
-    ),
+  loadCurrent: loadCurrentCurrencySupport(transaction),
   loadForCanonicalAdmission: (input) =>
     readHistoricalCurrencySupport(transaction, input).pipe(
       Effect.flatMap((historical) =>

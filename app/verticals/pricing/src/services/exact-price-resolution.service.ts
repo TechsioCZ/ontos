@@ -5,10 +5,7 @@ import type {
   ExactPriceLookupResult,
   ExactPriceOwnerLookupResult,
 } from '@app/pricing-contracts/domain/exact-price-lookup';
-import {
-  ExactPriceLookupRequestSchema,
-  ExactPriceLookupResultSchema,
-} from '@app/pricing-contracts/domain/exact-price-lookup';
+import { ExactPriceLookupRequestSchema } from '@app/pricing-contracts/domain/exact-price-lookup';
 import type {
   ExactPriceResolution,
   ExactPriceResolutionInput,
@@ -18,7 +15,7 @@ import type {
   PriceGroupFallbackResolutionInput,
 } from '@app/pricing-contracts/domain/price-group-fallback';
 import type { PriceGroupInterpretationBasis } from '@app/pricing-contracts/domain/price-group-interpretation';
-import { Context, DateTime, Effect, Match, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, Match, Schema } from 'effect';
 
 import { currencySupportPersistenceForScope } from '../persistence/currency-support-persistence.ts';
 import type { CurrencySupportPersistence, StoredCurrencySupport } from '../persistence/currency-support-persistence.ts';
@@ -161,15 +158,11 @@ const terminalLookup = (request: ExactPriceLookupRequest, reason: PreliminaryLoo
   return { _tag: 'UNVERIFIABLE', reason, request };
 };
 
-const decodedLookup = (request: ExactPriceLookupRequest, result: ExactPriceLookupResult): ExactPriceLookupResult => {
-  const decoded = Schema.decodeOption(ExactPriceLookupResultSchema, { onExcessProperty: 'error' })(result);
-  if (Option.isNone(decoded)) {
-    return { _tag: 'UNVERIFIABLE', reason: 'SET_COMPLETENESS_UNVERIFIABLE', request };
-  }
-  return exactRequestEquivalence(decoded.value.request, request)
-    ? decoded.value
+/** The classified lookup is decoded already; only its binding to the question asked is left to prove. */
+const boundLookup = (request: ExactPriceLookupRequest, result: ExactPriceLookupResult): ExactPriceLookupResult =>
+  exactRequestEquivalence(result.request, request)
+    ? result
     : { _tag: 'UNVERIFIABLE', reason: 'EXACT_KEY_BINDING_UNVERIFIABLE', request };
-};
 
 const wrapResolution = (
   currencySupport: CurrentSupportedCurrenciesSuccess,
@@ -247,7 +240,7 @@ export const makeExactPriceResolutionService = (
           return Effect.succeed(terminalLookup(request, supportFailure));
         }
         return dependencies.lookupExact(request).pipe(
-          Effect.map((result) => decodedLookup(request, classifyExactPriceOwnerLookup(request, result).lookup)),
+          Effect.map((result) => boundLookup(request, classifyExactPriceOwnerLookup(request, result).lookup)),
           Effect.catchTag('PricePersistenceUnavailable', () =>
             Effect.succeed({ _tag: 'UNAVAILABLE', reason: 'EXACT_LOOKUP_UNAVAILABLE', request } as const),
           ),
