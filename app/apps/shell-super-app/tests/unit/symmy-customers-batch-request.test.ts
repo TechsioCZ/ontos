@@ -139,11 +139,18 @@ describe('Symmy customers batch request: official identifiers', () => {
     }
   });
 
-  it('rejects a bad checksum, a bad format, an unknown type or missing fields', () => {
+  it('admits invalid ICO hints but rejects malformed DIČ, unknown types and missing fields', () => {
     for (const identifier of [
       { type: 'ICO', value: '00000018' },
       { type: 'ICO', value: '123456789' },
       { type: 'ICO', value: 'abc' },
+      { type: 'ICO', value: '0' },
+      { type: 'ICO', value: '---' },
+    ]) {
+      expect(accepts(withIdentifiers([identifier]))).toBe(true);
+    }
+    for (const identifier of [
+      { type: 'ICO', value: '\u0000' },
       { type: 'CZ_DIC', value: 'CZ123' },
       { type: 'CZ_DIC', value: '12345678' },
       { type: 'VAT', value: 'CZ00000019' },

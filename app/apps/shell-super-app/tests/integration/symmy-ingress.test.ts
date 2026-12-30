@@ -884,7 +884,7 @@ it.effect('rejects the internal plan, groups, metadata and credentials nested in
     expect((yield* submit({ customers: [{ firstName: 'Jana', kind: 'PERSON', lastName: 'N' }] })).status).toBe(400);
     expect(
       (yield* submit({ customers: [{ ...person, officialIdentifiers: [{ type: 'ICO', value: '00000018' }] }] })).status,
-    ).toBe(400);
+    ).toBe(202);
     expect(
       (yield* submit({
         customers: [{ ...person, contacts: [{ preferred: false, type: 'PHONE', value: '123456789' }] }],
@@ -3343,7 +3343,12 @@ it.effect('uses each approved route’s declared success status for internal fix
       status: 'indeterminate',
     };
     const mixed = yield* decodeSymmyItemOutcome({
-      effects: [accepted, notActivated, indeterminate],
+      effects: [
+        accepted,
+        notActivated,
+        indeterminate,
+        { owner: 'commerce.tax', reasonCode: 'vat_source_not_authoritative', status: 'denied' },
+      ],
       itemId: '30000000-0000-4000-8000-000000000001',
     });
     const unavailable = yield* decodeSymmyItemOutcome({
