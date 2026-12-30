@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { expect } from '@playwright/test';
-import type { Locator, Page } from '@playwright/test';
+
+import { expect } from 'e2e';
+import type { Locator } from 'e2e';
 import { Schema } from 'effect';
-import { appNavigation, contextSwitch, contextSwitchPanel, showApp } from '../support/shell-frame-page';
-import { demoUiTest } from './session';
+
+import { appNavigationLink, contextSwitch, showApp } from '../support/shell-frame-page.ts';
+import { test } from '../support/shell-page.ts';
+import type { ShellPage } from '../support/shell-page.ts';
+import { signIn } from '../support/demo/session.ts';
 
 const tenants = [
   {
@@ -30,30 +34,29 @@ const task = Schema.Struct({
 });
 const records = Schema.decodeUnknownSync(Schema.Struct({ canWrite: Schema.Boolean, items: Schema.Array(task) }));
 const changed = Schema.decodeUnknownSync(Schema.Struct({ task }));
-const openTasks = (page: Page) =>
-  demoUiTest.step('Open tasks', async () => {
-    const response = page.waitForResponse('**/work-tasks-api/reads/records');
+const openTasks = (page: ShellPage) =>
+  test.step('Open tasks', async () => {
+    const response = page.browser.waitForResponse('**/work-tasks-api/reads/records');
     await showApp(page, 'team');
-    await appNavigation(page).locator('a[href="/en/ukoly"]').click();
-    await expect(page).toHaveURL(/\/en\/ukoly$/u);
-    await expect(page.locator('#task-search')).toBeVisible();
+    await appNavigationLink(page, 'a[href="/en/ukoly"]').click();
+    await expect(page.browser).toHaveURL(/\/en\/ukoly$/u);
+    await expect(page.browser.locator('#task-search')).toBeVisible();
     const result = await response;
     return records(await result.json());
   });
-const create = (page: Page) => page.locator('main header:has(h1) button.bg-button-bg-primary-base');
-const action = (scope: Locator, icon: string) =>
-  scope.locator(`[data-part="actions-cell-content"] button:has([class~="icon-[mdi--${icon}-outline]"])`);
+const create = (page: ShellPage) => page.browser.locator('main header:has(h1) button.bg-button-bg-primary-base');
+const action = (page: ShellPage, icon: string) =>
+  page.browser.locator(`table [data-part="actions-cell-content"] button:has([class~="icon-[mdi--${icon}-outline]"])`);
 
 for (const { company, slug, tenant, title } of tenants) {
   for (const role of ['owner', 'reader']) {
-    demoUiTest(`${slug}: ${role} sees only their company's seeded tasks`, async ({ page, signIn }) => {
-      await signIn(`${role}@${slug}.example`);
+    test(`${slug}: ${role} sees only their company's seeded tasks`, async ({ page }) => {
+      await signIn(page, `${role}@${slug}.example`);
       await contextSwitch(page).click();
-      await expect(contextSwitchPanel(page).locator(`[role="option"][data-value="option:${company}"]`)).toHaveAttribute(
-        'aria-selected',
-        'true',
-      );
-      await page.keyboard.press('Escape');
+      await expect(
+        page.browser.locator(`[role="dialog"] [role="option"][data-value="option:${company}"]`),
+      ).toHaveAttribute('aria-selected', 'true');
+      await page.browser.keyboard.press('Escape');
       const { canWrite, items } = await openTasks(page);
       expect(canWrite).toBe(role === 'owner');
       expect(items.every((item) => item.ref.tenantId === tenant)).toBe(true);
@@ -61,60 +64,60 @@ for (const { company, slug, tenant, title } of tenants) {
       expect(seeded).toHaveLength(24);
       expect(seeded.every((item) => item.title.startsWith(`[${slug}:`))).toBe(true);
       expect(seeded.map((item) => item.title)).toContain(`[${slug}:1.1] ${title}`);
-      const table = page.getByRole('table');
-      await page.locator('#task-search').fill(`[${slug}:`);
-      await expect(table.locator('tbody tr')).toHaveCount(24);
+      await page.browser.locator('#task-search').fill(`[${slug}:`);
+      await expect(page.browser.locator('table tbody tr')).toHaveCount(24);
       if (role === 'reader') {
         await expect(create(page)).toHaveCount(0);
-        await expect(table.locator('[data-part="actions-cell-content"]')).toHaveCount(0);
+        await expect(page.browser.locator('table [data-part="actions-cell-content"]')).toHaveCount(0);
       } else {
         await expect(create(page)).toBeEnabled();
-        await expect(action(table, 'pencil')).toHaveCount(24);
-        await expect(action(table, 'pencil').first()).toBeEnabled();
+        await expect(action(page, 'pencil')).toHaveCount(24);
+        await expect(action(page, 'pencil').first()).toBeEnabled();
       }
     });
   }
 }
 
-demoUiTest('a Modrá dílna owner can create, complete and archive a task', async ({ page, signIn }) => {
-  const title = `Playwright task lifecycle ${randomUUID()}`;
+test('a Modrá dílna owner can create, complete and archive a task', async ({ page }) => {
+  const title = `Browser test task lifecycle ${randomUUID()}`;
   const change = async (control: Locator, state: string) => {
     const [response] = await Promise.all([
-      page.waitForResponse('**/work-tasks/actions/apply-command'),
+      page.browser.waitForResponse('**/work-tasks/actions/apply-command'),
       control.click(),
     ]);
     const result = changed(await response.json()).task;
     expect(result).toMatchObject({ state, title });
     return result;
   };
-  await signIn('owner@local-demo-dilna.example');
+  await signIn(page, 'owner@local-demo-dilna.example');
   await openTasks(page);
   await create(page).click();
-  const dialog = page.getByRole('dialog');
-  await dialog.locator('#task-title').fill(title);
-  const { ref } = await change(dialog.locator('[data-save-state] > button'), 'NEW');
+  const dialog = page.screen.getByRole('dialog');
+  const taskTitle = page.browser.locator('role=dialog >> #task-title');
+  await taskTitle.fill(title);
+  const { ref } = await change(page.browser.locator('role=dialog >> [data-save-state] > button'), 'NEW');
   await expect(dialog).toHaveCount(0);
-  await page.locator('#task-search').fill(title);
-  const row = page.locator('table tbody tr:has([data-part="actions-cell-content"])');
+  await page.browser.locator('#task-search').fill(title);
+  const row = page.browser.locator('table tbody tr:has([data-part="actions-cell-content"])');
   await expect(row).toHaveCount(1);
-  const started = await change(action(row, 'play'), 'IN_PROGRESS');
+  const started = await change(action(page, 'play'), 'IN_PROGRESS');
   expect(started.ref).toEqual(ref);
-  const completed = await change(action(row, 'check-circle'), 'DONE');
+  const completed = await change(action(page, 'check-circle'), 'DONE');
   expect(completed.ref).toEqual(ref);
-  await action(row, 'pencil').click();
-  await expect(dialog.locator('#task-title')).toHaveValue(title);
+  await action(page, 'pencil').click();
+  await expect(taskTitle).toHaveValue(title);
   const archived = await change(
-    dialog
-      .locator('[data-surface-frame] div:has(> form:has(#task-title)) > div > button:has(+ span)')
-      .filter({ hasNot: page.locator('[aria-haspopup]') }),
+    page.browser.locator(
+      'role=dialog >> [data-surface-frame] div:has(> form:has(#task-title)) > div > button:has(+ span):not(:has([aria-haspopup]))',
+    ),
     'DONE',
   );
   expect(archived).toMatchObject({ archivedAt: expect.any(String), ref });
-  await page.keyboard.press('Escape');
+  await page.browser.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(row).toHaveCount(0);
-  const hidden = page.locator('input[name="showHidden"]');
-  await page.locator('label:has(input[name="showHidden"])').click();
+  const hidden = page.browser.locator('input[name="showHidden"]');
+  await page.browser.locator('label:has(input[name="showHidden"])').click();
   await expect(hidden).toBeChecked();
   await expect(row).toBeVisible();
 });

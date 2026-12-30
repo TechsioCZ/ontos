@@ -23,9 +23,9 @@ description = "Check that all reference owners are active and the original demo 
 run = "node --env-file=.env scripts/demo/verify-local-module-coverage.mts"
 
 [tasks."demo:test:install"]
-description = "Install Chromium for the local demo Playwright suite"
-run = "pnpm --filter @app/shell-super-app exec playwright install chromium"
+description = "Install Chromium for the local demo browser tests"
+run = "pnpm --filter @app/shell-super-app exec e2e-web install chromium"
 
 [tasks."demo:test"]
-description = "Test the running local Sales CRM demo with Playwright"
+description = "Test the running local Sales CRM demo in a browser"
 run = "node --env-file=.env --run demo:test --"

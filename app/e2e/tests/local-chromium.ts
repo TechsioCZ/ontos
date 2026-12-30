@@ -45,6 +45,8 @@ export const localChromium = (switches: readonly string[]): BrowserProvider => {
         chromium.executablePath(),
         [
           '--headless',
+          // As the engine starts it: CI hosts refuse the user namespaces the sandbox needs.
+          '--no-sandbox',
           '--remote-debugging-port=0',
           `--user-data-dir=${profile}`,
           '--no-first-run',
