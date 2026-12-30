@@ -24,6 +24,7 @@ const ownedClusterTests = ['scripts/integration/migration-equivalence.test.mts']
 const localBenchmarkTests = [
   'scripts/integration/symmy-customer-import-benchmark.test.mts',
   'scripts/integration/symmy-product-import-benchmark.test.mts',
+  'scripts/integration/symmy-price-import-benchmark.test.mts',
 ];
 // Negated include patterns, not `exclude`: a command-line --exclude (the root tasks of
 // scripts/ci/run-integration-suites.sh) replaces a project's exclude list, so these files would rejoin the suite.

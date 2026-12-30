@@ -1,3 +1,5 @@
+import { SymmyRouteSettingsSchema } from '@app/symmy-integration/actions/manage-symmy-routes';
+import { symmyManagedRouteConfiguration } from '../../../verticals/symmy-integration/src/ops/symmy-route-templates.ts';
 import { randomUUID } from 'node:crypto';
 
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
@@ -71,7 +73,8 @@ const encodePolicy = Schema.encodeEffect(Schema.fromJsonString(SymmyJobLifecycle
 
 /** Starts genuine owner HTTP runtimes with platform-provisioned module keys; no owner business rows are seeded. */
 export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingRoutes.fixture')(
-  function* makeFixture() {
+  function* makeFixture(options?: { readonly includeProducts: boolean }) {
+    const includeProducts = options?.includeProducts ?? false;
     const [symmyPort, groupPort, catalogPort, pricingPort, pricingTransportPort, marketPort] = yield* nativePortList(6);
     assert.isDefined(symmyPort);
     assert.isDefined(groupPort);
@@ -398,10 +401,43 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
         tenantId,
       },
     ]);
+
+    const routeSettings = yield* Schema.decodeUnknownEffect(SymmyRouteSettingsSchema)({
+      retentionDays: 30,
+      source: { issuerId: 'symmy-akros', sourceNamespace: 'akros-erp' },
+    });
+    const routeConfiguration = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)(
+      symmyManagedRouteConfiguration(
+        { legalEntityId, principalId: integration.principalId, tenantId },
+        'productsBatch',
+        routeSettings,
+      ),
+    );
+    if (includeProducts) {
+      const productRouteId = randomUUID();
+      const productPolicy = { policyId: 'AKROS_PRODUCT_BENCH_RETENTION', revision: 'v1' };
+      const json = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
+      yield* admin`insert into symmy_integration.job_routes
+        (route_id,tenant_id,principal_id,legal_entity_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision,lifecycle_policy)
+      values(${productRouteId},${tenantId},${integration.principalId},${legalEntityId},true,array['INTERNAL_C14'],
+        ${yield* encodeRoute(routeConfiguration)}::jsonb,'v1','productsBatch','v1',
+        ${yield* json(productPolicy)}::jsonb)`;
+      yield* recordSymmyRetentionPolicies(admin, [
+        {
+          ...productPolicy,
+          governanceLegalEntityId: legalEntityId,
+          retentionMs: Duration.toMillis(Duration.days(30)),
+          routeId: productRouteId,
+          targetLegalEntityId: legalEntityId,
+          tenantId,
+        },
+      ]);
+    }
     const identities = yield* symmyRouteIdentityWorkloads(contracts, [
       { configuration: configuredReadPlan, routeKey: 'priceLists' },
       { configuration: configuredPlan, routeKey: 'priceListsBatchUpsert' },
       { configuration: pricesPlan, routeKey: 'priceListPricesBatch' },
+      ...(includeProducts ? [{ configuration: routeConfiguration, routeKey: 'productsBatch' as const }] : []),
     ]);
     yield* bindFixtureWorkloads(admin, {
       legalEntityId,
