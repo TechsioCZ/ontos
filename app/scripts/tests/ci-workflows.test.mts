@@ -214,6 +214,7 @@ const NODE_ARTIFACT_BUILD_JOB = 'node-artifact-build';
 /** The integration matrix row that proves the deployment bootstrap and the built topology of every delivery unit. */
 const BOOTSTRAP_SUITE = 'bootstrap';
 const NATIVE_ARTIFACTS_STEP_ID = 'native-artifacts';
+const INTEGRATION_WORKERS_STEP_ID = 'integration-workers';
 const FORMAT_AND_LINT_JOB = 'format-and-lint';
 const STATIC_CONTRACTS_JOB = 'static-contracts';
 /** The gates the plan decides, each one job: its expected result is `success` or `skipped`. */
@@ -782,12 +783,9 @@ const integrationRows = () =>
 
 it("never spends the repository's REST request limit on this run's own artifacts", () => {
   // Every owner row downloads seven artifacts, so two REST requests each stop all rows once a few runs share an hour.
-  const sources = [
-    'workflows/ultramodern-workspace-gates.yml',
-    'actions/install-app/action.yml',
-    'actions/restore-integration-database/action.yml',
-    'actions/restore-node-units/action.yml',
-  ].map((file) => readFileSync(new URL(`../../../.github/${file}`, import.meta.url), 'utf-8'));
+  const sources = ['workflows/ultramodern-workspace-gates.yml', 'actions/install-app/action.yml'].map((file) =>
+    readFileSync(new URL(`../../../.github/${file}`, import.meta.url), 'utf-8'),
+  );
   const commands = sources.flatMap((source) => source.split('\n').filter((line) => !line.trimStart().startsWith('#')));
   expect(commands.filter((line) => line.includes('gh run download'))).toEqual([]);
   // A token makes the action list and download through the REST API; only the seed, another run's artifact, needs one.
@@ -795,13 +793,13 @@ it("never spends the repository's REST request limit on this run's own artifacts
   const { steps } = readIntegrationJobs()[OWNER_INTEGRATION_JOB];
   expect(
     steps
-      .filter(({ uses }) => uses?.startsWith('./.github/actions/restore-') === true)
+      .filter(({ id }) => id === NATIVE_ARTIFACTS_STEP_ID || id === INTEGRATION_WORKERS_STEP_ID)
       .map(({ background, id }) => [id, background]),
   ).toEqual([
     [NATIVE_ARTIFACTS_STEP_ID, true],
-    ['integration-workers', true],
+    [INTEGRATION_WORKERS_STEP_ID, true],
   ]);
-  for (const id of [NATIVE_ARTIFACTS_STEP_ID, 'integration-workers']) {
+  for (const id of [NATIVE_ARTIFACTS_STEP_ID, INTEGRATION_WORKERS_STEP_ID]) {
     expect(
       steps.some(({ wait }) => wait === id),
       id,
@@ -811,10 +809,7 @@ it("never spends the repository's REST request limit on this run's own artifacts
 
 const ConcurrencyStepSchema = Schema.Struct({
   background: Schema.optional(Schema.Boolean),
-  id: Schema.optional(Schema.String),
   uses: Schema.optional(Schema.String),
-  wait: Schema.optional(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
-  'wait-all': Schema.optional(Schema.Unknown),
 });
 const ConcurrencyWorkflowSchema = Schema.Struct({
   jobs: Schema.Record(
@@ -837,62 +832,38 @@ const CompositeActionSchema = Schema.Struct({
   }),
 });
 
-/** The repository actions the runner fetches only when a step using this local composite action starts. */
-const lateFetchedActions = (uses: string | undefined): readonly string[] => {
-  if (uses?.startsWith('./') !== true) {
+/** The repository actions a step runs, looking through local composite actions. */
+const actionsRunBy = (uses: string | undefined): readonly string[] => {
+  if (uses === undefined) {
     return [];
+  }
+  if (!uses.startsWith('./')) {
+    return [uses];
   }
   const { runs } = Schema.decodeUnknownSync(CompositeActionSchema)(
     parse(readFileSync(new URL(`../../../${uses.slice(2)}/action.yml`, import.meta.url), 'utf-8')),
   );
-  return (runs.steps ?? []).flatMap((step) => {
-    if (step.uses === undefined) {
-      return [];
-    }
-    return step.uses.startsWith('./') ? lateFetchedActions(step.uses) : [step.uses];
-  });
+  return (runs.steps ?? []).flatMap((step) => actionsRunBy(step.uses));
 };
 
-it('never lets two concurrent steps fetch the same action', () => {
-  // The runner deletes and unpacks an action its "Set up job" did not fetch in the step that first needs it, with no
-  // lock: concurrent local composite actions that share one break each other (run 52638695134). Set up job fetches
-  // every `uses:` written in the job itself, whatever its `if`.
+it('never runs an action in a background or parallel step', () => {
+  // Every step start rewrites the one event.json a JavaScript action reads as it starts (run 52641661700), and the
+  // runner fetches a composite's nested action with no lock (run 52638695134). Only `run` work may overlap.
   const workflows = new URL('../../../.github/workflows/', import.meta.url);
-  const races = readdirSync(workflows)
+  const overlapping = readdirSync(workflows)
     .filter((file) => file.endsWith('.yml'))
     .flatMap((file) => {
       const { jobs } = Schema.decodeUnknownSync(ConcurrencyWorkflowSchema)(
         parse(readFileSync(new URL(file, workflows), 'utf-8')),
       );
-      return Object.entries(jobs).flatMap(([job, { steps = [] }]) => {
-        const fetchedInSetUp = new Set(
-          steps.flatMap((step) => [step, ...(step.parallel ?? [])]).map(({ uses }) => uses),
-        );
-        const background = new Map<string, readonly string[]>();
-        const shared = new Set<string>();
-        for (const [index, step] of steps.entries()) {
-          if (step['wait-all'] !== undefined) {
-            background.clear();
-          }
-          for (const id of [step.wait ?? []].flat()) {
-            background.delete(id);
-          }
-          const busy = [...background.values()].flat();
-          const starting = (step.parallel ?? [step]).map(({ uses }) => [...new Set(lateFetchedActions(uses))]);
-          for (const [position, actions] of starting.entries()) {
-            const others = new Set([...busy, ...starting.slice(0, position).flat()]);
-            for (const action of actions.filter((each) => others.has(each) && !fetchedInSetUp.has(each))) {
-              shared.add(`${file} ${job}: ${action}`);
-            }
-          }
-          if (step.background === true) {
-            background.set(step.id ?? String(index), starting.flat());
-          }
-        }
-        return [...shared];
-      });
+      return Object.entries(jobs).flatMap(([job, { steps = [] }]) =>
+        steps
+          .flatMap((step) => step.parallel ?? (step.background === true ? [step] : []))
+          .flatMap(({ uses }) => actionsRunBy(uses))
+          .map((action) => `${file} ${job}: ${action}`),
+      );
     });
-  expect(races).toEqual([]);
+  expect(overlapping).toEqual([]);
 });
 
 /** Every file below an app directory with this suffix, relative to the app root. */
@@ -1027,10 +998,11 @@ it('restores, starts and uses exactly the worker count each owner schedules', ()
   for (const row of owner.strategy.matrix.include) {
     expect(row.lanes, row.name).toBeDefined();
   }
-  // The restore action passes its input to restore-integration-workers.sh.
-  const restore = owner.steps.find(({ uses }) => uses === './.github/actions/restore-integration-database');
-  expect(restore?.with?.['workers']).toBe(workers);
-  for (const script of ['start-integration-workers.sh', 'run-integration-suites.sh']) {
+  for (const script of [
+    'restore-integration-workers.sh',
+    'start-integration-workers.sh',
+    'run-integration-suites.sh',
+  ]) {
     const step = owner.steps.find((entry) => entry.run?.includes(`scripts/ci/${script}`) === true);
     expect(step?.env?.['ONTOS_CI_ISOLATED_WORKERS'], script).toBe(workers);
   }

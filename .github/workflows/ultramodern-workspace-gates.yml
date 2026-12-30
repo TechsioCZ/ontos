@@ -1114,13 +1114,31 @@ jobs:
           config="$(mktemp -d "$RUNNER_TEMP/docker.XXXXXXXX")"
           echo "DOCKER_CONFIG=$config" >> "$GITHUB_ENV"
 
-      # Never true on these Linux rows: the step only makes "Set up job" fetch this pin. A local composite action fetches
-      # its nested actions when its step starts, and the two background restores and the install, which all use this one,
-      # run together: each deleted and unpacked the same _actions directory and 37 owner rows failed (run 52638695134).
-      # Once fetched, the runner reuses it. Keep the pin equal to the one in those actions.
-      - name: Fetch download-artifact once for the concurrent restores and install
-        if: runner.os == 'Windows'
+      # A slow cluster start, restore or test is read against measured CPU, iowait, steal and write-back of
+      # this runner; the runner ends the sampler with the job and the samples print after the tests.
+      - name: Sample runner pressure until the job ends
+        working-directory: app
+        run: &sample-runner-pressure nohup bash scripts/ci/sample-runner-pressure.sh "$RUNNER_TEMP/runner-pressure.txt" >/dev/null 2>&1 &
+
+      # A JavaScript action reads the job's one event.json as it starts, and every step start truncates and rewrites it
+      # (run 52641661700). So both downloads finish in the foreground, before this job's first background step.
+      # No github-token: with one the action uses the REST API, whose hourly request limit the owner rows exhaust
+      # (run 52635654861).
+      - name: Download the same-run Node artifacts for native owner fixtures
+        if: matrix.suite == 'bootstrap' || matrix.suite == 'integration'
+        timeout-minutes: 10
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: node-units-*
+          path: ${{ runner.temp }}/native-composition-units
+
+      - name: Download this run's integration database
+        if: matrix.suite == 'integration'
+        timeout-minutes: 10
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: integration-database
+          path: ${{ runner.temp }}/integration-database
 
       # The XML well-formedness and schema checks of Channel Publication read what it serves with libxml2. Without the
       # tool they would report NOT_RUN and the row would stay green, so a row that runs that package installs it.
@@ -1130,22 +1148,17 @@ jobs:
         if: contains(toJSON(matrix), 'channel-publication')
         run: command -v xmllint >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libxml2-utils; }
 
-      # A slow cluster start, restore or test is read against measured CPU, iowait, steal and write-back of
-      # this runner; the runner ends the sampler with the job and the samples print after the tests.
-      - name: Sample runner pressure until the job ends
-        working-directory: app
-        run: &sample-runner-pressure nohup bash scripts/ci/sample-runner-pressure.sh "$RUNNER_TEMP/runner-pressure.txt" >/dev/null 2>&1 &
-
       # Both producers have finished through needs. Hosted Node, tar and zstd need no workspace install;
       # unpack writes unit build outputs, while install-app restores only node_modules. The bootstrap row unpacks
       # too: the demo trunk's app artifact ships the Outbox Worker host materialized from the built units
       # (scripts/zerops/app-runtime-paths.txt), so its migrator proof reads them.
-      - name: Download and unpack the same-run Node artifacts for native owner fixtures
+      - name: Unpack the same-run Node artifacts for native owner fixtures
         id: native-artifacts
         if: matrix.suite == 'bootstrap' || matrix.suite == 'integration'
         background: true
         timeout-minutes: 15
-        uses: ./.github/actions/restore-node-units
+        working-directory: app
+        run: bash scripts/unpack-unit-build-outputs.sh "$RUNNER_TEMP/native-composition-units" .output
 
       # Restoring PostgreSQL reads only the producer's pinned images, archive and checked-out SQL.
       # Start it here, not after pnpm, and require the restore before starting SpiceDB from the same images.
@@ -1154,9 +1167,11 @@ jobs:
         if: matrix.suite == 'integration'
         background: true
         timeout-minutes: 15
-        uses: ./.github/actions/restore-integration-database
-        with:
-          workers: ${{ matrix.lanes }}
+        working-directory: app
+        env:
+          ONTOS_CI_ISOLATED_WORKERS: ${{ matrix.lanes }}
+          INTEGRATION_DATABASE_ARCHIVE: ${{ runner.temp }}/integration-database
+        run: bash scripts/ci/restore-integration-workers.sh
 
       # Only independent clusters pull. Every owner row uses the images exported with its database.
       - name: Pull integration service images
