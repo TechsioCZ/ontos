@@ -69,7 +69,8 @@ instead of resubmitting. Check individual effects before sending a correction.
 
 ## 2. First run
 
-1. \`POST /products/batch\` with one product. The answer is \`202\` with a \`jobId\`.
+1. Send the full catalog in one \`POST /products/batch\` request, then send changes as they occur.
+   The answer is \`202\` with a \`jobId\`.
 2. \`GET /jobs/{id}\` until \`status\` starts with \`completed\`. A job can read \`indeterminate\` for a few seconds first.
    When the answer has a \`nextCursor\`, more items follow: see "Large results" in section 3.
 3. Check the source keys and assigned SKU in \`GET /admin/products\`. A Catalog product can be active without
@@ -330,7 +331,7 @@ types come from AKROS; OntOS never sends an ABRA id.
 
 ## 7. Request size and limits
 
-Every batch route takes any number of rows in one request; you do not need to split your data.
+Send the full load in one request per route (one per list for list prices). You do not need to split the rows.
 OntOS splits a large products, customers, prices or stock request itself and works on the parts side by side.
 You still get one answer for the whole request, with the results in the order you sent the rows: a \`202\` route
 returns one \`jobId\`, and \`GET /jobs/{id}\` answers for every row; the other routes list every row in the \`200\`.
@@ -1035,19 +1036,24 @@ one page of them and a \`nextCursor\`: send it as \`cursor\` to read the next pa
     tag: 'Jobs',
   },
   priceListPricesBatch: {
-    description: `Sends the prices of one price list, any number per request.
+    description: `Send one list per request. For AKROS, use the ABRA mapping under \`POST /products/batch\`.
+Send every card with a price on that list, then send changes as they occur.
 
-- \`priceGroupRef\`: the list, from \`GET /price-lists\`.
+- \`priceGroupRef\`: copy the matching reference from \`GET /price-lists\`, not the list code.
 - \`operation\`: always \`DEFINE\`. To change a price, send \`DEFINE\` again with the new amount and a later
-  \`effectiveFrom\`. Do not use \`REVISE\`.
+  \`effectiveFrom\`. Use the time of the run. A changed amount dated before the current price stays unresolved.
 - \`productRef\` and \`variantRef\`: the OntOS references from \`GET /admin/products\`.
-- \`commercialScope\` and \`unitBasis\`: copy them from the example unchanged.
+- Send one row per card in its main unit. Copy \`commercialScope\` from the example and use the card's main
+  \`unitRef\` in \`unitBasis\`. Do not send a second unit. Duplicate prices give \`400\`.
+
+\`202\` means received, not applied. Read every page of \`GET /jobs/{id}\` after completion. On \`429\`, \`500\`, \`503\`
+or a timeout, retry the same body, including \`effectiveFrom\`, with the same \`idempotency-key\`.
 
 A signed-in shop customer who is assigned the list's price group sees this price as „Vaše cena“. A price group is not a
 customer group, and this API cannot yet assign a price group to a customer.`,
     requestExamples: {
       price: {
-        summary: 'A wholesale price of AKROS-10001-V1',
+        summary: 'A wholesale price for AKROS-10001-V1 (replace effectiveFrom with the time of the run)',
         value: {
           priceGroupRef: wholesalePriceGroupRef,
           prices: [
@@ -1138,6 +1144,23 @@ After the job completes, read the list's \`priceGroupRef\` from \`GET /price-lis
 - \`variants[].prices\`: the price before VAT as a decimal text, for example \`"125.50"\`, with \`currencyCode\` \`CZK\`.
   The shop sells in whole haléře: a price with more than 2 decimals (for example \`"0.364"\`) is not rounded, the
   product goes off sale in the shop until an exact price arrives.
+- \`variants[].prices[].priceGroupCode\`: the OntOS list code. Send the base price without this field and each
+  class price as another entry in the same variant's \`prices\`. An unknown code gives \`PriceHint\` in
+  \`GET /jobs/{id}\`; the base price is still written.
+
+For AKROS, use the current validity of ABRA list \`01001\`. Send all prices for every card that has them in one
+\`POST /products/batch\` request, then send changes as they occur.
+
+| ABRA definition | Definition ID | OntOS \`priceGroupCode\` |
+| --- | --- | --- |
+| 0. prodejní cena | \`2500000101\` | \`TRIDA_0\` |
+| 1. prodejní cena | \`3200000101\` | Base price: omit the field |
+| 2. prodejní cena | \`2100000101\` | \`SYMMY-T26-TRIDA_2\` |
+| 3. prodejní cena | \`3100000101\` | \`SYMMY-T26-TRIDA_3\` |
+
+No ABRA source is confirmed for \`VELKOOBCHOD\`. To send class prices separately, use
+\`POST /price-lists/prices/batch\` with the corresponding \`priceGroupRef\` instead of the code.
+
 - \`variants[].prices[].minimumQuantity\`: optional decimal text, the quantity from which the price applies; left out
   or \`"1"\` it is the base price. Prices of one price table (the same currency, price group, commercial scope and unit
   basis) that name a minimum above \`1\` are quantity tiers. Such a table must include its base price at \`1\`, use
@@ -1145,16 +1168,15 @@ After the job completes, read the list's \`priceGroupRef\` from \`GET /price-lis
   grows; otherwise the request is refused (\`400\`) with the reason. A table that names no tier is not checked. The
   tiers of the variant's base price table (no Price Group, the route's default scope and unit basis) take effect in the
   shop: the net unit price of a line is the price of the highest tier whose \`minimumQuantity\` is at most the line's
-  quantity, and the base price below the first tier. The break applies to the whole line from its first piece (how ABRA
-  applies \`2. prodejní cena\` to the offered quantity): with 1,00 / 0,50 / 0,20 Kč at 1 / 100 / 500, 99 pieces cost
+  quantity, and the base price below the first tier. The break applies to the whole line from its first piece:
+  with 1,00 / 0,50 / 0,20 Kč at 1 / 100 / 500, 99 pieces cost
   1,00 Kč each, 100 pieces cost 0,50 Kč each, and 500 pieces cost 0,20 Kč each. A tier outside that base price table,
   or a base price Pricing did not take, is reported as \`PriceHint\` in \`GET /jobs/{id}\`; a tier whose amount is not
   exact haléře (more than two decimals) takes the product off sale instead of being rounded, like the base price. The
   thresholds always come from the ERP, never hard-coded in the shop.
-- On the isolated UAT-AKROS-A and B cards, \`storecards.specification\` holds the breaks \`1,100,500\`. Match
-  these to net CZK prices by definition code 1, 2 and 3 of the current validity of list \`01001\`, not by row
-  order. Send all three in the base table as in the quantity tiers example. Do not send customer price groups
-  instead. These test cards do not establish the mapping of customer lists or the format of other cards.
+- Only on the two test cards \`UAT-AKROS-A\` and \`UAT-AKROS-B\`, \`storecards.specification\` holds the breaks \`1,100,500\`.
+  Match these to net CZK prices by definition code 1, 2 and 3 of the current validity of list \`01001\`, not by row
+  order. For these two cards only, send all three as quantity tiers in the base table, not as customer price groups.
 - v1.1: \`variants[].packaging.discountsExcluded\`: boolean from ABRA \`storecards.discountsexcluded\`. Only explicit
   \`false\` permits individual discounts. Omission retains the last flag; send it for all cards before sending discounts.
   Před importem slev pošlete u všech karet příznak vyloučení ze slev. Bez potvrzeného \`false\` se sleva neuplatní.
@@ -1215,7 +1237,7 @@ A variant's \`lifecycle\`: leave it out or send \`WORK_IN_PROGRESS\`. A product'
 together with the product. \`ACTIVE\` or \`RETIRED\` on a variant is not written: the item reports it as an
 unsupported part and ends \`partial\`.
 
-**Any number of products per request.** One \`jobId\` answers for all of them. In \`GET /jobs/{id}\` one product can
+**Send the full catalog in one request.** One \`jobId\` answers for all of them. In \`GET /jobs/{id}\` one product can
 have several \`items\`: the product itself, then its variants, then its prices.
 
 This route writes engineered Catalog products. Its \`categories\` and \`media\` fields do not import native
@@ -1268,7 +1290,7 @@ storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /ca
         },
       },
       priceChange: {
-        summary: 'A new price for an ERP item',
+        summary: 'AKROS base price and class prices from ABRA list 01001',
         value: {
           products: [
             {
@@ -1277,7 +1299,12 @@ storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /ca
               variants: [
                 {
                   identifier: { type: 'variantId', value: 'AKROS-10005-V1' },
-                  prices: [{ amount: '18.90', currencyCode: 'CZK' }],
+                  prices: [
+                    { amount: '18.90', currencyCode: 'CZK' },
+                    { amount: '20.00', currencyCode: 'CZK', priceGroupCode: 'TRIDA_0' },
+                    { amount: '17.50', currencyCode: 'CZK', priceGroupCode: 'SYMMY-T26-TRIDA_2' },
+                    { amount: '16.00', currencyCode: 'CZK', priceGroupCode: 'SYMMY-T26-TRIDA_3' },
+                  ],
                 },
               ],
             },
