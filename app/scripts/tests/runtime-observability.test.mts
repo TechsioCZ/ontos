@@ -43,6 +43,8 @@ it('does not report Bun performance stubs or missing GC events as real measureme
 
 it.effect('reads what the machine was short of and leaves out what the kernel does not show', () => {
   const files = new Map([
+    ['/proc/7/status', 'Name:\tnode\nVmRSS:\t    900 kB\nRssAnon:\t     700 kB\n'],
+    ['/proc/9/status', 'Name:\tkworker\n'],
     ['/proc/meminfo', 'MemTotal:       8000000 kB\nMemAvailable:    512000 kB\n'],
     [
       '/proc/pressure/cpu',
@@ -56,6 +58,7 @@ it.effect('reads what the machine was short of and leaves out what the kernel do
     ['/proc/vmstat', 'pgfault 1000\npgmajfault 12\npswpin 3\n'],
   ]);
   const kernel = FileSystem.makeNoop({
+    readDirectory: () => Effect.succeed(['7', '9', 'meminfo']),
     readFileString: (file) =>
       Option.match(Option.fromUndefinedOr(files.get(file)), {
         onNone: () =>
@@ -71,6 +74,8 @@ it.effect('reads what the machine was short of and leaves out what the kernel do
       diskWaitedUs: 80,
       majorPageFaults: 12,
       memoryAvailableKb: 512_000,
+      memoryTotalKb: 8_000_000,
+      'process.node.7.ownKb': 700,
       swappedInPages: 3,
     });
   }).pipe(Effect.provideService(FileSystem.FileSystem, kernel));

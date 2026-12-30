@@ -14,6 +14,32 @@ const counter = (text: string, name: string) =>
 /** Time the hypervisor gave to another guest: the eighth number of the `cpu` line of `/proc/stat`, in ticks. */
 const stolen = (text: string) => /^cpu +(?:\d+ ){7}(?<steal>\d+)/mu.exec(text)?.groups?.['steal'];
 
+/** `Name:   123 kB`, as `/proc/meminfo` and a process's `status` write it. */
+const kilobytes = (text: string, name: string) =>
+  new RegExp(`^${name}:\\s+(?<value>\\d+) kB$`, 'mu').exec(text)?.groups?.['value'];
+
+/** The processes that hold the most memory of their own, by name and pid: what a full machine is full of. */
+const LARGEST_PROCESSES = 10;
+const largestProcesses = Effect.fnUntraced(function* largestProcesses(read: (file: string) => Effect.Effect<string>) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const entries = yield* fileSystem.readDirectory('/proc').pipe(Effect.orElseSucceed(() => []));
+  const processes = yield* Effect.forEach(
+    entries.filter((entry) => /^\d+$/u.test(entry)),
+    (pid) =>
+      read(`/proc/${pid}/status`).pipe(
+        Effect.map((status) => {
+          const name = /^Name:\s+(?<name>\S+)/u.exec(status)?.groups?.['name'] ?? 'ended';
+          return [`process.${name}.${pid}.ownKb`, Number(kilobytes(status, 'RssAnon') ?? 0)] as const;
+        }),
+      ),
+    { concurrency: 8 },
+  );
+  return processes
+    .filter(([, own]) => own > 0)
+    .toSorted(([, left], [, right]) => right - left)
+    .slice(0, LARGEST_PROCESSES);
+});
+
 const HostRecordJson = Schema.fromJsonString(
   Schema.Struct({
     at: Schema.Number,
@@ -46,13 +72,21 @@ export const hostPressure = Effect.fn('Zerops.hostPressure')(function* hostPress
     diskWaitedUs: pressureTotal(io, 'some'),
     majorPageFaults: counter(paging, 'pgmajfault'),
     memoryAllWaitedUs: pressureTotal(memory, 'full'),
-    memoryAvailableKb: /^MemAvailable: +(?<kilobytes>\d+) kB$/mu.exec(memoryInfo)?.groups?.['kilobytes'],
+    memoryAvailableKb: kilobytes(memoryInfo, 'MemAvailable'),
+    memoryCachedKb: kilobytes(memoryInfo, 'Cached'),
+    memoryOfProcessesKb: kilobytes(memoryInfo, 'AnonPages'),
+    // Files in a memory-backed file system count here, and no process owns them.
+    memoryShmemKb: kilobytes(memoryInfo, 'Shmem'),
+    memoryTotalKb: kilobytes(memoryInfo, 'MemTotal'),
     memoryWaitedUs: pressureTotal(memory, 'some'),
     swappedInPages: counter(paging, 'pswpin'),
   };
-  return Object.fromEntries(
-    Object.entries(counters).flatMap(([name, value]) => (value === undefined ? [] : [[name, Number(value)] as const])),
-  );
+  return Object.fromEntries([
+    ...Object.entries(counters).flatMap(([name, value]) =>
+      value === undefined ? [] : [[name, Number(value)] as const],
+    ),
+    ...(yield* largestProcesses(read)),
+  ]);
 });
 
 /** One record every 10 s, the window of the processes' own summaries, for as long as the host runs. */
