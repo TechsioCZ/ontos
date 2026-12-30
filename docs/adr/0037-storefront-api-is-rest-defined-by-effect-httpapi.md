@@ -44,6 +44,9 @@ status: accepted
 > **Amendment accepted on 25 December 2026: [warehouse display](#amendment-25-december-2026-warehouse-display).**
 > The product owner approved two optional fields in the v1 contract.
 
+> **Amendment accepted on 30 December 2026: [header-search suggestions](#amendment-30-december-2026-header-search-suggestions-on-the-demo-branch).**
+> The product owner approved one catalogue mode and one optional answer field for the demo branch.
+
 A storefront backend is the only system outside OntOS that this decision concerns. It connects through a standard
 REST API whose routes, fields, headers, errors and access facts are stated once, in Effect HttpApi definitions in
 code. The REST surface, its OpenAPI document and its documentation are artifacts derived from that definition,
@@ -565,6 +568,21 @@ outcome, not a zero discount. No typed code or internal proof is returned.
 
 This addition is scoped to the demo branch. No route, request, existing field, role, error, signed-in
 Voucher switch or production rollout changes.
+
+## Amendment, 30 December 2026: header-search suggestions on the demo branch
+
+> **Status.** Approved by the product owner in chat on 30 December 2026: after the change was explained as a yes or
+> no question, the owner answered that it had not needed asking.
+
+A storefront answers its header search from memory instead of asking OntOS for every typed word. To fill that
+memory, `storefrontCatalog.mode` of the `storefront-merchandise.records` and `records-currency` requests also
+accepts `suggestions`. The shared records answer of `records`, `records-currency`, `customer-orders` and
+`customer-orders-currency` gains an optional `suggestions` array: one page of the products the storefront's
+listing shows, each with its active priced variants. `productsNextOffset` continues the page and `total` counts
+all of them. Only a `suggestions` request fills the field.
+
+This addition is scoped to the demo branch. No route, permission, grant, header, error or required field changes,
+and existing requests and answers stay as they are.
 
 ## Considered options
 

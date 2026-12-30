@@ -1,0 +1,223 @@
+// The header-search memory (`storefrontSuggestions`) over scripted rows: one statement per page, the compact shape of
+// each product and variant, and the page's variant budget.
+import { DateTime, Effect, Option, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
+import { ProductSchema, StorefrontAppIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { ProductRecord } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { MarketIdSchema } from '@app/merchandise-storefront-contracts/market-offers';
+import { StorefrontRecordsAnswerSchema } from '@app/merchandise-storefront-contracts/storefront-records';
+
+import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
+import { catalogMarketScope, NO_CATALOG_MARKET } from '../../src/services/market-store.ts';
+import type { StoredMarket } from '../../src/services/market-store.ts';
+import { productRowsOf } from '../../src/services/merchandise-store.ts';
+import { storefrontSuggestions } from '../../src/services/storefront-suggestions.ts';
+import { CompanyTaxRatesSchema } from '../../src/services/tax-rates.ts';
+import { TEST_COMPANY_TAX_RATES, TEST_PRICING } from '../support/tax-fixtures.ts';
+
+const scope = {
+  legalEntityId: '00000000-0000-4000-8000-000000000001',
+  tenantId: '00000000-0000-4000-8000-000000000002',
+};
+const at = '2026-10-19T08:00:00.000Z';
+const query = { mode: 'suggestions', storefrontAppId: StorefrontAppIdSchema.make('akros-storefront') } as const;
+const head = { homepageFeaturedProductIds: [], revision: 7 };
+
+interface Leaf {
+  readonly localized?: { readonly en?: { readonly name: string } };
+  readonly sku?: string | null;
+  readonly stockOnHand?: number;
+}
+interface LeafOffer {
+  readonly imageSrc?: string;
+  readonly packageQuantity?: number;
+  readonly priceTiers?: ProductRecord['priceTiers'];
+  readonly sourceUnit?: string;
+}
+
+const leaf = (id: string, fields: Leaf = {}, offer: LeafOffer = {}) => ({
+  attributes: '',
+  description: 'Popis varianty',
+  id,
+  localized: {},
+  name: `M8 × ${id}`,
+  offer: { priceMinor: 100, ...offer },
+  parameters: [],
+  sku: `SKU-${id}`,
+  stockOnHand: 5,
+  text: `m8x${id}`,
+  ...fields,
+});
+
+/** One row of the page statement, its columns in the order the statement selects them. */
+const pageRow = (id: string, total: number, variants: readonly object[]) =>
+  Effect.gen(function* storedPageRow() {
+    const product = yield* Schema.decodeUnknownEffect(ProductSchema)({
+      active: true,
+      category: 'Šrouby',
+      createdAt: at,
+      currentPriceMinor: 100,
+      description: 'Dlouhý popis',
+      id,
+      images: ['/a.jpg', '/b.jpg'],
+      lowStockThreshold: 0,
+      name: 'Šroub',
+      priceHistory: [],
+      sku: `P-${id}`,
+      slug: `sroub-${id}`,
+      taxClassificationCode: 'cz.vat.standard',
+      unit: 'ks',
+      updatedAt: at,
+    });
+    const { row } = yield* productRowsOf(
+      scope,
+      product,
+      { total: 5, variants: new Map() },
+      TEST_PRICING.rates,
+      TEST_PRICING.held,
+    );
+    /* oxlint-disable perfectionist/sort-objects -- The driver maps columns by position. */
+    return {
+      head,
+      availability: row.availability,
+      document: row.document,
+      grossPriceMinor: row.grossPriceMinor,
+      id,
+      lowStock: row.lowStock,
+      stockOnHand: row.stockOnHand,
+      stockValueMinor: row.stockValueMinor,
+      searchRows: { hasPhoto: true, nameKey: 'sroub', skuKey: `p-${id}`, text: `sroub p-${id}`, variants },
+      tierRows: [],
+      variantCount: null,
+      variantPreview: null,
+      variantRows: [],
+      variantSummary: {
+        count: variants.length,
+        firstOrderableQuantity: variants.length === 0 ? null : 1,
+        minGrossPriceMinor: variants.length === 0 ? null : 121,
+        minNetPriceMinor: variants.length === 0 ? null : 100,
+        stockOnHand: 5 * variants.length,
+        units: variants.length === 0 ? [] : ['ks'],
+      },
+      taxRates: yield* Schema.encodeEffect(CompanyTaxRatesSchema)(TEST_COMPANY_TAX_RATES),
+      total,
+    };
+    /* oxlint-enable perfectionist/sort-objects */
+  });
+
+const read = (
+  rows: readonly object[],
+  options: { readonly market?: ReturnType<typeof catalogMarketScope>; readonly offset?: number } = {},
+) =>
+  Effect.gen(function* readSuggestions() {
+    const statements: string[] = [];
+    const db = yield* makeTestDatabase((text) =>
+      Effect.sync(() => {
+        statements.push(text);
+        return rows;
+      }),
+    );
+    const { market, offset = 0 } = options;
+    const page = yield* storefrontSuggestions(db, scope, {
+      market: market ?? NO_CATALOG_MARKET,
+      query: { ...query, offset },
+    });
+    return { page, statements };
+  });
+
+it.live('answers a page in one statement, as compact cards and positional variants', () =>
+  Effect.gen(function* compactPage() {
+    const variants = [
+      leaf('20', { sku: null }, { imageSrc: '/a.jpg', packageQuantity: 10, sourceUnit: 'bal' }),
+      leaf('30', { localized: { en: { name: 'M8 × 30 bolt' } }, stockOnHand: 0 }, { imageSrc: '/c.jpg' }),
+    ];
+    const { page, statements } = yield* read([yield* pageRow('p1', 1, variants)]);
+    expect(statements).toHaveLength(1);
+    // The whole evidence of the product comes from its own row, its lent SKU included.
+    expect(statements[0]).toContain("'text', (v.storefront_text");
+    expect(statements[0]).toContain('"products"."sku" || \'-\' || v.variant_id');
+    expect([page.head.revision, page.total]).toEqual([7, 1]);
+    expect(page.nextOffset).toBeUndefined();
+    const [suggestion] = page.suggestions;
+    expect(suggestion?.variants).toEqual([
+      ['20', 'M8 × 20', 'P-p1-20', 'm8x20', 'OUT_OF_STOCK', 5, 121, 100, 100, 'bal', null, 10, null, null, null],
+      [
+        '30',
+        'M8 × 30',
+        'SKU-30',
+        'm8x30',
+        'OUT_OF_STOCK',
+        0,
+        121,
+        100,
+        100,
+        'ks',
+        null,
+        null,
+        null,
+        '/c.jpg',
+        { en: { name: 'M8 × 30 bolt' } },
+      ],
+    ]);
+    expect(suggestion).toMatchObject({ hasPhoto: true, nameKey: 'sroub', skuKey: 'p-p1', text: 'sroub p-p1' });
+    expect(suggestion?.product).toMatchObject({ gallery: ['/a.jpg'], id: 'p1', slug: 'sroub-p1', vatRate: 21 });
+    for (const field of ['description', 'images', 'priceHistory', 'storefrontVariantPreview', 'variants']) {
+      expect(suggestion?.product).not.toHaveProperty(field);
+    }
+    // The edge's public schema admits the page as the owner answers it.
+    const answer = { orders: [], products: [], revision: 7, suggestions: page.suggestions, total: page.total };
+    const encoded = yield* Schema.encodeEffect(StorefrontRecordsAnswerSchema)(answer);
+    expect(yield* Schema.decodeUnknownEffect(StorefrontRecordsAnswerSchema)(encoded)).toEqual(answer);
+  }),
+);
+
+it.live('lists a variant without a price for its first order instead of failing the catalogue', () =>
+  Effect.gen(function* unpricedVariant() {
+    const priceTiers = [{ minimumQuantity: 100, priceExcludingVatMinor: 80, priceMinor: 97 }];
+    const { page } = yield* read([yield* pageRow('p1', 1, [leaf('20', {}, { priceTiers })])]);
+    expect(page.suggestions[0]?.variants[0]?.slice(6, 9)).toEqual([0, 100, null]);
+  }),
+);
+
+it.live('answers every price in the market currency', () =>
+  Effect.gen(function* marketPrices() {
+    const market: StoredMarket = {
+      currency: 'EUR',
+      exchangeRate: '0.5',
+      marketCode: 'TEST-EU',
+      marketId: MarketIdSchema.make('50000000-0000-4000-8000-000000000001'),
+      offerMode: 'WHOLE_CATALOGUE',
+      revision: 1,
+      roundingMinor: 1,
+      updatedAt: DateTime.makeUnsafe(at),
+    };
+    const { page } = yield* read([yield* pageRow('p1', 1, [leaf('20')])], {
+      market: catalogMarketScope(scope, Option.some(market)),
+    });
+    expect(page.suggestions[0]?.variants[0]?.slice(6, 9)).toEqual([61, 50, 50]);
+    expect(page.suggestions[0]?.product.variantSummary?.minGrossPriceMinor).toEqual(Option.some(61));
+  }),
+);
+
+it.live('ends a page before the product that would exceed its variant budget and reads on from there', () =>
+  Effect.gen(function* budgetedPage() {
+    const variants = Array.from({ length: 1000 }, (_, index) => leaf(String(index)));
+    const rows = yield* Effect.forEach(
+      Array.from({ length: 9 }, (_, index) => `p${index}`),
+      (id) => pageRow(id, 12, variants),
+      { concurrency: 1 },
+    );
+    const { page } = yield* read(rows, { offset: 3 });
+    expect(page.suggestions.map(({ product }) => product.id)).toEqual(
+      Array.from({ length: 8 }, (_, index) => `p${index}`),
+    );
+    expect(page.nextOffset).toBe(11);
+  }),
+);
+
+it.live('refuses a catalogue whose import is not verified', () =>
+  Effect.gen(function* unverifiedCatalogue() {
+    const failure = yield* read([{ ...(yield* pageRow('p1', 1, [])), head: null }]).pipe(Effect.flip);
+    expect(failure).toMatchObject({ reason: 'The storefront catalog is not initialized' });
+  }),
+);

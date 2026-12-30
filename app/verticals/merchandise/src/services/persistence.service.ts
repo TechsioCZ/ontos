@@ -255,6 +255,7 @@ import {
   toProductRecord,
   variantStockOf,
 } from './stock-levels.ts';
+import { storefrontSuggestions } from './storefront-suggestions.ts';
 import type { StockLevels } from './stock-levels.ts';
 import {
   firstFreeSlug,
@@ -7285,6 +7286,28 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const synced = tax === undefined ? undefined : yield* readTaxSync(loaded, tax);
       return { head: synced?.head ?? loaded ?? EMPTY_CATALOG_HEAD, synced };
     });
+    /** One page of the storefront's header-search memory: the products a listing shows, and nothing else. */
+    const suggestionRecords = Effect.fn('Merchandise.suggestionRecords')(function* suggestionRecords(
+      catalogQuery: NonNullable<RecordsView['storefrontCatalog']>,
+    ) {
+      const market = yield* catalogMarket(catalogQuery);
+      const { head, nextOffset, suggestions, total } = yield* storefrontSuggestions(transaction, store, {
+        market: market.scope,
+        query: catalogQuery,
+      });
+      const response: RecordsResponse = {
+        ...market.field,
+        actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
+        canWrite: false,
+        movements: [],
+        orders: [],
+        products: [],
+        revision: head.revision,
+        suggestions,
+        total,
+      };
+      return nextOffset === undefined ? response : { ...response, productsNextOffset: nextOffset };
+    });
     /**
      * The storefront catalog read. Its prices come from the head's rates, so Tax's answer, when this process has one,
      * is stored first: a company whose rates nobody synced yet sells from this read on instead of showing every price
@@ -7298,6 +7321,9 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         tax?.fetched === undefined
           ? loadHead(transaction, store)
           : Effect.succeed((yield* readHead({ aiChanges: false }, tax)).head);
+      if (view.storefrontCatalog?.mode === 'suggestions') {
+        return yield* suggestionRecords(view.storefrontCatalog).pipe(Effect.mapError(unavailable));
+      }
       const response = yield* storefrontRecords(view, currentHead).pipe(Effect.mapError(unavailable));
       if (view.storefrontCustomerCarts === undefined) {
         return response;

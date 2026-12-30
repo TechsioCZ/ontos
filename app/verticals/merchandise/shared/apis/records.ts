@@ -51,6 +51,7 @@ import {
   StorefrontCheckoutOptionsSchema,
   StorefrontPaymentOrderLookupSchema,
   StorefrontPaymentOrderSchema,
+  StorefrontSuggestionSchema,
 } from '@app/merchandise-storefront-contracts/storefront-records';
 
 export {
@@ -459,6 +460,8 @@ export const RecordsResponseSchema = Schema.Struct({
   feedAccess: Schema.optionalKey(FeedAccessSchema),
   market: Schema.optionalKey(StorefrontMarketSchema),
   warehouseDisplay: Schema.optionalKey(WarehouseDisplayReadSchema),
+  /** Storefront `storefrontCatalog.mode: 'suggestions'`: one page of the listed products, for a header search. */
+  suggestions: StorefrontSuggestionSchema.pipe(Schema.Array, Schema.optionalKey),
   /** Staff `markets: true`: the company's configured markets. */
   markets: MarketSettingsSchema.pipe(Schema.Array, Schema.optionalKey),
   /** Staff `marketExceptions`: one page of the market's product exceptions. */

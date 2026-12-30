@@ -121,7 +121,10 @@ export const recordsRead = defineRead(
     load: (input: RecordsRequest, context) =>
       context.services.records(input, context.prepared).pipe(
         Effect.mapError(readFailure),
-        Effect.map((result) => ({ evidence: { resultCount: result.products.length }, result })),
+        Effect.map((result) => ({
+          evidence: { resultCount: result.products.length + (result.suggestions?.length ?? 0) },
+          result,
+        })),
       ),
   },
   makeRecordsServices,

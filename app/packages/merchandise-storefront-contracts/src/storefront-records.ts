@@ -9,11 +9,13 @@ import { MAX_STOREFRONT_CART_LINES } from './domain/order-quantity.ts';
 import { CartLookupSchema, CartSnapshotSchema } from './storefront-order.ts';
 import { Schema, Struct } from 'effect';
 
+import { LocalizedVariantNamesSchema } from './domain/localized-names.ts';
 import { MarketCurrencySchema, MarketIdSchema, StorefrontMarketSchema } from './domain/market-offers.ts';
 import {
   CategoryNodeSchema,
   ClientRequestIdSchema,
   CustomerAccountIdSchema,
+  AvailabilitySchema,
   MinorAmountSchema,
   OrderIdReferenceSchema,
   OrderErpDocumentFileSchema,
@@ -21,6 +23,7 @@ import {
   OrderErpStateSchema,
   OrderIdSchema,
   OrderPaymentStatusSchema,
+  OrderQuantityModeSchema,
   OrderSchema,
   OrderStatusSchema,
   ProductIdReferenceSchema,
@@ -49,6 +52,10 @@ import {
  * plus their total count; an empty preview means no active sellable variants. Raw variant records stay omitted.
  * `mode: 'categories'` skips product reads/counts and returns `products: []` without product paging/featured metadata;
  * category selection, publication visibility and ordering are unchanged. Default mode: `products`.
+ * `mode: 'suggestions'` answers `suggestions` instead of `products`: every product a listing of `storefrontAppId` shows
+ * in `marketId`, in name order, for a storefront that answers its header search from memory. Every filter, `sort` and
+ * page size is ignored; a page ends at a fixed number of products and variants, and `offset` reads on from
+ * `productsNextOffset`.
  * `marketId` (commerce market): every mode returns only the products offered in that market (unknown market: none),
  * every price field is in the market currency, `minMinor`/`maxMinor` are market-currency bounds, and the response
  * carries `market`. With `storefrontCheckout` it also converts the shipping prices.
@@ -63,7 +70,7 @@ export const StorefrontCatalogQuerySchema = Schema.Struct({
   marketId: Schema.optionalKey(MarketIdSchema),
   maxMinor: Schema.optionalKey(MinorAmountSchema),
   minMinor: Schema.optionalKey(MinorAmountSchema),
-  mode: Schema.optionalKey(Schema.Literals(['products', 'categories'])),
+  mode: Schema.optionalKey(Schema.Literals(['products', 'categories', 'suggestions'])),
   offset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   page: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   pageSize: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 250, minimum: 1 }))),
@@ -254,6 +261,89 @@ const StorefrontOrderSchema = Schema.Struct({
   erpState: Schema.optionalKey(StorefrontOrderErpStateSchema),
 });
 
+/**
+ * One active, priced variant of a suggestion: the search offer (`SearchVariantOfferSchema`) by position, because a
+ * catalogue holds about 20,000 of them.
+ */
+/* oxlint-disable effect-native/no-nullable-schema-field -- null keeps a missing value's position in the compact row. */
+export const StorefrontSuggestionVariantSchema = Schema.Tuple([
+  /** id */
+  VariantIdReferenceSchema,
+  /** name */
+  Schema.String,
+  /** sku; a variant without its own answers to its product's */
+  Schema.String,
+  /** the folded text the search compares, name and SKU included */
+  Schema.String,
+  /** availability */
+  AvailabilitySchema,
+  /** stockOnHand */
+  Schema.Finite,
+  /** grossPriceMinor; 0 when no price can be shown */
+  MinorAmountSchema,
+  /** priceMinor */
+  MinorAmountSchema,
+  /** displayPriceExcludingVatMinor */
+  Schema.NullOr(MinorAmountSchema),
+  /** the unit to show: the source unit, else the sales unit */
+  Schema.String,
+  /** minimumQuantity */
+  Schema.NullOr(Schema.Finite),
+  /** packageQuantity */
+  Schema.NullOr(Schema.Finite),
+  /** orderQuantityMode */
+  Schema.NullOr(OrderQuantityModeSchema),
+  /** imageSrc; null without one and when it is the product's own image */
+  Schema.NullOr(Schema.String),
+  /** localized */
+  Schema.NullOr(LocalizedVariantNamesSchema),
+]);
+/* oxlint-enable effect-native/no-nullable-schema-field */
+export type StorefrontSuggestionVariant = typeof StorefrontSuggestionVariantSchema.Type;
+
+/** One product of `mode: 'suggestions'`: what a header search matches, ranks and shows, and nothing else. */
+export const StorefrontSuggestionSchema = Schema.Struct({
+  hasPhoto: Schema.Boolean,
+  /** The folded Czech name and SKU the search ranks by. */
+  // oxlint-disable-next-line effect-native/no-unbranded-identifier-schema -- A folded search text, not an identifier.
+  nameKey: Schema.String,
+  /** The product's listing card without its content; `gallery` holds at most the first image. */
+  product: Schema.Struct(
+    Struct.pick(ProductRecordSchema.fields, [
+      'availability',
+      'catalogProductId',
+      'catalogVariantId',
+      'currentPriceMinor',
+      'discountsExcluded',
+      'gallery',
+      'grossPriceMinor',
+      'id',
+      'localized',
+      'minimumQuantity',
+      'name',
+      'orderQuantityMode',
+      'originalPriceMinor',
+      'packageQuantity',
+      'priceTiers',
+      'sku',
+      'slug',
+      'sourceOrderMultiple',
+      'sourceUnit',
+      'stockOnHand',
+      'stockTracked',
+      'unit',
+      'variantSummary',
+      'vatRate',
+    ]),
+  ),
+  // oxlint-disable-next-line effect-native/no-unbranded-identifier-schema -- A folded search text, not an identifier.
+  skuKey: Schema.String,
+  /** The product's own folded text the search compares. */
+  text: Schema.String,
+  variants: Schema.Array(StorefrontSuggestionVariantSchema),
+});
+export type StorefrontSuggestion = typeof StorefrontSuggestionSchema.Type;
+
 /** What a storefront view answers: the storefront fields of the records read, never a staff field. */
 export const StorefrontRecordsAnswerSchema = Schema.Struct({
   categories: CategoryNodeSchema.pipe(Schema.Array, Schema.optionalKey),
@@ -272,6 +362,8 @@ export const StorefrontRecordsAnswerSchema = Schema.Struct({
   productsNextOffset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   storefrontOrigin: Schema.optionalKey(Schema.String),
+  /** `mode: 'suggestions'`: one page of them; `total` counts them all. */
+  suggestions: StorefrontSuggestionSchema.pipe(Schema.Array, Schema.optionalKey),
   total: Schema.optionalKey(Schema.Int),
   totalOrders: Schema.optionalKey(Schema.Int),
   warehouseDisplay: Schema.optionalKey(WarehouseDisplayReadSchema),

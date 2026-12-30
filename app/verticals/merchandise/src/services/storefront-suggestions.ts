@@ -1,0 +1,187 @@
+// The storefront's header-search memory: every product a listing shows, with its active priced variants, in one
+// statement per page. Visibility, tax, prices, stock and texts are those of the storefront search itself.
+import { asc, sql } from 'drizzle-orm';
+import { Effect, Schema, Struct } from 'effect';
+import type {
+  StorefrontCatalogQuery,
+  StorefrontSuggestion,
+  StorefrontSuggestionVariant,
+} from '@app/merchandise-storefront-contracts/storefront-records';
+import type { ProductRecord } from '@app/merchandise-storefront-contracts/merchandise-model';
+
+import { products } from '../database/schema.ts';
+import { searchVariantOffer } from './market-pricing.ts';
+import { NO_CATALOG_MARKET } from './market-store.ts';
+import type { CatalogMarketScope } from './market-store.ts';
+import {
+  CATALOG_NOT_INITIALIZED_REASON,
+  decodeSearchRows,
+  nextCatalogOffset,
+  productPage,
+  rowsWithinVariantBudget,
+  searchLeafOf,
+  searchRowsSql,
+  SearchVariantRowSchema,
+  storefrontListedProducts,
+  storefrontProductOf,
+  withinVariantBound,
+} from './merchandise-queries.ts';
+import { MerchandiseStoreFailure } from './merchandise-store.ts';
+import type { MerchandiseDb, StoreScope } from './merchandise-store.ts';
+import { storefrontKindOf } from './product-storefront.ts';
+
+/**
+ * The Storefront API edge reads at most 4 MiB of one owner answer and the AKROS catalogue (1,289 products, 19,025
+ * variants) takes about 5 MB, so a page ends at 500 products or 8,000 variants, about 2.5 MB.
+ */
+const PAGE_PRODUCTS = 500;
+const PAGE_VARIANTS = 8000;
+
+const SuggestionRowsSchema = Schema.Struct({
+  hasPhoto: Schema.Boolean,
+  // oxlint-disable-next-line effect-native/no-unbranded-identifier-schema -- A folded search text, not an identifier.
+  nameKey: Schema.String,
+  // oxlint-disable-next-line effect-native/no-unbranded-identifier-schema -- A folded search text, not an identifier.
+  skuKey: Schema.String,
+  text: Schema.String,
+  variants: Schema.Array(Schema.Struct({ ...SearchVariantRowSchema.fields, text: Schema.String })),
+});
+type SuggestionVariantRow = (typeof SuggestionRowsSchema.Type)['variants'][number];
+
+const suggestionRowsSql = (scope: StoreScope) => sql<unknown>`json_build_object(
+  'hasPhoto', ${products.hasPhoto}, 'nameKey', ${products.nameKey}, 'skuKey', ${products.skuKey},
+  'text', ${products.storefrontText}, 'variants', ${searchRowsSql(scope, true)})`;
+
+/** The card without what a suggestion never shows; a group is priced by its variants, never by tiers of its own. */
+const suggestionProductOf = (card: ProductRecord): StorefrontSuggestion['product'] => {
+  const product = Struct.pick(card, [
+    'catalogProductId',
+    'catalogVariantId',
+    'availability',
+    'currentPriceMinor',
+    'discountsExcluded',
+    'gallery',
+    'grossPriceMinor',
+    'id',
+    'localized',
+    'minimumQuantity',
+    'name',
+    'orderQuantityMode',
+    'originalPriceMinor',
+    'packageQuantity',
+    'priceTiers',
+    'sku',
+    'slug',
+    'sourceOrderMultiple',
+    'sourceUnit',
+    'stockOnHand',
+    'stockTracked',
+    'unit',
+    'variantSummary',
+    'vatRate',
+  ]);
+  const shown = { ...product, gallery: (card.gallery ?? []).slice(0, 1) };
+  return (card.variantSummary?.count ?? 0) > 0 ? Struct.omit(shown, ['priceTiers']) : shown;
+};
+
+type Page = Effect.Success<ReturnType<typeof productPage>>;
+type Pricing = CatalogMarketScope['pricing'];
+
+const suggestionVariantOf = Effect.fnUntraced(function* suggestionVariantOf(
+  scope: StoreScope,
+  record: ProductRecord,
+  row: SuggestionVariantRow,
+  page: Page,
+  pricing: Pricing,
+  productImage: string | undefined,
+) {
+  const { leaf, vatRate } = yield* searchLeafOf(scope, record, row, page.rates, page.held);
+  // A variant whose tiers give its first order no price is listed without one; it must not hide the catalogue.
+  const offer = searchVariantOffer({ ...leaf, grossPriceMinor: leaf.grossPriceMinor ?? 0 }, pricing, vatRate);
+  const { imageSrc } = offer;
+  const variant: StorefrontSuggestionVariant = [
+    offer.id,
+    offer.name,
+    offer.sku,
+    row.text,
+    offer.availability,
+    offer.stockOnHand,
+    offer.grossPriceMinor,
+    offer.priceMinor,
+    offer.displayPriceExcludingVatMinor ?? null,
+    offer.sourceUnit ?? offer.unit,
+    offer.minimumQuantity ?? null,
+    offer.packageQuantity ?? null,
+    offer.orderQuantityMode ?? null,
+    imageSrc === undefined || imageSrc === productImage ? null : imageSrc,
+    Object.keys(row.localized).length === 0 ? null : row.localized,
+  ];
+  return variant;
+});
+
+/**
+ * One page of the suggestions of `query.storefrontAppId` in its market, in name order from `query.offset`: exactly the
+ * products `storefrontProducts` lists without a filter. Every other field of the query is ignored.
+ */
+export const storefrontSuggestions = Effect.fn('MerchandiseQueries.storefrontSuggestions')(
+  function* storefrontSuggestions(
+    db: MerchandiseDb,
+    scope: StoreScope,
+    input: { readonly market?: CatalogMarketScope; readonly query: StorefrontCatalogQuery },
+  ) {
+    const market = input.market ?? NO_CATALOG_MARKET;
+    const listing = Struct.pick(input.query, ['storefrontAppId']);
+    const offset = input.query.offset ?? 0;
+    const page = yield* productPage(db, scope, {
+      catalogHead: true,
+      filters: [storefrontListedProducts(scope, listing, market)],
+      limit: PAGE_PRODUCTS,
+      offset,
+      orderBy: [asc(products.nameKey), asc(products.ordinal)],
+      preferStock: (yield* storefrontKindOf(scope.legalEntityId)) === 'akros',
+      searchRows: suggestionRowsSql(scope),
+      variants: false,
+      variantSummary: true,
+    });
+    if (page.head === null) {
+      return yield* new MerchandiseStoreFailure({ reason: CATALOG_NOT_INITIALIZED_REASON });
+    }
+    const evidence = yield* Effect.forEach(
+      page.searchRows,
+      (_rows, index) =>
+        decodeSearchRows(scope, SuggestionRowsSchema, page, index).pipe(
+          Effect.tap(({ variants }) => withinVariantBound(variants)),
+        ),
+      { concurrency: 1 },
+    );
+    const shown = rowsWithinVariantBudget(
+      evidence.map(({ variants }) => ({ variantCount: variants.length })),
+      PAGE_PRODUCTS,
+      PAGE_VARIANTS,
+    );
+    const suggestions = yield* Effect.forEach(
+      evidence.slice(0, shown),
+      Effect.fnUntraced(function* suggestionOf(rows, index) {
+        const record = page.products[index];
+        if (record === undefined) {
+          return yield* new MerchandiseStoreFailure({ reason: 'Stored rows do not decode' });
+        }
+        const product = suggestionProductOf(storefrontProductOf(record, page, 'card', market.pricing));
+        const variants = yield* Effect.forEach(
+          rows.variants,
+          (row) => suggestionVariantOf(scope, record, row, page, market.pricing, product.gallery?.[0]),
+          { concurrency: 1 },
+        );
+        const suggestion: StorefrontSuggestion = { ...rows, product, variants };
+        return suggestion;
+      }),
+      { concurrency: 1 },
+    );
+    return {
+      head: page.head,
+      nextOffset: nextCatalogOffset(offset, suggestions.length, page.total),
+      suggestions,
+      total: page.total,
+    };
+  },
+);
