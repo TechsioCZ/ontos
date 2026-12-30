@@ -27,9 +27,27 @@ const duplicateEffect = Schema.Struct({
 
 const partRefusalReason = Schema.Union([SymmyAdmissionRefusalSchema, SymmyStockInputRefusalSchema]);
 
+export const SymmyCustomerDenialCodeSchema = Schema.Literals([
+  'party_evidence_insufficient',
+  'party_official_identifier_invalid',
+  'party_contact_point_invalid',
+  'counterparty_evidence_insufficient',
+  'counterparty_scope_mismatch',
+  'organization_business_review_required',
+  'client_source_privacy_denied',
+  'client_source_party_no_longer_eligible',
+  'action_policy_denied',
+  'action_permission_denied',
+  'tax_buyer_vat_import_access_denied',
+  'vat_source_not_authoritative',
+  'vat_declaration_rejected',
+  'customer_context_denied',
+  'party_command_denied',
+]);
 const rejectedEffect = Schema.Struct({
   effectId: Schema.optionalKey(SymmyEffectIdSchema),
   owner: OntosModuleIdSchema,
+  reasonCode: Schema.optionalKey(SymmyCustomerDenialCodeSchema),
   /**
    * The fixed code of the refusal, when OntOS refused the item before its owner was asked to write it: alone, or with
    * the whole part of a request it was in. An effect its own owner refused names none.
