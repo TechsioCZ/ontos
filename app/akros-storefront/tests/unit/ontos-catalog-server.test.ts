@@ -6,7 +6,6 @@ import { Schema } from "effect";
 import { StorefrontCatalogQuerySchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import type {
   CatalogQuery,
-  getCatalog,
   getCatalogPage,
   getRecommendations,
   getCategoryBranch,
@@ -24,7 +23,6 @@ import { TEST_ACCESS_TOKEN, ownerDouble, stubStorefrontClient } from "../support
 import type { OwnerCall } from "../support/owner-relay";
 
 interface Server {
-  getCatalog: typeof getCatalog;
   getCatalogPage: typeof getCatalogPage;
   getCategoryBranch: typeof getCategoryBranch;
   getCategoryListing: typeof getCategoryListing;
@@ -173,6 +171,12 @@ const inRequest = async <T>(action: () => T): Promise<Awaited<T>> => {
     await context.close();
   }
 };
+const homeModel = async (categorySlug?: string) => {
+  const page = await inRequest(() =>
+    server.getCatalogPage({ featured: true, pageSize: 20 }, { categorySlug }),
+  );
+  return page.model;
+};
 
 // Next request stores supply headers/after, not React's render dispatcher. A native RSC
 // render in a server-conditioned Node realm proves request memoization without replacing React.
@@ -211,7 +215,7 @@ const buildConcurrentCatalog = async () => {
             server.getCategoryTree(""),
             server.getCatalogPage({ slug: "p1", pageSize: 1 }, { fields: "full" }),
             server.readProducts({ pageSize: 1, slug: "p1" }, "full"),
-            server.getCatalog(),
+            server.getCatalogPage({ featured: true, pageSize: 20 }),
           ]);
           probe.push(memo());
           return "catalog render complete";
@@ -332,6 +336,7 @@ const respondToCatalog = (owner: OwnerCall) => {
         shippingMethods: [{ id: "PARCEL", priceMinor: tariffReads * 100, title: "Parcel" }],
       },
       market: { marketId: catalog.marketId },
+      revision: 1,
     });
   }
   // Market resolution's real offer reads are not product/navigation reads.
@@ -518,7 +523,7 @@ describe("OntOS catalog server reads", () => {
     {
       name: "home selection",
       read: async () => {
-        const model = await inRequest(() => server.getCatalog());
+        const model = await homeModel();
         return model.getProducts()[0];
       },
     },
@@ -694,7 +699,7 @@ describe("OntOS catalog server reads", () => {
     );
   });
   it("adds the content of the requested category from its own detail read", async () => {
-    const model = await inRequest(() => server.getCatalog("srouby"));
+    const model = await homeModel("srouby");
     expect(calls.map(catalogOf)).toContainEqual({
       categorySlug: "srouby",
       fields: "card",
@@ -717,7 +722,7 @@ describe("OntOS catalog server reads", () => {
   it("reads a category's tree and its unfiltered first listing page in one owner read", async () => {
     const queryDefaults: CatalogQuery = {};
     // (Within one page render React's request cache also joins the two concurrent calls.)
-    const model = await inRequest(() => server.getCatalog("srouby"));
+    const model = await homeModel("srouby");
     const listing = await inRequest(() =>
       server.getCategoryListing({
         categorySlug: "srouby",
@@ -756,7 +761,7 @@ describe("OntOS catalog server reads", () => {
   });
   it("shows a category edit on the first read 2 s after the save", async () => {
     rstest.useFakeTimers({ toFake: ["Date"] });
-    const first = await inRequest(() => server.getCatalog("srouby"));
+    const first = await homeModel("srouby");
     expect(first.getCategoryBySlug("srouby")?.longDescription).toBe("Velmi dlouhý popis kategorie");
     answer = () => ({
       categories: [category("srouby", "root", "srouby", true)].map((node) => ({
@@ -767,7 +772,7 @@ describe("OntOS catalog server reads", () => {
       revision: 6,
     });
     rstest.advanceTimersByTime(2000);
-    const freshModel = await inRequest(() => server.getCatalog("srouby"));
+    const freshModel = await homeModel("srouby");
     expect(freshModel.getCategoryBySlug("srouby")?.longDescription).toBe("Fresh source content");
     const listing = await inRequest(() =>
       server.getCategoryListing({ categorySlug: "srouby", pageSize: 24 }),

@@ -11,7 +11,7 @@ import type { Dictionary } from "@/i18n";
 import { createOperation } from "@ontos/storefront-runtime";
 import { Option, Schema } from "effect";
 import { getBrandId } from "@/brand/market-policy";
-import { getActiveMarket, marketReadsFor } from "@/ontos/active-market";
+import { getActiveMarket, getSellingMarket, marketReadsFor } from "@/ontos/active-market";
 import { storefrontAction } from "@/ontos/gateway";
 import { guard, jsonBody, problem, requestDictionary } from "@/ontos/http";
 import { PaymentIdentitySchema, paymentProof } from "@/ontos/payment-proof";
@@ -105,15 +105,22 @@ export const POST = async (request: Request) => {
     if (input === undefined) {
       return refuse(400, t.server.payment.invalid);
     }
-    const proof = await paymentProof(request, input.clientRequestId, operation, headers);
+    const { confirmation, orderId } = input;
+    const proofRead = paymentProof(request, input.clientRequestId, operation, headers);
+    // The offer writes nothing; only a confirmed change needs the market's state as of now.
+    const marketRead =
+      confirmation === undefined
+        ? getActiveMarket(marketReadsFor(operation))
+        : getSellingMarket(operation);
+    await Promise.allSettled([proofRead, marketRead]);
+    const proof = await proofRead;
     if (proof === null) {
       return refuse(404, t.server.payment.notFound);
     }
-    const { configured, currency, marketId } = await getActiveMarket(marketReadsFor(operation));
+    const { configured, currency, marketId } = await marketRead;
     if (!configured || currency !== "CZK" || marketId === undefined) {
       return refuse(409, t.server.payment.notPayable);
     }
-    const { confirmation, orderId } = input;
     const identity = {
       _tag: "ChangeStorefrontPayment" as const,
       ...("clientRequestId" in proof

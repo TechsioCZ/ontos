@@ -276,7 +276,14 @@ export const readProducts = async (
           `products:${key}`,
           CATALOG_TTL_MS,
           async (detached) => await loadProducts(key, detached)(),
-          { caller: operation, generation: revision, stale: true, waitMs: waitMsOf(operation) },
+          {
+            caller: operation,
+            generation: revision,
+            // Each search term leaves its own answer: reading those again on every order serves nobody.
+            renewable: query.q === undefined,
+            stale: true,
+            waitMs: waitMsOf(operation),
+          },
         );
     // AKROS publishes one aggregate, never a branch breakdown. Stale data never grants warehouse access either.
     const page =
@@ -660,13 +667,13 @@ export const priceProductSelection = async (
   const unit = partial ? { ...source, detail: { ...source.detail, variants: shown } } : source;
   const units = partial && shown.length === 0 ? [] : [unit];
   const products = [...units, ...(selected?.page.products ?? [])];
-  // The offer slot has its own unavailable state. Never turn a failed price read into a
+  // Each unit stands on its own: one without a decided customer price has no amount and cannot be bought, never a
   // buyable public offer. An explicitly refused session (401/403) still receives guest prices.
-  const priced = await withCustomerPrices({ ...detail, products }, operation, true);
-  const cards = priced.products.slice(units.length);
+  const priced = await withCustomerPrices({ ...detail, products }, operation);
+  const item = priced.products.find(({ id }) => id === source.id);
+  const cards = priced.products.filter(({ id }) => id !== source.id);
   let product = source;
-  if (units.length > 0) {
-    const [item] = priced.products;
+  if (item !== undefined) {
     if (partial) {
       // A subset's minimum isn't a product price. Overlay just the visible rows; the full set
       // still determines counts, stock, filter stops and sorting. Further pages fetch their own prices.
@@ -682,13 +689,6 @@ export const priceProductSelection = async (
   return {
     product,
     recommendations: summarize({ ...detail, products: cards }, selected?.related ?? false),
+    sessionRefused: priced.sessionRefused === true,
   };
 };
-
-/** Homepage selection (cards) with the navigation tree; `categorySlug` adds that category's content. */
-export const getCatalog = cache(
-  async (categorySlug?: string, options: OperationOptions = {}): Promise<CatalogModel> => {
-    const page = await getCatalogPage(homeQuery, { categorySlug, ...options });
-    return page.model;
-  },
-);

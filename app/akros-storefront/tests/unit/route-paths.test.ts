@@ -2,14 +2,9 @@ import { readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "@rstest/core";
-import {
-  isMarketRedirectPath,
-  isPaymentPagePath,
-  localizeHref,
-  sameRouteIn,
-  stripLocale,
-} from "@/ontos/market-locale";
-import { internalPath, localizePath, ROUTE_PATHS } from "@/ontos/route-paths";
+import { isMarketRedirectPath, isPaymentPagePath } from "@/ontos/market-locale";
+import { localizeHref, sameRouteIn, stripLocale } from "@/sroubshop/market-locale";
+import { internalPath, localizePath, ROUTE_PATHS } from "@/sroubshop/route-paths";
 
 const appRoot = fileURLToPath(new URL("../../src/app", import.meta.url));
 

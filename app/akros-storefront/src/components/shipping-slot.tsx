@@ -90,21 +90,25 @@ export const ShippingOffers = ({
 };
 
 export const ShippingSlot = async ({
-  options,
+  tariffs,
 }: {
-  options: Awaited<ReturnType<typeof readCheckoutOptions>>;
+  tariffs: Promise<[PromiseSettledResult<Awaited<ReturnType<typeof readCheckoutOptions>>>]>;
 }) => {
-  const [locale, money, dictionary] = await Promise.all([
+  const [[read], locale, money, dictionary] = await Promise.all([
+    tariffs,
     contentLocale(),
     getMoney(),
     getDictionary(),
   ]);
+  if (read.status === "rejected") {
+    throw read.reason;
+  }
   return (
     <ShippingOffers
       locale={locale}
       money={money}
       names={dictionary.checkout.methods}
-      options={options}
+      options={read.value}
     />
   );
 };

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { Schema } from "effect";
-import type { resolveStorefrontMarket, storefrontMarketKind } from "@/ontos/market";
+import type { resolveActiveStorefrontMarket } from "@/ontos/market";
+import type { storefrontMarketKind } from "@/sroubshop/markets";
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 import { TEST_ACCESS_TOKEN, ownerDouble, stubStorefrontClient } from "../support/owner-relay";
@@ -33,7 +34,7 @@ const offer = {
   products: [],
 };
 interface MarketModule {
-  resolveStorefrontMarket: typeof resolveStorefrontMarket;
+  resolveActiveStorefrontMarket: typeof resolveActiveStorefrontMarket;
   storefrontMarketKind: typeof storefrontMarketKind;
 }
 interface OwnerResponse {
@@ -85,7 +86,7 @@ beforeEach(async () => {
   rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", identity.appId);
   rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", identity.legalEntityId);
   request = nextRequest(`${network.origin}/cs`);
-  market$ = await import("@/ontos/market");
+  market$ = { ...(await import("@/ontos/market")), ...(await import("@/sroubshop/markets")) };
 });
 afterEach(async () => {
   try {
@@ -115,9 +116,9 @@ describe("denied access to the market catalog", () => {
         status === 400
           ? { code: "REQUEST_INVALID", status: 400 }
           : { code: "STOREFRONT_NOT_PERMITTED", status: 403 };
-      await expect(request.run(() => market$.resolveStorefrontMarket("cs"))).rejects.toMatchObject(
-        refused,
-      );
+      await expect(
+        request.run(() => market$.resolveActiveStorefrontMarket("cs")),
+      ).rejects.toMatchObject(refused);
       await expect(request.run(() => market$.storefrontMarketKind("cs"))).rejects.toMatchObject(
         refused,
       );

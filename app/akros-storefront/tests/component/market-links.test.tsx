@@ -7,11 +7,13 @@ import { afterEach, describe, expect, it } from "@rstest/core";
 
 import StoreLink from "@/components/store-link";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
-import { MarketProvider, useMoney } from "@/ontos/market-context";
+import { useMoney } from "@/ontos/market-context";
 import type { ClientMarket } from "@/ontos/market-context";
-import { MarketSwitcher } from "@/ontos/market-switcher";
+import type { LiveMarket } from "@/sroubshop/markets";
+import { MarketSwitcher } from "@/sroubshop/market-switcher";
+import { SroubshopMarket } from "../support/sroubshop-market";
 
-const live: ClientMarket["live"] = [
+const live: LiveMarket[] = [
   { currency: "CZK", label: "CZ", locale: "cs", marketCode: "AKROS-CZ" },
   { currency: "EUR", label: "SK", locale: "sk", marketCode: "AKROS-SK" },
   { currency: "EUR", label: "EN", locale: "en", marketCode: "AKROS-EU" },
@@ -21,7 +23,6 @@ const slovak: ClientMarket = {
   countries: ["SK"],
   currency: "EUR",
   formatLocale: "sk",
-  live,
   locale: "sk",
   marketCode: "AKROS-SK",
 };
@@ -75,27 +76,27 @@ describe("market links", () => {
   it("requires market context and propagates currency-only changes", () => {
     expect(() => render(<Currency />)).toThrow(Error);
     const view = render(
-      <MarketProvider market={slovak}>
+      <SroubshopMarket market={slovak}>
         <Currency />
-      </MarketProvider>,
+      </SroubshopMarket>,
     );
     expect(screen.getByTestId("currency")).toHaveProperty("value", "EUR");
     view.rerender(
-      <MarketProvider market={{ ...slovak, currency: "CZK" }}>
+      <SroubshopMarket market={{ ...slovak, currency: "CZK" }}>
         <Currency />
-      </MarketProvider>,
+      </SroubshopMarket>,
     );
     expect(screen.getByTestId("currency")).toHaveProperty("value", "CZK");
   });
   it("prefixes internal store links with the market locale", () => {
     render(
-      <MarketProvider market={slovak}>
+      <SroubshopMarket market={slovak}>
         <StoreLink href="/kosik">Košík</StoreLink>
         <StoreLink href="/">Domov</StoreLink>
         <StoreLink href={{ pathname: "/vyhledavani", query: { q: "vrut" } }}>Hľadať</StoreLink>
         <StoreLink href="/sk/kontakty">Kontakty</StoreLink>
         <StoreLink href="https://www.akroscz.cz/">Výroba</StoreLink>
-      </MarketProvider>,
+      </SroubshopMarket>,
     );
     expect(hrefs()).toEqual([
       "/sk/kosik",
@@ -113,9 +114,9 @@ describe("market links", () => {
 
   it("lists the live markets as full-page links, marking the current one", () => {
     render(
-      <MarketProvider market={slovak}>
-        <MarketSwitcher />
-      </MarketProvider>,
+      <SroubshopMarket market={slovak}>
+        <MarketSwitcher live={live} />
+      </SroubshopMarket>,
     );
     const switcher = screen.getByRole("navigation");
     const links = [...switcher.querySelectorAll("a")];
@@ -127,9 +128,9 @@ describe("market links", () => {
     render(
       <PathnameContext.Provider value="/sk/vyhladavanie">
         <SearchParamsContext.Provider value={searchQuery}>
-          <MarketProvider market={slovak}>
-            <MarketSwitcher />
-          </MarketProvider>
+          <SroubshopMarket market={slovak}>
+            <MarketSwitcher live={live} />
+          </SroubshopMarket>
         </SearchParamsContext.Provider>
       </PathnameContext.Provider>,
     );
@@ -139,9 +140,9 @@ describe("market links", () => {
     render(
       <PathnameContext.Provider value="/en/category/matice">
         <SearchParamsContext.Provider value={categoryQuery}>
-          <MarketProvider market={slovak}>
-            <MarketSwitcher />
-          </MarketProvider>
+          <SroubshopMarket market={slovak}>
+            <MarketSwitcher live={live} />
+          </SroubshopMarket>
         </SearchParamsContext.Provider>
       </PathnameContext.Provider>,
     );
@@ -156,11 +157,11 @@ describe("market carts", () => {
     storage.setItem("akros-demo-cart-v3:AKROS-CZ", storedCart(12_100));
     storage.setItem("akros-demo-cart-v3:AKROS-SK", storedCart(480));
     render(
-      <MarketProvider market={slovak}>
+      <SroubshopMarket market={slovak}>
         <CartProvider storage={storage} storageScope="AKROS-SK">
           <CartPrice />
         </CartProvider>
-      </MarketProvider>,
+      </SroubshopMarket>,
     );
     await waitFor(() => expect(screen.getByTestId<HTMLInputElement>("price").value).toBe("480"));
     // The Czech market's carts are untouched by the Slovak document.

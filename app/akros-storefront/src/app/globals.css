@@ -40,6 +40,13 @@
 @import "../styles/content-pages.css";
 @import "../styles/account-checkout.css";
 
+/* Tailwind reads the whole package by default; only shop code decides which classes ship. */
+@source not "../../*.md";
+@source not "../../plans";
+@source not "../../scripts";
+@source not "../../tests";
+@source not "../catalog-import";
+
 .sf-theme-preview {
   display: flex;
   flex-wrap: wrap;

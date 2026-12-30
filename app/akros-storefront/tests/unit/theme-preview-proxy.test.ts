@@ -3,12 +3,7 @@ import type { proxy as storefrontProxy } from "@/proxy";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { THEME_COOKIE, THEME_HEADER } from "@/theme-preview/config";
 import { serveHttp } from "../support/http";
-import {
-  TEST_ACCESS_TOKEN,
-  ownerDouble,
-  relayedCalls,
-  stubStorefrontClient,
-} from "../support/owner-relay";
+import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
 import { nextRequest } from "../support/next-request";
 
 const origin = "https://ontos-akros.web-revolution.cz";
@@ -85,18 +80,8 @@ const targetOf = (response: Response) => {
   }
   return new URL(target);
 };
-const expectSameOwner = async () => {
-  const reads = await relayedCalls(network.requests);
-  expect(reads).toHaveLength(1);
-  for (const read of reads) {
-    expect(read).toMatchObject({
-      authorization: `Bearer ${TEST_ACCESS_TOKEN}`,
-      method: "POST",
-      owner: "commerce-market-catalog",
-      query: { at: expect.any(String) },
-      readName: "current-market-catalog",
-    });
-  }
+const expectNoOwnerRead = async () => {
+  expect(await relayedCalls(network.requests)).toHaveLength(0);
 };
 
 describe("DEV theme routing on the real request and owner interfaces", () => {
@@ -120,7 +105,7 @@ describe("DEV theme routing on the real request and owner interfaces", () => {
       });
       expect(response.cookies.get(THEME_COOKIE)?.maxAge).toBeUndefined();
       expect(response.headers.get("cache-control")).toBe("private, no-store");
-      await expectSameOwner();
+      await expectNoOwnerRead();
     },
   );
 
@@ -129,7 +114,7 @@ describe("DEV theme routing on the real request and owner interfaces", () => {
     expect(forwarded(response, THEME_HEADER)).toBe("business");
     expect(forwarded(response, "cookie")).toBe(`${authCookie}; ${THEME_COOKIE}=business`);
     expect(response.cookies.get(THEME_COOKIE)).toBeUndefined();
-    await expectSameOwner();
+    await expectNoOwnerRead();
   });
 
   it("rejects unknown themes before any owner read", async () => {
@@ -147,7 +132,7 @@ describe("DEV theme routing on the real request and owner interfaces", () => {
     expect(response.cookies.get(THEME_COOKIE)).toBeUndefined();
     expect(response.headers.get("cache-control")).toBeNull();
     expect(targetOf(response).pathname).toBe("/vyhledavani");
-    await expectSameOwner();
+    await expectNoOwnerRead();
   });
 
   it("does not route or change cookies on data APIs", async () => {

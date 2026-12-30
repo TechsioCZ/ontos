@@ -1,4 +1,4 @@
-import type { Dictionary } from "./index";
+import type { Dictionary } from "@/i18n";
 import type { RetailConsentChannel } from "@/ontos/retail-consent-model";
 import type {
   CompanyInvitationDeliveryState,

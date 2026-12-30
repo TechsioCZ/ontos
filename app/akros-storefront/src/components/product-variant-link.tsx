@@ -62,10 +62,24 @@ export const ProductVariantLink = ({
         data-variant-detail-link={variant.id}
         href={buildVariantDetailHref(slug, variant.id, search?.toString() ?? "")}
         onBlur={() => setFocused(false)}
-        onClick={() => {
+        onClick={(event) => {
           suppressRestoredFocus.current = true;
           setFocused(false);
           setPreviewOpen(false);
+          if (
+            event.defaultPrevented ||
+            event.button !== 0 ||
+            event.altKey ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.shiftKey
+          ) {
+            return;
+          }
+          // The dialog shows a row this page already holds. A route navigation would render the page
+          // again and replace the open table, with its filters, quantities and customer prices.
+          event.preventDefault();
+          window.history.pushState(null, "", event.currentTarget.href);
         }}
         onFocus={() => {
           if (!suppressRestoredFocus.current) {

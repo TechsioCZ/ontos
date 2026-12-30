@@ -1,270 +1,37 @@
-# AKROS storefront: e-shop markets (for Kai Uwe)
+# AKROS storefront: market, channels and brands (for Kai Uwe)
 
-Your app now serves several markets: `/cs/…`, `/sk/…` and `/en/…` (`/pl/…` exists, but it is suspended).
-The change is small and kept apart from your code. No page was redesigned. Routing lives in `src/proxy.ts`, market
-resolution in `src/ontos/market*.ts` and `src/ontos/active-market.ts`, and chrome strings in `src/i18n/`. Everything
-else is a short touch: a locale-prefixed link, a `money` argument for the currency, or a `marketId` on an OntOS call.
-The app is still standalone. It talks JSON to the Shell gateway through `src/ontos/gateway.ts` (`readRecords` / `callAction`).
+AKROS sells only in Czechia: Czech, CZK, every page under `/cs/…`. It has two channels, B2C and B2B.
 
-## Why
+## The market (`src/ontos/market.ts`, `src/ontos/active-market.ts`)
 
-AKROS sells in several markets: CZ in CZK, SK and EU in EUR, PL in PLN (prepared, currently suspended). Each market has
-its own offer (which products are sold) and its own prices. OntOS owns both:
+- OntOS owns the market. `commerce.market-catalog` names it (id, code, countries, validity) for this storefront, channel
+  and seller; merchandise reports its currency and whether an offer is set up. Nothing about prices is fixed in code.
+- The process reads both once and shares them. A visitor gets the held answer while it is renewed in the background
+  (AKROS every 5 minutes, at most 10 minutes old). Quotes and orders send `marketId` and are decided by the owners.
+- If the market is suspended or missing, the shop shows the „temporarily unavailable“ page and the API refuses orders.
+- `configured === false` (no merchandise offer yet): catalog pages show one empty state, content pages stay readable.
 
-- `commerce.market-catalog` owns the Markets, their lifecycle and which storefronts they are associated with.
-- `demo.merchandise` owns, per market, the offer, the currency and the price conversion.
+## Addresses (`src/proxy.ts`, `src/ontos/market-locale.ts`)
 
-The storefront only chooses a market from the URL and asks the owners.
+- `/cs/rest` is rewritten to the route `/rest`; the proxy asks no owner which markets there are.
+- An address without `/cs` moves there with a **308**, query kept.
+- Old `/sk/…` and `/en/…` addresses of AKROS move to the same Czech page in one **308** (`fromRetiredMarket`); a product
+  or category no longer sold moves to the homepage.
+- Links: `StoreLink`, `useStoreHref()` in the browser, `marketHref()` on the server.
 
-## Routing (`src/proxy.ts`, `src/ontos/market-locale.ts`)
+## B2C and B2B
 
-- `/{locale}/rest`, where locale is 2–3 lowercase letters and not an existing route (`api`, `faq`), is rewritten to your
-  existing route `/rest`. The locale travels in the request header `x-akros-market-locale` and the unprefixed path in
-  `x-akros-store-path`; a browser-sent header with either name is overwritten. Your route tree did not move.
-- Legacy URLs without a locale get a **308** to `/cs/…`, with the query kept (`/kategorie/x?page=2` → `/cs/kategorie/x?page=2`).
-- Not routed: `/api/**`, `/_next/**`, `/commerce-customer-context-api/**`, `/akros/**`, and root files with an extension
-  (`robots.txt`, icons, …).
-- The credential-query redirect still works and now goes to `/{locale or cs}/prihlaseni` (303, no-store, no-referrer).
-- API routes stay unprefixed. The browser sends the market locale from its current path
-  (`marketRequestHeaders()`), and the server resolves the market again before using it.
-- Every internal link carries the locale: `StoreLink` prefixes hrefs, and client code uses `useStoreHref()`,
-  server code `marketHref()` for redirects. The 404 search stays in the current market.
+The Host selects the channel (`src/ontos/channel.ts`), `src/ontos/config.ts` gives each channel its storefront
+application and client, and `src/ontos/b2b.ts` guards the B2B host. Each channel has its own market record, so prices and
+carts (`akros-demo-cart-v3:<market code>`) stay apart. Browser code sees one flag, `market.business`.
 
-## Market resolution (`src/ontos/market.ts`, server-only, 60 s isolate cache)
+## ŠroubShop's other markets (`src/sroubshop/`)
 
-1. `commerce-market-catalog` read `current-market-catalog {at}`. The app keeps active associations of storefront
-   `akros-storefront` with channel B2C that are effective now and sold by the AKROS legal entity. It picks the market whose
-   language subtag of `supportedLocales[0]` equals the path locale. If two markets match, an ACTIVE one wins, then the
-   lower code.
-2. ~~`resolve-commerce-market`~~ (removed 2026-11-02: that owner read requires a trusted-storefront gateway context,
-   which the Shell gateway does not issue to the storefront service key, so every call was 403 and every page 500).
-   The market's own definition from step 1 decides now: ACTIVE and inside its validity = live, otherwise
-   "Tento trh je dočasně nedostupný". The former mapping was:
-   - `MARKET_RESOLVED` → live market `{marketId, marketCode, locale}`.
-   - `MARKET_NOT_ACTIVE` (or inconsistent configuration) → "Tento trh je dočasně nedostupný" page.
-   - not allowed for this storefront → treated as unknown.
-3. merchandise `storefrontCatalog {marketId}` reports the market currency and whether its offer is configured.
-
-The proxy only routes:
-
-- live → your route
-- suspended → `/trh-nedostupny`
-- unknown → a non-existent path (404)
-
-If an owner is down, the proxy does not report an unknown market. The page then renders your usual catalog error.
-
-**Before any market exists** (`hasMarketData` / `isMarketOwnerNotProvisioned` in `market.ts`), the app behaves as before
-the change, only under `/cs`:
-
-- This applies when `current-market-catalog` lists no market sold by AKROS (any lifecycle, retired included) and no
-  association of `akros-storefront`. It also applies when the market owner is not available to the storefront yet:
-  the module is not active (the gateway rejects the audience, HTTP 400 `GatewayAudienceInvalidProblem`), or the read
-  is not granted (403) or not published (404).
-- `/cs/…` then serves the whole published catalogue in CZK. Catalog reads, quotes and orders carry no `marketId`,
-  and the cart keeps its old unscoped storage key (`akros-demo-cart-v3`). Every other locale is a 404 that offers `/cs`.
-- The answer is cached for 60 s like any market data, and a warning is logged.
-- As soon as one AKROS market or one storefront association exists, only the owners' markets are served. Retiring every
-  market therefore never reopens the unfiltered catalogue.
-- An owner outage (503, a timeout or any other error) is never treated as "no markets"; it stays an error.
-
-- **Suspended market**: HTTP **200** with `noindex`. A Next page cannot return 503, so the status stays 200. The page is
-  localized ("Tento trh je dočasně nedostupný" / "Tento trh je dočasne nedostupný" / "This market is temporarily
-  unavailable") and links to the live markets.
-- **Unknown locale** (e.g. `/de` with no market): **404** with links to the live markets.
-- **Market without a merchandise offer** (`market.configured === false`): only catalog pages (home, category,
-  product, search, news) show "Sortiment pro tento trh zatím není nastaven". Content pages stay readable.
-
-## What changed per area
-
-- **Catalog** (`catalog-server.ts`, `catalog-projection.ts`): every `storefrontCatalog` read sends `marketId`. Product,
-  category and tree caches are keyed per market. Prices are already in the market currency, and a product in another
-  currency shows "cena není dostupná".
-- **Currency** (`src/lib/format.ts`): `Intl.NumberFormat` uses the market currency (CZK, EUR, PLN) and the market
-  locale. `useMoney()` gives it to client code and `getMoney()` to server code.
-- **Cart and checkout** (`cart-provider.tsx`, `features/checkout/*`, `quote.ts`, `api/ontos/orders/route.ts`):
-  - Carts are stored per market (`akros-demo-cart-v3:AKROS-SK`).
-  - Quote and order send `marketId`, and merchandise rejects products the market does not offer.
-    `NOT_OFFERED_IN_MARKET` shows "Není v nabídce trhu" on the cart line and "Některé zboží není v nabídce tohoto
-    trhu…" at checkout. `MARKET_UNAVAILABLE` (the market has no offer configured) shows "Tento trh teď objednávky
-    nepřijímá…" (`quote.ts`, `checkout-response.ts`, `cart-items-table.tsx`).
-  - Shipping prices come from `checkout-options.ts` for the request's market. An answer for another market is rejected;
-    this applies to the order route, the checkout API and the "Doprava a platba" page.
-- **Account**: order history and order detail show the order's currency, with CZK for older orders
-  (`order-model.ts` `orderMoney`).
-- **Chrome i18n** (`src/i18n/{cs,sk,en,index}.ts`): header, footer, catalog, cart, search and market pages. Any other
-  locale falls back to English.
-- **Header switcher**: "CZ · Kč", "SK · €", "EN · €". It does a full page load, because each market has its own offer and
-  carts.
-- **SEO**: `<html lang>` follows the market. Catalog pages get hreflang alternates for every live market, and every page
-  gets a canonical URL per locale.
-
-New files:
-
-- `src/ontos/{market,market-locale,active-market}.ts`
-- `src/ontos/{market-context,market-switcher,market-pages,market-not-configured}.tsx`
-- `src/app/trh-nedostupny/page.tsx`
-- `src/i18n/{en,sk,index}.ts`
-- tests `tests/unit/{market-proxy,market-selection,market-format}.test.ts`, `tests/component/market-links.test.tsx`,
-  `tests/support/market-fixture.ts`
-
-Tests cover:
-
-- proxy matrix
-- market selection: resolved, not active, unknown, not associated, and no market data yet (empty catalog, owner
-  not active or not granted, outage stays an error)
-- currency formatting (NBSP-aware)
-- per-market cart key
-- StoreLink prefixing
-- per-market catalog caches
-- hreflang paths
-- catalog and order route sending `marketId`, and no `marketId` before any market exists
-
-## Permissions
-
-The storefront service principal (`akros-storefront`, role `storefront`) needs **read on `commerce.market-catalog`**
-for `current-market-catalog` and `resolve-commerce-market`. The lead granted it in `35ae78193`
-(`scripts/demo/permissions.mts`, applied on stage by `scripts/demo/eshop-markets-stage-grants.mts`). Merchandise access is
-unchanged.
-
-## Local testing
-
-1. Start the demo as usual (`mise run demo:up` from `app/`, or `rebuild-one.sh akros-storefront`). The modules
-   `commerce.market-catalog` and `commerce.storefront-registry` must be active, with the e-shop market seed applied
-   (AKROS-CZ / -SK / -EU / -PL / -CZ-B2B).
-2. Open `http://localhost:3070/` → 308 to `/cs`. Then check:
-   - `/sk`: prices in €, Slovak chrome, the SK-only products.
-   - `/en`: € prices and English chrome.
-   - `/pl`: unavailable page.
-   - `/de`: 404.
-   - `/cs/kosik` vs `/sk/kosik`: separate carts.
-3. Checks: `mise exec -- pnpm run typecheck | lint | test | build` in `app/akros-storefront`.
-
-## Limitations
-
-- Checkout, account and content pages (o nás, obchodní podmínky, …) are still Czech; only the chrome is translated.
-  Product content is single-language, as stored in OntOS.
-- Customer e-mails still format CZK. They are owned by `packages/email-delivery`, which has to read
-  `document.market.currency`.
-- Markets are path-based only. Domains per market (a host map) can come later.
-- Market data is cached for 60 s per server instance, so suspending or activating a market shows within a minute.
-
-## Fixes after the first stage rollout (2026-11-02)
-
-- `src/ontos/market.ts`: market availability now comes from the market catalog alone (see Market resolution, step 2).
-- `src/ontos/market-link-button.tsx`: the market buttons on the unavailable/404 page are a tiny client component.
-  `LinkButton` from the ui-kit always attaches an `onClick`, and a server component cannot pass a function, so the page
-  failed with "Event handlers cannot be passed to Client Component props". The same pattern already exists in your
-  server components `src/features/account/account-overview.tsx`, `src/app/novinky-a-akce/page.tsx` and
-  `src/app/blog/page.tsx` (not touched by the markets change); those pages logged the same error when they rendered a
-  `LinkButton`. Resolved since: your `PrimaryLinkButton` / `ContentLink` client boundaries and the client
-  `AccountOverview` are in (see "Storefront leftovers" at the end).
-- Product cards (`src/components/product-grid.tsx`) take their remaining fixed Czech strings from the market dictionary:
-  stock states (`product.stockStatus`, moved from `productStockLabels` in `src/lib/product-stock.ts`), the product code
-  prefix (`product.sku`), „Cena není dostupná“ (`product.priceUnavailable`), „Více variant“ (`product.moreVariants`)
-  and „Vybrat variantu“ (`product.chooseVariant`), in `src/i18n/{cs,sk,en}.ts`. The product detail page, the cart and
-  the category filters still have Czech literals; they were not part of this change.
-
-## Product detail, cart and category filters speak the market (2026-11-02)
-
-Same mechanism as the product cards in the section above: every sentence comes from
-`src/i18n/{cs,sk,en}.ts`, the pages read it with `getDictionary()` (server) or `useDictionary()`
-(client) and nothing else in your code changed. Czech output is byte-identical to before; only
-`/sk` and `/en` (and any future locale) now get their own words. Three commits: `e90ae5d44`
-(filters), `14e0d00e4` (product detail), `a056dc70d` (cart).
-
-### Dictionaries (`src/i18n/{cs,sk,en}.ts`)
-
-- `product.*` grew the detail-page and variant-table copy: facts (package quantity, net weight,
-  unit of measure, minimum order, variant count), the stock line (in stock / limited / unknown /
-  out of stock, single variant and "x of y variants"), price rows (price, excluding/including VAT,
-  no valid price, cannot buy now, availability cannot be confirmed), image alt texts, the
-  favourite/share/question actions, the variant filter bar (diameter, length, material, price,
-  submit), the variant table headers and per-variant availability, the whole-package notes, the
-  empty-filter message and the pagination label.
-- `cart.*` grew the cart page: `itemsTitle`, `itemsLabel`, `item`/`availability`/`price` columns,
-  `removeItem`/`decrementQuantityOf`/`incrementQuantityOf`/`quantityOf` (aria labels),
-  `lineState.*` (in stock, cannot verify, not verified, checking, cannot order), `issue.*` (one
-  label per quote issue code, keyed like `code`), `backToShop`, `chooseDelivery`, `servicesNote`,
-  `priceCheckNote`.
-- `checkout.*` grew the chrome that renders on the cart page: `steps.*` (the four step titles),
-  `stepsLabel`, `pricesNotVerified`, `verifyingLogin`, `chooser.*` (guest-order panel),
-  `selector.*` (named carts), `summary.*` (totals sidebar), `totalsNote.*`, `unconfirmed.*`,
-  `recommendationsTitle`.
-- `filters.*` is new: query, price range, availability and sort options, the found-count note, the
-  clear/submit buttons and the invalid-range warning, plus `minimum`/`maximum` for the variant
-  range inputs.
-- Counts inside a sentence are formatted by the dictionary itself (`count()` helper in each file:
-  `cs-CZ`, `sk-SK`, `en-GB`), so a Czech page keeps `1 234` and the `product.*` functions take
-  numbers, not pre-formatted strings.
-
-### Components touched (no layout or markup changes)
-
-- `src/components/category-filters.tsx`: options and labels from `cs.filters` (the two option arrays
-  moved into the component, because they depend on the dictionary).
-- `src/app/produkt/[slug]/page.tsx`: facts, stock, price rows, alts, badges, variant-section label;
-  `generateMetadata` now falls back to `product.title`; numbers use the market's `money.locale`
-  instead of a hard-coded `cs-CZ`.
-- `src/components/product-detail-actions.tsx`: question/share/favourite labels (client, `useDictionary`).
-- `src/features/cart/product-purchase-form.tsx`: single buy form, variant filter bar, variant table,
-  buy buttons and their aria labels. `VariantOrderControl`/`VariantRangeFilter` read the dictionary;
-  `variantAvailabilityLabel(cs, variant)` takes it as an argument. Number _formatting_
-  (`Intl.NumberFormat("cs-CZ")`, `locale="cs-CZ"` on `NumericInput`) is unchanged — it is not copy.
-- `src/features/cart/{cart-content,mini-cart,cart-selector}.tsx`,
-  `src/features/checkout/{cart-items-table,cart-services,checkout-layout,checkout-summary,server-totals}.tsx`,
-  `src/app/kosik/page.tsx` (title via `generateMetadata`).
-- `src/features/checkout/checkout-state.ts`: `checkoutSteps` carries `{ key, href }` instead of
-  `{ title, href }`; the title is `cs.checkout.steps[key]`. Only `checkout-layout.tsx` used it.
-- `blockedLabels` in `cart-items-table.tsx` is gone; `cs.cart.issue[code]` replaces it (unknown
-  codes still fall back to `cart.lineState.blocked`).
-
-### Tests
-
-- `tests/unit/i18n-dictionaries.test.ts`: deep key parity between cs/sk/en, no Czech-only letters
-  (`ě ř ů`) in sk/en, no Slovak-only letters (`ľ ô`) in cs, and a fixed list of product/cart/filter
-  keys that must differ from Czech in both translations. Template functions are called (numbers
-  first, labels second) so Czech hidden inside a function is caught too.
-- `tests/component/market-copy.test.tsx`: renders the category filters (sk, en, cs), the cart
-  (sk, en), the variant table (sk), the single-variant buy form (en) and the product actions (en),
-  and asserts the market's words plus the absence of the Czech ones.
-- Suite: 576 → 588 tests, all green; typecheck and oxlint clean for the touched files.
-
-### Still Czech on those pages (unchanged, on purpose)
-
-- Checkout **steps** beyond the cart (`/kosik/dodaci-udaje`, `/kosik/doprava-platba`,
-  `/kosik/shrnuti`) keep their Czech form labels and validation messages
-  (`checkout-state.ts` errors, address fields).
-- The quote's long problem messages (`src/ontos/quote.ts`, server side) and the market/availability
-  reasons OntOS itself returns are still Czech text from the API; only the short line label is
-  translated. Translating them needs a market-aware quote response.
-- Content pages, product names/descriptions and parameters stay as stored in OntOS.
-
-### Follow-up `6165627d6`: the cart's own notices and the starter carts
-
-The stage check on `a056dc70d` found the items table clean, but the cart page still had Czech in
-two more places, both fixed the same way:
-
-- **Cart verification notices** (`src/ontos/cart-revalidation.tsx`, `cart.quote.*`): the quote card
-  label, the checking/error/blocked notices, the "price changed – accept the new price" panel and
-  the four `blockedReason` lines. The provider now reads `useDictionary()`; the retry button, the
-  goods-total line and the "verified" line come from the same group.
-- **Starter cart names** (`src/features/cart/cart-collection.ts`, `cart.defaultCarts.*`): a new
-  shopper got `Výchozí košík` / `Komisní košík` on `/sk` and `/en`. `createCartCollection()` and
-  `parseCartCollection()` take an optional `DefaultCartNames` (Czech by default), and
-  `cart-provider.tsx` fills it from the dictionary. Stored carts keep their name.
-
-Still Czech on the cart in a _problem_ state, and not fixed here: the long message of a blocked
-line comes from `src/ontos/quote.ts` (server side, shared with the order route) and from
-`document.owner` issue messages. The short label next to the line is translated; the sentence after
-it is not. Those lines need a market-aware quote response, which is a change to the API contract,
-not to your pages.
-
-### Stage check (2026-11-02, `6165627d6`)
-
-Anonymous headless check of `/sk` and `/en` on https://ontos-stage-akros.web-revolution.cz
-(category with `min/max/sort/availability` filters, product detail with one variant, product detail
-with the variant table, cart holding a line): no Czech UI copy on any of the eight pages. The only
-`ě ř ů` left in the page text are OntOS category and product names ("Příruby", "Řetězy",
-"KOLENA SVAŘOVANÁ") and the one server-side quote sentence listed above.
+ŠroubShop (`STOREFRONT_BRAND=sroubshop`) runs from the same build and also sells in Slovakia and the EU. Everything only
+it needs is in `src/sroubshop/`: the Slovak and English dictionaries and page copy, page words, market switcher, gate
+page, hreflang and the multi-market sitemap. `hasSeveralMarkets()` (`src/brand/market-policy.ts`) is the only condition.
+The browser parts load as their own chunks through `src/sroubshop/browser.tsx`; `src/i18n/index.ts` is server-only, so
+shared browser code can import only `src/i18n/cs.ts`.
 
 ## Brand configuration (2026-11-02)
 

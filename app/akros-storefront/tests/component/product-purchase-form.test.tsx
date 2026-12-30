@@ -118,7 +118,7 @@ const CartLines = () => {
 const cartLines = () => JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value);
 
 const akrosDetail = (item: CatalogProduct, variant?: CatalogProductVariant) => (
-  <MarketProvider market={{ ...testMarket, brand: "akros", live: [] }}>
+  <MarketProvider market={{ ...testMarket, brand: "akros" }}>
     <CartProvider storage={null}>
       <ProductPurchaseForm product={item} variant={variant} />
       <CartLines />
@@ -342,7 +342,7 @@ describe("ProductPurchaseForm", () => {
       });
     });
     render(
-      <MarketProvider market={{ ...testMarket, brand: "akros", live: [] }}>
+      <MarketProvider market={{ ...testMarket, brand: "akros" }}>
         <CartProvider storage={null}>
           <ProductPurchaseForm product={product} variants={[chain]} />
           <CartLines />
@@ -446,7 +446,7 @@ describe("ProductPurchaseForm", () => {
       stockCount: 500,
     };
     render(
-      <MarketProvider market={{ ...testMarket, brand: "akros", business: true, live: [] }}>
+      <MarketProvider market={{ ...testMarket, brand: "akros", business: true }}>
         <CartProvider storage={null}>
           <ProductPurchaseForm product={product} variants={[live]} />
         </CartProvider>
@@ -467,7 +467,7 @@ describe("ProductPurchaseForm", () => {
       unit: "kg",
     };
     render(
-      <MarketProvider market={{ ...testMarket, brand: "akros", live: [] }}>
+      <MarketProvider market={{ ...testMarket, brand: "akros" }}>
         <CartProvider storage={null}>
           <ProductPurchaseForm product={product} variants={[live]} />
         </CartProvider>
@@ -495,7 +495,7 @@ describe("ProductPurchaseForm", () => {
       stockCount: 0,
     };
     render(
-      <MarketProvider market={{ ...testMarket, brand: "akros", live: [] }}>
+      <MarketProvider market={{ ...testMarket, brand: "akros" }}>
         <CartProvider storage={null}>
           <ProductPurchaseForm product={product} variants={[live]} />
         </CartProvider>

@@ -23,16 +23,21 @@ let network: Awaited<ReturnType<typeof serveHttp>>;
 let responses: (Response | Promise<Response>)[];
 let arrived: ReturnType<typeof Promise.withResolvers<null>>;
 let admission: Response;
+let cartAdmission: Response;
 beforeEach(async () => {
   responses = [];
   arrived = Promise.withResolvers<null>();
   admission = Response.json({ account: null, state: "enrollment" });
+  cartAdmission = Response.json({}, { status: 401 });
   network = await serveHttp((request) => {
     const path = new URL(request.url).pathname;
     if (request.method === "GET" && path === "/api/ontos/account") {
       return admission;
     }
-    if (request.method === "GET" && ["/dokonceni-registrace", "/muj-ucet"].includes(path)) {
+    if (request.method === "GET" && path === "/api/ontos/carts") {
+      return cartAdmission;
+    }
+    if (request.method === "GET" && path === "/muj-ucet") {
       return admissionReply.clone();
     }
     if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/account") {
@@ -136,7 +141,8 @@ describe("real customer forms", () => {
     expect(network.requests.filter((request) => request.method === "GET")).toHaveLength(0);
     expect(localStorage).toHaveLength(0);
   });
-  it("checks admission after a created session instead of assuming enrollment completed", async () => {
+  // `/muj-ucet` admits the session on the server and redirects an unfinished registration (order-history-admission).
+  it("leaves admission to one account page render and drops the previous customer's data", async () => {
     responses.push(Response.json({ outcome: "SESSION_CREATED" }));
     // A previous customer's cart and checkout on this device are gone once someone signs in.
     localStorage.setItem("akros-demo-carts-v1:AKROS-CZ", "{}");
@@ -146,29 +152,34 @@ describe("real customer forms", () => {
     login();
     await arrived.promise;
     await settleBrowser();
-    await waitFor(() => expect(window.location.pathname).toBe("/dokonceni-registrace"));
+    await waitFor(() => expect(window.location.pathname).toBe("/muj-ucet"));
     const destinationRequests = network.requests.filter(
-      (request) =>
-        request.method === "GET" && new URL(request.url).pathname === "/dokonceni-registrace",
+      (request) => request.method === "GET" && new URL(request.url).pathname === "/muj-ucet",
     );
     expect(destinationRequests).toHaveLength(1);
     expect(localStorage).toHaveLength(0);
     expect(sessionStorage.getItem("sf-checkout-v2:AKROS-CZ:default")).toBeNull();
   });
-  it("sends an admitted customer directly to one fresh account render", async () => {
-    admission = Response.json({ account: { id: "customer" }, state: "authenticated" });
+  it("opens the account of a signed-in customer at once, asking who they are only with the cart", async () => {
+    cartAdmission = Response.json({
+      customerAccountId: "customer",
+      marketId: "50000000-0000-4000-8000-000000000001",
+      revision: 0,
+    });
     responses.push(Response.json({ outcome: "SESSION_CREATED" }));
     publishHeaderSession(null);
     render(<LoginForm />);
     login();
     await waitFor(() => expect(window.location.pathname).toBe("/muj-ucet"));
     await network.idle();
+    // The harness router may keep the page of an earlier case; the shop's own questions are what counts here.
     expect(
-      network.requests.map((request) => [request.method, new URL(request.url).pathname]),
+      network.requests
+        .map((request) => [request.method, new URL(request.url).pathname])
+        .filter(([, path]) => path.startsWith("/api/")),
     ).toEqual([
       ["POST", "/api/ontos/account"],
-      ["GET", "/api/ontos/account"],
-      ["GET", "/muj-ucet"],
+      ["GET", "/api/ontos/carts"],
     ]);
   });
   it("keeps a guest's cart and checkout when the guest signs in", async () => {
@@ -182,7 +193,7 @@ describe("real customer forms", () => {
       login();
       await arrived.promise;
       await settleBrowser();
-      await waitFor(() => expect(window.location.pathname).toBe("/dokonceni-registrace"));
+      await waitFor(() => expect(window.location.pathname).toBe("/muj-ucet"));
       expect(localStorage.getItem("akros-demo-cart-v3:AKROS-CZ")).toBe('{"lines":2}');
       expect(sessionStorage.getItem("sf-checkout-v2:AKROS-CZ:default")).toBe("{}");
     } finally {

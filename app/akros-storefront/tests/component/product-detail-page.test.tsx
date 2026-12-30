@@ -91,6 +91,7 @@ const products = [withVariants, plain, packed, personal];
 let prices: PromiseWithResolvers<Response> | null = null;
 const asked: string[][] = [];
 let completePriceAnswer = false;
+let cardUndecided = false;
 const categories = [
   ...new Map(
     products.flatMap((product) => {
@@ -233,7 +234,7 @@ const renderPage = async (
           <AppRouterContext.Provider value={router}>
             <PathnameContext.Provider value={localizedPathname}>
               <SearchParamsContext.Provider value={urlSearchParams}>
-                <MarketProvider market={{ ...unmarketedMarket, live: [] }}>
+                <MarketProvider market={{ ...unmarketedMarket }}>
                   <BrandProvider brand={toClientBrand(akros, "cs")}>
                     <CatalogProvider
                       snapshot={{
@@ -278,15 +279,20 @@ const renderPage = async (
           prices.resolve(
             Response.json({
               outcome: "PRICED",
-              prices: completePriceAnswer
-                ? ids.map((variantId) => ({
-                    currencyCode: "CZK",
-                    netAmount: "7.07",
-                    outcome: "PRICE_FOUND",
-                    priceGroupId: "group",
-                    variantId,
-                  }))
-                : [],
+              prices: ids.map((variantId) => {
+                if (cardUndecided && variantId === "extra") {
+                  return { outcome: "PRICING_CONFLICT", variantId };
+                }
+                return completePriceAnswer
+                  ? {
+                      currencyCode: "CZK",
+                      netAmount: "7.07",
+                      outcome: "PRICE_FOUND",
+                      priceGroupId: "group",
+                      variantId,
+                    }
+                  : { outcome: "NO_APPLICABLE_PRICE", variantId };
+              }),
             }),
           );
         }
@@ -318,10 +324,15 @@ const renderPage = async (
 };
 
 describe("product detail page", () => {
-  it.each([true, false])(
-    "streams no public price and batches detail and related units (complete: %s)",
-    async (complete) => {
+  it.each([
+    { complete: true, undecided: false },
+    { complete: true, undecided: true },
+    { complete: false, undecided: false },
+  ])(
+    "streams no public price and batches detail and related units (complete: $complete, card undecided: $undecided)",
+    async ({ complete, undecided }) => {
       completePriceAnswer = complete;
+      cardUndecided = undecided;
       asked.length = 0;
       const seller = activeMarketCatalog.markets[0].sellingLegalEntityRef.resourceId;
       rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", seller);
@@ -345,6 +356,11 @@ describe("product detail page", () => {
           complete ? { variantIds: visible.map((v) => v.id).join(",") } : {},
         );
         expect(asked).toEqual([[...visible.map((v) => v.id), "extra"]]);
+        // A failed price takes away only its own card's amount: the product keeps its price and purchase.
+        const card = container.querySelector('a[href*="/produkt/related"]')?.closest("article");
+        expect(card).not.toBeNull();
+        expect(card?.textContent.includes("Cena není dostupná")).toBe(undecided);
+        expect(card?.textContent.includes("Kč")).toBe(!undecided);
         if (complete) {
           expect(
             container.querySelector(".sf-variant-table__amount + small:not([data-sf-your-price])")

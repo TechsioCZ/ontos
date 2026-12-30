@@ -6,14 +6,14 @@ import { useBrand } from "@/brand/brand-context";
 import { useDictionary, useMoney, useStoreHref } from "@/ontos/market-context";
 import { methodName } from "./method-name";
 import { CheckoutSelect } from "./checkout-select";
-import { PickupLocations } from "./address-fields";
+import { PickupLocations } from "./address-text";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { Icon } from "@techsio/ui-kit/atoms/icon";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
 import { RadioGroup } from "@techsio/ui-kit/molecules/radio-group";
-import { RadioGroupLabel } from "@/components/form-controls";
+import { RadioGroupLabel } from "@/components/radio-group-label";
 import { useCheckout } from "./checkout-provider";
 import {
   getDelivery,

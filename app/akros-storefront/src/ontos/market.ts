@@ -12,21 +12,33 @@ import "server-only";
 // The path locale is only a selector: nothing a browser sends is used before the owners confirmed it.
 import { Option, Schema } from "effect";
 import { countriesOfRegion } from "@app/commerce-storefront-api-contracts/jurisdiction-regions";
-import { isOperationError } from "@ontos/storefront-runtime";
-import { supportsMarket } from "@/brand/market-policy";
+import { hasSeveralMarkets } from "@/brand/market-policy";
 import { getConfig } from "./config";
 import { createOperation, OntosError, storefrontRead } from "./gateway";
 import type { OperationOptions } from "./gateway";
-import { isLocaleSegment } from "./market-locale";
+import { DEFAULT_MARKET_LOCALE, isLocaleSegment } from "./market-locale";
 import { isStoreCurrency } from "@/lib/format";
 import type { StoreCurrency } from "@/lib/format";
-import { createSharedReader } from "./shared-read";
+import { createSharedReader, sharedEntries } from "./shared-read";
 import { storefrontRuntime } from "./runtime";
 
-/** Directory and offers change rarely; one owner read per process per minute. */
+/** One owner read of the directory and of each offer per process and period; visitors get the held answer meanwhile. */
 const MARKET_TTL_MS = 60_000;
-const sharedDirectory = createSharedReader<MarketDirectory>();
-const sharedOffer = createSharedReader<MarketOffer>();
+/** AKROS has one market whose identity and currency do not change while it sells. */
+const ONLY_MARKET_TTL_MS = 5 * 60_000;
+const marketTtl = () => (hasSeveralMarkets() ? MARKET_TTL_MS : ONLY_MARKET_TTL_MS);
+// The proxy, the pages and the route handlers are separate bundles of one process: all of them ask for the market, so
+// they share one directory and one offer instead of reading each three times.
+const MARKET = Symbol.for("ontos.akros-storefront.market");
+const marketEntries = () => ({
+  directory: sharedEntries<MarketDirectory>(),
+  offers: sharedEntries<MarketOffer>(),
+});
+// SAFETY: this module alone initializes the process-wide MARKET symbol with the declared type.
+const store = globalThis as typeof globalThis & { [MARKET]?: ReturnType<typeof marketEntries> };
+store[MARKET] ??= marketEntries();
+const sharedDirectory = createSharedReader(store[MARKET].directory);
+const sharedOffer = createSharedReader(store[MARKET].offers);
 
 const NOT_ACTIVE = "not-active";
 
@@ -66,14 +78,6 @@ export interface StorefrontMarketEntry {
   tenantId: string;
 }
 
-/** A market a customer can open now (switcher, hreflang, 404 / unavailable pages). */
-export interface LiveMarket {
-  currency?: StoreCurrency;
-  label: string;
-  locale: string;
-  marketCode: string;
-}
-
 /** The resolved market of one request. */
 export interface ActiveMarket {
   /** false: merchandise has no offer for this market yet (no products are sold). */
@@ -93,11 +97,6 @@ export interface StorefrontIdentity {
   channel?: Channel;
   legalEntityId: string;
 }
-
-export type MarketResolution =
-  | { kind: "live"; live: LiveMarket[]; market: ActiveMarket }
-  | { kind: typeof NOT_ACTIVE; live: LiveMarket[]; locale: string; marketCode: string }
-  | { kind: "unknown"; live: LiveMarket[]; locale: string };
 
 const effectiveAt = <Input>(period: Input, now: number): boolean => {
   if (!isOwnerRecord(period)) {
@@ -230,7 +229,7 @@ export const marketOfferOf = <Input>(body: Input, marketId: string): MarketOffer
 };
 
 /** Read the directory at this operation's instant; a denial is never proof of an empty installation. */
-const loadMarketDirectory = async (options: OperationOptions): Promise<MarketDirectory> => {
+export const loadMarketDirectory = async (options: OperationOptions): Promise<MarketDirectory> => {
   const now = Date.now();
   const channel = await requestChannel();
   const { appId, legalEntityId } = getConfig(channel);
@@ -241,8 +240,11 @@ const loadMarketDirectory = async (options: OperationOptions): Promise<MarketDir
     { at: new Date(now).toISOString() },
     options,
   );
+  const entries = storefrontMarkets(body, now, identity);
   return {
-    entries: storefrontMarkets(body, now, identity).filter(({ locale }) => supportsMarket(locale)),
+    entries: hasSeveralMarkets()
+      ? entries
+      : entries.filter(({ locale }) => locale === DEFAULT_MARKET_LOCALE),
   };
 };
 
@@ -262,7 +264,7 @@ const loadMarketOffer = async (marketId: string, options: OperationOptions): Pro
     marketId,
   );
 
-/** Directory and offers are shared process-wide for MARKET_TTL_MS (see shared-read.ts); a failure is never kept. */
+/** Directory and offers are shared process-wide for `marketTtl()` (see shared-read.ts); a failure is never kept. */
 export const createMarketReadOperation = (options: OperationOptions = {}) => {
   const parent = options.operation;
   const owned = parent === undefined || options.signal !== undefined;
@@ -288,7 +290,7 @@ export const createMarketReadOperation = (options: OperationOptions = {}) => {
       operation.check();
       directory ??= sharedDirectory(
         "market:directory",
-        MARKET_TTL_MS,
+        marketTtl(),
         async (detached) => await loadMarketDirectory({ operation: detached }),
         { caller: operation, stale: true },
       );
@@ -307,7 +309,7 @@ export const createMarketReadOperation = (options: OperationOptions = {}) => {
       }
       const offer = sharedOffer(
         `market:offer:${marketId}`,
-        MARKET_TTL_MS,
+        marketTtl(),
         async (detached) => await loadMarketOffer(marketId, { operation: detached }),
         { caller: operation, stale: true },
       );
@@ -323,42 +325,6 @@ export type MarketSelection<M> =
   | { kind: "unknown"; locale: string };
 
 export type ActiveMarketResolution = MarketSelection<ActiveMarket>;
-
-/** Markets a customer can open now, with currency when merchandise reports it. */
-const liveMarkets = async (
-  entries: StorefrontMarketEntry[],
-  operation: MarketReadOperation,
-): Promise<LiveMarket[]> => {
-  const open = entries.filter((entry) => entry.lifecycle === "ACTIVE" && entry.marketEffective);
-  const live: LiveMarket[] = open.map(({ label, locale, marketCode }) => ({
-    label,
-    locale,
-    marketCode,
-  }));
-  let next = 0;
-  const worker = async () => {
-    if (next < open.length) {
-      operation.check();
-      const index = next;
-      next += 1;
-      try {
-        const offer = await operation.offer(open[index].marketId);
-        live[index].currency = offer.currency;
-      } catch (error) {
-        operation.check();
-        if (isOperationError(error) && (error.kind === "cancelled" || error.kind === "deadline")) {
-          throw error;
-        }
-        // Switcher currencies are optional, including when owner admission is saturated.
-      }
-      await worker();
-    }
-  };
-  // Start owner work lazily: the number of open markets must not exhaust process admission.
-  await Promise.all(Array.from({ length: Math.min(2, open.length) }, worker));
-  operation.check();
-  return live;
-};
 
 export const selectMarketEntry = (
   locale: string,
@@ -376,24 +342,7 @@ export const selectMarketEntry = (
   return { kind: "live", market: entry };
 };
 
-/** Proxy routing only. This is a separate operation from the subsequent Next render. */
-export const storefrontMarketKind = async (
-  locale: string,
-  options: OperationOptions = {},
-): Promise<ResolutionOutcome> => {
-  if (!supportsMarket(locale)) {
-    return "unknown";
-  }
-  const operation = createMarketReadOperation(options);
-  try {
-    const directory = await operation.directory();
-    return selectMarketEntry(locale, directory).kind;
-  } finally {
-    operation.dispose();
-  }
-};
-
-const resolveMarketEntry = async (
+export const resolveMarketEntry = async (
   locale: string,
   directory: MarketDirectory,
   operation: MarketReadOperation,
@@ -433,27 +382,4 @@ export const resolveActiveStorefrontMarket = async (
   }
   const { entries } = await operation.directory();
   return await resolveMarketEntry(locale, { entries }, operation);
-};
-
-/** Render chrome and selected market share one directory and the same selected-offer promise. */
-export const resolveStorefrontMarket = async (
-  locale: string,
-  operation?: MarketReadOperation,
-): Promise<MarketResolution> => {
-  if (operation === undefined) {
-    const owned = createMarketReadOperation();
-    try {
-      return await resolveStorefrontMarket(locale, owned);
-    } finally {
-      owned.dispose();
-    }
-  }
-  const { entries } = await operation.directory();
-  // Required work takes precedence over optional switcher currencies.
-  operation.check();
-  const [resolution, live] = await Promise.all([
-    resolveMarketEntry(locale, { entries }, operation),
-    liveMarkets(entries, operation),
-  ]);
-  return { ...resolution, live };
 };

@@ -365,6 +365,7 @@ describe("customer address book BFF", () => {
   });
 
   it("maps sign-in and stale-address refusals to the storefront's public messages", async () => {
+    const saved = answer;
     answer = (call) =>
       call.path === "/portal-account/addresses"
         ? Response.json({ code: "no_session" }, { status: 401 })
@@ -373,15 +374,10 @@ describe("customer address book BFF", () => {
     expect(anonymous.status).toBe(401);
     expect(await anonymous.json()).toEqual({ message: expect.any(String) });
 
-    answer = (call) => {
-      if (call.path === "/me") {
-        return Response.json({ retailProfiles: [{ profileId, state: "ACTIVE" }] });
-      }
-      if (call.path === `/retail-profiles/${profileId}/addresses`) {
-        return Response.json({ code: "conflict" }, { status: 409 });
-      }
-      return Response.json({ outcome: "SAVED" });
-    };
+    answer = (call, incoming) =>
+      call.path === `/retail-profiles/${profileId}/addresses`
+        ? Response.json({ code: "conflict" }, { status: 409 })
+        : saved(call, incoming);
     const conflict = await request("POST", addBody);
     expect(conflict.status).toBe(409);
     expect(await conflict.json()).toEqual({ message: expect.any(String) });

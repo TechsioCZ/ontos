@@ -9,7 +9,7 @@ import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
 import { StorefrontShell } from "@/components/storefront-shell";
 import { contentLocale } from "@/content/locale";
 import { blogCopy } from "@/content/pages";
-import { getDictionary, marketHref } from "@/ontos/active-market";
+import { getDictionary, getMarketResolution, marketHref } from "@/ontos/active-market";
 import { articleLanguage, articleLanguages, readArticle } from "@/ontos/articles";
 import { absolutePageUrl, localizedAlternates } from "@/ontos/localized-pages";
 
@@ -38,7 +38,11 @@ export const generateMetadata = async ({ params }: ArticlePageProps): Promise<Me
     return { title: blogCopy[await contentLocale()].title };
   }
   const { article } = read;
-  const [absolute, languages] = await Promise.all([absolutePageUrl(), articleLanguages(slug)]);
+  const [absolute, { live }] = await Promise.all([absolutePageUrl(), getMarketResolution()]);
+  // Alternates name only live markets: where this language is the only one, there is nothing to look up.
+  const languages = live.some(({ locale }) => locale !== article.language)
+    ? await articleLanguages(slug)
+    : [article.language];
   const canonical = absolute(await marketHref(articlePath(slug)));
   // Alternates name only the languages the article is published in: a missing translation is no page.
   const alternates = await localizedAlternates(

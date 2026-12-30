@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { cache } from "react";
+import { cache, Suspense } from "react";
 import { ArticleImage, PageBlocks } from "@/components/content-blocks";
 import { ContactForm } from "@/components/contact-form";
 import { ContactSlot } from "@/components/contact-slot";
@@ -53,7 +53,12 @@ const PageSlot = ({
       return <ContactForm compact />;
     }
     case "kontakty": {
-      return <ContactSlot searchParams={searchParams} />;
+      return (
+        // The product a question names is read now; the page does not wait for it.
+        <Suspense fallback={<div aria-busy="true" className="min-h-96" />}>
+          <ContactSlot searchParams={searchParams} />
+        </Suspense>
+      );
     }
     case "reklamace": {
       return (
@@ -72,11 +77,12 @@ const PageSlot = ({
 const ContentPage = async ({ params, searchParams }: PageProps) => {
   const { slug } = await params;
   const companyPage = isCompanyInfoPage(`/${slug}`) && (await requestChannel()) === "B2B";
-  const [page, { header }, shipping] = await Promise.all([
-    publishedPage(slug),
-    getDictionary(),
-    slug === "doprava-a-platba" && !companyPage ? readDisplayTariffs() : null,
-  ]);
+  // The tariffs start with the text but never hold it back.
+  const tariffs =
+    slug === "doprava-a-platba" && !companyPage
+      ? Promise.allSettled([readDisplayTariffs()])
+      : undefined;
+  const [page, { header, product }] = await Promise.all([publishedPage(slug), getDictionary()]);
   if (companyPage) {
     // No product-question lookup, checkout pricing, catalogue sidebar or account chrome on public pages.
     return (
@@ -101,8 +107,16 @@ const ContentPage = async ({ params, searchParams }: PageProps) => {
         </header>
         {page.coverImage && <ArticleImage image={page.coverImage} />}
         <PageBlocks blocks={page.blocks} slug={slug} />
-        {shipping ? (
-          <ShippingSlot options={shipping} />
+        {tariffs ? (
+          <Suspense
+            fallback={
+              <output aria-busy="true" className="block min-h-96">
+                {product.priceLoading}
+              </output>
+            }
+          >
+            <ShippingSlot tariffs={tariffs} />
+          </Suspense>
         ) : (
           <PageSlot searchParams={searchParams} slug={slug} />
         )}

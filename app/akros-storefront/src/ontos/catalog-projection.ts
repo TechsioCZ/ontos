@@ -624,6 +624,8 @@ export interface ProductPage {
   pageSize: number;
   products: CatalogProduct[];
   revision: number;
+  /** The visitor's session was refused while pricing the page, so it shows a guest's prices. */
+  sessionRefused?: true;
   total: number;
   warehouseDisplay?: typeof WarehouseDisplaySchema.Type;
 }

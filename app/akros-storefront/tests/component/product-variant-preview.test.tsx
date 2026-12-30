@@ -7,6 +7,10 @@ import { browserAt } from "../support/http";
 import { renderStorefront } from "../support/storefront";
 
 afterEach(cleanup);
+const leftToBrowser = (event: Event) => {
+  expect(event.defaultPrevented).toBe(false);
+  event.preventDefault();
+};
 
 it("does not reopen the image preview when the detail restores focus to its link", async () => {
   browserAt("http://localhost:3072/cs/produkt/retez");
@@ -43,4 +47,26 @@ it("does not reopen the image preview when the detail restores focus to its link
   await userEvent.tab();
   await userEvent.tab({ shift: true });
   await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeNull());
+});
+
+it("opens the detail in the page's own history, leaving modified clicks to the browser", () => {
+  browserAt("http://localhost:3072/cs/produkt/retez");
+  renderStorefront(
+    <ProductVariantLink
+      imageSrc="/akros/logo-akros.png"
+      label="Řetěz"
+      slug="retez"
+      variant={{ id: "chain", label: "Řetěz" }}
+    />,
+  );
+  const link = screen.getByRole("link");
+  const entries = window.history.length;
+  // Without an app router a route navigation would throw here; the URL alone must change.
+  expect(fireEvent.click(link)).toBe(false);
+  expect(new URL(window.location.href).searchParams.get("variantDetail")).toBe("chain");
+  expect(window.history.length).toBe(entries + 1);
+  browserAt("http://localhost:3072/cs/produkt/retez");
+  window.addEventListener("click", leftToBrowser, { once: true });
+  fireEvent.click(link, { metaKey: true });
+  expect(window.location.search).toBe("");
 });

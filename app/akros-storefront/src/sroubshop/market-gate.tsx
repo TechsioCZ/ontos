@@ -1,20 +1,19 @@
-import type { Dictionary } from "@/i18n";
+"use client";
+import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
+import { dictionaryFor } from "./dictionaries";
 import { marketLabel } from "./market-label";
-import type { LiveMarket } from "./market";
-import { MarketLinkButton } from "./market-link-button";
+import type { LiveMarket } from "./markets";
 
-/** Full page for a market path without a live market: unknown (404) or temporarily unavailable (200, noindex). */
-export const MarketGatePage = ({
-  brandName,
-  dictionary,
-  kind,
-  live,
-}: {
+export interface MarketGateProps {
   brandName: string;
-  dictionary: Dictionary;
   kind: "unknown" | "not-active";
   live: readonly LiveMarket[];
-}) => {
+  locale: string;
+}
+
+/** Full page for a market path without a live market: unknown (404) or temporarily unavailable (200, noindex). */
+export const MarketGatePage = ({ brandName, kind, live, locale }: MarketGateProps) => {
+  const dictionary = dictionaryFor(locale);
   const title =
     kind === "unknown" ? dictionary.market.unknownTitle : dictionary.market.unavailableTitle;
   const description =
@@ -41,7 +40,14 @@ export const MarketGatePage = ({
             {live.map((market) => (
               <li key={market.locale}>
                 {/* A market switch is a full page load: another market has its own cart and prices. */}
-                <MarketLinkButton href={`/${market.locale}`} label={marketLabel(market)} />
+                <LinkButton
+                  appearance="outline"
+                  href={`/${market.locale}`}
+                  severity="primary"
+                  size="sm"
+                >
+                  {marketLabel(market)}
+                </LinkButton>
               </li>
             ))}
           </ul>

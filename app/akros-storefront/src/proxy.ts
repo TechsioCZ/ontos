@@ -10,13 +10,14 @@ import {
 } from "@/theme-preview/config";
 import { hasCredentialQuery } from "@/ontos/credential-url";
 import { requestOrigin } from "@/ontos/http";
-import { storefrontMarketKind } from "@/ontos/market";
+import { hasSeveralMarkets } from "@/brand/market-policy";
+import type { ResolutionOutcome } from "@/ontos/market";
+import { storefrontMarketKind } from "@/sroubshop/markets";
 import { Option, Schema } from "effect";
-import { internalPath } from "@/ontos/route-paths";
+import { internalPath, localizeHref } from "@/ontos/market-href";
 import {
   DEFAULT_MARKET_LOCALE,
   isMarketRedirectPath,
-  localizeHref,
   MARKET_LOCALE_HEADER,
   splitLocale,
   STORE_PATH_HEADER,
@@ -114,6 +115,52 @@ const intoCzechMarket = (request: NextRequest, pathname: string, search: string)
     : NextResponse.rewrite(new URL(UNKNOWN_MARKET_PATH, request.url), { status: 404 });
 };
 
+/** AKROS sold in Slovakia and the EU at these addresses; each page moved to its Czech one. */
+const RETIRED_AKROS_LOCALES: ReadonlySet<string> = new Set(["en", "sk"]);
+
+/**
+ * An old Slovak or English AKROS address moves permanently, in one redirect, to its Czech page with the same query, or
+ * to the homepage when the product or category is no longer sold.
+ */
+const fromRetiredMarket = async (
+  request: NextRequest,
+  { locale, rest }: { locale: string; rest: string },
+  b2b: boolean,
+) => {
+  const internal = internalPath(rest, locale);
+  const headers = new Headers(request.headers);
+  headers.set(MARKET_LOCALE_HEADER, DEFAULT_MARKET_LOCALE);
+  const item = await probeItem(internal, b2b, headers, request.signal);
+  return item?.kind === "missing"
+    ? intoCzechMarket(request, "/", "")
+    : intoCzechMarket(request, withShownSlug(internal, item), request.nextUrl.search);
+};
+
+/** An address that names no market: an old one of a retired AKROS market, or one from before the shop had `/cs`. */
+const withoutMarket = async (request: NextRequest, b2b: boolean) => {
+  const { pathname, search } = request.nextUrl;
+  const { locale, rest } = splitLocale(pathname);
+  return !hasSeveralMarkets() && locale !== undefined && RETIRED_AKROS_LOCALES.has(locale)
+    ? await fromRetiredMarket(request, { locale, rest }, b2b)
+    : intoCzechMarket(request, pathname, search);
+};
+
+/** AKROS has nothing to ask. An owner outage is reported by the render (catalog error page), never as an unknown market. */
+const marketKind = async (locale: string, signal: AbortSignal): Promise<ResolutionOutcome> => {
+  if (!hasSeveralMarkets()) {
+    return "live";
+  }
+  return await storefrontMarketKind(locale, { signal }).catch(() => "live" as const);
+};
+
+/** The market a page address names. AKROS knows only `/cs`: any other first segment is a page name there. */
+const addressOf = (pathname: string) => {
+  const address = splitLocale(pathname);
+  return hasSeveralMarkets() || address.locale === DEFAULT_MARKET_LOCALE
+    ? address
+    : { rest: pathname };
+};
+
 /**
  * Path-based markets. `/{locale}/rest` is rewritten to Kai's existing route `/rest` with the locale in a
  * request header (a browser-sent header of the same name is overwritten). Legacy URLs without a locale
@@ -121,7 +168,7 @@ const intoCzechMarket = (request: NextRequest, pathname: string, search: string)
  */
 const route = async (request: NextRequest, b2b: boolean) => {
   const { pathname, search } = request.nextUrl;
-  const { locale, rest } = splitLocale(pathname);
+  const { locale, rest } = addressOf(pathname);
   if (hasCredentialQuery(request.nextUrl)) {
     // Next's proxy adapter requires an absolute redirect, using the browser's origin rather than its loopback URL.
     const response = NextResponse.redirect(
@@ -147,12 +194,9 @@ const route = async (request: NextRequest, b2b: boolean) => {
     return response;
   }
   if (locale === undefined) {
-    return intoCzechMarket(request, pathname, search);
+    return await withoutMarket(request, b2b);
   }
-  // An owner outage is reported by the render (catalog error page), never as an unknown market.
-  const kind = await storefrontMarketKind(locale, { signal: request.signal }).catch(
-    () => "live" as const,
-  );
+  const kind = await marketKind(locale, request.signal);
   // NextURL normalizes loopback IPs to localhost. Rewrites must keep the receiving
   // server origin, otherwise Next treats them as external and runs the proxy again.
   // The page the path addresses, in its Czech route words (each market's own words, or the Czech ones of old links).

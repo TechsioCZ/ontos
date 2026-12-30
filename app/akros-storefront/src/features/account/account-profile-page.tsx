@@ -1,17 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import type { SubmitEvent } from "react";
+import type { ReactNode, SubmitEvent } from "react";
 import { Predicate, Schema } from "effect";
 import { useRouter } from "next/navigation";
 import { useDictionary, useStoreHref } from "@/ontos/market-context";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { FormInput } from "@/components/form-controls";
 import { AccountShell } from "@/components/account-shell";
-import { CustomerAddressBook } from "./customer-address-book";
-import type { CustomerAddressBookInitial } from "./customer-address-book";
-import { CustomerConsents } from "./customer-consents";
-import type { CustomerConsentsInitial } from "./customer-consents";
 import { PasswordChange } from "./password-change";
 import { requestPasswordChange } from "./password-change-request";
 import type { CustomerAccount } from "@/ontos/account";
@@ -28,13 +24,12 @@ const isSavedProfileResponse = Schema.is(
 /** Login identity is read-only; editable contact data is owned by Party Registry through Commerce. */
 export const AccountProfilePage = ({
   account,
-  initialAddressBook,
-  initialConsents,
+  children,
   profile,
 }: {
   account: CustomerAccount;
-  initialAddressBook?: CustomerAddressBookInitial;
-  initialConsents?: CustomerConsentsInitial;
+  /** The address book and consents, which arrive after the profile. */
+  children?: ReactNode;
   profile: CustomerProfile;
 }) => {
   const router = useRouter();
@@ -194,8 +189,7 @@ export const AccountProfilePage = ({
       <section className="mt-(--dimension-40) max-w-(--sf-account-field-width)">
         <PasswordChange changePassword={requestPasswordChange} />
       </section>
-      <CustomerAddressBook initial={initialAddressBook ?? { state: "unavailable" }} />
-      <CustomerConsents initial={initialConsents ?? { state: "unavailable" }} />
+      {children}
     </AccountShell>
   );
 };

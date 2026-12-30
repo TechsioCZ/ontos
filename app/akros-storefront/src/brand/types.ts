@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 export const BRAND_IDS = ["akros", "sroubshop"] as const;
 export type BrandId = (typeof BRAND_IDS)[number];
 
-/** Chrome languages a brand writes its own copy in; any other market locale uses English. */
+/** Chrome languages of ŠroubShop, in which any other market locale uses English. AKROS writes only Czech. */
 export type BrandLocale = "cs" | "sk" | "en";
 
 /** Brand content in each brand language (`brandLocale(market.locale)` picks the entry). */

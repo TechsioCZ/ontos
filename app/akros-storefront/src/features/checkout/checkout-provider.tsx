@@ -14,6 +14,7 @@ import type {
   PaymentMethod,
 } from "@/features/checkout/checkout-state";
 import {
+  CheckoutMarketError,
   CheckoutPriceError,
   CheckoutRejectionError,
   CheckoutRequestRefusedError,
@@ -53,6 +54,7 @@ import type { ShippingOptions } from "./shipping-for-cart";
 import { OrderNotPlacedError } from "./order-not-placed-error";
 
 const isCheckoutRejectionError = Schema.is(Schema.instanceOf(CheckoutRejectionError));
+const isCheckoutMarketError = Schema.is(Schema.instanceOf(CheckoutMarketError));
 const isCheckoutTermsError = Schema.is(Schema.instanceOf(CheckoutTermsError));
 const isCheckoutPriceError = Schema.is(Schema.instanceOf(CheckoutPriceError));
 /** A cart check that refused the order: its owner-authored message is shown as is. */
@@ -357,17 +359,16 @@ const createCheckoutReads = () => {
 
 const retainCheckoutReads = (reads: ReturnType<typeof createCheckoutReads>) => reads;
 
-const useCheckoutReads = (dispatch: Dispatch<CheckoutAction>) => {
-  const account = useCheckoutAccount();
+/** Reads of the whole checkout: they belong to no cart, so hydrating or switching one neither cancels nor repeats them. */
+const useCheckoutReads = () => {
+  const cartOwner = useCheckoutAccount()?.cartOwner;
   useEffect(() => {
     const controller = new AbortController();
-    if (account?.cartOwner !== undefined) {
-      void loadCheckoutEmail(account.cartOwner, controller.signal);
-    } else if (account !== null) {
-      dispatch({ email: account.email, type: "account" });
+    if (cartOwner !== undefined) {
+      void loadCheckoutEmail(cartOwner, controller.signal);
     }
     return () => controller.abort();
-  }, [dispatch, account]);
+  }, [cartOwner]);
   const [reads] = useReducer(retainCheckoutReads, undefined, createCheckoutReads);
   const snapshot = useSyncExternalStore(
     reads.subscribe,
@@ -471,15 +472,15 @@ const requestCartQuote = async (
   return new Response(text, { headers: response.headers, status: response.status });
 };
 
-const checkCartQuote = async ({
-  acceptedTerms,
-  cart,
-  draft,
-  errors,
-  receiveQuote,
-  refreshShippingOptions,
-}: PresendInput) => {
-  const check = await readCheckoutQuote(await requestCartQuote(cart, draft, receiveQuote), errors);
+const checkCartQuote = async (
+  answer: Response,
+  {
+    acceptedTerms,
+    errors,
+    refreshShippingOptions,
+  }: Pick<PresendInput, "acceptedTerms" | "errors" | "refreshShippingOptions">,
+) => {
+  const check = await readCheckoutQuote(answer, errors);
   if (!check.canCheckout) {
     throw new CartCheckError(
       check.priceChanged
@@ -528,11 +529,17 @@ const showRefusedTerms = async (
  * A new order is checked against the options OntOS returns now, never against the list on screen: "" when they
  * still offer the accepted terms, the shopper's error otherwise, null when the step itself is no longer reachable.
  */
-const presendError = async (
-  input: PresendInput & Pick<SubmitOrderInput, "countries">,
-): Promise<string | null> => {
-  const { acceptedTerms, cart, countries, draft, errors, refreshShippingOptions } = input;
-  const current = shippingForCart(await refreshShippingOptions(), cart, draft.deliveryId);
+const presendError = (
+  offered: ShippingOptions | null,
+  {
+    acceptedTerms,
+    cart,
+    countries,
+    draft,
+    errors,
+  }: Pick<SubmitOrderInput, "acceptedTerms" | "cart" | "countries" | "draft" | "errors">,
+): string | null => {
+  const current = shippingForCart(offered, cart, draft.deliveryId);
   if (current === null) {
     return errors.methodsUnavailable;
   }
@@ -542,7 +549,6 @@ const presendError = async (
     return errors.methodsNoLongerOffered;
   }
   if (acceptedTerms === null || !sameTerms(fresh, acceptedTerms)) {
-    await requestCartQuote(cart, draft, input.receiveQuote).catch(() => null);
     return errors.termsChanged;
   }
   return getReachableStep(3, cart, draft, current.methods, current.paymentMethods, countries) === 3
@@ -638,7 +644,9 @@ const readSentOrder = async (
   try {
     return await readOrderResponse(response, input.errors);
   } catch (error) {
-    if (!isCheckoutRequestRefusedError(error)) {
+    // A market closed since an earlier send does not tell whether that send was placed: OntOS settles it by its id.
+    const unsettled = pending.sent && isCheckoutMarketError(error);
+    if (!unsettled && !isCheckoutRequestRefusedError(error)) {
       throw error;
     }
   }
@@ -754,16 +762,10 @@ const submitOrder = async ({
       signature,
     };
     if (!pending.sent) {
-      const presend = {
-        acceptedTerms,
-        cart,
-        countries,
-        draft,
-        errors,
-        receiveQuote,
-        refreshShippingOptions,
-      };
-      const stop = await presendError(presend);
+      // Both fresh checks run side by side and both must pass; whatever stops the order, the page shows the new quote.
+      const quoted = requestCartQuote(cart, draft, receiveQuote);
+      const [offered] = await Promise.all([refreshShippingOptions(), quoted.catch(() => null)]);
+      const stop = presendError(offered, { acceptedTerms, cart, countries, draft, errors });
       if (stop !== "") {
         if (stop !== null) {
           checkoutDispatch({ error: stop, type: submitErrorAction });
@@ -771,7 +773,7 @@ const submitOrder = async ({
         return null;
       }
       storage.setItem(key, JSON.stringify(pending));
-      await checkCartQuote(presend);
+      await checkCartQuote(await quoted, { acceptedTerms, errors, refreshShippingOptions });
     }
     // Persist before sending; an uncertain retry must replay these exact bytes, even after refresh. While this page
     // waits for the answer the submission is in progress, not unconfirmed: only a send that ends without an answer is.
@@ -823,8 +825,10 @@ const submitOrder = async ({
 };
 
 const useCheckoutContextValue = ({
+  reads: { methodsStatus, options: offers, refreshShippingOptions },
   storage,
 }: {
+  reads: ReturnType<typeof useCheckoutReads>;
   storage?: CheckoutStorage;
 }): CheckoutContextValue => {
   const { activeCartId, cart, clearCart, ready: cartReady, storageScope } = useCart();
@@ -857,11 +861,12 @@ const useCheckoutContextValue = ({
   }));
   const { errors } = useDictionary().checkout;
   const countries = useMarketCountries();
-  const {
-    methodsStatus,
-    options: offers,
-    refreshShippingOptions,
-  } = useCheckoutReads(checkoutDispatch);
+  const account = useCheckoutAccount();
+  useEffect(() => {
+    if (account !== null && account.cartOwner === undefined) {
+      checkoutDispatch({ email: account.email, type: "account" });
+    }
+  }, [account]);
   const options = shippingForCart(offers, cart, draft.deliveryId);
   const storageRef = useRef<CheckoutStorage | null>(null);
   const completed = useRef<PlacedOrder | null>(null);
@@ -1008,12 +1013,14 @@ const useCheckoutContextValue = ({
 
 const CheckoutCartProvider = ({
   children,
+  reads,
   storage,
 }: {
   children: ReactNode;
+  reads: ReturnType<typeof useCheckoutReads>;
   storage?: CheckoutStorage;
 }) => {
-  const value = useCheckoutContextValue({ storage });
+  const value = useCheckoutContextValue({ reads, storage });
   return <CheckoutContext.Provider value={value}>{children}</CheckoutContext.Provider>;
 };
 
@@ -1021,7 +1028,8 @@ export const CheckoutProvider = (props: { children: ReactNode; storage?: Checkou
   const { activeCartId } = useCart();
   const [reset, clear] = useReducer((generation: number) => generation + 1, 0);
   useEffect(() => onCustomerDataReset(clear), []);
-  return <CheckoutCartProvider key={`${reset}:${activeCartId}`} {...props} />;
+  const reads = useCheckoutReads();
+  return <CheckoutCartProvider key={`${reset}:${activeCartId}`} reads={reads} {...props} />;
 };
 
 /** Chosen delivery id, or "" outside the checkout (the cart quote also runs in isolated tests). */

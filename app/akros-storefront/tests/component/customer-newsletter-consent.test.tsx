@@ -75,7 +75,7 @@ it.each(["b2c", "b2b"])(
     const withdrawnAgain = { ...withdrawn, revision: 4 };
     const requests = intercept(absent, granted, withdrawn, regranted, withdrawnAgain);
     render(
-      <MarketProvider market={{ ...testMarket, business: site === "b2b", live: [] }}>
+      <MarketProvider market={{ ...testMarket, business: site === "b2b" }}>
         <CartProvider>
           <CartControl />
           <CustomerNewsletterConsentForm />

@@ -53,11 +53,10 @@ const CARD_PAGE_SIZE = 250;
 /** Products a walk asks for per owner read: the owner's maximum; its variant budget ends a page sooner. */
 const WALK_PAGE_SIZE = 250;
 /**
- * Owner reads in flight for all feed walks of this process together. The gateway's work pool admits four owner reads
- * at a time for the whole storefront; a walk reads one page after another, so the walks of up to four markets at once
- * use the pool's four slots.
+ * Owner reads in flight for all feed walks and the sitemap of this process together. Each reads up to 250 products, and
+ * nothing waits for them but a crawler: two at a time leave the owner to the shoppers.
  */
-export const FEED_READ_CONCURRENCY = 4;
+export const FEED_READ_CONCURRENCY = 2;
 
 export interface WalkTotals {
   /** Offers written to the feeds (a product with variants counts once per sellable variant). */

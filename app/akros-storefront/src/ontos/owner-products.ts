@@ -32,7 +32,7 @@ import { getConfig } from "./config";
 import { OntosError, storefrontRead } from "./gateway";
 import type { OperationOptions } from "./gateway";
 import type { StorefrontMarketEntry } from "./market";
-import { localizeHref } from "./market-locale";
+import { localizeHref } from "./market-href";
 
 export type OwnerProductMarket = Pick<
   StorefrontMarketEntry,

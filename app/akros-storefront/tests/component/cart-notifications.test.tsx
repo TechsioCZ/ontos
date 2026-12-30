@@ -105,6 +105,24 @@ describe("cart action notifications", () => {
     expect(cartLink()).toBeTruthy();
   });
 
+  it("loads the message area at the first activity, not with the page", async () => {
+    renderCart();
+    await settleBrowser();
+    expect(document.querySelector("[data-live-announcer]")).toBeNull();
+    await userEvent.setup().tab();
+    await screen.findByRole("region", { name: /Oznámení/u });
+    expect(cartLink()).toBeNull();
+  });
+
+  it("shows a message another component sent before the area was there", async () => {
+    renderCart();
+    toaster.create({ title: "Uloženo do oblíbených", type: "success" });
+    await settleBrowser();
+    expect(screen.queryByText("Uloženo do oblíbených")).toBeNull();
+    await userEvent.setup().tab();
+    expect(await screen.findByText("Uloženo do oblíbených")).toBeTruthy();
+  });
+
   it("rejects an owner stock refusal instead of silently reducing quantity or announcing success", async () => {
     await serveCart();
     seed([{ ...item, quantity: 3 }]);

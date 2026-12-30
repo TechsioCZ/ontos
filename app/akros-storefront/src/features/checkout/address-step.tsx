@@ -14,7 +14,7 @@ import { useCheckout } from "./checkout-provider";
 import { AddressFields } from "./address-fields";
 import { formatCountry } from "./checkout-format";
 import { SavedCheckoutAddress } from "./saved-checkout-address";
-import type { CheckoutSavedAddress } from "@/ontos/address-book";
+import type { SavedAddresses } from "./saved-checkout-address";
 import {
   getDelivery,
   isPickupDelivery,
@@ -133,7 +133,7 @@ const DeliveryAddressSection = ({
   updateDraft,
 }: {
   accountEmail: string | null;
-  addressBook: readonly CheckoutSavedAddress[] | undefined;
+  addressBook: SavedAddresses | undefined;
   draft: CheckoutDraft;
   errors: CheckoutErrors;
   pickup: boolean;
@@ -177,7 +177,7 @@ const DeliveryAddressSection = ({
   );
 };
 
-export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedAddress[] }) => {
+export const AddressStep = ({ addresses }: { addresses?: SavedAddresses }) => {
   const { accountEmail, draft, methods, updateDraft, vatIdError } = useCheckout();
   const router = useRouter();
   const storeHref = useStoreHref();

@@ -6,10 +6,9 @@ import type {
   createMarketReadOperation,
   marketOfferOf,
   resolveActiveStorefrontMarket,
-  resolveStorefrontMarket,
-  storefrontMarketKind,
   storefrontMarkets,
 } from "@/ontos/market";
+import type { resolveStorefrontMarket, storefrontMarketKind } from "@/sroubshop/markets";
 
 import { createCheckoutDraft, validateAddresses } from "@/features/checkout/checkout-state";
 
@@ -185,14 +184,15 @@ const OfferQuery = Schema.Struct({
 });
 const CatalogQuery = Schema.Struct({ at: Schema.String });
 
-let market$: {
+interface MarketModules {
   createMarketReadOperation: typeof createMarketReadOperation;
   marketOfferOf: typeof marketOfferOf;
   resolveActiveStorefrontMarket: typeof resolveActiveStorefrontMarket;
   resolveStorefrontMarket: typeof resolveStorefrontMarket;
   storefrontMarketKind: typeof storefrontMarketKind;
   storefrontMarkets: typeof storefrontMarkets;
-};
+}
+let market$: MarketModules;
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let reads: Schema.Schema.Type<typeof GatewayRead>[];
 let catalogBody: Pick<typeof catalog, "associations" | "markets">;
@@ -253,7 +253,7 @@ beforeEach(async () => {
   rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
   rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", AKROS_STOREFRONT.appId);
   rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", AKROS_STOREFRONT.legalEntityId);
-  market$ = await import("@/ontos/market");
+  market$ = { ...(await import("@/ontos/market")), ...(await import("@/sroubshop/markets")) };
 });
 afterEach(async () => {
   rstest.useRealTimers();
@@ -446,10 +446,29 @@ describe("configured storefront identity", () => {
 });
 
 describe("market resolution", () => {
-  it("only advertises Czech to the AKROS switcher, alternates and sitemap", async () => {
+  it("serves AKROS its Czech market alone, whatever other markets the owner lists or a request names", async () => {
     rstest.stubEnv("STOREFRONT_BRAND", "akros");
-    const { live } = await market$.resolveStorefrontMarket("cs");
-    expect(live).toEqual([{ currency: "CZK", label: "CZ", locale: "cs", marketCode: "AKROS-CZ" }]);
+    const { getActiveMarket, getMarketResolution } = await import("@/ontos/active-market");
+    const request = nextRequest(`${network.origin}/cs`, {
+      headers: { "x-akros-market-locale": "sk" },
+    });
+    try {
+      const czech = { currency: "CZK", locale: "cs", marketCode: "AKROS-CZ", marketId: "m-cz" };
+      expect(await request.run(getMarketResolution)).toMatchObject({
+        kind: "live",
+        live: [],
+        market: czech,
+      });
+      expect(await request.run(() => getActiveMarket())).toMatchObject(czech);
+    } finally {
+      await request.close();
+    }
+    // The directory and the one Czech offer, shared by both.
+    expect(reads).toHaveLength(2);
+    expect(await market$.resolveActiveStorefrontMarket("sk")).toEqual({
+      kind: "unknown",
+      locale: "sk",
+    });
   });
 
   it("resolves a live market with its merchandise currency and offer state", async () => {
@@ -556,6 +575,20 @@ describe("market resolution", () => {
           Schema.decodeUnknownSync(OfferQuery)(query).view.storefrontCatalog.marketId === "m-sk",
       ),
     ).toHaveLength(1);
+  });
+
+  it("shares the directory and the offer between the bundles of one process", async () => {
+    // The proxy, the pages and the route handlers each evaluate their own copy of this module.
+    await market$.resolveActiveStorefrontMarket("sk");
+    rstest.resetModules();
+    const bundle = {
+      ...(await import("@/ontos/market")),
+      ...(await import("@/sroubshop/markets")),
+    };
+    expect(bundle.resolveActiveStorefrontMarket).not.toBe(market$.resolveActiveStorefrontMarket);
+    expect(await bundle.storefrontMarketKind("sk")).toBe("live");
+    expect(await bundle.resolveActiveStorefrontMarket("sk")).toMatchObject({ kind: "live" });
+    expect(reads).toHaveLength(2);
   });
 
   it("resolves API active-market reads without reading other markets' offers", async () => {

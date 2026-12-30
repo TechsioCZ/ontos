@@ -73,6 +73,28 @@ describe("GET /api/ontos/product-variants/[slug]", () => {
     expect(failed.status).toBe(503);
   });
 
+  it("never offers public prices when the customer's own could not be read", async () => {
+    const asked: unknown[] = [];
+    const response = await GET(
+      new Request(`https://shop.test/api/ontos/product-variants/${withVariants.slug}`),
+      {
+        params: Promise.resolve({ slug: withVariants.slug }),
+        price: async (_page, _operation, charged) => {
+          asked.push(charged);
+          throw new Error("Customer group prices unavailable");
+        },
+        read: async (_query, _fields, _fresh, options) => {
+          asked.push(options?.shared);
+          return page([withVariants]);
+        },
+      },
+    );
+    // The shared read asks for no prices itself: one price question, and its failure is an outage.
+    expect(asked).toEqual([true, true]);
+    expect(response.status).toBe(503);
+    expect(await response.json()).not.toHaveProperty("variants");
+  });
+
   it("cancels the product read when the caller disconnects", async () => {
     const caller = new AbortController();
     const started = Promise.withResolvers<boolean>();

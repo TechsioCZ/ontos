@@ -85,8 +85,8 @@ const contextOf = (origin: string, market: FeedMarket): FeedContext => {
 };
 
 /**
- * Product feeds of one market (`/api/feeds/cs/heureka.xml`, `/api/feeds/sk/google.xml`, `/api/feeds/cs/zbozi.xml`):
- * every published offer with a known price and stock, in the market's language, currency and page words.
+ * Product feeds of the market (`/api/feeds/cs/heureka.xml`, `…/google.xml`, `…/zbozi.xml`): every published offer with a
+ * known price and stock. Another locale names a market only in ŠroubShop.
  */
 export const GET = async (
   request: Request,

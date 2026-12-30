@@ -9,7 +9,7 @@ import type { ClientMarket } from "@/ontos/market-context";
 import type { RemoteSearchResponse } from "@/ontos/search-suggestions";
 import { testMarket } from "../support/market-fixture";
 
-const retail: ClientMarket = { ...testMarket, brand: "akros", business: false, live: [] };
+const retail: ClientMarket = { ...testMarket, brand: "akros", business: false };
 const business = { ...retail, business: true };
 const router = {
   ...publicAppRouterInstance,
@@ -125,4 +125,20 @@ it("does not offer business search history in a different market of the same ses
   await user.tab();
   await user.click(input);
   expect(screen.queryAllByRole("option")).toHaveLength(0);
+});
+
+it("keeps the last hits in place while the next word loads, without their total", async () => {
+  const user = userEvent.setup();
+  render(header(retail));
+  const input = screen.getByRole("combobox");
+  await user.type(input, "di");
+  await reply(0, answer);
+  expect(await screen.findAllByRole("option")).toHaveLength(3);
+  await user.type(input, "n");
+  await waitFor(() => expect(searches).toHaveLength(2));
+  expect(screen.getAllByRole("option")).toHaveLength(3);
+  expect(screen.queryByRole("link")).toBeNull();
+  await reply(1, { items: answer.items, total: 7 });
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+  expect(screen.getByRole("link").getAttribute("href")).toBe("/cs/vyhledavani?q=din");
 });

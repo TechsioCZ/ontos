@@ -14,6 +14,7 @@ import { CheckoutProvider } from "@/features/checkout/checkout-provider";
 import { CartQuoteProvider } from "@/ontos/cart-revalidation";
 import { DeliveryPaymentStep } from "@/features/checkout/delivery-payment-step";
 import { AddressStep } from "@/features/checkout/address-step";
+import type { SavedAddresses } from "@/features/checkout/saved-checkout-address";
 import type { ReactNode } from "react";
 import { browserAt, serveHttp } from "../support/http";
 import { NextRouter } from "../support/router";
@@ -237,7 +238,7 @@ it("applies the selected saved billing address to the checkout form", async () =
   await renderStep(
     <AppRouterContext.Provider value={publicAppRouterInstance}>
       <AddressStep
-        addresses={[
+        addresses={Promise.resolve([
           {
             city: "Praha",
             country: "CZ",
@@ -262,7 +263,7 @@ it("applies the selected saved billing address to the checkout form", async () =
             purposes: ["DELIVERY"],
             street: "Dlouhá 7",
           },
-        ]}
+        ])}
       />
     </AppRouterContext.Provider>,
   );
@@ -281,6 +282,42 @@ it("applies the selected saved billing address to the checkout form", async () =
   expect(document.querySelector("#billing-postalCode")).toHaveProperty("value", "602 00");
 });
 
+it("lets a signed-in customer type while the saved addresses are still on their way", async () => {
+  signedIn = true;
+  const user = userEvent.setup();
+  const book = Promise.withResolvers<Awaited<SavedAddresses>>();
+  await renderStep(
+    <AppRouterContext.Provider value={publicAppRouterInstance}>
+      <AddressStep addresses={book.promise} />
+    </AppRouterContext.Provider>,
+  );
+  await waitFor(() =>
+    expect(field("checkout-email")).toHaveProperty("value", "customer@example.test"),
+  );
+  const city = field("billing-city");
+  await user.type(city, "Br");
+  await act(async () => {
+    book.resolve([
+      {
+        city: "Praha",
+        country: "CZ",
+        id: "billing-prague",
+        postalCode: "102 00",
+        purposes: ["BILLING"],
+        street: "Javorová 18",
+      },
+    ]);
+  });
+  await waitFor(() =>
+    assert.ok(document.querySelector('[role="combobox"][id*="saved-address-billing"]')),
+  );
+  // The same field keeps the focus and the text.
+  expect(field("billing-city")).toBe(city);
+  expect(document.activeElement).toBe(city);
+  await user.keyboard("no");
+  expect(city).toHaveProperty("value", "Brno");
+});
+
 it("explains invalid delivery details in Slovak, then accepts the corrected address and note", async () => {
   browserAt(`${network.origin}/sk/kosik/dodacie-udaje`);
   const user = userEvent.setup();
@@ -293,7 +330,6 @@ it("explains invalid delivery details in Slovak, then accepts the corrected addr
       countries: ["SK"],
       currency: "EUR",
       formatLocale: "sk-SK",
-      live: [],
       locale: "sk",
       marketCode: "AKROS-SK",
     },

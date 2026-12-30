@@ -4,6 +4,7 @@ import type { FavoriteCatalogProduct } from "@/features/favorites/catalog";
 import { createCatalog } from "@/ontos/catalog-model";
 import { readProducts } from "@/ontos/catalog-server";
 import type { CatalogProductVariant } from "@/ontos/catalog-types";
+import { withCustomerPrices } from "@/ontos/customer-prices";
 import { problem, RequestError, requestDictionary } from "@/ontos/http";
 import { storefrontRuntime } from "@/ontos/runtime";
 
@@ -17,9 +18,11 @@ export const GET = async (
   request: Request,
   {
     params,
+    price = withCustomerPrices,
     read = readProducts,
   }: {
     params: Promise<{ slug: string }>;
+    price?: typeof withCustomerPrices;
     read?: typeof readProducts;
   },
 ) => {
@@ -30,12 +33,14 @@ export const GET = async (
     if (!slug || slug.length > 200) {
       throw new RequestError(400, t.server.productVariants.invalid);
     }
-    const catalog = createCatalog(
-      await read({ pageSize: 1, slug }, "full", false, { operation: lifetime, warehouses: true }),
-      {
-        categories: [],
-      },
-    );
+    const page = await read({ pageSize: 1, slug }, "full", false, {
+      operation: lifetime,
+      shared: true,
+      warehouses: true,
+    });
+    // These rows are bought from directly. A failed price read is an outage with a retry, never a public
+    // price offered to a signed-in customer; a guest or a refused session still gets the public prices.
+    const catalog = createCatalog(await price(page, lifetime, true), { categories: [] });
     const product = catalog.getProductBySlug(slug);
     if (!product) {
       throw new RequestError(404, t.server.productVariants.notFound);

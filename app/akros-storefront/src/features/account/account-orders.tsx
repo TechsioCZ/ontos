@@ -5,62 +5,22 @@ import StoreLink from "@/components/store-link";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { FormInput } from "@/components/form-controls";
-import { DataTable } from "@techsio/ui-kit/organisms/data-table";
-import type { ColumnDef } from "@techsio/ui-kit/organisms/data-table";
 import { useBrand } from "@/brand/brand-context";
 import { receiptFreight } from "@/features/checkout/receipt-freight";
 import { AccountHeading } from "./account-content";
+import { AccountOrdersTable, orderLinkClass } from "./account-orders-table";
 import { ReorderAction } from "./reorder-action";
 import { CheckoutSelect } from "@/features/checkout/checkout-select";
-import type { Dictionary } from "@/i18n";
 import { OrderAmount } from "./account-order-amount";
 import { useDictionary, useMarket } from "@/ontos/market-context";
 import { orderHref, orderStatuses } from "@/ontos/order-model";
 import type { CustomerOrder } from "@/ontos/order-model";
 
 const PAGE_SIZE = 50;
-const linkClass = "underline underline-offset-4 hover:no-underline";
 /** Calendar month of an order in the browser's time zone (`2026-10`), matching the shown date. */
 const orderMonth = (order: CustomerOrder) => {
   const date = new Date(order.createdAt);
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
-};
-
-type OrderCellProps = Parameters<Exclude<ColumnDef<CustomerOrder>["cell"], string | undefined>>[0];
-
-const OrderNumberCell = ({ row: { original: order } }: OrderCellProps) => (
-  <StoreLink className={linkClass} href={orderHref(order)}>
-    {order.number}
-  </StoreLink>
-);
-
-const OrderDateCell = ({ row: { original: order } }: OrderCellProps) => {
-  const locale = useMarket()?.formatLocale ?? "cs-CZ";
-  return new Date(order.createdAt).toLocaleDateString(locale, { timeZone: "Europe/Prague" });
-};
-
-const OrderItemsCell = ({ row: { original: order } }: OrderCellProps) => (
-  <span className="tabular-nums">{order.lines.length}</span>
-);
-
-const OrderTotalCell = ({ row: { original: order } }: OrderCellProps) => (
-  <OrderAmount order={order} />
-);
-
-const OrderStatusCell = ({ row: { original: order } }: OrderCellProps) =>
-  useDictionary().account.orderStatus[order.status];
-
-const OrderActionsCell = ({ row: { original: order } }: OrderCellProps) => {
-  const text = useDictionary().account.orders;
-  return (
-    <div className="sf-order-actions">
-      <ReorderAction lineCount={order.lines.length} orderId={order.id} orderNumber={order.number} />
-      <StoreLink className={linkClass} href={orderHref(order)}>
-        {text.open}
-        <span className="sr-only"> {text.openOrder(order.number)}</span>
-      </StoreLink>
-    </div>
-  );
 };
 
 const orderMonths = (orders: CustomerOrder[], locale: string) => {
@@ -74,26 +34,6 @@ const orderMonths = (orders: CustomerOrder[], locale: string) => {
       return { label: label.charAt(0).toLocaleUpperCase(locale) + label.slice(1), value };
     });
 };
-
-const orderColumns = (text: Dictionary["account"]["orders"]): ColumnDef<CustomerOrder>[] => [
-  { accessorKey: "number", cell: OrderNumberCell, header: text.number },
-  { accessorKey: "createdAt", cell: OrderDateCell, header: text.date },
-  {
-    accessorFn: (order) => order.lines.length,
-    cell: OrderItemsCell,
-    header: text.items,
-    id: "items",
-    meta: { align: "end" },
-  },
-  {
-    accessorKey: "totalMinor",
-    cell: OrderTotalCell,
-    header: text.total,
-    meta: { align: "end" },
-  },
-  { accessorKey: "status", cell: OrderStatusCell, header: text.state },
-  { cell: OrderActionsCell, enableSorting: false, header: text.actions, id: "actions" },
-];
 
 export const AccountOrders = ({
   offset = 0,
@@ -117,7 +57,6 @@ export const AccountOrders = ({
   const hasPendingFreight = orders.some(
     (order) => receiptFreight(brand.id, order)?.pending === true,
   );
-  const columns = orderColumns(hasPendingFreight ? { ...text, total: cs.product.price } : text);
   const visible = orders.filter(
     (order) =>
       order.number.toLowerCase().includes(query.trim().toLowerCase()) &&
@@ -201,13 +140,9 @@ export const AccountOrders = ({
       {visible.length > 0 && (
         <>
           <div className="hidden min-w-0 xl:block" data-account-table>
-            <DataTable
-              appearance="line"
-              columns={columns}
-              data={visible}
-              enableSorting
-              size="sm"
-              translations={{ emptyTitle: text.noMatchTitle }}
+            <AccountOrdersTable
+              orders={visible}
+              totalLabel={hasPendingFreight ? cs.product.price : text.total}
             />
           </div>
           <ul
@@ -220,7 +155,7 @@ export const AccountOrders = ({
                 key={order.id}
               >
                 <h2 className="font-bold">
-                  <StoreLink className={linkClass} href={orderHref(order)}>
+                  <StoreLink className={orderLinkClass} href={orderHref(order)}>
                     {order.number}
                   </StoreLink>
                 </h2>
@@ -264,7 +199,7 @@ export const AccountOrders = ({
         <nav aria-label={text.pages} className="mt-(--dimension-24) flex gap-(--dimension-24)">
           {offset > 0 && (
             <StoreLink
-              className={linkClass}
+              className={orderLinkClass}
               href={`/historie-objednavek?offset=${Math.max(0, offset - PAGE_SIZE)}`}
             >
               {text.newer}
@@ -272,7 +207,7 @@ export const AccountOrders = ({
           )}
           {offset + orders.length < total && (
             <StoreLink
-              className={linkClass}
+              className={orderLinkClass}
               href={`/historie-objednavek?offset=${offset + PAGE_SIZE}`}
             >
               {text.older}

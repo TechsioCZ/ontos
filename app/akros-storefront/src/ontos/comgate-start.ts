@@ -7,7 +7,7 @@ import { getActiveMarket, marketReadsFor } from "@/ontos/active-market";
 import { createComgatePayment, isComgateCurrency } from "@/ontos/comgate";
 import { getConfig } from "@/ontos/config";
 import { guard, jsonBody, problem, requestDictionary, requestOrigin } from "@/ontos/http";
-import { localizeHref } from "@/ontos/market-locale";
+import { localizeHref } from "@/ontos/market-href";
 import { startOnlinePayment } from "@/ontos/mock-payment";
 import type { PaymentRefusal } from "@/ontos/mock-payment";
 import type { OnlinePaymentOrder } from "@/ontos/order-model";

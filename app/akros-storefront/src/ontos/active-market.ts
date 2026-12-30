@@ -3,30 +3,41 @@ import { renderOperation } from "./render-operation";
 import "server-only";
 import { headers } from "next/headers";
 import { cache } from "react";
+import { hasSeveralMarkets } from "@/brand/market-policy";
+import { resolveStorefrontMarket } from "@/sroubshop/markets";
+import type { MarketResolution } from "@/sroubshop/markets";
 import { dictionaryFor } from "@/i18n";
 import type { MoneyFormat } from "@/lib/format";
 import { localeDictionary, RequestError } from "./http";
 import {
   createMarketReadOperation,
+  loadMarketDirectory,
   resolveActiveStorefrontMarket,
-  resolveStorefrontMarket,
   selectMarketEntry,
 } from "./market";
 import type {
   ActiveMarket,
   MarketReadOperation,
-  MarketResolution,
   MarketSelection,
   StorefrontMarketEntry,
 } from "./market";
 import type { ClientMarket } from "./market-context";
-import { localizeHref, MARKET_LOCALE_HEADER, STORE_PATH_HEADER } from "./market-locale";
+import { localizeHref } from "./market-href";
+import { DEFAULT_MARKET_LOCALE, MARKET_LOCALE_HEADER, STORE_PATH_HEADER } from "./market-locale";
 
 /**
- * The market of this request. Pages get the locale header from the proxy (derived from the path, any
- * browser value is overwritten); API routes get it from the browser and it only selects a market that the
- * owners resolve here. One resolution per server render.
+ * The market of this request. AKROS always serves its Czech one. A ŠroubShop page gets the locale header from the proxy
+ * (derived from the path, any browser value is overwritten); its API routes get it from the browser and it only selects
+ * a market that the owners resolve here. One resolution per server render.
  */
+export const getStoreLocale = async (): Promise<string> => {
+  if (!hasSeveralMarkets()) {
+    return DEFAULT_MARKET_LOCALE;
+  }
+  const requestHeaders = await headers();
+  return requestHeaders.get(MARKET_LOCALE_HEADER) ?? "";
+};
+
 // API handlers do not have React's render cache. Key promises by the explicit lifetime in both contexts.
 const marketReads = new WeakMap<Operation, MarketReadOperation>();
 export const marketReadsFor = (operation: Operation): MarketReadOperation => {
@@ -39,14 +50,14 @@ export const marketReadsFor = (operation: Operation): MarketReadOperation => {
   return reads;
 };
 export const getMarketResolution = cache(async (): Promise<MarketResolution> => {
-  const requestHeaders = await headers();
-  return await resolveStorefrontMarket(
-    requestHeaders.get(MARKET_LOCALE_HEADER) ?? "",
-    marketReadsFor(renderOperation()),
-  );
+  const locale = await getStoreLocale();
+  const reads = marketReadsFor(renderOperation());
+  return hasSeveralMarkets()
+    ? await resolveStorefrontMarket(locale, reads)
+    : { ...(await resolveActiveStorefrontMarket(locale, reads)), live: [] };
 });
 
-const requireActiveMarket = <M>(resolution: MarketSelection<M>, locale: string | null): M => {
+const requireActiveMarket = <M>(resolution: MarketSelection<M>, locale: string): M => {
   if (resolution.kind === "live") {
     return resolution.market;
   }
@@ -61,19 +72,43 @@ const requireActiveMarket = <M>(resolution: MarketSelection<M>, locale: string |
 export const getActiveMarket = async (
   operation: MarketReadOperation = marketReadsFor(renderOperation()),
 ): Promise<ActiveMarket> => {
-  const requestHeaders = await headers();
-  const locale = requestHeaders.get(MARKET_LOCALE_HEADER);
-  const resolution = await resolveActiveStorefrontMarket(locale ?? "", operation);
+  const locale = await getStoreLocale();
+  const resolution = await resolveActiveStorefrontMarket(locale, operation);
   return requireActiveMarket(resolution, locale);
+};
+
+/**
+ * The market a sale is written to. The shared answer can call a suspended market live for ten minutes and Merchandise
+ * does not know its state, so the owner is asked now, beside the shared read: a market that is not live, is missing or
+ * was replaced takes no order (409), and a failed read is thrown. ŠroubShop keeps its shared answer: a failed or slow
+ * directory read would stop orders in its open markets.
+ */
+export const getSellingMarket = async (operation: Operation): Promise<ActiveMarket> => {
+  const reads = marketReadsFor(operation);
+  if (hasSeveralMarkets()) {
+    return await getActiveMarket(reads);
+  }
+  const locale = await getStoreLocale();
+  const sharedRead = getActiveMarket(reads);
+  const currentRead = loadMarketDirectory({ operation });
+  await Promise.allSettled([currentRead, sharedRead]);
+  const current = selectMarketEntry(locale, await currentRead);
+  if (current.kind === "live") {
+    const market = await sharedRead;
+    if (market.marketId === current.market.marketId) {
+      return market;
+    }
+  }
+  const t = localeDictionary(locale);
+  throw new RequestError(409, t.server.market.unavailable, "MARKET_UNAVAILABLE");
 };
 
 /** The live directory association, before any Merchandise offer is read. */
 export const getActiveMarketEntry = async (
   operation: MarketReadOperation,
 ): Promise<StorefrontMarketEntry> => {
-  const requestHeaders = await headers();
-  const locale = requestHeaders.get(MARKET_LOCALE_HEADER);
-  const selection = selectMarketEntry(locale ?? "", await operation.directory());
+  const locale = await getStoreLocale();
+  const selection = selectMarketEntry(locale, await operation.directory());
   return requireActiveMarket(selection, locale);
 };
 
@@ -83,12 +118,6 @@ export const getMoney = async (): Promise<MoneyFormat> => {
   return { currency: market.currency, locale: market.formatLocale };
 };
 
-/** The proxy sets the exact requested language. Content needs no currency or market switcher. */
-export const getStoreLocale = async () => {
-  const requestHeaders = await headers();
-  return requestHeaders.get(MARKET_LOCALE_HEADER) ?? "";
-};
-
 /** Storefront path of this page request without the locale (set by the proxy). */
 export const getStorePath = async () => {
   const requestHeaders = await headers();
@@ -96,16 +125,11 @@ export const getStorePath = async () => {
 };
 
 /** Server-side internal href of the active market (`redirect(await marketHref("/prihlaseni"))`). */
-export const marketHref = async (href: string): Promise<string> => {
-  const requestHeaders = await headers();
-  return localizeHref(href, requestHeaders.get(MARKET_LOCALE_HEADER) ?? undefined);
-};
+export const marketHref = async (href: string): Promise<string> =>
+  localizeHref(href, await getStoreLocale());
 
 /** UI chrome strings of the request's market locale. */
-export const getDictionary = async () => {
-  const requestHeaders = await headers();
-  return dictionaryFor(requestHeaders.get(MARKET_LOCALE_HEADER) ?? undefined);
-};
+export const getDictionary = async () => dictionaryFor(await getStoreLocale());
 
 export const toClientMarket = (
   resolution: Extract<MarketResolution, { kind: "live" }>,
@@ -114,7 +138,6 @@ export const toClientMarket = (
   countries: resolution.market.countries,
   currency: resolution.market.currency,
   formatLocale: resolution.market.formatLocale,
-  live: resolution.live,
   locale: resolution.market.locale,
   marketCode: resolution.market.marketCode,
 });

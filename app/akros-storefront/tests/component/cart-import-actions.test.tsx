@@ -100,7 +100,7 @@ const showCart = async (
   brand: "akros" | "sroubshop" = "akros",
 ) => {
   render(
-    <MarketProvider market={{ ...testMarket, brand, business, live: [] }}>
+    <MarketProvider market={{ ...testMarket, brand, business }}>
       <CartProvider accountBacked={accountBacked} storage={null}>
         <Probe />
       </CartProvider>

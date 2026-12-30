@@ -2,8 +2,8 @@ import { Predicate, Schema } from "effect";
 import { describe, expect, it } from "@rstest/core";
 
 import { cs } from "@/i18n/cs";
-import { en } from "@/i18n/en";
-import { sk } from "@/i18n/sk";
+import { en } from "@/sroubshop/i18n/en";
+import { sk } from "@/sroubshop/i18n/sk";
 
 const dictionaryTemplate = Schema.declare(Predicate.isFunction);
 const isDictionaryBranch = Schema.is(Schema.Record(Schema.String, Schema.Unknown));

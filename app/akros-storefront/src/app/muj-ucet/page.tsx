@@ -5,6 +5,8 @@ import StoreLink from "@/components/store-link";
 import { AccountHeading } from "@/features/account/account-content";
 import { AccountProfilePage } from "@/features/account/account-profile-page";
 import { CompanyAccount } from "@/features/account/company-account";
+import { CustomerAddressBook } from "@/features/account/customer-address-book";
+import { CustomerConsents } from "@/features/account/customer-consents";
 import { requireCustomerAccount } from "@/ontos/account";
 import { readCustomerAddressBook } from "@/ontos/address-book";
 import { requestChannel } from "@/ontos/channel";
@@ -23,31 +25,57 @@ export const generateMetadata = async (): Promise<Metadata> => {
   return { title: account.shell.profile };
 };
 
-const readProfile = async () =>
-  await Promise.all([
-    readCustomerProfile()
-      .then(({ profile }) => ({ profile, state: "ready" }) as const)
-      .catch(() => ({ state: "unavailable" }) as const),
-    readCustomerAddressBook()
-      .then((book) => ({ book, state: "ready" }) as const)
-      .catch(() => ({ state: "unavailable" }) as const),
-    getActiveMarket()
-      .then(async ({ locale }) => await readCustomerRetailConsents(locale))
-      .then((consents) => ({ consents, state: "ready" }) as const)
-      .catch(() => ({ state: "unavailable" }) as const),
-  ]);
+const readConsents = async () => {
+  const { locale } = await getActiveMarket();
+  return await readCustomerRetailConsents(locale);
+};
+/** Starts every owner read of the page at once; each settles on its own, so none holds back the others. */
+const readDetails = () => ({
+  addressBook: Promise.allSettled([readCustomerAddressBook()]),
+  consents: Promise.allSettled([readConsents()]),
+  profile: Promise.allSettled([readCustomerProfile()]),
+});
+type Details = ReturnType<typeof readDetails>;
+
+const Addresses = async ({ read }: { read: Details["addressBook"] }) => {
+  const [book] = await read;
+  return (
+    <CustomerAddressBook
+      initial={
+        book.status === "fulfilled"
+          ? { book: book.value, state: "ready" }
+          : { state: "unavailable" }
+      }
+    />
+  );
+};
+const Consents = async ({ read }: { read: Details["consents"] }) => {
+  const [consents] = await read;
+  return (
+    <CustomerConsents
+      initial={
+        consents.status === "fulfilled"
+          ? { consents: consents.value, state: "ready" }
+          : { state: "unavailable" }
+      }
+    />
+  );
+};
+
 const Profile = async ({
   account,
   details,
 }: {
   account: Awaited<ReturnType<typeof requireCustomerAccount>>;
-  details: ReturnType<typeof readProfile>;
+  details: Details;
 }) => {
-  const [result, initialAddressBook, initialConsents] = await details;
-  if (result.state === "unavailable") {
-    const {
-      account: { profile, shell },
-    } = await getDictionary();
+  const [
+    [result],
+    {
+      account: { loading, profile, shell },
+    },
+  ] = await Promise.all([details.profile, getDictionary()]);
+  if (result.status === "rejected") {
     return (
       <AccountShell active="profile">
         <h1>{shell.profile}</h1>
@@ -58,12 +86,14 @@ const Profile = async ({
     );
   }
   return (
-    <AccountProfilePage
-      account={account}
-      initialAddressBook={initialAddressBook}
-      initialConsents={initialConsents}
-      profile={result.profile}
-    />
+    <AccountProfilePage account={account} profile={result.value.profile}>
+      <Suspense fallback={<output className="block min-h-96">{loading}</output>}>
+        <Addresses read={details.addressBook} />
+      </Suspense>
+      <Suspense fallback={<output className="block">{loading}</output>}>
+        <Consents read={details.consents} />
+      </Suspense>
+    </AccountProfilePage>
   );
 };
 
@@ -151,7 +181,7 @@ const AccountPage = async ({
     );
   }
   // The owner reads authenticate this request independently; render only after admission succeeds.
-  const details = readProfile();
+  const details = readDetails();
   const [account, cs] = await Promise.all([requireCustomerAccount(), getDictionary()]);
   return (
     <Suspense

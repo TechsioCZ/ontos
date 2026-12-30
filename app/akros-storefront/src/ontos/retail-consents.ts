@@ -1,7 +1,7 @@
 import "server-only";
 import { StorefrontMeReadResponseSchema } from "@app/commerce-storefront-api-contracts/me";
-import { Effect, Option, Schema } from "effect";
-import { appendPortalCookies, portalCookie, portalSetCookies, requestPortal } from "./account";
+import { Option, Schema } from "effect";
+import { portalCookie, portalOwnerOptions, requestPortal } from "./account";
 import type { PortalRequestOptions } from "./account";
 import { OntosError, portalRoute, storefrontRead } from "./gateway";
 import type { Shopper } from "./gateway";
@@ -16,20 +16,6 @@ const shopperOf = (origin: string, cookie: string | null): Shopper => ({
 const operationOptions = (options: PortalRequestOptions) => {
   const { responseHeaders: _responseHeaders, ...rest } = options;
   return rest;
-};
-
-const portalOwnerOptions = (options: PortalRequestOptions) => {
-  const { responseHeaders, ...rest } = options;
-  if (responseHeaders === undefined) {
-    return rest;
-  }
-  return {
-    ...rest,
-    onResponse: (response: Response) =>
-      Effect.sync(() => {
-        appendPortalCookies(responseHeaders, portalSetCookies(response.headers.getSetCookie()));
-      }),
-  };
 };
 
 const childPath = (base: `/${string}`, child: string): `/${string}` => `${base}/${child}`;

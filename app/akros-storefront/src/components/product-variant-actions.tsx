@@ -4,7 +4,7 @@ import dynamic from "next/dynamic";
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@techsio/ui-kit/atoms/button";
-import { toaster } from "@techsio/ui-kit/molecules/toast";
+import { showMessage } from "@/components/messages";
 import {
   replaceStoredProductReferences,
   useVariantReferences,
@@ -81,13 +81,13 @@ export const ProductVariantActions = ({
                 ? watched.filter((item) => item.variantId !== variantId)
                 : [...watched, { productId, productSlug, variantId }],
             );
-            toaster.create({
+            showMessage({
               duration: 4000,
               title: variantWatched ? cs.productActions.watchRemoved : cs.productActions.watchSaved,
               type: "success",
             });
           } catch {
-            toaster.create({
+            showMessage({
               duration: 6000,
               title: cs.productActions.watchFailed,
               type: "error",
@@ -150,7 +150,7 @@ export const ProductVariantActions = ({
                 variantId: catalog.product.hasVariants ? item.id : null,
               })),
             ]);
-            toaster.create({
+            showMessage({
               duration: 4000,
               id: `sf-watch-${productId}`,
               title: cs.productActions.watchSelectionSaved,

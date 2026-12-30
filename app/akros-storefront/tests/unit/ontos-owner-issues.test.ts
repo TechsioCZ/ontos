@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, rstest } from "@rstest/core"
 import { quoteCart } from "@/ontos/quote";
 import { POST as orderRoute } from "@/app/api/ontos/orders/route";
 import { createCheckoutDraft } from "@/features/checkout/checkout-state";
-import { en } from "@/i18n/en";
+import { en } from "@/sroubshop/i18n/en";
 import { getConfig } from "@/ontos/config";
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
@@ -198,6 +198,7 @@ describe("cart quote and order preserve owner rejection codes", () => {
                   shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
                 },
                 market,
+                revision: 7,
               },
               { headers },
             );

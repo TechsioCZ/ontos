@@ -4,7 +4,7 @@ import { AccountShell } from "@/components/account-shell";
 import { AccountOrderDetail } from "@/features/account/account-order-detail";
 import { requireCustomerAccount } from "@/ontos/account";
 import { getDictionary } from "@/ontos/active-market";
-import { readCustomerOrders } from "@/ontos/customer-orders";
+import { requireCustomerOrders } from "@/ontos/customer-orders";
 import { readCartProducts } from "@/ontos/catalog-server";
 import { createCatalog } from "@/ontos/catalog-model";
 import { getConfig } from "@/ontos/config";
@@ -22,10 +22,7 @@ const OrderDetailPage = async ({ searchParams }: { searchParams: Promise<{ order
     await requireCustomerAccount();
     notFound();
   }
-  const [{ orders }, dictionary] = await Promise.all([
-    readCustomerOrders(requireCustomerAccount(), id),
-    getDictionary(),
-  ]);
+  const [{ orders }, dictionary] = await Promise.all([requireCustomerOrders(id), getDictionary()]);
   const order = orders.at(0);
   if (order === undefined) {
     notFound();

@@ -1,5 +1,5 @@
 /**
- * The storefront's page paths in every market language. The route tree (`src/app/…`) has one implementation of each
+ * ŠroubShop's page paths in every market language. The route tree (`src/app/…`) has one implementation of each
  * page at its Czech path; `/sk/…` and `/en/…` use the Slovak and English words, and the proxy rewrites them to that
  * page. Everything that builds, reads or redirects a page path derives from this one table: links (`localizeHref`),
  * the proxy, hreflang and canonical URLs, the language switcher and the payment redirects.

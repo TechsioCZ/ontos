@@ -3,6 +3,7 @@ import { Effect, Option, Schema } from "effect";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { portalRoute } from "./gateway";
+import type { OwnerRequestOptions } from "./gateway";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import type { Dictionary } from "@/i18n";
 import { cs } from "@/i18n/cs";
@@ -103,6 +104,21 @@ export const appendPortalCookies = (responseHeaders: Headers, cookies: readonly 
   for (const cookie of portalSetCookies(cookies)) {
     responseHeaders.append("set-cookie", cookie);
   }
+};
+
+/** Options of a route read or changed for the shopper: the realm's cookies reach the browser's response. */
+export const portalOwnerOptions = (options: PortalRequestOptions): OwnerRequestOptions => {
+  const { responseHeaders, ...operationOptions } = options;
+  if (responseHeaders === undefined) {
+    return operationOptions;
+  }
+  return {
+    ...operationOptions,
+    onResponse: (response) =>
+      Effect.sync(() => {
+        appendPortalCookies(responseHeaders, response.headers.getSetCookie());
+      }),
+  };
 };
 
 /** Recovery and verification carry no browser session: their answers never set one. */

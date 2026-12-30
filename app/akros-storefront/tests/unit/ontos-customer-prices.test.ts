@@ -62,12 +62,15 @@ const refusals = ["PRICING_CONFLICT", "PRICING_CONFIGURATION_ERROR", "PRICING_IN
 const answer = (prices: readonly unknown[]) => {
   rstest.mocked(portalRequest).mockResolvedValue(Response.json({ outcome: "PRICED", prices }));
 };
-const readPrices = async (page: Parameters<typeof withCustomerPrices>[0], failClosed: boolean) => {
+type Page = Parameters<typeof withCustomerPrices>[0];
+const inOperation = async (
+  read: (operation: Parameters<typeof withCustomerPrices>[1]) => Promise<Page>,
+) => {
   const runtime = ManagedRuntime.make(Layer.empty);
   try {
     const operation = await runtime.runPromise(createOperation());
     try {
-      return await withCustomerPrices(page, operation, failClosed);
+      return await read(operation);
     } finally {
       operation.dispose();
     }
@@ -75,6 +78,10 @@ const readPrices = async (page: Parameters<typeof withCustomerPrices>[0], failCl
     await runtime.dispose();
   }
 };
+
+const readPrices = async (page: Page, failClosed: boolean) =>
+  await inOperation(async (operation) => await withCustomerPrices(page, operation, failClosed));
+const readShown = async (page: Page) => await readPrices(page, false);
 
 const stubPriceScope = (channelId: "B2C" | "B2B", marketId: string) => {
   rstest.stubEnv(
@@ -203,7 +210,7 @@ it.each(["failed", "repeated", "missing"])(
     }
     const priced = await readPrices(page, false);
     expect(priced.products.map((card) => card.priceMinor)).toEqual(
-      reason === "failed" ? [97, 121, 121] : [97, 97, 121],
+      reason === "failed" ? [97, 0, 0] : [97, 97, 0],
     );
     expect(readProducts).toHaveBeenCalledTimes(2);
     expect(page.products.map((card) => card.priceMinor)).toEqual([121, 121, 121]);
@@ -248,6 +255,124 @@ const pricedAnswer = (variantIds: readonly string[]) =>
     outcome: "PRICED",
     prices: variantIds.map((id) => ({ ...groupPrice, netAmount: "0.80", variantId: id })),
   });
+
+const idsOf = (page: Page) => page.products.map(({ id, priceMinor }) => [id, priceMinor]);
+/** Three linked groups with their variants: the first is the product page's own, the others are cards. */
+const selection = () => {
+  const { full } = listing(1);
+  return {
+    ids: full.map(({ catalogProductId }) => catalogProductId),
+    page: projectProducts({ products: full, revision: 1 }),
+  };
+};
+const own = (id: string) => ({ ...groupPrice, netAmount: "0.80", variantId: id });
+
+describe("products that stand on their own", () => {
+  it.each([...refusals.map(({ outcome }) => outcome), "unanswered"])(
+    "shows only the card whose price is %s without an amount, in one question",
+    async (outcome) => {
+      const { ids, page } = selection();
+      const refused = outcome === "unanswered" ? [] : [{ outcome, variantId: ids[1] }];
+      answer([own(ids[0]), ...refused, { outcome: "NO_APPLICABLE_PRICE", variantId: ids[2] }]);
+      const shown = await readShown(page);
+      expect(idsOf(shown)).toEqual([
+        ["group-1", 97],
+        ["group-2", 0],
+        ["group-3", 121],
+      ]);
+      // Neither the card, its variant nor its bounds still carry the public amount.
+      expect(shown.products[1]).toMatchObject({
+        detail: {
+          priceTiers: [],
+          variants: [{ priceMinor: 0, priceTiers: [], priceUnavailableReason: "missing-price" }],
+        },
+        priceUnavailableReason: "missing-price",
+        variantSummary: { minGrossPriceMinor: null },
+      });
+      expect(shown.products[1]?.variantSummary).not.toHaveProperty("minNetPriceMinor");
+      expect(portalRequest).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("shows the product itself without an amount when its own price is undecided, and keeps the cards", async () => {
+    const { ids, page } = selection();
+    answer([{ ...refusals[0], variantId: ids[0] }, own(ids[1]), own(ids[2])]);
+    expect(idsOf(await readShown(page))).toEqual([
+      ["group-1", 0],
+      ["group-2", 97],
+      ["group-3", 97],
+    ]);
+  });
+
+  it("shows cards whose variants could not be read without an amount", async () => {
+    const { ids, page } = selection();
+    const cards = listing(1).page;
+    answer([own(ids[0])]);
+    readProducts.mockRejectedValueOnce(new Error("unavailable"));
+    const mixed = { ...page, products: [page.products[0], ...cards.products.slice(1)] };
+    expect(idsOf(await readShown(mixed))).toEqual([
+      ["group-1", 97],
+      ["group-2", 0],
+      ["group-3", 0],
+    ]);
+  });
+
+  it.each(["rejected", "HTTP 500"])(
+    "keeps the product when a later page with only cards is %s",
+    async (failure) => {
+      const { page: large } = largeProduct(500);
+      const { page: cards } = selection();
+      portalRequest.mockImplementation(async (...request) => {
+        const variants = askedVariants(request);
+        if (variants.length === 500) {
+          return pricedAnswer(variants);
+        }
+        if (failure === "rejected") {
+          throw new Error("connection lost");
+        }
+        return Response.json({ code: "INTERNAL_ERROR" }, { status: 500 });
+      });
+      const page = { ...large, products: [...large.products, ...cards.products] };
+      expect(idsOf(await readShown(page))).toEqual([
+        ["large", 97],
+        ["group-1", 0],
+        ["group-2", 0],
+        ["group-3", 0],
+      ]);
+    },
+  );
+
+  it("shows no amount when the whole read fails", async () => {
+    const { page } = selection();
+    portalRequest.mockRejectedValue(new Error("connection lost"));
+    expect(idsOf(await readShown(page)).map(([, price]) => price)).toEqual([0, 0, 0]);
+  });
+
+  it.each([401, 403])("keeps the public prices of a session refused with %s", async (status) => {
+    const { page } = selection();
+    portalRequest.mockResolvedValue(Response.json({ code: "STOREFRONT_FORBIDDEN" }, { status }));
+    const shown = await readShown(page);
+    expect(shown.products).toBe(page.products);
+    expect(shown.sessionRefused).toBe(true);
+  });
+
+  it("keeps the decided variants of a group whose sibling is undecided, but no lowest price", async () => {
+    const { ids, page } = largeProduct(3);
+    answer([own(ids[0]), { ...refusals[0], variantId: ids[1] }, own(ids[2])]);
+    const {
+      products: [shown],
+    } = await readShown(page);
+    expect(shown?.priceMinor).toBe(0);
+    expect(shown?.detail.variants.map(({ priceMinor }) => priceMinor)).toEqual([97, 0, 97]);
+  });
+
+  it("keeps every public card of a guest without asking", async () => {
+    requestPortal.mockResolvedValue({ cookie: "", origin: fixtureOrigin });
+    const { page } = listing(1);
+    expect(await readShown(page)).toBe(page);
+    expect(portalRequest).not.toHaveBeenCalled();
+  });
+});
 
 it("asks the prices of a 350-variant product in one question", async () => {
   const { ids, page } = largeProduct(350);
@@ -302,6 +427,9 @@ it("keeps the pages before a failed one and asks no later round", async () => {
   expect(
     priced.products[0]?.detail.variants.filter((variant) => variant.priceMinor === 97),
   ).toHaveLength(500);
+  expect(
+    priced.products[0]?.detail.variants.filter((variant) => variant.priceMinor === 121),
+  ).toEqual([]);
   expect(logError).toHaveBeenCalledTimes(1);
 });
 
@@ -328,11 +456,20 @@ describe("customer catalogue price refusals at the charge boundary", () => {
     },
   );
 
-  it.each(refusals)("preserves noncharged shared display for $outcome", async (refusal) => {
+  it.each(refusals)("shows no amount for $outcome outside a charge", async (refusal) => {
     answer([refusal]);
-    const page = sharedPage();
-    await expect(readPrices(page, false)).resolves.toBe(page);
+    const shown = await readPrices(sharedPage(), false);
+    expect(shown.products[0]).toMatchObject({
+      detail: { priceTiers: [] },
+      priceMinor: 0,
+      priceUnavailableReason: "missing-price",
+    });
     expect(logError).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a charge for a price the owner did not answer", async () => {
+    answer([]);
+    await expectChargeRefused();
   });
 
   it("does not let an otherwise priced variant hide a later terminal refusal", async () => {

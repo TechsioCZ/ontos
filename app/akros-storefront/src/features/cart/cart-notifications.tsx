@@ -1,31 +1,12 @@
 "use client";
 
-import StoreLink from "@/components/store-link";
-import { useEffect, useId } from "react";
+import dynamic from "next/dynamic";
+import { Suspense, useEffect, useState } from "react";
 import { ActionIcon } from "@techsio/ui-kit/atoms/action-icon";
 import { Button } from "@techsio/ui-kit/atoms/button";
-import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
-import { Toaster, toaster } from "@techsio/ui-kit/molecules/toast";
-import { formatQuantity, getMaximumOrderQuantity } from "@/features/cart/cart-state";
-import type { Dictionary } from "@/i18n";
+import { formatQuantity } from "@/features/cart/cart-state";
 import { useDictionary } from "@/ontos/market-context";
 import { useCart } from "./cart-provider";
-
-const feedbackCopy = (
-  { kind, line, quantity }: NonNullable<ReturnType<typeof useCart>["feedback"]>,
-  toast: Dictionary["cart"]["toast"],
-) => {
-  if (kind === "limited") {
-    return {
-      detail: getMaximumOrderQuantity(line) > 0 ? toast.alreadyAtMaximum : toast.checkAvailability,
-      title: toast.limitedTitle,
-    };
-  }
-  const amount = formatQuantity(quantity);
-  return kind === "restored"
-    ? { detail: toast.restored(amount, line.unit), title: toast.restoredTitle }
-    : { detail: toast.added(amount, line.unit), title: toast.addedTitle };
-};
 
 export const CartRemovalNotice = () => {
   const { dismissRemove, removedItem, undoRemove } = useCart();
@@ -58,69 +39,46 @@ export const CartRemovalNotice = () => {
   );
 };
 
-export const CartNotifications = () => {
-  const owner = useId();
-  const feedbackId = `sf-cart-feedback-${owner}`;
-  const { feedback, purchaseError } = useCart();
-  const dictionary = useDictionary();
-  const { toast } = dictionary.cart;
-  const { notifications } = dictionary;
+const NoMessageArea = () => null;
+/** If its download fails, the page keeps working without messages instead of showing the error page. */
+const MessageArea = dynamic(async () => {
+  const area = await import("./cart-toasts").catch(() => null);
+  return area?.CartToasts ?? NoMessageArea;
+});
 
+const activity = ["pointermove", "pointerdown", "keydown", "focusin"];
+
+/**
+ * True from the visitor's first activity on the page. Every message answers an action, so the message area is loaded
+ * then: screen readers find its live region in place before the message. A message that is faster waits in the kit's
+ * store and shows once the area is there, whichever component sent it.
+ */
+const useVisitorActive = () => {
+  const [active, setActive] = useState(false);
   useEffect(() => {
-    let active = true;
-    // The UI kit synchronously flushes its store; update it outside React's commit phase.
-    queueMicrotask(() => {
-      if (!active) {
-        return;
-      }
-      if (!feedback) {
-        toaster.remove(feedbackId);
-        return;
-      }
-      const { kind, limited, line } = feedback;
-      const { detail, title } = feedbackCopy(feedback, toast);
-      toaster.create({
-        description: (
-          <div className="grid gap-3" data-sf-cart-notification>
-            <p className="wrap-anywhere">{line.variantLabel ?? line.name}</p>
-            <p>{detail}</p>
-            {kind !== "limited" && limited && <p>{toast.partiallyAdded}</p>}
-            <LinkButton
-              as={StoreLink}
-              href="/kosik"
-              onClick={() => toaster.dismiss(feedbackId)}
-              severity="primary"
-              size="sm"
-            >
-              {toast.viewCart}
-            </LinkButton>
-          </div>
-        ),
-        duration: 6000,
-        id: feedbackId,
-        title,
-        type: kind === "limited" || limited ? "warning" : "success",
-      });
-    });
-    return () => {
-      active = false;
+    const stop = new AbortController();
+    const start = () => {
+      stop.abort();
+      setActive(true);
     };
-  }, [feedback, feedbackId, toast]);
+    for (const event of activity) {
+      window.addEventListener(event, start, { capture: true, signal: stop.signal });
+    }
+    return () => stop.abort();
+  }, []);
+  return active;
+};
 
-  useEffect(
-    () => () => {
-      queueMicrotask(() => toaster.remove(feedbackId));
-    },
-    [feedbackId],
-  );
-
+export const CartNotifications = () => {
+  const { feedback, purchaseError } = useCart();
+  const active = useVisitorActive();
   return (
     <>
-      <Toaster
-        closeLabel={notifications.close}
-        label={notifications.label}
-        loadingLabel={notifications.loading}
-      />
+      {(active || feedback) && (
+        <Suspense fallback={null}>
+          <MessageArea />
+        </Suspense>
+      )}
       {purchaseError && (
         <p
           className="fixed bottom-4 right-4 z-50 max-w-md rounded border border-(--color-danger) bg-(--color-base) p-4 shadow-lg"

@@ -11,7 +11,12 @@ import { routeCalls, storefrontApiDouble } from "../support/storefront-api";
 import type { OwnerCall } from "../support/owner-relay";
 import { nextRequest } from "../support/next-request";
 import { verifyMockPaymentToken } from "@/ontos/mock-payment";
-import { CheckoutTermsError, readOrderResponse } from "@/ontos/checkout-response";
+import {
+  CheckoutMarketError,
+  CheckoutTermsError,
+  readOrderResponse,
+} from "@/ontos/checkout-response";
+import { cs } from "@/i18n/cs";
 
 const account = {
   email: "verified@example.test",
@@ -44,6 +49,20 @@ let pickupOffered = false;
 let toptransOffer: { fromMinor?: number; priceMinor: number } | null;
 let ownerConfirmation: Schema.JsonObject | null;
 let currency = "CZK";
+/** What the Market owner answers now; the shop may still hold its earlier ACTIVE answer. */
+let marketState: "ACTIVE" | "SUSPENDED" | "RETIRED" | "REPLACED" | "FAILED";
+/** The Market owner's answer waits for this. */
+let marketGate: Promise<unknown> | null = null;
+let channel: "B2B" | "B2C" = "B2C";
+const marketNow = () => ({
+  appId: channel === "B2B" ? "business-cz" : "akros-storefront",
+  czechId:
+    marketState === "REPLACED" ? "71000000-0000-4000-8000-000000000025" : testMarket.marketId,
+  lifecycle: marketState === "REPLACED" ? "ACTIVE" : marketState,
+});
+/** The portal's answer waits for this: an order that read one owner after another would never get it. */
+let admissionGate: Promise<unknown> | null = null;
+let cartPriced: () => void = () => {};
 /** Issues the owner refuses the order with; null places it. */
 let ownerRefusal: Schema.JsonObject[] | null = null;
 /** How OntOS settles a submission (AbandonStorefrontSubmission); null: OntOS cannot answer. */
@@ -112,6 +131,11 @@ const parseGatewayRead = Schema.decodeUnknownSync(gatewayReadSchema, { onExcessP
 const actionPath = "/merchandise/actions/place-storefront-order";
 const readOf = (owner: OwnerCall) =>
   parseGatewayRead({ audience: owner.owner, query: owner.query, readName: owner.readName });
+const noticeCartRead = ({ query }: ReturnType<typeof readOf>) => {
+  if (query.view?.storefrontCatalog?.productIds !== undefined) {
+    cartPriced();
+  }
+};
 const actions = async () =>
   await relayedCalls(network.requests, (owner) => owner.path === actionPath);
 /** The placed order as the owner parses it. */
@@ -225,6 +249,11 @@ beforeEach(async () => {
   toptransOffer = null;
   ownerConfirmation = null;
   currency = "CZK";
+  marketState = "ACTIVE";
+  marketGate = null;
+  channel = "B2C";
+  admissionGate = null;
+  cartPriced = () => {};
   ownerRefusal = null;
   settlement = { issues: [], lines: [], outcome: "ABANDONED" };
   settleInvocations.clear();
@@ -233,10 +262,11 @@ beforeEach(async () => {
   const { GET, POST } = await import("@/app/api/ontos/orders/route");
   // The portal account as the edge answers it; the Market catalog and merchandise as the edge relays them.
   const owners = storefrontApiDouble(
-    (call) => {
+    async (call) => {
       if (call.route !== "GET /portal-account") {
         return new Response(null, { status: 404 });
       }
+      await admissionGate;
       if (call.cookie === secondSession) {
         return Response.json({ account: otherAccount, state: "authenticated" });
       }
@@ -246,12 +276,16 @@ beforeEach(async () => {
           : { state: "anonymous" },
       );
     },
-    ownerDouble((owner) => {
+    ownerDouble(async (owner) => {
       const { path } = owner;
       if (owner.readName !== undefined) {
         const input = readOf(owner);
         const headers = {};
         if (input.audience === "commerce-market-catalog") {
+          await marketGate;
+          if (marketState === "FAILED") {
+            return new Response(null, { status: 503 });
+          }
           const effectivePeriod = { startsAt: "2020-01-01T00:00:00.000Z" };
           const sellingLegalEntityRef = { resourceId: "71000000-0000-4000-8000-000000000024" };
           // The configured AKROS markets: Czechia, Slovakia and the EU region (no member countries defined).
@@ -259,7 +293,7 @@ beforeEach(async () => {
             {
               jurisdiction: { code: "CZ", kind: "COUNTRY" },
               locale: "cs",
-              marketId: testMarket.marketId,
+              marketId: marketNow().czechId,
             },
             {
               jurisdiction: { code: "SK", kind: "COUNTRY" },
@@ -274,7 +308,7 @@ beforeEach(async () => {
           ].map(({ jurisdiction, locale, marketId }) => ({
             effectivePeriod,
             jurisdictions: [jurisdiction],
-            lifecycle: "ACTIVE",
+            lifecycle: marketNow().lifecycle,
             marketCode: `AKROS-${locale.toUpperCase()}`,
             marketRef: { resourceId: marketId },
             sellingLegalEntityRef,
@@ -285,11 +319,11 @@ beforeEach(async () => {
               associations: unmarketed
                 ? []
                 : entries.map((entry) => ({
-                    channel: "B2C",
+                    channel,
                     effectivePeriod,
                     marketRef: entry.marketRef,
                     sellingLegalEntityRef,
-                    storefrontRef: { appId: "akros-storefront", tenantId: account.tenantId },
+                    storefrontRef: { appId: marketNow().appId, tenantId: account.tenantId },
                   })),
               markets: unmarketed ? [] : entries,
             },
@@ -301,6 +335,7 @@ beforeEach(async () => {
             return Response.json(customerOrders, { headers });
           }
           const marketId = input.query.view?.storefrontCatalog?.marketId;
+          noticeCartRead(input);
           const catalog = {
             checkout: checkoutOffer(),
             products: [],
@@ -503,6 +538,15 @@ const verifySubmit = async (attempt: number) => {
 const sendToptrans = () =>
   submit("", "TOPTRANS", {}, { priceExcludingVatMinor: 80, priceMinor: 97, quantity: 5000 });
 
+/** Leaves the shop holding the market as ACTIVE. */
+const openCheckout = async () => {
+  rstest.stubEnv("STOREFRONT_BRAND", "akros");
+  const checkout = await routeRequest("/api/ontos/checkout", {
+    headers: { "x-akros-market-locale": marketLocale },
+  });
+  expect(checkout.status).toBe(200);
+};
+
 describe("real order boundary", () => {
   it.each([true, false])(
     "DOP-14 passes only the shown TOPTRANS estimate and replays it after a tariff change (signed in: %s)",
@@ -691,6 +735,78 @@ describe("real order boundary", () => {
     await verifySubmit(0);
     await verifySubmit(1);
     expect(await actions()).toHaveLength(2);
+  });
+
+  it("reads the account, shipping offer and the cart's products side by side", async () => {
+    const priced = Promise.withResolvers<null>();
+    admissionGate = priced.promise;
+    cartPriced = () => priced.resolve(null);
+    const response = await submit();
+    expect(response.status).toBe(200);
+    expect(await actionPayload()).toMatchObject({
+      command: { customerAccountId: account.id },
+      expectedRevision: 7,
+    });
+  });
+
+  it.each(["SUSPENDED", "RETIRED", "REPLACED"] as const)(
+    "refuses an order when the market held as active is %s now",
+    async (state) => {
+      await openCheckout();
+      marketState = state;
+      const response = await submit();
+      expect(response.status).toBe(409);
+      await expect(readOrderResponse(response)).rejects.toBeInstanceOf(CheckoutMarketError);
+      expect(await actions()).toHaveLength(0);
+    },
+  );
+
+  it("refuses a company order in a suspended B2B market", async () => {
+    channel = "B2B";
+    rstest.stubEnv("AKROS_B2B_HOSTS", new URL(network.origin).hostname);
+    rstest.stubEnv("AKROS_B2B_APP_ID", "business-cz");
+    rstest.stubEnv("AKROS_B2B_CLIENT_ID", "business");
+    rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "test-only");
+    await openCheckout();
+    await expect(submit()).resolves.toMatchObject({ status: 200 });
+    marketState = "SUSPENDED";
+    await expect(submit()).resolves.toMatchObject({ status: 409 });
+    expect(await actions()).toHaveLength(1);
+  });
+
+  it("places no order when the market cannot be read now, and says to try again", async () => {
+    await openCheckout();
+    marketState = "FAILED";
+    const response = await submit();
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ message: cs.server.outage.cart });
+    expect(await actions()).toHaveLength(0);
+    marketState = "ACTIVE";
+    await expect(submit()).resolves.toMatchObject({ status: 200 });
+    expect(await actions()).toHaveLength(1);
+  });
+
+  it("asks for the market now beside the other reads of the order", async () => {
+    await openCheckout();
+    const priced = Promise.withResolvers<null>();
+    marketGate = priced.promise;
+    cartPriced = () => priced.resolve(null);
+    await expect(submit()).resolves.toMatchObject({ status: 200 });
+    expect(await actions()).toHaveLength(1);
+  });
+
+  it("takes a guest order's revision from its shipping offer, without a product read", async () => {
+    authenticated = false;
+    const response = await submit("", "PPL", { email: "guest@example.test" });
+    expect(response.status).toBe(200);
+    expect(await actionPayload()).toMatchObject({ expectedRevision: 7 });
+    const reads = await ownerReads();
+    const merchandise = reads.filter(({ audience }) => audience === "merchandise");
+    // The market offer (shared for a minute) and the shipping offer; no product page.
+    expect(merchandise).toHaveLength(2);
+    expect(
+      merchandise.filter(({ query }) => query.view?.storefrontCatalog?.pageSize !== undefined),
+    ).toHaveLength(0);
   });
 
   it("keeps identity, billing and cart separate across simultaneous shopper sessions", async () => {

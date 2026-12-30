@@ -345,6 +345,17 @@ const storefrontHeaders = (
   return headers;
 };
 
+const decodeProblemCode = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ code: Schema.String })),
+);
+/** Whether the edge refused this storefront's access token itself, so a fresh token may be tried once. */
+const tokenRefused = (response: Response, bytes: Uint8Array) =>
+  response.status === 401 &&
+  Option.exists(
+    decodeProblemCode(new TextDecoder().decode(bytes)),
+    ({ code }) => code === "STOREFRONT_AUTHENTICATION_FAILED",
+  );
+
 /** One Storefront API request: its JSON answer, or the edge's declared problem as an `OntosError`. */
 const storefrontRoute = Effect.fn("akros.storefrontRoute")(function* storefrontRoute(
   request: StorefrontRouteRequest,
@@ -368,16 +379,16 @@ const storefrontRoute = Effect.fn("akros.storefrontRoute")(function* storefrontR
   const send = (token: string) =>
     reach(`${getConfig().shellUrl}${path}`, init(token), operation, OWNER_REQUEST);
   const token = yield* accessToken(operation, channel);
+  const bodyOf = (answer: Response) =>
+    readBytes(answer, { maxBytes: answer.ok ? RESPONSE_BYTES : ERROR_BYTES, operation });
   let response = yield* send(token);
-  if (response.status === 401) {
-    yield* readBytes(response, { maxBytes: ERROR_BYTES, operation }).pipe(Effect.ignore);
+  let bytes = yield* bodyOf(response);
+  // Only a refusal of the shop's own token is worth a fresh one; an ended customer session is the final answer.
+  if (tokenRefused(response, bytes)) {
     forgetToken(token);
     response = yield* send(yield* accessToken(operation, channel));
+    bytes = yield* bodyOf(response);
   }
-  const bytes = yield* readBytes(response, {
-    maxBytes: response.ok ? RESPONSE_BYTES : ERROR_BYTES,
-    operation,
-  });
   if (!response.ok) {
     const problem = bytes.byteLength === 0 ? Option.none() : yield* Effect.option(parseJson(bytes));
     return yield* Effect.fail(failure(response, Option.getOrUndefined(problem), request.path));
@@ -477,9 +488,6 @@ const routeResponse = (response: Response, bytes: Uint8Array<ArrayBuffer>): Resp
   return new Response(body, { headers, status: response.status });
 };
 
-const decodeProblemCode = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ code: Schema.String })),
-);
 /**
  * The edge's refusals of the storefront itself (its token, registration, Channel or the edge's own outage): no
  * shopper outcome, so the request fails as the relay's own refusal did. Every other answer is the route's.
@@ -492,14 +500,6 @@ const isStorefrontRefusal = (status: number, bytes: Uint8Array) =>
       code.startsWith("STOREFRONT_") ||
       code === "AUTHORIZATION_UNAVAILABLE" ||
       code === "INTERNAL_ERROR",
-  );
-
-/** Whether the edge refused this storefront's access token itself, so a fresh token may be tried once. */
-const tokenRefused = (response: Response, bytes: Uint8Array) =>
-  response.status === 401 &&
-  Option.exists(
-    decodeProblemCode(new TextDecoder().decode(bytes)),
-    ({ code }) => code === "STOREFRONT_AUTHENTICATION_FAILED",
   );
 
 /**

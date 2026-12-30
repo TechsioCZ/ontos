@@ -2,7 +2,8 @@ import type { LocalizedVariantNames } from "@app/merchandise-storefront-contract
 import { describe, expect, it } from "@rstest/core";
 import { createCatalog } from "@/ontos/catalog-model";
 import { projectCategories, projectProducts } from "@/ontos/catalog-projection";
-import { localizedHrefsFor, searchOf, shownSlugPath } from "@/ontos/localized-pages";
+import { searchOf, shownSlugPath } from "@/ontos/localized-pages";
+import { localizedHrefsFor } from "@/sroubshop/localized-hrefs";
 
 const offer = (name: string, localized: LocalizedVariantNames) => ({
   availability: "IN_STOCK",

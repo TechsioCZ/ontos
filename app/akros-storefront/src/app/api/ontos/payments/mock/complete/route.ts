@@ -10,7 +10,7 @@ import {
 } from "@/ontos/mock-payment";
 import type { PaymentRefusal } from "@/ontos/mock-payment";
 import { storefrontAction } from "@/ontos/gateway";
-import { localizeHref } from "@/ontos/market-locale";
+import { localizeHref } from "@/ontos/market-href";
 import { getConfig } from "@/ontos/config";
 
 export const dynamic = "force-dynamic";

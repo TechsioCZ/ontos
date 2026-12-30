@@ -1,4 +1,3 @@
-import { Suspense } from "react";
 import type { Metadata } from "next";
 import { getDictionary } from "@/ontos/active-market";
 import { readCheckoutAddressBook } from "@/ontos/address-book";
@@ -8,17 +7,16 @@ export const generateMetadata = async (): Promise<Metadata> => {
   const { checkout } = await getDictionary();
   return { title: checkout.steps.address };
 };
-const Addresses = async () => {
-  const addresses = await readCheckoutAddressBook().catch(() => null);
-  return <AddressStep addresses={addresses ?? undefined} />;
+
+const readAddresses = async () => {
+  try {
+    const addresses = await readCheckoutAddressBook();
+    return addresses ?? null;
+  } catch {
+    return null;
+  }
 };
 
-const AddressPage = async () => {
-  const { account } = await getDictionary();
-  return (
-    <Suspense fallback={<output className="block min-h-96">{account.addresses.loading}</output>}>
-      <Addresses />
-    </Suspense>
-  );
-};
+// The form never waits for the saved addresses: they stream into it, and without them it stays complete.
+const AddressPage = () => <AddressStep addresses={readAddresses()} />;
 export default AddressPage;

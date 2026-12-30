@@ -168,7 +168,7 @@ export const sroubshop: Brand = {
   },
   name: NAME,
   pages: {
-    newsHero: "/storefront/content/news-hero.png",
+    newsHero: "/storefront/content/news-hero.webp",
   },
   production: null,
 };

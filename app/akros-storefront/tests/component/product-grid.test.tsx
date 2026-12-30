@@ -46,7 +46,7 @@ describe("ProductGrid", () => {
         stock: { kind: "variants", status: "out-of-stock" },
       } as const;
       render(
-        <MarketProvider market={{ ...testMarket, brand: "akros", business, live: [] }}>
+        <MarketProvider market={{ ...testMarket, brand: "akros", business }}>
           <ProductGrid action="detail" products={[available, unavailable]} />
         </MarketProvider>,
       );

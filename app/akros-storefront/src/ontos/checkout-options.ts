@@ -74,6 +74,7 @@ const decodeCheckoutOptions = Schema.decodeUnknownOption(
     market: Schema.optionalKey(
       Schema.NullOr(Schema.Struct({ marketId: Schema.optionalKey(Schema.String) })),
     ),
+    revision: Schema.Int,
   }),
 );
 
@@ -111,10 +112,13 @@ const loadOptions = async (
     throw new Error("OntOS checkout options response is malformed");
   }
   const gateway = onlinePaymentGateway();
-  return withOnlineOffer(
-    body.checkout,
-    gateway === "comgate" && !isComgateCurrency(currency) ? null : gateway,
-  );
+  return {
+    options: withOnlineOffer(
+      body.checkout,
+      gateway === "comgate" && !isComgateCurrency(currency) ? null : gateway,
+    ),
+    revision: body.revision,
+  };
 };
 
 // Only the information page uses these public tariffs. Checkout and orders always call the owner.
@@ -128,16 +132,19 @@ export const readDisplayTariffs = async () => {
   return await tariffs(
     JSON.stringify([marketId, currency]),
     60_000,
-    async (operation) => await loadOptions({ currency, marketId }, operation),
+    async (operation) => {
+      const { options } = await loadOptions({ currency, marketId }, operation);
+      return options;
+    },
     { caller, generation, stale: true, waitMs: 0 },
   );
 };
 
-/** Shipping methods of the request's market: merchandise converts their prices into the market currency. */
-export const readCheckoutOptions = async (
+/** The market's current shipping and payment offer with the catalog revision the owner answered it at. */
+export const readCheckoutOffer = async (
   options: OperationOptions = {},
   marketReads?: MarketReadOperation,
-): Promise<typeof CheckoutOptions.Type> => {
+): Promise<Awaited<ReturnType<typeof loadOptions>>> => {
   const standalone = options.operation === undefined && !hasRenderLifetime();
   const base =
     options.operation ??
@@ -170,4 +177,12 @@ export const readCheckoutOptions = async (
       base.dispose();
     }
   }
+};
+
+/** Shipping methods of the request's market: merchandise converts their prices into the market currency. */
+export const readCheckoutOptions = async (
+  options: OperationOptions = {},
+): Promise<typeof CheckoutOptions.Type> => {
+  const offer = await readCheckoutOffer(options);
+  return offer.options;
 };

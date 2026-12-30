@@ -8,6 +8,7 @@ import StoreLink from "@/components/store-link";
 import { Badge } from "@techsio/ui-kit/atoms/badge";
 
 import { ProductGrid } from "@/components/product-grid";
+import { RefusedSession } from "@/components/refused-session";
 import { PrimaryLinkButton } from "@/components/primary-link-button";
 import { StorefrontWideShell } from "@/components/storefront-shell";
 import { contentLocale } from "@/content/locale";
@@ -68,6 +69,7 @@ const NewsProducts = async ({ copy }: { copy: (typeof newsCopy)[keyof typeof new
 
   return (
     <>
+      <RefusedSession refused={priced.sessionRefused} />
       <section
         aria-labelledby="new-products-title"
         className="sf-news-section sf-product-listing-section"

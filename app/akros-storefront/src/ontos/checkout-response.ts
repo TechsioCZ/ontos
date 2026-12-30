@@ -2,6 +2,7 @@ import { Option, Schema } from "effect";
 import type { Dictionary } from "@/i18n";
 import { cs } from "@/i18n/cs";
 import { QuoteTotalsSchema, ShippingFromMinorSchema } from "./cart-quote";
+import { CheckoutMarketError } from "./checkout-market-error";
 import { CheckoutPriceError } from "./checkout-price-error";
 import { CheckoutRejectionError } from "./checkout-rejection-error";
 import { CheckoutRequestRefusedError } from "./checkout-request-refused-error";
@@ -9,6 +10,7 @@ import { CheckoutStockError } from "./checkout-stock-error";
 import { CheckoutTermsError } from "./checkout-terms-error";
 import { isPaymentPagePath } from "./market-locale";
 
+export { CheckoutMarketError } from "./checkout-market-error";
 export { CheckoutPriceError } from "./checkout-price-error";
 export { CheckoutRejectionError } from "./checkout-rejection-error";
 export { CheckoutRequestRefusedError } from "./checkout-request-refused-error";
@@ -166,7 +168,7 @@ const json = async <A>(
         throw new CheckoutTermsError(errors.termsChanged);
       }
       if (issues.some((issue) => String(issue.code) === "MARKET_UNAVAILABLE")) {
-        throw new CheckoutRejectionError(errors.marketClosed);
+        throw new CheckoutMarketError(errors.marketClosed);
       }
       if (issues.some((issue) => String(issue.code) === "NOT_OFFERED_IN_MARKET")) {
         throw new CheckoutRejectionError(errors.notOfferedInMarket);

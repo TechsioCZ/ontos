@@ -1,11 +1,12 @@
 import { describe, expect, it } from "@rstest/core";
 import { dictionaryFor } from "@/i18n";
 import { cs } from "@/i18n/cs";
-import { en } from "@/i18n/en";
-import { sk } from "@/i18n/sk";
+import { en } from "@/sroubshop/i18n/en";
+import { sk } from "@/sroubshop/i18n/sk";
 import { currencySymbol, formatPrice } from "@/lib/format";
 import { formatCheckoutPrice } from "@/features/checkout/checkout-format";
-import { isLocaleSegment, localizeHref, splitLocale, stripLocale } from "@/ontos/market-locale";
+import { localizeHref } from "@/ontos/market-href";
+import { isLocaleSegment, splitLocale, stripLocale } from "@/ontos/market-locale";
 import { orderMoney } from "@/ontos/order-model";
 
 describe("market currency formatting", () => {

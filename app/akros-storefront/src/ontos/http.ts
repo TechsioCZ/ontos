@@ -10,6 +10,7 @@ import type { Operation, OperationFailure } from "@ontos/storefront-runtime";
 import { dictionaryFor } from "@/i18n";
 import type { Dictionary } from "@/i18n";
 import { cs } from "@/i18n/cs";
+import { hasSeveralMarkets } from "@/brand/market-policy";
 import { MARKET_LOCALE_HEADER } from "./market-locale";
 import { storefrontRuntime } from "./runtime";
 
@@ -22,10 +23,13 @@ type RequestStatus = 400 | 403 | 404 | 409 | 413 | 415;
 export class RequestError extends Error {
   override readonly name = "RequestError";
   readonly status: RequestStatus;
+  /** An owner's issue code the browser explains in its own words (`MARKET_UNAVAILABLE`). */
+  readonly issue: string | undefined;
 
-  constructor(status: RequestStatus, message: string) {
+  constructor(status: RequestStatus, message: string, issue?: string) {
     super(message);
     this.status = status;
+    this.issue = issue;
   }
 }
 const isRequestError = Schema.is(Schema.instanceOf(RequestError));
@@ -41,11 +45,13 @@ export const requestOrigin = (request: Request) => {
   return `${protocol}://${request.headers.get("host") ?? url.host}`;
 };
 /**
- * Dictionary of a market locale for server messages: no locale (a request without the market header) keeps the
- * Czech wording, an unknown locale gets English (`dictionaryFor`). The locale only picks wording, never a market.
+ * Dictionary of a market locale for server messages. AKROS speaks Czech. In ŠroubShop no locale (a request without the
+ * market header) keeps the Czech wording and an unknown one gets English. The locale only picks wording, never a market.
  */
 export const localeDictionary = (locale: string | null | undefined): Dictionary =>
-  locale === undefined || locale === null || locale === "" ? cs : dictionaryFor(locale);
+  hasSeveralMarkets() && locale !== undefined && locale !== null && locale !== ""
+    ? dictionaryFor(locale)
+    : cs;
 /** Dictionary for the messages of this request: the browser sends the market locale with every API call. */
 export const requestDictionary = (request: Request): Dictionary =>
   localeDictionary(request.headers.get(MARKET_LOCALE_HEADER));
@@ -111,7 +117,8 @@ const noStore = { "cache-control": "no-store" };
 /** `message`: the route's localized fallback text for a real OntOS failure (`t.server.outage.*`). */
 export const problem = (cause: unknown, message: string, headers: HeadersInit = noStore) => {
   if (isRequestError(cause)) {
-    return Response.json({ message: cause.message }, { headers, status: cause.status });
+    const issues = cause.issue === undefined ? undefined : [{ code: cause.issue }];
+    return Response.json({ issues, message: cause.message }, { headers, status: cause.status });
   }
   if (isOperationError(cause)) {
     return Response.json(

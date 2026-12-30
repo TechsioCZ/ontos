@@ -3,7 +3,7 @@
 import dynamic from "next/dynamic";
 import { useRef, useState } from "react";
 import { Button } from "@techsio/ui-kit/atoms/button";
-import { toaster } from "@techsio/ui-kit/molecules/toast";
+import { showMessage } from "@/components/messages";
 import { useDictionary } from "@/ontos/market-context";
 import { saveProductFavorites, useFavorites } from "./use-favorites";
 
@@ -55,14 +55,14 @@ export const FavoriteButton = ({
           ? saved.filter((item) => item.variantId !== variantId)
           : [...saved, { productId, productSlug, variantId }],
       );
-      toaster.create({
+      showMessage({
         duration: 4000,
         id: `sf-favorite-${productId}`,
         title: selected ? cs.favorites.removed : cs.favorites.saved,
         type: "success",
       });
     } catch {
-      toaster.create({
+      showMessage({
         duration: 6000,
         id: `sf-favorite-${productId}`,
         title: cs.favorites.saveFailed,
@@ -109,7 +109,7 @@ export const FavoriteButton = ({
           initialSelection={saved}
           onClose={() => setOpen(false)}
           onSaved={() => {
-            toaster.create({
+            showMessage({
               duration: 4000,
               id: `sf-favorite-${productId}`,
               title: cs.favorites.selectionSaved,

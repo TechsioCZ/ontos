@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { Suspense, use, useRef, useState, useTransition } from "react";
 import type { ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@techsio/ui-kit/atoms/button";
@@ -11,36 +11,68 @@ import type { CheckoutSavedAddress } from "@/ontos/address-book";
 import type { CheckoutAddress } from "./checkout-state";
 import { CheckoutSelect } from "./checkout-select";
 
-export const SavedCheckoutAddress = ({
-  addresses,
-  children,
-  draft,
-  onChange,
-  purpose,
-}: {
-  addresses?: readonly CheckoutSavedAddress[];
-  children: ReactNode;
+/** The customer's saved addresses as the page streams them; null when they could not be read. */
+export type SavedAddresses = Promise<readonly CheckoutSavedAddress[] | null>;
+
+interface SavedAddressProps {
+  addresses: SavedAddresses;
   draft: CheckoutAddress;
-  onChange: (address: CheckoutAddress) => void;
   purpose: "BILLING" | "DELIVERY";
-}): ReactNode => {
-  const copy = useDictionary().checkout.address;
-  const countries = useMarketCountries();
-  const router = useRouter();
-  const [, startTransition] = useTransition();
-  const id = `saved-address-${purpose.toLowerCase()}`;
-  const matchingPurpose = (addresses ?? []).filter((address) => address.purposes.includes(purpose));
-  const selected = matchingPurpose.find(
+}
+
+const forPurpose = (
+  addresses: readonly CheckoutSavedAddress[] | null,
+  purpose: SavedAddressProps["purpose"],
+) => (addresses ?? []).filter((address) => address.purposes.includes(purpose));
+
+const selectedIn = (addresses: readonly CheckoutSavedAddress[], draft: CheckoutAddress) =>
+  addresses.find(
     ({ city, country, postalCode, street }) =>
       city === draft.city &&
       country === draft.country &&
       postalCode === draft.postalCode &&
       street === draft.street,
   );
-  const items = matchingPurpose.map(({ city, id: value, postalCode, street }) => ({
-    label: `${street}, ${postalCode} ${city}`,
-    value,
-  }));
+
+const SavedAddressSelect = ({
+  addresses,
+  draft,
+  onChange,
+  purpose,
+}: SavedAddressProps & { onChange: (address: CheckoutAddress) => void }) => {
+  const copy = useDictionary().checkout.address;
+  const matchingPurpose = forPurpose(use(addresses), purpose);
+  if (matchingPurpose.length === 0) {
+    return null;
+  }
+  return (
+    <CheckoutSelect
+      id={`saved-address-${purpose.toLowerCase()}`}
+      items={matchingPurpose.map(({ city, id: value, postalCode, street }) => ({
+        label: `${street}, ${postalCode} ${city}`,
+        value,
+      }))}
+      label={purpose === "BILLING" ? copy.bookBillingLabel : copy.bookDeliveryLabel}
+      onChange={(value) => {
+        const address = matchingPurpose.find((entry) => entry.id === value);
+        if (address !== undefined) {
+          const { city, country, postalCode, street } = address;
+          onChange({ ...draft, city, country, postalCode, street });
+        }
+      }}
+      required={false}
+      value={selectedIn(matchingPurpose, draft)?.id ?? ""}
+    />
+  );
+};
+
+const SaveAddress = ({ addresses, draft, purpose }: SavedAddressProps) => {
+  const book = use(addresses);
+  const copy = useDictionary().checkout.address;
+  const countries = useMarketCountries();
+  const router = useRouter();
+  const [, startTransition] = useTransition();
+  const selected = selectedIn(forPurpose(book, purpose), draft);
   const [lastSave, setLastSave] = useState<{
     fingerprint: string;
     state: "pending" | "error" | "saved";
@@ -81,29 +113,12 @@ export const SavedCheckoutAddress = ({
     }
   };
 
-  if (addresses === undefined) {
-    return children;
+  if (book === null) {
+    return null;
   }
 
   return (
     <>
-      {items.length > 0 && (
-        <CheckoutSelect
-          id={id}
-          items={items}
-          label={purpose === "BILLING" ? copy.bookBillingLabel : copy.bookDeliveryLabel}
-          onChange={(value) => {
-            const address = matchingPurpose.find((entry) => entry.id === value);
-            if (address !== undefined) {
-              const { city, country, postalCode, street } = address;
-              onChange({ ...draft, city, country, postalCode, street });
-            }
-          }}
-          required={false}
-          value={selected?.id ?? ""}
-        />
-      )}
-      {children}
       <Button
         appearance="outline"
         disabled={
@@ -132,6 +147,40 @@ export const SavedCheckoutAddress = ({
           <StatusText>{copy.bookSaved}</StatusText>
         </output>
       )}
+    </>
+  );
+};
+
+/** The address fields with the customer's saved addresses around them; the fields never wait for or remount with them. */
+export const SavedCheckoutAddress = ({
+  addresses,
+  children,
+  draft,
+  onChange,
+  purpose,
+}: Omit<SavedAddressProps, "addresses"> & {
+  addresses: SavedAddresses | undefined;
+  children: ReactNode;
+  onChange: (address: CheckoutAddress) => void;
+}): ReactNode => {
+  const { loading } = useDictionary().account.addresses;
+  if (addresses === undefined) {
+    return children;
+  }
+  return (
+    <>
+      <Suspense fallback={<output>{loading}</output>}>
+        <SavedAddressSelect
+          addresses={addresses}
+          draft={draft}
+          onChange={onChange}
+          purpose={purpose}
+        />
+      </Suspense>
+      {children}
+      <Suspense fallback={null}>
+        <SaveAddress addresses={addresses} draft={draft} purpose={purpose} />
+      </Suspense>
     </>
   );
 };

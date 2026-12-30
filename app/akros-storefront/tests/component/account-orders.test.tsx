@@ -161,6 +161,34 @@ describe("account orders from OntOS", () => {
     expect(within(cardList).getAllByRole("listitem")).toHaveLength(2);
   });
 
+  it("sorts the desktop table by a column and returns to the newest orders first", async () => {
+    const larger = { ...orders[1], totalMinor: 50_000 };
+    render(
+      <CartProvider storage={null}>
+        <AccountOrders orders={[orders[0], larger]} total={2} />
+      </CartProvider>,
+    );
+    const table = document.querySelector<HTMLElement>("[data-account-table]");
+    assert.ok(table);
+    const numbers = () =>
+      [...table.querySelectorAll("tbody tr")].map((row) => row.querySelector("a")?.textContent);
+    const press = async (name: string) => {
+      const header = within(table).getByRole("columnheader", { name });
+      await userEvent.click(within(header).getByRole("button"));
+      return [header.getAttribute("aria-sort"), ...numbers()];
+    };
+    expect(within(table).getAllByRole("columnheader")).toHaveLength(6);
+    expect(numbers()).toEqual(["2026-002", "2026-001"]);
+    // Text starts ascending, an amount with the largest.
+    expect(await press("Objednávka")).toEqual(["ascending", "2026-001", "2026-002"]);
+    expect(await press("Cena celkem")).toEqual(["descending", "2026-001", "2026-002"]);
+    expect(await press("Cena celkem")).toEqual(["ascending", "2026-002", "2026-001"]);
+    expect(await press("Cena celkem")).toEqual(["none", "2026-002", "2026-001"]);
+    expect(
+      within(within(table).getByRole("columnheader", { name: "Akce" })).queryByRole("button"),
+    ).toBeNull();
+  });
+
   it("keeps repeat order pending when a filter leaves the row visible", async () => {
     const response = Promise.withResolvers<Response>();
     const network = await serveHttp((request) =>

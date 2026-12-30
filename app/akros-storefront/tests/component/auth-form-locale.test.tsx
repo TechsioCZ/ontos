@@ -7,11 +7,12 @@ import { POST } from "@/app/api/ontos/account/route";
 import { LoginForm, RegistrationForm } from "@/components/auth-form";
 import { VerificationResendForm } from "@/components/verification-resend-form";
 
-import { MarketProvider } from "@/ontos/market-context";
-import { localizeHref, MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
+import { localizeHref } from "@/ontos/market-href";
+import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { browserAt, serveHttp } from "../support/http";
 import { stubStorefrontClient } from "../support/owner-relay";
 import { routeCalls, storefrontApiDouble } from "../support/storefront-api";
+import { SroubshopMarket } from "../support/sroubshop-market";
 
 const locales = ["cs", "sk", "en"] as const;
 const originalPath = window.location.href;
@@ -125,19 +126,18 @@ describe.each(locales)("authentication in the %s market", (locale: (typeof local
     browserAt(`${network.origin}${localizeHref("/prihlaseni", locale)}`);
     return render(
       <AppRouterContext.Provider value={router}>
-        <MarketProvider
+        <SroubshopMarket
           market={{
             configured: true,
             countries: [],
             currency: "EUR",
             formatLocale: locale,
-            live: [],
             locale,
             marketCode: `TEST-${locale}`,
           }}
         >
           <Component />
-        </MarketProvider>
+        </SroubshopMarket>
       </AppRouterContext.Provider>,
     );
   };

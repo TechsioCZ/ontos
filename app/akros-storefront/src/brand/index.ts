@@ -11,7 +11,7 @@ const brands = { akros, sroubshop } satisfies Readonly<Record<BrandId, Brand>>;
 
 export const getBrand = (): Brand => brands[getBrandId()];
 
-/** Brand copy language of a market locale (`cs`, `sk`); every other locale reads English. */
+/** Brand copy language of a market locale (`cs`, `sk`); every other locale reads English (ŠroubShop only). */
 export const brandLocale = (locale: string | undefined): BrandLocale =>
   locale === "cs" || locale === "sk" ? locale : "en";
 

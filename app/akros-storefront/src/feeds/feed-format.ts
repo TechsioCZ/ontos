@@ -2,14 +2,14 @@ import { createHash } from "node:crypto";
 import { parseFragment } from "parse5";
 import type { DefaultTreeAdapterTypes } from "parse5";
 import type { StoreCurrency } from "@/lib/format";
-import { localizeHref } from "@/ontos/market-locale";
+import { localizeHref } from "@/ontos/market-href";
 import type { FeedItem } from "./catalog-walk";
 
 /** What every feed of one market and origin is written with. */
 export interface FeedContext {
   /** Store name (`AKROS`). */
   brandName: string;
-  /** Store description in the market language. */
+  /** Store description. */
   channelDescription: string;
   currency: StoreCurrency;
   locale: string;
@@ -70,7 +70,7 @@ export const amount = ({
   return (priceMinor / 10 ** digits).toFixed(digits);
 };
 
-/** The item's page in the market: absolute, in the market's own page words (`/sk/produkt/…`). */
+/** The item's absolute page address in the market (`https://shop.example/cs/produkt/…`). */
 export const pageUrl = (item: FeedItem, context: FeedContext): string =>
   `${context.origin}${localizeHref(item.path, context.locale)}`;
 

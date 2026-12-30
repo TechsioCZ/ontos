@@ -118,7 +118,7 @@ describe("active cart downloads", () => {
       };
       const storefront = {
         children: createElement(CartProvider, cart),
-        market: { ...testMarket, brand, business, live: [] },
+        market: { ...testMarket, brand, business },
       };
       const view = render(createElement(MarketProvider, storefront));
       try {

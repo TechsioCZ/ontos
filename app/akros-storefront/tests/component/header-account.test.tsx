@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it } from "@rstest/core";
 
 import { HeaderAccount } from "@/components/header-account";
+import { RefusedSession } from "@/components/refused-session";
 
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
@@ -49,10 +50,11 @@ afterEach(async () => {
   await network.close();
 });
 
-const header = () => (
+const header = (refused = false) => (
   <AppRouterContext.Provider value={router}>
     <PathnameContext.Provider value="/cs">
       <HeaderAccount />
+      <RefusedSession refused={refused} />
     </PathnameContext.Provider>
   </AppRouterContext.Provider>
 );
@@ -92,4 +94,18 @@ it("shows a customer their account and a sign-out", async () => {
   });
   expect(account.getAttribute("href")).toBe("/cs/muj-ucet");
   expect(screen.getByRole("button")).toBeTruthy();
+});
+
+it("stops showing a customer once a page was priced for a refused session", async () => {
+  accountState = "authenticated";
+  const { rerender } = renderStorefront(header());
+  await waitFor(() => expect(screen.getByRole("button")).toBeTruthy());
+  // The session ended while the shop was open; the next page shows a guest's prices.
+  accountState = "anonymous";
+  rerender(header());
+  expect(network.requests).toHaveLength(1);
+  rerender(header(true));
+  await waitFor(() => expect(screen.getByRole("link").getAttribute("href")).toBe("/cs/prihlaseni"));
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(network.requests).toHaveLength(2);
 });

@@ -296,9 +296,11 @@ export const ProductVariantDetail = ({
     if (fromList.current) {
       router.back();
     } else {
-      router.replace(storeHref(buildVariantDetailHref(product.slug, null, search.toString())), {
-        scroll: false,
-      });
+      window.history.replaceState(
+        null,
+        "",
+        storeHref(buildVariantDetailHref(product.slug, null, search.toString())),
+      );
     }
   };
   return (

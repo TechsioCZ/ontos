@@ -15,10 +15,5 @@ export const getBrandId = (): BrandId => {
   return brand;
 };
 
-// ŠroubShop follows its owner directory; AKROS sells only in Czech.
-const locales = {
-  akros: ["cs"],
-  sroubshop: null,
-} satisfies Record<BrandId, readonly string[] | null>;
-
-export const supportsMarket = (locale: string) => locales[getBrandId()]?.includes(locale) ?? true;
+/** AKROS sells only in Czechia. ŠroubShop serves every market its owners list, with the code in `src/sroubshop`. */
+export const hasSeveralMarkets = () => getBrandId() === "sroubshop";

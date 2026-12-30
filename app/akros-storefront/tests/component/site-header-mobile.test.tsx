@@ -65,7 +65,13 @@ describe("SiteHeader mobile navigation", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(trigger.getAttribute("aria-controls")).toBe(dialog.id);
     expect(dialog.getAttribute("aria-modal")).toBe("true");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(dialog).getByRole("button", { name: "Zavřít navigaci" }),
+      ),
+    );
     expect(
       within(dialog)
         .getAllByRole("link")
@@ -82,6 +88,9 @@ describe("SiteHeader mobile navigation", () => {
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(trigger));
+    // Again from the keyboard, now that the menu is loaded.
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("dialog")).toBeTruthy();
   });
 
   it("keeps category toggles inside the panel and closes it on navigation, including the current URL", async () => {

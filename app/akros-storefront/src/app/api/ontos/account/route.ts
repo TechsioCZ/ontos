@@ -8,7 +8,8 @@ import "server-only";
 import { storefrontAction } from "@/ontos/gateway";
 import { b2bRegistrationActionPayload } from "@/ontos/inquiry-model";
 import type { B2bRegistrationLead } from "@/ontos/inquiry-model";
-import { localizeHref, MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
+import { localizeHref } from "@/ontos/market-href";
+import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import {
   accountMessage,
   passwordResetCookie,

@@ -5,9 +5,9 @@ import { toClientBrand } from "@/brand";
 import { akros } from "@/brand/akros";
 import { BrandProvider } from "@/brand/brand-context";
 import { AccountOverview } from "@/features/account/account-overview";
-import { MarketProvider } from "@/ontos/market-context";
 import type { ClientMarket } from "@/ontos/market-context";
 import type { CustomerOrder } from "@/ontos/order-model";
+import { SroubshopMarket } from "../support/sroubshop-market";
 
 const account = {
   email: "jana@example.test",
@@ -50,17 +50,16 @@ const market = (locale: "cs" | "sk"): ClientMarket => ({
   countries: [locale === "sk" ? "SK" : "CZ"],
   currency: locale === "sk" ? "EUR" : "CZK",
   formatLocale: locale === "sk" ? "sk-SK" : "cs-CZ",
-  live: [],
   locale,
   marketCode: locale === "sk" ? "AKROS-SK" : "AKROS-CZ",
 });
 const renderIn = (locale: "cs" | "sk", latest?: CustomerOrder | null, displayName?: string) =>
   render(
-    <MarketProvider market={market(locale)}>
+    <SroubshopMarket market={market(locale)}>
       <BrandProvider brand={toClientBrand(akros, locale)}>
         <AccountOverview account={account} displayName={displayName} latest={latest} />
       </BrandProvider>
-    </MarketProvider>,
+    </SroubshopMarket>,
   );
 
 const summary = () => document.querySelector("dl")?.textContent?.replaceAll(/\s/gu, " ");

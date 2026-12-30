@@ -14,22 +14,23 @@ import "./globals.css";
 
 import { getBrand, toClientBrand } from "@/brand";
 import { BrandProvider } from "@/brand/brand-context";
+import { hasSeveralMarkets } from "@/brand/market-policy";
 
 import { SessionCartProvider } from "@/features/cart/cart-provider";
 import { CartNotifications } from "@/features/cart/cart-notifications";
 import { NavigationProgress } from "@/components/navigation-progress";
-import { dictionaryFor, dictionaryLanguage } from "@/i18n";
+import { dictionaryLanguage } from "@/i18n";
 import { selectMarketEntry } from "@/ontos/market";
-import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { renderOperation } from "@/ontos/render-operation";
 import {
   marketReadsFor,
   getMarketResolution,
+  getStoreLocale,
   getStorePath,
   toClientMarket,
 } from "@/ontos/active-market";
 import { MarketProvider } from "@/ontos/market-context";
-import { MarketGatePage } from "@/ontos/market-pages";
+import { SroubshopMarketGate, SroubshopMarketProvider } from "@/sroubshop/browser";
 
 // Inter is split into two pre-built files (see app/scripts/fonts/subset-fonts.mjs): a preloaded core
 // with ASCII, Latin-1, Latin Extended-A and the punctuation Czech copy needs, plus a lazily fetched
@@ -70,13 +71,13 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
   }
   const [requestHeaders, channel] = await Promise.all([headers(), requestChannel()]);
   const companyPage = isCompanyInfoPage(path) && channel === "B2B";
-  // Navigation needs only the live directory entry. Start it alongside the switcher’s offer reads.
+  // Navigation needs only the live directory entry. Start it alongside the offer reads.
   const navigation = async () => {
     if (companyPage) {
       return null;
     }
     const selected = selectMarketEntry(
-      requestHeaders.get(MARKET_LOCALE_HEADER) ?? "",
+      await getStoreLocale(),
       await marketReadsFor(renderOperation()).directory(),
     );
     return selected.kind === "live" ? await getShellSnapshot() : null;
@@ -95,9 +96,12 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
 
   const brand = getBrand();
   const pageBackground = brand.id === "akros" ? "bg-base" : "bg-fill-surface";
-  if (resolution.kind !== "live")
-  // Unknown locale (root 404 status) or an inactive market: no catalog, cart or market data.
-  {
+  if (resolution.kind !== "live") {
+    if (!hasSeveralMarkets()) {
+      // Its one market is closed or not set up: the unavailable page, never a shop without proven prices.
+      throw new Error(`The Czech market is ${resolution.kind}`);
+    }
+    // Unknown locale (root 404 status) or an inactive market: no catalog, cart or market data.
     return (
       <html
         className={`${inter.variable} light ${pageBackground}`}
@@ -107,11 +111,11 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
       >
         <body>
           {themeSelector}
-          <MarketGatePage
+          <SroubshopMarketGate
             brandName={brand.name}
-            dictionary={dictionaryFor(resolution.locale)}
             kind={resolution.kind}
             live={resolution.live}
+            locale={resolution.locale}
           />
         </body>
       </html>
@@ -135,6 +139,18 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
     throw new Error("Missing live navigation");
   }
   const hasPortalCookie = portalCookie(requestHeaders.get("cookie")) !== "";
+  const shop = (
+    <CatalogProvider snapshot={snapshot}>
+      {/* Each market keeps its own carts: B2C and B2B prices differ, and so do ŠroubShop's currencies. */}
+      <SessionCartProvider hasPortalCookie={hasPortalCookie} storageScope={market.marketCode}>
+        {children}
+        <CartNotifications />
+        <Suspense fallback={null}>
+          <NavigationProgress />
+        </Suspense>
+      </SessionCartProvider>
+    </CatalogProvider>
+  );
   return (
     <html
       className={`${inter.variable} light ${pageBackground}`}
@@ -145,21 +161,13 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
       <body data-sf-cart-admission={hasPortalCookie && !path.startsWith("/kosik") ? "" : undefined}>
         {themeSelector}
         <BrandProvider brand={toClientBrand(brand, market.locale)}>
-          <MarketProvider market={market}>
-            <CatalogProvider snapshot={snapshot}>
-              {/* Each market keeps its own carts: prices and currency differ between markets. */}
-              <SessionCartProvider
-                hasPortalCookie={hasPortalCookie}
-                storageScope={market.marketCode}
-              >
-                {children}
-                <CartNotifications />
-                <Suspense fallback={null}>
-                  <NavigationProgress />
-                </Suspense>
-              </SessionCartProvider>
-            </CatalogProvider>
-          </MarketProvider>
+          {hasSeveralMarkets() ? (
+            <SroubshopMarketProvider live={resolution.live} market={market}>
+              {shop}
+            </SroubshopMarketProvider>
+          ) : (
+            <MarketProvider market={market}>{shop}</MarketProvider>
+          )}
         </BrandProvider>
       </body>
     </html>

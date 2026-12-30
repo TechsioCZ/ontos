@@ -98,6 +98,13 @@ export const refreshHeaderSession = (fromCart = false) => {
   return { accountId: load(), fromCart, signal };
 };
 
+/** The owner just refused this browser's session: a header still showing a customer asks again who is signed in. */
+export const recheckRefusedSession = () => {
+  if (current === "authenticated") {
+    refreshHeaderSession();
+  }
+};
+
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   if (listeners.size === 1) {

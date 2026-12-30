@@ -7,6 +7,7 @@ import {
   clearSharedReads,
   createSharedReader,
   joined,
+  RENEW_EVERY_MS,
   renewSharedReads,
   sharedEntries,
 } from "@/ontos/shared-read";
@@ -39,7 +40,8 @@ it("serves the replaced generation only to bounded callers while one replacement
   expect(await bounded()).toBe("R2");
 });
 
-it("a new generation read again in the background reaches the first visit after it, once per generation", async () => {
+it("renews at once, then folds every later generation of the next ten seconds into one more pass", async () => {
+  rstest.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   let reads = 0;
   const load = async () => {
     reads += 1;
@@ -51,9 +53,30 @@ it("a new generation read again in the background reaches the first visit after 
   renewSharedReads(3);
   renewSharedReads(4);
   await setImmediate();
+  expect(reads).toBe(2);
+  // The pass is over, but an order storm must not start the next one yet.
+  renewSharedReads(5);
+  rstest.advanceTimersByTime(RENEW_EVERY_MS - 1);
+  await setImmediate();
+  expect(reads).toBe(2);
+  rstest.advanceTimersByTime(1);
+  await setImmediate();
   expect(reads).toBe(3);
-  expect(await sharedRead("k", 15_000, load, { generation: 4, stale: true, waitMs: 0 })).toBe("R3");
+  expect(await sharedRead("k", 15_000, load, { generation: 5, stale: true, waitMs: 0 })).toBe("R3");
   expect(reads).toBe(3);
+});
+
+it("leaves a one-off answer to the next visit instead of renewing it", async () => {
+  let reads = 0;
+  const load = async () => {
+    reads += 1;
+    return `R${reads}`;
+  };
+  await sharedRead("typed", 15_000, load, { generation: 1, renewable: false });
+  renewSharedReads(2);
+  await setImmediate();
+  expect(reads).toBe(1);
+  expect(await sharedRead("typed", 15_000, load, { generation: 2, renewable: false })).toBe("R2");
 });
 
 it("isolates result types even for equal keys", async () => {

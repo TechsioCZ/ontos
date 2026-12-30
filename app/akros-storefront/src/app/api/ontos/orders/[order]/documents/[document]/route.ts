@@ -1,8 +1,7 @@
 import "server-only";
 import { Console } from "effect";
 import { getBrandId } from "@/brand/market-policy";
-import { readRequestAccount } from "@/ontos/account";
-import { readCustomerOrders } from "@/ontos/customer-orders";
+import { readSessionOrders } from "@/ontos/customer-orders";
 import {
   parseOrderDocumentKey,
   parseOrderDocumentRequest,
@@ -23,12 +22,8 @@ const ownOrderProof = async (
   document: { kind: string; number: string },
   options: { signal: AbortSignal },
 ) => {
-  const account = await readRequestAccount(options);
-  if (account === null) {
-    return null;
-  }
-  const { orders } = await readCustomerOrders(account, orderId, 0, options);
-  const order = orders.find(({ id }) => id === orderId);
+  const page = await readSessionOrders(orderId, 0, options);
+  const order = page?.orders.find(({ id }) => id === orderId);
   const listed = order?.erpState?.documents?.some(
     ({ file, kind, number }) =>
       kind === document.kind && number === document.number && file !== undefined,

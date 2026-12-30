@@ -9,26 +9,29 @@ import type { ClientMarket } from "@/ontos/market-context";
 import { MarketProvider } from "@/ontos/market-context";
 import { fixtureProducts, fixtureCategories } from "./catalog-fixture";
 import { testMarket } from "./market-fixture";
+import { SroubshopMarket } from "./sroubshop-market";
 
 export const fixtureSnapshot = {
   catalog: { homepageFeaturedProductIds: [], products: fixtureProducts },
   categories: { categories: fixtureCategories },
 };
-const defaultMarket: ClientMarket = { ...testMarket, live: [] };
 
 export const StorefrontProviders = ({
   children,
-  market = defaultMarket,
+  market = testMarket,
 }: {
   children: ReactNode;
   market?: ClientMarket;
-}) => (
-  <MarketProvider market={market}>
-    <BrandProvider brand={toClientBrand(akros, market.locale)}>
-      <CatalogProvider snapshot={fixtureSnapshot}>{children}</CatalogProvider>
-    </BrandProvider>
-  </MarketProvider>
-);
+}) => {
+  const Market = market.locale === "cs" ? MarketProvider : SroubshopMarket;
+  return (
+    <Market market={market}>
+      <BrandProvider brand={toClientBrand(akros, market.locale)}>
+        <CatalogProvider snapshot={fixtureSnapshot}>{children}</CatalogProvider>
+      </BrandProvider>
+    </Market>
+  );
+};
 
 export const renderStorefront = (ui: ReactNode, options?: RenderOptions) =>
   render(ui, { wrapper: StorefrontProviders, ...options });

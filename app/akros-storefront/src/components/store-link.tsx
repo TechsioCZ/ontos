@@ -2,27 +2,26 @@
 import { Schema } from "effect";
 import NextLink from "next/link";
 import type { ComponentProps } from "react";
-import { useMarket } from "@/ontos/market-context";
-import { localizeHref } from "@/ontos/market-locale";
+import { useStoreHref } from "@/ontos/market-context";
 import { startNavigationProgress } from "@/components/navigation-start";
 
 type Href = ComponentProps<typeof NextLink>["href"];
 
-/** Internal hrefs stay inside the current market: `/kosik` → `/sk/kosik`. */
+/** Internal hrefs stay inside the current market: `/kosik` → `/cs/kosik`. */
 const isHrefString = Schema.is(Schema.String);
-const marketHref = (href: Href, locale: string | undefined): Href => {
+const marketHref = (href: Href, storeHref: (href: string) => string): Href => {
   if (isHrefString(href)) {
-    return localizeHref(href, locale);
+    return storeHref(href);
   }
   if (isHrefString(href.pathname)) {
-    return { ...href, pathname: localizeHref(href.pathname, locale) };
+    return { ...href, pathname: storeHref(href.pathname) };
   }
   return href;
 };
 
 /** Catalog pages carry fresh prices and stock: fetch on navigation, never prefetch a price-bearing RSC. */
 const StoreLink = ({ href, onNavigate, ...props }: ComponentProps<typeof NextLink>) => {
-  const target = marketHref(href, useMarket()?.locale);
+  const target = marketHref(href, useStoreHref());
   return (
     <NextLink
       {...props}

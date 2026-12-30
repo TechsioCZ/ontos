@@ -5,9 +5,8 @@ import StoreLink from "@/components/store-link";
 import { AccountShell } from "@/components/account-shell";
 import { AccountHeading, AccountPanel } from "@/features/account/account-content";
 import { OrderShipments } from "@/features/account/order-erp-follow-up";
-import { requireCustomerAccount } from "@/ontos/account";
 import { getDictionary } from "@/ontos/active-market";
-import { readCustomerOrders } from "@/ontos/customer-orders";
+import { requireCustomerOrders } from "@/ontos/customer-orders";
 import type { Dictionary } from "@/i18n";
 import { orderHref, orderStatuses } from "@/ontos/order-model";
 import type { CustomerOrder } from "@/ontos/order-model";
@@ -54,10 +53,7 @@ const renderHistory = (order: CustomerOrder, copy: Dictionary["tracking"]) => {
 
 const TrackingPage = async ({ searchParams }: { searchParams: Promise<{ order?: string }> }) => {
   const { order: id } = await searchParams;
-  const [{ orders }, dictionary] = await Promise.all([
-    readCustomerOrders(requireCustomerAccount(), id),
-    getDictionary(),
-  ]);
+  const [{ orders }, dictionary] = await Promise.all([requireCustomerOrders(id), getDictionary()]);
   const copy = dictionary.tracking;
   const order = orders.at(0);
   if (id !== undefined && id !== "" && order === undefined) {

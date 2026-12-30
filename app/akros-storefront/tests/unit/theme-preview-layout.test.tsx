@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, rstest } from "@rstest/core";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { getRequestTheme } from "@/theme-preview/request";
-import { ThemePreviewSelector } from "@/theme-preview/selector";
+import { ThemePreviewForm } from "@/theme-preview/selector-form";
 import { THEME_HEADER } from "@/theme-preview/config";
 import { nextRequest } from "../support/next-request";
 
@@ -34,7 +34,7 @@ describe("real request-backed SSR preview controls", () => {
           }
           const html = renderToStaticMarkup(
             <SearchParamsContext.Provider value={params}>
-              <ThemePreviewSelector theme={theme} />
+              <ThemePreviewForm theme={theme} />
             </SearchParamsContext.Provider>,
           );
           const page = new DOMParser().parseFromString(html, "text/html");

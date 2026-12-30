@@ -77,7 +77,7 @@ describe("checkout cart quantity", () => {
         },
       ]);
       render(
-        <MarketProvider market={{ ...testMarket, brand: "akros", business, live: [] }}>
+        <MarketProvider market={{ ...testMarket, brand: "akros", business }}>
           <CartProvider>
             <CartItemsTable />
           </CartProvider>
@@ -94,7 +94,7 @@ describe("checkout cart quantity", () => {
     writeCart([{ ...line, minimumQuantity: 1, quantity: 401, stockCount: 400 }]);
     const user = userEvent.setup();
     render(
-      <MarketProvider market={{ ...testMarket, brand: "akros", live: [] }}>
+      <MarketProvider market={{ ...testMarket, brand: "akros" }}>
         <CartProvider>
           <CartItemsTable />
         </CartProvider>

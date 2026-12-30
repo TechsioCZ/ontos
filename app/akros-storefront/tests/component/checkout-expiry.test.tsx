@@ -306,7 +306,8 @@ describe("checkout shipping-method expiry", () => {
     await act(async () => submitButton().click());
     await network.idle();
     expect(screen.getByRole("alert")).toBeTruthy();
-    expect(orderCalls()).toEqual([]);
+    // The cart check runs beside the options check and stores nothing; no order is sent.
+    expect(orderCalls()).toEqual(["/api/ontos/cart"]);
     expect(sessionStorage.getItem("akros-ontos-pending:default")).toBeNull();
     expect(route()).toBe(steps.summary.path);
 
@@ -314,7 +315,7 @@ describe("checkout shipping-method expiry", () => {
     await act(async () => submitButton().click());
     await network.idle();
     expect(pathsOf((pathname) => pathname === "/api/ontos/checkout")).toHaveLength(3);
-    expect(orderCalls()).toEqual(["/api/ontos/cart", "/api/ontos/orders"]);
+    expect(orderCalls()).toEqual(["/api/ontos/cart", "/api/ontos/cart", "/api/ontos/orders"]);
     const order = network.requests.find(
       (request) => new URL(request.url).pathname === "/api/ontos/orders",
     );

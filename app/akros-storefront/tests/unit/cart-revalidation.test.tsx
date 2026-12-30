@@ -13,7 +13,7 @@ import { CartQuoteProvider, CartRevalidation, useCartQuote } from "@/ontos/cart-
 import { MarketProvider } from "@/ontos/market-context";
 import { testMarket } from "../support/market-fixture";
 
-const market = { ...testMarket, brand: "akros" as const, live: [] };
+const market = { ...testMarket, brand: "akros" as const };
 const guest: CartLine = {
   imageAlt: "",
   imageSrc: "",

@@ -1,9 +1,9 @@
 "use client";
-import { FormInput, PhoneInputLabel } from "@/components/form-controls";
+import { FormInput } from "@/components/form-controls";
+import { PhoneInputLabel } from "@/components/phone-input-label";
 import { defaultPhoneInputCountries, PhoneInput } from "@techsio/ui-kit/molecules/phone-input";
 import type { PhoneInputCountry } from "@techsio/ui-kit/molecules/phone-input";
 import { CheckoutSelect } from "./checkout-select";
-import type { PickupLocation } from "@/brand/types";
 import type { CheckoutAddress, CheckoutErrors } from "@/features/checkout/checkout-state";
 import { AddressAutocomplete } from "./address-autocomplete";
 import { formatCountry } from "./checkout-format";
@@ -118,34 +118,3 @@ export const AddressFields = ({
     </div>
   );
 };
-
-export const AddressText = ({ address }: { address: CheckoutAddress }) => {
-  const locale = useMarket()?.formatLocale ?? "cs-CZ";
-  return (
-    <address className="sf-checkout-compact-copy wrap-anywhere not-italic">
-      <p>
-        {address.firstName} {address.lastName}
-      </p>
-      <p>{address.street}</p>
-      <p>
-        {address.postalCode} {address.city}
-      </p>
-      {address.country !== "" && <p>{formatCountry(address.country, locale)}</p>}
-      <p>{address.phone}</p>
-    </address>
-  );
-};
-
-export const PickupLocations = ({ locations }: { locations: readonly PickupLocation[] }) => (
-  <ul className="sf-checkout-compact-copy grid gap-3 wrap-anywhere">
-    {locations.map((location) => (
-      <li key={`${location.name}-${location.postalCode}-${location.city}`}>
-        <strong className="block">{location.name}</strong>
-        <p>{location.street}</p>
-        <p>
-          {location.postalCode} {location.city}
-        </p>
-      </li>
-    ))}
-  </ul>
-);

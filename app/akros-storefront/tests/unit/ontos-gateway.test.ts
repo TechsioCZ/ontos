@@ -467,9 +467,11 @@ describe("OntOS owner requests through the Storefront API edge", () => {
     expect(request.headers.get("idempotency-key")).toBe("one");
     expect(await request.json()).toEqual({ command: {} });
   });
-  // A 401 on a governed route is the edge refusing the access token, which is taken afresh once.
+  // Only the edge's refusal of the access token itself is tried again; an ended customer session is final.
   it.each([
     [400, "terminal"],
+    [401, "CUSTOMER_SESSION_INVALID"],
+    [401, "CUSTOMER_SESSION_REQUIRED"],
     [403, "forbidden"],
     [409, "assertion_rejected"],
   ] as const)(

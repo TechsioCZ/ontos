@@ -10,16 +10,15 @@ import { CartNotifications } from "@/features/cart/cart-notifications";
 import { CartProvider } from "@/features/cart/cart-provider";
 import { FavoriteButton } from "@/features/favorites/favorite-button";
 import { favoritesStorageKey } from "@/features/favorites/favorite-references";
-import { MarketProvider } from "@/ontos/market-context";
 import type { ClientMarket } from "@/ontos/market-context";
 import { browserAt, serveHttp } from "../support/http";
+import { SroubshopMarket } from "../support/sroubshop-market";
 
 const english: ClientMarket = {
   configured: true,
   countries: [],
   currency: "EUR",
   formatLocale: "en-GB",
-  live: [],
   locale: "en",
   marketCode: "AKROS-EU",
 };
@@ -52,11 +51,11 @@ afterEach(() => {
 
 it("shows the category query and announces the English result count", () => {
   render(
-    <MarketProvider market={english}>
+    <SroubshopMarket market={english}>
       <AppRouterContext.Provider value={publicAppRouterInstance}>
         <CategoryFilters count={0} filters={{ q: "DIN" }} pathname="/kategorie/vrut" />
       </AppRouterContext.Provider>
-    </MarketProvider>,
+    </SroubshopMarket>,
   );
   expect(screen.getByRole("searchbox", { name: "Name or SKU" })).toHaveProperty("value", "DIN");
   const count = screen.getByText(/Products found:/u);
@@ -67,14 +66,14 @@ it("shows the category query and announces the English result count", () => {
 
 it("names the favourite action and announces its changed state in English", () => {
   render(
-    <MarketProvider market={english}>
+    <SroubshopMarket market={english}>
       <FavoriteButton
         productId="product-hex-bolt"
         productName="DIN 933/A2"
         productSlug="hex-bolt"
         variantId={null}
       />
-    </MarketProvider>,
+    </SroubshopMarket>,
   );
   fireEvent.click(
     screen.getByRole("button", { name: "Save DIN 933/A2 to favourites", pressed: false }),
@@ -98,12 +97,12 @@ it("links an English addition to its cart and explains a failed Slovak addition"
   const add = (market: ClientMarket, name: string) => {
     browserAt(`${network.origin}/${market.locale}/`);
     render(
-      <MarketProvider market={market}>
+      <SroubshopMarket market={market}>
         <CartProvider storage={null}>
           <AddToCartButton item={item} quantity={3} />
           <CartNotifications />
         </CartProvider>
-      </MarketProvider>,
+      </SroubshopMarket>,
     );
     fireEvent.click(screen.getByRole("button", { name }));
   };

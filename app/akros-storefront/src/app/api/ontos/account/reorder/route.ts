@@ -2,9 +2,8 @@ import { getBrandId } from "@/brand/market-policy";
 import { Option, Schema } from "effect";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
-import { readAccount } from "@/ontos/account";
 import { readCartProducts } from "@/ontos/catalog-server";
-import { readCustomerOrders } from "@/ontos/customer-orders";
+import { readSessionOrders } from "@/ontos/customer-orders";
 import {
   guard,
   jsonBody,
@@ -46,20 +45,19 @@ export const POST = async (request: Request) => {
       throw new RequestError(400, t.server.reorder.missingOrder);
     }
     const { orderId } = input;
-    const account = await readAccount(origin, request.headers.get("cookie"), {
-      operation: lifetime,
-      responseHeaders,
-    });
-    if (!account) {
+    const page = await readSessionOrders(
+      orderId,
+      0,
+      { operation: lifetime, responseHeaders },
+      { cookie: request.headers.get("cookie"), origin },
+    );
+    if (page === null) {
       return Response.json(
         { message: t.server.reorder.signIn },
         { headers: responseHeaders, status: 401 },
       );
     }
-    const { orders } = await readCustomerOrders(account, orderId, undefined, {
-      operation: lifetime,
-    });
-    const order = orders.find((entry) => entry.id === orderId);
+    const order = page.orders.find((entry) => entry.id === orderId);
     if (!order) {
       throw new RequestError(404, t.server.reorder.notFound);
     }

@@ -327,6 +327,23 @@ describe("named demo carts", () => {
     expect(persisted?.carts[1].cart.lines[0].quantity).toBe(10);
   });
 
+  it("reads the shipping offer once while the account's own active cart arrives", async () => {
+    persisted = {
+      activeCartId: "commission",
+      carts: [
+        { cart: { lines: [], version: 3 }, id: "default", name: "Default" },
+        { cart: { lines: [], version: 3 }, id: "commission", name: "Commission" },
+      ],
+    };
+    localStorage.clear();
+    await renderCarts();
+    await waitFor(() =>
+      expect(screen.getByTestId<HTMLInputElement>("Active").value).toBe("commission"),
+    );
+    await waitForCheckoutReads();
+    await network.idle();
+    expect(calls("/api/ontos/checkout")).toHaveLength(1);
+  });
   it("keeps the checkout draft separate for each cart", async () => {
     const user = userEvent.setup();
     await renderCarts();

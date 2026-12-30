@@ -8,13 +8,14 @@ import type {
   StorefrontContentPage,
 } from "@app/commerce-storefront-api-contracts/product-content";
 import type { Operation } from "@ontos/storefront-runtime";
-import { OWNER_WORK_LIMIT } from "@ontos/storefront-runtime";
+import { createOperation, OWNER_WORK_LIMIT } from "@ontos/storefront-runtime";
 import { Effect, Result, Schema } from "effect";
 
 import { requestChannel } from "./channel";
 import { OntosError, OperationError, storefrontRead } from "./gateway";
 import { storefrontRuntime } from "./runtime";
-import { createSharedReader } from "./shared-read";
+import { renderOperation } from "./render-operation";
+import { createSharedReader, joined, sharedEntries } from "./shared-read";
 
 /**
  * Blog articles are OntOS Content (kind `ARTICLE`) that staff select for a use named `blog-<slug>`, one variant per
@@ -220,22 +221,24 @@ export const readPage = async (slug: string, language: string) => {
 
 type PublishedEntry = Extract<StorefrontContentPage["entries"][number], { outcome: "PUBLISHED" }>;
 
-const isPublishedUse =
-  (prefix: string) =>
-  (entry: StorefrontContentPage["entries"][number]): entry is PublishedEntry =>
-    entry.outcome === "PUBLISHED" &&
-    entry.subject === undefined &&
-    slugOf(entry.useKey, prefix) !== undefined;
+const isPublishedUse = (entry: StorefrontContentPage["entries"][number]): entry is PublishedEntry =>
+  entry.outcome === "PUBLISHED" && entry.subject === undefined;
 
-const sharedUses = createSharedReader<readonly PublishedEntry[]>();
+// The blog, the header search and the sitemap are separate bundles of one process and need the same list.
+const USES = Symbol.for("ontos.akros-storefront.published-uses");
+const usesEntries = () => sharedEntries<readonly PublishedEntry[]>();
+// SAFETY: this module alone initializes the process-wide USES symbol with the declared type.
+const store = globalThis as typeof globalThis & { [USES]?: ReturnType<typeof usesEntries> };
+store[USES] ??= usesEntries();
+const sharedUses = createSharedReader(store[USES]);
 
-/** Numbered links need the full count of blog uses, not the count of all Content. Preserve cursor order. */
-const publishedUses = async (
-  prefix: string,
-  filter: { readonly language?: string; readonly useKey?: string },
-): Promise<readonly PublishedEntry[]> =>
+/** Every published use of one language or one key, in cursor order. */
+const readUses = async (filter: {
+  readonly language?: string;
+  readonly useKey?: string;
+}): Promise<readonly PublishedEntry[]> =>
   await sharedUses(
-    JSON.stringify([prefix, filter.language, filter.useKey]),
+    JSON.stringify([filter.language, filter.useKey]),
     CONTENT_TTL_MS,
     async (operation) => {
       const uses: PublishedEntry[] = [];
@@ -250,13 +253,22 @@ const publishedUses = async (
           ),
           "contents.list",
         );
-        uses.push(...answer.entries.filter(isPublishedUse(prefix)));
+        uses.push(...answer.entries.filter(isPublishedUse));
         return answer.nextCursor === undefined ? uses : await collect(answer.nextCursor);
       };
       return await collect();
     },
     { stale: true },
   );
+
+/** Numbered links need the full count of blog uses, not the count of all Content: one list answers every prefix. */
+const publishedUses = async (
+  prefix: string,
+  filter: Parameters<typeof readUses>[0],
+): Promise<readonly PublishedEntry[]> => {
+  const uses = await readUses(filter);
+  return uses.filter(({ useKey }) => slugOf(useKey, prefix) !== undefined);
+};
 
 /** What a list shows of one published revision. */
 interface ListedRevision {
@@ -282,12 +294,45 @@ const listedOf = (content: StorefrontContent): ListedRevision => {
 
 const LISTED_LIMIT = 1000;
 const listedRevisions = new Map<string, ListedRevision>();
+const listedReads = new Map<string, Promise<ListedRevision | undefined>>();
+
+/** Reads one listed text on a lifetime of its own: a search answered without it still leaves it held for the next. */
+const loadListed = async (
+  key: string,
+  { contentId, language, revisionId, useKey }: PublishedEntry,
+): Promise<ListedRevision | undefined> => {
+  const operation = storefrontRuntime.runSync(createOperation());
+  try {
+    const content = await unlessMissing(
+      async () => await loadUse(useKey, language, contentId, operation),
+    );
+    if (content?.useKey !== useKey || content.language !== language) {
+      return undefined;
+    }
+    const listed = listedOf(content);
+    // A text published again since the list was read is shown, but not held as the revision the list named.
+    if (content.revisionId === revisionId) {
+      const [oldest] = listedRevisions.keys();
+      if (oldest !== undefined && listedRevisions.size >= LISTED_LIMIT) {
+        listedRevisions.delete(oldest);
+      }
+      listedRevisions.set(key, listed);
+    }
+    return listed;
+  } finally {
+    operation.dispose();
+    listedReads.delete(key);
+  }
+};
 
 /**
  * A published revision never changes, and what the edge withholds from it follows the products its entry names. So the
  * entry says whether the held answer still holds, and a list reads only the texts published since the last one.
  */
-const readListed = async (entry: PublishedEntry): Promise<ListedRevision | undefined> => {
+const readListed = async (
+  entry: PublishedEntry,
+  caller?: Operation,
+): Promise<ListedRevision | undefined> => {
   const { contentId, dependencies, language, revisionId, useKey, variantId } = entry;
   const key = JSON.stringify([
     await requestChannel(),
@@ -302,20 +347,9 @@ const readListed = async (entry: PublishedEntry): Promise<ListedRevision | undef
   if (held !== undefined) {
     return held;
   }
-  const content = await unlessMissing(async () => await loadUse(useKey, language, contentId));
-  if (content?.useKey !== useKey || content.language !== language) {
-    return undefined;
-  }
-  const listed = listedOf(content);
-  // A text published again since the list was read is shown, but not held as the revision the list named.
-  if (content.revisionId === revisionId) {
-    const [oldest] = listedRevisions.keys();
-    if (oldest !== undefined && listedRevisions.size >= LISTED_LIMIT) {
-      listedRevisions.delete(oldest);
-    }
-    listedRevisions.set(key, listed);
-  }
-  return listed;
+  const pending = listedReads.get(key) ?? loadListed(key, entry);
+  listedReads.set(key, pending);
+  return await joined(pending, caller);
 };
 
 /** Article bodies are read this many at a time, the width of the owner work the gateway admits at once. */
@@ -329,9 +363,12 @@ const isError = Schema.is(Schema.instanceOf(Error));
  * the failure's tag. The end of the request's own operation (cancelled, deadline, overloaded) is not about the text:
  * it ends the whole list.
  */
-const readOrGap = async (entry: PublishedEntry): Promise<ListedRevision | undefined> => {
+const readOrGap = async (
+  entry: PublishedEntry,
+  caller: Operation | undefined,
+): Promise<ListedRevision | undefined> => {
   try {
-    return await readListed(entry);
+    return await readListed(entry, caller);
   } catch (error) {
     if (isOperationError(error)) {
       throw error;
@@ -354,6 +391,7 @@ const readOrGap = async (entry: PublishedEntry): Promise<ListedRevision | undefi
 /** What each use shows, in the order given; a text that cannot be read is a gap. */
 const readAllListed = async (
   uses: readonly PublishedEntry[],
+  caller?: Operation,
 ): Promise<readonly (ListedRevision | undefined)[]> => {
   const listed: (ListedRevision | undefined)[] = [];
   let next = 0;
@@ -364,7 +402,7 @@ const readAllListed = async (
     }
     const index = next;
     next += 1;
-    listed[index] = await readOrGap(uses[index]);
+    listed[index] = await readOrGap(uses[index], caller);
     await worker();
   };
   await Promise.all(
@@ -378,7 +416,7 @@ export const listArticles = async (language: string, requested: number) => {
   const published = await publishedUses(ARTICLE_USE_PREFIX, { language });
   const page = Math.min(requested, Math.max(1, Math.ceil(published.length / ARTICLE_PAGE_SIZE)));
   const uses = published.slice((page - 1) * ARTICLE_PAGE_SIZE, page * ARTICLE_PAGE_SIZE);
-  const listed = await readAllListed(uses);
+  const listed = await readAllListed(uses, renderOperation());
   const cards = listed.map((entry) => entry?.card).filter((card) => card !== undefined);
   return { cards, page, total: published.length };
 };

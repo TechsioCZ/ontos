@@ -696,30 +696,44 @@ describe("feed route", () => {
   });
 });
 
+const readSitemap = async () => {
+  const { nextRequest } = await import("../support/next-request");
+  const request = nextRequest("https://shop.test/sitemap.xml", {
+    headers: { host: "shop.test", "x-forwarded-proto": "https" },
+  });
+  const { default: sitemap } = await import("@/app/sitemap");
+  try {
+    return await request.run(async () => await sitemap());
+  } finally {
+    await request.close();
+  }
+};
+
 describe("sitemap", () => {
-  it("lists published pages alongside the homepage, categories and products of the live market", async () => {
-    const { nextRequest } = await import("../support/next-request");
-    const request = nextRequest("https://shop.test/sitemap.xml", {
-      headers: { host: "shop.test", "x-forwarded-proto": "https" },
-    });
-    const { default: sitemap } = await import("@/app/sitemap");
-    try {
-      const entries = await request.run(async () => await sitemap());
-      expect(entries.map((entry) => entry.url).toSorted()).toEqual([
-        "https://shop.test/cs",
-        "https://shop.test/cs/kategorie/din-933",
-        "https://shop.test/cs/kategorie/srouby",
-        "https://shop.test/cs/o-nas",
-        "https://shop.test/cs/produkt/podlozka-m8",
-        "https://shop.test/cs/produkt/sroub-din-933-a2",
-      ]);
-      expect(entries.find((entry) => entry.url.endsWith("/podlozka-m8"))?.alternates).toEqual({
-        languages: { cs: "https://shop.test/cs/produkt/podlozka-m8" },
-      });
-      // The tree and the listing cards only: no product is read with its variant records.
-      expect(catalogReads.filter((read) => read.fields === "full")).toEqual([]);
-    } finally {
-      await request.close();
+  it("lists the Czech homepage, published pages, categories and products", async () => {
+    const entries = await readSitemap();
+    expect(entries.map((entry) => entry.url).toSorted()).toEqual([
+      "https://shop.test/cs",
+      "https://shop.test/cs/kategorie/din-933",
+      "https://shop.test/cs/kategorie/srouby",
+      "https://shop.test/cs/o-nas",
+      "https://shop.test/cs/produkt/podlozka-m8",
+      "https://shop.test/cs/produkt/sroub-din-933-a2",
+    ]);
+    expect(entries.every((entry) => entry.alternates === undefined)).toBe(true);
+    // The tree and the listing cards only: no product is read with its variant records.
+    expect(catalogReads.filter((read) => read.fields === "full")).toEqual([]);
+  });
+
+  it("names a ŠroubShop page in each of its live markets", async () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
+    const entries = await readSitemap();
+    const languages = {
+      cs: "https://shop.test/cs/kategorie/srouby",
+      sk: "https://shop.test/sk/kategoria/srouby",
+    };
+    for (const url of Object.values(languages)) {
+      expect(entries.find((entry) => entry.url === url)?.alternates).toEqual({ languages });
     }
   });
 });

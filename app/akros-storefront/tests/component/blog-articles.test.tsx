@@ -38,6 +38,9 @@ let published: (ContentJson & { readonly revisionId: string })[];
 let refusal: Response | null;
 /** Use keys whose text the edge refuses with the owner's 403, the way an article naming a Product does without Assortment. */
 let forbidden: string[];
+/** Holds back every single text, or every read outside Content, until it resolves. */
+let textGate: Promise<null> | null;
+let ownerGate: Promise<null> | null;
 const searchParams = new URLSearchParams();
 
 /** The Storefront API edge's Content routes over `published`; every other Shell request reaches the owner doubles. */
@@ -89,9 +92,15 @@ const contentsRoute = (request: Request): Response | undefined => {
 
 const setup = async () => {
   const markets = ownerDouble(() => Response.json({ associations: [], markets: [] }));
-  const network = await serveHttp(
-    async (request) => contentsRoute(request) ?? (await markets(request)),
-  );
+  const network = await serveHttp(async (request) => {
+    const content = contentsRoute(request);
+    if (content !== undefined) {
+      await (new URL(request.url).pathname.endsWith("/contents") ? null : textGate);
+      return content;
+    }
+    await (new URL(request.url).pathname.startsWith(STOREFRONT_API_PREFIX) ? ownerGate : null);
+    return await markets(request);
+  });
   rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
   rstest.stubEnv("STOREFRONT_BRAND", "akros");
@@ -149,6 +158,8 @@ beforeEach(async () => {
   published = [outdoor, torque, slovak, aboutUs];
   refusal = null;
   forbidden = [];
+  textGate = null;
+  ownerGate = null;
   runtime = await setup();
 });
 afterEach(async () => {
@@ -262,6 +273,52 @@ describe("blog articles from OntOS Content", () => {
     ]);
   });
 
+  it("finishes the texts of a search that was answered without them, from one list", async () => {
+    const { publishedTitles } = await import("@/ontos/articles");
+    const slow = Promise.withResolvers<null>();
+    textGate = slow.promise;
+    const search = nextRequest(`${runtime.network.origin}/api/ontos/search`, {
+      headers: { "x-akros-market-locale": "cs" },
+    });
+    const titles = search.run(async () => await publishedTitles("cs"));
+    await rstest.waitFor(async () => expect(await contentCalls()).toHaveLength(4));
+    await search.close();
+    slow.resolve(null);
+    const expected = [
+      { kind: "article", path: "/blog/venkovni-srouby" },
+      { kind: "article", path: "/blog/utahovaci-momenty" },
+      { kind: "page", path: "/o-nas" },
+    ];
+    expect(await titles).toMatchObject(expected);
+    expect(await runtime.request.run(async () => await publishedTitles("cs"))).toMatchObject(
+      expected,
+    );
+    const calls = await contentCalls();
+    expect(calls.toSorted()).toEqual([
+      "GET /contents",
+      "GET /contents/blog-utahovaci-momenty",
+      "GET /contents/blog-venkovni-srouby",
+      "GET /contents/page-o-nas",
+    ]);
+  });
+
+  it("answers the shipping page before its tariffs are read", async () => {
+    const { default: Page } = await import("@/app/[slug]/page");
+    published = [
+      publishedArticle({ kind: "PAGE", title: "Doprava", useKey: "page-doprava-a-platba" }),
+    ];
+    const slow = Promise.withResolvers<null>();
+    ownerGate = slow.promise;
+    try {
+      expect(
+        await runtime.request.run(async () => await Page(props("doprava-a-platba"))),
+      ).toBeTruthy();
+    } finally {
+      slow.resolve(null);
+      await runtime.network.idle();
+    }
+  });
+
   it("lists no articles when none are published", async () => {
     published = [aboutUs];
     const BlogPage = runtime.listPage.default;
@@ -311,6 +368,8 @@ describe("blog articles from OntOS Content", () => {
       alternates: { canonical: "https://shop.test/cs/blog/venkovni-srouby" },
       title: "Šrouby pro venkovní použití | AKROS",
     });
+    // No other live market: the article is its only read, without a lookup of its languages.
+    expect(await contentCalls()).toEqual(["GET /contents/blog-venkovni-srouby"]);
   });
 
   it("answers 404 for a withdrawn or an unknown article", async () => {

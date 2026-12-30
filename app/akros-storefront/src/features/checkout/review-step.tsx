@@ -15,7 +15,7 @@ import type { CheckoutTerms } from "./checkout-provider";
 import { formatShippingEstimate } from "./checkout-format";
 import { CartItemsTable } from "./cart-items-table";
 import { methodName } from "./method-name";
-import { AddressText, PickupLocations } from "./address-fields";
+import { AddressText, PickupLocations } from "./address-text";
 import {
   checkoutSteps,
   orderDraft,

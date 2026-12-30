@@ -7,14 +7,14 @@ import {
   StorefrontAddressDefaultsSchema,
   StorefrontAddressSchema,
 } from "@app/commerce-storefront-api-contracts/retail-address";
-import { Effect, flow, Option, Schema } from "effect";
+import { flow, Option, Schema } from "effect";
 import type {
   AddressBook,
   AddressBookCommand,
   AddressDefaults,
   SavedAddress,
 } from "./address-book-model";
-import { appendPortalCookies, portalCookie, portalSetCookies, requestPortal } from "./account";
+import { portalCookie, portalOwnerOptions, requestPortal } from "./account";
 import type { PortalRequestOptions } from "./account";
 import { OntosError, portalRoute, storefrontAction, storefrontRead } from "./gateway";
 import type { Shopper } from "./gateway";
@@ -87,20 +87,6 @@ const shopperOf = (origin: string, cookie: string | null): Shopper => ({
 const portalBreakdown = (options: PortalRequestOptions) => {
   const { responseHeaders: _responseHeaders, ...operationOptions } = options;
   return operationOptions;
-};
-
-const portalOwnerOptions = (options: PortalRequestOptions) => {
-  const { responseHeaders, ...operationOptions } = options;
-  if (responseHeaders === undefined) {
-    return operationOptions;
-  }
-  return {
-    ...operationOptions,
-    onResponse: (response: Response) =>
-      Effect.sync(() => {
-        appendPortalCookies(responseHeaders, portalSetCookies(response.headers.getSetCookie()));
-      }),
-  };
 };
 
 const companySubject = async (

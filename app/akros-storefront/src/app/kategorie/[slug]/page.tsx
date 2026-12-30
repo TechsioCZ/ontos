@@ -1,3 +1,4 @@
+import { RefusedSession } from "@/components/refused-session";
 import { CustomerPriceSection } from "@/components/customer-price-section";
 import { Suspense } from "react";
 import type { Metadata } from "next";
@@ -122,13 +123,14 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
         throw result.reason;
       }
       const { currentPage, itemCount, listing } = result.value;
-      const { products } = await withCustomerPrices(listing, renderOperation());
+      const { products, sessionRefused } = await withCustomerPrices(listing, renderOperation());
       return (
         <CategoryFilters
           count={itemCount}
           filters={filters}
           pathname={`/kategorie/${category.slug}`}
         >
+          <RefusedSession refused={sessionRefused} />
           {itemCount > 0 && products.length > 0 ? (
             <section
               aria-label={`Produkty: ${category.name}`}

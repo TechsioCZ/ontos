@@ -177,45 +177,51 @@ const refsOf = (products: readonly CatalogProduct[]): CatalogRefs[] => {
   return [...refs.values()];
 };
 
-/** Each variant on its own: an unknown or refused one never masks a sibling price. */
+/** Each variant on its own: an unknown or refused one never masks a sibling price. False when it is undecided. */
 const collectGroupPrice = (
   price: PricedVariant,
   expectedCurrency: string,
   found: Map<string, CustomerGroupPriceClaim>,
   fail: (reason: string) => void,
-): void => {
+): boolean => {
   if (price.outcome !== "PRICE_FOUND") {
     // Business absence is not a broken assignment or conflicting owner state.
     if (price.outcome !== "NO_APPLICABLE_PRICE") {
       fail(`${price.outcome} for ${price.variantId}`);
+      return false;
     }
-    return;
+    return true;
   }
   const { currencyCode, netAmount, priceGroupId, variantId } = price;
   // Only the customer's own Price Group is a personal price; the no-group Price is the shared one.
   if (priceGroupId === undefined || currencyCode !== expectedCurrency) {
-    return;
+    return true;
   }
   const netMinor = exactHundredthsOf(netAmount);
   if (netMinor === undefined) {
     // The shop sells in whole haléře: a group price with more decimals is never rounded, nor replaced by the shared one.
     fail(`PRICE_PRECISION for ${variantId}`);
-    return;
+    return false;
   }
   if (netMinor > 0) {
     found.set(variantId, { catalogVariantId: variantId, netMinor, priceGroupId });
   }
+  return true;
 };
 
 /**
  * The customer's group price of each unit, by Catalog Variant id: only Prices Pricing found in the customer's own Price
- * Group. A unit priced from the no-group Price, a guest and a session the portal does not admit get none (the shared
- * price stays). `charged` (cart quote and order): a read that fails or that Pricing could not decide fails the call,
- * so a customer is never charged a guest price in place of their own; otherwise the shared price is shown.
+ * Group. A guest and a session the portal does not admit get none and see the shared prices. When a read fails or
+ * Pricing cannot decide, a charge (cart quote and order) fails as a whole; a page shows that unit without an amount.
+ * A signed-in customer is never shown or charged the shared price in place of their own.
  */
 interface CustomerPrices {
   bps: number;
+  /** The variants Pricing decided (a price or none applicable); absent for a guest, whose price is the shared one. */
+  decided?: ReadonlySet<string>;
   groups: ReadonlyMap<string, CustomerGroupPriceClaim>;
+  /** The portal no longer admits the session this request carries. */
+  sessionRefused?: true;
 }
 const readGroupPrices = async (
   refs: readonly CatalogRefs[],
@@ -225,18 +231,22 @@ const readGroupPrices = async (
   account: CustomerPriceAccountPort,
 ): Promise<CustomerPrices> => {
   const found = new Map<string, CustomerGroupPriceClaim>();
+  const decided = new Set<string>();
   let bps = 0;
   // The visitor's own request (its headers make the render dynamic: a personal price is never prerendered).
   const portal = await account.requestPortal();
   if (portalCookie(portal.cookie) === "") {
     return { bps, groups: found };
   }
+  if (refs.length === 0) {
+    return { bps, decided, groups: found };
+  }
   const fail = (reason: string) => {
     if (charged) {
       throw new Error(`Customer group prices unavailable: ${reason}`);
     }
     storefrontRuntime.runSync(
-      Console.error(`[ontos] customer group prices: ${reason}; shown at the shared price`),
+      Console.error(`[ontos] customer group prices: ${reason}; shown without an amount`),
     );
   };
   try {
@@ -280,11 +290,14 @@ const readGroupPrices = async (
         fail("Dealer discount changed between pages");
         bps = 0;
         found.clear();
+        decided.clear();
         return false;
       }
       bps = rate;
       for (const price of answer.value.prices) {
-        collectGroupPrice(price, scope.currencyCode, found, fail);
+        if (collectGroupPrice(price, scope.currencyCode, found, fail)) {
+          decided.add(price.variantId);
+        }
       }
       return true;
     };
@@ -293,34 +306,39 @@ const readGroupPrices = async (
       operation.check();
       const indexes = Array.from({ length: OWNER_WORK_LIMIT }, (_, page) => from + page * PAGE);
       const round = indexes.filter((index) => index < refs.length);
-      const responses = await Promise.all(round.map(askPage));
-      for (const [page, response] of responses.entries()) {
+      // Every page settles, so a read that fails outright leaves the pages before it standing too.
+      const settled = await Promise.allSettled(round.map(askPage));
+      for (const [page, result] of settled.entries()) {
+        if (result.status === "rejected") {
+          throw result.reason;
+        }
+        const response = result.value;
         // The portal no longer admits the session: the visitor is a guest. In page order, so it never hides the failed
         // read of an earlier page, which must refuse a charge.
         if (response.status === 401 || response.status === 403) {
-          return { bps: 0, groups: new Map() };
+          return { bps: 0, groups: new Map(), sessionRefused: true };
         }
         // Do not request later pages after a malformed page or failed read.
         // oxlint-disable-next-line no-await-in-loop -- The bodies are buffered; pages are laid over in their order.
         if (!(await collectPage(response, from === 0 && page === 0))) {
-          return { bps, groups: found };
+          return { bps, decided, groups: found };
         }
       }
       const next = from + OWNER_WORK_LIMIT * PAGE;
-      return next < refs.length ? await readRound(next) : { bps, groups: found };
+      return next < refs.length ? await readRound(next) : { bps, decided, groups: found };
     };
     return await readRound(0);
   } catch (error) {
     operation.check();
-    if (isOperationError(error) || charged) {
+    if (charged) {
       throw error;
     }
     storefrontRuntime.runSync(
       Console.error(
-        `[ontos] customer group prices failed (${String(error)}); shown at the shared price`,
+        `[ontos] customer group prices failed (${String(error)}); shown without an amount`,
       ),
     );
-    return { bps: 0, groups: new Map() };
+    return { bps, decided, groups: found };
   }
 };
 
@@ -510,25 +528,27 @@ const personalized = (product: CatalogProduct, prices: CustomerPrices): CatalogP
   return priced;
 };
 
+/** A Symmy-linked group without its variant records: nobody could ask for its prices yet. */
+const lacksVariants = (product: CatalogProduct) =>
+  product.catalogProductId !== undefined &&
+  product.variantSummary.count > 0 &&
+  product.detail.variants.length === 0;
+
 type LoadCatalog = () => Promise<{ readonly readProducts: typeof catalogRead }>;
 
 /**
  * Listing cards carry no variant records, so a Symmy-linked group's variants (and their Catalog variants) are read
  * in full for a signed-in visitor before Pricing is asked: the shared answer (`shared`: no customer prices, never
- * personalised itself). A guest reads nothing more; a failed read leaves the cards at the shared price.
+ * personalised itself). A guest reads nothing more; a failed read leaves the cards without an amount.
  */
 const withVariantRecords = async (
   catalog: LoadCatalog,
   products: readonly CatalogProduct[],
   operation: Operation,
+  charged: boolean,
   account: CustomerPriceAccountPort,
 ): Promise<readonly CatalogProduct[]> => {
-  const groups = products.filter(
-    (product) =>
-      product.catalogProductId !== undefined &&
-      product.variantSummary.count > 0 &&
-      product.detail.variants.length === 0,
-  );
+  const groups = products.filter(lacksVariants);
   if (groups.length === 0) {
     return products;
   }
@@ -562,12 +582,12 @@ const withVariantRecords = async (
     await readPart(0);
   } catch (error) {
     operation.check();
-    if (isOperationError(error)) {
+    if (charged && isOperationError(error)) {
       throw error;
     }
     storefrontRuntime.runSync(
       Console.error(
-        `[ontos] customer group prices: variants unread (${String(error)}); unread groups shown at the shared price`,
+        `[ontos] customer group prices: variants unread (${String(error)}); unread groups shown without an amount`,
       ),
     );
   }
@@ -586,9 +606,67 @@ const withVariantRecords = async (
   });
 };
 
+/** No amount: the shared one is not the customer's, and theirs is not known. */
+const NO_PRICE = { priceMinor: 0, priceUnavailableReason: "missing-price" } as const;
+
+/** A unit without a price for any reason of its own keeps that reason. */
+const withoutAmount = <Unit extends CatalogProductVariant>(variant: Unit) =>
+  (variant.priceUnavailableReason ?? "") === ""
+    ? {
+        ...Struct.omit(variant, ["customerPrice", "originalPriceMinor"]),
+        ...NO_PRICE,
+        priceTiers: [],
+      }
+    : variant;
+
+/**
+ * The product with no amount on the units whose own price is undecided. A group with one such variant has no known
+ * lowest price either; its other variants keep theirs.
+ */
+const withheld = (product: CatalogProduct, decided: ReadonlySet<string>): CatalogProduct => {
+  const undecided = refsOf([product]).some((ref) => !decided.has(ref.catalogVariantId));
+  if (!undecided && !lacksVariants(product)) {
+    return product;
+  }
+  const variants = product.detail.variants.map((variant) =>
+    variant.catalogVariantId === undefined || decided.has(variant.catalogVariantId)
+      ? variant
+      : withoutAmount(variant),
+  );
+  const offerWithheld = (offer: CatalogSearchVariantOffer): CatalogSearchVariantOffer => {
+    const variant = variants.find(({ id }) => id === offer.id);
+    return variant !== undefined && (variant.priceUnavailableReason ?? "") === ""
+      ? offer
+      : { ...Struct.omit(offer, ["originalPriceMinor", "priceExcludingVatMinor"]), ...NO_PRICE };
+  };
+  const { searchMatch: match, ...rest } = Struct.omit(product, [
+    "customerPrice",
+    "originalPriceMinor",
+  ]);
+  const card: CatalogProduct = {
+    ...rest,
+    ...NO_PRICE,
+    detail: { ...product.detail, priceTiers: [], variants },
+    variantSummary: {
+      ...Struct.omit(product.variantSummary, ["minNetPriceMinor"]),
+      minGrossPriceMinor: null,
+    },
+  };
+  if (match?.kind === "single") {
+    card.searchMatch = { ...match, variant: offerWithheld(match.variant) };
+  } else if (match !== undefined) {
+    card.searchMatch =
+      match.kind !== "multiple" && match.onlyVariant !== undefined
+        ? { ...match, onlyVariant: offerWithheld(match.onlyVariant) }
+        : match;
+  }
+  return card;
+};
+
 /**
  * The page with the signed-in customer's own group prices on its Symmy-linked units (a new page; the shared answer is
- * never changed). Only a page in the currency of the company's ERP prices is repriced.
+ * never changed). Only a page in the currency of the company's ERP prices is repriced. `charged`: a price that stays
+ * undecided fails the call; otherwise its unit is shown without an amount.
  */
 export const createCustomerPriceReader =
   (account: CustomerPriceAccountPort, catalog: LoadCatalog) =>
@@ -607,29 +685,39 @@ export const createCustomerPriceReader =
     ) {
       return page;
     }
-    const products = await withVariantRecords(catalog, page.products, operation, account);
+    const products = await withVariantRecords(catalog, page.products, operation, charged, account);
     const refs = refsOf(products);
-    if (refs.length === 0) {
+    if (refs.length === 0 && (charged || !products.some(lacksVariants))) {
       return page;
     }
     const prices = await readGroupPrices(refs, scope, operation, charged, account);
-    if (prices.groups.size === 0 && prices.bps === 0) {
+    const { decided } = prices;
+    if (prices.sessionRefused === true) {
+      return { ...page, sessionRefused: true };
+    }
+    if (decided === undefined) {
       return page;
     }
+    if (charged && refs.some(({ catalogVariantId }) => !decided.has(catalogVariantId))) {
+      throw new Error("Customer group prices unavailable: a price was not answered");
+    }
     // A card without a price of its own stays the shared card, without the variants read for it.
-    return {
-      ...page,
-      products: products.map((product, index) => {
-        const priced = personalized(product, prices);
-        return priced === product ? (page.products[index] ?? product) : priced;
-      }),
-    };
+    let changed = false;
+    const shown = products.map((product, index) => {
+      const own = personalized(product, prices);
+      const priced = charged ? own : withheld(own, decided);
+      if (priced === product) {
+        return page.products[index] ?? product;
+      }
+      changed = true;
+      return priced;
+    });
+    return changed ? { ...page, products: shown } : page;
   };
 
-export const withCustomerPrices = createCustomerPriceReader(
-  { portalRequest, requestPortal },
-  async () => await import("./catalog-server"),
-);
+const account = { portalRequest, requestPortal };
+const loadCatalog = async () => await import("./catalog-server");
+export const withCustomerPrices = createCustomerPriceReader(account, loadCatalog);
 
 /** The group price claim of one cart line, from a page read with `withCustomerPrices` (charged). */
 const customerPriceOf = (

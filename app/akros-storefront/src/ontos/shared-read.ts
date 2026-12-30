@@ -10,6 +10,8 @@ interface Control {
   generation: number | undefined;
   hitAt: number;
   renew: (generation: number) => Promise<void>;
+  /** False for one-off answers (a typed search): only the next visit reads them again. */
+  renewable: boolean;
 }
 interface Answer<A> {
   at: number;
@@ -26,6 +28,8 @@ interface Entry<A> extends Answer<A> {
 const INDEX = Symbol.for("ontos.akros-storefront.shared-index");
 interface Index {
   controls: Set<Control>;
+  /** Ends the pause after a renewal pass; held only while the pause lasts. */
+  pause?: ReturnType<typeof setTimeout>;
   renewing: number | null;
   renewNext: number | null;
 }
@@ -44,6 +48,10 @@ export const clearSharedReads = () => {
     control.evict();
   }
   controls.clear();
+  clearTimeout(index.pause);
+  delete index.pause;
+  index.renewing = null;
+  index.renewNext = null;
 };
 
 const detached = async <A>(load: (operation: Operation) => Promise<A>): Promise<A> => {
@@ -83,10 +91,13 @@ export const joined = async <A>(value: Promise<A>, caller: Operation | undefined
 
 const RENEW_LIMIT = 24;
 const RENEW_CONCURRENCY = 4;
+/** Every order and import row advances the revision: passes start at least this far apart, the first one at once. */
+export const RENEW_EVERY_MS = 10_000;
 
 /**
  * Renew at most 24 recently visited entries, newest first and four at a time. Announcements during a pass fold into
  * one more pass for the newest generation, so stock-write bursts do not start a pass for every intermediate revision.
+ * So do announcements within RENEW_EVERY_MS of its start; a visit in that time reads its own entry itself.
  */
 export const renewSharedReads = (generation: number) => {
   if (index.renewing !== null) {
@@ -100,6 +111,7 @@ export const renewSharedReads = (generation: number) => {
   const due = [...controls]
     .filter(
       (control) =>
+        control.renewable &&
         control.generation !== undefined &&
         control.generation < generation &&
         now - control.hitAt < MAX_STALE_MS,
@@ -113,15 +125,23 @@ export const renewSharedReads = (generation: number) => {
       await worker();
     }
   };
+  const rest = () => {
+    delete index.pause;
+    index.renewing = null;
+    const next = index.renewNext;
+    index.renewNext = null;
+    if (next !== null && next > generation) {
+      renewSharedReads(next);
+    }
+  };
   const run = async () => {
     try {
       await Promise.all(Array.from({ length: RENEW_CONCURRENCY }, worker));
     } finally {
-      index.renewing = null;
-      const next = index.renewNext;
-      index.renewNext = null;
-      if (next !== null && next > generation) {
-        renewSharedReads(next);
+      // A test may have cleared the index meanwhile: then this pass no longer owns the queue.
+      if (index.renewing === generation) {
+        index.pause = setTimeout(rest, Math.max(0, RENEW_EVERY_MS - (Date.now() - now)));
+        index.pause.unref?.();
       }
     }
   };
@@ -166,6 +186,8 @@ const within = async <A>(entry: Entry<A>, waitMs: number | undefined): Promise<A
 interface ReadOptions {
   caller?: Operation;
   generation?: number;
+  /** Read again in the background at a new generation (default); see `Control.renewable`. */
+  renewable?: boolean;
   stale?: boolean;
   waitMs?: number;
 }
@@ -222,6 +244,7 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
     stale: boolean,
     generation: number | undefined,
     waitMs: number | undefined,
+    renewable: boolean,
     renewal = false,
   ): Promise<A> => {
     const found = entries.get(key);
@@ -267,11 +290,12 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
           return;
         }
         try {
-          await read(key, ttlMs, load, stale, next, undefined, true);
+          await read(key, ttlMs, load, stale, next, undefined, renewable, true);
         } catch {
           // Failed generations are evicted; the other renewal workers must continue.
         }
       },
+      renewable,
     };
     const entry: Entry<A> = {
       at: Date.now(),
@@ -300,13 +324,13 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
     key: string,
     ttlMs: number,
     load: (operation: Operation) => Promise<A>,
-    { caller, generation, stale = false, waitMs }: ReadOptions = {},
+    { caller, generation, renewable = true, stale = false, waitMs }: ReadOptions = {},
   ): Promise<A> => {
     const channel = await requestChannel();
     const scoped = async (operation: Operation) =>
       await inChannel(channel, async () => await load(operation));
     return await joined(
-      read(`${channel}:${key}`, ttlMs, scoped, stale, generation, waitMs),
+      read(`${channel}:${key}`, ttlMs, scoped, stale, generation, waitMs, renewable),
       caller,
     );
   };

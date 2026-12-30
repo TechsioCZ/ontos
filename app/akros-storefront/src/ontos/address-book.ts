@@ -1,14 +1,8 @@
 import "server-only";
-import { Effect, Option, Schema } from "effect";
+import { Option, Schema } from "effect";
 import { StorefrontMeReadResponseSchema } from "@app/commerce-storefront-api-contracts/me";
 import { StorefrontPortalAddressBookSchema } from "@app/commerce-storefront-api-contracts/portal-account";
-import {
-  appendPortalCookies,
-  portalCookie,
-  portalRequest,
-  portalSetCookies,
-  requestPortal,
-} from "./account";
+import { portalCookie, portalOwnerOptions, portalRequest, requestPortal } from "./account";
 import type { PortalRequestOptions } from "./account";
 import { addressBookFromUnknown } from "./address-book-model";
 import type { AddressBook, AddressBookCommand } from "./address-book-model";
@@ -171,20 +165,6 @@ const retailProfileIdOf = async (
     throw new OntosError("Customer retail profile was not found", 409);
   }
   return active.profileId;
-};
-
-const portalOwnerOptions = (options: PortalRequestOptions) => {
-  const { responseHeaders, ...operationOptions } = options;
-  if (responseHeaders === undefined) {
-    return operationOptions;
-  }
-  return {
-    ...operationOptions,
-    onResponse: (response: Response) =>
-      Effect.sync(() => {
-        appendPortalCookies(responseHeaders, portalSetCookies(response.headers.getSetCookie()));
-      }),
-  };
 };
 
 /** Adds, edits or removes one saved address through the signed-in customer's Retail address book. */

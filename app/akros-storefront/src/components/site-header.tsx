@@ -3,22 +3,18 @@
 import StoreLink from "@/components/store-link";
 import Image from "next/image";
 import { useSearchParams } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
+import type { ComponentType } from "react";
+import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
-import { Drawer } from "@techsio/ui-kit/molecules/drawer";
-import { CatalogHelpNavigation, CatalogNavigation } from "@/components/catalog-sidebar";
 import { HeaderAccount } from "@/components/header-account";
 import { HeaderSearch } from "@/components/header-search";
+import type { MobileMenuProps } from "@/components/mobile-menu";
 
 import { useBrand } from "@/brand/brand-context";
 import { MiniCart } from "@/features/cart/mini-cart";
 import type { Dictionary } from "@/i18n";
-import { useCatalog } from "@/ontos/catalog-provider";
-import { useDictionary, useStorePathname } from "@/ontos/market-context";
-import { MarketSwitcher } from "@/ontos/market-switcher";
-
-const isElement = (value: EventTarget): value is Element =>
-  Object.prototype.isPrototypeOf.call(Element.prototype, value);
+import { useDictionary, useMarketSwitcher, useStorePathname } from "@/ontos/market-context";
 
 // Informational pages only: home stays on the logo, catalogue entries live in the catalogue navigation.
 const utilityLinks = (cs: Dictionary) => [
@@ -30,130 +26,60 @@ const utilityLinks = (cs: Dictionary) => [
   { href: "/kontakty", label: cs.header.contacts },
 ];
 
-const MobileNavigation = ({ pathname }: { pathname: string }) => {
-  const { getSidebarCategories } = useCatalog();
+/** Null when the download fails; the next opening asks for it again. */
+const loadMobileMenu = async () => {
+  const file = await import("./mobile-menu").catch(() => null);
+  return file?.MobileMenu ?? null;
+};
+
+/** The button is part of the page; the menu itself loads when the visitor first opens it. */
+export const MobileNavigation = ({
+  loadMenu = loadMobileMenu,
+  pathname,
+}: {
+  loadMenu?: () => Promise<ComponentType<MobileMenuProps> | null>;
+  pathname: string;
+}) => {
   const cs = useDictionary();
+  const contentId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [menu, setMenu] = useState<{ Content: ComponentType<MobileMenuProps> } | null>(null);
   const [open, setOpen] = useState(false);
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const activeSlug = pathname.startsWith("/kategorie/") ? pathname.split("/")[2] : undefined;
-  const categories = getSidebarCategories(activeSlug);
-
-  useEffect(() => {
-    const desktop = "matchMedia" in window ? window.matchMedia("(min-width: 1024px)") : undefined;
-    const closeOnDesktop = () => {
-      if (desktop?.matches === true) {
-        setOpen(false);
-      }
-    };
-    desktop?.addEventListener("change", closeOnDesktop);
-    return () => desktop?.removeEventListener("change", closeOnDesktop);
-  }, []);
-
+  const openMenu = async () => {
+    const Content = menu?.Content ?? (await loadMenu());
+    if (Content) {
+      setMenu({ Content });
+      setOpen(true);
+    }
+  };
   return (
     <div className="sf-header__mobile-menu">
-      <Drawer
-        closeOnEscape
-        closeOnInteractOutside
-        initialFocusEl={() => closeRef.current}
-        modal
-        onOpenChange={({ open: nextOpen }) => setOpen(nextOpen)}
-        open={open}
-        placement="start"
-        preventScroll
+      <Button
+        appearance="ghost"
+        aria-controls={open ? contentId : undefined}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-label={cs.header.openNavigation}
+        icon="icon-[mdi--menu]"
+        iconSize="lg"
+        onClick={() => {
+          void openMenu();
+        }}
+        ref={trigger}
+        severity="secondary"
         size="sm"
-        trapFocus
-      >
-        <Drawer.Trigger
-          appearance="ghost"
-          aria-label={cs.header.openNavigation}
-          icon="icon-[mdi--menu]"
-          iconSize="lg"
-          severity="secondary"
-          size="sm"
+        type="button"
+      />
+      {menu && (
+        <menu.Content
+          contentId={contentId}
+          links={utilityLinks(cs)}
+          onOpenChange={setOpen}
+          open={open}
+          pathname={pathname}
+          trigger={trigger}
         />
-        <Drawer.Portal>
-          <Drawer.Backdrop />
-          <Drawer.Positioner>
-            <Drawer.Content data-sf-mobile-menu="" draggable={false}>
-              <Drawer.Header className="flex-row items-center justify-between">
-                <Drawer.Title>{cs.header.menu}</Drawer.Title>
-                <Drawer.CloseTrigger
-                  aria-label={cs.header.closeNavigation}
-                  ref={closeRef}
-                  size="lg"
-                />
-              </Drawer.Header>
-              <Drawer.Body
-                data-sf-mobile-menu-body=""
-                onClick={(event) => {
-                  if (isElement(event.target) && event.target.closest("a[href]")) {
-                    setOpen(false);
-                  }
-                }}
-              >
-                <section>
-                  <h3 className="sf-mobile-menu__section-title">{cs.catalog.title}</h3>
-                  <CatalogNavigation
-                    activeSlug={activeSlug}
-                    categories={categories}
-                    expandRoots={false}
-                    navigationId="catalog-mobile"
-                  />
-                  <CatalogHelpNavigation />
-                </section>
-                <section>
-                  <h3 className="sf-mobile-menu__section-title">{cs.header.personalNavigation}</h3>
-                  <nav aria-label={cs.header.personalNavigation} className="sf-mobile-menu__links">
-                    <HeaderAccount block />
-                    <LinkButton
-                      appearance="ghost"
-                      as={StoreLink}
-                      block
-                      className="justify-start"
-                      href="/muj-ucet"
-                      severity="secondary"
-                      size="sm"
-                    >
-                      {cs.header.account}
-                    </LinkButton>
-                    <LinkButton
-                      appearance="ghost"
-                      as={StoreLink}
-                      block
-                      className="justify-start"
-                      href="/oblibene"
-                      severity="secondary"
-                      size="sm"
-                    >
-                      {cs.header.favorites}
-                    </LinkButton>
-                  </nav>
-                </section>
-                <section>
-                  <h3 className="sf-mobile-menu__section-title">{cs.header.information}</h3>
-                  <nav aria-label={cs.header.mobileNavigation} className="sf-mobile-menu__links">
-                    {utilityLinks(cs).map((item) => (
-                      <LinkButton
-                        appearance="ghost"
-                        aria-current={pathname === item.href ? "page" : undefined}
-                        as={StoreLink}
-                        block
-                        className="justify-start"
-                        href={item.href}
-                        key={item.href}
-                        severity="secondary"
-                        size="sm"
-                      >
-                        {item.label}
-                      </LinkButton>
-                    ))}
-                  </nav>
-                </section>
-              </Drawer.Body>
-            </Drawer.Content>
-          </Drawer.Positioner>
-        </Drawer.Portal>
-      </Drawer>
+      )}
     </div>
   );
 };
@@ -166,6 +92,7 @@ export const SiteHeader = () => {
   const searchQuery = pathname === "/vyhledavani" ? (q ?? "").trim() : "";
   const cs = useDictionary();
   const brand = useBrand();
+  const switcher = useMarketSwitcher();
 
   return (
     <header className="sf-header">
@@ -187,7 +114,7 @@ export const SiteHeader = () => {
               </LinkButton>
             ))}
           </nav>
-          <MarketSwitcher />
+          {switcher}
           <HeaderAccount />
         </div>
       </div>

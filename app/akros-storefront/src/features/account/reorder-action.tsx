@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import NextLink from "next/link";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
-import { toaster } from "@techsio/ui-kit/molecules/toast";
+import { dismissMessage, removeMessage, showMessage } from "@/components/messages";
 import { useCart } from "@/features/cart/cart-provider";
 import type { Dictionary } from "@/i18n";
 import { useBackorders, useDictionary, useStoreHref } from "@/ontos/market-context";
@@ -30,7 +30,7 @@ const showResult = (
     occurrences.set(notice, occurrence + 1);
     return { id: JSON.stringify([notice, occurrence]), notice };
   });
-  toaster.create({
+  showMessage({
     description: (
       <div className="grid gap-(--dimension-12)" data-sf-cart-notification>
         <p>{cs.account.reorder.added(result.addedLines)}</p>
@@ -47,7 +47,7 @@ const showResult = (
             appearance="outline"
             as={NextLink}
             href={cartHref}
-            onClick={() => toaster.dismiss(notificationId)}
+            onClick={() => dismissMessage(notificationId)}
             prefetch={false}
             severity="primary"
             size="sm"
@@ -129,10 +129,10 @@ export const ReorderAction = ({
     }
     busy.current = true;
     setPending(true);
-    toaster.remove(notificationId);
+    removeMessage(notificationId);
     await reorder()
       .catch(() => {
-        toaster.create({
+        showMessage({
           description: cs.account.reorder.retry,
           duration: Infinity,
           id: notificationId,

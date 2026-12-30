@@ -1,19 +1,18 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "@rstest/core";
 import { FormInput, FormTextarea } from "@/components/form-controls";
-import { MarketProvider } from "@/ontos/market-context";
+import { SroubshopMarket } from "../support/sroubshop-market";
 
 afterEach(cleanup);
 describe.each(["cs", "sk", "en"] as const)("required fields in %s", (locale) => {
   it("marks only mandatory fields as required", () => {
     render(
-      <MarketProvider
+      <SroubshopMarket
         market={{
           configured: true,
           countries: [],
           currency: "EUR",
           formatLocale: locale,
-          live: [],
           locale,
           marketCode: `TEST-${locale}`,
         }}
@@ -21,7 +20,7 @@ describe.each(["cs", "sk", "en"] as const)("required fields in %s", (locale) => 
         <FormInput id="name" label="Name" required />
         <FormTextarea id="message" label="Message" required />
         <FormInput id="optional" label="Optional" />
-      </MarketProvider>,
+      </SroubshopMarket>,
     );
     const required = locale === "en" ? "(required)" : "(povinné)";
     for (const name of ["Name", "Message"]) {

@@ -8,9 +8,9 @@ import {
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import { Array as EffectArray, Schema } from "effect";
 import "server-only";
-import { storefrontRead } from "./gateway";
-import { portalCookie, requestPortal } from "./account";
-import type { CustomerAccount } from "./account";
+import { OntosError, portalRoute } from "./gateway";
+import { portalCookie, portalOwnerOptions, requestPortal, requireCustomerAccount } from "./account";
+import type { CustomerAccount, PortalRequestOptions } from "./account";
 import { orderStatuses } from "./order-model";
 import type { CustomerOrder } from "./order-model";
 
@@ -141,13 +141,14 @@ const isCustomerOrders = Schema.is(
     totalOrders: Schema.Int,
   }),
 );
+const MALFORMED_ORDERS = "OntOS customer order response is malformed";
 export const customerOrderPage = (
-  account: CustomerAccount,
+  account: Pick<CustomerAccount, "id">,
   body: { orders: CustomerOrder[]; totalOrders: number },
 ) => {
   const orders = body.orders.map((order) => {
     if (order.customerAccountId !== account.id) {
-      throw new Error("OntOS customer order response is malformed");
+      throw new Error(MALFORMED_ORDERS);
     }
     const { erpState } = order;
     if (erpState?.documents === undefined) {
@@ -163,47 +164,79 @@ export const customerOrderPage = (
   return { orders, total: body.totalOrders };
 };
 
-const readOrderBody = async (
-  orderId: string | undefined,
-  offset: number,
-  options: OperationOptions,
+/**
+ * The orders of the customer the presented portal session proves, or null when it proves none. The edge itself asks the
+ * portal realm for the account and reads only its orders, so this one read is also the admission: the storefront never
+ * names the customer and needs no account read of its own.
+ */
+export const readSessionOrders = async (
+  orderId?: string,
+  offset = 0,
+  options: PortalRequestOptions = {},
+  portal: Awaited<ReturnType<typeof requestPortal>> | null = null,
 ) => {
+  const { cookie: presented, origin } = portal ?? (await requestPortal());
+  const cookie = portalCookie(presented);
+  if (cookie === "") {
+    return null;
+  }
   const query = new URLSearchParams({ offset: String(offset) });
   if (orderId !== undefined && orderId.length > 0) {
     query.set("orderId", orderId);
   }
-  const { cookie, origin } = await requestPortal();
-  const body = await storefrontRead(
-    `/currency-aware/merchandise/customer-orders?${query.toString()}`,
-    undefined,
+  const response = await portalRoute(
     {
-      ...options,
-      shopper: { cookie: portalCookie(cookie), origin },
+      body: null,
+      cookie,
+      idempotencyKey: null,
+      method: "GET",
+      origin,
+      path: `/currency-aware/merchandise/customer-orders?${query.toString()}`,
     },
+    portalOwnerOptions(options),
   );
-  if (!isCustomerOrders(body)) {
-    throw new Error("OntOS customer order response is malformed");
+  // The gateway raises a refusal of the storefront itself; a 401 left here refuses the shopper's session.
+  if (response.status === 401) {
+    return null;
   }
-  return body;
+  if (!response.ok) {
+    throw new OntosError("Customer orders owner refused the request", response.status);
+  }
+  const body: unknown = await response.json();
+  if (!isCustomerOrders(body)) {
+    throw new Error(MALFORMED_ORDERS);
+  }
+  return customerOrderPage({ id: body.orders.at(0)?.customerAccountId ?? "" }, body);
 };
 
-/**
- * The orders of the customer the presented portal session proves: the edge asks the portal realm for the account and
- * reads only its orders (`GET /storefront/v1/currency-aware/merchandise/customer-orders`); the storefront never names the customer.
- */
+/** A page's orders. Only a refused session asks the portal why, to offer the sign-in or the unfinished registration. */
+export const requireCustomerOrders = async (orderId?: string, offset?: number) => {
+  const page = await readSessionOrders(orderId, offset);
+  if (page !== null) {
+    return page;
+  }
+  await requireCustomerAccount();
+  throw new OntosError("Customer session changed while its orders were read", 503);
+};
+
+/** The session's orders for a caller that needs the account as well: both must name the same customer. */
 export const readCustomerOrders = async (
   account: CustomerAccount | Promise<CustomerAccount>,
   orderId?: string,
   offset = 0,
   options: OperationOptions = {},
 ): Promise<{ orders: CustomerOrder[]; total: number }> => {
-  const pending = Promise.allSettled([readOrderBody(orderId, offset, options)]);
+  const pending = Promise.allSettled([readSessionOrders(orderId, offset, options)]);
   const admitted = await account;
   const [result] = await pending;
   if (result.status === "rejected") {
     throw result.reason;
   }
-  return customerOrderPage(admitted, result.value);
+  const page = result.value;
+  if (page === null || page.orders.some((order) => order.customerAccountId !== admitted.id)) {
+    throw new Error(MALFORMED_ORDERS);
+  }
+  return page;
 };
 
 const invoicesOf = (order: CustomerOrder) => {
@@ -223,19 +256,19 @@ const invoicesOf = (order: CustomerOrder) => {
 
 /** Issue dates can cross order pages, so paginate only after merging the session's orders. */
 export const readCustomerInvoices = async (
-  account: CustomerAccount,
   requestedPage: number,
-  readOrders: (
-    customer: CustomerAccount,
-    id?: string,
-    offset?: number,
-  ) => ReturnType<typeof readCustomerOrders> = readCustomerOrders,
+  readOrders: typeof requireCustomerOrders = requireCustomerOrders,
 ) => {
   // A new order can shift the offsets between reads. Keep one snapshot per order.
   const byOrder = new Map<string, ReturnType<typeof invoicesOf>>();
+  let customer: string | undefined;
   const collect = async (offset: number): Promise<void> => {
-    const { orders, total } = await readOrders(account, undefined, offset);
+    const { orders, total } = await readOrders(undefined, offset);
     for (const order of orders) {
+      customer ??= order.customerAccountId;
+      if (order.customerAccountId !== customer) {
+        throw new Error(MALFORMED_ORDERS);
+      }
       byOrder.set(order.id, invoicesOf(order));
     }
     const next = offset + orders.length;

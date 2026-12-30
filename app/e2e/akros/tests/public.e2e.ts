@@ -31,17 +31,23 @@ test('published Czech information pages load with a heading', next, async ({ sho
   }
 });
 
-test('only Czech is offered and unknown pages are not found', next, async ({ shop, browser, me }) => {
-  await shop.openHome();
-  expect(await browser.locator('[data-sf-market-switcher]').count()).toBe(0);
-  for (const path of ['/en', '/sk', `/cs/nezname-${me.token}`]) {
-    const status = await browser.evaluate(
-      async (url: string) => (await fetch(url, { redirect: 'manual' })).status,
-      path,
-    );
-    expect(status, path).toBe(404);
-  }
-});
+test(
+  'only Czech is offered, old addresses move to it and unknown pages are not found',
+  next,
+  async ({ shop, browser, me }) => {
+    await shop.openHome();
+    expect(await browser.locator('[data-sf-market-switcher]').count()).toBe(0);
+    const unknown = await browser.evaluate(async (url: string) => (await fetch(url)).status, `/cs/nezname-${me.token}`);
+    expect(unknown).toBe(404);
+    for (const [path, czech] of [
+      ['/sk', '/cs'],
+      ['/en/cart/summary', '/cs/kosik/shrnuti'],
+    ] as const) {
+      const moved = await browser.evaluate(async (url: string) => new URL((await fetch(url)).url).pathname, path);
+      expect(moved, path).toBe(czech);
+    }
+  },
+);
 
 test('the sitemap includes products and all published information pages', next, async ({ shop, browser }) => {
   await shop.openHome();

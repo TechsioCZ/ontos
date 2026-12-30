@@ -16,15 +16,15 @@ import {
   requestOrigin,
 } from "@/ontos/http";
 import { assertCart } from "@/ontos/quote";
-import { readCartProducts, readChargedCartProducts, readProducts } from "@/ontos/catalog-server";
+import { readCartProducts, readChargedCartProducts } from "@/ontos/catalog-server";
 import { createCatalog } from "@/ontos/catalog-model";
 import { storefrontAction } from "@/ontos/gateway";
 import { portalCookie, readAccount } from "@/ontos/account";
 import { readCustomerOrders } from "@/ontos/customer-orders";
 import { ShippingFromMinorSchema } from "@/ontos/cart-quote";
-import { isShippingPrice, readCheckoutOptions } from "@/ontos/checkout-options";
+import { isShippingPrice, readCheckoutOffer } from "@/ontos/checkout-options";
 import { isOrderFreight } from "@/ontos/checkout-response";
-import { getActiveMarket, marketReadsFor } from "@/ontos/active-market";
+import { getSellingMarket, marketReadsFor } from "@/ontos/active-market";
 import { isOrderMinimum, ownerIssueText } from "@/ontos/owner-issues";
 import type { OwnerIssue } from "@/ontos/owner-issues";
 import { dealerDiscountOf, groupPriceClaimOf } from "@/ontos/customer-prices";
@@ -66,14 +66,12 @@ const isOrderVerdict = Schema.is(
   }),
 );
 
-const parseOrderBody = async (
-  request: Request,
+const parseOrderBody = (
+  body: Schema.JsonObject,
   t: ReturnType<typeof requestDictionary>,
-  lifetime: Operation,
-  options: Awaited<ReturnType<typeof readCheckoutOptions>>,
+  options: Awaited<ReturnType<typeof readCheckoutOffer>>["options"],
   countries: readonly string[],
 ) => {
-  const body = await jsonBody(request, t, lifetime);
   const { cart, clientRequestId, draft, terms } = body;
   assertCart(cart, t, true);
   if (
@@ -110,6 +108,24 @@ const parseOrderBody = async (
     payment,
     terms,
   };
+};
+
+/**
+ * A signed-in cart's products with the customer's own group prices, read by this server from Pricing for this order
+ * (never from the cart). Null without a portal session: a guest order claims no customer price.
+ */
+const readChargedLines = async (
+  cookie: string,
+  bodyRead: Promise<Schema.JsonObject>,
+  t: ReturnType<typeof requestDictionary>,
+  operation: Operation,
+) => {
+  if (cookie === "") {
+    return null;
+  }
+  const { cart } = await bodyRead;
+  assertCart(cart, t, true);
+  return await readChargedCartProducts(cart.lines, { operation });
 };
 
 const isOwnerIssue = Schema.is(Schema.JsonObject);
@@ -168,23 +184,32 @@ export const POST = async (request: Request) => {
     guard(request, t);
     // The browser's path locale only selects the market; the owners resolve it again for this order.
     const marketReads = marketReadsFor(lifetime);
-    const market = await getActiveMarket(marketReads);
-    // A signed-in order is bound to the admitted portal subject and Party; without a session it is a guest order.
-    const account = await readAccount(requestOrigin(request), request.headers.get("cookie"), {
-      operation: lifetime,
-      responseHeaders,
-    });
-    // Keep failure precedence: resolve the market and identity before shipping and browser input.
     const reads = { operation: lifetime };
-    const options = await readCheckoutOptions(reads, marketReads);
-    // Shipping configuration and admitted identity are resolved before accepting the browser payload.
-    const { address, cart, clientRequestId, delivery, draft, payment, terms } =
-      await parseOrderBody(request, t, lifetime, options, market.countries);
-    // One fresh owner read: for a signed-in customer the cart's products with the customer's own group prices, read by
-    // this server from Pricing for this order (never from the cart); for a guest only the aggregate revision.
-    const charged = account ? await readChargedCartProducts(cart.lines, reads) : undefined;
+    const shopper = {
+      cookie: portalCookie(request.headers.get("cookie")),
+      origin: requestOrigin(request),
+    };
+    // Independent fresh reads run side by side; nothing is placed before every one of them is accepted below.
+    const marketRead = getSellingMarket(lifetime);
+    // A signed-in order is bound to the admitted portal subject and Party; without a session it is a guest order.
+    const accountRead = readAccount(shopper.origin, shopper.cookie, { ...reads, responseHeaders });
+    const offerRead = readCheckoutOffer(reads, marketReads);
+    const bodyRead = jsonBody(request, t, lifetime);
+    const chargedRead = readChargedLines(shopper.cookie, bodyRead, t, lifetime);
+    await Promise.allSettled([marketRead, accountRead, offerRead, bodyRead, chargedRead]);
+    // Keep failure precedence: the market and identity, then shipping, browser input and the customer's prices.
+    const market = await marketRead;
+    const account = await accountRead;
+    const offer = await offerRead;
+    const { address, cart, clientRequestId, delivery, draft, payment, terms } = parseOrderBody(
+      await bodyRead,
+      t,
+      offer.options,
+      market.countries,
+    );
+    // A session Commerce does not admit orders as a guest, whatever its price read answered.
+    const charged = account ? await chargedRead : null;
     const priced = charged?.snapshot;
-    const snapshot = priced ?? (await readProducts({ pageSize: 1 }, "card", true, reads));
     const command = {
       _tag: "PlaceStorefrontOrder",
       clientRequestId,
@@ -259,7 +284,7 @@ export const POST = async (request: Request) => {
       // Only what the shopper saw, never today's offer. Append so old retries keep their original digest.
       expectedShippingFromMinor: terms.shippingFromMinor,
     };
-    const payload = { command, expectedRevision: snapshot.revision };
+    const payload = { command, expectedRevision: priced?.revision ?? offer.revision };
     const digest = createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 24);
     // The storefront key is admitted on merchandise's narrow storefront-order Action, not on apply-command.
     const result = await storefrontAction(
@@ -267,13 +292,7 @@ export const POST = async (request: Request) => {
       payload,
       `sf-${clientRequestId}-${digest}`,
       // A signed-in order names the admitted customer: the edge admits it only for this session.
-      {
-        ...reads,
-        shopper: {
-          cookie: portalCookie(request.headers.get("cookie")),
-          origin: requestOrigin(request),
-        },
-      },
+      { ...reads, shopper },
     );
     if (!isOrderVerdict(result)) {
       throw new Error(ORDER_UNCONFIRMED);

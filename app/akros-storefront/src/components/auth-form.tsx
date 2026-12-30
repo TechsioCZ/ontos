@@ -98,19 +98,17 @@ export const LoginForm = ({ onSignedIn }: { onSignedIn?: () => void }) => {
           publishHeaderSession(null);
         }
         form.reset();
-        const admission = refreshHeaderSession();
-        if (wasGuest) {
-          prepareAccountCarts(admission);
-        }
         if (onSignedIn) {
+          const admission = refreshHeaderSession();
+          if (wasGuest) {
+            prepareAccountCarts(admission);
+          }
           onSignedIn();
         } else {
-          // A fresh header read and cart read are already in flight. Do not start two more
-          // enrollment renders (push + refresh) competing with them for the same session.
-          const accountId = await admission.accountId;
-          if (!admission.signal.aborted) {
-            router.push(storeHref(accountId === null ? "/dokonceni-registrace" : "/muj-ucet"));
-          }
+          // The new session's cart read also tells the header who signed in. The account page admits the
+          // session itself and sends an unfinished registration on, so opening it waits for neither.
+          refreshHeaderSession(true);
+          router.push(storeHref("/muj-ucet"));
         }
       } else {
         setErrorMessage(copy.loginNotConfirmed);

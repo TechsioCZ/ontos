@@ -1,7 +1,7 @@
 import { afterEach, expect, it, rstest } from "@rstest/core";
 import { cleanup, render } from "@testing-library/react";
 import { ShippingOffers } from "@/components/shipping-slot";
-import { en } from "@/i18n/en";
+import { en } from "@/sroubshop/i18n/en";
 
 const parcelTariffs = {
   DPD: { codMinor: 234, freeFromMinor: 6789, grossPriceMinor: 700, maxLengthCm: 170 },

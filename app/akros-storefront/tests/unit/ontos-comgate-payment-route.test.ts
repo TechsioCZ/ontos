@@ -111,6 +111,7 @@ const CreatePayloadSchema = Schema.Struct({
 const decodeCreatePayload = Schema.decodeUnknownSync(Schema.fromJsonString(CreatePayloadSchema));
 
 let held: HeldOrder;
+let marketLifecycle: "ACTIVE" | "SUSPENDED";
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let startRoute: (
   request: Request,
@@ -390,6 +391,7 @@ const paidCommands = () => recordCommands.filter((command) => command.outcome ==
 
 beforeEach(async () => {
   rstest.resetModules();
+  marketLifecycle = "ACTIVE";
   held = {
     clientRequestId,
     contact: { email: "shopper@example.test", name: "Test Shopper" },
@@ -452,7 +454,7 @@ beforeEach(async () => {
           markets: [
             {
               effectivePeriod,
-              lifecycle: "ACTIVE",
+              lifecycle: marketLifecycle,
               marketCode: "AKROS-CZ",
               marketRef,
               sellingLegalEntityRef,
@@ -1023,6 +1025,17 @@ it("previews and confirms a fee on the same guest order without creating a Comga
   expect(comgateCreateRequests).toEqual([]);
   expect(comgateStatusRequests).toEqual([]);
   expect(recordCommands).toEqual([]);
+});
+
+it("changes no payment in a market suspended since, and still records a payment already made", async () => {
+  await expect(start({ clientRequestId, orderId })).resolves.toMatchObject({ status: 200 });
+  await expect(changePayment({})).resolves.toMatchObject({ status: 200 });
+  marketLifecycle = "SUSPENDED";
+  await expect(changePayment({ confirmation })).resolves.toMatchObject({ status: 409 });
+  expect(paymentChanges).toHaveLength(1);
+  comgateStatuses.set("CG-1", statusOf("CG-1", "PAID"));
+  await expect(notify(push("CG-1", "PAID"))).resolves.toMatchObject({ status: 200 });
+  expect(held.payment.status).toBe("PAID");
 });
 
 it("requires a supported choice and matching owner receipt, even on a lost response", async () => {

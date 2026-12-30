@@ -10,11 +10,14 @@ process.env.TURBOPACK = "1";
 
 // Plain .ts tests run in Node; .tsx gets a browser unless it renders a server page.
 const serverPages = [
+  "tests/component/account-profile-stream.test.tsx",
   "tests/component/blog-articles.test.tsx",
   "tests/component/category-content-preservation.test.tsx",
+  "tests/component/customer-price-outage.test.tsx",
   "tests/component/ontos-catalog-pages.test.tsx",
   "tests/component/ontos-product-news-pages.test.tsx",
   "tests/component/product-detail-page.test.tsx",
+  "tests/component/search-results-page.test.tsx",
 ];
 // These units use happy-dom's browser controls, document or XML parser (also via readCartXlsx).
 const browserUnits = [

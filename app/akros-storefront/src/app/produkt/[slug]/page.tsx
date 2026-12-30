@@ -4,9 +4,11 @@ import type { Metadata } from "next";
 import Image from "next/image";
 import { notFound } from "next/navigation";
 import { cache, Suspense } from "react";
+import type { CSSProperties } from "react";
 import { Badge } from "@techsio/ui-kit/atoms/badge";
 
 import { getBrand } from "@/brand";
+import { RefusedSession } from "@/components/refused-session";
 import { ContentLink } from "@/components/content-link";
 import { ProductDetailActions } from "@/components/product-detail-actions";
 import { ProductDocuments } from "@/components/product-documents";
@@ -359,7 +361,11 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps, offer
       tableVariants: selection.tableVariants.map(withStock),
     };
   };
-  return { data: build(pricing?.product ?? product), pending };
+  return {
+    data: build(pricing?.product ?? product),
+    pending,
+    sessionRefused: pricing?.sessionRefused,
+  };
 };
 type ProductPageData = Awaited<ReturnType<typeof loadProductPage>>["data"];
 
@@ -373,24 +379,28 @@ const PriceBoundary = ({
   data: ProductPageData;
   pending: boolean;
   table?: boolean;
-}) =>
-  pending ? (
+}) => {
+  const rows: CSSProperties & { "--rows": number } = { "--rows": data.tableVariants.length };
+  return pending ? (
     <OfferSlot failed={data.cs.product.priceUnavailable} name={table ? "variants" : "buying"}>
-      <output
-        aria-busy="true"
-        className="block"
-        style={{
-          minHeight: table
-            ? `calc(8rem + ${data.tableVariants.length} * (var(--sf-variant-table-row-height) + var(--sf-variant-table-row-gap)))`
-            : "14rem",
-        }}
-      >
-        {data.cs.product.priceLoading}
+      <output aria-busy="true" className="@container/sf-variants block">
+        {/* Below the table's own container widths a row is a card, several times taller than a table row. */}
+        <span
+          className={
+            table
+              ? "block min-h-[calc(8rem+var(--rows)*(var(--sf-variant-table-row-height)+var(--sf-variant-table-row-gap)))] @max-sf-variant-table/sf-variants:min-h-[calc(8rem+var(--rows)*12.5rem)] @max-sf-variant-list/sf-variants:min-h-[calc(8rem+var(--rows)*17rem)]"
+              : "block min-h-56"
+          }
+          style={rows}
+        >
+          {data.cs.product.priceLoading}
+        </span>
       </output>
     </OfferSlot>
   ) : (
     children(data)
   );
+};
 const getVariantStockLabel = (data: ProductPageData) => {
   const { availableVariantCount, belowPackageVariantCount, cs, detail, unknownVariantCount } = data;
   if (availableVariantCount > 0) {
@@ -968,7 +978,7 @@ const ProductPage = async (props: ProductPageProps) => {
   const { variant, variantDetail, variantIds } = await props.searchParams;
   const loadOffers = async () => {
     "use server";
-    const { data: priced } = await loadProductPage(
+    const { data: priced, sessionRefused } = await loadProductPage(
       {
         params: Promise.resolve({ slug }),
         searchParams: Promise.resolve({ variant, variantDetail, variantIds }),
@@ -981,7 +991,12 @@ const ProductPage = async (props: ProductPageProps) => {
           <ProductBuying data={priced} />
         ) : null,
       print: <ProductPrintSheet data={priced} />,
-      recommendations: <ProductRecommendations data={priced} />,
+      recommendations: (
+        <>
+          <RefusedSession refused={sessionRefused} />
+          <ProductRecommendations data={priced} />
+        </>
+      ),
       variants: priced.hasMultipleVariants ? <Variants data={priced} /> : null,
     };
   };

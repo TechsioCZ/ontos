@@ -437,6 +437,66 @@ describe("OntOS submission recovery", () => {
     },
   );
 
+  it("finds the order of a lost answer when the market closed before the retry", async () => {
+    const user = userEvent.setup();
+    const requests: string[] = [];
+    const settled: unknown[] = [];
+    await startNetwork(async (request) => {
+      const url = new URL(request.url).pathname;
+      if (url === "/api/ontos/orders/placement") {
+        settled.push(await request.json());
+        return Response.json({ orderId: "order-1", orderNumber: "OBJ-1", state: "placed" });
+      }
+      if (url.endsWith("/checkout")) {
+        return Response.json({
+          paymentMethods: [
+            {
+              id: "CASH_ON_DELIVERY",
+              priceMinor: 0,
+              shippingMethodIds: ["PPL"],
+              title: "Dobírka (platba při převzetí)",
+            },
+          ],
+          shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
+        });
+      }
+      if (url.endsWith("/account")) {
+        return Response.json({
+          account: { email: "verified@example.test", id: "customer" },
+          state: "authenticated",
+        });
+      }
+      if (url.endsWith("/cart")) {
+        return Response.json({ canCheckout: true, issues: [], priceChanged: false });
+      }
+      if (url !== "/api/ontos/orders") {
+        return new Response("Unknown endpoint", { status: 404 });
+      }
+      requests.push(await request.text());
+      return requests.length === 1
+        ? Response.redirect(disconnectUrl, 307)
+        : Response.json({ issues: [{ code: "MARKET_UNAVAILABLE" }] }, { status: 409 });
+    });
+    render(
+      <CartProvider>
+        <CheckoutProvider>
+          <Probe />
+        </CheckoutProvider>
+      </CartProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("ready").value).toBe("true"));
+    await user.click(screen.getByTestId("submit"));
+    await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("failed").value).toBe("true"));
+    const pending = JSON.parse(sessionStorage.getItem("akros-ontos-pending:default") ?? "null");
+    await user.click(screen.getByTestId("submit"));
+    await waitFor(() =>
+      expect(screen.getByTestId<HTMLDataElement>("submitted").value).toBe("true"),
+    );
+    await settleBrowser();
+    expect(requests).toHaveLength(2);
+    expect(settled).toEqual([{ clientRequestId: pending.clientRequestId }]);
+  });
+
   it.each([
     "quote",
     "NOT_FOUND",
@@ -450,6 +510,7 @@ describe("OntOS submission recovery", () => {
     "PRICE_CHANGED",
     "PRICE_UNAVAILABLE",
     "SHIPPING_PRICE_CHANGED",
+    "MARKET_UNAVAILABLE",
   ])("allows semantic edits after a confirmed %s rejection", async (rejection: string) => {
     const user = userEvent.setup();
     const requests: string[] = [];
@@ -643,6 +704,68 @@ describe("OntOS submission recovery", () => {
       });
     },
   );
+
+  it("checks the shipping offer and the cart side by side before sending the order", async () => {
+    const user = userEvent.setup();
+    const quoteArrived = Promise.withResolvers<null>();
+    const sent: string[] = [];
+    let submitting = false;
+    await startNetwork(async (request) => {
+      const { pathname } = new URL(request.url);
+      if (pathname.endsWith("/checkout")) {
+        if (submitting) {
+          sent.push("checkout");
+          // Answered only once the cart check is on its way too: checks in a row would never finish.
+          await quoteArrived.promise;
+        }
+        return Response.json({
+          paymentMethods: [
+            {
+              id: "CASH_ON_DELIVERY",
+              priceMinor: 0,
+              shippingMethodIds: ["PPL"],
+              title: "Dobírka",
+            },
+          ],
+          shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
+        });
+      }
+      if (pathname.endsWith("/account")) {
+        return Response.json({
+          account: { email: "verified@example.test", id: "customer" },
+          state: "authenticated",
+        });
+      }
+      if (pathname.endsWith("/cart")) {
+        sent.push("cart");
+        quoteArrived.resolve(null);
+        return Response.json({ canCheckout: true, issues: [], priceChanged: false });
+      }
+      sent.push("order");
+      return Response.json({
+        orderId: "order-1",
+        orderNumber: "OBJ-1",
+        outcome: "PLACED",
+        totalMinor: 121,
+        totalVatMinor: 21,
+      });
+    });
+    render(
+      <CartProvider>
+        <CheckoutProvider>
+          <Probe />
+        </CheckoutProvider>
+      </CartProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("ready").value).toBe("true"));
+    submitting = true;
+    await user.click(screen.getByTestId("submit"));
+    await waitFor(() =>
+      expect(screen.getByTestId<HTMLDataElement>("submitted").value).toBe("true"),
+    );
+    expect(sent.toSorted()).toEqual(["cart", "checkout", "order"]);
+    expect(sent.at(-1)).toBe("order");
+  });
 
   it("places a guest order without an account and keeps the receipt for the guest confirmation", async () => {
     const user = userEvent.setup();

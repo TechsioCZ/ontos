@@ -2,21 +2,33 @@ import { CustomerPriceSection } from "@/components/customer-price-section";
 import { Schema } from "effect";
 import { FeaturedProductGrid } from "@/components/featured-product-grid";
 import { HomeCarousel } from "@/components/home-carousel";
+import { RefusedSession } from "@/components/refused-session";
 import { StorefrontShell } from "@/components/storefront-shell";
-import { brandLocale, getBrand } from "@/brand";
-import { getActiveMarket, getDictionary } from "@/ontos/active-market";
-import { getCatalog } from "@/ontos/catalog-server";
+import { getBrand } from "@/brand";
+import { contentLocale } from "@/content/locale";
+import { getDictionary } from "@/ontos/active-market";
+import { createCatalog } from "@/ontos/catalog-model";
+import { readFeaturedSelection } from "@/ontos/catalog-server";
+import { withCustomerPrices } from "@/ontos/customer-prices";
+import { renderOperation } from "@/ontos/render-operation";
 
 const isText = Schema.is(Schema.String);
 
 const Featured = async () => {
-  const { getHomepageFeaturedProducts, toProductSummary } = await getCatalog();
-  return <FeaturedProductGrid products={getHomepageFeaturedProducts().map(toProductSummary)} />;
+  // Only the shown cards ask for the customer's prices; the cards need no navigation tree.
+  const operation = renderOperation();
+  const page = await withCustomerPrices(await readFeaturedSelection(operation), operation);
+  const { toProductSummary } = createCatalog(page, { categories: [] });
+  return (
+    <>
+      <RefusedSession refused={page.sessionRefused} />
+      <FeaturedProductGrid products={page.products.map(toProductSummary)} />
+    </>
+  );
 };
 const HomePage = async () => {
-  const [cs, market] = await Promise.all([getDictionary(), getActiveMarket()]);
+  const [cs, locale] = await Promise.all([getDictionary(), contentLocale()]);
   const brand = getBrand();
-  const locale = brandLocale(market.locale);
   const copy = brand.copy[locale];
   const slides = brand.carousel.map(({ alt, ...slide }) => ({ ...slide, alt: alt[locale] }));
   return (

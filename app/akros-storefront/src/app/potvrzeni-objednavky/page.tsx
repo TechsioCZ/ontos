@@ -1,6 +1,5 @@
 import { notFound } from "next/navigation";
-import { readRequestAccount } from "@/ontos/account";
-import { readCustomerOrders } from "@/ontos/customer-orders";
+import { readSessionOrders } from "@/ontos/customer-orders";
 import { onlinePaymentGateway } from "@/ontos/config";
 import type { Metadata } from "next";
 import { getDictionary } from "@/ontos/active-market";
@@ -29,7 +28,6 @@ const OrderConfirmationPage = async ({
 }: {
   searchParams: Promise<{ order?: string; payment?: string }>;
 }) => {
-  const account = await readRequestAccount();
   const { order: id, payment } = await searchParams;
   if (id === undefined || id === "") {
     notFound();
@@ -38,7 +36,9 @@ const OrderConfirmationPage = async ({
   const cardGateway = paymentGateway !== null;
   const gateway = paymentGateway === "mock" ? gatewayOf(id, payment) : undefined;
   const forward = gateway === undefined ? null : <GatewayForward href={gateway} />;
-  if (!account) {
+  // One read admits the session and answers its order; a visitor without an admitted session has a guest receipt.
+  const page = await readSessionOrders(id);
+  if (page === null) {
     return (
       <StorefrontWideShell>
         <GuestOrderConfirmation
@@ -50,8 +50,7 @@ const OrderConfirmationPage = async ({
       </StorefrontWideShell>
     );
   }
-  const { orders } = await readCustomerOrders(account, id);
-  const order = orders.at(0);
+  const order = page.orders.at(0);
   if (order === undefined) {
     notFound();
   }

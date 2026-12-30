@@ -99,13 +99,70 @@ afterEach(async () => {
 });
 
 describe("market routing proxy", () => {
-  it("rejects non-Czech AKROS routes even when the owner lists those markets", async () => {
-    rstest.stubEnv("STOREFRONT_BRAND", "akros");
-    for (const response of await Promise.all([run("/en"), run("/sk"), run("/en/products")])) {
-      expect(response.status).toBe(404);
-      expect(rewrite(response)).toBe(`${origin}/_unknown-market`);
-    }
-    expect(rewrite(await run("/cs"))).toBe(`${origin}/`);
+  describe("AKROS, which sells only in Czechia", () => {
+    beforeEach(() => {
+      rstest.stubEnv("STOREFRONT_BRAND", "akros");
+    });
+
+    it("serves the Czech pages without asking which markets there are", async () => {
+      expect(rewrite(await run("/cs"))).toBe(`${origin}/`);
+      const page = await run("/cs/kosik/shrnuti");
+      expect(rewrite(page)).toBe(`${origin}/kosik/shrnuti`);
+      expect(forwarded(page, "x-akros-market-locale")).toBe("cs");
+      expect(await relayedCalls(network.requests)).toHaveLength(0);
+    });
+
+    it.each([
+      ["/sk", "/cs"],
+      ["/en/", "/cs"],
+      ["/en/cart/summary?x=1", "/cs/kosik/shrnuti?x=1"],
+      ["/en/kosik", "/cs/kosik"],
+      ["/sk/vyhladavanie?q=vrut", "/cs/vyhledavani?q=vrut"],
+      ["/sk/moj-ucet/reklamacie", "/cs/muj-ucet/reklamace"],
+      // Never a market of AKROS: a page name like any other address without a locale.
+      ["/pl", "/cs/pl"],
+    ])("moves the old address %s to its Czech page in one redirect", async (path, target) => {
+      const response = await run(path);
+      expect(response.status).toBe(308);
+      expect(response.headers.get("location")).toBe(`${origin}${target}`);
+      expect(await relayedCalls(network.requests)).toHaveLength(0);
+    });
+
+    it("moves an old product address to its Czech slug, and a product no longer sold to the homepage", async () => {
+      const probes: (string | null)[] = [];
+      const catalogDouble = await serveHttp((request) => {
+        const path = new URL(request.url).searchParams.get("path");
+        probes.push(request.headers.get("x-akros-market-locale"));
+        return path === "/produkt/hexagon-nuts"
+          ? Response.json({ slug: "matice-sestihranne" })
+          : new Response(null, { status: 404 });
+      });
+      try {
+        rstest.stubEnv("PORT", new URL(catalogDouble.origin).port);
+        const moved = await run("/en/product/hexagon-nuts?variant=m6");
+        expect(moved.status).toBe(308);
+        expect(moved.headers.get("location")).toBe(
+          `${origin}/cs/produkt/matice-sestihranne?variant=m6`,
+        );
+        const gone = await run("/sk/produkt/zrusene?variant=m6");
+        expect(gone.status).toBe(308);
+        expect(gone.headers.get("location")).toBe(`${origin}/cs`);
+        expect(probes).toEqual(["cs", "cs"]);
+      } finally {
+        await catalogDouble.close();
+      }
+    });
+
+    it.each(["/en//evil.com", String.raw`/sk/\evil.com`, "/en/%2F%2Fevil.com", "/sk/%5Cevil.com"])(
+      "never redirects %s off the shop",
+      async (path) => {
+        const response = await run(`${origin}${path}`);
+        const target = new URL(response.headers.get("location") ?? `${origin}/cs`);
+        expect(target.origin).toBe(origin);
+        expect(target.pathname).toMatch(/^\/cs(?:\/[^/\\]|$)/u);
+        expect(decodeURIComponent(target.pathname)).not.toMatch(/\/\/|\\/u);
+      },
+    );
   });
 
   it("does not start owner work for an already abandoned navigation", async () => {

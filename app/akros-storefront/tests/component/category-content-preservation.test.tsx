@@ -213,7 +213,6 @@ const renderCategory = async (compact: boolean) => {
             countries: [],
             currency: "CZK",
             formatLocale: "cs-CZ",
-            live: [],
             locale: "cs",
             marketCode: "",
           }}

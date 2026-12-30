@@ -5,7 +5,7 @@ import { Badge } from "@techsio/ui-kit/atoms/badge";
 import type { BadgeSeverity } from "@techsio/ui-kit/atoms/badge";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { Dialog } from "@techsio/ui-kit/molecules/dialog";
-import { toaster } from "@techsio/ui-kit/molecules/toast";
+import { showMessage } from "@/components/messages";
 import type { Dictionary } from "@/i18n";
 import type { CartImportStatus } from "@/ontos/cart-import";
 import { useDictionary, useMoney } from "@/ontos/market-context";
@@ -260,7 +260,7 @@ export const CartImportDialog = ({ akros }: { akros: boolean }) => {
       ({ addedLines } = addCartItems(cart, items));
       dispatch({ items, type: "reorder" });
     }
-    toaster.create({
+    showMessage({
       duration: 6000,
       title: replacing ? akrosImport.replaced(name) : copy.added(addedLines),
       type: addedLines > 0 ? "success" : "warning",

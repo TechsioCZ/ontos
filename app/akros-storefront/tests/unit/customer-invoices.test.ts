@@ -47,7 +47,7 @@ it("pages invoices by issue date across order pages, excluding delivery notes", 
     paidMinor: 10,
     totalMinor: 100,
   };
-  const read = async (_customer: typeof account, _id?: string, offset = 0) =>
+  const read = async (_id?: string, offset = 0) =>
     customerOrderPage(account, {
       orders: [
         offset === 0
@@ -61,9 +61,9 @@ it("pages invoices by issue date across order pages, excluding delivery notes", 
       ],
       totalOrders: 2,
     });
-  const first = await readCustomerInvoices(account, 1, read);
+  const first = await readCustomerInvoices(1, read);
   expect(first.invoices[0]).toMatchObject({ document: later, order: { number: "OBJ2" } });
-  const second = await readCustomerInvoices(account, 2, read);
+  const second = await readCustomerInvoices(2, read);
   expect(second.invoices).toHaveLength(1);
   expect(
     new Set([...first.invoices, ...second.invoices].map((row) => row.document.number)),
@@ -72,14 +72,16 @@ it("pages invoices by issue date across order pages, excluding delivery notes", 
 
 it("refuses the entire overview if a later page contains a foreign order", async () => {
   const offsets: number[] = [];
-  const read = async (_customer: typeof account, _id?: string, offset = 0) => {
+  const read = async (_id?: string, offset = 0) => {
     offsets.push(offset);
-    return customerOrderPage(account, {
-      orders: [offset === 0 ? order : { ...order, customerAccountId: "foreign" }],
-      totalOrders: 2,
-    });
+    // Each page is consistent on its own; only together do they name two customers.
+    const customer = offset === 0 ? account.id : "foreign";
+    return customerOrderPage(
+      { id: customer },
+      { orders: [{ ...order, customerAccountId: customer }], totalOrders: 2 },
+    );
   };
-  await expect(readCustomerInvoices(account, 1, read)).rejects.toBeInstanceOf(Error);
+  await expect(readCustomerInvoices(1, read)).rejects.toBeInstanceOf(Error);
   expect(offsets).toEqual([0, 1]);
 });
 
@@ -120,7 +122,7 @@ it("shows a retransmitted partial invoice once and links each PDF to its own iss
     ],
     totalOrders: 1,
   });
-  const { invoices } = await readCustomerInvoices(account, 1, async () => page);
+  const { invoices } = await readCustomerInvoices(1, async () => page);
   expect(invoices.map(({ document }) => document)).toEqual([second, first]);
   expect(page.orders[0].erpState?.documents).toEqual([first, second]);
   const [later, earlier] = invoices.map((row) => renderInvoice(row.document, row.order.id));
@@ -159,12 +161,12 @@ it("keeps distinct orders and kinds when order pages overlap, without borrowing 
     id: "second",
     number: "OBJ2",
   };
-  const read = async (_customer: typeof account, _id?: string, offset = 0) =>
+  const read = async (_id?: string, offset = 0) =>
     customerOrderPage(account, {
       orders: offset === 0 ? [cancelled] : [cancelled, other],
       totalOrders: offset === 0 ? 2 : 3,
     });
-  const { invoices } = await readCustomerInvoices(account, 1, read);
+  const { invoices } = await readCustomerInvoices(1, read);
   expect(invoices.map((row) => [row.order.id, row.document.kind])).toEqual([
     ["first", "INVOICE"],
     ["second", "INVOICE"],
