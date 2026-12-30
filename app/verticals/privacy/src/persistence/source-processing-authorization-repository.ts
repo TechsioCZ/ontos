@@ -16,10 +16,10 @@ import type { PrivacySubjectRecord } from '../../shared/domain/privacy-subject.t
 import type { PrivacyOperationPersistenceError } from './privacy-operation-persistence-error.ts';
 
 /** A SUBJECT record is the subject's own source; a CHILD record (contact, address) describes that subject. */
-export const SourceProcessingAdmissionRoleSchema = Schema.Literals(['SUBJECT', 'CHILD']);
+const SourceProcessingAdmissionRoleSchema = Schema.Literals(['SUBJECT', 'CHILD']);
 export type SourceProcessingAdmissionRole = typeof SourceProcessingAdmissionRoleSchema.Type;
 
-export const SourceProcessingAdmissionRowSchema = Schema.Struct({
+const SourceProcessingAdmissionRowSchema = Schema.Struct({
   firstAdmittedAt: PrivacyIsoTimestampSchema,
   lastAdmittedAt: PrivacyIsoTimestampSchema,
   role: SourceProcessingAdmissionRoleSchema,
@@ -29,6 +29,8 @@ export const SourceProcessingAdmissionRowSchema = Schema.Struct({
   ),
 });
 export type SourceProcessingAdmissionRow = typeof SourceProcessingAdmissionRowSchema.Type;
+/** What a source record resolves to: its Privacy subject, and whether the record is the subject's own or describes it. */
+export type SourceProcessingAdmissionBinding = Pick<SourceProcessingAdmissionRow, 'role' | 'subjectId'>;
 
 interface SourceProcessingAdmittedSource {
   readonly role: SourceProcessingAdmissionRole;
@@ -53,11 +55,11 @@ export interface SourceProcessingAuthorizationRepositoryService {
   /** The subject a source record resolves to across grant incarnations. */
   readonly admission: (
     source: PrivacySourceRecordIdentity,
-  ) => Effect.Effect<Option.Option<SourceProcessingAdmissionRow>, PrivacyOperationPersistenceError>;
+  ) => Effect.Effect<Option.Option<SourceProcessingAdmissionBinding>, PrivacyOperationPersistenceError>;
   /** The same for several records in one statement, by source identity key; an unresolved record has no entry. */
   readonly admissions: (
     sources: readonly PrivacySourceRecordIdentity[],
-  ) => Effect.Effect<ReadonlyMap<string, SourceProcessingAdmissionRow>, PrivacyOperationPersistenceError>;
+  ) => Effect.Effect<ReadonlyMap<string, SourceProcessingAdmissionBinding>, PrivacyOperationPersistenceError>;
   /**
    * Records each subject's own source, all or none, and answers the items in their order. Children are validated only;
    * the fenced job consumes their receipt.

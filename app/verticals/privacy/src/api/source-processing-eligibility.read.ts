@@ -1421,6 +1421,7 @@ export const readSourceProtections = Effect.fn('Privacy.readSourceProtections')(
     Effect.mapError(unavailable),
   );
   const sourceSubjectRefs: string[] = [];
+  let originId: string | undefined;
   if (bound.subject.kind === 'SOURCE_ASSERTED') {
     sourceSubjectRefs.push(subjectRef);
   }
@@ -1429,7 +1430,22 @@ export const readSourceProtections = Effect.fn('Privacy.readSourceProtections')(
     if (original.tenantId !== scope.tenantId) {
       return yield* unavailable();
     }
-    const [origin] = yield* transaction
+    originId = original.resourceId;
+  }
+  // The original subject and the subjects of both source locators are one read of the same table.
+  const sourceKeys = [
+    ...(request.source === null ? [] : [privacySourceSubjectIdentityKey(request.source)]),
+    ...(request.partySourceReference === undefined
+      ? []
+      : [
+          privacySourceSubjectIdentityKey({
+            ...request.partySourceReference.source,
+            recordId: request.partySourceReference.recordId,
+          }),
+        ]),
+  ];
+  if (originId !== undefined || sourceKeys.length > 0) {
+    const sources = yield* transaction
       .select({ subjectId: privacySubjects.privacySubjectId })
       .from(privacySubjects)
       .where(
@@ -1437,53 +1453,17 @@ export const readSourceProtections = Effect.fn('Privacy.readSourceProtections')(
           eq(privacySubjects.tenantId, scope.tenantId),
           eq(privacySubjects.legalEntityId, scope.legalEntityId ?? ''),
           eq(privacySubjects.subjectKind, 'SOURCE_ASSERTED'),
-          eq(privacySubjects.privacySubjectId, original.resourceId),
-        ),
-      )
-      .limit(1)
-      .pipe(Effect.mapError(unavailable));
-    if (origin === undefined) {
-      return yield* unavailable();
-    }
-    sourceSubjectRefs.push(origin.subjectId);
-  }
-  if (request.source !== null) {
-    const [incoming] = yield* transaction
-      .select({ subjectId: privacySubjects.privacySubjectId })
-      .from(privacySubjects)
-      .where(
-        and(
-          eq(privacySubjects.tenantId, scope.tenantId),
-          eq(privacySubjects.legalEntityId, scope.legalEntityId ?? ''),
-          eq(privacySubjects.sourceIdentityKey, privacySourceSubjectIdentityKey(request.source)),
-        ),
-      )
-      .limit(1)
-      .pipe(Effect.mapError(unavailable));
-    if (incoming !== undefined) {
-      sourceSubjectRefs.push(incoming.subjectId);
-    }
-  }
-  if (request.partySourceReference !== undefined) {
-    const reference = request.partySourceReference;
-    const [admissionSource] = yield* transaction
-      .select({ subjectId: privacySubjects.privacySubjectId })
-      .from(privacySubjects)
-      .where(
-        and(
-          eq(privacySubjects.tenantId, scope.tenantId),
-          eq(privacySubjects.legalEntityId, scope.legalEntityId ?? ''),
-          eq(
-            privacySubjects.sourceIdentityKey,
-            privacySourceSubjectIdentityKey({ ...reference.source, recordId: reference.recordId }),
+          or(
+            originId === undefined ? undefined : eq(privacySubjects.privacySubjectId, originId),
+            sourceKeys.length === 0 ? undefined : inArray(privacySubjects.sourceIdentityKey, sourceKeys),
           ),
         ),
       )
-      .limit(1)
       .pipe(Effect.mapError(unavailable));
-    if (admissionSource !== undefined) {
-      sourceSubjectRefs.push(admissionSource.subjectId);
+    if (originId !== undefined && !sources.some(({ subjectId }) => subjectId === originId)) {
+      return yield* unavailable();
     }
+    sourceSubjectRefs.push(...sources.map(({ subjectId }) => subjectId));
   }
   const relatedDataRefs: string[] = [];
   // Immutable admitted-subject links protect source recovery before a Party target exists.

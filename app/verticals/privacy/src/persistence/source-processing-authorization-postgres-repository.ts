@@ -1,5 +1,6 @@
 import { PrivacySourceRecordIdentitySchema } from '@app/privacy-contracts/domain/privacy-subject';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { OperationContextUnavailable } from '@app/core-runtime';
 import {
   readVerifiedGatewayActor,
@@ -10,7 +11,7 @@ import {
   readScopedPreparedSourceExecutionFence,
   readScopedSourceExecutionFence,
 } from '@app/core-runtime/access/enforcement';
-import { and, eq, inArray, isNull, lt } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, lt } from 'drizzle-orm';
 import { Array as EffectArray, DateTime, Effect, Option, Schema } from 'effect';
 
 import {
@@ -27,11 +28,9 @@ import {
   PrivacyOperationPersistenceError,
   privacyOperationPersistenceFailureCode,
 } from './privacy-operation-persistence-error.ts';
-import {
-  SourceProcessingAuthorizationRepository,
-  SourceProcessingAdmissionRowSchema,
-} from './source-processing-authorization-repository.ts';
+import { SourceProcessingAuthorizationRepository } from './source-processing-authorization-repository.ts';
 import type {
+  SourceProcessingAdmissionBinding,
   SourceProcessingAdmissionRole,
   SourceProcessingAdmissionRow,
   SourceProcessingAuthorizationRepositoryService,
@@ -66,18 +65,6 @@ const admissionPeriod = (rows: readonly AdmissionPeriod[], initial: AdmissionPer
   }
   return period;
 };
-const decodeAdmissionRow = (row: {
-  readonly firstAdmittedAt: Date;
-  readonly lastAdmittedAt: Date;
-  readonly privacySubjectId: string;
-  readonly role: string;
-}) =>
-  Schema.decodeUnknownEffect(SourceProcessingAdmissionRowSchema)({
-    firstAdmittedAt: iso(row.firstAdmittedAt),
-    lastAdmittedAt: iso(row.lastAdmittedAt),
-    role: row.role,
-    subjectId: row.privacySubjectId,
-  }).pipe(Effect.mapError(persistenceFailure('Stored source admission is invalid')));
 const encodeAuthorization = (authorization: SourceProcessingAuthorization) =>
   Schema.encodeEffect(SourceProcessingAuthorizationSchema)(authorization).pipe(
     Effect.mapError(persistenceFailure('Source Processing Authorization could not be encoded')),
@@ -187,6 +174,7 @@ const makeRepository = (
       })
       .from(sourceProcessingAdmissions)
       .where(and(...admissionScope, inArray(sourceProcessingAdmissions.sourceIdentityKey, keys)))
+      .orderBy(desc(sourceProcessingAdmissions.lastAdmittedAt))
       .pipe(Effect.mapError(persistenceFailure('Source admissions could not be resolved')));
   type AdmissionRow = Effect.Success<ReturnType<typeof admissionRows>>[number];
   /** A child row counts only once the native admission it was prepared for has committed with its exact receipt. */
@@ -238,20 +226,23 @@ const makeRepository = (
   const admissionsOf: SourceProcessingAuthorizationRepositoryService['admissions'] = Effect.fn(
     'SourceProcessingAuthorizationRepository.admissions',
   )(function* admissions(sources) {
-    const effective = yield* effectiveOf(yield* admissionRows(sources.map(sourceProcessingIdentityKey)));
-    const resolved = yield* Effect.forEach(
-      Object.entries(EffectArray.groupBy(effective, ({ key }) => key)),
-      ([key, rows]) => {
-        const [first] = rows;
-        return rows.some((row) => row.role !== first.role || row.privacySubjectId !== first.privacySubjectId)
-          ? Effect.fail(conflict('Effective source admissions disagree'))
-          : decodeAdmissionRow({ ...first, ...admissionPeriod(rows, first) }).pipe(
-              Effect.map((admission) => [key, admission] as const),
-            );
-      },
-      { concurrency: 1 },
+    const rows = yield* admissionRows(sources.map(sourceProcessingIdentityKey));
+    // Every import adds a row to each child record. Rows naming the same subject and role bind the same thing, so the
+    // newest proven one answers for all of them; every distinct binding is still proven, or a conflict would be missed.
+    const bindings = Object.values(
+      EffectArray.groupBy(rows, ({ key, privacySubjectId, role }) =>
+        computeCanonicalValueHash([key, role, privacySubjectId]),
+      ),
     );
-    return new Map(resolved);
+    const proven = yield* Effect.forEach(bindings, (same) => Effect.findFirst(same, isEffective), { concurrency: 1 });
+    const resolved = new Map<string, SourceProcessingAdmissionBinding>();
+    for (const row of EffectArray.getSomes(proven)) {
+      if (resolved.has(row.key)) {
+        return yield* conflict('Effective source admissions disagree');
+      }
+      resolved.set(row.key, { role: row.role === 'SUBJECT' ? 'SUBJECT' : 'CHILD', subjectId: row.privacySubjectId });
+    }
+    return resolved;
   });
   const requirePreparing = Effect.fn('SourceProcessingAuthorizationRepository.requirePreparing')(
     function* requirePreparing(input: AdmissionInput) {

@@ -247,3 +247,114 @@ describe('database work of a subject set admission', () => {
     }),
   );
 });
+
+describe('database work of resolving a source record', () => {
+  const contact = record('contact:0:0');
+  const candidate = (job: number, subject: number) => ({
+    authorizationId: authorization.authorizationRef.resourceId,
+    firstAdmittedAt: recordedAt,
+    invocation: id(3000 + job),
+    key: sourceProcessingIdentityKey(contact),
+    lastAdmittedAt: recordedAt,
+    preparation: id(4000 + job),
+    principal: principalId,
+    privacyInvocationId: id(5000 + job),
+    privacySubjectId: subjectOf(subject),
+    role: 'CHILD',
+  });
+  /** Rows come newest first; a job in `committed` has the receipt that makes its row count. */
+  const resolve = Effect.fnUntraced(function* resolve(
+    rows: readonly ReturnType<typeof candidate>[],
+    committed: readonly number[],
+  ) {
+    const kinds: string[] = [];
+    const receipts = committed.map((job) => id(3000 + job));
+    const database = yield* makeTestDatabase((sql, params) => {
+      if (/^(?:BEGIN|COMMIT|ROLLBACK)$/u.test(sql)) {
+        return Effect.succeed([]);
+      }
+      if (sql.includes("set_config('ontos.tenant_id'")) {
+        return Effect.succeed([{ legal_entity_id: legalEntityId, role: 'ontos_runtime', tenant_id: tenantId }]);
+      }
+      if (sql.includes('from "privacy"."source_processing_admissions"')) {
+        kinds.push('admission-read');
+        expect(sql).toContain('order by "privacy"."source_processing_admissions"."last_admitted_at" desc');
+        return Effect.succeed(rows);
+      }
+      const job = receipts.find((invocation) => params.includes(invocation));
+      if (sql.includes('read_source_execution_fence')) {
+        kinds.push('fence');
+        return Effect.succeed(
+          job === undefined
+            ? []
+            : [
+                {
+                  action_key: 'integration.symmy.admit-symmy-job',
+                  admission_invocation_id: job,
+                  fence_state: 'open',
+                  legal_entity_id: legalEntityId,
+                  original_principal_id: principalId,
+                },
+              ],
+        );
+      }
+      if (sql.includes('action_invocations')) {
+        kinds.push('receipt');
+        return Effect.succeed([{ id: job }]);
+      }
+      return Effect.die(`Unscripted statement: ${sql}`);
+    });
+    const result = yield* database
+      .transaction((opened) =>
+        installOperationalScope(opened, scope, APP_DATABASE_IDENTITY_ENROLLMENT).pipe(
+          Effect.flatMap((executor) => {
+            const bound = bindActionTestCommitTransaction(executor, {
+              actionInvocationId,
+              registration: admitSourceProcessingSubjectsAction,
+              scope,
+            });
+            return sourceProcessingAuthorizationRepositoryForScope(bound.transaction, scope).pipe(
+              Effect.flatMap((authorizations) => authorizations.admission(contact)),
+              Effect.ensuring(Effect.sync(bound.close)),
+            );
+          }),
+        ),
+      )
+      .pipe(Effect.result);
+    return { kinds, result };
+  });
+  const jobs = Array.from({ length: 12 }, (_, job) => job);
+
+  it.effect('proves one of twelve imports that bound the record to the same subject', () =>
+    Effect.gen(function* repeated() {
+      const { kinds, result } = yield* resolve(
+        jobs.map((job) => candidate(job, 0)),
+        jobs,
+      );
+      expect(kinds).toEqual(['admission-read', 'fence', 'receipt']);
+      expect(result).toMatchObject({ success: Option.some({ role: 'CHILD', subjectId: subjectOf(0) }) });
+    }),
+  );
+
+  it.effect('looks past a candidate whose job never committed', () =>
+    Effect.gen(function* uncommitted() {
+      const { kinds, result } = yield* resolve([candidate(0, 0), candidate(1, 0), candidate(2, 0)], [1, 2]);
+      expect(kinds).toEqual(['admission-read', 'fence', 'fence', 'receipt']);
+      expect(result).toMatchObject({ success: Option.some({ role: 'CHILD', subjectId: subjectOf(0) }) });
+      expect((yield* resolve([candidate(0, 0)], [])).result).toMatchObject({ success: Option.none() });
+    }),
+  );
+
+  it.effect('refuses a record that proven imports bound to different subjects, however old the other one is', () =>
+    Effect.gen(function* disagreeing() {
+      const rows = [...jobs.map((job) => candidate(job, 0)), candidate(12, 1)];
+      expect((yield* resolve(rows, [...jobs, 12])).result).toMatchObject({
+        failure: { code: 'privacy_operation_conflict' },
+      });
+      // The other subject's job never committed, so it binds nothing.
+      expect((yield* resolve(rows, jobs)).result).toMatchObject({
+        success: Option.some({ role: 'CHILD', subjectId: subjectOf(0) }),
+      });
+    }),
+  );
+});
