@@ -268,12 +268,10 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                 'malformed-weak',
               );
               recording = true;
-              expect(yield* create(malformed).pipe(Effect.flip)).toMatchObject({
-                reason: 'organization_business_review_required',
-              });
               expect(yield* match(malformed).pipe(Effect.flip)).toMatchObject({
                 reason: 'organization_business_review_required',
               });
+              expect((yield* create(malformed)).outcome).toBe('CREATED');
               recording = false;
               for (const currentType of ['UNRESOLVED', 'PERSON'] as const) {
                 const displayName = `Internal ${currentType} legacy display`;
@@ -288,12 +286,10 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                 });
                 const control = yield* organization(displayName, `display-${currentType}`, `display-${currentType}`);
                 recording = true;
-                expect(yield* create(control).pipe(Effect.flip)).toMatchObject({
-                  reason: 'organization_business_review_required',
-                });
                 expect(yield* match(control).pipe(Effect.flip)).toMatchObject({
                   reason: 'organization_business_review_required',
                 });
+                expect((yield* create(control)).outcome).toBe('CREATED');
                 recording = false;
               }
               const businessOnly = yield* organization(
@@ -308,12 +304,10 @@ it.layer(services, { excludeTestServices: true })((suite) => {
               expect(businessOnlyResult.candidateParties).toEqual([]);
               const weak = yield* organization('Internal corporation name', 'different-org-record', 'weak-occurrence');
               recording = true;
-              expect(yield* create(weak).pipe(Effect.flip)).toMatchObject({
-                reason: 'organization_business_review_required',
-              });
               expect(yield* match(weak).pipe(Effect.flip)).toMatchObject({
                 reason: 'organization_business_review_required',
               });
+              expect((yield* create(weak)).outcome).toBe('CREATED');
               expect(
                 yield* create(candidate, { ...scope, principalId: otherPrincipalId }).pipe(Effect.flip),
               ).toMatchObject({ reason: 'client_source_effect_identity_conflict' });

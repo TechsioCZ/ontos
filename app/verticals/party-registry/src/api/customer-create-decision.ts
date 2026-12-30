@@ -22,14 +22,11 @@ export const existingCustomerWithCompanyId = (
   if (wanted.length === 0) {
     return Option.none();
   }
-  return Option.fromNullishOr(
-    customers.find(
-      (customer) =>
-        customer.status === 'ACTIVE' &&
-        customer.companyId !== null &&
-        normalizedCompanyId(customer.companyId) === wanted,
-    ),
+  const matches = customers.filter(
+    (customer) =>
+      customer.status === 'ACTIVE' && customer.companyId !== null && normalizedCompanyId(customer.companyId) === wanted,
   );
+  return matches.length === 1 ? Option.fromNullishOr(matches[0]) : Option.none();
 };
 
 export const AmbiguousCreateDecisionSchema = Schema.Literals(['CREATE_NEW', 'NEEDS_REVIEW']);
