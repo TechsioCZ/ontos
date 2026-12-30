@@ -194,11 +194,11 @@ const governedOpenerRows = (
 const COMPOSITION_FENCE_SUBSCRIPTIONS: ReadonlyMap<string, { readonly subscriptionsJson: readonly never[] | null }> =
   new Map([
     [
-      'select "phase", "revision", null, "valid_until" > clock_timestamp() from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1',
+      'select "phase", "revision", null, "valid_until" > clock_timestamp(), statement_timestamp()::text from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1',
       { subscriptionsJson: null },
     ],
     [
-      'select "phase", "revision", "subscriptions_json", "valid_until" > clock_timestamp() from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1',
+      'select "phase", "revision", "subscriptions_json", "valid_until" > clock_timestamp(), statement_timestamp()::text from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1',
       { subscriptionsJson: [] },
     ],
   ]);
@@ -278,6 +278,7 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
             revision: options.compositionRevision,
             subscriptionsJson: fence.subscriptionsJson,
             unexpired: true,
+            verifiedAt: options.operationTime,
           },
         ];
       }

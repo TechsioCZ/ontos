@@ -83,6 +83,7 @@ const admitAuthority = Effect.fn('ApplicationCompositionAuthority.admit')(functi
       revision: applicationCompositionAuthority.revision,
       subscriptionsJson: operation === 'match' ? applicationCompositionAuthority.subscriptionsJson : sql<unknown>`null`,
       unexpired: sql<boolean>`${applicationCompositionAuthority.validUntil} > clock_timestamp()`,
+      verifiedAt: sql<Date>`statement_timestamp()`.mapWith(applicationCompositionAuthority.validUntil),
     })
     .from(applicationCompositionAuthority)
     .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
@@ -95,19 +96,21 @@ const admitAuthority = Effect.fn('ApplicationCompositionAuthority.admit')(functi
   if ((operation === 'write' || operation === 'read') && authority.phase !== 'active') {
     return yield* unavailable('Application Composition promotion is draining outstanding work');
   }
-  return authority.subscriptionsJson;
+  return authority;
 });
 
 /**
  * Rejects a stale, draining, or sealed revision with one statement and no transaction, before a
  * Read spends network round trips on authorization or runs owner callbacks. It is not the fence:
  * owner work still runs under {@link lockApplicationCompositionAuthority} in its own transaction.
+ * Answers the database's instant of that statement, so a Read that needs one asks no second time.
  */
 export const precheckApplicationCompositionAdmission = (
   executor: Pick<CoreTransaction, 'select'>,
   expectedRevision: string,
   operation: 'read' | 'write',
-) => admitAuthority(executor, expectedRevision, operation).pipe(Effect.asVoid);
+) =>
+  admitAuthority(executor, expectedRevision, operation).pipe(Effect.map(({ verifiedAt }) => DateTime.make(verifiedAt)));
 
 const subscriptionAuthorityEquivalence = Schema.toEquivalence(OutboxSubscriptionAuthoritySchema);
 const decodeStoredSubscriptionEntries = Schema.decodeUnknownEffect(Schema.Array(StoredOutboxSubscriptionSchema), {
@@ -155,7 +158,7 @@ export const lockApplicationCompositionAuthority = Effect.fn('ApplicationComposi
     );
     // This MUST remain a later statement: its READ COMMITTED snapshot is acquired after the lock wait,
     // so a publisher that committed while we waited cannot leave us admitting its superseded revision.
-    const subscriptionsJson = yield* admitAuthority(transaction, expectedRevision, operation);
+    const { subscriptionsJson } = yield* admitAuthority(transaction, expectedRevision, operation);
     if (operation !== 'match') {
       return Object.freeze([]);
     }
