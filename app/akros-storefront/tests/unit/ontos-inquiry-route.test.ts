@@ -321,17 +321,8 @@ describe("persisted storefront inquiries", () => {
         },
       },
     };
-    const currencyQuery = {
-      view: {
-        storefront: true,
-        storefrontCatalog: {
-          includeCategories: false,
-          marketId: catalogMarket.marketId,
-          mode: "categories",
-        },
-      },
-    };
-    expect(catalogReads).toEqual([revisionQuery, currencyQuery, ownerQuery, ownerQuery]);
+    // Both currency-aware reads already resolve the offer; no separate currency lookup.
+    expect(catalogReads).toEqual([revisionQuery, ownerQuery, ownerQuery]);
     expect(actionCalls[0]?.[2]).toMatchObject({
       storefrontInquiry: {
         ...inquiry,

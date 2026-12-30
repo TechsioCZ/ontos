@@ -1,8 +1,9 @@
 import "server-only";
-import { getCategoryModel, getCatalogPage } from "@/ontos/catalog-server";
+import { createCatalog } from "@/ontos/catalog-model";
+import { getCategoryModel, readProducts } from "@/ontos/catalog-server";
 
 /**
- * The same reads the pages make (shared, 15 s): does this product or category exist and sell, and under which slug does
+ * The same reads the pages make (shared public data): does this product or category exist and sell, and under which slug does
  * the request language show it? Undefined: not found. A path that names no product or category answers `true`.
  */
 const shownSlug = async (path: string): Promise<string | true | undefined> => {
@@ -13,10 +14,12 @@ const shownSlug = async (path: string): Promise<string | true | undefined> => {
   }
   const id = decodeURIComponent(raw);
   if (kind === "produkt") {
-    const { model } = await getCatalogPage({ pageSize: 1, slug: id }, { fields: "full" });
+    const page = await readProducts({ pageSize: 1, slug: id }, "full", false, { shared: true });
+    const model = createCatalog(page, { categories: [] });
     return model.getProductBySlug(id)?.slug;
   }
-  const catalog = await getCategoryModel(id);
+  // Navigation already has every localized slug. The page alone needs content and cards.
+  const catalog = await getCategoryModel("");
   return catalog.getCategoryBySlug(id)?.slug;
 };
 

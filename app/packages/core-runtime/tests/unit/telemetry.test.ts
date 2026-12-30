@@ -1,14 +1,50 @@
-import { ConfigProvider, Effect, Fiber, Layer, Logger, Metric, Option, Redacted, References } from 'effect';
+import { ConfigProvider, Effect, Fiber, Layer, Logger, Metric, Option, Redacted, References, Tracer } from 'effect';
 import { FetchHttpClient, HttpClient } from 'effect/http';
+import { OtlpTracer } from 'effect/observability';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import {
   developmentCollectorMode,
   makeTelemetryLive,
+  operationTracer,
   postTelemetry,
   telemetryConfig,
 } from '../../src/observability/telemetry.ts';
+
+it.effect('omits empty helpers before export without orphaning SQL, requests or failed operations', () =>
+  Effect.gen(function* internalTelemetry() {
+    const spans: OtlpTracer.OtlpSpan[] = [];
+    const tracer = operationTracer(
+      OtlpTracer.makeWith({
+        onEnd: (span) => {
+          spans.push(span);
+        },
+      }),
+    );
+    const helper = Effect.fn('private.helper')(function* helperEffect() {
+      yield* Effect.void.pipe(
+        Effect.withSpan('query', { attributes: { 'db.system.name': 'postgresql' }, kind: 'client' }),
+      );
+      yield* Effect.void.pipe(Effect.withSpan('fetch', { kind: 'client' }));
+      yield* Effect.void.pipe(Effect.withSpan('read'));
+      yield* Effect.void.pipe(Effect.withSpan('annotated', { attributes: { 'ontos.db.calls': 1 } }));
+      yield* Effect.fail('controlled').pipe(Effect.withSpan('failed'), Effect.flip);
+    });
+    yield* helper().pipe(
+      Effect.withSpan('validation', { attributes: { private: 'discarded' } }),
+      Effect.withSpan('worker.job', { root: true }),
+      Effect.provideService(Tracer.Tracer, tracer),
+    );
+    expect(spans.map(({ name }) => name)).toEqual(['query', 'fetch', 'read', 'annotated', 'failed', 'worker.job']);
+    expect(spans.find(({ name }) => name === 'failed')?.status.code).toBe(2);
+    const root = spans.at(-1);
+    for (const child of spans.slice(0, -1)) {
+      expect(child.parentSpanId).toBe(root?.spanId);
+      expect(child.traceId).toBe(root?.traceId);
+    }
+  }),
+);
 
 const endpoint = 'https://collector.example.test/ingest';
 const settings = {
@@ -50,6 +86,26 @@ const capture = () => {
   };
   return { calls, send };
 };
+
+it.live('the worker exporter keeps job and SQL spans but sends no anonymous spans for a successful empty probe', () =>
+  Effect.gen(function* idleTrace() {
+    const { calls, send } = capture();
+    const probe = Effect.void.pipe(
+      Effect.withSpan('query', { attributes: { 'db.system.name': 'postgresql' }, kind: 'client' }),
+      Effect.withSpan('claimNext'),
+      Effect.withSpan('worker.job', { root: true }),
+    );
+    yield* probe.pipe(
+      withRuntime(makeTelemetryLive('outbox-worker-host')),
+      configured(settings),
+      Effect.provideService(FetchHttpClient.Fetch, send),
+    );
+    const body = calls.find(({ url }) => url.endsWith('/v1/traces'))?.body;
+    expect(body).toContain('"name":"worker.job"');
+    expect(body).toContain('"name":"postgres"');
+    expect(body).not.toContain('"name":"operation"');
+  }),
+);
 
 const request = Metric.counter('http.server.request.count');
 const record = Effect.gen(function* recordRequest() {

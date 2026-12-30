@@ -344,8 +344,12 @@ describe("product detail page", () => {
       );
       prices = Promise.withResolvers<Response>();
       try {
-        const { container } = await renderPage(personal);
-        expect(asked).toEqual([[...personal.detail.variants.map((v) => v.id), "extra"]]);
+        const visible = complete ? personal.detail.variants.slice(1) : personal.detail.variants;
+        const { container } = await renderPage(
+          personal,
+          complete ? { variantIds: visible.map((v) => v.id).join(",") } : {},
+        );
+        expect(asked).toEqual([[...visible.map((v) => v.id), "extra"]]);
         if (complete) {
           expect(
             container.querySelector(".sf-variant-table__amount + small:not([data-sf-your-price])")

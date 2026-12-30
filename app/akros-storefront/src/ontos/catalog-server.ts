@@ -10,13 +10,13 @@ import "server-only";
 import { cache } from "react";
 import type { CatalogCategory, CatalogProduct } from "@/ontos/catalog-types";
 import { marketOfferOf } from "./market";
-import { getActiveMarket, getActiveMarketEntry, marketReadsFor } from "./active-market";
+import { getActiveMarketEntry, marketReadsFor } from "./active-market";
 import { createCatalog } from "./catalog-model";
 import { getConfig } from "./config";
 import { storefrontRead } from "./gateway";
 import { createFreshReader } from "./fresh-read";
 import { MERCHANDISE_OWNERS } from "./live-changes";
-import { createSharedReader, renewSharedReads } from "./shared-read";
+import { createSharedReader, renewSharedReads, sharedEntries } from "./shared-read";
 import { withCustomerPrices } from "./customer-prices";
 import { isImagePlaceholder } from "./media-path";
 import { withWarehouseStock } from "./warehouse-stock";
@@ -68,10 +68,23 @@ export const CATEGORY_PAGE_SIZE = 24;
 // Kai's model shows 16 cards and skips placeholder groups (e.g. one named "AKCE"): read a few spares.
 const homeQuery: CatalogQuery = { featured: true, pageSize: 20 };
 // Public catalogue reads are equal for every shopper of a market: shared across requests, served stale while refreshing.
-const CATALOG_TTL_MS = 15_000;
-const sharedProducts = createSharedReader<ProductPage>();
-const sharedCategoryPage = createSharedReader<CategoryPage>();
-const sharedRootTree = createSharedReader<CatalogCategory[]>();
+const CATALOG_TTL_MS = 4 * 60_000;
+// The document slug probe and the page must join the same public read, even across Next bundles.
+// Share entries, not request-channel accessors or customer overlays.
+const CATALOG = Symbol.for("ontos.akros-storefront.public-catalog");
+const publicCatalog = () => ({
+  category: sharedEntries<CategoryPage>(),
+  products: sharedEntries<ProductPage>(),
+  revisions: { B2B: createFreshReader<number>(), B2C: createFreshReader<number>() },
+  tree: sharedEntries<CatalogCategory[]>(),
+});
+// SAFETY: this module alone initializes the process-wide CATALOG symbol with the declared type.
+const store = globalThis as typeof globalThis & { [CATALOG]?: ReturnType<typeof publicCatalog> };
+store[CATALOG] ??= publicCatalog();
+const entries = store[CATALOG];
+const sharedProducts = createSharedReader(entries.products);
+const sharedCategoryPage = createSharedReader(entries.category);
+const sharedRootTree = createSharedReader(entries.tree);
 
 // Operations of a page render (a server component that passed no operation of its own, so its reads share the render's
 // one). Route handlers (search, cart, orders) pass their own operation and are never one.
@@ -145,30 +158,20 @@ export const readCatalog = async (
  * slugs are projected in.
  */
 const marketOf = async (operation: Operation) => {
-  const market = await getActiveMarket(marketReadsFor(operation));
+  // The currency-aware owner resolves the offer itself. Do not fetch it first just to get the id.
+  const market = await getActiveMarketEntry(marketReadsFor(operation));
   return { locale: market.locale, marketId: market.marketId };
 };
 
-// Merchandise advances the company's catalogue revision with every write (product, category, listing policy, stock).
-// Shared answers belong to the revision they were read at, so a visit never gets an answer of an older revision than
-// the one its check found. The check is one head read the process shares, current until the Shell's change stream names
-// merchandise (fresh-read.ts, live-changes.ts; without the stream, while its read started at most
-// REVISION_TIMING.maxAgeMs ago). The head is read again in the background at each merchandise change (at most every
-// intervalMs), and a newer revision reads the answers visitors used lately again in the background (renewSharedReads,
-// one pass at a time, writes during a pass folded into one more pass), so an admin save shows on the first visit about
-// a second after it.
-// A search or another route handler never waits for a revision read that is not young, nor for the first product read
-// of a new revision: it takes the newest answer (up to 10 minutes old) while that read goes on, so a slow owner (stage:
-// 1-5 s per read under order traffic) never holds a search. A page render waits up to PAGE_WAIT_MS for both, so the
-// first page visit after a save (an ERP price or stock import, an admin edit) already shows it while the owner answers
-// in time; the navigation tree never waits.
+// A change or reconnect wakes the head reader. Give a reported edit a short head start on pages;
+// routine checks and route handlers take the kept answer while a slow owner catches up.
 const OWNER_WAIT_MS = 0;
-const PAGE_WAIT_MS = 2000;
+const PAGE_WAIT_MS = 200;
 const waitMsOf = (operation: Operation) =>
   pageRenders.has(operation) ? PAGE_WAIT_MS : OWNER_WAIT_MS;
 const REVISION_TIMING = {
-  intervalMs: 500,
-  keepAliveMs: 10 * 60_000,
+  intervalMs: 1500,
+  keepAliveMs: 15_000,
   maxAgeMs: 1500,
   owners: MERCHANDISE_OWNERS,
 };
@@ -194,15 +197,15 @@ const loadRevision = async (operation: Operation): Promise<number> => {
 };
 // One revision per operation, so every shared answer of one render belongs to the same revision.
 const revisions = new WeakMap<Operation, Promise<number>>();
-const revisionReads = { B2B: createFreshReader<number>(), B2C: createFreshReader<number>() };
-const catalogRevision = async (operation: Operation): Promise<number> => {
+const revisionReads = entries.revisions;
+export const catalogRevision = async (operation: Operation): Promise<number> => {
   const held = revisions.get(operation);
   if (held !== undefined) {
     return await held;
   }
   const channel = await requestChannel();
   const revision = revisionReads[channel].read(
-    { ...REVISION_TIMING, waitMs: waitMsOf(operation) },
+    { ...REVISION_TIMING, channel, waitMs: waitMsOf(operation) },
     async (detached) => await inChannel(channel, async () => await loadRevision(detached)),
     operation,
   );
@@ -370,14 +373,14 @@ const cachedCategoryPage = cache(
     );
   },
 );
-// The 2,000+ node tree is shared process-wide: within one revision fresh for a minute, then served while one
+// The 2,000+ node tree is shared process-wide: within one revision fresh for four minutes, then served while one
 // background refresh runs.
-const TREE_TTL_MS = 60_000;
+
 const rootTree = cache(async (operation: Operation) => {
   const [market, revision] = await Promise.all([marketOf(operation), catalogRevision(operation)]);
   return await sharedRootTree(
     `tree:${market.marketId ?? ""}:${market.locale}`,
-    TREE_TTL_MS,
+    CATALOG_TTL_MS,
     async (detached) => await loadRootTree(market, detached)(),
     { caller: operation, generation: revision, stale: true, waitMs: OWNER_WAIT_MS },
   );
@@ -431,14 +434,14 @@ const isFirstCategoryPage = (query: CatalogQuery) => {
  */
 export const getCategoryListing = async (
   query: CatalogQuery,
-  options: OperationOptions = {},
+  { shared = false, ...options }: OperationOptions & { shared?: boolean } = {},
 ): Promise<ProductPage> =>
   await catalogWork(options, async (operation) => {
     if (query.categorySlug !== undefined && isFirstCategoryPage(query)) {
       const category = await cachedCategoryPage(operation, query.categorySlug);
-      return await withCustomerPrices(category.page, operation);
+      return shared ? category.page : await withCustomerPrices(category.page, operation);
     }
-    return await readProducts(query, "card", false, { operation });
+    return await readProducts(query, "card", false, { operation, shared });
   });
 
 const slimCategory = ({
@@ -596,6 +599,13 @@ const rankedCards = (cards: CatalogProduct[], source: RecommendationSource) => {
     );
 };
 
+/** The home grid and recommendation strips share public cards, never a customer's selection prices. */
+export const readFeaturedSelection = async (operation: Operation) => {
+  const page = await readProducts(homeQuery, "card", false, { operation, shared: true });
+  const model = createCatalog(page, { categories: [] });
+  return { ...page, products: model.getHomepageFeaturedProducts() };
+};
+
 /** Select cards before reading any group variants or customer prices. Neither page needs navigation again. */
 const selectRecommendations = async ({
   source,
@@ -616,9 +626,8 @@ const selectRecommendations = async ({
         return { page: { ...page, products: cards }, related: true };
       }
     }
-    const page = await readProducts(homeQuery, "card", false, { operation, shared: true });
-    const model = createCatalog(page, { categories: [] });
-    const featured = model.getHomepageFeaturedProducts();
+    const page = await readFeaturedSelection(operation);
+    const { products: featured } = page;
     const products = (source ? rankedCards(featured, source) : featured).slice(0, 3);
     return { page: { ...page, products }, related: false };
   });
@@ -641,11 +650,33 @@ export const priceProductSelection = async (
   detail: ProductPage,
   source: CatalogProduct,
   operation: Operation,
+  visible: ReadonlySet<string>,
 ) => {
   const selected = await selectRecommendations({ operation, source }).catch(() => null);
-  const products = [source, ...(selected?.page.products ?? [])];
+  const { variants } = source.detail;
+  const partial = variants.length > 1 && visible.size < variants.length;
+  const shown = partial ? variants.filter(({ id }) => visible.has(id)) : variants;
+  // An empty selection must not look like a card needing expansion to every variant.
+  const unit = partial ? { ...source, detail: { ...source.detail, variants: shown } } : source;
+  const units = partial && shown.length === 0 ? [] : [unit];
+  const products = [...units, ...(selected?.page.products ?? [])];
   const priced = await withCustomerPrices({ ...detail, products }, operation);
-  const [product, ...cards] = priced.products;
+  const cards = priced.products.slice(units.length);
+  let product = source;
+  if (units.length > 0) {
+    const [item] = priced.products;
+    if (partial) {
+      // A subset's minimum isn't a product price. Overlay just the visible rows; the full set
+      // still determines counts, stock, filter stops and sorting. Further pages fetch their own prices.
+      const rows = new Map(item.detail.variants.map((row) => [row.id, row]));
+      product = {
+        ...source,
+        detail: { ...source.detail, variants: variants.map((row) => rows.get(row.id) ?? row) },
+      };
+    } else {
+      product = item;
+    }
+  }
   return {
     product,
     recommendations: summarize({ ...detail, products: cards }, selected?.related ?? false),

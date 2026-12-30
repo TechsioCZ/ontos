@@ -1,3 +1,4 @@
+import type { Channel } from "./channel";
 import { requestChannel } from "./channel";
 import "server-only";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -9,17 +10,9 @@ import { isCurrent, liveConnected, nextLiveChange, startLiveChanges } from "./li
 import { joined, MAX_STALE_MS } from "./shared-read";
 import { storefrontRuntime } from "./runtime";
 
-// An owner read whose answer every visitor shares while that answer is young. With `owners`, an answer is young until
-// the Shell's change stream (live-changes.ts) names one of those owners after its read started, for at most a minute:
-// the stream reports an admin save within about 300 ms of its commit and the read repeats at once, so the save shows on
-// every visit a second later and a visit between saves reads no owner at all. Without the stream (or `owners`) an answer
-// is young only while its read started at most `maxAgeMs` ago, so a save shows on every visit that `maxAgeMs` after it.
-// While visitors keep coming, and for `keepAliveMs` after the last one, the read repeats in the background, one at a
-// time: at each change of its owners (and every 30 s) while the stream is open, otherwise at most every `intervalMs`, so
-// a visit takes the newest answer at once instead of waiting for the owner. A visit after a longer quiet waits for its
-// own read. When a read fails, visits keep the newest answer for up to 10 minutes, as during an owner outage; a caller
-// that cannot wait for a slow read takes that answer too (through `latest` or `waitMs`) while the read goes on for the
-// visits after it.
+// A live owner change or reconnect invalidates the head. Otherwise recheck after a minute
+// (maxAgeMs offline). Poll only while recently visited. Bounded callers can reuse the last
+// successful head during renewal, never past MAX_STALE_MS.
 interface Answer<A> {
   startedAt: number;
   value: A;
@@ -36,6 +29,7 @@ interface State<A> {
   polling: boolean;
 }
 export interface FreshReadTiming {
+  channel?: Channel;
   intervalMs: number;
   keepAliveMs: number;
   maxAgeMs: number;
@@ -56,11 +50,15 @@ const holds = (timing: FreshReadTiming, startedAt: number, now: number) =>
   timing.owners !== undefined && liveConnected()
     ? isCurrent(startedAt, timing.owners) && now - startedAt <= STREAM_TRUST_MS
     : now - startedAt <= timing.maxAgeMs;
-let epoch = 0;
+// The catalogue head is shared across bundles, so test resets must stop every bundle's poller.
+const EPOCH = Symbol.for("ontos.akros-storefront.fresh-epoch");
+// SAFETY: this module alone initializes the process-wide EPOCH symbol with the declared type.
+const store = globalThis as typeof globalThis & { [EPOCH]?: number };
+store[EPOCH] ??= 0;
 
 /** Tests: forget every answer and stop every background read. */
 export const clearFreshReads = () => {
-  epoch += 1;
+  store[EPOCH] = (store[EPOCH] ?? 0) + 1;
 };
 
 const start = <A>(state: State<A>): Pending<A> => {
@@ -124,7 +122,7 @@ const poll = async <A>(state: State<A>, timing: FreshReadTiming, owner: number) 
       Effect.whileLoop({
         body: () => Effect.promise(async () => await pollOnce(state, timing)),
         step: constVoid,
-        while: () => owner === epoch && Date.now() - state.demandAt < timing.keepAliveMs,
+        while: () => owner === store[EPOCH] && Date.now() - state.demandAt < timing.keepAliveMs,
       }),
     );
   } finally {
@@ -176,11 +174,11 @@ const newestOrAnswer = async <A>(pending: Pending<A>, state: State<A>): Promise<
 /** One shared answer, scoped to a single owner read and result type. */
 export const createFreshReader = <A>() => {
   let state: State<A> | null = null;
-  let stateEpoch = epoch;
+  let stateEpoch = store[EPOCH];
   const currentState = () => {
-    if (stateEpoch !== epoch) {
+    if (stateEpoch !== store[EPOCH]) {
       state = null;
-      stateEpoch = epoch;
+      stateEpoch = store[EPOCH];
     }
     return state;
   };
@@ -203,18 +201,26 @@ export const createFreshReader = <A>() => {
     const now = Date.now();
     current.demandAt = now;
     if (timing.owners !== undefined) {
-      startLiveChanges(await requestChannel());
+      startLiveChanges(timing.channel ?? (await requestChannel()));
     }
-    void poll(current, timing, epoch);
+    void poll(current, timing, store[EPOCH] ?? 0);
     const young = (startedAt: number) => holds(timing, startedAt, now);
     if (current.latest !== undefined && young(current.latest.startedAt)) {
       return current.latest.value;
     }
     const pending =
-      current.pending !== undefined && young(current.pending.startedAt)
+      current.pending !== undefined &&
+      (young(current.pending.startedAt) || (timing.owners !== undefined && !liveConnected()))
         ? current.pending
         : start(current);
-    return await joined(within(newestOrAnswer(pending, current), timing.waitMs, current), caller);
+    // A routine renewal (including after idle) must not put an owner round trip on the visitor.
+    // A reported change, even just before disconnect, still gets the caller's edit budget.
+    const routine =
+      timing.owners !== undefined &&
+      current.latest !== undefined &&
+      isCurrent(current.latest.startedAt, timing.owners);
+    const waitMs = routine && timing.waitMs !== undefined ? 0 : timing.waitMs;
+    return await joined(within(newestOrAnswer(pending, current), waitMs, current), caller);
   };
   return { latest, read };
 };

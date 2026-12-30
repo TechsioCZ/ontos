@@ -286,18 +286,6 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
   }
   await redirectToShownSlug(slug, product.slug, productUrlPath, searchOf(search));
 
-  const pricing =
-    portalCookie(requestHeaders.get("cookie")) === ""
-      ? undefined
-      : priceProductSelection(page, product, renderOperation());
-  const readRecommendations = async () => {
-    if (!pricing) {
-      return await getRecommendations({ source: product });
-    }
-    const result = await pricing;
-    return result.recommendations;
-  };
-  const recommendations = Promise.allSettled([readRecommendations()]);
   const category = getCategoryById(product.categoryId);
   const categoryTrail = category ? getCategoryTrail(category) : [];
   const brand = getBrand();
@@ -319,6 +307,23 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
     ...table.tableVariants,
     ...(table.detailVariant ? [table.detailVariant] : []),
   ];
+  const pricing =
+    portalCookie(requestHeaders.get("cookie")) === ""
+      ? undefined
+      : priceProductSelection(
+          page,
+          product,
+          renderOperation(),
+          new Set(shownVariants.map(({ id }) => id)),
+        );
+  const readRecommendations = async () => {
+    if (!pricing) {
+      return await getRecommendations({ source: product });
+    }
+    const result = await pricing;
+    return result.recommendations;
+  };
+  const recommendations = Promise.allSettled([readRecommendations()]);
   const withStock = pendingWarehouseStock(
     [purchase.purchaseItem, ...shownVariants],
     renderOperation(),

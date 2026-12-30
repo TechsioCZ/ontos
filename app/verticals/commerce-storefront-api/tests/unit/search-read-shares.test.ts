@@ -270,3 +270,56 @@ it.effect('a waiter asks again if the shared check completes exactly at the five
     expect(yield* Fiber.join(waiter)).toBe('refused');
   }),
 );
+
+const initial = { ...current, storefrontRequest: 'first' };
+const refreshed = { ...current, storefrontRequest: 'second' };
+
+it.effect('concurrent reads arm one fresh binding and an idle admission stops after one refresh', () =>
+  Effect.gen(function* scheduled() {
+    const shares = yield* makeShares;
+    const asks: string[] = [];
+    const ask = (answer: typeof initial) =>
+      Effect.sync(() => {
+        asks.push(answer.storefrontRequest);
+        return answer;
+      });
+    const read = shares.admission(admitted, 0, ask(initial), ask(refreshed));
+    yield* Effect.all([read, read, read], { concurrency: 3 });
+    expect(asks).toEqual(['first']);
+    yield* TestClock.adjust(3500);
+    expect(asks).toEqual(['first', 'second']);
+    yield* TestClock.adjust(5000);
+    expect(asks).toEqual(['first', 'second']);
+    expect(yield* read).toBe(initial);
+    expect(asks).toEqual(['first', 'second', 'first']);
+  }),
+);
+
+it.effect('a binding revocation or application suspension drops the held admission immediately on refusal', () =>
+  Effect.gen(function* revoked() {
+    const shares = yield* makeShares;
+    const refused = Effect.fail({ status: 403 });
+    yield* shares.admission(admitted, 0, Effect.succeed(initial), refused);
+    yield* TestClock.adjust(3500);
+    expect(yield* Effect.flip(shares.admission(admitted, 3500, refused, refused))).toEqual({ status: 403 });
+    expect(yield* shares.admission(admitted, 3500, Effect.succeed(refreshed), refused)).toBe(refreshed);
+  }),
+);
+
+it.effect('a failed refresh never extends the original admission past five seconds or applicability', () =>
+  Effect.gen(function* outage() {
+    const shares = yield* makeShares;
+    const unavailable = Effect.fail({ status: 503 });
+    const short = { ...initial, nextApplicabilityBoundary: current.effectiveAt };
+    const start = Date.parse(current.effectiveAt) - 4000;
+    yield* TestClock.adjust(start);
+    yield* shares.admission(admitted, start, Effect.succeed(initial), unavailable);
+    yield* shares.admission('other', start, Effect.succeed(short), unavailable);
+    yield* TestClock.adjust(4000);
+    expect(yield* Effect.flip(shares.admission('other', start, unavailable, unavailable))).toEqual({ status: 503 });
+    yield* TestClock.adjust(999);
+    expect(yield* shares.admission(admitted, start, unavailable, unavailable)).toBe(initial);
+    yield* TestClock.adjust(1);
+    expect(yield* Effect.flip(shares.admission(admitted, start, unavailable, unavailable))).toEqual({ status: 503 });
+  }),
+);

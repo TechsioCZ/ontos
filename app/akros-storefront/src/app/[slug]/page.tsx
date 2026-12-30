@@ -5,7 +5,7 @@ import { cache } from "react";
 import { ArticleImage, PageBlocks } from "@/components/content-blocks";
 import { ContactForm } from "@/components/contact-form";
 import { ContactSlot } from "@/components/contact-slot";
-import { readCheckoutOptions } from "@/ontos/checkout-options";
+import { readDisplayTariffs } from "@/ontos/checkout-options";
 import { ShippingSlot } from "@/components/shipping-slot";
 import { WithdrawalSection } from "@/components/withdrawal-section";
 import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
@@ -75,7 +75,7 @@ const ContentPage = async ({ params, searchParams }: PageProps) => {
   const [page, { header }, shipping] = await Promise.all([
     publishedPage(slug),
     getDictionary(),
-    slug === "doprava-a-platba" && !companyPage ? readCheckoutOptions() : null,
+    slug === "doprava-a-platba" && !companyPage ? readDisplayTariffs() : null,
   ]);
   if (companyPage) {
     // No product-question lookup, checkout pricing, catalogue sidebar or account chrome on public pages.

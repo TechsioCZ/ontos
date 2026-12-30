@@ -41,8 +41,8 @@ const renewalOutlivedHold = { _tag: 'RenewalOutlivedHold', status: 504 } as cons
 type CurrentApplication = Extract<CurrentStorefrontApplicationResponse, { readonly outcome: 'CURRENT' }>;
 
 interface Held<Value> {
+  armed: boolean;
   readonly endsAtMillis: number;
-  /** Half of the answer's hold: from here a request renews it in the background. */
   readonly renewAtMillis: number;
   readonly value: Value;
 }
@@ -69,6 +69,7 @@ const makeShelf = <Value>(renewals: Scope.Scope) => {
       }
     }
     held.set(key, {
+      armed: false,
       endsAtMillis,
       renewAtMillis: askedAtMillis + Math.max(0, endsAtMillis - askedAtMillis) / 2,
       value,
@@ -79,12 +80,12 @@ const makeShelf = <Value>(renewals: Scope.Scope) => {
     key: string,
     askedAtMillis: number,
     ask: Effect.Effect<Value, Failure, Requirements>,
-    endOf: (value: Value) => number,
+    endOf: (value: Value, started: number) => number,
   ) => {
     const answered = Deferred.makeUnsafe<boolean>();
     asking.set(key, answered);
     return ask.pipe(
-      Effect.tap((value) => Effect.sync(() => keep(key, value, endOf(value), askedAtMillis))),
+      Effect.tap((value) => Effect.sync(() => keep(key, value, endOf(value, askedAtMillis), askedAtMillis))),
       Effect.tapError((failure) =>
         Effect.sync(() => {
           if (!isOutage(failure)) {
@@ -105,7 +106,7 @@ const makeShelf = <Value>(renewals: Scope.Scope) => {
     askedAtMillis: number,
     heldUntilMillis: number,
     renew: Effect.Effect<Value, Failure, Requirements>,
-    endOf: (value: Value) => number,
+    endOf: (value: Value, started: number) => number,
   ) =>
     askAlone(
       key,
@@ -132,24 +133,49 @@ const makeShelf = <Value>(renewals: Scope.Scope) => {
       nowMillis: number,
       ask: Effect.Effect<Value, Failure, Requirements>,
       renew: Effect.Effect<Value, RenewFailure, RenewRequirements>,
-      endOf: (value: Value) => number,
+      endOf: (value: Value, started: number) => number,
+      schedule = false,
     ): Effect.fn.Return<Value, Failure, Requirements | RenewRequirements> {
       const now = Math.max(nowMillis, yield* Clock.currentTimeMillis);
       const entry = held.get(key);
+      // Only real traffic arms a single follow-up. Leave 1.5s for the two sequential exchanges;
+      // the new five seconds start at the actual refresh ask, never its completion.
+      const arm = (answer: Held<Value>) => {
+        if (answer.armed || answer.endsAtMillis <= now) {
+          return Effect.void;
+        }
+        answer.armed = true;
+        return Effect.gen(function* refreshAdmission() {
+          const delay = answer.endsAtMillis - 1500 - (yield* Clock.currentTimeMillis);
+          if (delay > 0) {
+            yield* Effect.sleep(delay);
+          }
+          const start = yield* Clock.currentTimeMillis;
+          if (held.get(key) === answer && start < answer.endsAtMillis && !asking.has(key)) {
+            yield* renewAlone(key, start, answer.endsAtMillis, renew, endOf);
+          }
+        }).pipe(Effect.forkIn(renewals), Effect.asVoid);
+      };
       if (entry !== undefined && now < entry.endsAtMillis) {
-        if (now >= entry.renewAtMillis && !asking.has(key)) {
-          // Registered before the fork returns, so the next request already sees the renewal in flight.
+        if (schedule) {
+          yield* arm(entry);
+        } else if (now >= entry.renewAtMillis && !asking.has(key)) {
           yield* Effect.forkIn(renewAlone(key, now, entry.endsAtMillis, renew, endOf), renewals);
         }
         return entry.value;
       }
       const pending = asking.get(key);
       if (pending === undefined) {
-        return yield* askAlone(key, nowMillis, ask, endOf);
+        const value = yield* askAlone(key, now, ask, endOf);
+        const saved = held.get(key);
+        if (schedule && saved !== undefined && saved.value === value) {
+          yield* arm(saved);
+        }
+        return value;
       }
       // A wake-up is not authorization: check the current answer and its deadline again.
       yield* Deferred.await(pending);
-      return yield* share(key, nowMillis, ask, renew, endOf);
+      return yield* share(key, nowMillis, ask, renew, endOf, schedule);
     }),
   };
 };
@@ -176,24 +202,24 @@ export const makeSearchReadShares = (renewals: Scope.Scope) => {
   const moduleStates = makeShelf<true>(renewals);
   const applications = makeShelf<CurrentApplication>(renewals);
   const delegations = makeShelf<IssuedSearchDelegation>(renewals);
-  const readRequests = new Map<string, { readonly endsAtMillis: number; readonly name: string }>();
+  type Admission = CurrentApplication & { readonly storefrontRequest: string };
+  const admissions = makeShelf<Admission>(renewals);
   return {
-    /** The one name the reads of one admitted client (`key`) go by at Shell for five seconds; `fresh` starts the next. */
-    readRequest: (key: string, nowMillis: number, fresh: string): string => {
-      const held = readRequests.get(key);
-      if (held !== undefined && nowMillis < held.endsAtMillis) {
-        return held.name;
-      }
-      if (readRequests.size >= SWEEP_SIZE) {
-        for (const [candidate, { endsAtMillis }] of readRequests) {
-          if (endsAtMillis <= nowMillis) {
-            readRequests.delete(candidate);
-          }
-        }
-      }
-      readRequests.set(key, { endsAtMillis: nowMillis + SEARCH_READ_SHARE_MILLIS, name: fresh });
-      return fresh;
-    },
+    /** Publish the Shell binding name only with the Current answer it authorized. */
+    admission: <Failure, Requirements, RenewFailure, RenewRequirements>(
+      key: string,
+      nowMillis: number,
+      ask: Effect.Effect<Admission, Failure, Requirements>,
+      renew: Effect.Effect<Admission, RenewFailure, RenewRequirements>,
+    ) =>
+      admissions.share(
+        key,
+        nowMillis,
+        ask,
+        renew,
+        (answer, started) => Math.min(started + SEARCH_READ_SHARE_MILLIS, applicableUntilMillis(answer)),
+        true,
+      ),
     /** The Tenant's module state check, shared after it admitted the route; the check holds no request state. */
     moduleState: <Failure, Requirements>(
       tenantId: string,

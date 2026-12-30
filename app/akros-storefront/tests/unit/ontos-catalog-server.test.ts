@@ -124,6 +124,7 @@ let network: Awaited<ReturnType<typeof serveHttp>>;
 let requestContext: typeof nextRequest;
 let ownerUnavailable = false;
 let revisionReads = 0;
+let tariffReads = 0;
 interface CatalogAnswer {
   categories?: CategoryFixture[];
   homepageFeaturedProductIds?: string[];
@@ -317,6 +318,22 @@ const respondToCatalog = (owner: OwnerCall) => {
       ? Response.json({ code: "owner_unavailable" }, { headers, status: 500 })
       : Response.json({ products: [], revision: answer(catalog).revision }, { headers });
   }
+  if (
+    Schema.is(Schema.Struct({ view: Schema.Struct({ storefrontCheckout: Schema.Literal(true) }) }))(
+      owner.query,
+    )
+  ) {
+    tariffReads += 1;
+    return Response.json({
+      checkout: {
+        carrierTrackingAvailable: false,
+        paymentAvailable: false,
+        paymentMethods: [],
+        shippingMethods: [{ id: "PARCEL", priceMinor: tariffReads * 100, title: "Parcel" }],
+      },
+      market: { marketId: catalog.marketId },
+    });
+  }
   // Market resolution's real offer reads are not product/navigation reads.
   if (
     Object.keys(catalog).toSorted().join(",") === "includeCategories,marketId,mode" &&
@@ -348,6 +365,7 @@ beforeEach(async () => {
   calls.length = 0;
   ownerUnavailable = false;
   revisionReads = 0;
+  tariffReads = 0;
   answer = (catalog) => {
     const result: CatalogAnswer = { products: [], revision: 5 };
     if (catalog.mode !== "categories") {
@@ -537,6 +555,29 @@ describe("OntOS catalog server reads", () => {
       await expect(read()).rejects.toMatchObject({ code: "PRODUCT_DATA_UNAVAILABLE" });
     },
   );
+  it("shares only display tariffs and never uses them for checkout", async () => {
+    const { readCheckoutOptions, readDisplayTariffs } = await import("@/ontos/checkout-options");
+    const display = async () => {
+      const options = await inRequest(() => readDisplayTariffs());
+      return options.shippingMethods[0].priceMinor;
+    };
+    expect(await Promise.all([display(), display()])).toEqual([100, 100]);
+    const checkout = await inRequest(() => readCheckoutOptions());
+    expect(checkout.shippingMethods[0].priceMinor).toBe(200);
+    expect(await display()).toBe(100);
+    requestMarket.id = skMarketId;
+    expect(await display()).toBe(300);
+  });
+  it("does not refresh unchanged product data on every 15-second visit", async () => {
+    rstest.useFakeTimers({ toFake: ["Date"] });
+    const query = { pageSize: 1, slug: "p1" };
+    const visit = async () => await inRequest(() => server.readProducts(query, "full"));
+    await visit();
+    rstest.advanceTimersByTime(180_000);
+    await visit();
+    await network.idle();
+    expect(calls).toHaveLength(1);
+  });
   it("checks the revision at most every 1.5 s and reads no catalogue again while it is unchanged", async () => {
     rstest.useFakeTimers({ toFake: ["Date"] });
     await readCategoryListingPage();

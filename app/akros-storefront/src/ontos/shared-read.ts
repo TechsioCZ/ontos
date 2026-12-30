@@ -22,7 +22,18 @@ interface Entry<A> extends Answer<A> {
   /** The settled answer of the generation this entry's first read replaces, for readers with `waitMs`. */
   replaced?: Answer<A>;
 }
-const controls = new Set<Control>();
+// Route handlers and RSC are separate bundles. Keep their public eviction budget and renewal queue together.
+const INDEX = Symbol.for("ontos.akros-storefront.shared-index");
+interface Index {
+  controls: Set<Control>;
+  renewing: number | null;
+  renewNext: number | null;
+}
+// SAFETY: this module alone initializes the process-wide INDEX symbol with the declared type.
+const store = globalThis as typeof globalThis & { [INDEX]?: Index };
+store[INDEX] ??= { controls: new Set<Control>(), renewing: null, renewNext: null };
+const index = store[INDEX];
+const { controls } = index;
 // Full product records are large and the heap is about 281 MB: bound all namespaces together.
 const MAX_ENTRIES = 200;
 export const MAX_STALE_MS = 10 * 60_000;
@@ -72,21 +83,19 @@ export const joined = async <A>(value: Promise<A>, caller: Operation | undefined
 
 const RENEW_LIMIT = 24;
 const RENEW_CONCURRENCY = 4;
-let renewing: number | null = null;
-let renewNext: number | null = null;
 
 /**
  * Renew at most 24 recently visited entries, newest first and four at a time. Announcements during a pass fold into
  * one more pass for the newest generation, so stock-write bursts do not start a pass for every intermediate revision.
  */
 export const renewSharedReads = (generation: number) => {
-  if (renewing !== null) {
-    if (generation > renewing && (renewNext === null || generation > renewNext)) {
-      renewNext = generation;
+  if (index.renewing !== null) {
+    if (generation > index.renewing && (index.renewNext === null || generation > index.renewNext)) {
+      index.renewNext = generation;
     }
     return;
   }
-  renewing = generation;
+  index.renewing = generation;
   const now = Date.now();
   const due = [...controls]
     .filter(
@@ -108,9 +117,9 @@ export const renewSharedReads = (generation: number) => {
     try {
       await Promise.all(Array.from({ length: RENEW_CONCURRENCY }, worker));
     } finally {
-      renewing = null;
-      const next = renewNext;
-      renewNext = null;
+      index.renewing = null;
+      const next = index.renewNext;
+      index.renewNext = null;
       if (next !== null && next > generation) {
         renewSharedReads(next);
       }
@@ -131,11 +140,19 @@ const within = async <A>(entry: Entry<A>, waitMs: number | undefined): Promise<A
     return await entry.value;
   }
   const timeout = Promise.withResolvers<A>();
-  const timer = setTimeout(() => timeout.resolve(replaced.value), waitMs);
+  const valid = () => Date.now() - replaced.at < MAX_STALE_MS;
+  const timer = setTimeout(() => {
+    if (valid()) {
+      timeout.resolve(replaced.value);
+    }
+  }, waitMs);
   const answer = async () => {
     try {
       return await entry.value;
-    } catch {
+    } catch (error) {
+      if (!valid()) {
+        throw error;
+      }
       return await replaced.value;
     }
   };
@@ -158,8 +175,8 @@ interface ReadOptions {
  * `ttlMs` fresh; `stale` keeps a settled answer while one refresh runs. Across generations, only a reader with
  * `waitMs` may receive the replaced answer while its generation is loading, and never an answer ten minutes old.
  */
-export const createSharedReader = <A>() => {
-  const entries = new Map<string, Entry<A>>();
+export const sharedEntries = <A>() => new Map<string, Entry<A>>();
+export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
   const put = (key: string, entry: Entry<A>) => {
     const previous = entries.get(key);
     if (previous !== undefined) {
@@ -180,13 +197,14 @@ export const createSharedReader = <A>() => {
     held: Entry<A>,
     load: (operation: Operation) => Promise<A>,
   ) => {
+    const at = Date.now();
     held.refreshing = true;
     try {
       const value = await detached(load);
       // A newer generation (or eviction) owns the key now: this refresh no longer belongs here.
       if (entries.get(key) === held) {
         put(key, {
-          at: Date.now(),
+          at,
           control: held.control,
           done: true,
           refreshing: false,
@@ -207,7 +225,13 @@ export const createSharedReader = <A>() => {
     renewal = false,
   ): Promise<A> => {
     const found = entries.get(key);
-    const held = found?.control.generation === generation ? found : undefined;
+    // A slow head check must not roll a key back after an invalidation.
+    const cachedGeneration = found?.control.generation;
+    const held =
+      cachedGeneration === generation ||
+      (cachedGeneration !== undefined && generation !== undefined && cachedGeneration > generation)
+        ? found
+        : undefined;
     if (held !== undefined) {
       if (!renewal) {
         held.control.hitAt = Date.now();

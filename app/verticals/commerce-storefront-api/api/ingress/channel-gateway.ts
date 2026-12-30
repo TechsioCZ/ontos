@@ -662,18 +662,11 @@ const detachedFrom = Effect.fnUntraced(function* detachedFrom(input: DelegationI
  * The delegated credential of the storefront workload: this deployment's module credential and the access token as
  * the subject. Every owner attempt takes its own single-use assertion, within the route's attempt budget.
  */
-const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationInput) {
+const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationInput, storefrontRequest: string) {
   const crypto = yield* SecureRandom.SecureRandom;
   // This request's identity, for its own exchanges; a renewal it starts exchanges under one of its own (`renewal`).
   const identity = Context.make(ChannelRequestIdentity, yield* ChannelRequestIdentity);
   const shares = yield* SearchReadShares;
-  // Names this storefront request to Shell, which shares the client's binding read between its exchanges. Generated
-  // here, so no client can make two of its requests share one (the correlation may be the client's own). The reads of
-  // five seconds go by one name, so they share one binding read.
-  const ownRequest = yield* crypto.uuidV4();
-  const storefrontRequest = input.sharesAdmission
-    ? shares.readRequest(admittedClientKey(input.token), yield* Clock.currentTimeMillis, ownRequest)
-    : ownRequest;
   return Effect.fn('ChannelGateway.delegate')(function* delegate(
     audience: string,
     legalEntityScope: StorefrontDelegationScope = 'subject',
@@ -871,12 +864,16 @@ const renewCurrentApplication = (channel: StorefrontChannelRequestContext, deleg
   delegation.renewal(
     Effect.gen(function* renewApplication() {
       const { correlationId } = yield* ChannelRequestIdentity;
-      const detached = yield* detachedFrom(delegation);
-      return yield* askCurrentApplication({
+      const [detached, storefrontRequest] = yield* Effect.all(
+        [detachedFrom(delegation), (yield* SecureRandom.SecureRandom).uuidV4()],
+        { concurrency: 2 },
+      );
+      const registration = yield* askCurrentApplication({
         ...channel,
         correlationId,
-        delegate: yield* makeDelegate(detached.delegation),
+        delegate: yield* makeDelegate(detached.delegation, storefrontRequest),
       }).pipe(Effect.provideContext(Context.make(ChannelRequestState, detached.state)));
+      return { ...registration, storefrontRequest };
     }),
   );
 
@@ -889,18 +886,23 @@ const renewCurrentApplication = (channel: StorefrontChannelRequestContext, deleg
 const requireCurrentApplication = Effect.fn('ChannelGateway.currentApplication')(function* currentApplication(
   channel: StorefrontChannelRequestContext,
   delegation: DelegationInput,
+  storefrontRequest: string,
 ) {
-  const ask = askCurrentApplication(channel);
+  const ask = askCurrentApplication(channel).pipe(
+    Effect.map((registration) => ({ ...registration, storefrontRequest })),
+  );
   if (!delegation.sharesAdmission) {
     return yield* ask;
   }
   const shares = yield* SearchReadShares;
-  return yield* shares.currentApplication(
-    [admittedClientKey(delegation.token), channel.channel].join('\u0000'),
-    yield* Clock.currentTimeMillis,
-    ask,
-    renewCurrentApplication(channel, delegation),
-  );
+  const key = [admittedClientKey(delegation.token), channel.channel].join('\u0000');
+  const now = yield* Clock.currentTimeMillis;
+  const renew = renewCurrentApplication(channel, delegation);
+  if (delegation.discovery === 'guest') {
+    const registration = yield* shares.currentApplication(key, now, ask, renew);
+    return { ...registration, storefrontRequest };
+  }
+  return yield* shares.admission(key, now, ask, renew);
 });
 
 const challengeOf = (problem: StorefrontProblem): string =>
@@ -1149,7 +1151,8 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const claimAttempt = yield* makeAttemptBudget(requestOwnerAttempts(routeKey, limits.maxOwnerAttempts), fail);
       const sharesAdmission = !isChangeForm(route.form) && !isCustomerDiscovery(discovery);
       const delegation = { claimAttempt, discovery, refuse: fail, renewal, sharesAdmission, token };
-      const delegate = yield* makeDelegate(delegation);
+      const storefrontRequest = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+      const delegate = yield* makeDelegate(delegation, storefrontRequest);
       const application = {
         channel,
         correlationId,
@@ -1160,7 +1163,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         storefrontAppId: token.storefrontAppId,
         tenantId: token.tenantId,
       };
-      return { admittedHeaders, application, channel, delegation };
+      return { admittedHeaders, application, channel, delegation, storefrontRequest };
     });
 
     /** What costs more than verifying the token, so it runs in a slot of the verified application. */
@@ -1169,10 +1172,10 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const searchRead = discovery === 'guest';
       const search = searchRead ? question : undefined;
       const prepare = prepareApplication(token, discovery);
-      const { admittedHeaders, application, channel, delegation } = yield* search === undefined
+      const { admittedHeaders, application, channel, delegation, storefrontRequest } = yield* search === undefined
         ? prepare
         : timeSearchPhase(search.timings, 'searchPreRegistryMillis', prepare, search.start);
-      const checkApplication = requireCurrentApplication(application, delegation);
+      const checkApplication = requireCurrentApplication(application, delegation, storefrontRequest);
       const registration = yield* search === undefined
         ? checkApplication
         : timeSearchPhase(search.timings, 'searchRegistryMillis', checkApplication);
@@ -1214,6 +1217,10 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
             StorefrontChannelRequest,
             StorefrontChannelRequest.of({
               ...application,
+              delegate:
+                registration.storefrontRequest === storefrontRequest
+                  ? application.delegate
+                  : yield* makeDelegate(delegation, registration.storefrontRequest),
               ...customer,
               ...('guestSessionRef' in admittedHeaders
                 ? { guestSessionRef: admittedHeaders.guestSessionRef }

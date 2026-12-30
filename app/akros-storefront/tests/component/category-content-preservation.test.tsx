@@ -190,7 +190,7 @@ const renderCategory = async (compact: boolean) => {
   try {
     return await request.run(async () => {
       // These calls share Next stores, not an RSC cache dispatcher or an acquired operation holder. The root tree is
-      // shared per process for 60 s (400f19cd47): the shell's one navigation read serves the page and its branch.
+      // shared per process for four minutes (400f19cd47): the shell's one navigation read serves the page and its branch.
       const snapshot = await getShellSnapshot();
       const shellNavigation = await navigationQueries();
       expect(shellNavigation).toEqual([navigationQuery]);
@@ -262,6 +262,8 @@ const renderCategory = async (compact: boolean) => {
   } finally {
     // The second render evicts this reader before the test-level teardown can reach it.
     clearFreshReads();
+    const { clearSharedReads } = await import("@/ontos/shared-read");
+    clearSharedReads();
     resetLiveChanges();
     await request.close();
     await network.close();

@@ -3,12 +3,14 @@ import {
   AkrosPickupLocationsSchema,
 } from "@app/merchandise-storefront-contracts/akros-shipping";
 import { Effect, Option, Result, Schema } from "effect";
-import type { OperationOptions } from "@ontos/storefront-runtime";
+import { createSharedReader } from "./shared-read";
+import { catalogRevision } from "./catalog-server";
+import type { Operation, OperationOptions } from "@ontos/storefront-runtime";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
 import { getBrandId } from "@/brand/market-policy";
 import { ShippingFromMinorSchema } from "./cart-quote";
-import type { MarketReadOperation } from "./market";
+import type { ActiveMarket, MarketReadOperation } from "./market";
 import { getActiveMarket, marketReadsFor } from "./active-market";
 import { hasRenderLifetime, renderOperation } from "./render-operation";
 import { onlinePaymentGateway } from "./config";
@@ -87,6 +89,50 @@ const withOnlineOffer = (
   ),
 });
 
+const loadOptions = async (
+  { currency, marketId }: Pick<ActiveMarket, "currency" | "marketId">,
+  operation: Operation,
+) => {
+  const storefront = { storefront: true, storefrontCheckout: true };
+  // Without a market (none exists yet) the owner answers in CZK and carries no `market`.
+  const view =
+    marketId === undefined
+      ? storefront
+      : {
+          ...storefront,
+          storefrontCatalog: { includeCategories: false, marketId, mode: "categories" },
+        };
+  const body = Option.getOrUndefined(
+    decodeCheckoutOptions(
+      await storefrontRead("/currency-aware/merchandise/records", { view }, { operation }),
+    ),
+  );
+  if (body === undefined || body.market?.marketId !== marketId) {
+    throw new Error("OntOS checkout options response is malformed");
+  }
+  const gateway = onlinePaymentGateway();
+  return withOnlineOffer(
+    body.checkout,
+    gateway === "comgate" && !isComgateCurrency(currency) ? null : gateway,
+  );
+};
+
+// Only the information page uses these public tariffs. Checkout and orders always call the owner.
+const tariffs = createSharedReader<typeof CheckoutOptions.Type>();
+export const readDisplayTariffs = async () => {
+  const caller = renderOperation();
+  const [{ currency, marketId }, generation] = await Promise.all([
+    getActiveMarket(marketReadsFor(caller)),
+    catalogRevision(caller),
+  ]);
+  return await tariffs(
+    JSON.stringify([marketId, currency]),
+    60_000,
+    async (operation) => await loadOptions({ currency, marketId }, operation),
+    { caller, generation, stale: true, waitMs: 0 },
+  );
+};
+
 /** Shipping methods of the request's market: merchandise converts their prices into the market currency. */
 export const readCheckoutOptions = async (
   options: OperationOptions = {},
@@ -111,28 +157,7 @@ export const readCheckoutOptions = async (
           const { currency, marketId } = await getActiveMarket(
             marketReads ?? marketReadsFor(operation),
           );
-          const storefront = { storefront: true, storefrontCheckout: true };
-          // Without a market (none exists yet) the owner answers in CZK and carries no `market`.
-          const view =
-            marketId === undefined
-              ? storefront
-              : {
-                  ...storefront,
-                  storefrontCatalog: { includeCategories: false, marketId, mode: "categories" },
-                };
-          const body = Option.getOrUndefined(
-            decodeCheckoutOptions(
-              await storefrontRead("/currency-aware/merchandise/records", { view }, { operation }),
-            ),
-          );
-          if (body === undefined || body.market?.marketId !== marketId) {
-            throw new Error("OntOS checkout options response is malformed");
-          }
-          const gateway = onlinePaymentGateway();
-          return withOnlineOffer(
-            body.checkout,
-            gateway === "comgate" && !isComgateCurrency(currency) ? null : gateway,
-          );
+          return await loadOptions({ currency, marketId }, operation);
         }).pipe(Effect.result),
       ),
     );

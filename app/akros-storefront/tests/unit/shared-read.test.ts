@@ -8,6 +8,7 @@ import {
   createSharedReader,
   joined,
   renewSharedReads,
+  sharedEntries,
 } from "@/ontos/shared-read";
 
 beforeEach(() => {
@@ -270,4 +271,27 @@ it("does not renew keys that no visitor has read in ten minutes", async () => {
   renewSharedReads(2);
   expect(await sharedRead("k", 900_000, async () => "unused", { generation: 1 })).toBe("R1");
   expect(reads).toBe(1);
+});
+
+it("joins the slug probe and page across bundles and ignores a late older revision", async () => {
+  const entries = sharedEntries<string>();
+  const probe = createSharedReader(entries);
+  const page = createSharedReader(entries);
+  const gate = Promise.withResolvers<string>();
+  const first = probe("detail", 100, () => gate.promise, { generation: 2 });
+  const second = page("detail", 100, down, { generation: 2 });
+  gate.resolve("new");
+  expect(await Promise.all([first, second])).toEqual(["new", "new"]);
+  expect(await page("detail", 100, async () => "old", { generation: 1 })).toBe("new");
+});
+
+it("checks the hard age again when a replacement fails during the wait", async () => {
+  await sharedRead("k", 100, async () => "old", { generation: 1 });
+  rstest.advanceTimersByTime(599_999);
+  const gate = Promise.withResolvers<string>();
+  const read = sharedRead("k", 100, () => gate.promise, { generation: 2, waitMs: 200 });
+  await setImmediate();
+  rstest.advanceTimersByTime(2);
+  gate.reject(ownerFailure);
+  await expect(read).rejects.toBe(ownerFailure);
 });

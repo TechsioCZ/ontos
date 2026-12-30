@@ -15,10 +15,12 @@ import { CategoryBranch } from "@/ontos/category-branch";
 import { getDictionary } from "@/ontos/active-market";
 import {
   CATEGORY_PAGE_SIZE,
-  getCatalog,
+  readFeaturedSelection,
   getCategoryModel,
   getCategoryListing,
 } from "@/ontos/catalog-server";
+import { renderOperation } from "@/ontos/render-operation";
+import { withCustomerPrices } from "@/ontos/customer-prices";
 import type { CatalogQuery } from "@/ontos/catalog-server";
 
 import { catalogPageNumber } from "@/lib/catalog-pagination";
@@ -64,9 +66,9 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
   // OntOS filters, sorts and pages the whole permitted category server-side (descendants included).
   const listingQuery = listingOptions(slug, filters);
   const listingRead = Promise.allSettled([
-    getCategoryListing({ ...listingQuery, page: requested }),
+    getCategoryListing({ ...listingQuery, page: requested }, { shared: true }),
   ]);
-  const featuredRead = Promise.allSettled([getCatalog()]);
+  const featuredRead = Promise.allSettled([readFeaturedSelection(renderOperation())]);
   const { getCategoryBySlug, getCategoryTrail, getChildCategories, toProductSummary } =
     await getCategoryModel(slug);
   const category = getCategoryBySlug(slug);
@@ -96,11 +98,11 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
     let listing = result.value;
     const lastPage = Math.max(1, Math.ceil(listing.total / productsPerPage));
     if (requested > lastPage && listing.total > 0) {
-      listing = await getCategoryListing({ ...listingQuery, page: lastPage });
+      listing = await getCategoryListing({ ...listingQuery, page: lastPage }, { shared: true });
     }
-    const { products, total: itemCount } = listing;
+    const { total: itemCount } = listing;
     const currentPage = Math.min(requested, lastPage);
-    return { currentPage, itemCount, products };
+    return { currentPage, itemCount, listing };
   };
   const listingResult = Promise.allSettled([readListing()]);
   const renderListing = async () => {
@@ -108,7 +110,8 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
     if (result.status === "rejected") {
       throw result.reason;
     }
-    const { currentPage, itemCount, products } = result.value;
+    const { currentPage, itemCount, listing } = result.value;
+    const { products } = await withCustomerPrices(listing, renderOperation());
     return (
       <CategoryFilters count={itemCount} filters={filters} pathname={`/kategorie/${category.slug}`}>
         {itemCount > 0 && products.length > 0 ? (
@@ -134,16 +137,20 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
     );
   };
   const renderRecommendations = async () => {
-    const [[listing], [featured]] = await Promise.all([listingResult, featuredRead]);
-    if (listing.status === "rejected" || featured.status === "rejected") {
+    const [[result], [featured]] = await Promise.all([listingResult, featuredRead]);
+    if (result.status === "rejected" || featured.status === "rejected") {
       return null;
     }
-    const { products } = listing.value;
-    const { getHomepageFeaturedProducts } = featured.value;
-    const excludedIds = new Set(products.map((product) => product.id));
-    const recommendations = getHomepageFeaturedProducts().filter(
-      (product) => !excludedIds.has(product.id),
-    );
+    const excludedIds = new Set(result.value.listing.products.map(({ id }) => id));
+    const selected = featured.value.products.filter(({ id }) => !excludedIds.has(id)).slice(0, 4);
+    const priced = await withCustomerPrices(
+      { ...featured.value, products: selected },
+      renderOperation(),
+    ).catch(() => null);
+    if (!priced) {
+      return null;
+    }
+    const { products: recommendations } = priced;
     return (
       recommendations.length > 0 && (
         <section
@@ -151,7 +158,7 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
           className="sf-section sf-product-listing-section"
         >
           <h2 id="recommendations-title">{cs.catalog.recommendations}</h2>
-          <ProductGrid products={recommendations.slice(0, 4).map(toProductSummary)} />
+          <ProductGrid products={recommendations.map(toProductSummary)} />
         </section>
       )
     );

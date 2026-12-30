@@ -225,3 +225,26 @@ it("keeps independent owner answers separate", async () => {
   expect(revision.latest()).toBe(1);
   expect(latestFreshRead()).toBe("N");
 });
+
+it("serves a quiet head during one slow renewal but waits for a reported change", async () => {
+  const streamed = { ...timing, owners: MERCHANDISE_OWNERS, waitMs: 1000 };
+  setLiveConnected(true, Date.now() - 1);
+  expect(await read(load, streamed)).toBe("N");
+  rstest.advanceTimersByTime(61_000);
+  const gate = Promise.withResolvers<string>();
+  const slow = async () => {
+    loads += 1;
+    return await gate.promise;
+  };
+  try {
+    const visits = Promise.all([read(slow, streamed), read(slow, streamed)]);
+    expect(await Promise.race([visits, sleep(100)])).toEqual(["N", "N"]);
+    expect(loads).toBe(2);
+    rstest.advanceTimersByTime(1);
+    applyLiveFrame("event: change\ndata: merchandise");
+    owner = "N+1";
+    expect(await read(load, streamed)).toBe("N+1");
+  } finally {
+    gate.resolve("N");
+  }
+});

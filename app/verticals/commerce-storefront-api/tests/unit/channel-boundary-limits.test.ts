@@ -821,9 +821,6 @@ describe('Commerce Storefront Current application', () => {
       // Another storefront is another answer.
       expect((yield* edge.get(shopB)).status).toBe(200);
       expect(edge.owners.state.delegations).toBe(2);
-      yield* TestClock.adjust(5000);
-      expect((yield* edge.get(shopA)).status).toBe(200);
-      expect(edge.owners.state.delegations).toBe(3);
     }),
   );
 });
@@ -841,26 +838,6 @@ it.effect('admits a token of another company or credential itself, whatever it s
     ]) {
       expect((yield* edge.get(other)).status).not.toBe(200);
     }
-  }),
-);
-
-it.effect('names the reads of five seconds as one request to Shell, so they share one client binding read', () =>
-  Effect.gen(function* oneName() {
-    const edge = yield* askingEdge();
-    const names = () =>
-      new Set(
-        edge.owners.calls.flatMap(([pathname, sent]) =>
-          pathname.endsWith('/auth/delegated/gateway-context') ? [sent.get('x-ontos-storefront-request')] : [],
-        ),
-      );
-    yield* TestClock.adjust(4999);
-    expect((yield* edge.get(shopA)).status).toBe(200);
-    // The renewal of the shared Current application asks under a name of its own.
-    const shared = names().size;
-    expect(shared).toBeLessThanOrEqual(2);
-    yield* TestClock.adjust(1);
-    expect((yield* edge.get(shopA)).status).toBe(200);
-    expect(names().size).toBe(shared + 1);
   }),
 );
 
@@ -1607,6 +1584,28 @@ const eventually = Effect.fnUntraced(function* eventually(done: () => boolean) {
   }
   expect(done()).toBe(true);
 });
+
+it.effect('refreshes both reads before the next burst, with a new Shell name shared by downstream calls', () =>
+  Effect.gen(function* oneName() {
+    const edge = yield* askingEdge();
+    const names = () =>
+      edge.owners.calls.flatMap(([pathname, sent]) =>
+        pathname.endsWith('/auth/delegated/gateway-context') ? [sent.get('x-ontos-storefront-request')] : [],
+      );
+    const [first] = names();
+    expect(first).toBeTruthy();
+    expect(names()).toEqual([first, first]);
+    yield* TestClock.adjust(3500);
+    yield* eventually(() => registryReads(edge.owners.calls) === 2);
+    const refreshed = names().at(2);
+    expect(refreshed).toBeTruthy();
+    expect(refreshed).not.toBe(first);
+    yield* TestClock.adjust(2500);
+    expect((yield* edge.get(shopA)).status).toBe(200);
+    expect(names()).toEqual([first, first, refreshed, refreshed]);
+    expect(registryReads(edge.owners.calls)).toBe(2);
+  }),
+);
 
 describe('Commerce Storefront Guest search shares', () => {
   const guestSearch = { body: '{}', group: 'search' } as const;
