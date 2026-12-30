@@ -17,6 +17,7 @@ import type { DuplicateCandidateCaseRefSchema } from '../../shared/resources/dup
 import { partySubjectKeyFromString } from '../../shared/domain/identity-contracts.ts';
 import { decideAmbiguousCustomerCreate, existingCustomerWithCompanyId } from './customer-create-decision.ts';
 import { executeCustomerList } from './customer-list-client.ts';
+import { executePartyContactPoints } from './party-contact-points-client.ts';
 import { executeDuplicateCandidateDetail } from './duplicate-candidate-detail-client.ts';
 import {
   addContactPoint,
@@ -297,6 +298,45 @@ export const createCustomer = Effect.fn('CustomersClient.createCustomer')(functi
     partyRef,
   } satisfies CreatedCustomer;
 });
+
+/**
+ * Returns the current EMAIL Contact Point of `partyRef` matching `email`, adding it when the Party does not have it
+ * yet. Used when a B2B registration is approved: `createCustomer` reuses an existing customer without touching its
+ * contacts, so the address the visitor registered with has to be ensured separately before the access invitation.
+ */
+export const ensureCustomerEmailContact = Effect.fn('CustomersClient.ensureCustomerEmailContact')(
+  function* ensureContact(partyRef: PartyRef, email: string, evidenceReference: string) {
+    const normalized = email.trim().toLowerCase();
+    const contacts = yield* executePartyContactPoints(
+      { includeHistorical: false, partyRef },
+      yield* requestId('customer-contacts'),
+    );
+    const existing = contacts.items.find(
+      (item) => item.current && item.value?.type === 'EMAIL' && item.value.displayValue.toLowerCase() === normalized,
+    );
+    if (existing !== undefined) {
+      return { contactPointRef: existing.contactPointRef, revision: existing.revision };
+    }
+    const id = yield* requestId('customer-contact');
+    const now = yield* DateTime.now;
+    const added = yield* addContactPoint(
+      {
+        contactPoint: { preferred: true, type: 'EMAIL', value: email.trim() },
+        partyRef,
+        privacyClassification: 'BUSINESS_SENSITIVE',
+        provenance: {
+          authoritative: false,
+          evidenceReference,
+          method: 'MANUAL_CONFIRMATION',
+          source: 'USER_ASSERTION',
+        },
+        validFrom: now,
+      },
+      { correlationId: id, idempotencyKey: `${id}:email` },
+    );
+    return { contactPointRef: added.contactPointRef, revision: added.revision };
+  },
+);
 
 export interface UpdateCustomerPatch {
   readonly displayName: string;

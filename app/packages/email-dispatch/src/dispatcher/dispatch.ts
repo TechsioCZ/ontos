@@ -27,6 +27,7 @@ import { orderEmailLanguage } from './order-email-copy.ts';
 import { inDeliveryScope } from './scope.ts';
 import type { DeliveryScope } from './scope.ts';
 import { agendaSenderFor, senderFor } from './senders.ts';
+import { planB2bRejectionEmail, readB2bRejectedRequests } from './b2b-requests.ts';
 import { planPersonInvitationEmail, readPersonInvitations } from './person-invitation.ts';
 import type { PendingDelivery, StorefrontCompany } from './sources.ts';
 import {
@@ -133,6 +134,7 @@ export const scheduleScopes = (pending: readonly PendingDelivery[], limit: numbe
         scope: { legalEntityId: item.legalEntityId, tenantId: item.tenantId },
         subjects: {
           'akros-order': [],
+          'b2b-request': [],
           'facility-agenda': [],
           'person-invitation': [],
           'rent-reminder': [],
@@ -290,6 +292,19 @@ const planScope = Effect.fn('EmailDispatch.planScope')(function* planScopeEmails
       ),
     { concurrency: 1 },
   );
+  const b2bRequests = yield* readB2bRejectedRequests(scope, work.subjects['b2b-request']);
+  const b2bEmails = yield* Effect.forEach(
+    b2bRequests,
+    Effect.fn('EmailDispatch.planB2bRejection')(function* planB2bRejection(request) {
+      const planned = planB2bRejectionEmail(request, { ...scope, storefrontName });
+      if (planned === null || !work.keys.has(planned.dedupeKey)) {
+        return [];
+      }
+      const from = yield* senderFor(scope, storefrontName, environment, transport.kind);
+      return [{ ...planned, from }];
+    }),
+    { concurrency: 1 },
+  );
   const emails = [
     ...orderEmails.flat(),
     ...reminderEmails.flat(),
@@ -297,6 +312,7 @@ const planScope = Effect.fn('EmailDispatch.planScope')(function* planScopeEmails
     ...inquiryEmails.flat(),
     ...withdrawalEmails.flat(),
     ...invitationEmails,
+    ...b2bEmails.flat(),
   ].filter((email) => work.keys.has(email.dedupeKey));
   return { emails, held, skipped };
 });

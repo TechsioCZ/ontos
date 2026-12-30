@@ -29381,6 +29381,32 @@
         },
         {
           "accessDeclaration": {
+            "key": "party.registry.b2b-requests-page.open",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "counterparties",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "party.registry.page.b2b-requests",
+            "moduleKey": "party.registry",
+            "role": "page",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "party.registry.contact-point-counterparty-link.read",
             "kind": "read",
             "modes": [

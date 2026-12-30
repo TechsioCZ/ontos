@@ -23,6 +23,7 @@ describe('delivery ids', () => {
       source: 'person-invitation',
       subjectId: 'invite-1',
     });
+    expect(parseDeliveryId('b2b-request:task-1')).toEqual({ source: 'b2b-request', subjectId: 'task-1' });
     expect(parseDeliveryId('person-invitation:')).toBeNull();
     expect(parseDeliveryId('storefront-inquiry:task-1')).toEqual({ source: 'storefront-inquiry', subjectId: 'task-1' });
     expect(parseDeliveryId('storefront-withdrawal:withdrawal-1')).toEqual({
@@ -67,6 +68,7 @@ describe('scope schedule', () => {
     expect([...first.keys]).toEqual(['rent-reminder:a1', 'akros-order:o1:ORDER_CREATED', 'akros-order:o1:SHIPPED']);
     expect(first.subjects).toEqual({
       'akros-order': ['o1'],
+      'b2b-request': [],
       'facility-agenda': [],
       'person-invitation': [],
       'rent-reminder': ['a1'],

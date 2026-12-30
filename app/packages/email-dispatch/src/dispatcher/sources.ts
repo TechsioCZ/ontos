@@ -80,7 +80,8 @@ export const readPendingDeliveries = Effect.fn('EmailSources.readPendingDeliveri
     cross join lateral demo_email.pending_deliveries(${PENDING_PAGE_SIZE}, ${tenantId}::uuid, ${legalEntityId}::uuid, true) pending
     where pending.tenant_id = ${tenantId}::uuid
       and pending.legal_entity_id = ${legalEntityId}::uuid
-      and (pending.delivery_id like 'akros-order:%' or pending.delivery_id like 'storefront-withdrawal:%')`;
+      and (pending.delivery_id like 'akros-order:%' or pending.delivery_id like 'b2b-request:%'
+        or pending.delivery_id like 'storefront-withdrawal:%')`;
 });
 
 export interface ParsedDeliveryId {
@@ -101,10 +102,17 @@ export const parseDeliveryId = (deliveryId: string): ParsedDeliveryId | null => 
     return null;
   }
   return Match.value(source).pipe(
-    Match.whenOr('storefront-inquiry', 'storefront-withdrawal', 'person-invitation', 'rent-reminder', (kind) => ({
-      source: kind,
-      subjectId: rest,
-    })),
+    Match.whenOr(
+      'b2b-request',
+      'storefront-inquiry',
+      'storefront-withdrawal',
+      'person-invitation',
+      'rent-reminder',
+      (kind) => ({
+        source: kind,
+        subjectId: rest,
+      }),
+    ),
     // `<order id>:<event>`; an ERP document's event names its kind and number (`ERP_DOCUMENT:<kind>:<number>`).
     Match.when('akros-order', (kind) => {
       const document = rest.indexOf(':ERP_DOCUMENT:');

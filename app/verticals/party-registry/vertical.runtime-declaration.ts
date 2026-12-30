@@ -165,6 +165,7 @@ const pageContribution = (value: PageContributionInput) =>
 const searchContribution = (value: SearchContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellSearchContributionSchema)(value));
 
+const b2bRequestsPageKey = 'party.registry.page.b2b-requests' as const;
 const CUSTOMERS_PAGE_KEY = 'party.registry.page.customers' as const;
 const customerDetailPageKey = 'party.registry.page.customer-detail';
 const partyIdentityPageKey = 'party.registry.page.party-identity';
@@ -517,6 +518,30 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
           order: 470,
           pageKey: CUSTOMERS_PAGE_KEY,
         }),
+        navigationContribution({
+          accessDeclaration: {
+            key: 'party.registry.b2b-requests-page.open',
+            kind: 'read',
+            modes: ['run'],
+            placement: { group: 'counterparties', level: 'basic' },
+            risk: 'sensitive',
+            selectors: [],
+          },
+          contributionKey: 'party.registry.navigation.b2b-requests',
+          entrypoint: {
+            access: 'read',
+            authorization: { kind: 'protected' },
+            entrypointKey: b2bRequestsPageKey,
+            moduleKey: 'party.registry',
+            role: 'page',
+            scope: 'tenant',
+          },
+          groupKey: 'shell.navigation.sales',
+          icon: 'icon-[mdi--account-hard-hat-outline]',
+          label: { cs: 'B2B žádosti', en: 'B2B requests' },
+          order: 480,
+          pageKey: b2bRequestsPageKey,
+        }),
         // </generated-module-shell-navigation>
       ],
       pages: [
@@ -610,6 +635,29 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
           },
           expose: './PagePartyIdentity',
           routePath: '/prodej/strany/:partyId',
+        }),
+        pageContribution({
+          accessDeclaration: {
+            key: 'party.registry.b2b-requests-page.open',
+            kind: 'read',
+            modes: ['run'],
+            placement: { group: 'counterparties', level: 'basic' },
+            risk: 'sensitive',
+            selectors: [],
+          },
+          componentKey: 'party.registry.page-b2b-requests',
+          contributionKey: b2bRequestsPageKey,
+          entrypoint: {
+            access: 'read',
+            authorization: { kind: 'protected' },
+            entrypointKey: b2bRequestsPageKey,
+            moduleKey: 'party.registry',
+            role: 'page',
+            scope: 'tenant',
+          },
+          expose: './PageB2bRequests',
+          rendering: 'browser',
+          routePath: '/prodej/b2b-zadosti',
         }),
         // </generated-module-shell-pages>
       ],
