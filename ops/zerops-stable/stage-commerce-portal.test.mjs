@@ -52,7 +52,10 @@ test('the next release accepts portal-owned grants absent from GitHub without le
   const store = fakeStore({ [OWNER_SECRETS]: JSON.stringify(held) });
   verifyStageOwners(await store.list(app), JSON.stringify(desired));
   const result = await sync(desired, store);
-  assert.equal(result.changes[0].action, 'unchanged');
+  assert.notEqual(result.changes[0].action, 'unchanged');
+  held.tax = live(store).tax;
+  assert.ok(held.tax.ONTOS_TAX_BUYER_VAT_STATUS_SOURCES);
+  assert.equal((await sync(desired, store)).changes[0].action, 'unchanged');
   assert.deepEqual(live(store), held);
 
   const extra = githubMap({ OTHER: 'not owned by the portal' });
@@ -118,4 +121,63 @@ test('stage portal refuses absent or unknown delivery scope before reading the b
     await assert.rejects(stageCommercePortal({ env: { STAGE_DELIVERY_SCOPE: scope } }), /Expected STAGE_DELIVERY_SCOPE/u);
   }
   await assert.rejects(stageCommercePortal({ env: { STAGE_DELIVERY_SCOPE: 'app-akros' } }), /AKROS storefront service/u);
+});
+
+const vatKey = 'ONTOS_TAX_BUYER_VAT_STATUS_SOURCES';
+const akros = 'bceaa540-13eb-5508-9ac0-9ed7e40a2ee9';
+const earlier = [
+  { source: 'ERP_VIA_SYMMY', since: '2025-01-01T00:00:00Z' },
+  { source: 'ONTOS_MANUAL', since: '2025-02-01T00:00:00Z' },
+];
+const withVat = rows => ({ ...githubMap(), tax: { [vatKey]: JSON.stringify(rows) } });
+
+test('STABLE appends one AKROS handover at sync, retaining installed history across stale GitHub releases', async () => {
+  const other = { tenantId: '0b0c3a3e-8a4f-4d1c-9d5e-2f6a7b8c9d01', handovers: earlier };
+  const old = { tenantId: akros, handovers: earlier };
+  const store = fakeStore({ [OWNER_SECRETS]: JSON.stringify(withVat([other, old])) });
+  const before = Date.now();
+  await sync(withVat([old]), store);
+  const rows = JSON.parse(live(store).tax[vatKey]);
+  const since = rows[1].handovers.at(-1).since;
+  assert.ok(Date.parse(since) >= before && Date.parse(since) <= Date.now());
+  assert.deepEqual(rows, [other, { tenantId: akros, handovers: [...earlier, {
+    since, source: 'ERP_VIA_SYMMY', issuerId: 'symmy-akros', sourceNamespace: 'akros-erp',
+    routeId: '5158ef08-7315-57e1-a9ed-b0fef8cd9ac1',
+  }] }]);
+  assert.equal((await sync(withVat([old]), store)).changes[0].action, 'unchanged');
+});
+
+test('STABLE refuses malformed, conflicting or future authority before writing, without showing values', async () => {
+  for (const text of ['private-invalid', ...[
+    [earlier[1]], [{ ...earlier[0], issuerId: "another" }], [...earlier, { ...earlier[0], since: '2999-01-01T00:00:00Z' }],
+    [{ ...earlier[0], routeId: 'different' }, earlier[1]],
+  ].map(handovers => JSON.stringify([{ tenantId: akros, handovers }]))]) {
+    const initial = { ...githubMap(), tax: { [vatKey]: text } };
+    const store = fakeStore({ [OWNER_SECRETS]: JSON.stringify(initial) });
+    await assert.rejects(sync(withVat([{ tenantId: akros, handovers: earlier }]), store),
+      { message: `Invalid or conflicting STABLE handovers for ${vatKey}` });
+    assert.deepEqual(live(store), initial);
+  }
+});
+
+test('direct service history reaches TAX; conflicting bindings cannot replace it', async () => {
+  const direct = JSON.stringify([{ tenantId: akros, handovers: earlier }]);
+  const store = fakeStore({ [OWNER_SECRETS]: JSON.stringify(githubMap()), [vatKey]: direct });
+  await sync(githubMap(), store);
+  const installed = live(store);
+  const rows = JSON.parse(installed.tax[vatKey]);
+  assert.deepEqual(rows[0].handovers.slice(0, 2), earlier);
+  rows[0].handovers.at(-1).routeId = 'wrong-route';
+  await assert.rejects(sync(withVat(rows), store), /conflicting STABLE handovers/);
+  assert.deepEqual(live(store), installed);
+});
+
+test('a concurrent owner edit between preflight and sync stops the write', async () => {
+  const store = fakeStore({ [OWNER_SECRETS]: JSON.stringify(githubMap()) });
+  const edited = withVat([{ tenantId: akros, handovers: earlier }]);
+  await assert.rejects(syncStageOwnerSecrets({
+    desired: JSON.stringify(githubMap()), store,
+    assertServices: async () => store.entries.set(OWNER_SECRETS, { id: 'changed', content: JSON.stringify(edited) }),
+  }), /Owner map changed after verification/);
+  assert.deepEqual(live(store), edited);
 });

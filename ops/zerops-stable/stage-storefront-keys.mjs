@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { lstat, readFile, writeFile } from 'node:fs/promises';
+import { stageBuyerVat, VAT_SETTING } from './stage-buyer-vat.mjs';
 import { assertProjectServices } from './maintenance.mjs';
 import { createSecretStore } from './secret-store.mjs';
 import { checkStorefrontKeys, ensureStorefrontKeys, ownerRecord, storefrontKeys as keys } from './secrets.mjs';
@@ -25,6 +26,11 @@ export function verifyStageOwners(entries, desired) {
   // The portal provisions its own settings after first install. Compare exactly the
   // GitHub-owned part of both maps and return the same update the sync may apply.
   const next = preservePortalSettings(ownerRecord(desired), current);
+  try {
+    stageBuyerVat(entries, current, next);
+  } catch {
+    throw new StageOwnerError(`Invalid or conflicting STABLE handovers for ${VAT_SETTING}`);
+  }
   checkStorefrontKeys(next);
   if (!current['shell-super-app']?.BETTER_AUTH_SECRET) throw new StageOwnerError('Incomplete installed owner map');
   for (const [owner, key] of keys) {
@@ -36,6 +42,7 @@ export function verifyStageOwners(entries, desired) {
   const migrating = keys.some(([owner, key]) => current[owner]?.[key] === undefined);
   for (const [owner, settings] of Object.entries(preservePortalSettings(current, current))) {
     for (const [key, value] of Object.entries(settings)) {
+      if (owner === 'tax' && key === VAT_SETTING) continue; // History checked above.
       const immutable = migrating || keys.some(([id, name]) => id === owner && name === key);
       if (!next[owner]?.[key]) throw new StageOwnerError('Incomplete GitHub-managed owner map');
       if (immutable && next[owner][key] !== value) throw new StageOwnerError('Installed immutable setting differs');

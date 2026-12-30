@@ -260,6 +260,7 @@ export async function applySecrets({
   env = process.env,
   store,
   confirmRotation = false,
+  expectedOwnerMap,
   addOnly = false,
   provisionStorefrontKeys = false,
 }) {
@@ -284,6 +285,9 @@ export async function applySecrets({
     const matches = lists.get(serviceId).filter(({ key }) => key === entry.key);
     if (matches.length > 1) throw new Error(`Multiple live entries for ${entry.service}.${entry.key}; resolve explicitly`);
     const previous = matches[0];
+    if (entry.key === 'ONTOS_OWNER_SECRETS_JSON' && expectedOwnerMap !== undefined && previous?.content !== expectedOwnerMap) {
+      throw new Error('Owner map changed after verification; retry with the current handover history');
+    }
     const content = entry.key === 'ONTOS_OWNER_SECRETS_JSON'
       ? mergeOwnerSecrets(previous?.content, entry.content, { addOnly, provisionStorefrontKeys: provisionStorefrontKeys && entry.service === 'app' }) : entry.content;
     const previousContent = previous && entry.key === 'ONTOS_OWNER_SECRETS_JSON'
