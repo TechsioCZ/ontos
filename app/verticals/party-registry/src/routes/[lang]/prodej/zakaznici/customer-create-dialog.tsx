@@ -31,7 +31,7 @@ import type { FieldNotice } from '@app/core-runtime/ui/form';
 
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import type { CreatedCustomer, CustomerListItem } from '../../../../api/customers-client.ts';
-import { existingCustomerWithCompanyId } from '../../../../api/customer-create-decision.ts';
+import { customersWithCompanyId } from '../../../../api/customer-create-decision.ts';
 import {
   aresFailureKey,
   createCustomerFromDraft,
@@ -321,15 +321,13 @@ export const CustomerCreateDialog = ({
     writeValues(() => setValues(next));
     setNotice({ status: 'success', text: t(`${KEY}.aresDone`) });
     // The lookup succeeded, but the IČO is already on record: warn under the IČO before the user fills the rest.
-    const listed = Option.getOrUndefined(existingCustomerWithCompanyId(existing, lookedUp));
-    if (listed !== undefined) {
+    const listed = customersWithCompanyId(existing, lookedUp);
+    if (listed.length > 0) {
+      const name = listed.length === 1 ? (listed[0]?.displayName ?? null) : null;
       setFieldNotices({
         ico: {
           status: 'warning',
-          text:
-            listed.displayName === null
-              ? t(`${KEY}.aresDuplicate`)
-              : t(`${KEY}.aresDuplicateNamed`, { name: listed.displayName }),
+          text: name === null ? t(`${KEY}.aresDuplicate`) : t(`${KEY}.aresDuplicateNamed`, { name }),
         },
         name: null,
       });
@@ -403,13 +401,16 @@ export const CustomerCreateDialog = ({
    * save answers at once, under the field concerned, without a slow round trip.
    */
   const knownDuplicates = (value: CreateDraft): FieldNotices => {
-    const sameIco = Option.getOrUndefined(existingCustomerWithCompanyId(existing, value.ico));
+    const sameIco = customersWithCompanyId(existing, value.ico);
     const name = normalizedCustomerName(value.name);
     const sameName = existing.find(
       (customer) => customer.displayName !== null && normalizedCustomerName(customer.displayName) === name,
     );
     return {
-      ico: sameIco === undefined ? null : { status: 'error', text: duplicateText(sameIco.displayName) },
+      ico:
+        sameIco.length === 0
+          ? null
+          : { status: 'error', text: duplicateText(sameIco.length === 1 ? (sameIco[0]?.displayName ?? null) : null) },
       name: sameName === undefined ? null : { status: 'error', text: t(`${KEY}.duplicateName`) },
     };
   };
