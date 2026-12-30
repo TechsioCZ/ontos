@@ -6,7 +6,7 @@ import { Effect, Match, Schema } from "effect";
 import { readConfiguration } from "./config";
 import { readStorefront, StorefrontReadUnavailable } from "./gateway";
 import { selectMarket } from "./market";
-import { readCurrentMarketCatalog } from "./market-catalog-read";
+import { readSharedMarketCatalog } from "./market-catalog-read";
 import { CatalogResponseSchema, projectCatalog } from "./catalog-model";
 import { storefrontRuntime } from "./runtime";
 import { createFreshRead } from "./fresh-read";
@@ -44,7 +44,7 @@ export const loadCatalog = (locale: string, query: CatalogQuery) =>
   withOwnerOperation(
     Effect.gen(function* loadCatalogProgram() {
       const config = yield* readConfiguration(process.env);
-      const { markets, now } = yield* readCurrentMarketCatalog(config);
+      const { markets, now } = yield* readSharedMarketCatalog(config);
       const market = yield* selectMarket(markets, config, locale, now);
       const { productId, productIds, ...filters } = query;
       const full = query.slug !== undefined || productId !== undefined;
@@ -126,7 +126,8 @@ const readCatalog = async (locale: string, queryKey: string, options: OperationO
 // shares, timed as in the AKROS storefront: a visit takes a revision whose read started at most 1.5 s ago, so an admin
 // save shows on every visit 1.5 s after it, and while visitors come the head read repeats in the background, so a warm
 // visit does not wait for the owner. While the Shell's change stream is open the head is read at each merchandise change
-// and every 30 s instead of every 500 ms: the warm-up (src/instrumentation.ts) counts as a visitor around the clock.
+// and every 30 s instead of every 500 ms. It stops 15 s after the last visit, as in AKROS: the warm-up
+// (src/instrumentation.ts) counts as a visitor, so a longer time would read around the clock without any shopper.
 const CATALOG_TTL_MS = 15_000;
 // A visit waits at most OWNER_WAIT_MS for a revision read that is not young, and for the first catalogue read of a new
 // revision, then takes the newest answer (up to 10 minutes old), as AKROS does: a slow owner (stage: 0.6-1 s per read)
@@ -135,7 +136,7 @@ const OWNER_WAIT_MS = 300;
 const freshRead = createFreshRead<number>();
 const REVISION_TIMING = {
   intervalMs: 500,
-  keepAliveMs: 10 * 60_000,
+  keepAliveMs: 15_000,
   maxAgeMs: 1500,
   owners: MERCHANDISE_OWNERS,
   waitMs: OWNER_WAIT_MS,

@@ -7,7 +7,7 @@ import { storefrontRuntime } from "./runtime";
 // Process-wide public owner reads (the same for every shopper of a market) shared across requests for a short time.
 // Each load runs under its own operation, so one shopper's aborted request never rejects the read for other waiters.
 // A rejected read, or a settled value `keep` refuses (an unavailable answer), is evicted at once and never served again.
-interface Entry<A> {
+export interface Entry<A> {
   at: number;
   done: boolean;
   generation: number | undefined;
@@ -113,8 +113,7 @@ const within = async <A>(
  * new generation's read has not answered within `waitMs` (as an owner outage would still serve it); otherwise the read
  * waits for its own load.
  */
-export const createSharedRead = <A>() => {
-  const entries = new Map<string, Entry<A>>();
+export const createSharedRead = <A>(entries = new Map<string, Entry<A>>()) => {
   const remove = (key: string, entry: Entry<A>) => {
     if (entries.get(key) === entry) {
       entries.delete(key);

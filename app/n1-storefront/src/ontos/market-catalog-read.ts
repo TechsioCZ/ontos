@@ -2,13 +2,20 @@ import { storefrontRuntime } from "./runtime";
 import { hasRenderLifetime, renderOperation } from "./render-operation";
 import "server-only";
 import { cache } from "react";
-import { Clock, Effect } from "effect";
-import { createOperation, deadlineAfter, OPERATION_TIMEOUT_MS } from "@ontos/storefront-runtime";
+import { Clock, Effect, Result, Schema } from "effect";
+import {
+  createOperation,
+  deadlineAfter,
+  OPERATION_TIMEOUT_MS,
+  OperationError,
+} from "@ontos/storefront-runtime";
 import type { Operation, OperationDeadline, OperationOptions } from "@ontos/storefront-runtime";
 import type { StorefrontConfiguration } from "./config";
 import { readStorefront } from "./gateway";
 import { MarketCatalogSchema } from "./market";
 import { CurrentOperation, withOwnerOperation } from "./owner-operation";
+import { createSharedRead } from "./shared-read";
+import type { Entry } from "./shared-read";
 
 const readMarketCatalog = (
   config: StorefrontConfiguration,
@@ -89,4 +96,42 @@ export const readCurrentMarketCatalog = (config: StorefrontConfiguration) =>
       ? yield* Effect.promise(async () => await requestReads())
       : yield* createMarketCatalogRead();
     return yield* read(config);
+  });
+
+const readDetachedMarketCatalog = async (config: StorefrontConfiguration, operation: Operation) =>
+  await storefrontRuntime.runPromise(
+    readMarketCatalog(config, { operation }, operation.deadline).pipe(Effect.result),
+  );
+type MarketCatalogAnswer = Awaited<ReturnType<typeof readDetachedMarketCatalog>>;
+
+const MARKET_TTL_MS = 60_000;
+// The pages and the route handlers are separate bundles of one process: they share one market directory.
+const MARKETS = Symbol.for("ontos.n1-storefront.market-catalog");
+const marketEntries = () => new Map<string, Entry<MarketCatalogAnswer>>();
+// SAFETY: this module alone initializes the process-wide MARKETS symbol with the declared type.
+const store = globalThis as typeof globalThis & { [MARKETS]?: ReturnType<typeof marketEntries> };
+store[MARKETS] ??= marketEntries();
+const sharedRead = createSharedRead(store[MARKETS]);
+const isOperationError = Schema.is(Schema.instanceOf(OperationError));
+
+/**
+ * The market directory for what every shopper sees alike (the catalogue and the cart scope): one owner read per process
+ * and minute, never a kept failure. Quotes and orders read it for themselves (`readCurrentMarketCatalog`).
+ */
+export const readSharedMarketCatalog = (config: StorefrontConfiguration) =>
+  Effect.gen(function* sharedMarketCatalog() {
+    const operation = yield* CurrentOperation;
+    const answer = yield* Effect.tryPromise({
+      catch: (cause) => (isOperationError(cause) ? cause : new OperationError("cancelled", cause)),
+      try: async () =>
+        await sharedRead(
+          JSON.stringify([config.shellUrl, config.clientId, config.legalEntityId]),
+          MARKET_TTL_MS,
+          async (detached) => await readDetachedMarketCatalog(config, detached),
+          { caller: { operation }, keep: Result.isSuccess, stale: true },
+        ),
+    });
+    const { markets } = yield* Effect.fromResult(answer);
+    // A kept directory is judged at this read's instant, never at the instant it was read.
+    return { markets, now: yield* Clock.currentTimeMillis };
   });

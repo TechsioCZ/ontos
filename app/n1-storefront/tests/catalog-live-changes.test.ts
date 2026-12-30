@@ -154,7 +154,7 @@ const virtualTime = Effect.acquireRelease(
 
 describe("catalogue freshness", () => {
   it.live(
-    "polls the owner only while the change stream is down, and shows a save 1.5 s later either way",
+    "polls the owner only while shoppers come and the change stream is down, and shows a save 1.5 s later either way",
     () => {
       const shell = fakeShell();
       const { counts } = shell;
@@ -175,15 +175,14 @@ describe("catalogue freshness", () => {
         yield* pass(1500);
         expect(yield* visit).toBe(polled);
 
-        // The stream opens (retried at most every 30 s): one read per 30 s, however recent the last visit is.
+        // The stream opens (retried at most every 30 s): at most one read after a visit, and none once the shop is quiet.
         shell.open();
         yield* pass(31_000);
         expect(yield* visit).toBe(polled);
         // The hub pings every 25 s; a stream silent for a minute counts as lost.
         shell.ping();
-        const quiet = yield* revisionReadsIn(45_000);
-        expect(quiet).toBeLessThanOrEqual(2);
-        expect(quiet).toBeGreaterThanOrEqual(1);
+        expect(yield* revisionReadsIn(16_000)).toBeLessThanOrEqual(1);
+        expect(yield* revisionReadsIn(35_000)).toBe(0);
         expect(counts.streamsOpened).toBe(1);
 
         // A save the stream announces is read at once, not at the next 30 s read.

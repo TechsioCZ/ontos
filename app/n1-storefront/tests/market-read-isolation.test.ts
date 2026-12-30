@@ -343,10 +343,10 @@ describe("market read lifetime at the real server renderer", () => {
         const result = yield* Effect.promise(() => renderReads(1));
         expect(result).toEqual([{ cart: readyCart, catalog: readyCatalog }]);
         // Awaiting the child close drains every HTTP chain before the exact-count assertions. The catalogue answer is
-        // shared across requests, so it reads its market under its own operation, after the catalogue revision head.
+        // shared across requests, so it reads under its own operation, after the catalogue revision head; the market
+        // directory is one read for both.
         expect(owner.requests.filter(isRevisionRead)).toHaveLength(1);
         expect(ownerReadNames(owner.requests)).toEqual([
-          "current-market-catalog",
           "current-market-catalog",
           "records",
           "records",
@@ -369,11 +369,10 @@ describe("market read lifetime at the real server renderer", () => {
         expect(result).toEqual(
           Array.from({ length: 2 }, () => ({ cart: readyCart, catalog: readyCatalog })),
         );
-        // First render: the catalogue's market and records, the cart's market and records (beside the revision head).
-        // Second render: the revision and the catalogue answer are still shared; only the cart scope reads again.
+        // First render: one market directory, the catalogue's and the cart's records (beside the revision head).
+        // Second render: the directory, the revision and the catalogue answer are still shared; only the cart scope's
+        // records are read again.
         expect(ownerReadNames(owner.requests)).toEqual([
-          "current-market-catalog",
-          "current-market-catalog",
           "current-market-catalog",
           "records",
           "records",
@@ -388,7 +387,7 @@ describe("market read lifetime at the real server renderer", () => {
       owner.fail();
       const result = yield* Effect.promise(() =>
         renderReads(2, () => {
-          // The catalogue's own operation and the render's cart scope (shared by its later read) each retry once.
+          // The catalogue and the cart scope share one failed chain; the later cart read starts its own.
           expect(ownerReadNames(owner.requests)).toEqual(
             Array.from({ length: 6 }, () => "current-market-catalog"),
           );
@@ -406,27 +405,26 @@ describe("market read lifetime at the real server renderer", () => {
       ]);
       // An unavailable catalogue answer is never kept: the next render reads the catalogue and the cart scope again.
       expect(ownerReadNames(owner.requests)).toEqual([
-        ...Array.from({ length: 8 }, () => "current-market-catalog"),
+        ...Array.from({ length: 7 }, () => "current-market-catalog"),
         "records",
         "records",
       ]);
     }),
   );
 
-  it.live("does not share market or merchandise responses between calls outside a render", () =>
-    Effect.gen(function* separateScopeCalls() {
-      const owner = yield* fixture();
-      const first = yield* Effect.promise(() => storefrontRuntime.runPromise(getCartScope("cs")));
-      const second = yield* Effect.promise(() => storefrontRuntime.runPromise(getCartScope("cs")));
-      expect(first).toEqual(readyCart.scope);
-      expect(second).toEqual(readyCart.scope);
-      expect(readNames(owner.requests)).toEqual([
-        "current-market-catalog",
-        "records",
-        "current-market-catalog",
-        "records",
-      ]);
-    }),
+  it.live(
+    "shares the market directory but no merchandise response between calls outside a render",
+    () =>
+      Effect.gen(function* separateScopeCalls() {
+        const owner = yield* fixture();
+        const first = yield* Effect.promise(() => storefrontRuntime.runPromise(getCartScope("cs")));
+        const second = yield* Effect.promise(() =>
+          storefrontRuntime.runPromise(getCartScope("cs")),
+        );
+        expect(first).toEqual(readyCart.scope);
+        expect(second).toEqual(readyCart.scope);
+        expect(readNames(owner.requests)).toEqual(["current-market-catalog", "records", "records"]);
+      }),
   );
 });
 

@@ -19,7 +19,7 @@ import type { StorefrontConfiguration } from "./config";
 import { readStorefront, StorefrontReadUnavailable } from "./gateway";
 import { readCheckoutContext } from "./checkout-context";
 import { selectMarket } from "./market";
-import { readCurrentMarketCatalog } from "./market-catalog-read";
+import { readCurrentMarketCatalog, readSharedMarketCatalog } from "./market-catalog-read";
 
 export class CartQuoteFailure extends Schema.TaggedError<CartQuoteFailure>()("CartQuoteFailure", {
   diagnostic: Schema.optionalKey(CartQuoteDiagnosticSchema),
@@ -43,9 +43,13 @@ const sameScope = (left: CartScope, right: CartScope) =>
   left.legalEntityId === right.legalEntityId &&
   left.marketId === right.marketId &&
   left.currency === right.currency;
-const readQuoteContext = (config: StorefrontConfiguration, locale: string) =>
+const readQuoteContext = (
+  config: StorefrontConfiguration,
+  locale: string,
+  readMarkets: typeof readCurrentMarketCatalog | typeof readSharedMarketCatalog,
+) =>
   Effect.gen(function* readQuoteContextProgram() {
-    const { markets, now } = yield* readCurrentMarketCatalog(config);
+    const { markets, now } = yield* readMarkets(config);
     const market = yield* selectMarket(markets, config, locale, now);
     const snapshot = yield* readStorefront(
       config,
@@ -161,7 +165,7 @@ export const getCartScope = (locale: string) =>
       const config = yield* readConfiguration(process.env).pipe(
         Effect.mapError(() => new CartQuoteFailure({ state: "unavailable" })),
       );
-      return (yield* readQuoteContext(config, locale)).scope;
+      return (yield* readQuoteContext(config, locale, readSharedMarketCatalog)).scope;
     }),
   ).pipe(
     Effect.catchTags({
@@ -256,7 +260,7 @@ export const quoteCart = (input: CartQuoteRequest) =>
         return yield* new CartQuoteFailure({ state: scopeMismatchState });
       }
       const snapshot = yield* request.shipping === undefined
-        ? readQuoteContext(config, request.locale).pipe(
+        ? readQuoteContext(config, request.locale, readCurrentMarketCatalog).pipe(
             Effect.map((context) => ({ ...context, shippingMethods: [] })),
           )
         : readCheckoutContext(config, request.locale).pipe(

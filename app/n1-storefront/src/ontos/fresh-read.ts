@@ -13,7 +13,7 @@ import { storefrontRuntime } from "./runtime";
 // state saved in the admin shows on every visit that `maxAgeMs` after the save. While visitors keep coming, and for
 // `keepAliveMs` after the last one, the read repeats in the background, one at a time: at each change of its owners (and
 // every 30 s) while the stream is open, otherwise at most every `intervalMs`, so a visit takes the newest answer at once
-// instead of waiting for the owner. A visit after a longer quiet waits for its own read. When a read fails, visits keep
+// instead of waiting for the owner. A visit after a longer quiet starts the read again. When a read fails, visits keep
 // the newest answer for up to 10 minutes, as during an owner outage; with `waitMs` a visit that cannot wait for a slow read
 // takes that answer too while the read goes on for the visits after it.
 interface Answer<A> {
@@ -210,6 +210,12 @@ export const createFreshRead = <A>() => {
     }
     const pending =
       state.pending !== undefined && young(state.pending.startedAt) ? state.pending : start(state);
-    return await joined(within(newestAnswer(pending, state), timing.waitMs, state), caller);
+    // Only a reported change is worth the wait: a routine renewal (after a quiet spell too) never holds the visit.
+    const routine =
+      timing.owners !== undefined &&
+      state.latest !== undefined &&
+      isCurrent(state.latest.startedAt, timing.owners);
+    const waitMs = routine && timing.waitMs !== undefined ? 0 : timing.waitMs;
+    return await joined(within(newestAnswer(pending, state), waitMs, state), caller);
   };
 };
