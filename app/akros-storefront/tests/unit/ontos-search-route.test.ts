@@ -6,6 +6,7 @@ import type { getCatalogPage, getCategoryTree } from "@/ontos/catalog-server";
 import type { POST, dynamic, fetchCache } from "@/app/api/ontos/search/route";
 import { readSearchVariantMatches } from "@/ontos/search-variants";
 import { cs } from "@/i18n/cs";
+import { publishedArticle, publishedEntry } from "../support/content-fixture";
 import { serveHttp } from "../support/http";
 import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
 import type { nextRequest } from "../support/next-request";
@@ -188,9 +189,7 @@ let contentReply: (() => Response | Promise<Response>) | null;
 
 // Market-directory and market-offer discovery are genuine prerequisite HTTP reads, not search reads.
 const contentRequests = () =>
-  network.requests.filter((request) =>
-    new URL(request.url).pathname.endsWith("/search-suggestions"),
-  );
+  network.requests.filter((request) => new URL(request.url).pathname.endsWith("/contents"));
 const productRequests = () =>
   requests
     .map(({ query }) => query.view.storefrontCatalog)
@@ -225,38 +224,32 @@ const returnedTotal = (sourceTotal: number, publicControl: boolean) => {
   return revision === 1 ? sourceTotal : sourceTotal + 1;
 };
 
-const contentEntry = (useKey: string, url: string, language = "cs") => ({
-  contentId: useKey,
-  language,
-  link: { state: "available", url },
-  name: useKey,
-  useKey,
+const texts = {
+  "blog-din": publishedArticle({ title: "Norma DIN 933", useKey: "blog-din" }),
+  "blog-perex": publishedArticle({ title: "Jak vybrat materiál", useKey: "blog-perex" }),
+  "blog-stranka": publishedArticle({ kind: "PAGE", title: "DIN stránka", useKey: "blog-stranka" }),
+  "page-faq": publishedArticle({ kind: "PAGE", title: "Dotazy k DIN", useKey: "page-faq" }),
+  "slot-other": publishedArticle({ title: "DIN slot", useKey: "slot-other" }),
+};
+const contentPage = () => ({
+  changePosition: 42,
+  complete: true,
+  entries: Object.values(texts).map(({ contentId, language, useKey }) =>
+    publishedEntry(useKey, language, contentId),
+  ),
 });
 
 const serveSearch = (catalog: ReturnType<typeof ownerDouble>) =>
   serveHttp(async (request) => {
-    if (!new URL(request.url).pathname.endsWith("/search-suggestions")) {
-      return await catalog(request);
+    const { pathname } = new URL(request.url);
+    if (pathname.endsWith("/contents")) {
+      await contentGate;
+      return contentReply ? await contentReply() : Response.json(contentPage());
     }
-    await contentGate;
-    if (contentReply) {
-      return await contentReply();
-    }
-    return Response.json({
-      groups: [
-        {
-          group: "CONTENT",
-          items: [
-            contentEntry("blog-din", "/cs/blog/din"),
-            contentEntry("page-faq", "/faq"),
-            contentEntry("page-wrong", "/other"),
-            contentEntry("blog-other", "/blog/other", "sk"),
-            contentEntry("slot-other", "/slot-other"),
-          ],
-        },
-      ],
-      state: "suggestions",
-    });
+    const text = pathname.includes("/contents/")
+      ? Object.values(texts).find(({ useKey }) => pathname.endsWith(`/${useKey}`))
+      : undefined;
+    return text === undefined ? await catalog(request) : Response.json(text);
   });
 
 beforeEach(async () => {
@@ -456,18 +449,27 @@ describe("header search BFF", () => {
       total: 37,
     });
   });
-  it("uses only confirmed article and information routes in the active language", async () => {
+  it("suggests published articles and pages by title, then articles by perex", async () => {
     const response = await ask("din");
     expect(await response.json()).toMatchObject({
       content: [
-        { kind: "article", name: "blog-din", path: "/blog/din" },
-        { kind: "page", name: "page-faq", path: "/faq" },
+        { kind: "article", name: "Norma DIN 933", path: "/blog/din" },
+        { kind: "page", name: "Dotazy k DIN", path: "/faq" },
       ],
     });
-    const [request] = contentRequests();
-    expect(await request.json()).toEqual({ locale: "cs", query: "din" });
-    expect(request.headers.has("ontos-customer-session")).toBe(false);
-    expect(request.headers.has("cookie")).toBe(false);
+    const byPerex = await ask("venku vydrží");
+    expect(await byPerex.json()).toMatchObject({
+      content: [
+        { name: "Norma DIN 933", path: "/blog/din" },
+        { name: "Jak vybrat materiál", path: "/blog/perex" },
+      ],
+    });
+    // Titles answer every term, so a second search asks Content nothing.
+    expect(contentRequests()).toHaveLength(2);
+    for (const request of contentRequests()) {
+      expect(request.headers.has("ontos-customer-session")).toBe(false);
+      expect(request.headers.has("cookie")).toBe(false);
+    }
   });
   it("keeps ready hits partial when only content times out, then gives the next ask that same read", async () => {
     await context.run(() => server.getCategoryTree());
@@ -495,11 +497,11 @@ describe("header search BFF", () => {
       total: 37,
     });
     await network.idle();
-    expect(contentRequests()).toHaveLength(1);
+    expect(contentRequests()).toHaveLength(2);
   });
   it.each([
     { body: { code: "unavailable" }, status: 503 },
-    { body: { groups: [{ group: "CONTENT", items: [{}] }], state: "suggestions" }, status: 200 },
+    { body: { ...contentPage(), entries: [{}] }, status: 200 },
   ])(
     "never treats failed content as a complete zero-hit answer (HTTP $status)",
     async ({ body, status }) => {
@@ -509,29 +511,13 @@ describe("header search BFF", () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ categories: [], items: [], partial: true, total: 0 });
       await network.idle();
-      expect(contentRequests()).toHaveLength(1);
     },
   );
-  it("answers completely without content when this storefront may not suggest it", async () => {
-    contentReply = () => Response.json({ code: "STOREFRONT_NOT_PERMITTED" }, { status: 403 });
-    const response = await ask("din");
-    const answer: unknown = await response.json();
-    expect(answer).not.toHaveProperty("partial");
-    expect(answer).not.toHaveProperty("content.0");
-    await ask("din");
-    expect(contentRequests()).toHaveLength(1);
-  });
-  it.each([
-    { groups: [{ group: "CONTENT", items: [] }], state: "suggestions" },
-    { groups: [], state: "suggestions" },
-    { state: "disabled" },
-    { state: "empty_query" },
-  ])("accepts a valid empty content answer without asking again %#", async (body) => {
+  it("answers completely when nothing is published", async () => {
     hideProduct = true;
-    contentReply = () => Response.json(body);
+    contentReply = () => Response.json({ ...contentPage(), entries: [] });
     const response = await ask("missing");
     expect(await response.json()).toEqual({ categories: [], items: [], total: 0 });
-    expect(contentRequests()).toHaveLength(1);
   });
   it.each([
     { brand: "akros", channel: "B2B" },

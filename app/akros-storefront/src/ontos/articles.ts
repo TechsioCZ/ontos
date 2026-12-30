@@ -266,6 +266,7 @@ const publishedUses = async (
 interface ListedRevision {
   readonly card: ArticleCard | undefined;
   readonly isPage: boolean;
+  readonly title: string;
 }
 
 const listedOf = (content: StorefrontContent): ListedRevision => {
@@ -279,6 +280,7 @@ const listedOf = (content: StorefrontContent): ListedRevision => {
       updatedOn: article.updatedOn,
     },
     isPage: content.subject === undefined && PAGE_KINDS.has(content.kind),
+    title: content.title,
   };
 };
 
@@ -331,10 +333,9 @@ const isError = Schema.is(Schema.instanceOf(Error));
  * the failure's tag. The end of the request's own operation (cancelled, deadline, overloaded) is not about the text:
  * it ends the whole list.
  */
-const readCard = async (entry: PublishedEntry): Promise<ArticleCard | undefined> => {
+const readOrGap = async (entry: PublishedEntry): Promise<ListedRevision | undefined> => {
   try {
-    const listed = await readListed(entry);
-    return listed?.card;
+    return await readListed(entry);
   } catch (error) {
     if (isOperationError(error)) {
       throw error;
@@ -347,19 +348,18 @@ const readCard = async (entry: PublishedEntry): Promise<ArticleCard | undefined>
     }
     storefrontRuntime.runSync(
       Effect.logError(
-        `AKROS blog article unreadable: contentId=${entry.contentId} use=${entry.useKey} failure=${failure}`,
+        `AKROS published text unreadable: contentId=${entry.contentId} use=${entry.useKey} failure=${failure}`,
       ),
     );
     return undefined;
   }
 };
 
-/** Read full article bodies only for the requested page. */
-export const listArticles = async (language: string, requested: number) => {
-  const published = await publishedUses(ARTICLE_USE_PREFIX, { language });
-  const page = Math.min(requested, Math.max(1, Math.ceil(published.length / ARTICLE_PAGE_SIZE)));
-  const uses = published.slice((page - 1) * ARTICLE_PAGE_SIZE, page * ARTICLE_PAGE_SIZE);
-  const cards: (ArticleCard | undefined)[] = [];
+/** What each use shows, in the order given; a text that cannot be read is a gap. */
+const readAllListed = async (
+  uses: readonly PublishedEntry[],
+): Promise<readonly (ListedRevision | undefined)[]> => {
+  const listed: (ListedRevision | undefined)[] = [];
   let next = 0;
   // Each worker takes the next use when its previous read is answered; results keep Content's order.
   const worker = async (): Promise<void> => {
@@ -368,13 +368,54 @@ export const listArticles = async (language: string, requested: number) => {
     }
     const index = next;
     next += 1;
-    cards[index] = await readCard(uses[index]);
+    listed[index] = await readOrGap(uses[index]);
     await worker();
   };
   await Promise.all(
     Array.from({ length: Math.min(ARTICLE_READ_CONCURRENCY, uses.length) }, worker),
   );
-  return { cards: cards.filter((card) => card !== undefined), page, total: published.length };
+  return listed;
+};
+
+/** Read full article bodies only for the requested page. */
+export const listArticles = async (language: string, requested: number) => {
+  const published = await publishedUses(ARTICLE_USE_PREFIX, { language });
+  const page = Math.min(requested, Math.max(1, Math.ceil(published.length / ARTICLE_PAGE_SIZE)));
+  const uses = published.slice((page - 1) * ARTICLE_PAGE_SIZE, page * ARTICLE_PAGE_SIZE);
+  const listed = await readAllListed(uses);
+  const cards = listed.map((entry) => entry?.card).filter((card) => card !== undefined);
+  return { cards, page, total: published.length };
+};
+
+/** One published article or page as the header search names it. */
+export interface PublishedTitle {
+  readonly kind: "article" | "page";
+  readonly path: string;
+  readonly perex?: string;
+  readonly title: string;
+}
+
+/** Every article and page a shopper can open in this language; held revisions make a repeat read one list request. */
+export const publishedTitles = async (language: string): Promise<readonly PublishedTitle[]> => {
+  const lists = await Promise.all([
+    publishedUses(ARTICLE_USE_PREFIX, { language }),
+    publishedUses(PAGE_PREFIX, { language }),
+  ]);
+  const uses = lists.flat();
+  const listed = await readAllListed(uses);
+  return uses.flatMap(({ useKey }, index): PublishedTitle[] => {
+    const text = listed[index];
+    if (text?.card !== undefined) {
+      const { perex, slug, title } = text.card;
+      return [
+        { kind: "article", path: `/blog/${slug}`, ...(perex !== undefined && { perex }), title },
+      ];
+    }
+    const slug = pageSlugOf(useKey);
+    return text?.isPage === true && slug !== undefined
+      ? [{ kind: "page", path: `/${slug}`, title: text.title }]
+      : [];
+  });
 };
 
 /** The languages one article is published in, for its alternates. */

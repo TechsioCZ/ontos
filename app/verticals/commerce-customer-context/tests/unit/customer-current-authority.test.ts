@@ -372,6 +372,29 @@ it.effect('redeems a real customer assertion and runs the original registered re
   }),
 );
 
+it.effect('joins the reads of one page to the running admission and keeps no finished one', () =>
+  Effect.gen(function* joinedAdmission() {
+    const h = yield* harness();
+    const admit = (over: Partial<CustomerAuthorityInput> = {}) =>
+      h.authority.admit({ ...input, ...over }).pipe(Effect.provideContext(h.services));
+    const together = (over: Partial<CustomerAuthorityInput>) =>
+      Effect.all([admit(), admit(over)], { concurrency: 'unbounded' });
+
+    yield* together({});
+    expect(h.redeemed).toHaveLength(1);
+    // Another credential never joins, and neither does a change.
+    yield* together({ sessionCredential: Redacted.make('commerce-portal.session_token=another-session-token') });
+    expect(h.redeemed).toHaveLength(3);
+    yield* Effect.all(
+      [admit({ permission: 'retail.address_book.manage' }), admit({ permission: 'retail.address_book.manage' })],
+      { concurrency: 'unbounded' },
+    );
+    expect(h.redeemed).toHaveLength(5);
+    yield* admit();
+    expect(h.redeemed).toHaveLength(6);
+  }),
+);
+
 type HarnessState = Effect.Success<ReturnType<typeof harness>>['state'];
 const negatives = {
   'assertion-binding': (s: HarnessState) => {

@@ -1,4 +1,5 @@
 import { catalogNetMinor } from "@/lib/product-price";
+import type { PublishedTitle } from "./articles";
 import type { Channel } from "./channel";
 import type { ProductGridItem } from "@/components/product-grid";
 import type { Dictionary } from "@/i18n";
@@ -116,6 +117,26 @@ export const matchCategories = (
         .map((parent) => parent.name)
         .join(" › "),
     }));
+};
+
+/** Articles and pages whose title, or an article's perex, holds the query; title matches come first. */
+export const matchContent = (
+  titles: readonly PublishedTitle[],
+  query: string,
+  limit = 4,
+): RemoteContentSuggestion[] => {
+  const normalizedQuery = normalizeCatalogSearchTerm(query);
+  if (!normalizedQuery) {
+    return [];
+  }
+  const holds = (text: string) => normalizeCatalogSearchTerm(text).includes(normalizedQuery);
+  const byTitle = titles.filter(({ title }) => holds(title));
+  const byPerex = titles.filter(
+    ({ perex, title }) => perex !== undefined && !holds(title) && holds(perex),
+  );
+  return [...byTitle, ...byPerex]
+    .slice(0, limit)
+    .map(({ kind, path, title }) => ({ kind, name: title, path }));
 };
 
 /** Variants of one search hit, from a full OntOS product read (cards carry no variant records). */

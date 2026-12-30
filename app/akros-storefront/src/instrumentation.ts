@@ -12,9 +12,16 @@ let instrumentationRuntime:
 // Shared owner reads are served stale for at most 10 minutes (shared-read.ts). One request to the landing page every
 // few minutes keeps the market directory, the category tree and the featured products inside that window, so the first
 // shopper after a deploy or a quiet spell gets a warm answer instead of a chain of blocking owner reads. A header search
-// right after it warms the shared search reads the same way. A new container takes traffic only once the first visit
+// right after it warms the shared search reads the same way, and so do the pages below. A new container takes traffic only once the first visit
 // was answered (src/app/api/ontos/ready/route.ts).
 const WARM_EVERY_MS = 4 * 60_000;
+const WARM_PAGES = [
+  "/cs/blog",
+  "/cs/novinky-a-akce",
+  "/cs/kontakty",
+  "/cs/faq",
+  "/cs/doprava-a-platba",
+] as const;
 let warming = false;
 const warmLanding = (runtime: ManagedRuntime.ManagedRuntime<InstrumentationServices, never>) => {
   if (warming) {
@@ -23,6 +30,19 @@ const warmLanding = (runtime: ManagedRuntime.ManagedRuntime<InstrumentationServi
   warming = true;
   const origin = `http://127.0.0.1:${process.env.PORT ?? "3000"}`;
   const agent = "ontos-akros-storefront-warmup";
+  /** Pages with owner reads of their own, one after the other: warming must not compete with a shopper. */
+  const visitInTurn = async ([path, ...rest]: readonly string[]): Promise<void> => {
+    if (path === undefined) {
+      return;
+    }
+    const page = await fetch(`${origin}${path}`, {
+      cache: "no-store",
+      headers: { "user-agent": agent },
+      signal: AbortSignal.timeout(30_000),
+    });
+    await (page.ok ? page.arrayBuffer() : page.body?.cancel());
+    await visitInTurn(rest);
+  };
   const visit = async () => {
     try {
       const landing = await fetch(`${origin}/cs`, {
@@ -48,6 +68,7 @@ const warmLanding = (runtime: ManagedRuntime.ManagedRuntime<InstrumentationServi
         signal: AbortSignal.timeout(30_000),
       });
       await search.arrayBuffer();
+      await visitInTurn(WARM_PAGES);
       return search.ok;
     } catch {
       return false;

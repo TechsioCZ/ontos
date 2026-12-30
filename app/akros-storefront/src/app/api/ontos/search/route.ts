@@ -1,13 +1,11 @@
-import { StorefrontSearchSuggestionsResponseSchema } from "@app/commerce-storefront-api-contracts/search";
 import type { Operation } from "@ontos/storefront-runtime";
 import { getActiveMarketEntry, marketReadsFor } from "@/ontos/active-market";
-import { articleSlugOf, pageSlugOf } from "@/ontos/articles";
-import { OntosError, storefrontRead } from "@/ontos/gateway";
-import { localizeHref } from "@/ontos/market-locale";
+import { publishedTitles } from "@/ontos/articles";
+import type { PublishedTitle } from "@/ontos/articles";
 import { getBrandId } from "@/brand/market-policy";
 import { requestChannel } from "@/ontos/channel";
 import { setTimeout as delay } from "node:timers/promises";
-import { Option, Result, Schema } from "effect";
+import { Option, Schema } from "effect";
 import { constUndefined } from "effect/Function";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
@@ -17,8 +15,13 @@ import { getCategoryTree, readProducts } from "@/ontos/catalog-server";
 import { withCustomerPrices } from "@/ontos/customer-prices";
 import { storefrontRuntime } from "@/ontos/runtime";
 import { SEARCH_QUERY_MAX_LENGTH, SEARCH_QUERY_MIN_LENGTH } from "@/ontos/search-query";
-import { matchCategories, placeholdersLast, toRemoteSuggestion } from "@/ontos/search-suggestions";
-import type { RemoteContentSuggestion, RemoteSearchResponse } from "@/ontos/search-suggestions";
+import {
+  matchCategories,
+  matchContent,
+  placeholdersLast,
+  toRemoteSuggestion,
+} from "@/ontos/search-suggestions";
+import type { RemoteSearchResponse } from "@/ontos/search-suggestions";
 import { readSearchVariantMatches } from "@/ontos/search-variants";
 import { createSharedReader } from "@/ontos/shared-read";
 
@@ -28,7 +31,7 @@ import { createSharedReader } from "@/ontos/shared-read";
  */
 const SEARCH_WAIT_MS = 600;
 const CONTENT_TTL_MS = 15_000;
-const sharedContent = createSharedReader<RemoteContentSuggestion[]>();
+const sharedTitles = createSharedReader<readonly PublishedTitle[]>();
 
 /** `read`'s answer, or undefined when it is not ready within `ms`; a failure within `ms` fails the search. */
 const answeredWithin = async <A>(read: Promise<A>, ms: number): Promise<A | undefined> => {
@@ -41,53 +44,13 @@ const answeredWithin = async <A>(read: Promise<A>, ms: number): Promise<A | unde
   }
 };
 
-// Content is public. Never send a company question without a verified company selection.
-const loadContentSuggestions = async (query: string, locale: string, operation: Operation) => {
-  let raw: Schema.Json;
-  try {
-    raw = await storefrontRead("/search-suggestions", { locale, query }, { operation });
-  } catch (error) {
-    // A refusal is an answer: this storefront may not suggest content, and asking again changes nothing.
-    if (OntosError.is(error) && error.status === 403) {
-      return [];
-    }
-    throw error;
-  }
-  const decoded = Schema.decodeUnknownResult(StorefrontSearchSuggestionsResponseSchema)(raw);
-  if (Result.isFailure(decoded)) {
-    throw new Error("Invalid storefront content suggestions");
-  }
-  const content: RemoteContentSuggestion[] = [];
-  if (decoded.success.state !== "suggestions") {
-    return content;
-  }
-  const group = decoded.success.groups.find((entry) => entry.group === "CONTENT");
-  for (const { language, link, name, useKey } of group?.items ?? []) {
-    const article = articleSlugOf(useKey);
-    const page = pageSlugOf(useKey);
-    if (
-      language !== locale ||
-      link.state !== "available" ||
-      (article === undefined && page === undefined)
-    ) {
-      continue;
-    }
-    const path = article === undefined ? `/${page}` : `/blog/${article}`;
-    const confirmed = URL.parse(link.url, "https://storefront.invalid")?.pathname;
-    if (confirmed === path || confirmed === localizeHref(path, locale)) {
-      content.push({ kind: article === undefined ? "page" : "article", name, path });
-    }
-  }
-  return content;
-};
-const contentSuggestions = async (query: string, caller: Operation) => {
+/** Published titles are the same for every query, so one read answers them all and a new term never waits for it. */
+const contentTitles = async (caller: Operation) => {
   const { locale } = await getActiveMarketEntry(marketReadsFor(caller));
-  return await sharedContent(
-    JSON.stringify([locale, query]),
-    CONTENT_TTL_MS,
-    async (operation) => await loadContentSuggestions(query, locale, operation),
-    { caller, stale: true },
-  );
+  return await sharedTitles(locale, CONTENT_TTL_MS, async () => await publishedTitles(locale), {
+    caller,
+    stale: true,
+  });
 };
 
 /** Every search POST and its owner fetches are request-time reads, never framework-cached answers. */
@@ -111,7 +74,7 @@ export const POST = async (request: Request) => {
     }
     // Only an unanswered read is undefined. Skipped, disabled and successfully empty content are complete.
     const akrosChannel = getBrandId() === "akros" ? await requestChannel() : undefined;
-    const [shared, tree, content] = await Promise.all([
+    const [shared, tree, titles] = await Promise.all([
       answeredWithin(
         readProducts({ page: 1, pageSize: 6, q: term }, "card", false, {
           operation: lifetime,
@@ -121,7 +84,7 @@ export const POST = async (request: Request) => {
       ),
       answeredWithin(getCategoryTree("", { operation: lifetime }), SEARCH_WAIT_MS),
       akrosChannel === "B2C"
-        ? answeredWithin(contentSuggestions(term, lifetime), SEARCH_WAIT_MS).catch(constUndefined)
+        ? answeredWithin(contentTitles(lifetime), SEARCH_WAIT_MS).catch(constUndefined)
         : [],
     ]);
     // A signed-in customer's own group prices: read after the shared page, never within its wait.
@@ -142,10 +105,11 @@ export const POST = async (request: Request) => {
         ? []
         : matchCategories(model.getCategories(), model.getCategoryTrail, term);
     const response: RemoteSearchResponse = { categories, items, total: page?.total ?? 0 };
-    if (content !== undefined && content.length > 0) {
+    const content = matchContent(titles ?? [], term);
+    if (content.length > 0) {
       response.content = content;
     }
-    if (page === undefined || tree === undefined || content === undefined) {
+    if (page === undefined || tree === undefined || titles === undefined) {
       response.partial = true;
     }
     return Response.json(response, { headers: noStore });
