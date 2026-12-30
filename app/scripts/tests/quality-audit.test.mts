@@ -402,6 +402,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
         'akros-storefront/tests/page.test.tsx',
         'database/core-schema.cts',
         'database/identity-enrollment.ts',
+        'e2e/tests/local-chromium.ts',
       ];
       for (const file of sources) {
         mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
@@ -431,7 +432,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
           }),
         ),
       )(readFileSync(path.join(result.runDirectory, COVERAGE_REPORT), 'utf-8'));
-      expect(coverage).toEqual({ assetFiles: [css, html], extra: [], intendedSources: 7, missing: [] });
+      expect(coverage).toEqual({ assetFiles: [css, html], extra: [], intendedSources: 8, missing: [] });
       expect(result.results.every((row) => row.status === 'reported')).toBe(true);
 
       const humanReport = readFileSync(path.join(output, 'summary.md'), 'utf-8');
