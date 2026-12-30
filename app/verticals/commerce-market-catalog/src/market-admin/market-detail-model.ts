@@ -13,13 +13,12 @@ export type HistoryDefinition = MarketHistoryResponse['definitions'][number];
 /** The definition in force: the catalog's current one, else the newest revision (not yet or no longer in force). */
 export const currentDefinition = (
   catalogMarket: CurrentMarket | undefined,
-  history: MarketHistoryResponse,
+  history: MarketHistoryResponse | undefined,
 ): CurrentMarket | undefined => {
   if (catalogMarket !== undefined) {
     return catalogMarket;
   }
-  const [newest] = history.definitions.toSorted((left, right) => right.revision - left.revision);
-  return newest;
+  return history?.definitions.toSorted((left, right) => right.revision - left.revision)[0];
 };
 
 export const RevisionChangeSchema = Schema.Literals([

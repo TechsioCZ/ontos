@@ -23,7 +23,6 @@ import {
   lifecycleActions,
   marketAssociations,
   retirementView,
-  revisionRows,
 } from '../../../../../../market-admin/market-detail-model.ts';
 import type { LifecycleAction, RetirementView } from '../../../../../../market-admin/market-detail-model.ts';
 import type { CurrentMarket } from '../../../../../../market-admin/eshops-model.ts';
@@ -59,18 +58,38 @@ const marketInputOf = (context: ModulePageProps['context'], marketId: string): O
         Option.map(() => ({ legalEntityId: context.legalEntityId, marketId, tenantId: context.tenantId })),
       );
 
-/** The Shell prepares the market, its revisions, the e-shops and the price lists before it reveals the page. */
+const marketInCatalog = (catalog: CurrentMarketCatalogResponse | undefined, marketId: string) =>
+  catalog?.markets.find((candidate) => candidate.marketRef.resourceId === marketId);
+
+/** Only a market the settled catalog does not hold (not in force, unknown, catalog failed) needs its revisions. */
+const outsideCatalog = (catalog: ReturnType<typeof marketCatalogData.snapshot>, marketId: string) =>
+  catalog.state === 'failed' || (catalog.state === 'ready' && marketInCatalog(catalog.value, marketId) === undefined);
+
+/** The market from the company's catalog; its revisions only when the catalog does not hold it. */
+const preloadDefinition = (input: MarketInput) =>
+  marketCatalogData
+    .preload(input.legalEntityId)
+    .pipe(
+      Effect.andThen(
+        Effect.suspend(() =>
+          outsideCatalog(marketCatalogData.snapshot(input.legalEntityId), input.marketId)
+            ? marketHistoryData.preload(input)
+            : Effect.void,
+        ),
+      ),
+    );
+
+/** The Shell prepares the market, the e-shops and the price lists before it reveals the page. */
 export const preloadPage = modulePagePreload(
   (props) =>
     Option.match(marketInputOf(props.context, props.routeParams['marketId'] ?? ''), {
       onNone: () => Effect.void,
       onSome: (input) =>
-        Effect.all([marketHistoryData.preload(input), administrationData.preload(input)], {
+        Effect.all([preloadDefinition(input), administrationData.preload(input)], {
           concurrency: 2,
           discard: true,
         }),
     }),
-  (props) => marketCatalogData.preload(props.context?.legalEntityId ?? ''),
   (props) => storefrontsData.preload(props.context?.legalEntityId ?? ''),
   (props) => marketSettingsData.preload(props.context?.legalEntityId ?? ''),
 );
@@ -82,6 +101,38 @@ const useSnapshot = <I, A, E>(store: Pick<PageData<I, A, E>, 'snapshot' | 'subsc
     () => store.snapshot(input),
     () => pageDataPending,
   );
+
+/** The market's revisions, loaded and kept fresh only while the page needs them. */
+const useMarketHistory = ({ legalEntityId, marketId, tenantId }: MarketInput, needed: boolean) => {
+  const history = useSyncExternalStore(
+    marketHistoryData.subscribe,
+    () => (needed ? marketHistoryData.snapshot({ legalEntityId, marketId, tenantId }) : pageDataPending),
+    () => pageDataPending,
+  );
+  useEffect(() => {
+    if (needed) {
+      marketHistoryData.ensure({ legalEntityId, marketId, tenantId });
+    }
+  }, [legalEntityId, marketId, needed, tenantId]);
+  return history;
+};
+
+/** The market the page shows, from the current catalog or else from its newest revision, and the revisions in use. */
+const useMarketDefinition = (input: MarketInput, revisionsOpen: boolean) => {
+  const catalog = useSnapshot(marketCatalogData, input.legalEntityId);
+  const historyNeeded = revisionsOpen || outsideCatalog(catalog, input.marketId);
+  const history = useMarketHistory(input, historyNeeded);
+  const currentCatalog = catalog.state === 'ready' ? catalog.value : undefined;
+  const catalogMarket = marketInCatalog(currentCatalog, input.marketId);
+  return {
+    associations: marketAssociations(currentCatalog?.associations ?? [], input.marketId),
+    currentCatalog,
+    history,
+    historyNeeded,
+    inForce: catalogMarket !== undefined,
+    market: currentDefinition(catalogMarket, history.state === 'ready' ? history.value : undefined),
+  };
+};
 
 const NOT_FOUND = 'detail.notFound';
 const isNotFound = Schema.is(MarketHistoryNotFoundProblemSchema);
@@ -166,8 +217,8 @@ const HeaderActions = ({
   );
 };
 
-/** Loading, missing or failed market history: what happened and, after a failure, the way to try again. */
-const HistoryUnavailable = ({
+/** Loading, missing or failed market: what happened and, after a failure, the way to try again. */
+const MarketUnavailable = ({
   back,
   error,
   onRetry,
@@ -191,23 +242,21 @@ const HistoryUnavailable = ({
   );
 };
 
-const marketInCatalog = (catalog: CurrentMarketCatalogResponse | undefined, marketId: string) =>
-  catalog?.markets.find((candidate) => candidate.marketRef.resourceId === marketId);
-
 const MarketDetailContent = ({ legalEntityId, marketId, tenantId }: MarketInput) => {
   const { language, text } = useMarketText();
   const navigate = useNavigate();
   const toaster = useToast();
   const input: MarketInput = { legalEntityId, marketId, tenantId };
-  const history = useSnapshot(marketHistoryData, input);
   const administration = useSnapshot(administrationData, input);
-  const catalog = useSnapshot(marketCatalogData, legalEntityId);
+  const [revisionsOpen, setRevisionsOpen] = useState(false);
+  const { associations, currentCatalog, history, historyNeeded, inForce, market } = useMarketDefinition(
+    input,
+    revisionsOpen,
+  );
   const storefronts = useSnapshot(storefrontsData, legalEntityId);
   const settings = useSnapshot(marketSettingsData, legalEntityId);
   useEffect(() => {
-    const market = { legalEntityId, marketId, tenantId };
-    marketHistoryData.ensure(market);
-    administrationData.ensure(market);
+    administrationData.ensure({ legalEntityId, marketId, tenantId });
     marketCatalogData.ensure(legalEntityId);
     storefrontsData.ensure(legalEntityId);
     marketSettingsData.ensure(legalEntityId);
@@ -218,7 +267,7 @@ const MarketDetailContent = ({ legalEntityId, marketId, tenantId }: MarketInput)
   const pending = retirement.kind === 'pending';
   const reloadMarket = () =>
     refreshAll(
-      marketHistoryData.refresh(input),
+      ...(historyNeeded ? [marketHistoryData.refresh(input)] : []),
       administrationData.refresh(input),
       marketCatalogData.refresh(legalEntityId),
       marketSettingsData.refresh(legalEntityId),
@@ -242,28 +291,16 @@ const MarketDetailContent = ({ legalEntityId, marketId, tenantId }: MarketInput)
       {text('detail.back')}
     </Button>
   );
-  if (history.state !== 'ready') {
+  if (market === undefined) {
     return (
-      <HistoryUnavailable
+      <MarketUnavailable
         back={backButton}
         error={history.state === 'failed' ? history.error : undefined}
         onRetry={reloadMarket}
       />
     );
   }
-  const currentCatalog = catalog.state === 'ready' ? catalog.value : undefined;
-  const catalogMarket = marketInCatalog(currentCatalog, marketId);
-  const market = currentDefinition(catalogMarket, history.value);
-  if (market === undefined) {
-    return (
-      <div className="flex flex-col gap-300">
-        {backButton}
-        <StatusText status="error">{text(NOT_FOUND)}</StatusText>
-      </div>
-    );
-  }
   const canAdminister = state?.canAdminister === true && !pending;
-  const associations = catalog.state === 'ready' ? marketAssociations(catalog.value.associations, marketId) : [];
   const handleRequested = (_result: MarketLifecycleResult) => {
     setDialog(null);
     toaster.create({ title: text('detail.retire.requested', { code: market.marketCode }), type: 'info' });
@@ -286,7 +323,7 @@ const MarketDetailContent = ({ legalEntityId, marketId, tenantId }: MarketInput)
         title={market.marketCode}
       />
       <RetirementStatus retirement={retirement} />
-      <DefinitionCard inForce={catalogMarket !== undefined} market={market} />
+      <DefinitionCard inForce={inForce} market={market} />
       <StorefrontsSection
         associations={associations}
         canAdminister={canAdminister}
@@ -305,7 +342,13 @@ const MarketDetailContent = ({ legalEntityId, marketId, tenantId }: MarketInput)
         recordsFailed={settings.state === 'failed'}
         refreshSettings={marketSettingsData.refresh(legalEntityId)}
       />
-      <RevisionsSection currentRevision={market.revision} rows={revisionRows(history.value)} />
+      <RevisionsSection
+        currentRevision={market.revision}
+        history={history}
+        onOpenChange={setRevisionsOpen}
+        onRetry={reloadMarket}
+        open={revisionsOpen}
+      />
       {dialog === 'edit' && (
         <EditMarketDialog market={market} onAwaitingApproval={awaitingApproval} onClose={closeDialog} onDone={done} />
       )}
