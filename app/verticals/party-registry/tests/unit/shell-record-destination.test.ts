@@ -18,6 +18,7 @@ it('keeps the Party identity page out of navigation, so no sidebar item is inven
   expect(navigation.map(({ pageKey }) => pageKey)).toEqual([
     'party.registry.page.contacts',
     'party.registry.page.customers',
+    'party.registry.page.b2b-requests',
   ]);
   expect(navigation.some(({ pageKey }) => pageKey === 'party.registry.page.party-identity')).toBe(false);
 });
