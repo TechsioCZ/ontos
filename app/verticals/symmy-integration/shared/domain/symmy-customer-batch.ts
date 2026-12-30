@@ -110,7 +110,16 @@ const shared = {
   contacts: Schema.Array(Schema.Union([emailContact, phoneContact])).check(Schema.isMaxLength(10)),
   customerId,
   dealerDiscountBps: EnsureRetailCustomerProfilePayloadSchema.fields.dealerDiscountBps,
-  officialIdentifiers: Schema.Array(OfficialIdentifierInputSchema).check(Schema.isMaxLength(20)),
+  officialIdentifiers: Schema.Array(
+    Schema.Union([
+      OfficialIdentifierInputSchema,
+      Schema.Struct({
+        identifierType: Schema.Literal('ICO'),
+        namespace: Schema.optionalKey(Schema.Never),
+        value: OfficialIdentifierInputSchema.fields.value,
+      }),
+    ]),
+  ).check(Schema.isMaxLength(20)),
 } as const;
 
 /**

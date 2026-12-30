@@ -181,18 +181,19 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                 .from(parties)
                 .where(eq(parties.tenantId, tenantId));
               recording = true;
-              const refusedCreate = yield* create(collisionCandidate).pipe(Effect.flip);
+
               const refusedMatch = yield* match(collisionCandidate).pipe(Effect.flip);
+              const separate = yield* create(collisionCandidate);
               recording = false;
-              expect(refusedCreate).toMatchObject({ reason: 'organization_business_review_required' });
+              assert.isOk(separate.outcome === 'CREATED');
               expect(refusedMatch).toMatchObject({ reason: 'organization_business_review_required' });
-              expect(refusedCreate).not.toHaveProperty('partyRef');
+              expect(separate.partyRef).not.toEqual(person.partyRef);
               expect(refusedMatch).not.toHaveProperty('candidateParties');
               const afterCollision = yield* transaction
                 .select({ partyId: parties.partyId })
                 .from(parties)
                 .where(eq(parties.tenantId, tenantId));
-              expect(afterCollision).toEqual(beforeCollision);
+              expect(afterCollision).toHaveLength(beforeCollision.length + 1);
               const candidate = yield* organization('Unmatched source corporation', 'org-record', 'org-create');
               recording = true;
               const created = yield* create(candidate);
@@ -368,7 +369,7 @@ it.layer(services, { excludeTestServices: true })((suite) => {
               recording = false;
               const outputs = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
                 created,
-                refusedCreate,
+                separate,
                 refusedMatch,
                 businessOnlyResult,
                 replay,
