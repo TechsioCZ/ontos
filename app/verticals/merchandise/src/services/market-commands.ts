@@ -1,6 +1,8 @@
 // The four market commands of apply-command. They run inside the company's write transaction (head row locked by the
-// caller) directly against the market tables: they never touch catalog rows, so they neither load a working set nor
-// advance the catalog head revision. Decisions are pure (`planConfigureMarket`, `isMarketException`) for unit tests.
+// caller) directly against the market tables: they never touch catalog rows, so they load no working set. They answer
+// whether they changed what a market offers or its prices (`changed`); the caller then advances the catalog head
+// revision, which every cached catalog answer is keyed on. Decisions are pure (`planConfigureMarket`,
+// `isMarketException`) for unit tests.
 import { Effect, Match, Option, Schema } from 'effect';
 import type { DateTime } from 'effect';
 import {
@@ -103,6 +105,8 @@ const productNotFound = (count: number) =>
   });
 
 export interface MarketCommandResult {
+  /** The command changed the stored market or its exceptions; a repeated one changes nothing. */
+  readonly changed: boolean;
   readonly entityIds: readonly (typeof EntityIdSchema.Type)[];
   readonly marketRevision?: number;
 }
@@ -134,14 +138,13 @@ const setOffers = Effect.fn('MarketCommands.setOffers')(function* setOffers(
   if (missing.size > 0) {
     return yield* productNotFound(missing.size);
   }
-  yield* writeOffers(db, scope, {
+  return yield* writeOffers(db, scope, {
     marketId: market.marketId,
     now: input.now,
     offered: input.offered,
     productIds: input.productIds,
     store: isMarketException(market.offerMode, input.offered),
   });
-  return market;
 });
 
 /** Runs one market command in the caller's locked company transaction. */
@@ -169,16 +172,20 @@ export const applyMarketCommand = Effect.fn('MarketCommands.apply')(function* ap
             yield* deleteExceptionsEqualTo(db, scope, value.marketId, plan.dropExceptions.value);
           }
         }
-        return { entityIds: [entity], marketRevision: plan.revision } satisfies MarketCommandResult;
+        return {
+          changed: plan.kind === 'write',
+          entityIds: [entity],
+          marketRevision: plan.revision,
+        } satisfies MarketCommandResult;
       }),
       RemoveMarket: Effect.fn('MarketCommands.remove')(function* remove(value: RemoveMarket) {
         yield* requiredMarket(db, scope, value.marketId);
         yield* deleteMarket(db, scope, value.marketId);
-        return { entityIds: [entity] } satisfies MarketCommandResult;
+        return { changed: true, entityIds: [entity] } satisfies MarketCommandResult;
       }),
       SetMarketProductOffers: Effect.fn('MarketCommands.setMany')(function* setMany(value: SetMarketProductOffers) {
-        yield* setOffers(db, scope, { ...value, now });
-        return { entityIds: [entity] } satisfies MarketCommandResult;
+        const changed = yield* setOffers(db, scope, { ...value, now });
+        return { changed, entityIds: [entity] } satisfies MarketCommandResult;
       }),
       SetProductMarketOffer: Effect.fn('MarketCommands.setOne')(function* setOne(value: SetProductMarketOffer) {
         if (value.expectedOffered !== undefined) {
@@ -190,13 +197,13 @@ export const applyMarketCommand = Effect.fn('MarketCommands.apply')(function* ap
             return yield* staleOffer();
           }
         }
-        yield* setOffers(db, scope, {
+        const changed = yield* setOffers(db, scope, {
           marketId: value.marketId,
           now,
           offered: value.offered,
           productIds: [value.productId],
         });
-        return { entityIds: [entity] } satisfies MarketCommandResult;
+        return { changed, entityIds: [entity] } satisfies MarketCommandResult;
       }),
     }),
   );

@@ -6414,7 +6414,7 @@ export const prepareMerchandiseCommand = Effect.fn('Merchandise.prepareCommandRe
 // A staff gallery change re-validates against the product's current gallery, so uploads never wait for a revision;
 // source API-key uploads require the exact locked catalog head. A `Set` saves a whole gallery draft and is refused
 // when the product (naming its updatedAt) or else the catalog changed since the draft was read.
-// Market commands never touch catalog rows and guard their own market revision.
+// Market commands never touch catalog rows and guard their own market revision; a real change advances the head's.
 /** The bootstrap playground: its import claims the head row and must find the company untouched. */
 const isPlaygroundCatalog = (store: StoreScope) =>
   store.tenantId === PLAYGROUND_TENANT && store.legalEntityId === PLAYGROUND_COMPANY;
@@ -6811,9 +6811,14 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       }
       const market = yield* admittedOrderMarket(command);
       const { head, synced, tax } = yield* syncTax(locked, command);
-      /** The revision of a command that writes no catalog rows itself: advanced once when the sync changed rates. */
-      const revisionAfterSync = Effect.fn('Merchandise.revisionAfterSync')(function* revisionAfterSync() {
-        if (!synced) {
+      /**
+       * The revision of a command that writes no catalog rows itself: advanced once when the sync changed rates or the
+       * command changed what a market offers.
+       */
+      const revisionAfterSync = Effect.fn('Merchandise.revisionAfterSync')(function* revisionAfterSync(
+        marketChanged: boolean,
+      ) {
+        if (!synced && !marketChanged) {
           return head.revision;
         }
         const advanced = yield* advanceHeadRevision(transaction, store, head.revision, yield* DateTime.now).pipe(
@@ -6822,7 +6827,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         return advanced ?? (yield* revisionConflict());
       });
       if (Predicate.isTagged(command, 'SyncTaxRates')) {
-        return { entityIds: [], revision: yield* revisionAfterSync() };
+        return { entityIds: [], revision: yield* revisionAfterSync(false) };
       }
       if (Predicate.isTagged(command, 'ResetDemoData')) {
         // Scoped by tenant + legal entity: no other company's rows are read or written.
@@ -6831,11 +6836,14 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       }
       if (isMarketCommand(command)) {
         const now = yield* DateTime.now;
-        // The head revision advances (for a sync) only after the market write succeeded, under the same head lock.
+        // The head revision advances (for a sync, a changed market or both) only after the market write succeeded,
+        // under the same head lock.
         const { outcome, revision } = yield* applyMarketCommand(transaction, store, command, now).pipe(
           Effect.catchTag('MerchandiseStoreFailure', (failure) => failure.pipe(unavailable, Effect.fail)),
           Effect.flatMap((applied) =>
-            revisionAfterSync().pipe(Effect.map((advanced) => ({ outcome: applied, revision: advanced }))),
+            revisionAfterSync(applied.changed).pipe(
+              Effect.map((advanced) => ({ outcome: applied, revision: advanced })),
+            ),
           ),
         );
         return outcome.marketRevision === undefined
@@ -6859,7 +6867,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         });
         if (Predicate.isTagged(command.change, 'Stage')) {
           // Stored for the draft only: the product, its public gallery and the catalog revision stay as they are.
-          return { entityIds: [], image: mediaImageReference(resourceId), revision: yield* revisionAfterSync() };
+          return { entityIds: [], image: mediaImageReference(resourceId), revision: yield* revisionAfterSync(false) };
         }
         const gallery = yield* evolveMerchandiseState(
           working.state,

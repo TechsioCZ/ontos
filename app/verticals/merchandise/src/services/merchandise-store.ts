@@ -1305,7 +1305,7 @@ export const storeMissingGrossPrices = Effect.fn('MerchandiseStore.storeMissingG
   },
 );
 
-/** Advances the (locked) head revision of a write that changed only synced rates and prices; returns it. */
+/** Advances the (locked) head revision of a write that saves no catalog rows (synced rates, a market); returns it. */
 export const advanceHeadRevision = Effect.fn('MerchandiseStore.advanceHeadRevision')(function* advanceHeadRevision(
   db: MerchandiseDb,
   scope: StoreScope,
