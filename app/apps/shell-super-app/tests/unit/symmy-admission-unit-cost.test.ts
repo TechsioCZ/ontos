@@ -116,6 +116,7 @@ const routeOperations = new Map([
   ['inventoryStockBatch', [stockRead]],
   ['priceListPricesBatch', [associationRead]],
   ['priceLists', [associationRead, scheduleRead, sourcePricesRead]],
+  ['priceListsBatchUpsert', [operation('pricing.price-group-catalog', 'create-price-group')]],
   ['productsBatch', [associationRead, shopImport]],
 ]);
 
@@ -715,7 +716,9 @@ const AFTER_PER_UNIT = {
   // A REVISE is read under the price list read route, which no admission checks again: every unit proves it itself.
   priceRevise: { companyChecks: 5, httpRequests: 4, keyVerifications: 4, mints: 5, nativeTransactions: 7 },
   products: { companyChecks: 1, httpRequests: 1, keyVerifications: 1, mints: 1, nativeTransactions: 1 },
-  productsNamingOneList: { companyChecks: 2, httpRequests: 2, keyVerifications: 2, mints: 2, nativeTransactions: 3 },
+  // The list a product names belongs to the route that creates lists: its proof is shared by the request, and every
+  // unit still verifies the key and mints its own assertion for it.
+  productsNamingOneList: { companyChecks: 3, httpRequests: 2, keyVerifications: 3, mints: 3, nativeTransactions: 4 },
   // The context of a stock key is its own, so every stock unit proves its route once, and Inventory resolves all of
   // its rows in one read: the route, the positions and the admission.
   stockOf8Rows: { companyChecks: 3, httpRequests: 3, keyVerifications: 2, mints: 3, nativeTransactions: 4 },
@@ -754,7 +757,7 @@ it.effect('proves the route of a request once for its units and mints every unit
       priceDefine: requestCost(AFTER_PER_UNIT.priceDefine, 1),
       priceRevise: requestCost(AFTER_PER_UNIT.priceRevise, 1),
       products: requestCost(AFTER_PER_UNIT.products, 1),
-      productsNamingOneList: requestCost(AFTER_PER_UNIT.productsNamingOneList, 1),
+      productsNamingOneList: requestCost(AFTER_PER_UNIT.productsNamingOneList, 2),
       stockOf8Rows: requestCost(AFTER_PER_UNIT.stockOf8Rows, 0),
     });
     // The SQL statements of one unit, before and after.
@@ -771,7 +774,7 @@ it.effect('proves the route of a request once for its units and mints every unit
       ['priceDefine', 24],
       ['priceRevise', 51],
       ['products', 11],
-      ['productsNamingOneList', 24],
+      ['productsNamingOneList', 35],
       ['stockOf8Rows', 27],
     ]);
   }),
