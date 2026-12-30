@@ -127,7 +127,6 @@ import { executeQuantityBasisCompatibilityWithAuthorization } from '@app/catalog
 import {
   EXTERNAL_GATEWAY_ASSERTION_VERSION,
   GATEWAY_ASSERTION_TTL_SECONDS,
-  REPEATABLE_READ_SECONDS,
   GatewayDelegatedContextRequestSchema,
   SupportedGatewayContextClaimsSchema,
   decodeSupportedGatewayContextClaims,
@@ -185,6 +184,8 @@ import { quantityTierPersistenceForScope } from '../../src/services/quantity-tie
 import { currencySupportPersistenceForScope } from '../../src/persistence/currency-support-persistence.ts';
 import { preparePriceSourceEvidence } from '../../src/services/price-source-provenance.service.ts';
 import { selectQuantityTier } from '../../src/services/quantity-tier-selection.service.ts';
+import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime/modules/active-application-composition';
+import { repeatableReadClaims } from '../support/repeatable-read-claims.ts';
 
 // The fixture Shell admits only a relayed requester assertion, never an Originator subject.
 const isAssertionSubject = (subject: (typeof GatewayDelegatedContextRequestSchema.Type)['subject']): boolean =>
@@ -918,8 +919,8 @@ interface CatalogSigningInput {
   readonly issuer: string;
   readonly kid: string;
   readonly privateKey: Parameters<typeof globalThis.crypto.subtle.sign>[1];
-  /** The caller asked for a read assertion it may present again, as Shell issues one. */
-  readonly repeatableRead?: true;
+  /** The release whose Pricing asked for a read assertion it may present again, as Shell issues one. */
+  readonly repeatableIn?: ActiveApplicationCompositionSnapshot;
 }
 const issueCatalogAuthorization = (input: CatalogSigningInput) =>
   Effect.gen(function* issueCatalogAuthorizationProgram() {
@@ -946,7 +947,7 @@ const issueCatalogAuthorization = (input: CatalogSigningInput) =>
       ver: EXTERNAL_GATEWAY_ASSERTION_VERSION,
     };
     const claims = yield* decodeSupportedGatewayContextClaims(
-      input.repeatableRead === true ? { ...oneUse, repeatableReadUntil: now + REPEATABLE_READ_SECONDS } : oneUse,
+      input.repeatableIn === undefined ? oneUse : yield* repeatableReadClaims(oneUse, input.repeatableIn),
     );
     const payload = Buffer.from(
       yield* Schema.encodeEffect(Schema.fromJsonString(SupportedGatewayContextClaimsSchema))(claims),
@@ -2032,7 +2033,7 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
         fixture.revokeResourceAccess(resource, fixture.manager.principalId).pipe(Effect.orDie),
       );
     }
-    const authorization = (issuedAt: DateTime.Utc, use: Pick<CatalogSigningInput, 'repeatableRead'> = {}) =>
+    const authorization = (issuedAt: DateTime.Utc, use: Pick<CatalogSigningInput, 'repeatableIn'> = {}) =>
       issueCatalogAuthorization({
         ...use,
         actor: { ...fixture.manager, legalEntityId: fixture.legalEntityId },
@@ -2314,7 +2315,7 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
       resultingUnitPrice: { amount: '75.000000000', currencyCode: 'CZK' },
     });
     const issuerCrypto1225 = yield* SecureRandom.SecureRandom;
-    const catalogAssertion1225 = (use?: Pick<CatalogSigningInput, 'repeatableRead'>) =>
+    const catalogAssertion1225 = (use?: Pick<CatalogSigningInput, 'repeatableIn'>) =>
       Effect.gen(function* issueActualCatalogAssertion1225() {
         return { ...endpoint, credential: Redacted.make(yield* authorization(yield* DateTime.now, use)) };
       }).pipe(
@@ -2372,7 +2373,9 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
         ) {
           return HttpServerResponse.text('Delegated gateway context refused by the fixture Shell', { status: 403 });
         }
-        const issued = yield* catalogAssertion1225(payload.repeatableRead === true ? { repeatableRead: true } : {});
+        const issued = yield* catalogAssertion1225(
+          payload.repeatableRead === true ? { repeatableIn: composition } : {},
+        );
         return yield* HttpServerResponse.json({
           apiBaseUrl: catalogPath1225,
           compositionRevision: payload.compositionRevision,

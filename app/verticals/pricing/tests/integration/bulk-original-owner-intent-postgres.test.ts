@@ -117,7 +117,6 @@ import { ActiveApplicationCompositionSource } from '@app/core-runtime/testing/ap
 import {
   EXTERNAL_GATEWAY_ASSERTION_VERSION,
   GATEWAY_ASSERTION_TTL_SECONDS,
-  REPEATABLE_READ_SECONDS,
   GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS,
   GatewayContextProtectedHeaderSchema,
   GatewayDelegatedContextRequestSchema,
@@ -170,6 +169,7 @@ import {
   ManageProductCommercialFeesBulkActionConflictProblemSchema,
   ManageProductCommercialFeesBulkActionUnavailableProblemSchema,
 } from '../../shared/apis/manage-product-commercial-fees-bulk-action.ts';
+import { repeatableReadClaims } from '../support/repeatable-read-claims.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -1136,8 +1136,8 @@ const makeBulkTestSigningAuthority = Effect.fn('BulkOriginalIntent.makeTestSigni
       readonly compositionRevision: string;
       // Omit for every positive invocation. Supply a genuine past instant ONLY for the expired-credential control.
       readonly issuedAt?: DateTime.Utc;
-      /** The caller asked for a read assertion it may present again, as Shell issues one. */
-      readonly repeatableRead?: true;
+      /** The release whose Pricing asked for a read assertion it may present again, as Shell issues one. */
+      readonly repeatableIn?: BulkTestComposition;
     }) {
       const issuedAt = input.issuedAt ?? DateTime.makeUnsafe(yield* clock.currentTimeMillis);
       const now = Math.floor(DateTime.toEpochMillis(issuedAt) / 1000);
@@ -1161,7 +1161,7 @@ const makeBulkTestSigningAuthority = Effect.fn('BulkOriginalIntent.makeTestSigni
         ver: EXTERNAL_GATEWAY_ASSERTION_VERSION,
       };
       const claims = yield* decodeSupportedGatewayContextClaims(
-        input.repeatableRead === true ? { ...oneUse, repeatableReadUntil: now + REPEATABLE_READ_SECONDS } : oneUse,
+        input.repeatableIn === undefined ? oneUse : yield* repeatableReadClaims(oneUse, input.repeatableIn),
       );
       const encoded = Buffer.from(
         yield* Schema.encodeEffect(Schema.fromJsonString(SupportedGatewayContextClaimsSchema))(claims),
@@ -1345,7 +1345,7 @@ const makeRegisteredBulkHttp = Effect.fn('BulkOriginalIntent.makeRegisteredHttp'
         compositionRevision: payload.compositionRevision,
       };
       const credential = yield* input.signing.issue(
-        payload.repeatableRead === true ? { ...asked, repeatableRead: true } : asked,
+        payload.repeatableRead === true ? { ...asked, repeatableIn: input.composition } : asked,
       );
       return yield* HttpServerResponse.json({
         apiBaseUrl: catalogPath,
