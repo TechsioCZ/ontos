@@ -144,7 +144,8 @@
     "@app/admin-ui": "workspace:*",
     "@techsio/ui-kit": "catalog:",
     "uuid": "14.0.3",
-    "@app/party-registry-identity-contracts": "workspace:*"
+    "@app/party-registry-identity-contracts": "workspace:*",
+    "@app/work-tasks": "workspace:*"
   },
   "devDependencies": {
     "@effect/tsgo": "0.80.0",

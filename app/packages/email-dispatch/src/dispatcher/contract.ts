@@ -13,6 +13,7 @@ export const AKROS_LEGAL_ENTITY_ID = '71000000-0000-4000-8000-000000000024';
 
 export const EmailDeliverySourceSchema = Schema.Literals([
   'akros-order',
+  'b2b-request',
   'facility-agenda',
   'rent-reminder',
   'storefront-inquiry',
@@ -36,6 +37,7 @@ export const EmailDeliveryEventSchema = Schema.Literals([
   'INQUIRY_RECEIVED',
   'WITHDRAWAL_RECEIVED',
   'PERSON_INVITED',
+  'B2B_REQUEST_REJECTED',
 ]);
 export type EmailDeliveryEvent = typeof EmailDeliveryEventSchema.Type;
 export const emailDeliveryEvents = EmailDeliveryEventSchema.literals;
@@ -143,6 +145,7 @@ export type EmailDeliveriesResponse = typeof EmailDeliveriesResponseSchema.Encod
 
 export const emailEventLabels = {
   AGENDA_NOTIFICATION: 'Upozornění z agendy',
+  B2B_REQUEST_REJECTED: 'B2B žádost zamítnuta',
   CANCELLED: 'Stornovaná',
   CONFIRMED: 'Zpracovává se',
   DELIVERED: 'Dokončená',

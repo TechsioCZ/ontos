@@ -300,6 +300,42 @@
       "partyIdentity": {
         "description": "The current Party identity, official identifiers and contact details this module makes available to you.",
         "title": "Party identity"
+      },
+      "b2bRequests": {
+        "title": "B2B requests",
+        "description": "Company account requests from the website B2B registration. Approving verifies the company in ARES and the VAT ID in VIES, creates or links the customer and sends the company access invitation.",
+        "loading": "Loading B2B requests…",
+        "loadError": "B2B requests could not be loaded.",
+        "empty": "No B2B requests.",
+        "approve": "Approve B2B account",
+        "approving": "Approving…",
+        "reject": "Reject",
+        "rejecting": "Rejecting…",
+        "confirmReject": "Confirm rejection",
+        "cancel": "Cancel",
+        "rejectReason": "Rejection reason",
+        "rejectReasonRequired": "Enter a rejection reason.",
+        "approved": "The B2B account was approved, the customer was created or linked and the company access invitation was sent.",
+        "rejected": "The B2B request was rejected. The applicant will receive an e-mail that the B2C account remains active.",
+        "failed": {
+          "generic": "The action could not be completed. Try again.",
+          "vies": "The VAT ID could not be verified in VIES.",
+          "profile": "The company purchasing profile could not be activated.",
+          "invitation": "The company access invitation could not be created.",
+          "proposal": "The request could not be saved as completed (approval is required)."
+        },
+        "status": {
+          "APPROVED": "Approved",
+          "PENDING": "Pending review",
+          "REJECTED": "Rejected"
+        },
+        "fields": {
+          "ico": "Company ID",
+          "dic": "VAT ID",
+          "contact": "Contact person",
+          "email": "E-mail",
+          "phone": "Phone"
+        }
       }
     },
     "selectPlaceholder": "Select…",

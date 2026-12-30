@@ -302,6 +302,42 @@
       "partyIdentity": {
         "description": "Aktuální identita strany, oficiální identifikátory a kontaktní údaje, které vám tento modul zpřístupňuje.",
         "title": "Identita strany"
+      },
+      "b2bRequests": {
+        "title": "B2B žádosti",
+        "description": "Žádosti o firemní účet z B2B registrace na webu. Schválením ověříte firmu v ARES a DIČ ve VIES, založíte či napojíte zákazníka a odešlete pozvánku k firemnímu přístupu.",
+        "loading": "Načítám B2B žádosti…",
+        "loadError": "B2B žádosti se nepodařilo načíst.",
+        "empty": "Žádné B2B žádosti.",
+        "approve": "Schválit B2B účet",
+        "approving": "Schvaluji…",
+        "reject": "Zamítnout",
+        "rejecting": "Zamítám…",
+        "confirmReject": "Potvrdit zamítnutí",
+        "cancel": "Zrušit",
+        "rejectReason": "Důvod zamítnutí",
+        "rejectReasonRequired": "Zadejte důvod zamítnutí.",
+        "approved": "B2B účet byl schválen, zákazník byl založen nebo napojen a pozvánka k firemnímu přístupu byla odeslána.",
+        "rejected": "B2B žádost byla zamítnuta. Zákazníkovi bude odeslán e-mail s informací, že B2C účet zůstává.",
+        "failed": {
+          "generic": "Akci se nepodařilo dokončit. Zkuste to znovu.",
+          "vies": "DIČ se nepodařilo ověřit ve VIES.",
+          "profile": "Firemní nákupní profil se nepodařilo aktivovat.",
+          "invitation": "Pozvánku k firemnímu přístupu se nepodařilo vytvořit.",
+          "proposal": "Žádost se nepodařilo uložit jako hotovou (vyžaduje schválení)."
+        },
+        "status": {
+          "APPROVED": "Schváleno",
+          "PENDING": "Čeká na vyřízení",
+          "REJECTED": "Zamítnuto"
+        },
+        "fields": {
+          "ico": "IČO",
+          "dic": "DIČ",
+          "contact": "Kontaktní osoba",
+          "email": "E-mail",
+          "phone": "Telefon"
+        }
       }
     },
     "selectPlaceholder": "Vyberte…",

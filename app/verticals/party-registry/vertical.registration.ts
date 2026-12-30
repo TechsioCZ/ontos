@@ -63,6 +63,7 @@ export const partyRegistryRegistration = defineVerticalRuntimeRegistration({
     },
     pages: {
       // <generated-module-registration-pages>
+      'page-b2b-requests': () => import('./src/routes/[lang]/prodej/b2b-zadosti/page.tsx'),
       'page-contacts': () => import('./src/routes/[lang]/contacts/page.tsx'),
       'page-customer-detail': () => import('./src/routes/[lang]/prodej/zakaznici/[id]/page.tsx'),
       'page-customers': () => import('./src/routes/[lang]/prodej/zakaznici/page.tsx'),
