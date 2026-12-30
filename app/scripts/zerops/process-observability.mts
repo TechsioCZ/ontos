@@ -186,6 +186,7 @@ export const startProcessObservability = (role: ProcessRole) =>
           const nextCpu = process.cpuUsage();
           const nextUtilization = capabilities.eventLoopUtilization ? performance.eventLoopUtilization() : undefined;
           const windowSummary = summary.take();
+          const memory = process.memoryUsage();
           emit('runtime.summary', performance.timeOrigin + now, {
             ...windowSummary,
             cpuMs: roundMillis((nextCpu.user + nextCpu.system - cpu.user - cpu.system) / 1000),
@@ -196,13 +197,15 @@ export const startProcessObservability = (role: ProcessRole) =>
               nextUtilization === undefined || utilization === undefined
                 ? undefined
                 : performance.eventLoopUtilization(nextUtilization, utilization).utilization,
+            externalBytes: memory.external,
             gcCount: capabilities.gc ? windowSummary.gcCount : undefined,
             gcMaxMs: capabilities.gc ? windowSummary.gcMaxMs : undefined,
             gcTotalMs: capabilities.gc ? windowSummary.gcTotalMs : undefined,
             heapLimitBytes: capabilities.heapLimit ? getHeapStatistics().heap_size_limit : undefined,
-            heapUsedBytes: process.memoryUsage().heapUsed,
+            heapTotalBytes: memory.heapTotal,
+            heapUsedBytes: memory.heapUsed,
             ownerWarmState: ownerWarmState.snapshot(),
-            rssBytes: process.memoryUsage().rss,
+            rssBytes: memory.rss,
             windowMs: roundMillis(now - windowStartedAt),
           });
           histogram.reset();

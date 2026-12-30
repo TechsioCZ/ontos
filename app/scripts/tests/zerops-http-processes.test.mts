@@ -34,7 +34,7 @@ it('loads each owner once and routes every cross-shard call to its only private 
   for (const cores of [1, 4]) {
     const counts = httpProcessesFor(cores);
     const plan = unitProcessPlan(units, counts);
-    expect(plan.map(({ units: entries }) => entries.length)).toEqual(cores === 1 ? [3] : [2, 1]);
+    expect(plan.map(({ units: entries }) => entries.length)).toEqual(cores === 1 ? [3] : [1, 2]);
     expect(plan.flatMap(({ units: entries }) => entries.map(({ port }) => port)).toSorted((a, b) => a - b)).toEqual([
       4200, 4201, 4202,
     ]);
@@ -56,6 +56,18 @@ it('loads each owner once and routes every cross-shard call to its only private 
       }
     }
   }
+});
+
+it('keeps the Catalog import off the event loop that serves shop pages, in topology order within each process', () => {
+  const quiet = ['crm', 'projects', 'payment', 'promotion'];
+  const units = ['party-registry', 'catalog', 'storefront-registry', ...quiet, 'merchandise', 'symmy-integration'].map(
+    (id, index) => ({ browser: false, directory: id, id, port: 4200 + index }),
+  );
+  const shards = unitProcessPlan(units, httpProcessesFor(4)).map(({ units: entries }) => entries.map(({ id }) => id));
+  expect(shards).toEqual([
+    ['storefront-registry', ...quiet, 'merchandise'],
+    ['party-registry', 'catalog', 'symmy-integration'],
+  ]);
 });
 
 it('divides the container pool cap between the processes of a set, keeping at least one connection', () => {

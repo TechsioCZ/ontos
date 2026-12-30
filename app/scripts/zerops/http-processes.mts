@@ -25,6 +25,43 @@ export const MAX_OWNER_PROCESSES = 2;
 export const SEARCH_PROCESSES = 1;
 export const SHELL_PROCESSES = 1;
 
+/**
+ * How much work each busy unit brings, in thousands of trace spans: three STABLE windows of 2026-12-30 (87 minutes, one
+ * of them with a Catalog import running). Spans stand for CPU time here: the process with 74 % of the spans used 71 % of
+ * the owners' CPU. Alternating in topology order had put Merchandise, Catalog, Party Registry and Storefront Registry on
+ * one event loop, where an import held up shop pages (84 % of the spans during the import). An unlisted unit is quiet.
+ */
+const UNIT_LOAD: ReadonlyMap<string, number> = new Map([
+  ['merchandise', 621],
+  ['catalog', 543],
+  ['party-registry', 279],
+  ['storefront-registry', 202],
+  ['symmy-integration', 146],
+  ['commerce-customer-context', 98],
+  ['commerce-market-catalog', 68],
+  ['tagging', 52],
+  ['pricing', 45],
+  ['privacy', 44],
+  ['inventory', 36],
+  ['content', 35],
+  ['tax', 28],
+  ['facility-operations', 20],
+]);
+const QUIET_UNIT_LOAD = 5;
+const loadOf = ({ id }: HostedUnit): number => UNIT_LOAD.get(id) ?? QUIET_UNIT_LOAD;
+
+/** Splits the units into `count` shards of about equal load: the busiest first, each to the shard with the least so far. */
+const balancedShards = (units: readonly HostedUnit[], count: number): readonly (readonly HostedUnit[])[] => {
+  const loads = Array.from({ length: count }, () => 0);
+  const shardOf = new Map<HostedUnit, number>();
+  for (const unit of units.toSorted((left, right) => loadOf(right) - loadOf(left))) {
+    const lightest = loads.indexOf(Math.min(...loads));
+    loads[lightest] = (loads[lightest] ?? 0) + loadOf(unit);
+    shardOf.set(unit, lightest);
+  }
+  return loads.map((_, shard) => units.filter((unit) => shardOf.get(unit) === shard));
+};
+
 /** cgroup v2 `cpu.max`: `<quota> <period>` in microseconds, or `max <period>` (no quota). */
 export const parseCgroupCpuMax = (text: string): Option.Option<number> => {
   const [quota, period] = text.trim().split(/\s+/u).map(Number);
@@ -70,9 +107,6 @@ export const unitProcessPlan = (
       units: selected,
     }));
   const owners = units.filter(({ id }) => id !== SHELL_ID && !SEARCH_UNIT_IDS.has(id));
-  const shards = Array.from({ length: counts.ownerShards }, (_, shard) =>
-    owners.filter((_unit, index) => index % counts.ownerShards === shard),
-  );
   return [
     ...group(
       'shell',
@@ -82,7 +116,7 @@ export const unitProcessPlan = (
       'search',
       units.filter(({ id }) => SEARCH_UNIT_IDS.has(id)),
     ),
-    ...shards.flatMap((entries) => group('owners', entries)),
+    ...balancedShards(owners, counts.ownerShards).flatMap((entries) => group('owners', entries)),
   ];
 };
 

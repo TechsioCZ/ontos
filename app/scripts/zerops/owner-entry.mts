@@ -8,6 +8,7 @@
  * installed workspace, so shared dependencies load once. When the unit's API bundle carries a credential store copy,
  * the entry also re-exports that copy's claim, which the host calls before the unit serves
  * (`hosted-credential-claim.mts`); the build fails if anything the unit serves carries a copy no host can claim.
+ * It also writes the API bundle in ASCII, which halves the memory its source text takes (`asciiSource`).
  *
  *   node scripts/zerops/owner-entry.mts <unit directory> [...]
  */
@@ -124,6 +125,31 @@ export const ownerEntrySource = (
   );
 };
 
+/** An escaped ASCII character, which stays, or a character beyond ASCII with the backslash that may needlessly precede it. */
+const ESCAPE_OR_WIDE = /\\\p{ASCII}|\\?(?<wide>\P{ASCII})/gu;
+const RAW_TEXT_BEYOND_ASCII = /\bString\.raw`[^`]*\P{ASCII}/u;
+
+/** One `\uXXXX` per UTF-16 unit: regular expressions without the `u` flag know no longer escape. */
+const unicodeEscapes = (text: string) =>
+  Array.from({ length: text.length }, (_, index) => {
+    const unit = text.charAt(index).codePointAt(0) ?? 0;
+    return `\\u${unit.toString(16).padStart(4, '0')}`;
+  }).join('');
+
+/**
+ * The same program in ASCII. V8 keeps the source text of a loaded script for as long as the process runs, in one byte
+ * per character when all of it fits, in two as soon as one character does not. Every API bundle carried a few such
+ * characters, almost all in comments, so its millions of characters took twice the memory. A `\uXXXX` escape means the
+ * same character in a string, a template, a regular expression and a name; only `String.raw` would show the escape
+ * itself, so a bundle with such text is refused (`undefined`).
+ */
+export const asciiSource = (source: string): string | undefined =>
+  RAW_TEXT_BEYOND_ASCII.test(source)
+    ? undefined
+    : source.replaceAll(ESCAPE_OR_WIDE, (match, wide: string | undefined) =>
+        wide === undefined ? match : unicodeEscapes(wide),
+      );
+
 const TopologySchema = Schema.Struct({
   shell: Schema.Struct({ path: Schema.String }),
   verticals: Schema.Array(Schema.Struct({ id: Schema.String, path: Schema.String })),
@@ -143,6 +169,16 @@ const appIdOf = Effect.fn('OwnerEntry.appIdOf')(function* appIdOf(unit: string) 
   return relative === topology.shell.path
     ? 'shell-super-app'
     : yield* new OwnerEntryError({ reason: `${relative} is no topology unit` });
+});
+
+const writeAsciiBundle = Effect.fn('OwnerEntry.writeAsciiBundle')(function* writeAsciiBundle(unit: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const bundle = path.join(unit, API_BUNDLE);
+  const ascii = asciiSource(yield* fs.readFileString(bundle));
+  if (ascii === undefined) {
+    return yield* new OwnerEntryError({ reason: `${bundle} has String.raw text beyond ASCII; write it as a string` });
+  }
+  return yield* fs.writeFileString(bundle, ascii);
 });
 
 const writeOwnerEntry = Effect.fn('OwnerEntry.write')(function* writeOwnerEntry(unitDirectory: string) {
@@ -168,6 +204,7 @@ const writeOwnerEntry = Effect.fn('OwnerEntry.write')(function* writeOwnerEntry(
   }
   const entry = path.join(dist, 'zerops-entry.mjs');
   const carriesStore = (yield* exposeUnitClaims([unit])).includes(true);
+  yield* writeAsciiBundle(unit);
   if (isCommonJsEntry(generated)) {
     yield* fs.writeFileString(
       path.join(dist, 'zerops-entry.cjs'),

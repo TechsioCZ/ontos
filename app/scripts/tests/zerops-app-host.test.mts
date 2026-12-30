@@ -31,7 +31,7 @@ import { makeHostRefusalLog } from '../zerops/host-refusal-log.mts';
 import { balanceProcesses, httpProcessesFor, unitProcessPlan } from '../zerops/http-processes.mts';
 import { makeSupersedeDrain } from '../zerops/supersede-drain.mts';
 import type { ReleaseIntent, Topology } from '../zerops/hosted-units.mts';
-import { ownerEntrySource } from '../zerops/owner-entry.mts';
+import { asciiSource, ownerEntrySource } from '../zerops/owner-entry.mts';
 
 const CONTAINER_COMPILE_CACHE = '/var/cache/container';
 
@@ -809,6 +809,33 @@ describe('ownerEntrySource', () => {
     expect(ownerEntrySource(generated.replace(`${createUnitServer}\n`, ''), DIST, resolvePackage)).toBeUndefined();
     // Without main's closing brace right before its call, start could not wait for the listen.
     expect(ownerEntrySource(generated.replace('}\nmain();', '}\n\nmain();'), DIST, resolvePackage)).toBeUndefined();
+  });
+});
+
+const evaluate = (source: string) =>
+  Effect.promise(
+    // SAFETY: a dynamically imported namespace is opaque until Schema decodes its default export below.
+    async () => (await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)) as unknown,
+  ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Struct({ default: Schema.Array(Schema.Unknown) }))));
+
+describe('asciiSource', () => {
+  it.live('writes a bundle in ASCII that still computes the same values', () =>
+    Effect.gen(function* sameProgram() {
+      const source = [
+        '// „Ke schválení“ — a comment',
+        String.raw`const naïve = 'Žlutý \\č \n 👕';`,
+        'const joined = ((strings) => strings[0])`a › ž`;',
+        String.raw`export default [naïve, joined, 'Domů › Šrouby > M8'.split(/\s*[\›>]\s*/), /^[👕]$/u.test('👕')];`,
+      ].join('\n');
+      const ascii = Option.getOrThrow(Option.fromUndefinedOr(asciiSource(source)));
+      expect(ascii).toMatch(/^\p{ASCII}+$/u);
+      expect((yield* evaluate(ascii)).default).toEqual(['Žlutý \\č \n 👕', 'a › ž', ['Domů', 'Šrouby', 'M8'], true]);
+      expect(asciiSource(ascii)).toBe(ascii);
+    }),
+  );
+
+  it('refuses raw template text it cannot keep', () => {
+    expect(asciiSource('const file = String.raw`C:/šroub`;')).toBeUndefined();
   });
 });
 

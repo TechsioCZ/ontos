@@ -56,6 +56,8 @@ it.effect('reads what the machine was short of and leaves out what the kernel do
     ],
     ['/proc/stat', 'cpu  10 20 30 40 50 60 70 88 0 0\ncpu0 1 2 3 4 5 6 7 8 0 0\n'],
     ['/proc/vmstat', 'pgfault 1000\npgmajfault 12\npswpin 3\n'],
+    ['/sys/fs/cgroup/memory.events', 'low 0\nhigh 41\nmax 0\noom 0\n'],
+    ['/sys/fs/cgroup/memory.high', '4026531840\n'],
   ]);
   const kernel = FileSystem.makeNoop({
     readDirectory: () => Effect.succeed(['7', '9', 'meminfo']),
@@ -74,6 +76,8 @@ it.effect('reads what the machine was short of and leaves out what the kernel do
       diskWaitedUs: 80,
       majorPageFaults: 12,
       memoryAvailableKb: 512_000,
+      memoryBrakeBytes: 4_026_531_840,
+      memoryBrakedTimes: 41,
       memoryTotalKb: 8_000_000,
       'process.node.7.ownKb': 700,
       swappedInPages: 3,

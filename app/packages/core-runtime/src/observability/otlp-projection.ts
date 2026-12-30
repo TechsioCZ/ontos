@@ -7,6 +7,7 @@ import {
   attributes,
   browserEvents,
   browserSpans,
+  dbFields,
   nativeEvents,
   nativeSpans,
   items,
@@ -71,15 +72,14 @@ const projectEvent = <Input>(source: Input, fromBrowser: boolean, parent: typeof
   ];
 };
 
+const databaseIdentity = { 'db.system.name': dbFields['db.system.name'] };
+
 // Native Effect derives names from URL templates and database targets. Never use those strings as labels.
 const nativeName = (input: typeof spanSchema.Type) => {
   if (input.name === 'db.connect' || input.name === 'sql.connect' || input.name === 'sql.transaction') {
     return input.name;
   }
-  if (
-    input.kind === 3 &&
-    attributes(input.attributes, nativeSpans.postgres).some(({ key }) => key === 'db.system.name')
-  ) {
+  if (input.kind === 3 && attributes(input.attributes, databaseIdentity).length > 0) {
     return 'postgres';
   }
   if (native.spans.has(input.name)) {

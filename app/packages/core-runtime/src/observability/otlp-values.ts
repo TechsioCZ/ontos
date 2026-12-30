@@ -1,4 +1,4 @@
-import { Array as Arr, Option, Schema } from 'effect';
+import { Array as Arr, Option, Predicate, Schema } from 'effect';
 import type { OtlpResource } from 'effect/observability';
 
 import { knownModule, knownOperation, knownRoute } from './request-summary.ts';
@@ -226,11 +226,13 @@ const attribute = Schema.decodeUnknownOption(
 );
 
 export const attributes = <Input>(input: Input, fields: Fields) => {
-  const validators = new Map(Object.entries(fields));
   const result = new Map<string, OtlpResource.KeyValue>();
   const seen = new Set<string>();
   for (const candidate of items(input, 128)) {
-    const pair = Option.getOrUndefined(attribute(candidate));
+    // Most of a span's fields never leave the service. Drop those by key, before the costly decode.
+    const known =
+      Predicate.isObject(candidate) && Predicate.isString(candidate['key']) && Object.hasOwn(fields, candidate['key']);
+    const pair = known ? Option.getOrUndefined(attribute(candidate)) : undefined;
     if (pair === undefined) {
       continue;
     }
@@ -240,7 +242,7 @@ export const attributes = <Input>(input: Input, fields: Fields) => {
     } else {
       seen.add(key);
       const scalar = value.stringValue ?? value.boolValue ?? value.doubleValue ?? Number(value.intValue);
-      if (Object.keys(value).length === 1 && validators.get(key)?.(scalar) === true) {
+      if (Object.keys(value).length === 1 && fields[key]?.(scalar) === true) {
         result.set(key, { key, value });
       }
     }

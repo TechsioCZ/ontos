@@ -52,7 +52,7 @@ export const hostPressure = Effect.fn('Zerops.hostPressure')(function* hostPress
   const fileSystem = yield* FileSystem.FileSystem;
   // Not every kernel or container shows every file; its counters are then left out of the record.
   const read = (file: string) => fileSystem.readFileString(file).pipe(Effect.orElseSucceed(() => ''));
-  const [cpu, io, memory, paging, quota, memoryInfo, processor] = yield* Effect.all(
+  const [cpu, io, memory, paging, quota, memoryInfo, processor, memoryBrake, memoryEvents] = yield* Effect.all(
     [
       read('/proc/pressure/cpu'),
       read('/proc/pressure/io'),
@@ -61,6 +61,8 @@ export const hostPressure = Effect.fn('Zerops.hostPressure')(function* hostPress
       read('/sys/fs/cgroup/cpu.stat'),
       read('/proc/meminfo'),
       read('/proc/stat'),
+      read('/sys/fs/cgroup/memory.high'),
+      read('/sys/fs/cgroup/memory.events'),
     ],
     { concurrency: 'unbounded' },
   );
@@ -73,6 +75,9 @@ export const hostPressure = Effect.fn('Zerops.hostPressure')(function* hostPress
     majorPageFaults: counter(paging, 'pgmajfault'),
     memoryAllWaitedUs: pressureTotal(memory, 'full'),
     memoryAvailableKb: kilobytes(memoryInfo, 'MemAvailable'),
+    // Above this many bytes the kernel makes every allocating process wait; `max` is no such limit.
+    memoryBrakeBytes: /^(?<bytes>\d+)$/mu.exec(memoryBrake)?.groups?.['bytes'],
+    memoryBrakedTimes: counter(memoryEvents, 'high'),
     memoryCachedKb: kilobytes(memoryInfo, 'Cached'),
     memoryOfProcessesKb: kilobytes(memoryInfo, 'AnonPages'),
     // Files in a memory-backed file system count here, and no process owns them.
