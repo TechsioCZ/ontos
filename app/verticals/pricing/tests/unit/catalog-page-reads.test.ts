@@ -1,9 +1,10 @@
 import { scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
+import { CATALOG_PAGE_VARIANTS } from '@app/pricing-contracts/catalog-page-prices';
 import { PriceRefSchema } from '@app/pricing-contracts/resources/price';
 import { Deferred, Effect, Fiber, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { CATALOG_PAGE_ASKERS, catalogPageReadsForScope } from '../../src/persistence/catalog-page-reads.ts';
+import { catalogPageReadsForScope } from '../../src/persistence/catalog-page-reads.ts';
 import { scope } from './support/alternatives-execution.fixture.ts';
 import { unitPriceFixturePriceRef } from './support/unit-price-calculation.fixture.ts';
 
@@ -24,9 +25,9 @@ it.effect('a full page asks one statement, and a page no longer wanted cancels i
     const { readCurrentQuantityTierSet } = catalogPageReadsForScope({ invoke });
     const page = yield* Effect.forkChild(
       Effect.forEach(
-        Array.from({ length: CATALOG_PAGE_ASKERS }, () => ({ effectiveAt: '2026-01-02T03:04:05.000Z', priceRef })),
+        Array.from({ length: CATALOG_PAGE_VARIANTS }, () => ({ effectiveAt: '2026-01-02T03:04:05.000Z', priceRef })),
         readCurrentQuantityTierSet,
-        { concurrency: CATALOG_PAGE_ASKERS },
+        { concurrency: CATALOG_PAGE_VARIANTS },
       ),
     );
     yield* Deferred.await(started);

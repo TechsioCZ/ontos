@@ -123,7 +123,8 @@ export const StorefrontPortalPriceQuestionSchema = Schema.Struct({
     quantity: Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,18})?$/u)),
     unitId,
   }),
-  variants: Schema.Array(Schema.Struct({ productId, variantId })).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  // Pricing's own page (`CATALOG_PAGE_VARIANTS`); a full one stays within the 64 kB body ceiling.
+  variants: Schema.Array(Schema.Struct({ productId, variantId })).check(Schema.isMinLength(1), Schema.isMaxLength(500)),
 });
 export type StorefrontPortalPriceQuestion = typeof StorefrontPortalPriceQuestionSchema.Type;
 

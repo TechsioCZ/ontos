@@ -37,13 +37,22 @@ export const CatalogPagePriceItemSchema = Schema.Struct({
 export type CatalogPagePriceItem = typeof CatalogPagePriceItemSchema.Type;
 
 /**
+ * The most variants of one page. A product of 350 variants is one question: each question proves the caller, the customer
+ * and the customer's Price Group again, which cost far more than the Prices.
+ */
+export const CATALOG_PAGE_VARIANTS = 500;
+
+/**
  * One page of catalogue variants priced in one Channel, Commerce Market and currency. The selling company is the
  * trusted scope of the call and the evaluated instant is the owner's trusted operation time, never caller input.
  */
 export const CatalogPagePricesPageSchema = Schema.Struct({
   channelId,
   currencyCode: identity.currencyCode,
-  items: Schema.Array(CatalogPagePriceItemSchema).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  items: Schema.Array(CatalogPagePriceItemSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(CATALOG_PAGE_VARIANTS),
+  ),
   marketId,
 });
 export type CatalogPagePricesPage = typeof CatalogPagePricesPageSchema.Type;
@@ -96,7 +105,7 @@ export const CatalogPagePricesRequestSchema = Schema.Struct({
   /** One SKU across a page of groups, in the requested group order. No customer fallback. */
   compareGroups: Schema.optionalKey(staffGroups),
   customer: Schema.optionalKey(CatalogPageCustomerSchema),
-  items: Schema.Array(CatalogPagePriceItemSchema).check(Schema.isMaxLength(100)),
+  items: Schema.Array(CatalogPagePriceItemSchema).check(Schema.isMaxLength(CATALOG_PAGE_VARIANTS)),
   priceLists: Schema.optionalKey(staffPriceLists),
   /**
    * Staff only: the page priced with exactly this Price Group's own Price key (no fallback to the no-group Price), so
