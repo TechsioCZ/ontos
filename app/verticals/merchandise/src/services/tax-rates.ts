@@ -47,6 +47,11 @@ export const TAX_RATE_FRESHNESS = Duration.minutes(12);
  * "not installed" is used before Tax is asked again: a company set up in Tax a moment ago is picked up within it.
  */
 export const TAX_NEGATIVE_FRESHNESS = Duration.minutes(1);
+/**
+ * Tax's answer is renewed in the background by the first caller in the last third of its time, so callers do not wait
+ * at its end. The time an answer is used stays as it is: an unrenewed one ends exactly then.
+ */
+const TAX_RENEWAL_SHARE = 1 / 3;
 /** How long a write that prices something new waits for the company's refresh from Tax. */
 export const TAX_REFRESH_TIMEOUT = Duration.seconds(3);
 /**
@@ -615,6 +620,8 @@ interface CompanyTaxAnswer {
   readonly inflightWaitedOut?: Deferred.Deferred<FetchedTaxRates, TaxRatesFailure>;
   /** Tax refused the company at the last refresh (not installed for it, or no longer admits Merchandise). */
   readonly refused: boolean;
+  /** The last renewal of a still usable answer that got none: the next one waits {@link TAX_RETRY_FIRST}. */
+  readonly renewalFailedAt?: DateTime.Utc;
   /** The last refresh that got no answer (an outage or a refusal), and how long to wait before the next one. */
   readonly retry?: { readonly after: Duration.Duration; readonly attemptedAt: DateTime.Utc };
 }
@@ -624,6 +631,16 @@ const companyAnswers = Ref.makeUnsafe<ReadonlyMap<string, CompanyTaxAnswer>>(new
 const companyKey = (scope: OperationalScope) => `${scope.tenantId}|${scope.legalEntityId ?? ''}`;
 const NO_ANSWER: CompanyTaxAnswer = { refused: false };
 const entryOf = (answers: ReadonlyMap<string, CompanyTaxAnswer>, key: string) => answers.get(key) ?? NO_ANSWER;
+
+/** Whether `since` is at most `window` before `now`, and not after it. */
+const isWithin = (since: DateTime.Utc, window: Duration.Duration, now: DateTime.Utc) =>
+  !DateTime.isGreaterThan(since, now) && Duration.isLessThan(ageOf(since, now), window);
+
+/** An answer that prices the company is used for the full window; one that does not (nothing declared yet) briefly. */
+const freshnessOf = (fetched: FetchedTaxRates, now: DateTime.Utc) =>
+  pricesCompany(fetched.book, now) ? TAX_RATE_FRESHNESS : TAX_NEGATIVE_FRESHNESS;
+const isFresh = (fetched: FetchedTaxRates, now: DateTime.Utc) =>
+  isWithin(fetched.fetchedAt, freshnessOf(fetched, now), now);
 
 /** The company's entry after one refresh: the new answer, a refusal, or (an outage) the answer it had before. */
 const answerAfter = (
@@ -646,6 +663,10 @@ const answerAfter = (
   }
   if (explicit) {
     return kept;
+  }
+  if (kept.fetched !== undefined && isFresh(kept.fetched, at)) {
+    // A renewal ahead of time failed: the answer serves to its end, and whoever needs a new one then still asks Tax.
+    return { ...kept, renewalFailedAt: at };
   }
   const after =
     kept.retry === undefined
@@ -781,20 +802,33 @@ export interface KnownTaxRates {
 const known = Effect.fn('Merchandise.knownTaxRates')(function* known(scope: OperationalScope) {
   const [answers, now] = yield* Effect.all([Ref.get(companyAnswers), DateTime.now], { concurrency: 1 });
   const entry = entryOf(answers, companyKey(scope));
-  const recent = (since: DateTime.Utc, window: Duration.Duration) =>
-    !DateTime.isGreaterThan(since, now) && Duration.isLessThan(ageOf(since, now), window);
-  const { retry } = entry;
-  const waiting = retry !== undefined && recent(retry.attemptedAt, retry.after);
-  // An answer that prices the company is used for the full window; one that does not (nothing declared yet) briefly.
-  const freshness =
-    entry.fetched !== undefined && pricesCompany(entry.fetched.book, now) ? TAX_RATE_FRESHNESS : TAX_NEGATIVE_FRESHNESS;
+  const { fetched, retry } = entry;
+  const waiting = retry !== undefined && isWithin(retry.attemptedAt, retry.after, now);
   const answer: KnownTaxRates =
-    entry.fetched !== undefined && recent(entry.fetched.fetchedAt, freshness)
-      ? { fetched: entry.fetched, refused: false, waiting }
+    fetched !== undefined && isFresh(fetched, now)
+      ? { fetched, refused: false, waiting }
       : { refused: entry.refused, waiting };
   return waiting && retry !== undefined
     ? { ...answer, nextAttemptAt: DateTime.addDuration(retry.attemptedAt, retry.after) }
     : answer;
+});
+
+/** Whether a still usable answer is in the last part of its time, and no renewal of it is running or just failed. */
+const renewalDue = ({ fetched, inflight, renewalFailedAt }: CompanyTaxAnswer, now: DateTime.Utc) =>
+  fetched !== undefined &&
+  inflight === undefined &&
+  isFresh(fetched, now) &&
+  !isWithin(fetched.fetchedAt, freshnessOf(fetched, now).pipe(Duration.times(1 - TAX_RENEWAL_SHARE)), now) &&
+  (renewalFailedAt === undefined || !isWithin(renewalFailedAt, TAX_RETRY_FIRST, now));
+
+/** What this process knows from Tax, after starting the shared refresh when the answer is about to end; never waits. */
+const knownRenewing = Effect.fn('Merchandise.knownTaxRatesRenewing')(function* knownRenewing(scope: OperationalScope) {
+  const [answers, now] = yield* Effect.all([Ref.get(companyAnswers), DateTime.now], { concurrency: 1 });
+  const answer = yield* known(scope);
+  if (renewalDue(entryOf(answers, companyKey(scope)), now)) {
+    yield* refreshOf(scope);
+  }
+  return answer;
 });
 
 /**
@@ -805,7 +839,7 @@ const known = Effect.fn('Merchandise.knownTaxRates')(function* known(scope: Oper
 export const knownTaxRateBook = Effect.fn('Merchandise.knownTaxRateBook')(function* knownTaxRateBook(
   scope: OperationalScope,
 ) {
-  const answer = yield* known(scope);
+  const answer = yield* knownRenewing(scope);
   if (answer.fetched === undefined && !answer.waiting) {
     yield* refreshOf(scope);
   }
@@ -824,7 +858,8 @@ const awaitRefresh = (scope: OperationalScope, explicit = false) =>
   );
 
 /**
- * Tax's answer for a records read, staff or storefront. A fresh one is used as it is; while the last attempt's wait
+ * Tax's answer for a records read, staff or storefront. A fresh one is used as it is (and renewed in the background
+ * before it ends); while the last attempt's wait
  * runs, the stored rates serve. Otherwise the read asks Tax now and waits at most {@link TAX_REFRESH_TIMEOUT}, so the
  * read that finds the company's rates stale (or none stored) is the one that takes Tax's answer over: a sync never
  * depends on a staff read or a later read reaching the same process. Without an answer in time the read serves the
@@ -833,7 +868,7 @@ const awaitRefresh = (scope: OperationalScope, explicit = false) =>
 export const readTaxRateBook = Effect.fn('Merchandise.readTaxRateBook')(function* readTaxRateBook(
   scope: OperationalScope,
 ) {
-  const answer = yield* known(scope);
+  const answer = yield* knownRenewing(scope);
   if (answer.fetched !== undefined || answer.waiting) {
     return answer;
   }
@@ -867,7 +902,7 @@ export const readTaxRateBook = Effect.fn('Merchandise.readTaxRateBook')(function
 export const currentTaxRateBook = Effect.fn('Merchandise.currentTaxRateBook')(function* currentTaxRateBook(
   scope: OperationalScope,
 ) {
-  const answer = yield* known(scope);
+  const answer = yield* knownRenewing(scope);
   if (answer.fetched !== undefined) {
     return answer.fetched;
   }

@@ -148,7 +148,9 @@ const catalogSelect = (sql: string) => {
   return statement && 'SelectStmt' in statement ? statement.SelectStmt : undefined;
 };
 const catalogSource = (sql: string) => {
-  const source = catalogSelect(sql)?.fromClause?.[0];
+  const from = catalogSelect(sql)?.fromClause?.[0];
+  // The category tree is cross joined with the one row naming its active category.
+  const source = from && 'JoinExpr' in from && from.JoinExpr.jointype === 'JOIN_INNER' ? from.JoinExpr.larg : from;
   return source && 'RangeVar' in source ? source.RangeVar.relname : undefined;
 };
 const isStockedPathsQuery = (sql: string) =>
@@ -252,12 +254,44 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
           }
           const source = catalogSelect(sql)?.fromClause?.[0];
           if (source && 'JoinExpr' in source && source.JoinExpr.jointype === 'JOIN_LEFT') {
+            // The filtered products are matched once and limited before the page's own rows are read by their key.
             expect(source.JoinExpr.rarg).toMatchObject({
+              RangeVar: { relname: 'products', schemaname: 'demo_merchandise' },
+            });
+            expect(source.JoinExpr.larg).toMatchObject({
               RangeSubselect: {
                 subquery: {
                   SelectStmt: {
-                    fromClause: [{ RangeVar: { relname: 'products', schemaname: 'demo_merchandise' } }],
-                    limitCount: expect.anything(),
+                    fromClause: [
+                      {
+                        JoinExpr: {
+                          rarg: {
+                            RangeSubselect: {
+                              subquery: {
+                                SelectStmt: {
+                                  fromClause: [{ RangeVar: { relname: 'matching' } }],
+                                  limitCount: expect.anything(),
+                                },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    ],
+                    withClause: {
+                      ctes: [
+                        {
+                          CommonTableExpr: {
+                            ctename: 'matching',
+                            ctequery: {
+                              SelectStmt: {
+                                fromClause: [{ RangeVar: { relname: 'products', schemaname: 'demo_merchandise' } }],
+                              },
+                            },
+                          },
+                        },
+                      ],
+                    },
                   },
                 },
               },

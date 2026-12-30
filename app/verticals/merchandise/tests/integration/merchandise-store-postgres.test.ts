@@ -531,6 +531,35 @@ const stockReport = (sku: string, erpCode: string) => ({
   ],
 });
 
+const sameNamedSource = (code: string) => ({
+  ...stockReport(`${code}-SKU`, code),
+  localized: { en: { name: 'Same bolt' } },
+  name: 'Stejný šroub',
+  variants: [{ catalogVariantId: `variant-${code}`, priceNetMinor: 1000, sku: `${code}-SKU`, stockOnHand: 3 }],
+});
+
+it.live('source products of one name get their own slugs, and an import of a stored one keeps its slug', () =>
+  withMerchandise(catalogState, (fixture) =>
+    Effect.gen(function* sourceSlugs() {
+      yield* runCommand(fixture, sameNamedSource('S1'));
+      const second = yield* runCommand(fixture, sameNamedSource('S2'));
+      expect(second.change.sourceUpsert?.outcome).toBe('CREATED');
+      const again = yield* runCommand(fixture, sameNamedSource('S1'));
+      expect(again.change.sourceUpsert?.outcome).toBe('UNCHANGED');
+      // The other product of the same name is not read for a row that mints no slug.
+      expect(again.working.state.products.map(({ id }) => id)).toEqual(['symmy-catalog-S1']);
+      const snapshot = yield* requiredFixtureValue(yield* readSnapshot(fixture.db, fixture.scope));
+      const slugs = snapshot.state.products
+        .filter(({ id }) => id.startsWith('symmy-'))
+        .map(({ localized, slug }) => [slug, localized?.en?.slug]);
+      expect(slugs).toEqual([
+        ['stejny-sroub', 'same-bolt'],
+        ['stejny-sroub-2', 'same-bolt-2'],
+      ]);
+    }),
+  ),
+);
+
 const mixedCart = (account: string, quantity: number) => ({
   ...checkout(`request-${account}`, quantity),
   billingCompany: { ico: account },

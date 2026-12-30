@@ -465,6 +465,12 @@ it.live('retains card24 pagination and the variant-budget full page while projec
       const rest = yield* catalogPage(fixture, { fields: 'full', offset: 24, pageSize: 24 });
       expect(rest.products).toHaveLength(1);
       expect(rest.nextOffset).toBeUndefined();
+      // A later page hydrates its own rows only, and a page past the end still answers the total and the head.
+      expect(rest.products).toEqual(
+        (yield* catalogPage(fixture, { fields: 'full', productIds: ['preview-24'] })).products,
+      );
+      const past = yield* catalogPage(fixture, { fields: 'card', page: 3, pageSize: 24, sort: 'price-desc' });
+      expect([past.total, past.products, past.head.revision]).toEqual([25, [], first.head.revision]);
     }),
   );
 });

@@ -203,6 +203,7 @@ import {
   storefrontVisibilityFacts,
 } from './merchandise-queries.ts';
 import { PLAYGROUND_COMPANY, PLAYGROUND_TENANT } from '../../shared/domain/playground-catalog-bootstrap.ts';
+import { loadQuoteSnapshot } from './quote-snapshot.ts';
 import {
   EMPTY_CATALOG_HEAD,
   loadHead,
@@ -258,6 +259,7 @@ import type { StockLevels } from './stock-levels.ts';
 import {
   firstFreeSlug,
   localizedSlugPrefixes,
+  slugBase,
   slugHeldByOther,
   slugsTakenBy,
   slugText,
@@ -2075,21 +2077,48 @@ const sourceContinuationRefusal = (
   return previousSourceRefusal(value, link, existing, single, movements);
 };
 
+const sourceRootIdOf = (value: CommandOf<'UpsertSourceProduct'>) =>
+  symmyProductIdOf(value.sourceContinuation?.rootProductId ?? value.catalogProductId);
+
+/** Every other row holding the code or a source variant SKU (the working set loads them by the indexed SKU keys). */
+const sourceHoldersOf = (products: readonly Product[], value: CommandOf<'UpsertSourceProduct'>, symmyId: string) => {
+  const sourceSkus = [value.erpCode, ...value.variants.map((variant) => variant.sku)];
+  const sourceIds = sourceProductIds(value);
+  return products.filter(
+    (entry) => entry.id !== symmyId && (sourceIds.has(entry.id) || sourceSkus.some((sku) => holdsSku(entry, sku))),
+  );
+};
+
+/**
+ * Bases of the slugs a source upsert mints: all of them for a row it creates, only those of newly named languages for
+ * a stored row (a stored slug never changes), none when another row holds its code or SKU (it is linked or refused).
+ */
+const sourceMintedSlugPrefixes =
+  (value: CommandOf<'UpsertSourceProduct'>) =>
+  (stored: readonly Product[]): readonly string[] => {
+    const symmyId = sourceRootIdOf(value);
+    if (sourceHoldersOf(stored, value, symmyId).length > 0) {
+      return [];
+    }
+    const existing = stored.find((entry) => entry.id === symmyId);
+    if (existing === undefined) {
+      return [productSlugBase(value.name, value.erpCode), ...localizedSlugPrefixes(value.localized)];
+    }
+    const named = TRANSLATED_LOCALES.flatMap((locale) => {
+      const name = value.localized?.[locale]?.name;
+      return name === undefined || existing.localized?.[locale]?.slug !== undefined ? [] : [name];
+    });
+    // A name without letters or digits takes its slug from the Czech one.
+    return named.flatMap((name) => slugBase(name) || (existing.slug ?? []));
+  };
+
 const sourceRows = Effect.fn('Merchandise.sourceRows')(function* sourceRows(
   state: MerchandiseState,
   value: CommandOf<'UpsertSourceProduct'>,
 ) {
-  const symmyId = yield* mintId(
-    ProductIdSchema,
-    symmyProductIdOf(value.sourceContinuation?.rootProductId ?? value.catalogProductId),
-  );
+  const symmyId = yield* mintId(ProductIdSchema, sourceRootIdOf(value));
   const existing = state.products.find((entry) => entry.id === symmyId);
-  // Every other row holding the code or a source variant SKU (the working set loads them by the indexed SKU keys).
-  const sourceSkus = [value.erpCode, ...value.variants.map((variant) => variant.sku)];
-  const sourceIds = sourceProductIds(value);
-  const holders = state.products.filter(
-    (entry) => entry.id !== symmyId && (sourceIds.has(entry.id) || sourceSkus.some((sku) => holdsSku(entry, sku))),
-  );
+  const holders = sourceHoldersOf(state.products, value, symmyId);
   const [first] = value.variants;
   const base =
     existing !== undefined && existing.catalogProductId !== value.catalogProductId && first !== undefined
@@ -5792,10 +5821,10 @@ export const workingSetRequestOf = (
         movements: true,
         productIds: [...sourceProductIds(value)],
         productKeys: {
+          mintedSlugPrefixes: sourceMintedSlugPrefixes(value),
           sku: value.erpCode,
           // The code too: a Symmy product of one variant links the shop variant holding its code as SKU.
           skus: [value.erpCode, ...value.variants.map((variant) => variant.sku)],
-          slugPrefixes: [productSlugBase(value.name, value.erpCode), ...localizedSlugPrefixes(value.localized)],
         },
       }),
       // The category, its ancestors, and any subcategory or live product that still holds it.
@@ -5808,16 +5837,15 @@ export const workingSetRequestOf = (
         sourceCatalog: true,
       }),
       LinkOrderCustomer: (value): WorkingSetRequest => ({ orderIds: [value.id] }),
-      PlaceStorefrontOrder: (value): WorkingSetRequest => {
-        const stock = {
-          movements: true,
-          productIds: value.lines.map((line) => line.productId),
-          sourceCatalog: true,
-        } as const;
-        return value.dryRun === true
-          ? stock
-          : { ...stock, lastOrderNumber: true, orderClientRequestId: value.clientRequestId, orderIds: [resourceId] };
-      },
+      // The order itself; a quote is priced from its own snapshot (`quoteOrder`).
+      PlaceStorefrontOrder: (value): WorkingSetRequest => ({
+        lastOrderNumber: true,
+        movements: true,
+        orderClientRequestId: value.clientRequestId,
+        orderIds: [resourceId],
+        productIds: value.lines.map((line) => line.productId),
+        sourceCatalog: true,
+      }),
       RecordOrderErpImport: (value): WorkingSetRequest => ({ orderIds: [value.orderId] }),
       RecordStockMovement: (value): WorkingSetRequest => ({ movements: true, productIds: [value.productId] }),
       RecordStorefrontPayment: (value): WorkingSetRequest => ({ orderIds: [value.orderId] }),
@@ -6486,7 +6514,10 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
      * Tax's last answer while Tax is unreachable). A command that prices new order lines fails when no rates exist,
      * except a storefront order, which states a refusal as issues on its lines.
      */
-    const syncTax = Effect.fn('Merchandise.syncTax')(function* syncTax(head: CatalogHead, command: MerchandiseCommand) {
+    const commandTax = Effect.fn('Merchandise.commandTax')(function* commandTax(
+      head: CatalogHead,
+      command: MerchandiseCommand,
+    ) {
       const refused = prepared?.tax.refused === true;
       const now = yield* DateTime.now;
       const fetched = prepared?.tax.fetched;
@@ -6503,6 +6534,12 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const rates = usable === undefined ? NO_SELLABLE_RATES : sellableRatesAt(usable, now);
       const unreachable = usable === undefined && !refused && decision.book !== undefined;
       const tax = { book: usable, held: pricing.held, rates, refused, unreachable } satisfies CommandTax;
+      return { decision, now, pricing, refused, tax };
+    });
+    /** {@link commandTax} for a command holding the head lock, which also stores what it learned. */
+    const syncTax = Effect.fn('Merchandise.syncTax')(function* syncTax(head: CatalogHead, command: MerchandiseCommand) {
+      const { decision, now, pricing, refused, tax } = yield* commandTax(head, command);
+      const { rates } = tax;
       const taxRates = decision.materialise;
       if (taxRates !== undefined) {
         yield* writeTaxRates(transaction, store, taxRates).pipe(Effect.mapError(unavailable));
@@ -6703,6 +6740,61 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       return { entityIds: applied.map(({ entityId }) => entityId), revision: saved, rows: applied };
     });
     const preparedVies = prepared?.vies;
+    const commandInputOf = Effect.fn('Merchandise.commandInputOf')(function* commandInputOf(
+      command: Exclude<MerchandiseCommand, AiCommand>,
+      resolved: Pick<MerchandiseCommandInput, 'now' | 'resourceId' | 'tax'> & {
+        readonly market: OrderMarketContext | undefined;
+      },
+    ) {
+      const { market, ...rest } = resolved;
+      const storefrontBrand = storefrontBrandOf(legalEntityId);
+      const cutting = yield* cutConfiguration(command);
+      const baseInput = {
+        actor: { principalId: scope.principalId, tenantId: scope.tenantId },
+        akrosStorefront: (yield* storefrontKindOf(legalEntityId)) === 'akros',
+        ...cutting,
+        ...rest,
+        demoCardGateway: yield* demoCardGatewayEnabled,
+        vies: preparedVies,
+      } satisfies MerchandiseCommandInput;
+      const marketInput = market === undefined ? baseInput : { ...baseInput, market };
+      const commandInput: MerchandiseCommandInput =
+        storefrontBrand === undefined ? marketInput : { ...marketInput, storefrontBrand };
+      return commandInput;
+    });
+    /**
+     * A quote (`dryRun`): what the order would be answered now, from one committed snapshot and without the head lock.
+     * It stores nothing, Tax's answer included: it is priced at the rates the locked path would store, and the next
+     * read or write stores them.
+     */
+    const quoteOrder = Effect.fn('Merchandise.quoteOrder')(function* quoteOrder(
+      command: CommandOf<'PlaceStorefrontOrder'>,
+      resourceId: string,
+    ) {
+      const {
+        head: stored,
+        market,
+        state,
+      } = yield* loadQuoteSnapshot(transaction, store, {
+        marketId: command.marketId,
+        productIds: command.lines.map((line) => line.productId),
+      }).pipe(Effect.mapError(unavailable));
+      if (stored === undefined && isPlaygroundCatalog(store)) {
+        return yield* unavailable();
+      }
+      const head = stored ?? EMPTY_CATALOG_HEAD;
+      yield* admitCurrency(market?.market.pipe(Option.getOrUndefined)?.currency);
+      const { tax } = yield* commandTax(head, command);
+      const commandInput = yield* commandInputOf(command, { market, now: yield* DateTime.now, resourceId, tax });
+      const change = yield* evolveMerchandiseState(
+        { ...state, storefrontCatalogSettings: head.storefrontCatalogSettings },
+        command,
+        commandInput,
+      );
+      return change.storefrontOrder === undefined
+        ? { entityIds: [], revision: head.revision }
+        : { entityIds: [], revision: head.revision, storefrontOrder: change.storefrontOrder };
+    });
     const applyOnce = Effect.fn('Merchandise.applyOnce')(function* applyOnce(
       command: Exclude<MerchandiseCommand, AiCommand | { readonly _tag: 'ImportNativeRows' }>,
       expectedRevision: number,
@@ -6781,22 +6873,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
           ? { entityIds: [...gallery.entityIds], image: uploaded, revision, ...version }
           : { entityIds: [...gallery.entityIds], revision, ...version };
       }
-      const storefrontBrand = storefrontBrandOf(legalEntityId);
-      const cutting = yield* cutConfiguration(command);
-      const demoCardGateway = yield* demoCardGatewayEnabled;
-      const baseInput = {
-        actor,
-        akrosStorefront: (yield* storefrontKindOf(legalEntityId)) === 'akros',
-        ...cutting,
-        demoCardGateway,
-        now,
-        resourceId,
-        tax,
-        vies: preparedVies,
-      } satisfies MerchandiseCommandInput;
-      const marketInput = market === undefined ? baseInput : { ...baseInput, market };
-      const commandInput: MerchandiseCommandInput =
-        storefrontBrand === undefined ? marketInput : { ...marketInput, storefrontBrand };
+      const commandInput = yield* commandInputOf(command, { market, now, resourceId, tax });
       const change = yield* evolveMerchandiseState(working.state, command, commandInput);
       // A replay can name a historical market snapshot rather than today's market.
       yield* admitCurrency(change.storefrontOrder?.market?.currency);
@@ -6910,6 +6987,9 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       if (Predicate.isTagged(command, 'ImportNativeRows')) {
         return yield* applyNativeRows(command, expectedRevision, resourceId);
       }
+      if (Predicate.isTagged(command, 'PlaceStorefrontOrder') && command.dryRun === true) {
+        return yield* quoteOrder(command, resourceId);
+      }
       return yield* applyOnce(command, expectedRevision, resourceId);
     });
     /** The storefront catalog's market: its offer filter, price list and response field (none without `marketId`). */
@@ -6927,6 +7007,8 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
     });
     const storefrontRecords = Effect.fn('Merchandise.storefrontRecords')(function* storefrontRecords(
       view: RecordsView,
+      /** The company's head: the one this read already loaded to store Tax's answer, else read when it is needed. */
+      currentHead: ReturnType<typeof loadHead>,
     ) {
       const catalogQuery = view.storefrontCatalog;
       const market = yield* catalogMarket(catalogQuery);
@@ -6937,7 +7019,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       // Product pages carry their head in the same statement; category/order-only reads still need their revision.
       const head: Pick<CatalogHead, 'revision' | 'homepageFeaturedProductIds'> &
         Partial<Pick<CatalogHead, 'storefrontCatalogSettings'>> =
-        page?.head ?? (yield* loadHead(transaction, store)) ?? EMPTY_CATALOG_HEAD;
+        page?.head ?? (yield* currentHead) ?? EMPTY_CATALOG_HEAD;
       const { homepageFeaturedProductIds: featuredIds, revision } = head;
       const tree =
         catalogQuery === undefined ||
@@ -7212,10 +7294,11 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       view: RecordsView,
       tax: PreparedTax | undefined,
     ) {
-      if (tax?.fetched !== undefined) {
-        yield* readHead({ aiChanges: false }, tax);
-      }
-      const response = yield* storefrontRecords(view).pipe(Effect.mapError(unavailable));
+      const currentHead =
+        tax?.fetched === undefined
+          ? loadHead(transaction, store)
+          : Effect.succeed((yield* readHead({ aiChanges: false }, tax)).head);
+      const response = yield* storefrontRecords(view, currentHead).pipe(Effect.mapError(unavailable));
       if (view.storefrontCustomerCarts === undefined) {
         return response;
       }

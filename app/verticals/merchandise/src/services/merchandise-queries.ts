@@ -19,7 +19,7 @@ import {
   sql,
 } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
-import { alias } from 'drizzle-orm/pg-core';
+import { alias, QueryBuilder } from 'drizzle-orm/pg-core';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { flow } from 'effect/Function';
@@ -90,7 +90,6 @@ import {
 } from './merchandise-store.ts';
 import type { MerchandiseDb, StoreScope, StoredDocument } from './merchandise-store.ts';
 import { CompanyTaxRatesSchema, heldRateOf, heldRatesOf, sellableRatesOf } from './tax-rates.ts';
-import type { SellableVariantRecord } from './market-pricing.ts';
 import type { CompanyTaxRates, HeldProductRates, SellableVatRates } from './tax-rates.ts';
 import { toProductRecord } from './stock-levels.ts';
 import { czkBoundsForMarket } from '@app/merchandise-storefront-contracts/market-offers';
@@ -174,6 +173,10 @@ const productSelection = {
 
 const outerProductId = sql.raw('"products"."id"');
 
+/** The product document of a page that shows no history: up to 50 changes and every past photo stay in PostgreSQL. */
+const withoutHistories = sql<unknown>`(${products.document} - '{contentHistory,photoLibrary}'::text[])
+  || '{"priceHistory": []}'::jsonb`;
+
 type VariantSummaryEncoded = typeof VariantSummarySchema.Encoded;
 
 /**
@@ -231,6 +234,7 @@ interface ProductPage {
   readonly products: readonly ProductRecord[];
   /** The rates the company sells at now, from its last sync with Tax read in the same statement as the page. */
   readonly rates: SellableVatRates;
+  /** What `input.searchRows` selected for each product, in page order. */
   readonly searchRows: readonly unknown[];
   readonly total: number;
 }
@@ -297,22 +301,46 @@ const decodePageTaxRates = (scope: StoreScope, stored: (typeof catalogHeads.$inf
         Effect.mapError(storedRowsFailure),
       );
 
+/** `storefrontSearchWords` in PostgreSQL, over one document's search fields. */
+const storefrontSearchTextSql = (doc: SQL, sku: SQL, extra: SQL) =>
+  sql`"demo_merchandise"."storefront_search_text"(${doc}, ${sku}, ${extra})`;
+
+/** The SKU a product lends its variant that has none. */
+const lentSku = (variantId: SQL) => sql`${products.sku} || '-' || ${variantId}`;
+
+const lentSkuTextSql = storefrontSearchTextSql(sql`'{}'::jsonb`, lentSku(sql`v.variant_id`), sql`null`);
+/** The folded text of variant row `v`: the stored one, plus the SKU its product lends it when it has none. */
+const variantTextSql = sql`(v.storefront_text || case when v.sku is null
+  then ' ' || ${lentSkuTextSql}
+  else '' end)`;
+
+const inlineSku = lentSku(sql`(legacy.value->>'id')`);
+/** The folded text of `legacy`, a historical inline leaf without a variant row. */
+const inlineTextSql = storefrontSearchTextSql(
+  sql`legacy.value`,
+  sql`coalesce(legacy.value->>'sku', ${inlineSku})`,
+  sql`legacy.value->>'attributes'`,
+);
+
 // ProductMetadataSchema's canonical maximum; overflow fails closed, never truncates evidence.
 const MAX_PRODUCT_VARIANTS = 1000;
 const VARIANT_SET_OVERFLOW_REASON = 'Stored variant set exceeds the catalog bound';
+const LEAF_NOT_SELLABLE_REASON = 'A selected search variant is no longer sellable';
 
 /**
  * The page, its active leaf evidence and the leaf prices must share a statement snapshot. An import can replace
  * every position as soon as the statement ends. Keep the existing Czech attribution in the owner, but project only
  * its searchable fields and compact offer inputs (never histories or whole variant documents) for this page.
  * A product with *any* normalized rows no longer uses the old inline leaves, even when none is active.
+ * With `texts` each leaf also carries the folded text the search filter compares.
  */
-const searchRowsSql = (scope: StoreScope) => sql<unknown>`case when exists (
+export const searchRowsSql = (scope: StoreScope, texts = false) => sql<unknown>`case when exists (
   select 1 from ${productVariants} existing where existing.tenant_id = ${scope.tenantId}::uuid
     and existing.legal_entity_id = ${scope.legalEntityId}::uuid and existing.product_id = ${outerProductId}
 ) then (
   select coalesce(json_agg(json_build_object(
     'id', v.variant_id, 'name', v.name, 'sku', v.sku, 'stockOnHand', v.stock_on_hand,
+    ${texts ? sql`'text', ${variantTextSql},` : sql.empty()}
     'attributes', coalesce(v.document->>'attributes', ''), 'description', coalesce(v.document->>'description', ''),
     'localized', coalesce(v.document->'localized', '{}'::jsonb),
     'parameters', coalesce(v.document->'parameters', '[]'::jsonb),
@@ -328,13 +356,14 @@ const searchRowsSql = (scope: StoreScope) => sql<unknown>`case when exists (
           and t.product_id = v.product_id and t.variant_position = v.position)
     ))) order by v.position), '[]'::json)
   from (select position, tenant_id, legal_entity_id, product_id, variant_id, name, sku,
-      stock_on_hand, price_minor, document from ${productVariants}
+      stock_on_hand, price_minor, storefront_text, document from ${productVariants}
     where tenant_id = ${scope.tenantId}::uuid and legal_entity_id = ${scope.legalEntityId}::uuid
       and product_id = ${outerProductId} and active and variant_id is not null and price_minor is not null
     order by position limit ${MAX_PRODUCT_VARIANTS + 1}) v
 ) else (
   select coalesce(json_agg(json_build_object(
     'id', legacy.value->'id', 'name', legacy.value->'name', 'sku', legacy.value->'sku', 'stockOnHand', null,
+    ${texts ? sql`'text', ${inlineTextSql},` : sql.empty()}
     'attributes', coalesce(legacy.value->>'attributes', ''), 'description', coalesce(legacy.value->>'description', ''),
     'localized', coalesce(legacy.value->'localized', '{}'::jsonb),
     'parameters', case when jsonb_typeof(legacy.value->'parameters') = 'array'
@@ -357,32 +386,83 @@ const searchRowsSql = (scope: StoreScope) => sql<unknown>`case when exists (
     and jsonb_typeof(legacy.value->'priceMinor') = 'number' and coalesce((legacy.value->>'active')::boolean, true)
 ) end`;
 
-const productPage = Effect.fn('MerchandiseQueries.productPage')(function* productPage(
+export const productPage = Effect.fn('MerchandiseQueries.productPage')(function* productPage(
   db: MerchandiseDb,
   scope: StoreScope,
   input: {
     readonly catalogHead?: boolean;
     readonly filters: readonly (SQL | undefined)[];
+    /** Staff detail: the content, photo and price histories, which every other page leaves out. */
+    readonly history?: boolean;
     readonly limit: number;
     readonly offset: number;
     readonly orderBy: readonly SQL[];
     readonly preferStock?: boolean;
-    readonly search?: boolean;
+    /** The search evidence each product of the page carries ({@link searchRowsSql}). */
+    readonly searchRows?: SQL | undefined;
     readonly variantCount?: boolean;
     readonly variantPreview?: boolean;
     readonly variants: boolean;
     readonly variantSummary?: boolean;
   },
 ) {
-  const where = and(whereScope(products, scope), ...input.filters);
-  // Count and page share one statement/snapshot, including an empty or out-of-range page. Each
-  // relation is aggregated independently, avoiding a variants × tiers join and tunnel round trips.
-  const counted = db
+  // The filters run once: the count and the page both read their matches, in one statement/snapshot, including an empty
+  // or out-of-range page. A match carries only its id and the columns a page can be ordered by. The scoped executor has
+  // no `with`, so a plain builder writes the subquery.
+  const builder = new QueryBuilder();
+  const matching = builder.$with('matching').as(
+    builder
+      .select({
+        grossPriceMinor: products.grossPriceMinor,
+        hasPhoto: products.hasPhoto,
+        id: products.id,
+        nameKey: products.nameKey,
+        ordinal: products.ordinal,
+        skuKey: products.skuKey,
+        stockOnHand: products.stockOnHand,
+        updatedAt: products.updatedAt,
+      })
+      .from(products)
+      .where(and(whereScope(products, scope), ...input.filters)),
+  );
+  const orderedIn = (relation: string) => input.orderBy.map((order) => mapColumnsInSQLToAlias(order, relation));
+  const counted = builder
+    .select({ total: sql<number>`count(*)::int`.as('total') })
+    .from(matching)
+    .as('product_total');
+  const selected = builder
+    .select()
+    .from(matching)
+    .orderBy(...orderedIn('matching'))
+    .limit(input.limit)
+    .offset(input.offset)
+    .as('product_match');
+  const page = builder
+    .with(matching)
     .select({
-      // A company without a head row is an empty catalog at revision 0; only an unverified import answers null.
-      head:
-        input.catalogHead === true
-          ? sql<StorefrontHeadEncoded | null>`coalesce((select json_build_object(
+      grossPriceMinor: selected.grossPriceMinor,
+      hasPhoto: selected.hasPhoto,
+      id: selected.id,
+      nameKey: selected.nameKey,
+      ordinal: selected.ordinal,
+      skuKey: selected.skuKey,
+      stockOnHand: selected.stockOnHand,
+      total: counted.total,
+      updatedAt: selected.updatedAt,
+    })
+    .from(counted)
+    .leftJoin(selected, sql`true`)
+    .as('product_page');
+  const tierVariantFilter = input.variants ? sql.empty() : sql`and t.variant_position = -1`;
+  // Only the page's own rows are hydrated, never the ones its offset skips. Each relation is aggregated independently,
+  // avoiding a variants × tiers join and tunnel round trips.
+  const result = yield* query(
+    db
+      .select({
+        // A company without a head row is an empty catalog at revision 0; only an unverified import answers null.
+        head:
+          input.catalogHead === true
+            ? sql<StorefrontHeadEncoded | null>`coalesce((select json_build_object(
             'storefrontCatalogSettings', ${catalogHeads.storefrontCatalogSettings},
             'revision', ${catalogHeads.revision}, 'homepageFeaturedProductIds', ${featuredProductIdsOf(scope)})
           from ${catalogHeads} where ${whereScope(catalogHeads, scope)}
@@ -391,26 +471,12 @@ const productPage = Effect.fn('MerchandiseQueries.productPage')(function* produc
             case when not exists (select 1 from ${catalogHeads} where ${whereScope(catalogHeads, scope)})
               then json_build_object('revision', ${EMPTY_CATALOG_HEAD.revision}::int,
                 'homepageFeaturedProductIds', ${featuredProductIdsOf(scope)}) end)`.as('head')
-          : sql<StorefrontHeadEncoded | null>`null::json`.as('head'),
-      taxRates: sql<unknown>`(select ${catalogHeads.taxRates} from ${catalogHeads}
-        where ${whereScope(catalogHeads, scope)})`.as('tax_rates'),
-      total: sql<number>`count(*)::int`.as('total'),
-    })
-    .from(products)
-    .where(where)
-    .as('product_total');
-  const tierVariantFilter = input.variants ? sql.empty() : sql`and t.variant_position = -1`;
-  const selected = db
-    .select({
-      ...productSelection,
-      // Outer paging order must survive the join, without a window that hydrates skipped rows.
-      hasPhoto: products.hasPhoto,
-      nameKey: products.nameKey,
-      ordinal: products.ordinal,
-      searchRows:
-        input.search === true ? searchRowsSql(scope).as('search_rows') : sql<null>`null::json`.as('search_rows'),
-      skuKey: products.skuKey,
-      tierRows: sql<Parameters<typeof hydrateProducts>[2]>`(select coalesce(json_agg(json_build_object(
+            : sql<StorefrontHeadEncoded | null>`null::json`.as('head'),
+        product: {
+          ...productSelection,
+          document: input.history === true ? products.document : withoutHistories.as('document'),
+          searchRows: (input.searchRows ?? sql`null::json`).as('search_rows'),
+          tierRows: sql<Parameters<typeof hydrateProducts>[2]>`(select coalesce(json_agg(json_build_object(
           'minimumQuantity', t.minimum_quantity, 'position', t.position,
           'priceExcludingVatMinor', t.price_excluding_vat_minor, 'priceMinor', t.price_minor,
           'productId', t.product_id, 'variantPosition', t.variant_position)), '[]'::json)
@@ -418,17 +484,16 @@ const productPage = Effect.fn('MerchandiseQueries.productPage')(function* produc
         where t.tenant_id = ${scope.tenantId}::uuid and t.legal_entity_id = ${scope.legalEntityId}::uuid
           and t.product_id = ${outerProductId}
           ${tierVariantFilter})`.as('tier_rows'),
-      updatedAt: products.updatedAt,
-      variantCount:
-        input.variantCount === true
-          ? sql<number>`(select count(*)::int from ${productVariants} v
+          variantCount:
+            input.variantCount === true
+              ? sql<number>`(select count(*)::int from ${productVariants} v
             where v.tenant_id = ${scope.tenantId}::uuid and v.legal_entity_id = ${scope.legalEntityId}::uuid
               and v.product_id = ${outerProductId} and v.variant_id is not null
               and v.price_minor is not null)`.as('variant_count')
-          : sql<number | null>`null::int`.as('variant_count'),
-      variantPreview:
-        input.variantPreview === true
-          ? sql<typeof StorefrontVariantPreviewSchema.Encoded.variants>`(select coalesce(
+              : sql<number | null>`null::int`.as('variant_count'),
+          variantPreview:
+            input.variantPreview === true
+              ? sql<typeof StorefrontVariantPreviewSchema.Encoded.variants>`(select coalesce(
               json_agg(json_strip_nulls(json_build_object('id', v.variant_id, 'localized', v.document->'localized',
                 'name', v.name)) order by v.position), '[]'::json)
             from (select v.variant_id, v.name, v.document, v.position from ${productVariants} v
@@ -436,52 +501,29 @@ const productPage = Effect.fn('MerchandiseQueries.productPage')(function* produc
                 and v.product_id = ${outerProductId} and v.variant_id is not null and v.price_minor is not null
                 and v.active
               order by v.position limit 3) v)`.as('variant_preview')
-          : sql<typeof StorefrontVariantPreviewSchema.Encoded.variants | null>`null::json`.as('variant_preview'),
-      variantRows: input.variants
-        ? sql<Parameters<typeof hydrateProducts>[1]>`(select coalesce(json_agg(json_build_object(
-            'document', v.document, 'grossPriceMinor', v.gross_price_minor, 'position', v.position,
+              : sql<typeof StorefrontVariantPreviewSchema.Encoded.variants | null>`null::json`.as('variant_preview'),
+          variantRows: input.variants
+            ? sql<Parameters<typeof hydrateProducts>[1]>`(select coalesce(json_agg(json_build_object(
+            'document', ${input.history === true ? sql`v.document` : sql`v.document - 'priceHistory'`},
+            'grossPriceMinor', v.gross_price_minor, 'position', v.position,
             'productId', v.product_id,
             'stockOnHand', v.stock_on_hand, 'variantId', v.variant_id)), '[]'::json)
           from ${productVariants} v
           where v.tenant_id = ${scope.tenantId}::uuid and v.legal_entity_id = ${scope.legalEntityId}::uuid
             and v.product_id = ${outerProductId})`.as('variant_rows')
-        : sql<Parameters<typeof hydrateProducts>[1]>`'[]'::json`.as('variant_rows'),
-      variantSummary:
-        input.variantSummary === true
-          ? variantSummarySql(scope, input.preferStock === true).as('variant_summary')
-          : sql<VariantSummaryEncoded | null>`null::json`.as('variant_summary'),
-    })
-    .from(products)
-    .where(where)
-    .orderBy(...input.orderBy)
-    .limit(input.limit)
-    .offset(input.offset)
-    .as('product_page');
-  const result = yield* query(
-    db
-      .select({
-        head: counted.head,
-        product: {
-          availability: selected.availability,
-          document: selected.document,
-          grossPriceMinor: selected.grossPriceMinor,
-          id: selected.id,
-          lowStock: selected.lowStock,
-          searchRows: selected.searchRows,
-          stockOnHand: selected.stockOnHand,
-          stockValueMinor: selected.stockValueMinor,
-          tierRows: selected.tierRows,
-          variantCount: selected.variantCount,
-          variantPreview: selected.variantPreview,
-          variantRows: selected.variantRows,
-          variantSummary: selected.variantSummary,
+            : sql<Parameters<typeof hydrateProducts>[1]>`'[]'::json`.as('variant_rows'),
+          variantSummary:
+            input.variantSummary === true
+              ? variantSummarySql(scope, input.preferStock === true).as('variant_summary')
+              : sql<VariantSummaryEncoded | null>`null::json`.as('variant_summary'),
         },
-        taxRates: counted.taxRates,
-        total: counted.total,
+        taxRates: sql<unknown>`(select ${catalogHeads.taxRates} from ${catalogHeads}
+        where ${whereScope(catalogHeads, scope)})`.as('tax_rates'),
+        total: page.total,
       })
-      .from(counted)
-      .leftJoin(selected, sql`true`)
-      .orderBy(...input.orderBy.map((order) => mapColumnsInSQLToAlias(order, 'product_page'))),
+      .from(page)
+      .leftJoin(products, and(whereScope(products, scope), eq(products.id, page.id)))
+      .orderBy(...orderedIn('product_page')),
     'Products could not be read',
   );
   const total = result[0]?.total ?? 0;
@@ -777,21 +819,25 @@ export const staffProducts = Effect.fn('MerchandiseQueries.staffProducts')(funct
   const offset = view.offset ?? 0;
   const filters = staffProductFilters(view, storefront, scope);
   const orderBy = staffProductOrder(view.productSort);
+  // The budget always admits the first product, so a detail of at most one needs no counting pass.
+  const single = !summary && (requested === 1 || view.productId !== undefined);
   const listed = yield* productPage(db, scope, {
     filters,
+    history: single && !storefront,
     limit: requested,
     offset,
     orderBy,
-    variantCount: true,
-    variants: false,
+    variantCount: !single,
+    variants: single,
     variantSummary: summary,
   });
   const count = summary ? listed.products.length : rowsWithinVariantBudget(listed.products, requested);
   const page =
-    summary || count === 0
+    summary || single || count === 0
       ? listed
       : yield* productPage(db, scope, {
           filters,
+          history: !storefront,
           limit: count,
           offset,
           orderBy,
@@ -859,13 +905,24 @@ export const productCategoryCounts = Effect.fn('MerchandiseQueries.productCatego
   },
 );
 
+/**
+ * The product answering to `slug` in any shop language: its Czech slug, one of its other-language slugs, or one it had
+ * before (the page then moves to the slug it shows now). One path reads both, so each document is opened once.
+ */
+const productSlugIs = (slug: string) =>
+  or(
+    eq(products.slug, slug),
+    sql`jsonb_path_exists(${products.document},
+      '$ ? (@.localized.*.slug == $slug || @.formerSlugs.*[*] == $slug)', jsonb_build_object('slug', ${slug}::text))`,
+  );
+
 /** `localized` (a `LocalizedNamesSchema` object, or null) holds `slug` in one of its languages. */
-const holdsLocalizedSlug = (localized: SQL | AnyPgColumn, slug: string) =>
+const holdsLocalizedSlug = (localized: AnyPgColumn, slug: string) =>
   sql`exists (select 1 from jsonb_each(case when jsonb_typeof(${localized}) = 'object' then ${localized}
     else '{}'::jsonb end) localized_name where localized_name.value->>'slug' = ${slug})`;
 
 /** `former` (a `FormerSlugsSchema` object, or null) holds `slug` in one of its languages. */
-const holdsFormerSlug = (former: SQL | AnyPgColumn, slug: string) =>
+const holdsFormerSlug = (former: AnyPgColumn, slug: string) =>
   sql`exists (select 1 from jsonb_each(case when jsonb_typeof(${former}) = 'object' then ${former}
       else '{}'::jsonb end) former_language,
     jsonb_array_elements_text(case when jsonb_typeof(former_language.value) = 'array' then former_language.value
@@ -873,35 +930,20 @@ const holdsFormerSlug = (former: SQL | AnyPgColumn, slug: string) =>
     where former_slug = ${slug})`;
 
 /**
- * The product answering to `slug` in any shop language: its Czech slug, one of its other-language slugs, or one it had
- * before (the page then moves to the slug it shows now).
- */
-const productSlugIs = (slug: string) =>
-  or(
-    eq(products.slug, slug),
-    holdsLocalizedSlug(sql`${products.document}->'localized'`, slug),
-    holdsFormerSlug(sql`${products.document}->'formerSlugs'`, slug),
-  );
-
-/**
  * Scoped scalar subquery: resolve a slug (Czech or another language) in the consuming statement, not a separate round
- * trip.
+ * trip. The Czech slug has an index; the names of every category are read only when no category holds it.
  */
-const categoryIdBySlug = (db: MerchandiseDb, scope: StoreScope, slug: string) =>
-  db
-    .select({ id: categories.id })
-    .from(categories)
-    .where(
-      and(
-        whereScope(categories, scope),
-        or(
-          eq(categories.slug, slug),
-          holdsLocalizedSlug(categories.localized, slug),
-          holdsFormerSlug(categories.formerSlugs, slug),
-        ),
-      ),
-    )
-    .limit(1);
+const categoryIdBySlug = (db: MerchandiseDb, scope: StoreScope, slug: string) => {
+  const idWhere = (condition: SQL | undefined) =>
+    db
+      .select({ id: categories.id })
+      .from(categories)
+      .where(and(whereScope(categories, scope), condition))
+      .limit(1);
+  return sql<string | null>`coalesce(${idWhere(eq(categories.slug, slug))}, ${idWhere(
+    or(holdsLocalizedSlug(categories.localized, slug), holdsFormerSlug(categories.formerSlugs, slug)),
+  )})`;
+};
 
 const labelFilter = (label: NonNullable<StorefrontCatalogQuery['label']>) => {
   if (label === 'action') {
@@ -940,7 +982,8 @@ const IN_STOCK = ['IN_STOCK', 'LOW_STOCK'];
 
 /**
  * Hides orphan source variants from the storefront's listings when its saved policy says so, read in the same
- * snapshot as the filtered count and page. Exact reads still resolve them for saved links and carts.
+ * snapshot as the filtered count and page. Exact reads still resolve them for saved links and carts. The few orphans
+ * come from their partial index, so a listing opens no product's document.
  */
 const mainSourceListingFilter = (
   scope: StoreScope,
@@ -951,13 +994,11 @@ const mainSourceListingFilter = (
     : sql`(not coalesce((select (${catalogHeads.storefrontCatalogSettings}->${catalog.storefrontAppId}->>'mainSourceProductsOnly')::boolean
         from ${catalogHeads} where ${whereScope(catalogHeads, scope)}),
         ${mainSourceProductsOnlyFor({}, catalog.storefrontAppId)})
-      or coalesce((${products.document}->>'sourceBaseProduct')::boolean, true))`;
+      or not exists (select 1 from ${products} orphan
+        where orphan.tenant_id = ${scope.tenantId}::uuid and orphan.legal_entity_id = ${scope.legalEntityId}::uuid
+          and orphan.id = ${outerProductId} and orphan.document->>'sourceBaseProduct' = 'false'))`;
 
-const storefrontFilters = (
-  catalog: StorefrontCatalogQuery,
-  featuredIds: SQL,
-  categoryId: ReturnType<typeof categoryIdBySlug> | undefined,
-) => [
+const storefrontFilters = (catalog: StorefrontCatalogQuery, featuredIds: SQL, categoryId: SQL | undefined) => [
   eq(products.archived, false),
   eq(products.active, true),
   eq(products.published, true),
@@ -983,13 +1024,6 @@ const catalogInCzk = (catalog: StorefrontCatalogQuery, pricing: Option.Option<St
     onSome: (market) => ({ ...catalog, ...czkBoundsForMarket(catalog, market) }),
   });
 
-/** `storefrontSearchWords` in PostgreSQL, over one document's search fields. */
-const storefrontSearchTextSql = (doc: SQL, sku: SQL, extra: SQL) =>
-  sql`"demo_merchandise"."storefront_search_text"(${doc}, ${sku}, ${extra})`;
-
-/** The SKU a product lends its variant that has none. */
-const lentSku = (variantId: SQL) => sql`${products.sku} || '-' || ${variantId}`;
-
 /**
  * The stored texts carry the search, so a query folds no document. Only a variant without a SKU of its own (it answers
  * to its product's) and a historical inline leaf (no variant row) are folded here.
@@ -1000,31 +1034,21 @@ const storefrontSearchFilter = (scope: StoreScope, words: readonly string[]) => 
   }
   const patterns = textArray(words.map((word) => `%${likeEscape(word)}%`));
   const parent = products.storefrontText;
-  const lent = storefrontSearchTextSql(sql`'{}'::jsonb`, lentSku(sql`v.variant_id`), sql`null`);
-  const inlineSku = lentSku(sql`(legacy.value->>'id')`);
-  const inline = storefrontSearchTextSql(
-    sql`legacy.value`,
-    sql`coalesce(legacy.value->>'sku', ${inlineSku})`,
-    sql`legacy.value->>'attributes'`,
-  );
   const owned = sql`v.tenant_id = ${scope.tenantId}::uuid and v.legal_entity_id = ${scope.legalEntityId}::uuid
     and v.product_id = ${outerProductId}`;
   return sql`(${parent} like all (${patterns}) or exists (
       select 1 from ${productVariants} v
       where ${owned} and v.active and v.variant_id is not null and v.price_minor is not null
-        and (${parent} || ' ' || v.storefront_text || case when v.document->>'sku' is null
-          then ' ' || ${lent}
-          else '' end) like all (${patterns})
-    ) or exists (
+        and (${parent} || ' ' || ${variantTextSql}) like all (${patterns})
+    ) or (not exists (select 1 from ${productVariants} v where ${owned}) and exists (
       select 1 from jsonb_array_elements(${products.document}->'variants') legacy
       where jsonb_typeof(legacy.value->'id') = 'string' and jsonb_typeof(legacy.value->'priceMinor') = 'number'
         and coalesce((legacy.value->>'active')::boolean, true)
-        and not exists (select 1 from ${productVariants} v where ${owned})
-        and (${parent} || ' ' || ${inline}) like all (${patterns})
-    ))`;
+        and (${parent} || ' ' || ${inlineTextSql}) like all (${patterns})
+    )))`;
 };
 
-const SearchVariantRowSchema = Schema.Struct({
+export const SearchVariantRowSchema = Schema.Struct({
   attributes: Schema.String,
   description: Schema.String,
   id: VariantIdSchema,
@@ -1057,13 +1081,47 @@ const searchPlanOf = (product: ProductRecord, rows: readonly SearchVariantRow[],
 };
 type SearchPlan = ReturnType<typeof searchPlanOf>;
 
-/** The selected leaf of a single-variant search record when it is still active and priced, else nothing. */
-const sellableLeafOf = (record: ProductRecord, id: string): SellableVariantRecord | undefined => {
+/** One active leaf of a search page as the owner prices and stocks it, with the VAT rate its prices include. */
+export const searchLeafOf = Effect.fn('MerchandiseQueries.searchLeafOf')(function* searchLeafOf(
+  scope: StoreScope,
+  product: ProductRecord,
+  row: SearchVariantRow,
+  rates: SellableVatRates,
+  held: HeldProductRates,
+) {
+  const { id, name, sku, stockOnHand } = row;
+  const leafInput = {
+    ...row.offer,
+    active: true,
+    attributes: '',
+    id,
+    name,
+  };
+  const variant = yield* Schema.decodeUnknownEffect(ProductVariantSchema)(
+    Option.isSome(sku) ? { ...leafInput, sku: sku.value } : leafInput,
+  ).pipe(Effect.tapError(storedDocumentUndecodable(scope, SEARCH_ROWS)), Effect.mapError(storedRowsFailure));
+  const { taxClassificationCode } = product;
+  if (taxClassificationCode === undefined) {
+    return yield* new MerchandiseStoreFailure({ reason: 'A selected search product has no VAT classification' });
+  }
+  const record = toProductRecord(
+    { ...product, taxClassificationCode, variants: [variant] },
+    {
+      total: product.stockOnHand,
+      // No normalized variant row exists for a historical inline leaf, so the owner hydrator has no stock entry for
+      // it either; let `toProductRecord` derive the same value instead of fabricating a number here.
+      variants: Option.isSome(stockOnHand) ? new Map([[id, stockOnHand.value]]) : new Map<string, number>(),
+    },
+    rates,
+    held,
+  );
   const leaf = record.variantRecords?.[0];
-  return leaf?.id === id && leaf.active && leaf.grossPriceMinor !== undefined
-    ? { ...leaf, grossPriceMinor: leaf.grossPriceMinor }
-    : undefined;
-};
+  const { vatRate } = withStorefrontVat(record, rates, held);
+  if (leaf?.id !== id || !leaf.active || vatRate === undefined) {
+    return yield* new MerchandiseStoreFailure({ reason: LEAF_NOT_SELLABLE_REASON });
+  }
+  return { leaf, vatRate };
+});
 
 const searchMatchOf = Effect.fn('MerchandiseQueries.searchMatchOf')(function* searchMatchOf(
   scope: StoreScope,
@@ -1078,42 +1136,33 @@ const searchMatchOf = Effect.fn('MerchandiseQueries.searchMatchOf')(function* se
   if (plan.selected === undefined) {
     return { kind: plan.kind === 'product' ? 'product' : 'unattributed' };
   }
-  const { id, name, sku, stockOnHand } = plan.selected;
-  const leafInput = {
-    ...plan.selected.offer,
-    active: true,
-    attributes: '',
-    id,
-    name,
-  };
-  const variant = yield* Schema.decodeUnknownEffect(ProductVariantSchema)(
-    Option.isSome(sku) ? { ...leafInput, sku: sku.value } : leafInput,
-  ).pipe(Effect.tapError(storedDocumentUndecodable(scope, SEARCH_ROWS)), Effect.mapError(storedRowsFailure));
-  const { taxClassificationCode } = plan.product;
-  if (taxClassificationCode === undefined) {
-    return yield* new MerchandiseStoreFailure({ reason: 'A selected search product has no VAT classification' });
+  const { leaf, vatRate } = yield* searchLeafOf(scope, plan.product, plan.selected, rates, held);
+  const { grossPriceMinor } = leaf;
+  if (grossPriceMinor === undefined) {
+    return yield* new MerchandiseStoreFailure({ reason: LEAF_NOT_SELLABLE_REASON });
   }
-  const record = toProductRecord(
-    { ...plan.product, taxClassificationCode, variants: [variant] },
-    {
-      total: plan.product.stockOnHand,
-      // No normalized variant row exists for a historical inline leaf, so the owner hydrator has no stock entry for
-      // it either; let `toProductRecord` derive the same value instead of fabricating a number here.
-      variants: Option.isSome(stockOnHand) ? new Map([[id, stockOnHand.value]]) : new Map<string, number>(),
-    },
-    rates,
-    held,
-  );
-  const leaf = sellableLeafOf(record, plan.selected.id);
-  const { vatRate } = withStorefrontVat(record, rates, held);
-  if (leaf === undefined || vatRate === undefined) {
-    return yield* new MerchandiseStoreFailure({ reason: 'A selected search variant is no longer sellable' });
-  }
-  const offer = searchVariantOffer(leaf, pricing, vatRate);
+  const offer = searchVariantOffer({ ...leaf, grossPriceMinor }, pricing, vatRate);
   return plan.kind === 'single'
     ? { kind: 'single', variant: offer }
     : { kind: plan.kind === 'product' ? 'product' : 'unattributed', onlyVariant: offer };
 });
+
+/** The evidence one product of a search page carries, in the shape its statement selected. */
+export const decodeSearchRows = <A, I>(
+  scope: StoreScope,
+  schema: Schema.Codec<A, I>,
+  page: Pick<ProductPage, 'searchRows'>,
+  index: number,
+) =>
+  Schema.decodeUnknownEffect(schema)(page.searchRows[index]).pipe(
+    Effect.tapError(storedDocumentUndecodable(scope, SEARCH_ROWS)),
+    Effect.mapError(storedRowsFailure),
+  );
+
+export const withinVariantBound = <Row>(rows: readonly Row[]) =>
+  rows.length > MAX_PRODUCT_VARIANTS
+    ? Effect.fail(new MerchandiseStoreFailure({ reason: VARIANT_SET_OVERFLOW_REASON }))
+    : Effect.succeed(rows);
 
 const currentSearchMatches = Effect.fn('MerchandiseQueries.currentSearchMatches')(function* currentSearchMatches(
   scope: StoreScope,
@@ -1127,13 +1176,9 @@ const currentSearchMatches = Effect.fn('MerchandiseQueries.currentSearchMatches'
   const matches = yield* Effect.forEach(
     page.products,
     Effect.fn('MerchandiseQueries.matchProduct')(function* matchProduct(product: ProductRecord, index: number) {
-      const rows = yield* Schema.decodeUnknownEffect(Schema.Array(SearchVariantRowSchema))(page.searchRows[index]).pipe(
-        Effect.tapError(storedDocumentUndecodable(scope, SEARCH_ROWS)),
-        Effect.mapError(storedRowsFailure),
+      const rows = yield* decodeSearchRows(scope, Schema.Array(SearchVariantRowSchema), page, index).pipe(
+        Effect.flatMap(withinVariantBound),
       );
-      if (rows.length > MAX_PRODUCT_VARIANTS) {
-        return yield* new MerchandiseStoreFailure({ reason: VARIANT_SET_OVERFLOW_REASON });
-      }
       const plan = searchPlanOf(product, rows, needle);
       const match = yield* searchMatchOf(scope, plan, pricing, page.rates, page.held);
       return [product.id, match] as const;
@@ -1151,7 +1196,7 @@ const currentSearchMatches = Effect.fn('MerchandiseQueries.currentSearchMatches'
  * currency.
  */
 /** The offset of the next catalogue page when products remain after this one, else nothing. */
-const nextCatalogOffset = (offset: number, shown: number, total: number): number | undefined =>
+export const nextCatalogOffset = (offset: number, shown: number, total: number): number | undefined =>
   shown > 0 && offset + shown < total ? offset + shown : undefined;
 
 /**
@@ -1180,7 +1225,7 @@ const storefrontPage = Effect.fn('MerchandiseQueries.storefrontPage')(function* 
     offset: input.offset,
     orderBy: input.orderBy,
     preferStock,
-    search: input.search && !input.detail,
+    searchRows: input.search && !input.detail ? searchRowsSql(scope) : undefined,
     variantCount: input.detail,
     variantPreview: input.fields === 'card',
     variants: input.fields === 'full' && !input.detail,
@@ -1197,7 +1242,7 @@ const storefrontPage = Effect.fn('MerchandiseQueries.storefrontPage')(function* 
     offset: input.offset,
     orderBy: input.orderBy,
     preferStock,
-    search: input.search,
+    searchRows: input.search ? searchRowsSql(scope) : undefined,
     variants: true,
     variantSummary: true,
   });
@@ -1211,6 +1256,22 @@ const storefrontPageSize = (catalog: StorefrontCatalogQuery) => {
   // Only an explicit cart selects both dimensions. Keep unscoped full pages bounded separately.
   return Math.min(requested, catalog.productIds === undefined ? DEFAULT_PRODUCT_LIMIT : MAX_STOREFRONT_CART_LINES);
 };
+
+/** A stored product as its storefront shows it: its VAT rate, the public shape and every price in the market currency. */
+export const storefrontProductOf = (
+  record: ProductRecord,
+  page: Pick<ProductPage, 'held' | 'rates'>,
+  fields: 'card' | 'full',
+  pricing: Option.Option<StoredMarket>,
+): ProductRecord => {
+  const product = toStorefrontProduct(withStorefrontVat(record, page.rates, page.held), fields);
+  return Option.match(pricing, {
+    onNone: () => product,
+    onSome: (market) => productInMarketCurrency(product, market),
+  });
+};
+
+export const CATALOG_NOT_INITIALIZED_REASON = 'The storefront catalog is not initialized';
 
 export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProducts')(function* storefrontProducts(
   db: MerchandiseDb,
@@ -1254,7 +1315,8 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
   // A detail page (no `variantIds`) holds `pageSize` products while their variants fit the budget, as staffProducts
   // does: the rows are chosen by their variant counts first, and only the chosen products are read with their variants.
   // The budget always admits the first product, so a one-product page needs no counting pass.
-  const detail = fields === 'full' && catalog.variantIds === undefined && pageSize > 1;
+  const detail =
+    fields === 'full' && catalog.variantIds === undefined && pageSize > 1 && catalog.productIds?.length !== 1;
   const readPage = (address?: SQL) =>
     storefrontPage(db, scope, {
       detail,
@@ -1271,7 +1333,7 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
   const direct = yield* readPage(slug === undefined ? undefined : eq(products.slug, slug));
   const result = slug === undefined || direct.total > 0 ? direct : yield* readPage(productSlugIs(slug));
   if (result.head === null) {
-    return yield* new MerchandiseStoreFailure({ reason: 'The storefront catalog is not initialized' });
+    return yield* new MerchandiseStoreFailure({ reason: CATALOG_NOT_INITIALIZED_REASON });
   }
   const matches = yield* currentSearchMatches(scope, result, needle, pricing);
   return {
@@ -1280,20 +1342,14 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
     page,
     pageSize,
     products: result.products.map((record) => {
-      const product = toStorefrontProduct(
-        withStorefrontVat(
-          variantIds === undefined || record.variantRecords === undefined
-            ? record
-            : { ...record, variantRecords: record.variantRecords.filter((variant) => variantIds.has(variant.id)) },
-          result.rates,
-          result.held,
-        ),
+      const converted = storefrontProductOf(
+        variantIds === undefined || record.variantRecords === undefined
+          ? record
+          : { ...record, variantRecords: record.variantRecords.filter((variant) => variantIds.has(variant.id)) },
+        result,
         fields,
+        pricing,
       );
-      const converted = Option.match(pricing, {
-        onNone: () => product,
-        onSome: (market) => productInMarketCurrency(product, market),
-      });
       const match = matches.get(record.id);
       // The singleton was converted separately from its canonical source exactly once; attach AFTER product conversion.
       return match === undefined ? converted : { ...converted, searchMatch: match };
@@ -1493,8 +1549,16 @@ export const categoryTree = Effect.fn('MerchandiseQueries.categoryTree')(functio
   },
 ) {
   const activeId =
-    input.activeId ?? (input.activeSlug === undefined ? undefined : categoryIdBySlug(db, scope, input.activeSlug));
-  const active = activeId === undefined ? sql`false` : eq(categories.id, activeId);
+    input.activeId ?? (input.activeSlug === undefined ? null : categoryIdBySlug(db, scope, input.activeSlug));
+  // One row holding the active category (null: none), so a statement resolves its slug once for all its columns.
+  const activeRow = (name: string) =>
+    db
+      .select({ id: sql<string | null>`${activeId}::text`.as('id') })
+      .from(sql`(values (1)) as single_row(value)`)
+      .limit(1)
+      .as(name);
+  const activeCategory = activeRow('active_category');
+  const active = eq(categories.id, activeCategory.id);
   // Storefront tiles and the sidebar show images of roots and of the active category's children; the desktop mega
   // menu shows the roots' children with their images on every page.
   const shown = input.storefront
@@ -1504,20 +1568,21 @@ export const categoryTree = Effect.fn('MerchandiseQueries.categoryTree')(functio
           where root.parent_id is null and root.tenant_id = ${scope.tenantId}::uuid
             and root.legal_entity_id = ${scope.legalEntityId}::uuid)`,
         active,
-        activeId === undefined ? sql`false` : eq(categories.parentId, activeId),
+        eq(categories.parentId, activeCategory.id),
       )
     : active;
   // A content read needs only the active branch and its ancestors for the publication check below.
   // UNION terminates even a cyclic stored path; every recursive step stays in this company scope.
+  const branchCategory = activeRow('branch_category');
   const contentBranch =
     input.contentOnly === true
       ? inArray(
           categories.id,
           sql`(with recursive content_branch(id, parent_id) as (
-            select ${categories.id}, ${categories.parentId} from ${categories}
+            select ${categories.id}, ${categories.parentId} from ${categories} cross join ${branchCategory}
             where ${and(
               whereScope(categories, scope),
-              or(active, activeId === undefined ? sql`false` : eq(categories.parentId, activeId)),
+              or(eq(categories.id, branchCategory.id), eq(categories.parentId, branchCategory.id)),
             )}
             union
             select parent.id, parent.parent_id from ${categories} parent
@@ -1549,6 +1614,7 @@ export const categoryTree = Effect.fn('MerchandiseQueries.categoryTree')(functio
         slug: categories.slug,
       })
       .from(categories)
+      .crossJoin(activeCategory)
       .where(and(whereScope(categories, scope), contentBranch))
       .orderBy(asc(categories.ordinal)),
     categoryReadFailure,
@@ -2058,7 +2124,10 @@ export const companyProductTotals = Effect.fn('MerchandiseQueries.companyProduct
         lowStockCount: sql<number>`count(*) filter (where ${products.lowStock})::int`,
         productCount: sql<number>`count(*)::int`,
         stockValueMinor: sql`coalesce(sum(${products.stockValueMinor}), 0)::bigint`.mapWith(Number),
-        symmyProductCount: sql<number>`count(*) filter (where ${products.document}->>'importedVia' = 'symmy')::int`,
+        // Its partial index answers this count without opening the document of every product.
+        symmyProductCount: sql<number>`(select count(*)::int from ${products} symmy
+          where symmy.tenant_id = ${scope.tenantId}::uuid and symmy.legal_entity_id = ${scope.legalEntityId}::uuid
+            and symmy.archived = false and symmy.document->>'importedVia' = 'symmy')`,
       })
       .from(products)
       .where(and(whereScope(products, scope), eq(products.archived, false))),

@@ -1,13 +1,18 @@
 // A staff detail page of products (with their variants) holds up to `limit` products while their variants fit the
 // budget. A product with more variants than the budget still goes on its own page, so paging always advances, and
 // following `productsNextOffset` to the end yields every product exactly once.
-import { Effect } from 'effect';
+import { loadModule, parseSync } from 'libpg-query';
+import { Effect, Schema } from 'effect';
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { expect, it } from 'effect-rstest';
+import { StorefrontCatalogQuerySchema } from '@app/merchandise-storefront-contracts/storefront-records';
+import { RecordsViewSchema } from '../../shared/apis/records.ts';
 
 import {
+  categoryTree,
   DETAIL_VARIANT_BUDGET,
   rowsWithinVariantBudget,
+  staffProducts,
   storefrontProducts,
 } from '../../src/services/merchandise-queries.ts';
 
@@ -84,8 +89,13 @@ it('pages a catalog of one-variant products by the variant budget, not the limit
   expect(pages.map((page) => page.length)).toEqual([200, 200, 200, 200, 200, 200, 106]);
 });
 
-it.live('hydrates variants in the first statement for a single full product', () =>
-  Effect.gen(function* singleProduct() {
+const scope = {
+  legalEntityId: '00000000-0000-4000-8000-000000000001',
+  tenantId: '00000000-0000-4000-8000-000000000002',
+};
+/** The statements a read sends to a company without any rows. */
+const statementsOf = <A, E>(read: (db: Effect.Success<ReturnType<typeof makeTestDatabase>>) => Effect.Effect<A, E>) =>
+  Effect.gen(function* readStatements() {
     const statements: string[] = [];
     const db = yield* makeTestDatabase((text) =>
       Effect.sync(() => {
@@ -93,13 +103,62 @@ it.live('hydrates variants in the first statement for a single full product', ()
         return [];
       }),
     );
-    const scope = {
-      legalEntityId: '00000000-0000-4000-8000-000000000001',
-      tenantId: '00000000-0000-4000-8000-000000000002',
-    };
-    yield* storefrontProducts(db, scope, { query: { pageSize: 1 } }).pipe(Effect.flip);
+    yield* read(db).pipe(Effect.exit);
+    return statements;
+  });
+const occurrences = (text: string | undefined, part: string) => (text ?? '').split(part).length - 1;
+
+it.live('hydrates variants in the first statement for a single full product', () =>
+  Effect.gen(function* singleProduct() {
+    const one = yield* Schema.decodeEffect(StorefrontCatalogQuerySchema)({ productIds: ['p1'] });
+    for (const catalog of [{ pageSize: 1 }, one]) {
+      const statements = yield* statementsOf((db) => storefrontProducts(db, scope, { query: catalog }));
+      expect(statements).toHaveLength(1);
+      expect(statements[0]).toContain("'document', v.document");
+      expect(statements[0]).toContain('null::int as "variant_count"');
+    }
+    const view = yield* Schema.decodeEffect(RecordsViewSchema)({ productId: 'p1' });
+    const staff = yield* statementsOf((db) => staffProducts(db, scope, view, false));
+    expect(staff).toHaveLength(1);
+    expect(staff[0]).toContain("'document', v.document");
+  }),
+);
+
+it.live('filters a listing once for its count and page, and opens only the documents of the page', () =>
+  Effect.gen(function* listingStatement() {
+    const query = yield* Schema.decodeEffect(StorefrontCatalogQuerySchema)({
+      categorySlug: 'srouby',
+      fields: 'card',
+      page: 3,
+      q: 'sroub',
+      storefrontAppId: 'akros-storefront',
+    });
+    const statements = yield* statementsOf((db) => storefrontProducts(db, scope, { query }));
     expect(statements).toHaveLength(1);
-    expect(statements[0]).toContain("'document', v.document");
-    expect(statements[0]).toContain('null::int as "variant_count"');
+    const [text = ''] = statements;
+    expect(occurrences(text, 'mainSourceProductsOnly')).toBe(1);
+    expect(occurrences(text, '"category_path_ids" @>')).toBe(1);
+    // The rows an offset skips are matched and ordered, never hydrated: every aggregate stands before the page's FROM.
+    yield* Effect.promise(() => loadModule());
+    expect(parseSync(text).stmts).toHaveLength(1);
+    const matching = text.slice(text.indexOf('with "matching"'));
+    expect(matching).toContain('offset');
+    expect(matching).not.toContain('json_agg');
+    // Histories no shopper sees stay in PostgreSQL.
+    expect(text).toContain("'{contentHistory,photoLibrary}'");
+  }),
+);
+
+it.live('resolves the active category of a content read once per relation, by its indexed Czech slug first', () =>
+  Effect.gen(function* contentStatement() {
+    const [text = '', ...rest] = yield* statementsOf((db) =>
+      categoryTree(db, scope, { activeSlug: 'srouby', contentOnly: true, storefront: true }),
+    );
+    expect(rest).toEqual([]);
+    yield* Effect.promise(() => loadModule());
+    expect(parseSync(text).stmts).toHaveLength(1);
+    // Once for the category's branch and once for the shown content, not once per shown column.
+    expect(occurrences(text, '"former_slugs") = \'object\'')).toBe(2);
+    expect(text.indexOf('"slug" =')).toBeLessThan(text.indexOf('jsonb_each'));
   }),
 );

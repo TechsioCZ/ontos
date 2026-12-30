@@ -47,6 +47,13 @@ const probesRole = (targets: readonly Node[]) => {
 const readsJoinedPage = (statement: Node) =>
   'SelectStmt' in statement && (statement.SelectStmt.fromClause ?? []).some((source) => 'JoinExpr' in source);
 
+/** The one-row probe for prices stored without their gross; this company stores none. */
+const probesMissingGross = (statement: Node) =>
+  'SelectStmt' in statement &&
+  (statement.SelectStmt.fromClause ?? []).some(
+    (source) => 'RangeSubselect' in source && source.RangeSubselect.alias?.aliasname === 'missing_gross_probe',
+  );
+
 interface StoredHead {
   readonly checkpoint: { readonly status: string } | null;
   readonly revision: number;
@@ -120,6 +127,9 @@ const harness = (options: { readonly concurrentWinner?: boolean; readonly initia
                       },
                     ],
               );
+            }
+            if (probesMissingGross(statement)) {
+              return Effect.succeed([{ tiered: false, untiered: false }]);
             }
             if (['products', 'product_variants', 'price_tiers'].some((table) => readsTable(statement, table))) {
               return Effect.succeed([]);

@@ -85,7 +85,7 @@ it.live('looks a slug up as the indexed Czech one before it reads the documents 
     );
     const scope = { legalEntityId: randomUUID(), tenantId: randomUUID() };
     yield* storefrontProducts(db, scope, { query: { slug: 'neznama-adresa' } }).pipe(Effect.flip);
-    expect(statements.map((text) => text.includes('jsonb_each'))).toEqual([false, true]);
+    expect(statements.map((text) => text.includes('jsonb_path_exists'))).toEqual([false, true]);
   }),
 );
 

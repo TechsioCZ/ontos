@@ -42,6 +42,7 @@ import {
   sellableRatesAt,
   TAX_CALL_TIMEOUT,
   TAX_NEGATIVE_FRESHNESS,
+  TAX_REFRESH_TIMEOUT,
   shownTaxRates,
   readTaxRateBook,
   taxCallFailureOf,
@@ -260,7 +261,7 @@ it.effect('reuses Tax answer for 12 minutes per company and refreshes it afterwa
       knownTaxRateBook(scope).pipe(Effect.provideService(TaxRateSource, source));
     const answeredAt = yield* DateTime.now;
     expect(yield* write(company)).toEqual({ book: TEST_TAX_BOOK, fetchedAt: answeredAt });
-    yield* TestClock.adjust('11 minutes');
+    yield* TestClock.adjust('7 minutes');
     yield* write(company);
     // Within the window the answer keeps the time Tax gave it.
     expect(yield* read(company)).toMatchObject({ fetched: { book: TEST_TAX_BOOK, fetchedAt: answeredAt } });
@@ -269,11 +270,73 @@ it.effect('reuses Tax answer for 12 minutes per company and refreshes it afterwa
     yield* write(other);
     expect(yield* Ref.get(calls)).toBe(2);
     // Past the window a read gets no answer from Tax (the stored rates serve) and starts one refresh.
-    yield* TestClock.adjust('1 minute');
+    yield* TestClock.adjust('5 minutes');
     expect(yield* read(company)).toEqual({ refused: false, waiting: false });
     yield* Effect.yieldNow;
     expect(yield* Ref.get(calls)).toBe(3);
     expect(yield* read(company)).toMatchObject({ fetched: { fetchedAt: yield* DateTime.now } });
+  }),
+);
+
+it.effect('renews an answer in the background before it ends: every reader is served at once by one refresh', () =>
+  Effect.gen(function* renewal() {
+    yield* TestClock.setTime(Date.parse('2026-11-13T13:30:00.000Z'));
+    const { calls, release, source } = yield* gatedSource;
+    const company = scopeOf(randomUUID());
+    const read = readTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source));
+    const write = currentTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source));
+    const firstAt = yield* DateTime.now;
+    const first = yield* Effect.forkChild(read);
+    yield* Effect.yieldNow;
+    yield* Deferred.succeed(release, TEST_TAX_BOOK);
+    yield* Fiber.join(first);
+
+    yield* TestClock.adjust('8 minutes');
+    const renewedAt = yield* DateTime.now;
+    const held = yield* Deferred.make<TaxRateBook>();
+    const slow = { read: () => Ref.update(calls, (count) => count + 1).pipe(Effect.andThen(Deferred.await(held))) };
+    const slowRead = readTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, slow));
+    // Tax has not answered yet, and nobody waits for it: all get the answer that is still in its time.
+    const served = yield* Effect.replicateEffect(slowRead, 5, { concurrency: 'unbounded' });
+    expect(served.map(({ fetched }) => fetched?.fetchedAt)).toEqual(served.map(() => firstAt));
+    expect((yield* write).fetchedAt).toEqual(firstAt);
+    yield* Effect.yieldNow;
+    expect(yield* Ref.get(calls)).toBe(2);
+    yield* Deferred.succeed(held, TEST_TAX_BOOK);
+    yield* Effect.yieldNow;
+    expect((yield* slowRead).fetched?.fetchedAt).toEqual(renewedAt);
+    // Past the end of the first answer the renewed one serves, still without asking.
+    yield* TestClock.adjust('5 minutes');
+    expect((yield* write).fetchedAt).toEqual(renewedAt);
+    expect(yield* Ref.get(calls)).toBe(2);
+  }),
+);
+
+it.effect('a failed renewal neither prolongs the answer nor keeps an order from asking Tax when it ends', () =>
+  Effect.gen(function* failedRenewal() {
+    yield* TestClock.setTime(Date.parse('2026-11-13T13:30:00.000Z'));
+    const company = scopeOf(randomUUID());
+    const calls = yield* Ref.make(0);
+    const outcome = yield* Ref.make<Effect.Effect<TaxRateBook, TaxRatesFailure>>(Effect.succeed(TEST_TAX_BOOK));
+    const source = {
+      read: () => Ref.update(calls, (count) => count + 1).pipe(Effect.andThen(Effect.flatten(Ref.get(outcome)))),
+    };
+    const read = readTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source));
+    const write = currentTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source));
+    const { fetchedAt } = yield* write;
+    yield* Ref.set(outcome, Effect.fail(new TaxRatesFailure({ kind: 'UNAVAILABLE' })));
+    yield* TestClock.adjust('11 minutes');
+    for (let index = 0; index < 5; index += 1) {
+      expect((yield* read).fetched?.fetchedAt).toEqual(fetchedAt);
+      yield* Effect.yieldNow;
+    }
+    // One failed renewal, not one per read.
+    expect(yield* Ref.get(calls)).toBe(2);
+    // At exactly 12 minutes the answer is over, and the order asks Tax itself although a renewal has just failed.
+    yield* Ref.set(outcome, Effect.succeed(TEST_TAX_BOOK));
+    yield* TestClock.adjust('1 minute');
+    expect((yield* write).fetchedAt).toEqual(yield* DateTime.now);
+    expect(yield* Ref.get(calls)).toBe(3);
   }),
 );
 
@@ -345,30 +408,39 @@ it.effect('while Tax does not answer, reads and writes ask it at most once per w
   }),
 );
 
-it.live('a caller interrupted while it starts the refresh never leaves one that nobody runs', () =>
+it.effect('a caller interrupted while it starts the refresh never leaves one that nobody runs', () =>
   Effect.gen(function* interruptedLeader() {
     const source = { read: () => Effect.succeed(TEST_TAX_BOOK) };
-    // The first caller may yield every few steps and is interrupted after a growing number of turns, so the
-    // interruption lands at every point of starting the refresh (with a budget of 3 steps, after 36 turns it hit
-    // between registering the refresh and starting it). A leaked refresh keeps the second caller waiting for nothing.
-    const cases = [2, 3, 4, 5].flatMap((budget) =>
-      Array.from({ length: 120 }, (_unused, turns) => [budget, turns] as const),
-    );
-    for (const [budget, turns] of cases) {
-      const company = scopeOf(randomUUID());
-      const first = yield* Effect.forkChild(
-        currentTaxRateBook(company).pipe(
-          Effect.provideService(TaxRateSource, source),
-          Effect.provideService(Scheduler.MaxOpsBeforeYield, budget),
-        ),
-      );
-      yield* Effect.replicateEffect(Effect.yieldNow, turns);
-      yield* Fiber.interrupt(first);
-      const second = yield* currentTaxRateBook(company).pipe(
-        Effect.provideService(TaxRateSource, source),
-        Effect.result,
-      );
-      expect([budget, turns, Result.isSuccess(second)]).toEqual([budget, turns, true]);
+    // The first caller may yield every few steps and is interrupted one turn later each time until it finishes first, so
+    // the interruption lands at every point of starting the refresh. A leaked refresh keeps the second caller waiting
+    // for nothing. The clock is the test's: how busy the machine is decides neither the wait nor the outcome.
+    for (const budget of [2, 3, 4, 5]) {
+      let interruptions = 0;
+      for (let finished = false; !finished;) {
+        const company = scopeOf(randomUUID());
+        const first = yield* Effect.forkChild(
+          currentTaxRateBook(company).pipe(
+            Effect.provideService(TaxRateSource, source),
+            Effect.provideService(Scheduler.MaxOpsBeforeYield, budget),
+          ),
+        );
+        yield* Effect.replicateEffect(Effect.yieldNow, interruptions);
+        finished = first.pollUnsafe() !== undefined;
+        yield* Fiber.interrupt(first);
+        const second = yield* Effect.forkChild(
+          currentTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source), Effect.result),
+        );
+        yield* Effect.replicateEffect(Effect.yieldNow, 50);
+        yield* TestClock.adjust(TAX_REFRESH_TIMEOUT);
+        expect([budget, interruptions, Result.isSuccess(yield* Fiber.join(second))]).toEqual([
+          budget,
+          interruptions,
+          true,
+        ]);
+        interruptions += 1;
+      }
+      // Fewer turns than this would mean the caller no longer yields while it starts the refresh.
+      expect(interruptions).toBeGreaterThan(20);
     }
   }),
 );
@@ -777,8 +849,8 @@ it.effect('an answer that does not price the company is used one minute, one tha
     yield* TestClock.adjust(TAX_NEGATIVE_FRESHNESS);
     const after = yield* readTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source));
     expect([after.fetched?.book, asked]).toEqual([TEST_TAX_BOOK, 2]);
-    // A pricing answer is kept for the full window: eleven minutes later Tax is not asked again.
-    yield* TestClock.adjust('11 minutes');
+    // A pricing answer is kept much longer: seven minutes later Tax is not asked again.
+    yield* TestClock.adjust('7 minutes');
     yield* readTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source));
     expect(asked).toBe(2);
   }),

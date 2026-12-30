@@ -47,7 +47,7 @@ const decodeStoredMarket = Schema.decodeUnknownEffect(StoredMarketSchema);
 const decodeMarketSettings = Schema.decodeUnknownEffect(MarketSettingsSchema);
 const decodeExceptionItems = Schema.decodeUnknownEffect(Schema.Array(MarketExceptionItemSchema));
 
-const marketColumns = {
+export const marketColumns = {
   currency: marketSettings.currency,
   exchangeRate: marketSettings.exchangeRate,
   marketCode: marketSettings.marketCode,
@@ -64,7 +64,7 @@ const encodedMarket = (row: MarketRow) => ({
   exchangeRate: normalizeExchangeRate(row.exchangeRate),
   updatedAt: row.updatedAt.toISOString(),
 });
-const storedMarketOf = (scope: StoreScope, row: MarketRow) =>
+export const storedMarketOf = (scope: StoreScope, row: MarketRow) =>
   query(
     decodeStoredMarket(encodedMarket(row)).pipe(Effect.tapError(storedDocumentUndecodable(scope, 'market_settings'))),
     STORED_MARKET_REASON,
@@ -245,6 +245,24 @@ export const marketExceptionsFor = Effect.fn('MarketStore.marketExceptionsFor')(
   return new Map(rows.map((row) => [row.productId, row.offered] as const));
 });
 
+/** The order's market from its stored settings (none: not configured) and the exceptions of the ordered products. */
+export const orderMarketContextOf = (
+  marketId: MarketId,
+  productIds: readonly string[],
+  stored: Option.Option<StoredMarket>,
+  exceptions: ReadonlyMap<string, boolean>,
+): OrderMarketContext =>
+  Option.match(stored, {
+    onNone: () => ({ market: Option.none(), marketId, offeredProductIds: new Set<string>() }),
+    onSome: (market) => ({
+      market: Option.some(orderMarketOf(market)),
+      marketId,
+      offeredProductIds: new Set(
+        productIds.filter((id) => isOfferedInMarket(market.offerMode, Option.fromUndefinedOr(exceptions.get(id)))),
+      ),
+    }),
+  });
+
 /**
  * What a storefront order needs from its market, resolved before the pure command runs: the price list (none = the
  * market has no settings, nothing is offered) and which of the ordered products the market offers.
@@ -256,14 +274,10 @@ export const loadOrderMarketContext = Effect.fn('MarketStore.loadOrderMarketCont
   productIds: readonly string[],
 ): Effect.fn.Return<OrderMarketContext, MerchandiseStoreFailure> {
   const stored = yield* loadMarket(db, scope, marketId);
-  if (Option.isNone(stored)) {
-    return { market: Option.none(), marketId, offeredProductIds: new Set<string>() };
-  }
-  const exceptions = yield* marketExceptionsFor(db, scope, marketId, productIds);
-  const offeredProductIds = new Set(
-    productIds.filter((id) => isOfferedInMarket(stored.value.offerMode, Option.fromUndefinedOr(exceptions.get(id)))),
-  );
-  return { market: Option.some(orderMarketOf(stored.value)), marketId, offeredProductIds };
+  const exceptions = Option.isNone(stored)
+    ? new Map<string, boolean>()
+    : yield* marketExceptionsFor(db, scope, marketId, productIds);
+  return orderMarketContextOf(marketId, productIds, stored, exceptions);
 });
 
 /**

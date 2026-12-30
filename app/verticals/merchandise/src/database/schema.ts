@@ -140,6 +140,10 @@ export const products = merchandiseSchema.table.withRLS(
     index('demo_merchandise_products_symmy_ordinal')
       .on(table.tenantId, table.legalEntityId, table.ordinal)
       .where(sql`${table.document}->>'importedVia' = 'symmy'`),
+    // Storefront listings leave out the few source variants the import marks as no main product.
+    index('demo_merchandise_products_orphan')
+      .on(table.tenantId, table.legalEntityId, table.id)
+      .where(sql`${table.document}->>'sourceBaseProduct' = 'false'`),
     check('demo_merchandise_product_document_object', sql`jsonb_typeof(${table.document}) = 'object'`),
     ...tenantLegalEntityRlsPolicies('demo_merchandise_product_scope', table.tenantId, table.legalEntityId),
   ],

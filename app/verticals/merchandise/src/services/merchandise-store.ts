@@ -6,7 +6,7 @@ import type { AgentHistoryRequest } from '@app/shared-contracts/agent-proposals'
 // only the rows a command changed. Bounded reads live in merchandise-queries.ts.
 import { agentHistoryPageSql } from '@app/core-runtime';
 import type { ReadServiceFactory } from '@app/core-runtime';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, notInArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, exists, getColumns, inArray, isNotNull, isNull, notInArray, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { Clock, Data, DateTime, Effect, Option, Predicate, Ref, Result, Schema, SchemaIssue } from 'effect';
@@ -598,7 +598,9 @@ export const movementRowOf = (scope: StoreScope, movement: StockMovement): Movem
   wholeBarLengthMm: movement.wholeBarLengthMm ?? null,
 });
 
-export const decodeMovementRow = (row: typeof stockMovements.$inferSelect) => {
+export const decodeMovementRow = (
+  row: Omit<typeof stockMovements.$inferSelect, 'legalEntityId' | 'ordinal' | 'tenantId'>,
+) => {
   const document = {
     at: row.at.toISOString(),
     delta: row.delta,
@@ -833,13 +835,13 @@ export const replaceSnapshot = Effect.fn('MerchandiseStore.replaceSnapshot')(fun
 
 // ------------------------------------------------------------------------------------------------ loading
 
-const productColumns = {
+export const productColumns = {
   document: products.document,
   grossPriceMinor: products.grossPriceMinor,
   id: products.id,
   stockOnHand: products.stockOnHand,
 };
-const variantColumns = {
+export const variantColumns = {
   document: productVariants.document,
   grossPriceMinor: productVariants.grossPriceMinor,
   position: productVariants.position,
@@ -847,7 +849,7 @@ const variantColumns = {
   stockOnHand: productVariants.stockOnHand,
   variantId: productVariants.variantId,
 };
-const tierColumns = {
+export const tierColumns = {
   minimumQuantity: priceTiers.minimumQuantity,
   position: priceTiers.position,
   priceExcludingVatMinor: priceTiers.priceExcludingVatMinor,
@@ -855,6 +857,18 @@ const tierColumns = {
   productId: priceTiers.productId,
   variantPosition: priceTiers.variantPosition,
 };
+
+/** The products of loaded rows; a stored document that does not decode fails the read. */
+export const hydrateLoadedProducts = (
+  scope: StoreScope,
+  rows: readonly StoredProduct[],
+  variantRows: readonly StoredVariant[],
+  tierRows: readonly StoredTier[],
+) =>
+  hydrateProducts(rows, variantRows, tierRows).pipe(
+    Effect.tapError(storedDocumentUndecodable(scope, 'products.document')),
+    Effect.mapError((cause) => new MerchandiseStoreFailure({ cause, reason: 'Stored product does not decode' })),
+  );
 
 /** Products matching `where` with their variants and tiers (at most `limit`), in catalog order. */
 export const loadProducts = Effect.fn('MerchandiseStore.loadProducts')(function* loadProducts(
@@ -904,10 +918,7 @@ export const loadProducts = Effect.fn('MerchandiseStore.loadProducts')(function*
       ),
     'Price tiers could not be read',
   );
-  return yield* hydrateProducts(rows, variantRows, tierRows).pipe(
-    Effect.tapError(storedDocumentUndecodable(scope, 'products.document')),
-    Effect.mapError((cause) => new MerchandiseStoreFailure({ cause, reason: 'Stored product does not decode' })),
-  );
+  return yield* hydrateLoadedProducts(scope, rows, variantRows, tierRows);
 });
 
 export interface CatalogHead {
@@ -1058,6 +1069,12 @@ const realVariantsIn = (db: MerchandiseDb, scope: StoreScope) =>
     .where(and(whereScope(productVariants, scope), isNotNull(productVariants.variantId)));
 type RealVariants = ReturnType<typeof realVariantsIn>;
 
+/** The tiered prices stored without a gross: products without real variants, and variants. */
+const tieredProductGrossMissing = (scope: StoreScope, realVariants: RealVariants) =>
+  and(whereScope(products, scope), productWithoutVariantsGrossMissing(realVariants), productTiered);
+const tieredVariantGrossMissing = (scope: StoreScope) =>
+  and(whereScope(productVariants, scope), variantGrossUnstored, variantTiered);
+
 interface TieredGrossFill {
   readonly gross: number;
   /** The variant's position, or none for the product's own price. */
@@ -1102,17 +1119,14 @@ const tieredGrossFills = Effect.fn('MerchandiseStore.tieredGrossFills')(function
   const [productIds, variantSlots] = yield* Effect.all(
     [
       query(
-        db
-          .select({ id: products.id })
-          .from(products)
-          .where(and(whereScope(products, scope), productWithoutVariantsGrossMissing(realVariants), productTiered)),
+        db.select({ id: products.id }).from(products).where(tieredProductGrossMissing(scope, realVariants)),
         'Tiered prices without a gross could not be read',
       ),
       query(
         db
           .select({ position: productVariants.position, productId: productVariants.productId })
           .from(productVariants)
-          .where(and(whereScope(productVariants, scope), variantGrossUnstored, variantTiered)),
+          .where(tieredVariantGrossMissing(scope)),
         'Tiered prices without a gross could not be read',
       ),
     ],
@@ -1170,8 +1184,9 @@ const storeTieredGrossFills = (db: MerchandiseDb, scope: StoreScope, fills: read
   ).pipe(Effect.map((rows) => rows.reduce((total, changed) => total + changed.length, 0)));
 
 /**
- * Whether any price that can be priced now is stored without its gross: one indexed probe per group, so callers run
- * {@link storeMissingGrossPrices} only when there is something to fill.
+ * Whether any price that can be priced now is stored without its gross, so callers run {@link storeMissingGrossPrices}
+ * only when there is something to fill. One statement answers it: every write and staff read asks, and almost always
+ * nothing is missing. A tiered price needs its record to tell, so only a stored candidate loads its product.
  */
 export const missingGrossPricesExist = Effect.fn('MerchandiseStore.missingGrossPricesExist')(
   function* missingGrossPricesExist(
@@ -1181,41 +1196,48 @@ export const missingGrossPricesExist = Effect.fn('MerchandiseStore.missingGrossP
     held: HeldRates = {},
   ) {
     const realVariants = realVariantsIn(db, scope);
-    const found = yield* Effect.forEach(
-      pricedGroups(db, scope, rates, held),
-      ({ ids }) =>
-        Effect.all(
-          [
-            query(
-              db
-                .select({ id: products.id })
-                .from(products)
-                .where(
-                  and(
-                    whereScope(products, scope),
-                    inArray(products.id, ids),
-                    or(plainProductGrossMissing(realVariants), variantProductGrossMissing(realVariants)),
-                  ),
-                )
-                .limit(1),
-              'Missing gross prices could not be read',
+    const untiered = pricedGroups(db, scope, rates, held).flatMap(({ ids }) => [
+      exists(
+        db
+          .select({ id: products.id })
+          .from(products)
+          .where(
+            and(
+              whereScope(products, scope),
+              inArray(products.id, ids),
+              or(plainProductGrossMissing(realVariants), variantProductGrossMissing(realVariants)),
             ),
-            query(
-              db
-                .select({ id: productVariants.productId })
-                .from(productVariants)
-                .where(
-                  and(whereScope(productVariants, scope), inArray(productVariants.productId, ids), variantGrossMissing),
-                )
-                .limit(1),
-              'Missing gross prices could not be read',
-            ),
-          ],
-          { concurrency: 1 },
-        ).pipe(Effect.map(([product, variant]) => product.length > 0 || variant.length > 0)),
-      { concurrency: 1 },
+          ),
+      ),
+      exists(
+        db
+          .select({ id: productVariants.productId })
+          .from(productVariants)
+          .where(and(whereScope(productVariants, scope), inArray(productVariants.productId, ids), variantGrossMissing)),
+      ),
+    ]);
+    const tiered = [
+      exists(db.select({ id: products.id }).from(products).where(tieredProductGrossMissing(scope, realVariants))),
+      exists(
+        db.select({ id: productVariants.productId }).from(productVariants).where(tieredVariantGrossMissing(scope)),
+      ),
+    ];
+    const anyTiered = or(...tiered);
+    // No classification has a rate and nothing is held: no untiered price can be entered now.
+    const anyUntiered = or(sql`false`, ...untiered);
+    const [found] = yield* query(
+      db
+        .select({
+          tiered: sql<boolean>`${anyTiered}`,
+          untiered: sql<boolean>`${anyUntiered}`,
+        })
+        .from(sql`(values (1)) as missing_gross_probe(value)`),
+      'Missing gross prices could not be read',
     );
-    return found.some(Boolean) || (yield* tieredGrossFills(db, scope, rates, held)).length > 0;
+    return (
+      found?.untiered === true ||
+      (found?.tiered === true && (yield* tieredGrossFills(db, scope, rates, held)).length > 0)
+    );
   },
 );
 
@@ -1369,33 +1391,23 @@ export const materialiseTaxRatesIfIdle = Effect.fn('MerchandiseStore.materialise
   },
 );
 
-/** The company's head row; `lock` serializes writers of the company (SELECT … FOR UPDATE). */
-export const loadHead = Effect.fn('MerchandiseStore.loadHead')(function* loadHead(
-  db: MerchandiseDb,
+export const headColumns = {
+  bootstrapCheckpoint: catalogHeads.bootstrapCheckpoint,
+  homepageFeaturedProductIds: catalogHeads.homepageFeaturedProductIds,
+  revision: catalogHeads.revision,
+  storefrontCatalogSettings: catalogHeads.storefrontCatalogSettings,
+  taxRates: catalogHeads.taxRates,
+};
+type HeadRow = Pick<
+  Readonly<typeof catalogHeads.$inferSelect>,
+  'aiChanges' | Exclude<keyof typeof headColumns, 'homepageFeaturedProductIds'>
+> & { readonly homepageFeaturedProductIds: readonly string[] };
+
+/** A stored head row as the domain reads it; a catalog whose initialization is not verified is no head to work on. */
+export const decodeHeadRow = Effect.fn('MerchandiseStore.decodeHeadRow')(function* decodeHeadRow(
   scope: StoreScope,
-  options: { readonly aiChanges?: boolean; readonly history?: AgentHistoryRequest; readonly lock?: boolean } = {},
-): Effect.fn.Return<CatalogHead | undefined, MerchandiseStoreFailure> {
-  const history =
-    options.history === undefined
-      ? catalogHeads.aiChanges
-      : agentHistoryPageSql(catalogHeads.aiChanges, 'merchandise', options.history);
-  const base = db
-    .select({
-      aiChanges: options.aiChanges === true ? history : sql<null>`null`,
-      bootstrapCheckpoint: catalogHeads.bootstrapCheckpoint,
-      homepageFeaturedProductIds: catalogHeads.homepageFeaturedProductIds,
-      revision: catalogHeads.revision,
-      storefrontCatalogSettings: catalogHeads.storefrontCatalogSettings,
-      taxRates: catalogHeads.taxRates,
-    })
-    .from(catalogHeads)
-    .where(whereScope(catalogHeads, scope))
-    .limit(1);
-  const rows = yield* query(options.lock === true ? base.for('update') : base, 'Merchandise head could not be read');
-  const [row] = rows;
-  if (row === undefined) {
-    return yield* Option.none<CatalogHead>().pipe(Option.getOrUndefined, Effect.succeed);
-  }
+  row: HeadRow,
+) {
   if (
     row.bootstrapCheckpoint !== null &&
     !Schema.is(Schema.Struct({ status: Schema.Literal('VERIFIED') }))(row.bootstrapCheckpoint)
@@ -1426,6 +1438,32 @@ export const loadHead = Effect.fn('MerchandiseStore.loadHead')(function* loadHea
     storefrontCatalogSettings,
     taxRates,
   } satisfies CatalogHead;
+});
+
+/** The company's head row; `lock` serializes writers of the company (SELECT … FOR UPDATE). */
+export const loadHead = Effect.fn('MerchandiseStore.loadHead')(function* loadHead(
+  db: MerchandiseDb,
+  scope: StoreScope,
+  options: { readonly aiChanges?: boolean; readonly history?: AgentHistoryRequest; readonly lock?: boolean } = {},
+): Effect.fn.Return<CatalogHead | undefined, MerchandiseStoreFailure> {
+  const history =
+    options.history === undefined
+      ? catalogHeads.aiChanges
+      : agentHistoryPageSql(catalogHeads.aiChanges, 'merchandise', options.history);
+  const base = db
+    .select({
+      aiChanges: options.aiChanges === true ? history : sql<null>`null`,
+      ...headColumns,
+    })
+    .from(catalogHeads)
+    .where(whereScope(catalogHeads, scope))
+    .limit(1);
+  const rows = yield* query(options.lock === true ? base.for('update') : base, 'Merchandise head could not be read');
+  const [row] = rows;
+  if (row === undefined) {
+    return yield* Option.none<CatalogHead>().pipe(Option.getOrUndefined, Effect.succeed);
+  }
+  return yield* decodeHeadRow(scope, row);
 });
 
 /**
@@ -1480,6 +1518,11 @@ export interface WorkingSetRequest {
   readonly productIds?: readonly string[];
   /** Products that could collide with a new SKU or storefront slug (case-insensitive). */
   readonly productKeys?: {
+    /**
+     * Bases of the slugs this write mints, told from the products stored under its ids and SKUs. No index finds a slug
+     * in every language, so a write that mints none must not read every product of the company for one.
+     */
+    readonly mintedSlugPrefixes?: (stored: readonly Product[]) => readonly string[];
     readonly sku?: string;
     /** Every product whose own SKU or one of whose variant SKUs is one of these (case-insensitive). */
     readonly skus?: readonly string[];
@@ -1583,6 +1626,8 @@ const slugMatches = (patterns: readonly string[]): SQL => {
     or ${formerSlugLike(productFormerSlugs, pattern)})`;
 };
 
+const slugPrefixPattern = (prefix: string) => `${likeEscape(prefix.toLowerCase())}%`;
+
 const productKeyFilters = (db: MerchandiseDb, scope: StoreScope, keys: WorkingSetRequest['productKeys']): SQL[] => {
   const filters: SQL[] = [];
   if (keys?.sku !== undefined) {
@@ -1592,20 +1637,17 @@ const productKeyFilters = (db: MerchandiseDb, scope: StoreScope, keys: WorkingSe
     const skuKeys = [...new Set(keys.skus.map(skuKeyOf))];
     filters.push(inArray(products.skuKey, skuKeys));
     const normalizedSku = sql`lower(trim(${productVariants.sku}))`;
-    // Resolve matching parent IDs once, not once per candidate product. Keep both sides company scoped.
-    filters.push(
-      inArray(
-        products.id,
-        db
-          .select({ productId: productVariants.productId })
-          .from(productVariants)
-          .where(and(whereScope(productVariants, scope), inArray(normalizedSku, skuKeys))),
-      ),
-    );
+    // Resolve matching parent IDs once into an array, so PostgreSQL can combine this with the id and SKU indexes instead
+    // of reading every product. Keep both sides company scoped.
+    const holders = db
+      .select({ productId: productVariants.productId })
+      .from(productVariants)
+      .where(and(whereScope(productVariants, scope), inArray(normalizedSku, skuKeys)));
+    filters.push(sql`${products.id} = any(array${holders})`);
   }
   const slugPatterns = new Set([
     ...(keys?.slugs ?? []).map((slug) => likeEscape(slug.trim().toLowerCase())),
-    ...(keys?.slugPrefixes ?? []).map((prefix) => `${likeEscape(prefix.toLowerCase())}%`),
+    ...(keys?.slugPrefixes ?? []).map(slugPrefixPattern),
   ]);
   if (slugPatterns.size > 0) {
     filters.push(slugMatches([...slugPatterns]));
@@ -1768,6 +1810,27 @@ const loadAbandonedSubmission = Effect.fn('MerchandiseStore.loadAbandonedSubmiss
   return { abandonedSubmissions: rows.map((row) => row.clientRequestId) };
 });
 
+/** The other products holding a slug this write could mint; nothing is read when it mints none. */
+const loadSlugNeighbours = Effect.fn('MerchandiseStore.loadSlugNeighbours')(function* loadSlugNeighbours(
+  db: MerchandiseDb,
+  scope: StoreScope,
+  keys: WorkingSetRequest['productKeys'],
+  named: readonly HydratedProduct[],
+) {
+  const prefixes = keys?.mintedSlugPrefixes?.(named.map(({ product }) => product)) ?? [];
+  if (prefixes.length === 0) {
+    return [];
+  }
+  const unnamed =
+    named.length === 0
+      ? undefined
+      : notInArray(
+          products.id,
+          named.map(({ product }) => product.id),
+        );
+  return yield* loadProducts(db, scope, and(slugMatches([...new Set(prefixes.map(slugPrefixPattern))]), unnamed));
+});
+
 export const loadWorkingSet = Effect.fn('MerchandiseStore.loadWorkingSet')(function* loadWorkingSet(
   db: MerchandiseDb,
   scope: StoreScope,
@@ -1825,7 +1888,8 @@ export const loadWorkingSet = Effect.fn('MerchandiseStore.loadWorkingSet')(funct
   ];
   const keyFilters = productKeyFilters(db, scope, request.productKeys);
   const productFilters = [...(productIds.length === 0 ? [] : [inArray(products.id, productIds)]), ...keyFilters];
-  const loaded = productFilters.length === 0 ? [] : yield* loadProducts(db, scope, or(...productFilters));
+  const named = productFilters.length === 0 ? [] : yield* loadProducts(db, scope, or(...productFilters));
+  const loaded = [...named, ...(yield* loadSlugNeighbours(db, scope, request.productKeys, named))];
   const movementRows =
     request.movements === true && loaded.length > 0
       ? yield* query(
@@ -1914,7 +1978,23 @@ const changedEntities = <T extends { readonly id: string }>(before: readonly T[]
   return after.filter((entity) => previous.get(entity.id) !== entity);
 };
 
-const upsertSet = <Row extends ProductRow | OrderRow | CategoryRow>(row: Row) => {
+/** A rewritten product takes every column of its new row; its key, place and generated text stay the database's. */
+const {
+  id: _productId,
+  legalEntityId: _productEntity,
+  ordinal: _productOrdinal,
+  storefrontText: _productText,
+  tenantId: _productTenant,
+  ...rewrittenProductColumns
+} = getColumns(products);
+const rewrittenProductSet = Object.fromEntries(
+  Object.entries(rewrittenProductColumns).map(([field, column]) => [
+    field,
+    sql`excluded.${sql.identifier(column.name)}`,
+  ]),
+);
+
+const upsertSet = <Row extends OrderRow | CategoryRow>(row: Row) => {
   const { id: _id, legalEntityId: _entity, ordinal: _ordinal, tenantId: _tenant, ...set } = row;
   return set;
 };
@@ -1958,20 +2038,20 @@ const persistRewrittenProducts = Effect.fn('MerchandiseStore.persistRewrittenPro
         .delete(productVariants)
         .where(and(whereScope(productVariants, scope), inArray(productVariants.productId, ids))),
     );
-    yield* Effect.forEach(
-      rewritten,
-      (entry) =>
+    yield* writeBatches(
+      rewritten.map((entry) => entry.row),
+      400,
+      (batch) =>
         query(
           db
             .insert(products)
-            .values(entry.row)
+            .values([...batch])
             .onConflictDoUpdate({
-              set: upsertSet(entry.row),
+              set: rewrittenProductSet,
               target: [products.tenantId, products.legalEntityId, products.id],
             }),
           'Product could not be written',
         ),
-      { concurrency: 1, discard: true },
     );
     yield* writeBatches(
       rewritten.flatMap((entry) => entry.variants),
@@ -1993,39 +2073,57 @@ const persistStockUpdates = Effect.fn('MerchandiseStore.persistStockUpdates')(fu
   rates: SellableVatRates,
   held: HeldRates,
 ) {
-  yield* Effect.forEach(
-    stockOnly,
-    Effect.fn('MerchandiseStore.persistProductStock')(function* persistProductStock(product: Product) {
-      const stock = stockAfter(product.id);
-      const derived = yield* attempt('Stock projection failed', () => derivedColumns(product, stock, rates, held));
-      yield* query(
-        db
-          .update(products)
-          .set(derived)
-          .where(and(whereScope(products, scope), eq(products.id, product.id))),
-        'Product stock could not be written',
-      );
-      yield* Effect.forEach(
-        changes.get(product.id)?.touchedVariants ?? [],
-        (variantId) =>
-          query(
-            db
-              .update(productVariants)
-              .set({ stockOnHand: stock.variants.get(variantId) ?? 0 })
-              .where(
-                and(
-                  whereScope(productVariants, scope),
-                  eq(productVariants.productId, product.id),
-                  eq(productVariants.variantId, variantId),
-                ),
-              ),
-            'Variant stock could not be written',
-          ),
-        { concurrency: 1, discard: true },
-      );
+  const productRows = yield* attempt('Stock projection failed', () =>
+    stockOnly.map((product) => {
+      const next = derivedColumns(product, stockAfter(product.id), rates, held);
+      return sql`(${product.id}::text, ${next.availability}::text, ${next.grossPriceMinor}::bigint,
+        ${next.lowStock}::boolean, ${next.stockOnHand}::double precision, ${next.stockValueMinor}::bigint)`;
     }),
-    { concurrency: 1, discard: true },
   );
+  const variantRows = stockOnly.flatMap((product) =>
+    [...(changes.get(product.id)?.touchedVariants ?? [])].map(
+      (variantId) =>
+        sql`(${product.id}::text, ${variantId}::text,
+          ${stockAfter(product.id).variants.get(variantId) ?? 0}::double precision)`,
+    ),
+  );
+  yield* writeBatches(productRows, 1000, (batch) => {
+    const rows = sql.join([...batch], sql`, `);
+    return query(
+      db
+        .update(products)
+        .set({
+          availability: sql`next.availability`,
+          grossPriceMinor: sql`next.gross_price_minor`,
+          lowStock: sql`next.low_stock`,
+          stockOnHand: sql`next.stock_on_hand`,
+          stockValueMinor: sql`next.stock_value_minor`,
+        })
+        .from(
+          sql`(values ${rows})
+            as next(id, availability, gross_price_minor, low_stock, stock_on_hand, stock_value_minor)`,
+        )
+        .where(and(whereScope(products, scope), sql`${products.id} = next.id`)),
+      'Product stock could not be written',
+    );
+  });
+  yield* writeBatches(variantRows, 1000, (batch) => {
+    const rows = sql.join([...batch], sql`, `);
+    return query(
+      db
+        .update(productVariants)
+        .set({ stockOnHand: sql`next.stock_on_hand` })
+        .from(sql`(values ${rows}) as next(product_id, variant_id, stock_on_hand)`)
+        .where(
+          and(
+            whereScope(productVariants, scope),
+            sql`${productVariants.productId} = next.product_id`,
+            sql`${productVariants.variantId} = next.variant_id`,
+          ),
+        ),
+      'Variant stock could not be written',
+    );
+  });
 });
 
 const CATEGORY_WRITE_FAILED = 'Category could not be written';
