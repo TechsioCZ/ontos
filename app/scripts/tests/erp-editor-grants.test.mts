@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
-import { Effect, Exit, Option, Schema } from 'effect';
+import { ConfigProvider, Effect, Exit, Layer, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { buildAccessCatalogRelease } from '../../packages/core-runtime/src/access/catalog/release.ts';
@@ -15,12 +15,20 @@ import {
 } from '../../packages/core-runtime/src/access/compiler/object-id.ts';
 import { planAccessProjection } from '../../packages/core-runtime/src/access/compiler/plan.ts';
 import {
+  AccessOperationIdSchema,
   AccessScopeIdSchema,
+  CommandDigestSchema,
   LegalEntityIdSchema,
   ModuleKeySchema,
   PrincipalIdSchema,
   TenantIdSchema,
 } from '../../packages/core-runtime/src/access/ids.ts';
+import type { AccessChangesState, RoleCellEdit } from '../../packages/core-runtime/src/access/changes/role-revision.ts';
+import { AccessChangesStore } from '../../packages/core-runtime/src/access/changes/role-revision.ts';
+import { AccessProjectionWriter } from '../../packages/core-runtime/src/access/intent/projection-writer.ts';
+import { TenantIntentLoader } from '../../packages/core-runtime/src/access/intent/tenant-intent-loader.ts';
+import { accessPortalRoleId } from '../../packages/core-runtime/src/access/portal/portal-access.ts';
+import { RETAIL_CUSTOMER_PORTAL_ROLE } from '../../verticals/commerce-customer-context/src/portal-access/portal-roles.ts';
 import { AccessMembershipSchema } from '../../packages/core-runtime/src/access/intent/memberships.ts';
 import { AssignmentSchema, RoleRevisionSchema, RoleSchema } from '../../packages/core-runtime/src/access/model.ts';
 import { readAccessCatalogArtifact } from '../authorization-catalog-artifact.mts';
@@ -32,9 +40,14 @@ import {
   ERP_EDITOR_ROLE_NAME,
   ERP_EDITOR_TENANT_CAPABILITIES,
   erpEditorCells,
+  ErpEditorGrantsDryRun,
+  extendRetailCustomerRole,
   planAdmission,
   planRetirement,
+  RETAIL_CUSTOMER_ADDED_CAPABILITIES,
+  RETAIL_CUSTOMER_ROLE_KEY,
   RETIRED_ERP_AUTHORITY,
+  STABLE_ZEROPS_PROJECT_ID,
 } from '../demo/erp-editor-grants.mts';
 import type { DirectoryEntry } from '../demo/erp-editor-grants.mts';
 
@@ -385,3 +398,185 @@ it.effect('once retired nothing is planned, and an ambiguous company role is ref
     expect(Exit.isFailure(ambiguous)).toBe(true);
   }),
 );
+
+const RETAIL_ROLE_ID = accessPortalRoleId(TenantIdSchema.make(AKROS.tenantId), RETAIL_CUSTOMER_ROLE_KEY);
+const OLD_RETAIL_KEYS = RETAIL_CUSTOMER_PORTAL_ROLE.capabilities.filter(
+  (key) => !RETAIL_CUSTOMER_ADDED_CAPABILITIES.includes(key),
+);
+
+const retailRole = (keys: readonly string[], templateKey: string = RETAIL_CUSTOMER_ROLE_KEY) => {
+  const base = role(20, 'Zákazník e-shopu', keys);
+  return {
+    revision: Schema.decodeUnknownSync(RoleRevisionSchema)({
+      ...base.revision,
+      provenance: 'template',
+      roleId: RETAIL_ROLE_ID,
+      templateKey,
+    }),
+    role: { ...base.role, id: RETAIL_ROLE_ID },
+  };
+};
+
+type HeldRole = AccessChangesState['roles'][number];
+
+/** The tenant's roles after Core's store recorded this edit; every other role stays as it was. */
+const revisedBy = (roles: readonly HeldRole[], edit: RoleCellEdit): readonly HeldRole[] =>
+  roles.map((held) =>
+    held.role.id === edit.roleId
+      ? {
+          ...held,
+          revision: {
+            ...held.revision,
+            cells: edit.cells,
+            id: edit.targetRevisionId,
+            provenance: 'customer_changed',
+            revision: held.revision.revision + 1,
+          },
+        }
+      : held,
+  );
+
+/** What the STABLE release's access step exports. */
+const STABLE_SETTINGS = { ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage', ZEROPS_PROJECT_ID: STABLE_ZEROPS_PROJECT_ID };
+
+/** Core's own role writer over a tenant held in memory: what it records is what the next run reads. */
+const retailTenant = (
+  roles: AccessChangesState['roles'],
+  settings: Readonly<Record<string, string>> = STABLE_SETTINGS,
+) =>
+  Effect.gen(function* tenantInMemory() {
+    const catalog = yield* deploymentCatalog;
+    const tenantId = TenantIdSchema.make(AKROS.tenantId);
+    let current = roles;
+    let recorded = 0;
+    let reconciled = 0;
+    const services = yield* Layer.build(
+      Layer.mergeAll(
+        Layer.mock(AccessChangesStore, {
+          loadPublishedCatalog: () => Effect.succeedSome(catalog),
+          loadTenantChanges: () => Effect.succeed({ decisions: [], items: [], revisions: [], roles: current }),
+          recordRoleRevision: ({ edit }) =>
+            Effect.sync(() => {
+              recorded += 1;
+              current = revisedBy(current, edit);
+            }),
+        }),
+        Layer.mock(TenantIntentLoader, {
+          loadConfigureBases: () => Effect.succeed([{ _tag: 'Owner' as const }]),
+          loadProjection: () =>
+            Effect.succeed({
+              catalogEntries: catalog.entries,
+              coverage: 'complete' as const,
+              legalEntities: [],
+              members: [],
+              owners: [PrincipalIdSchema.make(OWNER)],
+              principals: [{ kind: 'human' as const, principalId: PrincipalIdSchema.make(OWNER) }],
+              scopes: [
+                {
+                  assignments: [],
+                  connections: [],
+                  delegations: [],
+                  installations: [],
+                  roleRevisions: [],
+                  scope: { id: TENANT_SCOPE, scope: { _tag: 'TenantContext' as const, tenantId } },
+                },
+              ],
+              suspended: [],
+              tenantId,
+            }),
+        }),
+        Layer.mock(AccessProjectionWriter, {
+          reconcileTenant: () =>
+            Effect.sync(() => {
+              reconciled += 1;
+              return {
+                deletions: 0,
+                digest: CommandDigestSchema.make('0'.repeat(64)),
+                operationId: AccessOperationIdSchema.make(id(902)),
+                projectionToken: 'token',
+                resumed: false,
+                scopeId: TENANT_SCOPE,
+                touches: 1,
+                units: [],
+                verified: true,
+              };
+            }),
+        }),
+      ),
+    );
+    return {
+      keys: (roleId: string) =>
+        current.find((held) => held.role.id === roleId)?.revision.cells.map(({ capabilityKey }) => capabilityKey),
+      run: extendRetailCustomerRole(AKROS.tenantId, ESHOP, catalog).pipe(
+        Effect.provideContext(services),
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(settings)),
+      ),
+      writes: () => ({ reconciled, recorded }),
+    };
+  });
+
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('adds exactly the three declared reads to an older Retail role, and a second run writes nothing', () =>
+    Effect.gen(function* extendsOnce() {
+      expect(RETAIL_CUSTOMER_ROLE_KEY).toBe(RETAIL_CUSTOMER_PORTAL_ROLE.key);
+      expect(OLD_RETAIL_KEYS).toHaveLength(RETAIL_CUSTOMER_PORTAL_ROLE.capabilities.length - 3);
+      const other = role(21, SHOP_ADMIN, SHOP_CELLS);
+      const tenant = yield* retailTenant([retailRole(OLD_RETAIL_KEYS), other]);
+      yield* tenant.run.pipe(Effect.provideService(ErpEditorGrantsDryRun, true));
+      expect(tenant.writes()).toEqual({ reconciled: 0, recorded: 0 });
+      yield* tenant.run;
+      expect(tenant.writes()).toEqual({ reconciled: 1, recorded: 1 });
+      expect(new Set(tenant.keys(RETAIL_ROLE_ID))).toEqual(
+        new Set([...OLD_RETAIL_KEYS, ...RETAIL_CUSTOMER_ADDED_CAPABILITIES]),
+      );
+      expect(tenant.keys(other.role.id)).toEqual(SHOP_CELLS);
+      yield* tenant.run;
+      expect(tenant.writes()).toEqual({ reconciled: 1, recorded: 1 });
+    }),
+  );
+
+  suite.effect('DEV, production and a missing or unknown project write nothing', () =>
+    Effect.gen(function* stableOnly() {
+      const elsewhere: readonly Readonly<Record<string, string>>[] = [
+        { ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage', ZEROPS_PROJECT_ID: 'TMULOfPyTFWAKabzFcvANQ' },
+        { ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage' },
+        { ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage', ZEROPS_PROJECT_ID: '' },
+        { ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage', ZEROPS_PROJECT_ID: 'unknown' },
+        { ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'production' },
+        {},
+      ];
+      for (const settings of elsewhere) {
+        const tenant = yield* retailTenant([retailRole(OLD_RETAIL_KEYS)], settings);
+        yield* tenant.run;
+        expect(tenant.writes()).toEqual({ reconciled: 0, recorded: 0 });
+        expect(tenant.keys(RETAIL_ROLE_ID)).toEqual(OLD_RETAIL_KEYS);
+      }
+    }),
+  );
+
+  suite.effect('leaves other missing capabilities alone and adds only the absent ones of the three', () =>
+    Effect.gen(function* addsOnlyMissing() {
+      const [kept] = OLD_RETAIL_KEYS;
+      const [first] = RETAIL_CUSTOMER_ADDED_CAPABILITIES;
+      const held = [kept, first].flatMap((key) => (key === undefined ? [] : [key]));
+      const tenant = yield* retailTenant([retailRole(held)]);
+      yield* tenant.run;
+      expect(new Set(tenant.keys(RETAIL_ROLE_ID))).toEqual(new Set([...held, ...RETAIL_CUSTOMER_ADDED_CAPABILITIES]));
+    }),
+  );
+
+  suite.effect('refuses a role that is not the built-in one and writes nothing where the role is absent', () =>
+    Effect.gen(function* refusesForeign() {
+      const foreign = yield* retailTenant([retailRole(OLD_RETAIL_KEYS, 'commerce.customer-context.other')]);
+      expect(Exit.isFailure(yield* Effect.exit(foreign.run))).toBe(true);
+      const builtIn = retailRole(OLD_RETAIL_KEYS);
+      const company = yield* retailTenant([
+        { ...builtIn, role: { ...builtIn.role, legalEntityId: LegalEntityIdSchema.make(AKROS.legalEntityId) } },
+      ]);
+      expect(Exit.isFailure(yield* Effect.exit(company.run))).toBe(true);
+      const absent = yield* retailTenant([role(21, SHOP_ADMIN, SHOP_CELLS)]);
+      yield* absent.run;
+      expect([foreign, company, absent].map(({ writes }) => writes().recorded)).toEqual([0, 0, 0]);
+    }),
+  );
+});

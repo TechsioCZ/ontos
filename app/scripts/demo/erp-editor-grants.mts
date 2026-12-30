@@ -26,7 +26,10 @@
  *   second tenant role this step owns, "Zákazníci e-shopu", with exactly `CUSTOMER_REGISTER_TENANT_CAPABILITIES`,
  *   made and assigned in the tenant context the same way, whether or not Catalog is active. The customer list, a new
  *   customer's onboarding and the pages are decided in the company, where the operator's company role "Správce
- *   e-shopu" already holds them.
+ *   e-shopu" already holds them;
+ * - on SALES STABLE only, AKROS's built-in Retail customer portal role gains the reviewed reads its shop needs
+ *   (`RETAIL_CUSTOMER_ADDED_CAPABILITIES`): Core keeps that role as it was first compiled, so what its declaration
+ *   gained since is missing. Cells are only added, and every customer who holds the role follows the revision.
  *
  * A second run writes nothing. An operator it cannot grant fails the run (exit 1). The canonical demo runs this
  * after its catalog is published; other deployments report the result at boot. Any other operator must already
@@ -81,7 +84,11 @@ import type {
   RoleRevisionPlanRequest,
 } from '../../packages/core-runtime/src/access/changes/role-revision.ts';
 import { CoreAuthorizationProjectionCompilerLive } from '../../packages/core-runtime/src/access/compiler/spice-db-compiler.ts';
-import { AssignmentIncarnationIdSchema, LegalEntityIdSchema } from '../../packages/core-runtime/src/access/ids.ts';
+import {
+  AssignmentIncarnationIdSchema,
+  LegalEntityIdSchema,
+  TenantIdSchema,
+} from '../../packages/core-runtime/src/access/ids.ts';
 import type { AccessScopeId, LegalEntityId } from '../../packages/core-runtime/src/access/ids.ts';
 import {
   AccessMembershipIdSchema,
@@ -100,6 +107,7 @@ import {
   AccessPeopleCommandsLive,
 } from '../../packages/core-runtime/src/access/lifecycle/people-service.ts';
 import type { AccessPeopleView } from '../../packages/core-runtime/src/access/lifecycle/people-service.ts';
+import { accessPortalRoleId } from '../../packages/core-runtime/src/access/portal/portal-access.ts';
 import { AccessWriteJournalStoreLive } from '../../packages/core-runtime/src/access/lifecycle/persistence/journal-store.ts';
 import { TrustedPrincipalContextSchema } from '../../packages/core-runtime/src/actions/principal-context.ts';
 import { companyMembershipManagementFromTransaction } from '../../packages/core-runtime/src/auth/company-membership-management.ts';
@@ -284,6 +292,19 @@ export const CUSTOMER_REGISTER_TENANT_CAPABILITIES: readonly string[] = [
   'party.registry.duplicate-candidate.request-evidence',
   'party.registry.duplicate-candidate.resolve-create',
   'party.registry.duplicate-candidate.resolve-match',
+];
+
+/** The built-in portal role of a signed-in Retail customer, as Customer Context declares it (`portal-roles.ts`). */
+export const RETAIL_CUSTOMER_ROLE_KEY = 'commerce.customer-context.retail-customer';
+
+/** Reads of the customer's own data that joined the role's declaration after AKROS's role was compiled. */
+export const RETAIL_CUSTOMER_ADDED_CAPABILITIES: readonly string[] = [
+  // GET /storefront/v1/me: the customer's own profiles.
+  'commerce.customer-context.portal-access-subjects.read',
+  // Asked before every saved address change: what the customer's own earlier send recorded.
+  'commerce.customer-context.customer-change-commit.read',
+  // Asked by Privacy for the customer's own consents.
+  'commerce.customer-context.retail-consent-binding.read',
 ];
 
 export class ErpEditorGrantsFailure extends Schema.TaggedError<ErpEditorGrantsFailure>()('ErpEditorGrantsFailure', {
@@ -921,6 +942,22 @@ const retireAuthority = Effect.fn('ErpEditorGrants.retireAuthority')(function* r
   );
 });
 
+/** The tenant's owners and the scope of the first, who authors this step's roles. */
+const tenantOwner = Effect.fn('ErpEditorGrants.tenantOwner')(function* tenantOwner(
+  tenantId: string,
+  readerPrincipalId: string,
+) {
+  const loader = yield* TenantIntentLoader;
+  const intent = yield* loader
+    .loadProjection(yield* scopeOf(tenantId, readerPrincipalId))
+    .pipe(Effect.mapError(() => failure(`tenant ${tenantId}: the access intent could not be read`)));
+  const [owner] = intent.owners;
+  if (owner === undefined) {
+    return yield* failure(`tenant ${tenantId} has no owner to author the roles of this step`);
+  }
+  return { owners: new Set(intent.owners.map(String)), scope: yield* scopeOf(tenantId, String(owner)) };
+});
+
 /**
  * The tenant owner's scope, which authors this step's roles, and the operators who are not owners: an owner already
  * holds everything, so it gets nothing. None when no operator is left.
@@ -929,19 +966,11 @@ const ownerAuthoring = Effect.fn('ErpEditorGrants.ownerAuthoring')(function* own
   tenantId: string,
   operators: readonly Operator[],
 ) {
-  const loader = yield* TenantIntentLoader;
   const [first] = operators;
   if (first === undefined) {
     return Option.none<{ readonly members: readonly Operator[]; readonly scope: Scope }>();
   }
-  const intent = yield* loader
-    .loadProjection(yield* scopeOf(tenantId, first.principalId))
-    .pipe(Effect.mapError(() => failure(`tenant ${tenantId}: the access intent could not be read`)));
-  const owners = new Set(intent.owners.map(String));
-  const [owner] = intent.owners;
-  if (owner === undefined) {
-    return yield* failure(`tenant ${tenantId} has no owner to author the roles of this step`);
-  }
+  const { owners, scope } = yield* tenantOwner(tenantId, first.principalId);
   yield* Effect.forEach(
     operators.filter(({ principalId }) => owners.has(principalId)),
     ({ email }) => Console.log(`${LOG} tenant ${tenantId}: ${email} is an owner; nothing to grant`),
@@ -951,7 +980,7 @@ const ownerAuthoring = Effect.fn('ErpEditorGrants.ownerAuthoring')(function* own
   if (members.length === 0) {
     return Option.none<{ readonly members: readonly Operator[]; readonly scope: Scope }>();
   }
-  return Option.some({ members, scope: yield* scopeOf(tenantId, String(owner)) });
+  return Option.some({ members, scope });
 });
 
 /** One tenant with ERP products: its owner authors the role, and every operator who is not an owner is assigned it. */
@@ -1051,6 +1080,63 @@ const grantCustomerRegister = Effect.fn('ErpEditorGrants.grantCustomerRegister')
   });
 });
 
+/** The Zerops project of SALES STABLE, as `STABLE_PORTAL_TARGET` names it (ops/zerops-stable/stage-commerce-portal.mjs). */
+export const STABLE_ZEROPS_PROJECT_ID = 't1ljmn3DRDafgi8AuPvhdQ';
+
+/**
+ * True only in the STABLE release's access step, which exports the project it verified. The deployment environment
+ * cannot tell: DEV declares `stage` too. DEV, production and a run that names no project keep the role as it is.
+ */
+const extendsRetailCustomerRole = Config.String('ZEROPS_PROJECT_ID').pipe(
+  Config.withDefault(''),
+  Effect.map((projectId) => projectId === STABLE_ZEROPS_PROJECT_ID),
+  Effect.mapError(() => failure('the Zerops project could not be read')),
+);
+
+/**
+ * On STABLE only (`extendsRetailCustomerRole`), adds `RETAIL_CUSTOMER_ADDED_CAPABILITIES` to the tenant's built-in
+ * Retail customer role, and nothing else: every cell it holds stays, no other role is read for writing, and a role
+ * under that id that is not the tenant-wide one compiled from the declaration is refused. A tenant without the role
+ * gets it whole from Core with its first customer.
+ */
+export const extendRetailCustomerRole = Effect.fn('ErpEditorGrants.extendRetailCustomerRole')(
+  function* extendRetailCustomerRole(tenantId: string, readerPrincipalId: string, catalog: CatalogSnapshot) {
+    if (!(yield* extendsRetailCustomerRole)) {
+      return yield* Console.log(`${LOG} tenant ${tenantId}: not the STABLE release; the Retail customer role is kept`);
+    }
+    const { scope } = yield* tenantOwner(tenantId, readerPrincipalId);
+    const store = yield* AccessChangesStore;
+    const roleId = accessPortalRoleId(TenantIdSchema.make(tenantId), RETAIL_CUSTOMER_ROLE_KEY);
+    const label = `tenant ${tenantId}: Retail customer role (${roleId})`;
+    const { roles } = yield* store
+      .loadTenantChanges(scope)
+      .pipe(Effect.mapError(() => failure(`${label} could not be read`)));
+    const role = roles.find((candidate) => candidate.role.id === roleId);
+    if (role === undefined) {
+      return yield* Console.log(`${LOG} ${label} does not exist yet; nothing to add`);
+    }
+    if (role.role.legalEntityId !== undefined || role.revision.templateKey !== RETAIL_CUSTOMER_ROLE_KEY) {
+      return yield* failure(`${label} is not the built-in ${RETAIL_CUSTOMER_ROLE_KEY} role`);
+    }
+    const held = new Set(role.revision.cells.map(({ capabilityKey }) => String(capabilityKey)));
+    const missing = yield* erpEditorCells(
+      catalog,
+      RETAIL_CUSTOMER_ADDED_CAPABILITIES.filter((key) => !held.has(key)),
+    );
+    if (missing.length === 0) {
+      return yield* Console.log(`${LOG} ${label} unchanged, ${String(held.size)} capabilities`);
+    }
+    return yield* reviseRole(
+      scope,
+      catalog,
+      role,
+      [...role.revision.cells, ...missing],
+      label,
+      'ontos.retail-customer-role.revision',
+    );
+  },
+);
+
 export const grantErpEditors = Effect.gen(function* grantErpEditors() {
   const store = yield* AccessChangesStore;
   const published = yield* store
@@ -1102,12 +1188,23 @@ export const grantErpEditors = Effect.gen(function* grantErpEditors() {
         Effect.exit,
       ),
   );
+  const akrosOperator = operators.find(({ tenantId }) => tenantId === AKROS_TENANT_ID);
+  const retailOutcome =
+    akrosOperator === undefined
+      ? Exit.void
+      : yield* extendRetailCustomerRole(AKROS_TENANT_ID, akrosOperator.principalId, catalog).pipe(
+          Effect.tapError(({ message }) => Console.error(`${LOG} FAILED ${message}`)),
+          Effect.exit,
+        );
   const failed = outcomes.filter(Exit.isFailure).length;
   const failedRegisters = registerOutcomes.filter(Exit.isFailure).length;
   if (failed > 0 || failedRegisters > 0) {
     return yield* failure(
       `${String(failed)} of ${String(outcomes.length)} tenants with ERP products and ${String(failedRegisters)} of ${String(registerOutcomes.length)} tenants with shop operators were not granted`,
     );
+  }
+  if (Exit.isFailure(retailOutcome)) {
+    return yield* failure('the Retail customer role was not extended');
   }
   return yield* Console.log(`${LOG} done`);
 });

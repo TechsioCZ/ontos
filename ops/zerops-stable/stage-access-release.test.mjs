@@ -2,11 +2,12 @@ import { remoteCalls } from '../remote-test-helper.mjs';
 import { operationalError } from '../rejection-test-helper.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { accessReleaseScript } from './gha-bootstrap.mjs';
 import { stageAccessRelease } from './stage-access-release.mjs';
 import { STABLE_PORTAL_TARGET } from './stage-commerce-portal.mjs';
 
@@ -46,6 +47,7 @@ const world = ({ summaries, failHistory = false, failPublication = false } = {})
         ['scripts/authorization-catalog-publish.mts', '--keep-superseded', '--application-live'],
         ['scripts/demo/erp-editor-grants.mts'],
       ]);
+      assert.ok(script.split('\n').includes(`export ZEROPS_PROJECT_ID=${STABLE_PORTAL_TARGET.projectId}`));
       ran.push('publish');
       if (failPublication) throw new Error('a step on the app container failed (its output is above)');
       return undefined;
@@ -64,6 +66,12 @@ test('records field paths, publishes and reconciles shop operators against the p
   } finally {
     cleanup();
   }
+});
+
+test('only the STABLE release names its project to the grants step, which knows the same project', () => {
+  const grants = readFileSync(new URL('../../app/scripts/demo/erp-editor-grants.mts', import.meta.url), 'utf8');
+  assert.ok(grants.includes(`STABLE_ZEROPS_PROJECT_ID = '${STABLE_PORTAL_TARGET.projectId}'`));
+  for (const apply of [true, false]) assert.doesNotMatch(accessReleaseScript(apply), /ZEROPS_PROJECT_ID/u);
 });
 
 test('a failed shop role reconciliation stops the release without logging operator data', async (t) => {

@@ -109,6 +109,9 @@ export const stageAccessRelease = async ({
     'export NODE_ENV=production ULTRAMODERN_DEPLOYMENT_ENVIRONMENT=stage',
     `export ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL=${REMOTE_COMPOSITION_URL}`,
     'export ONTOS_DATABASE_POOL_SHARED=false',
+    // The project verified above: erp-editor-grants.mts extends AKROS's Retail customer role on STABLE only, and
+    // DEV declares the same deployment environment.
+    `export ZEROPS_PROJECT_ID=${config.projectId}`,
     review ? publish : protectedPublication(publish),
   ].join('\n'));
   return { history, release: { applied: true } };
