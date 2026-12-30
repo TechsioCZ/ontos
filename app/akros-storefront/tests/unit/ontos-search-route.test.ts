@@ -512,6 +512,15 @@ describe("header search BFF", () => {
       expect(contentRequests()).toHaveLength(1);
     },
   );
+  it("answers completely without content when this storefront may not suggest it", async () => {
+    contentReply = () => Response.json({ code: "STOREFRONT_NOT_PERMITTED" }, { status: 403 });
+    const response = await ask("din");
+    const answer: unknown = await response.json();
+    expect(answer).not.toHaveProperty("partial");
+    expect(answer).not.toHaveProperty("content.0");
+    await ask("din");
+    expect(contentRequests()).toHaveLength(1);
+  });
   it.each([
     { groups: [{ group: "CONTENT", items: [] }], state: "suggestions" },
     { groups: [], state: "suggestions" },

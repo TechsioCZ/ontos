@@ -2,7 +2,7 @@ import { StorefrontSearchSuggestionsResponseSchema } from "@app/commerce-storefr
 import type { Operation } from "@ontos/storefront-runtime";
 import { getActiveMarketEntry, marketReadsFor } from "@/ontos/active-market";
 import { articleSlugOf, pageSlugOf } from "@/ontos/articles";
-import { storefrontRead } from "@/ontos/gateway";
+import { OntosError, storefrontRead } from "@/ontos/gateway";
 import { localizeHref } from "@/ontos/market-locale";
 import { getBrandId } from "@/brand/market-policy";
 import { requestChannel } from "@/ontos/channel";
@@ -43,7 +43,16 @@ const answeredWithin = async <A>(read: Promise<A>, ms: number): Promise<A | unde
 
 // Content is public. Never send a company question without a verified company selection.
 const loadContentSuggestions = async (query: string, locale: string, operation: Operation) => {
-  const raw = await storefrontRead("/search-suggestions", { locale, query }, { operation });
+  let raw: Schema.Json;
+  try {
+    raw = await storefrontRead("/search-suggestions", { locale, query }, { operation });
+  } catch (error) {
+    // A refusal is an answer: this storefront may not suggest content, and asking again changes nothing.
+    if (OntosError.is(error) && error.status === 403) {
+      return [];
+    }
+    throw error;
+  }
   const decoded = Schema.decodeUnknownResult(StorefrontSearchSuggestionsResponseSchema)(raw);
   if (Result.isFailure(decoded)) {
     throw new Error("Invalid storefront content suggestions");
