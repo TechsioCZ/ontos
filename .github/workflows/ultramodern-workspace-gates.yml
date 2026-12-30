@@ -1189,16 +1189,16 @@ jobs:
         with:
           lockfile-verdict: ${{ needs.node-artifact-build.result == 'success' && 'reuse' || '' }}
 
-      # The Chromium build is pinned by the Playwright version in the lockfile; its system libraries are the image's.
+      # The Chromium build is pinned by the lockfile; its system libraries are the image's.
       # main's cache warmer saves it for main's lockfile; the demo trunk saves its own from the sessions row.
       # Numbered Shell shards and standalone Cart browser worlds also launch Chromium.
-      - name: Restore the Playwright Chromium build
-        id: playwright-cache
+      - name: Restore the Chromium build
+        id: chromium-cache
         if: &requires-chromium matrix.suite == 'browser' || contains(toJSON(matrix.tasks), './apps/shell-super-app#') || contains(toJSON(matrix.tasks), 'whole:shell-commerce-storefront-cart-')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('app/pnpm-lock.yaml') }}
+          key: ${{ matrix.suite == 'browser' && 'e2e' || 'playwright' }}-chromium-${{ runner.os }}-${{ hashFiles('app/pnpm-lock.yaml') }}
 
       # The download runs in the background while the services start and the migrations run; the browser tests wait
       # for it below.
@@ -1208,7 +1208,11 @@ jobs:
         if: *requires-chromium
         timeout-minutes: 10
         working-directory: app
-        run: bash scripts/ci/install-chromium-with-diagnostics.sh @playwright/test --filter @app/shell-super-app
+        env:
+          # The browser suites run on e2e, the owner suites' Cart browser worlds still on Playwright; each pins its own Chromium.
+          BROWSER_MODULE: ${{ matrix.suite == 'browser' && '@e2e-dev/web' || '@playwright/test' }}
+          BROWSER_PACKAGE: ${{ matrix.browser == 'reference' && '@app/storefront-reference' || '@app/shell-super-app' }}
+        run: bash scripts/ci/install-chromium-with-diagnostics.sh "$BROWSER_MODULE" --filter "$BROWSER_PACKAGE"
 
       - name: Create the local SpiceDB TLS certificate
         if: matrix.browser != 'reference' && matrix.browser != 'storefront'
@@ -1460,14 +1464,14 @@ jobs:
 
       # A cache is readable from its own ref and the default branch only, and main's entry is keyed by main's lockfile,
       # so the demo trunk keeps its own Chromium build. Saved once installed, before the tests can fail.
-      - name: Save the Playwright Chromium build of the demo trunk
+      - name: Save the Chromium build of the demo trunk
         if: >-
-          success() && matrix.browser == 'sessions' && steps.playwright-cache.outputs.cache-hit != 'true' &&
+          success() && matrix.browser == 'sessions' && steps.chromium-cache.outputs.cache-hit != 'true' &&
           github.ref == 'refs/heads/demo/sales-crm'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: ${{ steps.playwright-cache.outputs.cache-primary-key }}
+          key: ${{ steps.chromium-cache.outputs.cache-primary-key }}
 
       - name: Run parallel authenticated browser tests without retries
         if: matrix.browser == 'sessions'
@@ -1480,7 +1484,7 @@ jobs:
         env:
           ONTOS_E2E_RETAINED_PARTY_R2: 'true'
         run: >-
-          mise exec -- pnpm --filter @app/shell-super-app exec playwright test
+          mise exec -- pnpm --filter @app/shell-super-app exec e2e run
           tests/e2e/login.spec.ts --grep 'reloads failed Contacts into a genuinely published R2'
           --workers 1
 
@@ -1504,10 +1508,8 @@ jobs:
         with:
           name: shell-browser-failure-diagnostics-${{ matrix.browser }}-${{ github.run_attempt }}
           path: |
-            app/apps/shell-super-app/test-results/**/trace.zip
-            app/apps/shell-super-app/test-results/**/error-context.md
-            app/apps/storefront-reference/test-results/**/trace.zip
-            app/apps/storefront-reference/test-results/**/error-context.md
+            app/apps/shell-super-app/test-results/**
+            app/apps/storefront-reference/test-results/browser/**
           if-no-files-found: ignore
           retention-days: 3
 

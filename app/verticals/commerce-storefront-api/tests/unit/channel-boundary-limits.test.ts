@@ -138,6 +138,8 @@ const routeLimitsWithUnusable = (routeKey: string) =>
   );
 
 interface ClientIdentity {
+  /** The client's API key its token was issued for. */
+  readonly credentialRef?: string;
   readonly principalId: string;
   readonly sellingLegalEntityId: string;
   readonly storefrontAppId: string;
@@ -313,7 +315,7 @@ const makeWorld = Effect.fnUntraced(function* makeWorld(moduleState: 'active' | 
           compositionRevision: composition.composition.revision,
           principal: {
             authBindingId: '30000000-0000-4000-8000-000000000001',
-            authContextRef: 'storefront-key',
+            authContextRef: client.credentialRef ?? 'storefront-key',
             authenticationNamespaceId: 'ontos.identity.better-auth.v1',
             authMethod: 'api_key',
             legalEntityId: client.sellingLegalEntityId,
@@ -475,6 +477,17 @@ const limitVariable = 'ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT';
 const edgeWithLimit = (limit: number, options: EdgeOptions = {}) =>
   makeEdge({ ...options, environment: { [limitVariable]: String(limit), ...options.environment } });
 
+const askOneOwner: Handle = (channel) => channel.delegate('commerce-catalog').pipe(Effect.as('served'));
+
+/** Every request of this edge calls one owner itself; the shared Current application is already held. */
+const askingEdge = Effect.fnUntraced(function* askingEdge(limit?: number) {
+  const edge = yield* limit === undefined
+    ? makeEdge({ handle: askOneOwner })
+    : edgeWithLimit(limit, { handle: askOneOwner });
+  expect((yield* edge.get(shopA)).status).toBe(200);
+  return { ...edge, held: () => edge.owners.state.delegations - 2 };
+});
+
 const saturated = { cacheControl: 'no-store', retryAfter: '1', status: 429 };
 
 describe('Commerce Storefront trace context', () => {
@@ -515,7 +528,7 @@ describe('Commerce Storefront trace context', () => {
 describe('Commerce Storefront requests in flight per client', () => {
   it.effect('refuses the request over the limit before any owner or module call, as the retryable limit', () =>
     Effect.gen(function* overTheLimit() {
-      const edge = yield* edgeWithLimit(2);
+      const edge = yield* askingEdge(2);
       edge.owners.hold();
       const first = yield* edge.send(shopA);
       const second = yield* edge.send(shopA);
@@ -529,7 +542,7 @@ describe('Commerce Storefront requests in flight per client', () => {
         retryable: true,
         status: 429,
       });
-      expect(edge.owners.state.delegations).toBe(2);
+      expect(edge.held()).toBe(2);
       expect(edge.stateReads).toHaveLength(stateReads);
       edge.owners.release();
       expect([(yield* first).status, (yield* second).status]).toEqual([503, 503]);
@@ -566,7 +579,7 @@ describe('Commerce Storefront requests in flight per client', () => {
 
   it.effect('lets an unauthenticated or invalid request take and learn nothing of an allowance', () =>
     Effect.gen(function* unauthenticated() {
-      const edge = yield* edgeWithLimit(2);
+      const edge = yield* askingEdge(2);
       edge.owners.hold();
       const first = yield* edge.send(shopA);
       yield* edge.owners.waitingFor(1);
@@ -633,9 +646,9 @@ describe('Commerce Storefront requests in flight per client', () => {
 
   it.effect('admits 32 requests of one client without configuration and refuses the next', () =>
     Effect.gen(function* byDefault() {
-      const edge = yield* makeEdge();
+      const edge = yield* askingEdge();
       const held = yield* edge.occupy(shopA, 32);
-      expect(edge.owners.state.delegations).toBe(32);
+      expect(edge.held()).toBe(32);
       expect(yield* edge.get(shopA)).toMatchObject(saturated);
       edge.owners.release();
       yield* Effect.all(held);
@@ -797,6 +810,60 @@ const streamed = (length: number) =>
     },
   });
 
+describe('Commerce Storefront Current application', () => {
+  it.effect('is one Registry answer for the reads of five seconds', () =>
+    Effect.gen(function* sharedByReads() {
+      const edge = yield* makeEdge();
+      expect((yield* edge.get(shopA)).status).toBe(200);
+      yield* TestClock.adjust(2000);
+      expect((yield* edge.get(shopA)).status).toBe(200);
+      expect(edge.owners.state.delegations).toBe(1);
+      // Another storefront is another answer.
+      expect((yield* edge.get(shopB)).status).toBe(200);
+      expect(edge.owners.state.delegations).toBe(2);
+      yield* TestClock.adjust(5000);
+      expect((yield* edge.get(shopA)).status).toBe(200);
+      expect(edge.owners.state.delegations).toBe(3);
+    }),
+  );
+});
+
+it.effect('admits a token of another company or credential itself, whatever it shares with the first', () =>
+  Effect.gen(function* ownAdmission() {
+    const edge = yield* makeEdge();
+    expect((yield* edge.get(shopA)).status).toBe(200);
+    edge.owners.refuse(json(403, { code: 'gateway_context_denied', status: 403 }));
+    // Served on the answer shared a moment ago.
+    expect((yield* edge.get(shopA)).status).toBe(200);
+    for (const other of [
+      { ...shopA, sellingLegalEntityId: '70000000-0000-4000-8000-000000000002' },
+      { ...shopA, credentialRef: 'revoked-key' },
+    ]) {
+      expect((yield* edge.get(other)).status).not.toBe(200);
+    }
+  }),
+);
+
+it.effect('names the reads of five seconds as one request to Shell, so they share one client binding read', () =>
+  Effect.gen(function* oneName() {
+    const edge = yield* askingEdge();
+    const names = () =>
+      new Set(
+        edge.owners.calls.flatMap(([pathname, sent]) =>
+          pathname.endsWith('/auth/delegated/gateway-context') ? [sent.get('x-ontos-storefront-request')] : [],
+        ),
+      );
+    yield* TestClock.adjust(4999);
+    expect((yield* edge.get(shopA)).status).toBe(200);
+    // The renewal of the shared Current application asks under a name of its own.
+    const shared = names().size;
+    expect(shared).toBeLessThanOrEqual(2);
+    yield* TestClock.adjust(1);
+    expect((yield* edge.get(shopA)).status).toBe(200);
+    expect(names().size).toBe(shared + 1);
+  }),
+);
+
 describe('Commerce Storefront request budgets', () => {
   it.effect('admits a declared body at the size limit and refuses one byte over before the token is read', () =>
     Effect.gen(function* declaredSize() {
@@ -835,7 +902,8 @@ describe('Commerce Storefront request budgets', () => {
       });
       expect((yield* edge.get(shopA)).status).toBe(200);
       expect(edge.owners.state.delegations).toBe(maxOwnerAttempts);
-      further = maxOwnerAttempts;
+      // The Current application is shared now, so the whole budget is the route's.
+      further = maxOwnerAttempts + 1;
       const over = yield* edge.get(shopA);
       expect(over.status).toBe(429);
       expect(over.text).toContain('REQUEST_LIMIT_EXCEEDED');

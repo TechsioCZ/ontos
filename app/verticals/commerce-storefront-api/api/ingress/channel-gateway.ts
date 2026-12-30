@@ -450,13 +450,14 @@ const verifyStorefrontToken = Effect.fn('ChannelGateway.verifyToken')(function* 
       ActionPrincipalUnavailableError: () => refuse(authorizationUnavailable),
     }),
   );
-  const { legalEntityId, principalId, tenantId, trustedStorefrontId } = claims.principal;
+  const { authContextRef, legalEntityId, principalId, tenantId, trustedStorefrontId } = claims.principal;
   if (!isStorefrontToken(claims) || legalEntityId === undefined || trustedStorefrontId === undefined) {
     return yield* refuse(authenticationFailed);
   }
   return {
     clientPrincipalId: principalId,
     compositionRevision: claims.compositionRevision,
+    credentialRef: authContextRef,
     sellingLegalEntityId: legalEntityId,
     storefrontAppId: trustedStorefrontId,
     tenantId,
@@ -523,6 +524,11 @@ interface DelegationInput {
   readonly refuse: Refuse;
   /** Runs the renewal of a shared search answer as work of its own, never under this request's identity. */
   readonly renewal: OwnWork;
+  /**
+   * A read may share the storefront's own admission (its Current application and its client binding) with the reads of
+   * the last five seconds. A change, and a customer's search, prove both themselves.
+   */
+  readonly sharesAdmission: boolean;
   readonly token: VerifiedToken;
 }
 
@@ -588,11 +594,16 @@ const credentialTransport = ({ discovery }: DelegationInput) =>
 /** The owner a storefront search read assertion is for. */
 const SEARCH_AUDIENCE = 'commerce-search';
 
-/** One Storefront Client of one selling company and Storefront, in the release its token names. */
-const searchDelegationKey = (token: VerifiedToken) =>
+/**
+ * One Storefront Client by one of its credentials, for one selling company and Storefront, in the release its token
+ * names. What Shell admitted for this key is shared under it alone: a token of another company or another (perhaps
+ * revoked) credential of the same client is admitted by Shell itself.
+ */
+const admittedClientKey = (token: VerifiedToken) =>
   [
     token.tenantId,
     token.clientPrincipalId,
+    token.credentialRef ?? '',
     token.sellingLegalEntityId,
     token.storefrontAppId,
     token.compositionRevision,
@@ -657,8 +668,12 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
   const identity = Context.make(ChannelRequestIdentity, yield* ChannelRequestIdentity);
   const shares = yield* SearchReadShares;
   // Names this storefront request to Shell, which shares the client's binding read between its exchanges. Generated
-  // here, so no client can make two of its requests share one (the correlation may be the client's own).
-  const storefrontRequest = yield* crypto.uuidV4();
+  // here, so no client can make two of its requests share one (the correlation may be the client's own). The reads of
+  // five seconds go by one name, so they share one binding read.
+  const ownRequest = yield* crypto.uuidV4();
+  const storefrontRequest = input.sharesAdmission
+    ? shares.readRequest(admittedClientKey(input.token), yield* Clock.currentTimeMillis, ownRequest)
+    : ownRequest;
   return Effect.fn('ChannelGateway.delegate')(function* delegate(
     audience: string,
     legalEntityScope: StorefrontDelegationScope = 'subject',
@@ -697,7 +712,7 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
     // the client and selling company at most once per its short life in this process, renewed off the request path.
     if (searchRead && audience === SEARCH_AUDIENCE && legalEntityScope === 'subject') {
       return yield* shares.searchDelegation(
-        searchDelegationKey(token),
+        admittedClientKey(token),
         yield* Clock.currentTimeMillis,
         issue(input, storefrontRequest).pipe(Effect.provideContext(identity)),
         input.renewal(
@@ -848,7 +863,7 @@ const askCurrentApplication = Effect.fn('ChannelGateway.askCurrentApplication')(
 });
 
 /**
- * The Current application asked again for a Guest search's shared answer, in the background: with a credential, a
+ * The Current application asked again for a read's shared answer, in the background: with a credential, a
  * record and an identity of its own (`detachedFrom`, `renewal`), so its owner calls, its correlation and any refusal
  * stay off the request that started it.
  */
@@ -866,23 +881,25 @@ const renewCurrentApplication = (channel: StorefrontChannelRequestContext, deleg
   );
 
 /**
- * Storefront Registry's Current registration and Channel, asked on every request; a Guest search route shares a
- * Current answer for at most five seconds (`SearchReadShares`), renewed off the request path while it is held.
+ * Storefront Registry's Current registration and Channel. A read shares a Current answer for at most five seconds
+ * (`SearchReadShares`) with the reads of the same client, credential and selling company, renewed off the request path
+ * while it is held: it is a fact of the storefront, no customer's, and asking it is also where Shell first admits the
+ * token's company. Shell still admits the client itself before every owner. A change, and a customer's search, ask it every time.
  */
 const requireCurrentApplication = Effect.fn('ChannelGateway.currentApplication')(function* currentApplication(
   channel: StorefrontChannelRequestContext,
-  searchDelegation: DelegationInput | undefined,
+  delegation: DelegationInput,
 ) {
   const ask = askCurrentApplication(channel);
-  if (searchDelegation === undefined) {
+  if (!delegation.sharesAdmission) {
     return yield* ask;
   }
   const shares = yield* SearchReadShares;
   return yield* shares.currentApplication(
-    channel,
+    [admittedClientKey(delegation.token), channel.channel].join('\u0000'),
     yield* Clock.currentTimeMillis,
     ask,
-    renewCurrentApplication(channel, searchDelegation),
+    renewCurrentApplication(channel, delegation),
   );
 });
 
@@ -1130,7 +1147,8 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const { channel } = admittedHeaders;
       yield* Ref.update(facts, (current) => ({ ...current, channel }));
       const claimAttempt = yield* makeAttemptBudget(requestOwnerAttempts(routeKey, limits.maxOwnerAttempts), fail);
-      const delegation = { claimAttempt, discovery, refuse: fail, renewal, token };
+      const sharesAdmission = !isChangeForm(route.form) && !isCustomerDiscovery(discovery);
+      const delegation = { claimAttempt, discovery, refuse: fail, renewal, sharesAdmission, token };
       const delegate = yield* makeDelegate(delegation);
       const application = {
         channel,
@@ -1154,7 +1172,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const { admittedHeaders, application, channel, delegation } = yield* search === undefined
         ? prepare
         : timeSearchPhase(search.timings, 'searchPreRegistryMillis', prepare, search.start);
-      const checkApplication = requireCurrentApplication(application, searchRead ? delegation : undefined);
+      const checkApplication = requireCurrentApplication(application, delegation);
       const registration = yield* search === undefined
         ? checkApplication
         : timeSearchPhase(search.timings, 'searchRegistryMillis', checkApplication);

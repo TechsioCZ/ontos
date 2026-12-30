@@ -235,6 +235,28 @@ it.effect('reads the client binding once per storefront request, never across re
   }),
 );
 
+it.effect('serves a client bound again on its next exchange, within the same share', () =>
+  Effect.gen(function* forgetsUnboundClient() {
+    let bound = false;
+    const admission = storefrontClientAdmissionOf(
+      ports({
+        binding: ({ principalId: asked, tenantId: tenant }) =>
+          Effect.sync(() =>
+            bound ? Option.some({ ...binding, principalId: asked, tenantId: tenant }) : Option.none(),
+          ),
+      }),
+    );
+    const exchange = admission
+      .requireCurrentAccessToken(accessTokenPrincipal, 1)
+      .pipe(
+        Effect.provideService(StorefrontAdmissionRequest, Option.some(storefrontRequestShare('edge-key', 'reads-1'))),
+      );
+    expect(yield* refusalOf(exchange)).toBe('unbound');
+    bound = true;
+    yield* exchange;
+  }),
+);
+
 it.effect('shares one caller’s binding read between storefront searches for five seconds, never a failed one', () =>
   Effect.gen(function* sharesBindingBetweenSearches() {
     let reads = 0;

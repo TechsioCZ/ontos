@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# Downloads the Chromium that a package's Playwright pins and proves that this runner can run it:
-#   install-chromium-with-diagnostics.sh <playwright module> [pnpm selector...]
+# Downloads the Chromium that a package's browser runner pins and proves that this runner can run it:
+#   install-chromium-with-diagnostics.sh <browser module> [pnpm selector...]
 # Nothing comes from apt. The hosted image ships Google Chrome, so it already holds every library Chromium links;
 # `playwright install-deps` only refreshed 15 MB of indexes, upgraded those libraries by a patch and added X11 bitmap,
 # Chinese, Japanese and Thai fonts, which no page under test renders. That took 18 s to more than 10 minutes a job.
 # The image versions rotate, so every job proves its own image and fails here, naming what is missing. Playwright's own
 # host check cannot: it looks for `chrome-linux`, and the pinned builds unpack to `chrome-linux64`.
 set -euo pipefail
-module="${1:?usage: install-chromium-with-diagnostics.sh <playwright module> [pnpm selector...]}"
+module="${1:?usage: install-chromium-with-diagnostics.sh <browser module> [pnpm selector...]}"
 shift
 in_package=(mise exec -- pnpm "$@" exec)
-cli=playwright
-if [[ "$module" == playwright-core ]]; then cli=playwright-core; fi
+case "$module" in
+  @e2e-dev/web) cli=e2e-web ;;
+  playwright-core) cli=playwright-core ;;
+  *) cli=playwright ;;
+esac
 
 log="${RUNNER_TEMP:?}/chromium-install"
 mkdir -p "$log"
@@ -48,7 +51,13 @@ phase_event "Chromium phase end: $phase elapsed=$((SECONDS - phase_started))s"
 start_phase launch
 # shellcheck disable=SC2016 # Node expands the template literals.
 "${in_package[@]}" node --input-type=module --eval '
-  const { chromium } = await import(process.argv[1]);
+  const { createRequire } = await import("node:module");
+  const [, module] = process.argv;
+  // e2e keeps its browser driver to itself; the probe launches the very one the suite will.
+  const { chromium } =
+    module === "@e2e-dev/web"
+      ? createRequire(import.meta.resolve(module))("playwright-core")
+      : await import(module);
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage();

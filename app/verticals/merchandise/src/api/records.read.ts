@@ -109,7 +109,14 @@ export const recordsRead = defineRead(
   {
     prepare: (input: RecordsRequest, context) =>
       akrosServiceKeyGuard(input, context.scope).pipe(
-        Effect.andThen(merchandiseRecordsPreparation(context.scope, input).pipe(Effect.mapError(readFailure))),
+        Effect.andThen(
+          merchandiseRecordsPreparation(
+            context.scope,
+            input,
+            // The records are not filtered by row: Core's own answer decides them when it covers every one.
+            context.listAccess?.groups.length === 0 ? context.ownDecision : undefined,
+          ).pipe(Effect.mapError(readFailure)),
+        ),
       ),
     load: (input: RecordsRequest, context) =>
       context.services.records(input, context.prepared).pipe(

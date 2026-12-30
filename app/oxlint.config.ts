@@ -1322,7 +1322,6 @@ export default defineConfig({
       // replacing || with ?? changes fallback behavior, and those strings are validated later.
       files: [
         'apps/shell-super-app/modern.config.ts',
-        'apps/shell-super-app/playwright.config.ts',
         'packages/core-runtime/src/outbox/poller.ts',
         'verticals/party-registry/modern.config.ts',
       ],

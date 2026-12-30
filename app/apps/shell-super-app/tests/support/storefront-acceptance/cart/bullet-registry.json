@@ -16642,14 +16642,18 @@
         "--",
         "pnpm",
         "exec",
-        "playwright",
-        "test",
-        "--reporter=json",
-        "--workers=1",
+        "e2e",
+        "run",
+        "--target",
+        "javascript",
+        "--reporter",
+        "json",
+        "--workers",
+        "1",
         "tests/browser/cart-flow.spec.ts",
         "tests/browser/cart.spec.ts"
       ],
-      "note": "the browser specs of the reference Storefront (no server; the spec renders the page itself); needs: Chromium for Playwright (`playwright install chromium`)",
+      "note": "the browser specs of the reference Storefront (no server; the spec renders the page itself); needs: Chromium for E2E (`e2e-web install`)",
       "suite": "reference-browser",
       "tests": [
         {

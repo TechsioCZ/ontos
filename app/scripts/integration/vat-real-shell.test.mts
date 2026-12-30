@@ -96,6 +96,7 @@ import { executeApplyCommandWithAuthorization } from '../../verticals/finance-bi
 import { executeVatChoicesWithAuthorization } from '../../verticals/finance-billing/src/api/vat-choices-client.ts';
 import { executePlaceStorefrontOrderWithAuthorization } from '../../verticals/merchandise/src/api/place-storefront-order-action-client.ts';
 import { executeRecordsWithAuthorization } from '../../verticals/merchandise/src/api/records-client.ts';
+import { writtenColumns } from '../../verticals/merchandise/tests/support/vat-transition-fixture.ts';
 import { executeApplicableTaxRuleSetWithAuthorization } from '../../verticals/tax/src/api/applicable-tax-rule-set-client.ts';
 import { executeCreateTaxRuleWithAuthorization } from '../../verticals/tax/src/api/create-tax-rule-action-client.ts';
 import { executeDeclareSellerVatRegimeWithAuthorization } from '../../verticals/tax/src/api/declare-seller-vat-regime-action-client.ts';
@@ -405,9 +406,11 @@ const setUpScenario = Effect.fn('VatRealShell.setUp')(function* setUpScenario(
   yield* Effect.forEach(
     MERCHANDISE_TABLES,
     (table) =>
-      sql.unsafe(
-        `insert into demo_merchandise.${table} select * from jsonb_populate_recordset(null::demo_merchandise.${table}, $1::jsonb)`,
-        [rowsOf(table)],
+      Effect.flatMap(writtenColumns(sql, table), (columns) =>
+        sql.unsafe(
+          `insert into demo_merchandise.${table} (${columns}) select ${columns} from jsonb_populate_recordset(null::demo_merchandise.${table}, $1::jsonb)`,
+          [rowsOf(table)],
+        ),
       ),
     { concurrency: 1, discard: true },
   );

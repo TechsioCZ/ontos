@@ -34,7 +34,7 @@ const slovak = publishedArticle({
 });
 const aboutUs = publishedArticle({ kind: "PAGE", title: "O nás", useKey: "page-o-nas" });
 
-let published: ContentJson[];
+let published: (ContentJson & { readonly revisionId: string })[];
 let refusal: Response | null;
 /** Use keys whose text the edge refuses with the owner's 403, the way an article naming a Product does without Assortment. */
 let forbidden: string[];
@@ -64,9 +64,10 @@ const contentsRoute = (request: Request): Response | undefined => {
       changePosition: 42,
       complete: end >= matching.length,
       entries: [
-        ...matching
-          .slice(start, end)
-          .map((content) => publishedEntry(content.useKey, content.language, content.contentId)),
+        ...matching.slice(start, end).map((content) => ({
+          ...publishedEntry(content.useKey, content.language, content.contentId),
+          ...("revisionId" in content && { revisionId: content.revisionId }),
+        })),
         { language: "cs", outcome: "NO_SELECTION", useKey: "blog-bez-vyberu" },
         {
           contentId: "88888888-8888-4888-8888-888888888888",
@@ -199,6 +200,8 @@ describe("blog articles from OntOS Content", () => {
       { contentId: aboutUs.contentId, slug: "o-nas" },
     ]);
     published = [];
+    const { clearSharedReads } = await import("@/ontos/shared-read");
+    clearSharedReads();
     await expect(runtime.request.run(async () => await Page(props("o-nas")))).rejects.toMatchObject(
       { digest: "NEXT_HTTP_ERROR_FALLBACK;404" },
     );
@@ -239,6 +242,25 @@ describe("blog articles from OntOS Content", () => {
       expect(calls.filter((call) => call.startsWith("GET /contents/"))).toHaveLength(links.length);
     },
   );
+
+  it("reads again only the article published since the last list", async () => {
+    const { clearSharedReads } = await import("@/ontos/shared-read");
+    const BlogPage = runtime.listPage.default;
+    const list = async () =>
+      await runtime.renderPage(<BlogPage searchParams={Promise.resolve({})} />);
+    await list();
+    const revised = { ...torque, revisionId: aboutUs.contentId, title: "Nové momenty" };
+    published = [outdoor, revised];
+    clearSharedReads();
+    const before = await contentCalls();
+    const { screen } = await list();
+    expect(screen.getByRole("link", { name: "Nové momenty" })).toBeTruthy();
+    const calls = await contentCalls();
+    expect(calls.slice(before.length)).toEqual([
+      "GET /contents",
+      "GET /contents/blog-utahovaci-momenty",
+    ]);
+  });
 
   it("lists no articles when none are published", async () => {
     published = [aboutUs];
@@ -312,6 +334,8 @@ const reference = (resourceType: string, moduleId = "commerce.content") => ({
   tenantId: outdoor.variantId,
 });
 const renderBlocks = async (...blocks: readonly object[]) => {
+  const { clearSharedReads } = await import("@/ontos/shared-read");
+  clearSharedReads();
   published = [
     publishedArticle({
       attribution: { factualUpdatedOn: "2026-05-12", subjects: [] },

@@ -107,7 +107,9 @@ const tenantVariants = (detail: ContentManagementDetailResponse): readonly Artic
     variant.scope.kind === 'TENANT' ? Result.succeed(variantOfDetail(variant)) : Result.failVoid,
   );
 
-const tenantSelections = (detail: ContentManagementDetailResponse): readonly ArticleSelectionState[] =>
+const tenantSelections = (
+  detail: Pick<ContentManagementDetailResponse, 'selections'>,
+): readonly ArticleSelectionState[] =>
   Arr.filterMap(detail.selections, (selection) =>
     selection.target.kind === 'TENANT'
       ? Result.succeed({
@@ -200,23 +202,30 @@ export interface ArticleSummary {
   readonly variants: readonly ArticleVariantState[];
 }
 
-const summaryOf = Effect.fn('ArticleClient.summaryOf')(function* summaryOfContent(content: ListedContent) {
-  const read = yield* readArticle(content.contentId);
-  const primary = Arr.findFirst(read.variants, (variant) => variant.language === 'cs').pipe(
-    Option.orElse(() => Arr.head(read.variants)),
+/** The list row of one article or page; the owner states its overview in the list itself. */
+const summaryOf = ({ contentId, internalName, kind, overview }: ListedContent): Option.Option<ArticleSummary> => {
+  if (overview === undefined || !isEditorialKind(kind)) {
+    return Option.none();
+  }
+  const variants = overview.variants.map(variantOfDetail);
+  const primary = Option.orElse(
+    Arr.findFirst(overview.variants, (variant) => variant.language === 'cs'),
+    () => Arr.head(overview.variants),
   );
-  const title = Option.flatMapNullishOr(primary, (variant) => read.documents.get(variant.variantId)?.title);
   const language = Option.match(primary, { onNone: () => 'cs', onSome: (variant) => variant.language });
-  return {
-    contentId: content.contentId,
-    kind: read.kind,
-    lastChange: read.lastChange,
-    slug: articleSlugOfSelections(read.selections, language, read.kind),
-    status: articleStatusOf(read.variants),
-    title: Option.getOrElse(title, () => read.internalName),
-    variants: read.variants,
-  } satisfies ArticleSummary;
-});
+  return Option.some({
+    contentId,
+    kind,
+    lastChange: Option.some(overview.lastChangedAt),
+    slug: articleSlugOfSelections(tenantSelections(overview), language, kind),
+    status: articleStatusOf(variants),
+    title: primary.pipe(
+      Option.flatMapNullishOr(({ title }) => title),
+      Option.getOrElse(() => internalName),
+    ),
+    variants,
+  });
+};
 
 const firstPage: string | null = null;
 
@@ -225,21 +234,21 @@ const loadListPage = Effect.fn('ArticleClient.loadListPage')(function* loadListP
 ) {
   const requestCorrelation = yield* token('content:article-list');
   const page = yield* executeContentManagementList(
-    afterContentId === null ? {} : { afterContentId },
+    { ...Record.getSomes({ afterContentId: Option.fromNullOr(afterContentId) }), overview: true },
     requestCorrelation,
   );
   return [page.contents, Option.fromNullishOr(page.nextAfterContentId)] as const;
 });
 
-/** The Tenant's articles: every page of its Content read, the ARTICLEs summarised. */
+/** The Tenant's articles, or its pages: one read per page of its Content, whatever the number of articles. */
 export const listArticles = (pages: boolean) =>
   Stream.paginate(firstPage, loadListPage).pipe(
-    Stream.filter(
-      (content) =>
-        content.subject === undefined && isEditorialKind(content.kind) && (content.kind !== ARTICLE_KIND) === pages,
-    ),
-    Stream.mapEffect(summaryOf, { concurrency: 4 }),
     Stream.runCollect,
+    Effect.map((contents) =>
+      contents.flatMap((content) =>
+        Option.toArray(summaryOf(content)).filter(({ kind }) => (kind !== ARTICLE_KIND) === pages),
+      ),
+    ),
     Effect.mapError(failureOf),
   );
 

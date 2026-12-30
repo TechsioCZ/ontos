@@ -97,11 +97,13 @@ export const storefrontClientUnavailable = (cause?: unknown) =>
  * in several exchanges per request (the Registry gate, then the owners it serves), and each asks Storefront Registry
  * for the same client binding.
  *
- * - Within one storefront request (`storefrontRequestShare`): read once for the request's exchanges.
+ * - Within one storefront request (`storefrontRequestShare`): read once for the request's exchanges. The edge names the
+ *   read-only requests of one client together for five seconds, so those share one read.
  * - A read-only storefront search (`storefrontSearchReadShare`): read once per calling credential and client for five
  *   seconds across requests, so a revoked binding may keep serving searches up to five seconds (owner ruling).
  *
- * A failed read is never kept. Every other exchange reads the binding itself.
+ * Only a bound client is kept: a failed read, or a client Registry holds no binding for, is asked again by the next
+ * exchange, so a client bound again is served at once. Every other exchange reads the binding itself.
  */
 export interface StorefrontBindingShare {
   readonly key: string;
@@ -136,8 +138,8 @@ export const storefrontClientAdmissionOf = (ports: StorefrontClientPorts): Store
   const requestBindings = new Map<string, { readonly expiresAt: number; readonly read: BindingRead }>();
   /**
    * The binding of one client within one share (`StorefrontBindingShare`): the first exchange reads it, the share's
-   * other exchanges (also concurrent ones) receive that same answer until it expires. A failed read is never shared
-   * beyond the exchanges already waiting on it, and no answer is shared with another share or calling credential.
+   * other exchanges (also concurrent ones) receive that same answer until it expires. A failed read or an unbound client
+   * is never shared beyond the exchanges already waiting on it, and no answer is shared with another share or calling credential.
    */
   const bindingOfRequest = Effect.fn('StorefrontClientAdmission.bindingOfRequest')(function* bindingOfRequest(
     identity: StorefrontClientIdentity,
@@ -159,8 +161,12 @@ export const storefrontClientAdmissionOf = (ports: StorefrontClientPorts): Store
         }
       }
     }
+    const forget = Effect.sync(() => requestBindings.delete(key));
     const read = yield* Effect.cached(
-      ports.binding(identity).pipe(Effect.tapError(() => Effect.sync(() => requestBindings.delete(key)))),
+      ports.binding(identity).pipe(
+        Effect.tap((bound) => (Option.isNone(bound) ? forget : Effect.void)),
+        Effect.tapError(() => forget),
+      ),
     );
     requestBindings.set(key, { expiresAt: now + share.ttlMillis, read });
     return yield* read;

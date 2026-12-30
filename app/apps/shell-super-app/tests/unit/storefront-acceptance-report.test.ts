@@ -5,7 +5,8 @@ import { assert, expect, it } from 'effect-rstest';
 
 import { sha256Hex } from '../support/storefront-acceptance/digest.ts';
 import { substitutionsOfFixtures } from '../support/storefront-acceptance/fixtures.ts';
-import { PLAYWRIGHT_RESULT_FILE } from '../support/storefront-acceptance/playwright.ts';
+import { BROWSER_RESULT_FILE } from '../support/storefront-acceptance/browser-result.ts';
+import type { BrowserTest } from '../support/storefront-acceptance/browser-result.ts';
 import { ReportSchema, buildReport, verifyReport, writeReport } from '../support/storefront-acceptance/report.ts';
 import {
   ScenarioDefinitionSchema,
@@ -148,7 +149,7 @@ const withDirectory = <Value, Failure, Requirements>(
       const fileSystem = yield* FileSystem.FileSystem;
       const directory = yield* fileSystem.makeTempDirectoryScoped();
       yield* fileSystem.makeDirectory(`${directory}/exchanges`);
-      yield* fileSystem.makeDirectory(`${directory}/playwright`);
+      yield* fileSystem.makeDirectory(`${directory}/browser`);
       return yield* inside(directory);
     }),
   );
@@ -184,40 +185,22 @@ const expectedOf = (rows: Rows, overrides: Partial<Parameters<typeof verifyRepor
 const problemsOf = (directory: string, rows: Rows, overrides: Partial<Parameters<typeof verifyReport>[3]> = {}) =>
   verifyReport(directory, buildReport(metadata, rows, []), [], expectedOf(rows, overrides));
 
-const playwrightResult = (status: 'expected' | 'flaky' | 'skipped' | 'unexpected') =>
-  JSON.stringify({
-    suites: [
-      {
-        specs: [
-          {
-            tests: [
-              {
-                projectName: 'chromium',
-                results: [{ attachments: [{ name: 'trace', path: 'trace.zip' }] }],
-                status,
-              },
-            ],
-            title: 'H-01 first visit',
-          },
-        ],
-        suites: [],
-        title: 'storefront.spec.ts',
-      },
-    ],
-  });
+const browserResult = (status: BrowserTest['status'], test = 'H-01 first visit', trace = 'trace.md') =>
+  JSON.stringify({ tests: [{ project: 'chromium', status, test: `storefront.spec.ts › ${test}`, trace }] });
 
-/** The first bytes of every zip archive. */
-const ZIP = 'PK\u0003\u0004 trace';
+/** The head of the trace page the runner keeps of a test. */
+const tracePage = (testStatus: 'failed' | 'passed') =>
+  `# ${testStatus === 'passed' ? '✓' : '✗'} H-01 first visit\n\n1.2s · target \`chromium\` · attempt 1`;
 
 const traceOf = (directory: string, testStatus: 'failed' | 'passed') =>
   Effect.gen(function* traceArtifact() {
     const fileSystem = yield* FileSystem.FileSystem;
-    yield* fileSystem.writeFileString(`${directory}/trace.zip`, ZIP);
+    yield* fileSystem.writeFileString(`${directory}/trace.md`, tracePage(testStatus));
     return {
-      file: 'trace.zip',
+      file: 'trace.md',
       kind: 'BROWSER_TRACE',
       project: 'chromium',
-      sha256: yield* sha256Hex(ZIP),
+      sha256: yield* sha256Hex(tracePage(testStatus)),
       test: 'storefront.spec.ts › H-01 first visit',
       testStatus,
     } satisfies Artifact;
@@ -431,7 +414,7 @@ it.layer(NodeServices.layer)((suite) => {
     ),
   );
 
-  suite.effect('a browser PASS needs a trace of a test that the ingested Playwright result lists as passed', () =>
+  suite.effect('a browser PASS needs a trace of a test that the ingested browser result lists as passed', () =>
     withDirectory((directory) =>
       Effect.gen(function* browser() {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -441,25 +424,25 @@ it.layer(NodeServices.layer)((suite) => {
           expect.objectContaining({ code: 'browser_result_missing' }),
         );
 
-        yield* fileSystem.writeFileString(`${directory}/${PLAYWRIGHT_RESULT_FILE}`, playwrightResult('unexpected'));
+        yield* fileSystem.writeFileString(`${directory}/${BROWSER_RESULT_FILE}`, browserResult('failed'));
         expect(yield* problemsOf(directory, browserRow(trace))).toContainEqual(
           expect.objectContaining({ code: 'browser_status_mismatch' }),
         );
 
-        yield* fileSystem.writeFileString(`${directory}/${PLAYWRIGHT_RESULT_FILE}`, playwrightResult('skipped'));
+        yield* fileSystem.writeFileString(`${directory}/${BROWSER_RESULT_FILE}`, browserResult('skipped'));
         expect(yield* problemsOf(directory, browserRow(trace))).toContainEqual(
           expect.objectContaining({ code: 'browser_status_mismatch' }),
         );
 
         yield* fileSystem.writeFileString(
-          `${directory}/${PLAYWRIGHT_RESULT_FILE}`,
-          playwrightResult('expected').replace('first visit', 'another visit'),
+          `${directory}/${BROWSER_RESULT_FILE}`,
+          browserResult('passed', 'H-01 another visit'),
         );
         expect(yield* problemsOf(directory, browserRow(trace))).toContainEqual(
           expect.objectContaining({ code: 'browser_test_missing' }),
         );
 
-        yield* fileSystem.writeFileString(`${directory}/${PLAYWRIGHT_RESULT_FILE}`, playwrightResult('expected'));
+        yield* fileSystem.writeFileString(`${directory}/${BROWSER_RESULT_FILE}`, browserResult('passed'));
         expect(yield* problemsOf(directory, browserRow(trace))).toEqual([]);
       }),
     ),
@@ -469,7 +452,7 @@ it.layer(NodeServices.layer)((suite) => {
     withDirectory((directory) =>
       Effect.gen(function* failedTrace() {
         const fileSystem = yield* FileSystem.FileSystem;
-        yield* fileSystem.writeFileString(`${directory}/${PLAYWRIGHT_RESULT_FILE}`, playwrightResult('unexpected'));
+        yield* fileSystem.writeFileString(`${directory}/${BROWSER_RESULT_FILE}`, browserResult('failed'));
         const trace = yield* traceOf(directory, 'failed');
         expect(yield* problemsOf(directory, browserRow(trace))).toContainEqual(
           expect.objectContaining({ code: 'browser_test_failed' }),
@@ -610,17 +593,14 @@ it.layer(NodeServices.layer)((suite) => {
     ),
   );
 
-  suite.effect('a browser row cannot be passed by a text file named trace.zip and an unrelated test', () =>
+  suite.effect('a browser row cannot be passed by a text file named trace.md and an unrelated test', () =>
     withDirectory((directory) =>
       Effect.gen(function* unrelatedTest() {
         const fileSystem = yield* FileSystem.FileSystem;
-        yield* fileSystem.writeFileString(`${directory}/trace.zip`, 'plain text');
-        yield* fileSystem.writeFileString(
-          `${directory}/${PLAYWRIGHT_RESULT_FILE}`,
-          playwrightResult('expected').replace('H-01 first visit', 'adds 1+1'),
-        );
+        yield* fileSystem.writeFileString(`${directory}/trace.md`, 'plain text');
+        yield* fileSystem.writeFileString(`${directory}/${BROWSER_RESULT_FILE}`, browserResult('passed', 'adds 1+1'));
         const trace: Artifact = {
-          file: 'trace.zip',
+          file: 'trace.md',
           kind: 'BROWSER_TRACE',
           project: 'chromium',
           sha256: yield* sha256Hex('plain text'),
@@ -631,13 +611,11 @@ it.layer(NodeServices.layer)((suite) => {
         const problems = yield* problemsOf(directory, [
           { definition: row, outcome: passed([trace], held, substitutionsOfFixtures(row.fixtures)) },
         ]);
-        expect(problems).toContainEqual(expect.objectContaining({ code: 'invalid_zip', rowId: 'E1-08' }));
+        expect(problems).toContainEqual(expect.objectContaining({ code: 'invalid_trace', rowId: 'E1-08' }));
         expect(problems).toContainEqual(expect.objectContaining({ code: 'foreign_browser_test' }));
         yield* fileSystem.writeFileString(
-          `${directory}/${PLAYWRIGHT_RESULT_FILE}`,
-          playwrightResult('expected')
-            .replace('H-01 first visit', 'E1-08 first HTML')
-            .replace('"trace.zip"', '"other.zip"'),
+          `${directory}/${BROWSER_RESULT_FILE}`,
+          browserResult('passed', 'E1-08 first HTML', 'other.md'),
         );
         expect(
           yield* problemsOf(directory, [

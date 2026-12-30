@@ -10,6 +10,10 @@
  * Search admits every search against Storefront Registry itself (its Guest admission, and the Registry generation it
  * is admitted under, which a revocation advances), so only the origin list the edge checks may lag the Registry by up
  * to five seconds.
+ *
+ * Every other read shares the Current application, and the name Shell shares its client's binding read under, too
+ * (ADR-0034, 30 December 2026): there a suspension or a revoked binding may lag by the same five seconds. A change
+ * asks both every time.
  */
 import type { StorefrontOwnerDelegation } from '@app/commerce-storefront-api-contracts/channel-request';
 import type { CurrentStorefrontApplicationResponse } from '@app/storefront-registry-contracts/current-storefront-application';
@@ -150,9 +154,6 @@ const makeShelf = <Value>(renewals: Scope.Scope) => {
   };
 };
 
-const applicationKey = (tenantId: string, storefrontAppId: string, channel: string) =>
-  `${tenantId}\u0000${storefrontAppId}\u0000${channel}`;
-
 /** Where an application stops being Current on its own: the shared answer ends there at the latest. */
 const applicableUntilMillis = (answer: CurrentApplication): number =>
   Math.min(
@@ -168,14 +169,31 @@ interface IssuedSearchDelegation {
 }
 
 /**
- * The shared answers of one edge process, for the storefront search routes only. Each is asked by the request that
+ * The shared answers of one edge process. Each is asked by the request that
  * needs it (`ask`) and renewed off every request (`renew`), in `renewals`, which ends with the process.
  */
 export const makeSearchReadShares = (renewals: Scope.Scope) => {
   const moduleStates = makeShelf<true>(renewals);
   const applications = makeShelf<CurrentApplication>(renewals);
   const delegations = makeShelf<IssuedSearchDelegation>(renewals);
+  const readRequests = new Map<string, { readonly endsAtMillis: number; readonly name: string }>();
   return {
+    /** The one name the reads of one admitted client (`key`) go by at Shell for five seconds; `fresh` starts the next. */
+    readRequest: (key: string, nowMillis: number, fresh: string): string => {
+      const held = readRequests.get(key);
+      if (held !== undefined && nowMillis < held.endsAtMillis) {
+        return held.name;
+      }
+      if (readRequests.size >= SWEEP_SIZE) {
+        for (const [candidate, { endsAtMillis }] of readRequests) {
+          if (endsAtMillis <= nowMillis) {
+            readRequests.delete(candidate);
+          }
+        }
+      }
+      readRequests.set(key, { endsAtMillis: nowMillis + SEARCH_READ_SHARE_MILLIS, name: fresh });
+      return fresh;
+    },
     /** The Tenant's module state check, shared after it admitted the route; the check holds no request state. */
     moduleState: <Failure, Requirements>(
       tenantId: string,
@@ -194,19 +212,15 @@ export const makeSearchReadShares = (renewals: Scope.Scope) => {
         )
         .pipe(Effect.asVoid);
     },
-    /** The Current application, shared until it stops being applicable on its own, five seconds at most. */
+    /** The Current application asked for one admitted client and Channel (`key`), shared until it stops being applicable on its own, five seconds at most. */
     currentApplication: <Failure, Requirements, RenewFailure, RenewRequirements>(
-      scope: { readonly channel: string; readonly storefrontAppId: string; readonly tenantId: string },
+      key: string,
       nowMillis: number,
       ask: Effect.Effect<CurrentApplication, Failure, Requirements>,
       renew: Effect.Effect<CurrentApplication, RenewFailure, RenewRequirements>,
     ) =>
-      applications.share(
-        applicationKey(scope.tenantId, scope.storefrontAppId, scope.channel),
-        nowMillis,
-        ask,
-        renew,
-        (answer) => Math.min(nowMillis + SEARCH_READ_SHARE_MILLIS, applicableUntilMillis(answer)),
+      applications.share(key, nowMillis, ask, renew, (answer) =>
+        Math.min(nowMillis + SEARCH_READ_SHARE_MILLIS, applicableUntilMillis(answer)),
       ),
     /**
      * The storefront search read assertion of one Storefront Client for one selling company and Storefront, shared

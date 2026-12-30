@@ -2450,9 +2450,13 @@ const readRuntimeFromDependencies = <
           withOptional(
             withOptional(
               withOptional(
-                { readKey: descriptor.readKey, scope, transaction: ownerTransaction },
-                'compositionRevision',
-                admittedCompositionRevision,
+                withOptional(
+                  { readKey: descriptor.readKey, scope, transaction: ownerTransaction },
+                  'compositionRevision',
+                  admittedCompositionRevision,
+                ),
+                'ownDecision',
+                gateAuthorization.mainAccessDecision,
               ),
               // Core's answers to the descriptor's access questions (a `{ load }` read that declares them).
               'access',

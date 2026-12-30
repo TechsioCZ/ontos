@@ -1649,10 +1649,10 @@ describe('the owner composition of a Cart change', () => {
           const before = wire.delegations.length;
           const answer = yield* wire.send(addBody(`no-leak-${name}`));
           expect(answer.status, answer.text).toBeGreaterThanOrEqual(400);
-          expect(customerCredentialOwners(audiencesOf(wire.delegations.slice(before)))).toStrictEqual([
-            'commerce-cart',
-            'commerce-customer-context',
-          ]);
+          const asked = audiencesOf(wire.delegations.slice(before));
+          expect(customerCredentialOwners(asked)).toStrictEqual(['commerce-cart', 'commerce-customer-context']);
+          // A change never takes a shared Current application.
+          expect(asked).toContain('storefront-registry:workload');
         }
       }).pipe(Effect.scoped),
   );

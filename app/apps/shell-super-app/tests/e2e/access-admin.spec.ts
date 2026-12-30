@@ -1,9 +1,9 @@
-import { expect, test as base } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import { expect } from 'e2e';
 
-import { appNavigation, showApp } from '../support/shell-frame-page.ts';
-import { authenticationFixtures } from './auth-fixture.ts';
+import { appNavigation, appNavigationLink, showApp } from '../support/shell-frame-page.ts';
+import type { ShellPage } from '../support/shell-page.ts';
 import type { AuthenticationFixture } from './auth-fixture.ts';
+import { test } from './fixtures.ts';
 
 const administrationPages = {
   approvals: '/access/approvals',
@@ -25,30 +25,20 @@ const languages = ['cs', 'en'] as const;
 
 type Language = (typeof languages)[number];
 
-const waitForHydratedLogin = async (page: Page, language: Language) => {
-  await page.goto(`/${language}/login`);
-  await page.waitForFunction(() => {
-    const forms = [...document.querySelectorAll<HTMLFormElement>('form')].filter(
-      (form) => form.querySelector('input[name="login"]') !== null,
-    );
-    return forms.some((form) => Object.hasOwn(form.dataset, 'hydrated'));
+const FORM = 'form[data-hydrated]:has(input[name=login])';
+
+const signIn = ({ browser }: ShellPage, language: Language, credentials: AuthenticationFixture['credentials']) =>
+  test.step('Sign in', async () => {
+    await browser.goto(`/${language}/login`);
+    await browser.locator(`${FORM} input[name=login]`).fill(credentials.email);
+    await browser.locator(`${FORM} input[name=password]`).fill(credentials.password);
+    await browser.locator(`${FORM} button[type=submit]`).click();
+    await expect(browser).toHaveURL(new RegExp(`/${language}/?$`, 'u'));
+    // The URL changes before the client hands the login screen over to the signed-in frame ("Opening the app…").
+    // That hand-off waits on the session's company, composition and context reads, which take seconds on a cold
+    // server; the caller's 5 s assertions must measure the rendered frame, not that hand-off.
+    await browser.locator('input[name="login"]').waitFor({ state: 'detached' });
   });
-};
-
-const signIn = async (page: Page, language: Language, credentials: AuthenticationFixture['credentials']) => {
-  await waitForHydratedLogin(page, language);
-  const form = page.locator('form[data-hydrated]:has(input[name=login])');
-  await form.locator('input[name=login]').fill(credentials.email);
-  await form.locator('input[name=password]').fill(credentials.password);
-  await form.locator('button[type=submit]').click();
-  await expect(page).toHaveURL(new RegExp(`/${language}/?$`, 'u'));
-  // The URL changes before the client hands the login screen over to the signed-in frame ("Opening the app…").
-  // That hand-off waits on the session's company, composition and context reads, which take seconds on a cold
-  // server; the caller's 5 s assertions must measure the rendered frame, not that hand-off.
-  await page.locator('input[name="login"]').waitFor({ state: 'detached' });
-};
-
-const test = base.extend<object, { authentication: AuthenticationFixture }>(authenticationFixtures);
 
 for (const language of languages) {
   test(`shows the access administration navigation to the person (${language})`, async ({ authentication, page }) => {
@@ -60,7 +50,7 @@ for (const language of languages) {
     await expect(navigation.getByRole('link')).toHaveCount(administrationPageKeys.length);
     await Promise.all(
       Object.values(administrationPages).map((path) =>
-        expect(navigation.locator(`a[href="/${language}${path}"]`)).toHaveCount(1),
+        expect(appNavigationLink(page, `a[href="/${language}${path}"]`)).toHaveCount(1),
       ),
     );
   });
@@ -73,19 +63,18 @@ for (const language of languages) {
       page,
     }) => {
       await signIn(page, language, authentication.credentials);
-      await page.goto(`/${language}${administrationPages[pageKey]}`);
-      await expect(page).toHaveURL(new RegExp(`/${language}${administrationPages[pageKey]}/?$`, 'u'));
-      await expect(page.locator('select[name="app"]')).toHaveValue('access');
-      await expect(appNavigation(page).locator('a[aria-current="page"]')).toHaveAttribute(
+      await page.browser.goto(`/${language}${administrationPages[pageKey]}`);
+      await expect(page.browser).toHaveURL(new RegExp(`/${language}${administrationPages[pageKey]}/?$`, 'u'));
+      await expect(page.browser.locator('select[name="app"]')).toHaveValue('access');
+      await expect(appNavigationLink(page, 'a[aria-current="page"]')).toHaveAttribute(
         'href',
         `/${language}${administrationPages[pageKey]}`,
       );
-      const main = page.getByRole('main');
-      await expect(main.getByRole('heading', { level: 1 })).toBeVisible();
+      await expect(page.screen.getByRole('main').getByRole('heading', { level: 1 })).toBeVisible();
       // Agent editors and proposal batches belong to separate surfaces, not these tenant pages.
       await expect(
-        main.locator(
-          'button:has([class~="icon-[mdi--robot-outline]"]), [id^="agent-"], [data-batch-key], [data-item-key], a[href$="/access/agents"]',
+        page.browser.locator(
+          'main :is(button:has([class~="icon-[mdi--robot-outline]"]), [id^="agent-"], [data-batch-key], [data-item-key], a[href$="/access/agents"])',
         ),
       ).toHaveCount(0);
     });
@@ -94,14 +83,13 @@ for (const language of languages) {
 
 test('explains one decision or offers retry when the engine is unavailable', async ({ authentication, page }) => {
   await signIn(page, 'en', authentication.credentials);
-  await page.goto(`/en${administrationPages.why}`);
-  const capability = page.locator('#why-capabilityKey');
-  await capability.fill('shell-super-app.access-approvals.list');
-  await page.locator('form').filter({ has: capability }).locator('button[type="submit"]').click();
+  await page.browser.goto(`/en${administrationPages.why}`);
+  await page.browser.locator('#why-capabilityKey').fill('shell-super-app.access-approvals.list');
+  await page.browser.locator('form:has(#why-capabilityKey) button[type="submit"]').click();
   const result = 'section:has(#why-capabilityKey) > [aria-live="polite"][aria-busy="false"]';
-  const decision = page.locator(`${result} > section[aria-label]:has(> dl):has(> ul[aria-label])`);
+  const decision = page.browser.locator(`${result} > section[aria-label]:has(> dl):has(> ul[aria-label])`);
   // Only unavailability has both a status badge and a retry button; conflict has retry alone.
-  const unavailable = page.locator(`${result} > div > button:nth-child(3)`);
+  const unavailable = page.browser.locator(`${result} > div > button:nth-child(3)`);
   await expect(decision.or(unavailable)).toBeVisible();
-  await expect(page.locator('button[aria-describedby="why-request-unavailable"]')).toBeDisabled();
+  await expect(page.browser.locator('button[aria-describedby="why-request-unavailable"]')).toBeDisabled();
 });

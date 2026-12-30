@@ -64,8 +64,9 @@ of deployment or generator for an external channel.
   process, and a failed read is never kept, so a revoked binding may keep reaching Commerce Search for up to five
   seconds plus the edge's hold of the search read assertion. Revoking a binding advances the Storefront Registry
   generation in the same transaction (amended 17 December 2026), so Commerce Search admits the next such search
-  again, against Registry's own binding read, and refuses it: no search answer outlives the revocation. Every
-  other exchange, every write and staff search keep the per-exchange read. A storefront client
+  again, against Registry's own binding read, and refuses it: no search answer outlives the revocation. Amended
+  30 December 2026: the read-only requests of one client share one binding read for five seconds too (see "Shared
+  answers at the edge"). Every other exchange, every write and staff search keep the per-exchange read. A storefront client
   credential never regains direct use when the binding ends. Core keeps the client's workload bindings, which
   are Core's own table: they are written by the operator command after, and from, the Registry record, and one
   of them is the Core addition this needed: `commerce.storefront-registry.storefront-client`, the workload with
@@ -202,8 +203,14 @@ other route, every write and staff search keep the decisions above unchanged.
   generation it holds that admission under); only the origin list the edge checks may lag. The edge reads no Registry
   generation of its own: `storefront_registry.registry_generation()` answers for the session Tenant, so reading it
   would cost the edge a scoped transaction per request that Search's fence statement already pays.
+  *Extended on 30 December 2026:* every read route shares the Current application the same way, and the read-only
+  requests of one client name themselves to Shell as one for five seconds, so they share one binding read. Asking both
+  again cost each read two credential exchanges and two Registry reads (about 100 SQL statements). A change, and a
+  signed-in customer's search, still ask both every time. What Shell admitted is shared for one client, one of its
+  credentials and one selling company: a token of another company, or of another credential, is admitted by Shell itself.
 - **Revocation lag.** A revoked credential or client binding may keep serving storefront searches for up to five
-  seconds. Nothing else lags.
+  seconds. The same credential, a suspended or retired Storefront, or a changed origin list, may keep serving other
+  reads for up to five seconds. Nothing else lags.
 - **Guest admission and release in Commerce Search.** Commerce Search keeps each slice's Guest admission per process
   while the Storefront Registry, Market Catalog and Customer Context generations it was made under are unchanged,
   before the owner's applicability boundary and for at most 60 seconds, and releases a page with one fence statement

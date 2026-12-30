@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import { Result, Schema } from 'effect';
 
-import { BROWSER_INPUT_VARIABLE, BrowserInputJson } from '../support/storefront-acceptance/browser-input.ts';
+import { BROWSER_INPUT_VARIABLE, BrowserInputJson } from '../storefront-acceptance/browser-input.ts';
 
 const nodeProcess = process.getBuiltinModule('node:process');
 

@@ -21,6 +21,7 @@ import { ValidatePriceGroupCompatibilityRequestSchema } from '@app/price-group-c
 import { DateTime, Effect, Match, Schema } from 'effect';
 
 import {
+  CATALOG_PAGE_VARIANTS,
   CatalogPagePricesRequestSchema,
   CatalogPagePricesResponseSchema,
 } from '@app/pricing-contracts/catalog-page-prices';
@@ -32,7 +33,7 @@ import type {
 import type { PriceGroupRef } from '@app/price-group-catalog-contracts/resources/price-group';
 import { commercePriceGroupResolutionPortFromEnvironment } from '../integrations/commerce-price-group-resolution.ts';
 import { priceGroupCompatibilityPortFromEnvironment } from '../integrations/price-group-compatibility.ts';
-import { CATALOG_PAGE_ASKERS, catalogPageReadsForScope } from '../persistence/catalog-page-reads.ts';
+import { catalogPageReadsForScope } from '../persistence/catalog-page-reads.ts';
 import { staffPriceListsForScope } from '../persistence/staff-price-lists.ts';
 import { currencySupportPersistenceForScope } from '../persistence/currency-support-persistence.ts';
 import {
@@ -350,7 +351,7 @@ export const readStaffGroupCatalogPagePrices = Effect.fn('CatalogPagePricesRead.
       );
     },
     // Asked together, so the owner answers the whole page in one statement.
-    { concurrency: CATALOG_PAGE_ASKERS },
+    { concurrency: CATALOG_PAGE_VARIANTS },
   );
   return { _tag: 'CATALOG_PAGE_PRICED' as const, effectiveAt, prices };
 });

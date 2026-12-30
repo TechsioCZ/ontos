@@ -43,8 +43,8 @@ export interface CustomerGroupPriceClaim {
 }
 
 const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/iu;
-/** Pricing answers at most 100 variants per page. */
-const PAGE = 100;
+/** Pricing answers at most 500 variants per page. */
+const PAGE = 500;
 
 /** The Price key scope of this company's ERP prices: Channel, Commerce Market, currency and Unit basis. */
 const priceScopeSchema = Schema.Struct({
@@ -288,7 +288,7 @@ const readGroupPrices = async (
       }
       return true;
     };
-    // Pages do not depend on each other: a product of 350 variants waits for one round, not for four reads in a row.
+    // Pages do not depend on each other, so a listing of many variants waits for one round, not for its reads in a row.
     const readRound = async (from: number): Promise<CustomerPrices> => {
       operation.check();
       const indexes = Array.from({ length: OWNER_WORK_LIMIT }, (_, page) => from + page * PAGE);

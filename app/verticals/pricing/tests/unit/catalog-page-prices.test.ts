@@ -499,16 +499,16 @@ const customerVariants = (response: PriceGroupAssignmentResolutionResponse, ques
   );
 
 describe('catalogue page Prices', () => {
-  it('accepts one to a hundred variants of one Tenant and nothing beyond', () => {
+  it('accepts one to five hundred variants of one Tenant and nothing beyond', () => {
     const decode = Schema.decodeUnknownOption(CatalogPagePricesRequestSchema);
     const encoded = { ...request, items: [itemFor(variantIds.priced)] };
     expect(Option.isSome(decode(encoded))).toBe(true);
     expect(Option.isNone(decode({ ...encoded, items: [] }))).toBe(true);
     expect(
-      Option.isNone(decode({ ...encoded, items: Array.from({ length: 101 }, () => itemFor(variantIds.priced)) })),
+      Option.isNone(decode({ ...encoded, items: Array.from({ length: 501 }, () => itemFor(variantIds.priced)) })),
     ).toBe(true);
     expect(
-      Option.isSome(decode({ ...encoded, items: Array.from({ length: 100 }, () => itemFor(variantIds.priced)) })),
+      Option.isSome(decode({ ...encoded, items: Array.from({ length: 500 }, () => itemFor(variantIds.priced)) })),
     ).toBe(true);
     const foreignUnit = {
       ...itemFor(variantIds.priced),

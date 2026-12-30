@@ -220,8 +220,8 @@ The edge accepts an `Origin` only when the Storefront application's registration
 ([ADR-0039](../../../docs/adr/0039-storefront-access-is-allowlisted-by-registry-registration.md), still proposed; this
 section states what the edge does). An operator states the list with `register-storefront-application` or
 `revise-storefront-application` (each revise states the whole set), as normalized `https://host[:port]` origins, at
-most 20; `http://` only for `localhost` and `127.0.0.1`. A revised list applies to the next request, except that a
-Guest search (`search.list`, `search.full`, `search.suggestions`) can use the previous one for up to five seconds.
+most 20; `http://` only for `localhost` and `127.0.0.1`. A revised list applies to the next change; a read
+can use the previous one for up to five seconds.
 
 | Operation                                                                                         | Published                      | `Origin`                                                                                                                                                                                                                                       |
 | ------------------------------------------------------------------------------------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -716,11 +716,13 @@ The edge shares no cache and offers none: every answer of a published route is
 | Data                                                                                          | Kept by the edge                                                                                      | Ends                                                         |
 | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
 | Token, session, Permission and module-state decisions; Product, customer and other owner data | Not kept; asked on every request, outbound calls use `no-store`                                       | with the request                                             |
+| Current Storefront application, for reads only                                                | Shared by the reads of one instance; a change asks it again                                           | 5 s at most; refusals and failures are not kept              |
 | Active Application Composition snapshot                                                       | One value per instance, to check the token's release                                                  | 30 s at most, never past its validity; failures are not kept |
 | Public token verification keys                                                                | Imported once per instance from deployment configuration                                              | with the instance                                            |
 | Product list cursor                                                                           | Not kept: the client holds it, sealed to its exact request context, with a position and a Market only | 30 minutes                                                   |
 
-A withdrawn grant, suspended application or revoked credential therefore applies to the next request.
+A withdrawn grant therefore applies to the next request; a suspended application or a revoked client to the next
+change, and to reads within five seconds.
 Idempotency is no cache: repeating the key of an already recorded
 change changes nothing more; what it answers depends on the route and the customer's permission now
 ([repeating a change](#repeating-a-change)). Owners' own caching is theirs. A storefront that keeps an answer holds an observation, not a

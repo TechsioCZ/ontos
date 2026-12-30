@@ -8,6 +8,8 @@
     "incremental": true,
     "noEmit": false,
     "outDir": "../../node_modules/.cache/tsgo/declarations/apps__storefront-reference",
+    "rootDir": "../..",
+    "skipLibCheck": true,
     "tsBuildInfoFile": "../../node_modules/.cache/tsgo/apps__storefront-reference.tsbuildinfo",
     "types": [
       "node"
@@ -20,7 +22,8 @@
     "tests",
     "scripts",
     "package.json",
-    "*.config.ts"
+    "*.config.ts",
+    "../../e2e/tests/local-chromium.ts"
   ],
   "references": [
     {

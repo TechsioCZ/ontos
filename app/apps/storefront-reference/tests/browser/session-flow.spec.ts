@@ -2,8 +2,10 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
-import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import { expect } from 'e2e';
+import { backendRequest, browserAnswer } from '../support/backend-route.ts';
+import { test } from '../support/shop-page.ts';
+import type { ShopPage } from '../support/shop-page.ts';
 import type { PageView } from '@app/storefront-foundation/render/view';
 import { Effect, Option } from 'effect';
 import { build } from 'esbuild';
@@ -86,25 +88,6 @@ const documentOf = (screen: 'cart' | 'product' | 'sign-in') => {
   ].join('');
 };
 
-/** The cookie a `Set-Cookie` of the backend states, as the browser would keep it for the rest of the test. */
-const kept = (setCookie: string) => {
-  const [pair = '', ...attributes] = setCookie.split(';').map((part) => part.trim());
-  const flags = new Map(attributes.map((attribute) => [attribute.toLowerCase().split('=')[0] ?? '', attribute]));
-  const separator = pair.indexOf('=');
-  const maxAge = flags.get('max-age');
-  const expired = maxAge !== undefined && Number(maxAge.split('=')[1]) <= 0;
-  return {
-    domain: HOST,
-    expires: expired ? 1 : -1,
-    httpOnly: flags.has('httponly'),
-    name: pair.slice(0, separator),
-    path: '/',
-    sameSite: 'Lax' as const,
-    secure: flags.has('secure'),
-    value: pair.slice(separator + 1),
-  };
-};
-
 const screenOf = (pathname: string) => {
   if (pathname === '/cart') {
     return 'cart';
@@ -112,13 +95,12 @@ const screenOf = (pathname: string) => {
   return pathname === '/sign-in' ? 'sign-in' : 'product';
 };
 
-const serve = async (page: Page, owner: Owner = newOwner()) => {
+const serve = async (page: ShopPage, owner: Owner = newOwner()) => {
   const world = cartWorld(owner);
-  const context = page.context();
-  await context.addCookies([{ domain: HOST, name: 'ontos-market', path: '/', value: `${MARKET}:${SELLER}` }]);
-  await page.route(`${ORIGIN}/**`, async (route) => {
-    const request = route.request();
-    const url = new URL(request.url());
+  await page.browser.setCookies([{ domain: HOST, name: 'ontos-market', path: '/', value: `${MARKET}:${SELLER}` }]);
+  await page.browser.route(`${ORIGIN}/**`, async (route) => {
+    const { request } = route;
+    const url = new URL(request.url);
     const file = files.get(url.pathname);
     if (file !== undefined) {
       await route.fulfill({ body: file.body, contentType: file.type });
@@ -128,11 +110,7 @@ const serve = async (page: Page, owner: Owner = newOwner()) => {
       await route.fulfill({ body: documentOf(screenOf(url.pathname)), contentType: 'text/html; charset=utf-8' });
       return;
     }
-    const cookies = await context.cookies(ORIGIN);
-    const headers = new Headers(request.headers());
-    headers.set('cookie', cookies.map(({ name, value }) => `${name}=${value}`).join('; '));
-    headers.set('host', HOST);
-    const asked = new Request(request.url(), { body: request.postData(), headers, method: request.method() });
+    const asked = backendRequest(request);
     const answered = await world.runtime.runPromise(
       answerCartBff(asked.clone()).pipe(
         Effect.flatMap((cart) => (Option.isSome(cart) ? Effect.succeed(cart) : answerSessionBff(asked))),
@@ -143,51 +121,44 @@ const serve = async (page: Page, owner: Owner = newOwner()) => {
       return;
     }
     const response = answered.value;
-    await context.addCookies(response.headers.getSetCookie().map(kept));
-    const sent = Object.fromEntries([...response.headers].filter(([name]) => name !== 'set-cookie'));
-    await route.fulfill({ body: Buffer.from(await response.arrayBuffer()), headers: sent, status: response.status });
+    await route.fulfill(browserAnswer(response, await response.arrayBuffer()));
   });
   return { apiCalls: world.apiCalls, owner, portalCalls: world.portalCalls, transferCalls: world.transferCalls };
 };
 
-const cookieNamed = async (page: Page, name: string) => {
-  const cookies = await page.context().cookies(ORIGIN);
+const cookieNamed = async (page: ShopPage, name: string) => {
+  const cookies = await page.browser.cookies(ORIGIN);
   return cookies.find((cookie) => cookie.name === name);
 };
-
-test.skip(
-  () => test.info().project.name === 'no-javascript',
-  'the sign-in page is a client island: it needs JavaScript',
-);
-
-// Finish in-flight requests while the browser cookie jar is still available.
-test.afterEach(({ page }) => page.unrouteAll({ behavior: 'wait' }));
 
 test('a visitor signs in on the sign-in page, adds to the cart as the customer, and signs out; the session never reaches a script', async ({
   page,
 }) => {
   const world = await serve(page);
-  await page.goto(`${ORIGIN}/`);
+  await page.browser.goto(`${ORIGIN}/`);
   // A Guest sees the way in, not the way out.
-  await expect(page.getByRole('link', { name: 'Přihlásit' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Odhlásit' })).toHaveCount(0);
-  await page.getByRole('link', { name: 'Přihlásit' }).click();
-  await expect(page).toHaveURL(`${ORIGIN}/sign-in?return=%2F`);
+  await expect(page.screen.getByRole('link', { name: 'Přihlásit' })).toBeVisible();
+  await expect(page.screen.getByRole('button', { exact: false, name: 'Odhlásit' })).toHaveCount(0);
+  await page.screen.getByRole('link', { name: 'Přihlásit' }).click();
+  await expect(page.browser).toHaveURL(`${ORIGIN}/sign-in?return=%2F`);
   await steps.runPromise(signInThroughPage(page, CREDENTIALS, { origin: ORIGIN, returnTo: '/' }));
-  await expect(page).toHaveURL(`${ORIGIN}/`);
-  await expect(page.getByRole('button', { name: 'Odhlásit' })).toBeVisible();
+  await expect(page.browser).toHaveURL(`${ORIGIN}/`);
+  await expect(page.screen.getByRole('button', { name: 'Odhlásit' })).toBeVisible();
   // One call of the account service signed the visitor in, with what they typed.
   expect(world.portalCalls().filter(({ url }) => url.pathname.endsWith('/sign-in/email'))).toHaveLength(1);
   expect(world.owner.portal.signIns.at(-1)).toEqual(CREDENTIALS);
   // The session is the backend's cookie: HttpOnly, Secure, Lax, host-only; no script or markup of the page holds it.
   const session = await cookieNamed(page, CUSTOMER_COOKIE);
   expect(session).toMatchObject({ domain: HOST, httpOnly: true, path: '/', sameSite: 'Lax', secure: true });
-  const visible = JSON.stringify([await page.evaluate(() => document.cookie), await page.content()]);
+  const visible = JSON.stringify([
+    await page.browser.evaluate(() => document.cookie),
+    await page.browser.evaluate(() => document.documentElement.outerHTML),
+  ]);
   expect(visible).not.toContain('session_token');
   expect(visible).not.toContain(PORTAL_PASSWORD);
   // Adding to the cart now is the customer's own request: the session goes to the API, no Guest session is made.
-  await page.getByRole('button', { name: 'Přidat do košíku' }).click();
-  await expect(page.getByText('Přidáno do košíku.')).toBeVisible();
+  await page.screen.getByRole('button', { name: 'Přidat do košíku' }).click();
+  await expect(page.screen.getByText('Přidáno do košíku.')).toBeVisible();
   const [added] = world.apiCalls();
   expect(added?.method).toBe('POST');
   expect(added?.headers['ontos-customer-session']).toMatch(/^commerce-portal\.session_token=.+/u);
@@ -195,7 +166,7 @@ test('a visitor signs in on the sign-in page, adds to the cart as the customer, 
   expect(await cookieNamed(page, GUEST_COOKIE)).toBeUndefined();
   // Signing out ends it at the account service and in the browser, and the page shows the way in again.
   await steps.runPromise(signOutThroughPage(page));
-  await expect(page.getByRole('link', { name: 'Přihlásit' })).toBeVisible();
+  await expect(page.screen.getByRole('link', { name: 'Přihlásit' })).toBeVisible();
   expect(world.owner.portal.revoked).toBe(1);
   expect(await cookieNamed(page, CUSTOMER_COOKIE)).toBeUndefined();
 });
@@ -204,16 +175,16 @@ test('a wrong password is said in an alert on the page, nothing is kept, and the
   page,
 }) => {
   const world = await serve(page);
-  await page.goto(`${ORIGIN}/sign-in`);
-  await page.getByLabel(/E-mail/u).fill(PORTAL_EMAIL);
-  await page.getByLabel(/Heslo/u).fill('not the password');
-  await page.getByRole('button', { name: 'Přihlásit' }).click();
-  await expect(page.getByRole('alert')).toContainText('E-mail nebo heslo není správně.');
-  await expect(page).toHaveURL(`${ORIGIN}/sign-in`);
+  await page.browser.goto(`${ORIGIN}/sign-in`);
+  await page.screen.getByLabel(/E-mail/u).fill(PORTAL_EMAIL);
+  await page.screen.getByLabel(/Heslo/u).fill('not the password');
+  await page.screen.getByRole('button', { name: 'Přihlásit' }).click();
+  await expect(page.screen.getByRole('alert')).toContainText('E-mail nebo heslo není správně.');
+  await expect(page.browser).toHaveURL(`${ORIGIN}/sign-in`);
   expect(await cookieNamed(page, CUSTOMER_COOKIE)).toBeUndefined();
-  await page.getByLabel(/Heslo/u).fill(PORTAL_PASSWORD);
-  await page.getByRole('button', { name: 'Přihlásit' }).click();
-  await expect(page).toHaveURL(`${ORIGIN}/`);
+  await page.screen.getByLabel(/Heslo/u).fill(PORTAL_PASSWORD);
+  await page.screen.getByRole('button', { name: 'Přihlásit' }).click();
+  await expect(page.browser).toHaveURL(`${ORIGIN}/`);
   expect(world.owner.portal.signIns.map(({ password }) => password)).toEqual(['not the password', PORTAL_PASSWORD]);
 });
 
@@ -221,38 +192,38 @@ test('the form is reachable and operable with the keyboard alone, and names what
   page,
 }) => {
   await serve(page);
-  await page.goto(`${ORIGIN}/sign-in`);
-  await page.keyboard.press('Tab');
-  await expect(page.getByLabel(/E-mail/u)).toBeFocused();
-  await page.keyboard.press('Tab');
-  await expect(page.getByLabel(/Heslo/u)).toBeFocused();
-  await page.keyboard.press('Tab');
-  await expect(page.getByRole('button', { name: 'Přihlásit' })).toBeFocused();
-  await page.keyboard.press('Enter');
-  await expect(page.getByText('Zadejte e-mail.')).toBeVisible();
-  await expect(page.getByText('Zadejte heslo.')).toBeVisible();
-  await expect(page.getByLabel(/E-mail/u)).toHaveAttribute('aria-invalid', 'true');
+  await page.browser.goto(`${ORIGIN}/sign-in`);
+  await page.browser.keyboard.press('Tab');
+  await expect(page.screen.getByLabel(/E-mail/u)).toBeFocused();
+  await page.browser.keyboard.press('Tab');
+  await expect(page.screen.getByLabel(/Heslo/u)).toBeFocused();
+  await page.browser.keyboard.press('Tab');
+  await expect(page.screen.getByRole('button', { name: 'Přihlásit' })).toBeFocused();
+  await page.browser.keyboard.press('Enter');
+  await expect(page.screen.getByText('Zadejte e-mail.')).toBeVisible();
+  await expect(page.screen.getByText('Zadejte heslo.')).toBeVisible();
+  await expect(page.screen.getByLabel(/E-mail/u)).toHaveAttribute('aria-invalid', 'true');
 });
 
 test('a throttled sign-in says how long to wait', async ({ page }) => {
   const world = await serve(page);
   world.owner.portal.throttleNext = 30;
-  await page.goto(`${ORIGIN}/sign-in`);
-  await page.getByLabel(/E-mail/u).fill(PORTAL_EMAIL);
-  await page.getByLabel(/Heslo/u).fill(PORTAL_PASSWORD);
-  await page.getByRole('button', { name: 'Přihlásit' }).click();
-  await expect(page.getByRole('alert')).toContainText('za 30 s');
+  await page.browser.goto(`${ORIGIN}/sign-in`);
+  await page.screen.getByLabel(/E-mail/u).fill(PORTAL_EMAIL);
+  await page.screen.getByLabel(/Heslo/u).fill(PORTAL_PASSWORD);
+  await page.screen.getByRole('button', { name: 'Přihlásit' }).click();
+  await expect(page.screen.getByRole('alert')).toContainText('za 30 s');
   expect(await cookieNamed(page, CUSTOMER_COOKIE)).toBeUndefined();
 });
 
 test('an account service that is down is an outage, never a wrong password', async ({ page }) => {
   const world = await serve(page);
   world.owner.portal.down = true;
-  await page.goto(`${ORIGIN}/sign-in`);
-  await page.getByLabel(/E-mail/u).fill(PORTAL_EMAIL);
-  await page.getByLabel(/Heslo/u).fill(PORTAL_PASSWORD);
-  await page.getByRole('button', { name: 'Přihlásit' }).click();
-  await expect(page.getByRole('alert')).toContainText('Přihlášení teď není dostupné');
+  await page.browser.goto(`${ORIGIN}/sign-in`);
+  await page.screen.getByLabel(/E-mail/u).fill(PORTAL_EMAIL);
+  await page.screen.getByLabel(/Heslo/u).fill(PORTAL_PASSWORD);
+  await page.screen.getByRole('button', { name: 'Přihlásit' }).click();
+  await expect(page.screen.getByRole('alert')).toContainText('Přihlášení teď není dostupné');
 });
 
 for (const hostile of ['https://evil.example.test/steal', '//evil.example.test', String.raw`/\evil.example.test`]) {
@@ -260,11 +231,11 @@ for (const hostile of ['https://evil.example.test/steal', '//evil.example.test',
     page,
   }) => {
     await serve(page);
-    await page.goto(`${ORIGIN}/sign-in?return=${encodeURIComponent(hostile)}`);
-    await page.getByLabel(/E-mail/u).fill(PORTAL_EMAIL);
-    await page.getByLabel(/Heslo/u).fill(PORTAL_PASSWORD);
-    await page.getByRole('button', { name: 'Přihlásit' }).click();
-    await expect(page).toHaveURL(`${ORIGIN}/`);
+    await page.browser.goto(`${ORIGIN}/sign-in?return=${encodeURIComponent(hostile)}`);
+    await page.screen.getByLabel(/E-mail/u).fill(PORTAL_EMAIL);
+    await page.screen.getByLabel(/Heslo/u).fill(PORTAL_PASSWORD);
+    await page.screen.getByRole('button', { name: 'Přihlásit' }).click();
+    await expect(page.browser).toHaveURL(`${ORIGIN}/`);
   });
 }
 
@@ -285,25 +256,25 @@ test('an ended session on the Cart is the sign-in prompt, and signing in returns
   ];
   const world = await serve(page, owner);
   await steps.runPromise(signInThroughPage(page, CREDENTIALS, { origin: ORIGIN, returnTo: '/cart' }));
-  await expect(page).toHaveURL(`${ORIGIN}/cart`);
-  await expect(page.getByRole('spinbutton')).toHaveCount(1);
+  await expect(page.browser).toHaveURL(`${ORIGIN}/cart`);
+  await expect(page.screen.getByRole('spinbutton')).toHaveCount(1);
   // The account service ends the session (an expiry, a revocation elsewhere): the next read of the Cart is refused.
   world.owner.portal.sessions.clear();
   world.owner.portal.revoked += 1;
-  await page.reload();
-  await expect(page.getByText('Platnost přihlášení vypršela.')).toBeVisible();
-  await expect(page.getByRole('spinbutton')).toHaveCount(0);
+  await page.browser.reload();
+  await expect(page.screen.getByText(/Platnost přihlášení vypršela\./u)).toBeVisible();
+  await expect(page.screen.getByRole('spinbutton')).toHaveCount(0);
   // The browser forgot the dead session; the way back to this page is the prompt's own link.
   expect(await cookieNamed(page, CUSTOMER_COOKIE)).toBeUndefined();
-  const prompt = page.getByRole('link', { name: 'Přihlásit' }).last();
+  const prompt = page.screen.getByRole('link', { name: 'Přihlásit' }).last();
   await expect(prompt).toHaveAttribute('href', '/sign-in?return=%2Fcart&reason=expired');
   await prompt.click();
-  await expect(page.getByText('Platnost přihlášení vypršela. Přihlaste se znovu.')).toBeVisible();
-  await page.getByLabel(/E-mail/u).fill(PORTAL_EMAIL);
-  await page.getByLabel(/Heslo/u).fill(PORTAL_PASSWORD);
-  await page.getByRole('button', { name: 'Přihlásit' }).click();
-  await expect(page).toHaveURL(`${ORIGIN}/cart`);
-  await expect(page.getByRole('spinbutton')).toHaveCount(1);
+  await expect(page.screen.getByText('Platnost přihlášení vypršela. Přihlaste se znovu.')).toBeVisible();
+  await page.screen.getByLabel(/E-mail/u).fill(PORTAL_EMAIL);
+  await page.screen.getByLabel(/Heslo/u).fill(PORTAL_PASSWORD);
+  await page.screen.getByRole('button', { name: 'Přihlásit' }).click();
+  await expect(page.browser).toHaveURL(`${ORIGIN}/cart`);
+  await expect(page.screen.getByRole('spinbutton')).toHaveCount(1);
 });
 
 test('the Guest cart continues to exist: after signing in the Cart offers the choice between the two, and nothing is merged', async ({
@@ -332,7 +303,7 @@ test('the Guest cart continues to exist: after signing in the Cart offers the ch
   ];
   const world = await serve(page, owner);
   // The visitor holds a Guest session (HttpOnly) from before signing in; signing in leaves it where it was.
-  await page.context().addCookies([
+  await page.browser.setCookies([
     {
       domain: HOST,
       httpOnly: true,
@@ -344,7 +315,7 @@ test('the Guest cart continues to exist: after signing in the Cart offers the ch
     },
   ]);
   await steps.runPromise(signInThroughPage(page, CREDENTIALS, { origin: ORIGIN, returnTo: '/cart' }));
-  await expect(page.getByRole('heading', { name: 'Váš košík z doby před přihlášením' })).toBeVisible();
+  await expect(page.screen.getByRole('heading', { name: 'Váš košík z doby před přihlášením' })).toBeVisible();
   expect(await cookieNamed(page, GUEST_COOKIE)).toBeDefined();
   expect(world.transferCalls()[0]?.headers['ontos-guest-session']).toBe(GUEST_REFERENCE);
   expect(world.transferCalls()[0]?.headers['ontos-customer-session']).toMatch(/^commerce-portal\.session_token=/u);

@@ -71,13 +71,13 @@ Every step and server writes a log to `app/.scratch/demo-logs/<name>.log` (gitig
 ### Test the running demo
 
 ```sh
-mise run demo:test:install           # install the pinned Playwright Chromium once
+mise run demo:test:install           # install the pinned Chromium once
 mise run demo:verify                 # check activation and the original demo records
 mise run demo:test                   # exercise the already-running stack
 mise run demo:test -- commerce.spec.ts  # run only the native commerce tests
 ```
 
-The Playwright suite uses the local Shell, owner APIs, and ŠroubShop. It does not start alternate
+The browser suite uses the local Shell, owner APIs, and ŠroubShop. It does not start alternate
 servers or supply mocked responses. The infrastructure tests check each reference owner's API
 readiness and declared frontend manifest. The business tests check seeded company and contact
 records, activity history, opportunities, the Nájempark property and operations views, task
@@ -90,7 +90,7 @@ checks the confirmation in test Mailpit. Run it with
 This is a Merchandise order, not a native Commerce Order. The native cart check stops before buyer
 approval. Communications template draft readback does not verify the Communications delivery worker.
 Passing readiness checks do not imply that the unseeded owner features described above are functional.
-Playwright keeps failed traces under `apps/shell-super-app/test-results/demo`; treat them as local
+E2E keeps failed traces under `apps/shell-super-app/test-results/demo`; treat them as local
 artifacts because they can contain demo login requests.
 
 ### Options

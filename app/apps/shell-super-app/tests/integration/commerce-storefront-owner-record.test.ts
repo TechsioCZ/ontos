@@ -30,6 +30,7 @@ import {
   isOwnerCall,
   makeWorld,
   registry,
+  sharedAdmissionEnds,
   unavailableOwner,
 } from '../support/commerce-storefront-world.ts';
 import type { ShellInterceptor, Unit } from '../support/commerce-storefront-world.ts';
@@ -163,6 +164,8 @@ it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices
             ) {
               const correlationId = yield* followedCorrelationId(name);
               followed.push([name, correlationId, outage]);
+              // Each asks every owner itself, so its record lists them all and a Registry outage is met.
+              yield* sharedAdmissionEnds;
               const call = world.storefrontCall({ bearer, correlationId, path });
               return { answer: fault === null ? yield* call : yield* during(world, fault, call), correlationId };
             });

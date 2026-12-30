@@ -27,6 +27,14 @@ import { installOperationalScope } from '../db/scoped-transaction.ts';
 import type { InstalledOperationalScopeAuthority } from '../db/scoped-transaction.ts';
 import { auditEvents, legalEntities, principalAuthBindings, principals, tenants } from '../db/schema.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../db/types.ts';
+import { isWorkloadPrincipalKind, rememberPrincipalKind } from '../access/enforcement/actor.ts';
+import type { AccessPrincipalKind } from '../access/enforcement/actor.ts';
+import { inAdmissionTransaction } from '../access/enforcement/admission-reads.ts';
+import { LegalEntityCandidates } from '../access/enforcement/legal-entities.ts';
+import type { AccessLegalEntityCandidates } from '../access/enforcement/legal-entities.ts';
+import { AccessWorkloadBindingSource } from '../access/enforcement/workload-port.ts';
+import type { AccessWorkloadBindings } from '../access/enforcement/workload-port.ts';
+import { PrincipalIdSchema as AccessPrincipalIdSchema, TenantIdSchema as AccessTenantIdSchema } from '../access/ids.ts';
 import { decodeProtectedAccessDeclaration } from '../authorization/access-declaration.ts';
 import { recordSupportImpersonationAction } from '../modules/actions/record-support-impersonation.action.ts';
 import type { BoundAccessGate } from './access-gate.ts';
@@ -107,7 +115,7 @@ const operationContextUnavailable = (cause?: unknown) => {
  * installed with, never one inferred from the assertion's audience. Without an assertion no gateway
  * grant can be installed, so the lookup runs on the shared connection with session authority.
  */
-const selectPersistedScope = <Row, E>(
+const selectPersistedScope = <Row, E, FollowUpError>(
   database: { readonly executor: Pick<CoreDatabaseExecutor, 'select' | 'transaction'> },
   principal: TrustedPrincipalContext,
   enrollment: DatabaseIdentityEnrollment,
@@ -115,106 +123,159 @@ const selectPersistedScope = <Row, E>(
     executor: Pick<CoreTransaction, 'select'>,
     authority: InstalledOperationalScopeAuthority,
   ) => Effect.Effect<readonly Row[], E>,
+  followUp: (
+    transaction: CoreTransaction,
+    scope: OperationalScope,
+    rows: readonly Row[],
+  ) => Effect.Effect<void, FollowUpError>,
 ) =>
   Effect.suspend(() =>
     readVerifiedGatewayScopeAssertion(principal) === undefined
       ? select(database.executor, 'session_setting')
-      : database.executor.transaction((transaction) =>
-          installOperationalScope(
-            transaction,
-            preserveSystemPrincipalContextTrust(principal, { ...principal, correlationId: '' }),
-            enrollment,
-          ).pipe(Effect.andThen((scoped) => select(transaction, scoped.authority))),
-        ),
+      : database.executor.transaction((transaction) => {
+          const scope = preserveSystemPrincipalContextTrust(principal, { ...principal, correlationId: '' });
+          return installOperationalScope(transaction, scope, enrollment).pipe(
+            Effect.andThen((scoped) => select(transaction, scoped.authority)),
+            Effect.tap((rows) => followUp(transaction, scope, rows)),
+          );
+        }),
   );
 
+/** The Core identity readers whose answers the company selection and the access gate ask for right after the scope. */
+export interface OperationalScopeIdentityReads {
+  readonly candidates: AccessLegalEntityCandidates;
+  readonly workloadBindings?: AccessWorkloadBindings;
+}
+
+/**
+ * Reads what this admission asks next in the transaction that just read its principal: the principal's kind is in the
+ * row already, and a selected company needs a workload's registrations or a person's candidate companies. Each reader
+ * runs its own query with its own scope; only the separate transactions are saved. The checks on the answers still run.
+ */
+const readAdmissionIdentity = (
+  reads: OperationalScopeIdentityReads,
+  transaction: CoreTransaction,
+  scope: OperationalScope,
+  kind: AccessPrincipalKind,
+) => {
+  const query = {
+    principalId: AccessPrincipalIdSchema.make(scope.principalId),
+    scope,
+    tenantId: AccessTenantIdSchema.make(scope.tenantId),
+  };
+  const followUp = Effect.gen(function* readAdmissionIdentityEffect() {
+    yield* rememberPrincipalKind(query, kind);
+    if (scope.legalEntityId === undefined) {
+      return;
+    }
+    if (isWorkloadPrincipalKind(kind)) {
+      yield* reads.workloadBindings?.readWorkloadAuthority(query, transaction) ?? Effect.void;
+    } else if (kind === 'human') {
+      yield* reads.candidates.listCandidateIds(scope, transaction);
+    }
+  });
+  return inAdmissionTransaction(followUp);
+};
+
 export const makeOperationalScopeRepository = (
-  database: { readonly executor: Pick<CoreDatabaseExecutor, 'select' | 'transaction'> },
+  database: {
+    readonly executor: Pick<CoreDatabaseExecutor, 'select' | 'transaction'>;
+    readonly identityReads?: OperationalScopeIdentityReads;
+  },
   enrollment: DatabaseIdentityEnrollment,
 ): OperationalScopeRepository => ({
   load: (principal) =>
-    selectPersistedScope(database, principal, enrollment, (executor, authority) => {
-      const impersonators = alias(principals, 'impersonators');
-      const bindingAudit = alias(auditEvents, 'binding_creation_audit');
-      // Only a connection that installed its scope as the dedicated gateway-grant role takes the attestation; the
-      // shared runtime may carry an assertion for an audience with such a role, yet it cannot execute the routine.
-      const gatewayScoped = authority === 'gateway_grant';
-      const query = executor
-        .select({
-          bindingAuthenticationNamespaceId: principalAuthBindings.authenticationNamespaceId,
-          bindingIssuingLegalEntityId: gatewayScoped
-            ? sql<
-                string | null
-              >`trust.auth_binding_issuing_legal_entity(${principal.authBindingId ?? null}::uuid, ${principal.principalId}::uuid)`
-            : bindingAudit.legalEntityId,
-          bindingPrincipalId: principalAuthBindings.principalId,
-          bindingRevision: principalAuthBindings.bindingRevision,
-          bindingRevokedAt: principalAuthBindings.revokedAt,
-          bindingStatus: principalAuthBindings.status,
-          bindingSubjectType: principalAuthBindings.subjectType,
-          bindingTenantId: principalAuthBindings.tenantId,
-          impersonatorStatus: impersonators.status,
-          impersonatorTenantId: impersonators.tenantId,
-          legalEntityStatus: legalEntities.status,
-          legalEntityTenantId: legalEntities.tenantId,
-          principalKind: principals.kind,
-          principalStatus: principals.status,
-          principalTenantId: principals.tenantId,
-          tenantStatus: tenants.status,
-        })
-        .from(tenants)
-        .innerJoin(
-          principals,
-          and(eq(principals.tenantId, tenants.tenantId), eq(principals.principalId, principal.principalId)),
-        )
-        .leftJoin(
-          impersonators,
-          principal.impersonatedByPrincipalId === undefined
-            ? eq(impersonators.principalId, '00000000-0000-0000-0000-000000000000')
-            : and(
-                eq(impersonators.tenantId, principal.tenantId),
-                eq(impersonators.principalId, principal.impersonatedByPrincipalId),
-              ),
-        )
-        .leftJoin(
-          principalAuthBindings,
-          principal.authBindingId === undefined
-            ? eq(principalAuthBindings.principalAuthBindingId, '00000000-0000-0000-0000-000000000000')
-            : and(
-                eq(principalAuthBindings.tenantId, principal.tenantId),
-                eq(principalAuthBindings.principalAuthBindingId, principal.authBindingId),
-              ),
-        );
-      // The dedicated request role cannot read binding-creation audit evidence. Its hardened
-      // attestation returns only the issuing company within the sealed tenant and company scope;
-      // only gateway-grant roles may execute it, so the shared runtime keeps the audit join.
-      const attestedQuery = gatewayScoped
-        ? query.$dynamic()
-        : query
-            .$dynamic()
-            .leftJoin(
-              bindingAudit,
-              and(
-                eq(bindingAudit.tenantId, principalAuthBindings.tenantId),
-                eq(bindingAudit.actionInvocationId, principalAuthBindings.createdByInvocationId),
-                eq(bindingAudit.eventType, 'action.executed'),
-                eq(bindingAudit.outcome, 'succeeded'),
-                sql`${bindingAudit.evidenceJson}->>'actionKey' = 'core.identity.bind-managed-api-key'`,
-              ),
-            );
-      return attestedQuery
-        .leftJoin(
-          legalEntities,
-          principal.legalEntityId === undefined
-            ? eq(legalEntities.legalEntityId, '00000000-0000-0000-0000-000000000000')
-            : and(
-                eq(legalEntities.tenantId, principal.tenantId),
-                eq(legalEntities.legalEntityId, principal.legalEntityId),
-              ),
-        )
-        .where(eq(tenants.tenantId, principal.tenantId))
-        .limit(1);
-    }).pipe(
+    selectPersistedScope(
+      database,
+      principal,
+      enrollment,
+      (executor, authority) => {
+        const impersonators = alias(principals, 'impersonators');
+        const bindingAudit = alias(auditEvents, 'binding_creation_audit');
+        // Only a connection that installed its scope as the dedicated gateway-grant role takes the attestation; the
+        // shared runtime may carry an assertion for an audience with such a role, yet it cannot execute the routine.
+        const gatewayScoped = authority === 'gateway_grant';
+        const query = executor
+          .select({
+            bindingAuthenticationNamespaceId: principalAuthBindings.authenticationNamespaceId,
+            bindingIssuingLegalEntityId: gatewayScoped
+              ? sql<
+                  string | null
+                >`trust.auth_binding_issuing_legal_entity(${principal.authBindingId ?? null}::uuid, ${principal.principalId}::uuid)`
+              : bindingAudit.legalEntityId,
+            bindingPrincipalId: principalAuthBindings.principalId,
+            bindingRevision: principalAuthBindings.bindingRevision,
+            bindingRevokedAt: principalAuthBindings.revokedAt,
+            bindingStatus: principalAuthBindings.status,
+            bindingSubjectType: principalAuthBindings.subjectType,
+            bindingTenantId: principalAuthBindings.tenantId,
+            impersonatorStatus: impersonators.status,
+            impersonatorTenantId: impersonators.tenantId,
+            legalEntityStatus: legalEntities.status,
+            legalEntityTenantId: legalEntities.tenantId,
+            principalKind: principals.kind,
+            principalStatus: principals.status,
+            principalTenantId: principals.tenantId,
+            tenantStatus: tenants.status,
+          })
+          .from(tenants)
+          .innerJoin(
+            principals,
+            and(eq(principals.tenantId, tenants.tenantId), eq(principals.principalId, principal.principalId)),
+          )
+          .leftJoin(
+            impersonators,
+            principal.impersonatedByPrincipalId === undefined
+              ? eq(impersonators.principalId, '00000000-0000-0000-0000-000000000000')
+              : and(
+                  eq(impersonators.tenantId, principal.tenantId),
+                  eq(impersonators.principalId, principal.impersonatedByPrincipalId),
+                ),
+          )
+          .leftJoin(
+            principalAuthBindings,
+            principal.authBindingId === undefined
+              ? eq(principalAuthBindings.principalAuthBindingId, '00000000-0000-0000-0000-000000000000')
+              : and(
+                  eq(principalAuthBindings.tenantId, principal.tenantId),
+                  eq(principalAuthBindings.principalAuthBindingId, principal.authBindingId),
+                ),
+          );
+        // The dedicated request role cannot read binding-creation audit evidence. Its hardened
+        // attestation returns only the issuing company within the sealed tenant and company scope;
+        // only gateway-grant roles may execute it, so the shared runtime keeps the audit join.
+        const attestedQuery = gatewayScoped
+          ? query.$dynamic()
+          : query
+              .$dynamic()
+              .leftJoin(
+                bindingAudit,
+                and(
+                  eq(bindingAudit.tenantId, principalAuthBindings.tenantId),
+                  eq(bindingAudit.actionInvocationId, principalAuthBindings.createdByInvocationId),
+                  eq(bindingAudit.eventType, 'action.executed'),
+                  eq(bindingAudit.outcome, 'succeeded'),
+                  sql`${bindingAudit.evidenceJson}->>'actionKey' = 'core.identity.bind-managed-api-key'`,
+                ),
+              );
+        return attestedQuery
+          .leftJoin(
+            legalEntities,
+            principal.legalEntityId === undefined
+              ? eq(legalEntities.legalEntityId, '00000000-0000-0000-0000-000000000000')
+              : and(
+                  eq(legalEntities.tenantId, principal.tenantId),
+                  eq(legalEntities.legalEntityId, principal.legalEntityId),
+                ),
+          )
+          .where(eq(tenants.tenantId, principal.tenantId))
+          .limit(1);
+      },
+      (transaction, scope, [record]) =>
+        database.identityReads === undefined || record === undefined
+          ? Effect.void
+          : readAdmissionIdentity(database.identityReads, transaction, scope, record.principalKind),
+    ).pipe(
       recoverSqlTransactionError,
       Effect.mapError(operationContextUnavailable),
       Effect.map(
@@ -695,6 +756,14 @@ export const OperationalScopeResolverLive = Layer.effect(
     const database = yield* CoreDatabase;
     const enrollment = yield* DatabaseIdentityEnrollmentContext;
     const access = yield* bindLiveAccessGate;
-    return yield* makeOperationalScopeResolver(makeOperationalScopeRepository(database, enrollment), access);
+    const candidates = yield* LegalEntityCandidates;
+    const workloadBindings = yield* Effect.serviceOption(AccessWorkloadBindingSource);
+    const identityReads = Option.isNone(workloadBindings)
+      ? { candidates }
+      : { candidates, workloadBindings: workloadBindings.value };
+    return yield* makeOperationalScopeResolver(
+      makeOperationalScopeRepository({ executor: database.executor, identityReads }, enrollment),
+      access,
+    );
   }),
 );

@@ -33,7 +33,6 @@ import { reconcileFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { installedModuleKeysOf, stageScopeOf } from '@app/core-runtime/install/stage-context-bootstrap';
 import { APP_ENV_PATH, APP_WORKSPACE_ROOT } from '@app/core-runtime/workspace-environment';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import type { Fixtures, PlaywrightWorkerOptions } from '@playwright/test';
 import { betterAuth } from 'better-auth';
 import { and, eq, inArray, ne } from 'drizzle-orm';
 import { Config, Context, DateTime, Effect, FileSystem, Layer, Path, Redacted, Schema } from 'effect';
@@ -231,11 +230,6 @@ const swapBackAssignments = Effect.fn('swapBackE2eAssignments')(function* swapBa
       );
   }
   yield* transaction.insert(accessAssignments).values([...input.regranted]);
-});
-
-/** The run metadata `playwright.config.ts` publishes: the `/active` URL of the E2E composition fixture. */
-export const CompositionFixtureMetadataSchema = Schema.Struct({
-  activeApplicationCompositionUrl: Schema.URLFromString,
 });
 
 /**
@@ -604,35 +598,15 @@ const createAuthenticationFixture = Effect.fn('createAuthenticationFixture')(
 
 export type AuthenticationFixture = Effect.Success<ReturnType<typeof createAuthenticationFixture>>;
 
-// Playwright's setup timeout abandons the callback before `use` and skips its teardown.
+// The runner's timeout abandons a fixture's callback before its test runs and skips its teardown.
 // Let Effect own the acquisition deadline and finish scoped cleanup instead; test-body
 // timeouts stay enabled. Foreign operations retain their real server deadlines.
-const workerFixtureAcquisitionTimeout = '25 seconds';
+const acquisitionTimeout = '25 seconds';
 
-// Playwright groups workers by fixture identity. Reuse this definition across the two suites
-// so switching from access administration to login does not rebuild both tenants per worker.
-export const authenticationFixtures = {
-  authentication: [
-    async ({ browserName: _browserName }, use, workerInfo) => {
-      await Effect.runPromise(
-        Effect.gen(function* useAuthenticationFixture() {
-          const metadata = yield* Schema.decodeUnknownEffect(CompositionFixtureMetadataSchema)(
-            workerInfo.config.metadata,
-          );
-          const fixture = yield* Effect.timeout(
-            Layer.build(Layer.mergeAll(FetchHttpClient.layer, NodeCrypto.layer, NodeServices.layer)).pipe(
-              Effect.flatMap((services) =>
-                createAuthenticationFixture(metadata.activeApplicationCompositionUrl.href).pipe(
-                  Effect.provideContext(services),
-                ),
-              ),
-            ),
-            workerFixtureAcquisitionTimeout,
-          );
-          yield* Effect.tryPromise(async () => await use(fixture));
-        }).pipe(Effect.scoped),
-      );
-    },
-    { scope: 'worker', timeout: 0 },
-  ],
-} satisfies Fixtures<object, { authentication: AuthenticationFixture }, object, PlaywrightWorkerOptions>;
+/** Both tenants and their owner; the scope retires them. */
+export const acquireAuthenticationFixture = Effect.fn('acquireAuthenticationFixture')((compositionUrl: string) =>
+  Layer.build(Layer.mergeAll(FetchHttpClient.layer, NodeCrypto.layer, NodeServices.layer)).pipe(
+    Effect.flatMap((services) => createAuthenticationFixture(compositionUrl).pipe(Effect.provideContext(services))),
+    Effect.timeout(acquisitionTimeout),
+  ),
+);

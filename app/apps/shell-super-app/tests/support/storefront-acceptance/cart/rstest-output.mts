@@ -3,7 +3,7 @@ import { Option, Schema } from 'effect';
 /*
  * The results of a test run, read from the JSON a runner prints: the title and the verdict of every test, by file. A
  * bullet's evidence `file + title` resolves against these, so it stands on a result of the run and never on the existence
- * of a file. `--reporter json` of Rstest prints one document on stdout; Playwright's `--reporter=json` prints its own.
+ * of a file. `--reporter json` of Rstest prints one document on stdout, that of E2E another.
  * A runner's other output (logs of the tests, warnings of Node) may surround the document, so it is found by its first
  * key and by balanced braces, and a run that printed none is no result at all.
  */
@@ -16,7 +16,7 @@ export type FileOutcomes = ReadonlyMap<string, SuiteOutcome>;
 export const FILE_FAILED = '(the file failed to load or run)';
 
 const RSTEST_START = '{\n  "tool": "rstest"';
-const PLAYWRIGHT_START = '{\n  "config"';
+const E2E_START = '{\n  "schemaVersion"';
 
 /** The first JSON object that starts with `marker`, cut out by balanced braces; none when it is cut off. */
 const documentAfter = (output: string, marker: string): Option.Option<string> => {
@@ -60,7 +60,7 @@ const RstestFileSchema = Schema.Struct({
 const RstestDocumentSchema = Schema.Struct({ files: Schema.Array(RstestFileSchema) });
 
 const settle = (outcome: Map<string, 'FAIL' | 'PASS'>, title: string, passed: boolean) => {
-  // A title that ran twice (two projects, a retry) passes only when every run did.
+  // A title that ran twice (two projects or targets, a retry) passes only when every run did.
   outcome.set(title, passed && outcome.get(title) !== 'FAIL' ? 'PASS' : 'FAIL');
 };
 
@@ -88,66 +88,37 @@ export const parseRstestJson = (output: string): FileOutcomes => {
   return files;
 };
 
-interface PlaywrightSuite {
-  readonly file?: string | undefined;
-  readonly specs?: readonly PlaywrightSpec[] | undefined;
-  readonly suites?: readonly PlaywrightSuite[] | undefined;
-  readonly title: string;
-}
-interface PlaywrightSpec {
-  readonly file?: string | undefined;
-  readonly tests: readonly { readonly status: string }[];
-  readonly title: string;
-}
-const PlaywrightSuiteSchema: Schema.Codec<PlaywrightSuite> = Schema.Struct({
-  file: Schema.optionalKey(Schema.String),
-  specs: Schema.optionalKey(
-    Schema.Array(
+const E2eDocumentSchema = Schema.Struct({
+  run: Schema.Struct({
+    results: Schema.Array(
       Schema.Struct({
-        file: Schema.optionalKey(Schema.String),
-        tests: Schema.Array(Schema.Struct({ status: Schema.String })),
-        title: Schema.String,
+        file: Schema.String,
+        kind: Schema.String,
+        status: Schema.String,
+        titlePath: Schema.Array(Schema.String),
       }),
     ),
-  ),
-  suites: Schema.optionalKey(Schema.Array(Schema.suspend((): Schema.Codec<PlaywrightSuite> => PlaywrightSuiteSchema))),
-  title: Schema.String,
+  }),
 });
-const PlaywrightDocumentSchema = Schema.Struct({ suites: Schema.Array(PlaywrightSuiteSchema) });
 
 /**
- * The results of a Playwright run printed by `--reporter=json`. A spec runs once in each project (JavaScript on and
- * off): it passes only when every run of it did. `testDirectory` is put before the file names, which Playwright reports
- * relative to its test directory.
+ * The results of an E2E run printed by `--reporter json`, by the file relative to the package. The document lists every
+ * test of the configuration once per target, those the command did not select as skipped, so skipped tests are left out.
  */
-export const parsePlaywrightJson = (output: string, testDirectory: string): FileOutcomes => {
+export const parseE2eJson = (output: string): FileOutcomes => {
   const files = new Map<string, Map<string, 'FAIL' | 'PASS'>>();
-  const decoded = documentAfter(output, PLAYWRIGHT_START).pipe(
-    Option.flatMap((text) => Schema.decodeUnknownOption(Schema.fromJsonString(PlaywrightDocumentSchema))(text)),
+  const decoded = documentAfter(output, E2E_START).pipe(
+    Option.flatMap((text) => Schema.decodeUnknownOption(Schema.fromJsonString(E2eDocumentSchema))(text)),
   );
   if (Option.isNone(decoded)) {
     return files;
   }
-  const visit = (suite: PlaywrightSuite, file: string, titles: readonly string[]) => {
-    for (const spec of suite.specs ?? []) {
-      const path = `${testDirectory}/${spec.file ?? file}`;
-      const outcome = files.get(path) ?? new Map<string, 'FAIL' | 'PASS'>();
-      files.set(path, outcome);
-      const ran = spec.tests.filter(({ status }) => status !== 'skipped');
-      if (ran.length > 0) {
-        settle(
-          outcome,
-          [...titles, spec.title].join(' > '),
-          ran.every(({ status }) => status === 'expected' || status === 'flaky'),
-        );
-      }
+  for (const { file, kind, status, titlePath } of decoded.value.run.results) {
+    if (kind === 'test' && status !== 'skipped') {
+      const outcome = files.get(file) ?? new Map<string, 'FAIL' | 'PASS'>();
+      files.set(file, outcome);
+      settle(outcome, titlePath.join(' > '), status === 'passed');
     }
-    for (const child of suite.suites ?? []) {
-      visit(child, child.file ?? file, child.file === undefined ? [...titles, child.title] : titles);
-    }
-  };
-  for (const suite of decoded.value.suites) {
-    visit(suite, suite.file ?? suite.title, []);
   }
   return files;
 };

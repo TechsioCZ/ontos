@@ -1,5 +1,6 @@
 import { Effect, Predicate, Schema } from 'effect';
 
+import type { AccessDecision } from '../access/decision/contract.ts';
 import type { ListAccessPredicate } from '../access/decision/list-access.ts';
 import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
 import type { OperationalScope } from '../operations/context.ts';
@@ -59,6 +60,12 @@ export interface ReadPrepareContext {
    * of the scope is visible; the gate never answers an allowed list without a predicate.
    */
   readonly listAccess?: ListAccessPredicate;
+  /**
+   * The access gate's allowed answer for this read itself, present exactly when the gate decided it. An owner that
+   * needs to know who was admitted (a registered workload, a relayed subject) reads its reasons here instead of
+   * asking the gate the same question again. For a row-scoped read it covers only the rows of `listAccess`.
+   */
+  readonly ownDecision?: AccessDecision;
   readonly readKey: string;
   readonly scope: OperationalScope;
 }

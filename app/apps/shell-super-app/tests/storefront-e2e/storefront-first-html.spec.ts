@@ -1,6 +1,7 @@
-import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import { expect } from 'e2e';
 
+import { test } from '../support/shell-page.ts';
+import type { ShellPage } from '../support/shell-page.ts';
 import { deploymentFixtures } from '../support/storefront-acceptance/fixtures.ts';
 import { scanForLeaks } from '../support/storefront-acceptance/scanners.ts';
 
@@ -10,11 +11,14 @@ const [served, ...others] = deploymentFixtures;
 const approved = served?.languages ?? [];
 const foreign = others.flatMap(({ hosts }) => hosts);
 
-const answerOf = async (page: Page, host: string, segment: string) => {
-  const response = await page.goto(`http://${host}/${segment}`);
-  expect(response, `${host} answers`).not.toBeNull();
-  return { headers: response?.headers() ?? {}, html: (await response?.text()) ?? '', status: response?.status() ?? 0 };
-};
+const answerOf = ({ browser }: ShellPage, host: string, segment: string) =>
+  test.step(`${host} answers`, async () => {
+    const url = `http://${host}/${segment}`;
+    const answered = browser.waitForResponse((response) => response.url === url);
+    await browser.goto(url);
+    const { headers, status, ...response } = await answered;
+    return { headers, html: await response.text(), status };
+  });
 
 for (const { preferredHost: host, urlSegment = '' } of approved) {
   test(`${host}, approved by the deployment, is answered by its deployment with the guard's headers and no credential`, async ({

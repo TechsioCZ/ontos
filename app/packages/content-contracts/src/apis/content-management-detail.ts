@@ -28,7 +28,7 @@ export type ContentManagementDetailRequest = typeof ContentManagementDetailReque
 
 const positive = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
 
-const VariantStateSchema = Schema.Struct({
+export const VariantStateSchema = Schema.Struct({
   /** Absent until the first revision is saved. */
   headRevisionId: Schema.optionalKey(ContentIdSchema),
   language: ContentLanguageSchema,
@@ -42,7 +42,7 @@ const VariantStateSchema = Schema.Struct({
 });
 
 /** A use that determines one of these variants now. Removed and emptied determinations name no variant. */
-const DeterminationSchema = Schema.Struct({
+export const DeterminationSchema = Schema.Struct({
   language: ContentLanguageSchema,
   selectionId: ContentIdSchema,
   target: ContentScopeSchema,

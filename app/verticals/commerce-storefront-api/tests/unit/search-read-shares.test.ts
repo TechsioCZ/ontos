@@ -47,7 +47,7 @@ const current = Schema.decodeUnknownSync(CurrentStorefrontApplicationCurrentSche
   storefrontAppId: 'shop-a',
   tenantId: '50000000-0000-4000-8000-000000000001',
 });
-const scope = { channel: 'B2C', storefrontAppId: 'shop-a', tenantId: current.tenantId };
+const admitted = 'shop-a B2C';
 
 /**
  * Storefront Registry as the edge asks it for the Current application: every ask is counted, and each one waits until
@@ -86,7 +86,7 @@ it.effect('makes only a cold key wait for Storefront Registry, and renews a held
   Effect.gen(function* missPathWork() {
     const shares = yield* makeShares;
     const registry = yield* makeRegistry;
-    const at = (nowMillis: number) => shares.currentApplication(scope, nowMillis, registry.ask, registry.ask);
+    const at = (nowMillis: number) => shares.currentApplication(admitted, nowMillis, registry.ask, registry.ask);
     const burst = (nowMillis: number) =>
       Effect.all(
         Array.from({ length: 20 }, (_, index) => at(nowMillis + index)),
@@ -135,7 +135,7 @@ it.effect('bounds a renewal by the answer it renews, never by the search that st
       Effect.tap((deadline) => Effect.sync(() => deadlines.push(Option.getOrUndefined(deadline)))),
       Effect.andThen(registry.ask),
     );
-    const at = (nowMillis: number) => shares.currentApplication(scope, nowMillis, registry.ask, renew);
+    const at = (nowMillis: number) => shares.currentApplication(admitted, nowMillis, registry.ask, renew);
     /** A search with a route deadline of its own, cut off at it once it was answered. */
     const searchCutOff = Effect.fnUntraced(function* searchCutOff(nowMillis: number, deadlineMillis: number) {
       const search = yield* Effect.forkChild(
@@ -190,19 +190,19 @@ it.effect('drops a held answer whose renewal is refused, and keeps it to its end
     const refused = Effect.fail('STOREFRONT_NOT_CURRENT' as const);
     const outage = Effect.fail({ status: 503 } as const);
 
-    yield* shares.currentApplication(scope, 0, ask, ask);
+    yield* shares.currentApplication(admitted, 0, ask, ask);
     // The renewal is refused: the search that started it still has the answer its ask allowed, the next one asks.
-    expect(yield* shares.currentApplication(scope, 3000, ask, refused)).toBe(current);
+    expect(yield* shares.currentApplication(admitted, 3000, ask, refused)).toBe(current);
     yield* settle;
-    expect(yield* Effect.flip(shares.currentApplication(scope, 3001, refused, ask))).toBe('STOREFRONT_NOT_CURRENT');
+    expect(yield* Effect.flip(shares.currentApplication(admitted, 3001, refused, ask))).toBe('STOREFRONT_NOT_CURRENT');
 
-    yield* shares.currentApplication(scope, 10_000, ask, ask);
+    yield* shares.currentApplication(admitted, 10_000, ask, ask);
     expect(asked).toBe(2);
     // An outage of the renewal keeps the held answer until its end, and only until then.
-    expect(yield* shares.currentApplication(scope, 13_000, ask, outage)).toBe(current);
+    expect(yield* shares.currentApplication(admitted, 13_000, ask, outage)).toBe(current);
     yield* settle;
-    expect(yield* shares.currentApplication(scope, 14_999, ask, outage)).toBe(current);
-    expect((yield* Effect.flip(shares.currentApplication(scope, 15_000, outage, ask))).status).toBe(503);
+    expect(yield* shares.currentApplication(admitted, 14_999, ask, outage)).toBe(current);
+    expect((yield* Effect.flip(shares.currentApplication(admitted, 15_000, outage, ask))).status).toBe(503);
     expect(asked).toBe(2);
   }),
 );

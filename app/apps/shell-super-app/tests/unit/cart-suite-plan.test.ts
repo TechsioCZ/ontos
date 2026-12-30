@@ -26,11 +26,7 @@ import {
 } from '../support/storefront-acceptance/cart/cart-suites.mts';
 import { childOutputBuffer } from '../support/storefront-acceptance/deployments.ts';
 import type { ChildOutput } from '../support/storefront-acceptance/deployments.ts';
-import {
-  FILE_FAILED,
-  parsePlaywrightJson,
-  parseRstestJson,
-} from '../support/storefront-acceptance/cart/rstest-output.mts';
+import { FILE_FAILED, parseE2eJson, parseRstestJson } from '../support/storefront-acceptance/cart/rstest-output.mts';
 
 const here = new URL('../support/storefront-acceptance/cart/', import.meta.url);
 const read = (path: URL) => readFileSync(path, 'utf-8');
@@ -151,33 +147,32 @@ describe('the results parser of Rstest', () => {
   });
 });
 
-describe('the results parser of Playwright', () => {
-  it('reads each spec once for both projects and fails it when one of them failed', () => {
-    const output = JSON.stringify({
-      config: {},
-      suites: [
-        {
-          file: 'cart.spec.ts',
-          specs: [],
-          suites: [
-            {
-              specs: [
-                { file: 'cart.spec.ts', tests: [{ status: 'expected' }, { status: 'expected' }], title: 'adds' },
-                { file: 'cart.spec.ts', tests: [{ status: 'expected' }, { status: 'unexpected' }], title: 'removes' },
-                { file: 'cart.spec.ts', tests: [{ status: 'skipped' }], title: 'later' },
-              ],
-              title: 'Cart',
-            },
-          ],
-          title: 'cart.spec.ts',
-        },
-      ],
-    });
-    const outcomes = parsePlaywrightJson(`{\n  "config"${output.slice('{"config"'.length)}`, 'tests/browser');
-    const file = outcomes.get('tests/browser/cart.spec.ts');
-    expect(file?.get('Cart > adds')).toBe('PASS');
-    expect(file?.get('Cart > removes')).toBe('FAIL');
-    expect(file?.has('Cart > later')).toBe(false);
+const e2eResult = (title: string, status: string, kind = 'test') => ({
+  file: 'tests/browser/cart.spec.ts',
+  kind,
+  status,
+  titlePath: ['Cart', title],
+});
+
+describe('the results parser of E2E', () => {
+  it('reads a test once for all its targets, fails it when one of them failed and drops what did not run', () => {
+    const results = [
+      e2eResult('adds', 'passed'),
+      e2eResult('adds', 'passed'),
+      e2eResult('removes', 'passed'),
+      e2eResult('removes', 'timed-out'),
+      e2eResult('later', 'skipped'),
+      e2eResult('setup', 'passed', 'setup'),
+    ];
+    const output = `a log line\n{\n  "schemaVersion": "report-1",\n  "run": ${JSON.stringify({ results })}\n}\n`;
+    const file = parseE2eJson(output).get('tests/browser/cart.spec.ts');
+    expect(file).toEqual(
+      new Map([
+        ['Cart > adds', 'PASS'],
+        ['Cart > removes', 'FAIL'],
+      ]),
+    );
+    expect(parseE2eJson('no document {').size).toBe(0);
   });
 });
 
@@ -190,7 +185,7 @@ describe('the suites of the plan', () => {
       expect(invocation.command).toBe('nice');
       expect(invocation.args.at(-1)).toBe('tests/x.test.ts');
       expect(invocation.args.join(' ')).toContain(
-        spec.runner === 'rstest' ? `--project ${spec.project}` : 'playwright test',
+        `${spec.runner === 'rstest' ? '--project' : '--target'} ${spec.project}`,
       );
     }
   });

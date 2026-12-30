@@ -131,8 +131,10 @@ const stagedRead = defineRead(
     // oxlint-disable perfectionist/sort-objects -- Owner steps stay in execution order; each step's types infer from the previous one.
     prepare: Effect.fn('PhaseBoundaries.prepare')(function* preparePhase(
       _input: PhaseReadInput,
-      _context: ReadPrepareContext,
+      context: ReadPrepareContext,
     ) {
+      // The gate's own answer, so no owner asks the same question again.
+      expect(context.ownDecision?.outcome).toBe('ALLOWED');
       // Owner `prepare` is remote work: no database transaction is open on this fiber yet.
       expect(Option.isNone(yield* OpenDatabaseTransaction)).toBe(true);
       yield* refuseInsideDatabaseTransaction('spicedb', 'phase-boundaries.prepare');

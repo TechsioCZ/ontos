@@ -42,6 +42,7 @@ import {
   registry,
   seedStorefront,
   during,
+  sharedAdmissionEnds,
   unavailableOwner,
   uuid,
 } from '../support/commerce-storefront-world.ts';
@@ -682,6 +683,7 @@ const readsScopedContent = withAccessAdminCase((accessCase) =>
         `update storefront_registry.storefront_applications set current_revision = 2
          where storefront_application_id = '${secondApplicationId}'`,
       );
+      yield* sharedAdmissionEnds;
       for (const query of ['', '&contentScope=CHANNEL', '&contentScope=STOREFRONT']) {
         const suspended = yield* read(secondToken, query);
         yield* expectProblem(world, suspended, 403, 'STOREFRONT_NOT_CURRENT');

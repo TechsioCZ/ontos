@@ -1,5 +1,8 @@
 import { Config, Redacted, Schema } from 'effect';
 
+/** Where the local demo serves its Shell. */
+export const demoShell = 'http://localhost:3020';
+
 export const demoCredential = Config.Redacted('ONTOS_DEMO_PASSWORD').pipe(
   Config.withDefault(Redacted.make('password1234')),
 );

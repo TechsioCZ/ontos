@@ -1,40 +1,46 @@
-import { expect } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import { expect } from 'e2e';
 import { DateTime, Option, Schema } from 'effect';
-import { appNavigation, contextSwitch, contextSwitchPanel, showApp } from '../support/shell-frame-page';
-import { demoUiTest } from './session';
 
-const openNavigation = (page: Page, app: string, path: string) =>
-  demoUiTest.step(`Open ${path}`, async () => {
+import { appNavigationLink, contextSwitch, contextSwitchPanel, showApp } from '../support/shell-frame-page.ts';
+import { test } from '../support/shell-page.ts';
+import type { ShellPage } from '../support/shell-page.ts';
+import { signIn } from '../support/demo/session.ts';
+
+const pathOf = ({ browser }: ShellPage) => browser.evaluate(() => location.pathname);
+const queryOf = ({ browser }: ShellPage, name: string) =>
+  browser.evaluate((key) => new URLSearchParams(location.search).get(key), name);
+
+const openNavigation = (page: ShellPage, app: string, path: string) =>
+  test.step(`Open ${path}`, async () => {
     await showApp(page, app);
-    await appNavigation(page).locator(`a[href="/en/${path}"]`).click();
-    await expect(page).toHaveURL((url) => url.pathname === `/en/${path}`);
+    await appNavigationLink(page, `a[href="/en/${path}"]`).click();
+    await expect.poll(() => pathOf(page)).toBe(`/en/${path}`);
   });
 
-const records = (page: Page, owner: string, navigate: () => ReturnType<typeof openNavigation>) =>
-  demoUiTest.step(`Read ${owner}`, async () => {
-    const [response] = await Promise.all([page.waitForResponse(`**/${owner}-api/reads/records`), navigate()]);
-    expect(response.ok()).toBe(true);
+const records = (page: ShellPage, owner: string, navigate: () => ReturnType<typeof openNavigation>) =>
+  test.step(`Read ${owner}`, async () => {
+    const [response] = await Promise.all([page.browser.waitForResponse(`**/${owner}-api/reads/records`), navigate()]);
+    expect(response).toBeOK();
     const body: unknown = await response.json();
     return body;
   });
 const ref = Schema.Struct({ resourceId: Schema.String.pipe(Schema.brand('ResourceId')) });
 const prospect = 'Kavárna Na Nábřeží s.r.o.';
 
-demoUiTest.beforeEach(async ({ page, signIn }) => {
-  await signIn('management@najempark.demo');
-  const company = contextSwitchPanel(page).locator(
-    '[role="option"][data-value="option:71000000-0000-4000-8000-000000000021"]',
+test.beforeEach(async ({ page }) => {
+  await signIn(page, 'management@najempark.demo');
+  const company = page.browser.locator(
+    '[role="dialog"] [role="option"][data-value="option:71000000-0000-4000-8000-000000000021"]',
   );
   await contextSwitch(page).click();
   await company.click();
   await expect(contextSwitchPanel(page)).toBeHidden();
   await contextSwitch(page).click();
   await expect(company).toHaveAttribute('aria-selected', 'true');
-  await page.keyboard.press('Escape');
+  await page.browser.keyboard.press('Escape');
 });
 
-demoUiTest('finds the rental prospect and reads its space requirements and primary contact', async ({ page }) => {
+test('finds the rental prospect and reads its space requirements and primary contact', async ({ page }) => {
   const client = Schema.Struct({
     id: Schema.String,
     name: Schema.String,
@@ -65,17 +71,16 @@ demoUiTest('finds the rental prospect and reads its space requirements and prima
     note: 'Hledá obchodní prostor v přízemí s výlohou, 60–80 m², nástup od ledna 2027.',
   });
   const email = 'jana.koubkova@kavarna-nabrezi.demo';
-  expect(clients.contacts).toContainEqual({ clientId: customer.id, email, primary: true });
-  const main = page.getByRole('main');
+  expect(clients.contacts).toContain({ clientId: customer.id, email, primary: true });
+  const main = page.screen.getByRole('main');
   await main.getByRole('searchbox').fill('91000211');
-  await main.locator('table tbody tr').click();
-  await expect(page).toHaveURL((url) => url.searchParams.get('klient') === customer.id);
-  const dialog = page.getByRole('dialog');
-  await expect(dialog.locator('[class~="icon-[mdi--note-text-outline]"] + p')).toBeVisible();
-  await expect(dialog.locator(`a[href="mailto:${email}"]`)).toBeVisible();
+  await page.browser.locator('main table tbody tr').click();
+  await expect.poll(() => queryOf(page, 'klient')).toBe(customer.id);
+  await expect(page.browser.locator('role=dialog >> [class~="icon-[mdi--note-text-outline]"] + p')).toBeVisible();
+  await expect(page.browser.locator(`role=dialog >> a[href="mailto:${email}"]`)).toBeVisible();
 });
 
-demoUiTest('reads the R101 viewing and floor-plan email and opens the linked prospect', async ({ page }) => {
+test('reads the R101 viewing and floor-plan email and opens the linked prospect', async ({ page }) => {
   const activity = Schema.Struct({
     counterpartyRef: Schema.optionalKey(ref),
     kind: Schema.String,
@@ -90,16 +95,19 @@ demoUiTest('reads the R101 viewing and floor-plan email and opens the linked pro
     if (!item?.counterpartyRef) {
       throw new Error(`Missing R101 ${kind} counterparty`);
     }
-    const row = page.locator('main table:has(caption) tbody tr').nth(index);
-    await expect(row.locator('time')).toHaveAttribute('datetime', DateTime.formatIso(item.occurredAt));
+    const row = `main table:has(caption) tbody tr >> nth=${index}`;
+    await expect(page.browser.locator(`${row} >> time`)).toHaveAttribute(
+      'datetime',
+      DateTime.formatIso(item.occurredAt),
+    );
     return { counterpartyRef: item.counterpartyRef, row };
   };
   const viewing = await interaction('MEETING', 'R101: prohlídka s kavárnou, ověřit odvětrání a přístup do skladu.');
   const email = await interaction('EMAIL', 'R101: kavárně zaslán půdorys prostoru a návrh termínu dalšího jednání.');
   expect(email.counterpartyRef).toEqual(viewing.counterpartyRef);
   const [response] = await Promise.all([
-    page.waitForResponse('**/reads/counterparty-read'),
-    email.row.getByRole('button').click(),
+    page.browser.waitForResponse('**/reads/counterparty-read'),
+    page.browser.locator(`${email.row} >> role=button`).click(),
   ]);
   const card = Schema.decodeUnknownSync(
     Schema.Struct({
@@ -111,10 +119,10 @@ demoUiTest('reads the R101 viewing and floor-plan email and opens the linked pro
     counterpartyRef: email.counterpartyRef,
     party: { displayName: prospect, partyType: 'ORGANIZATION' },
   });
-  await expect(page.locator('main article:has(dl) h2')).toBeVisible();
+  await expect(page.browser.locator('main article:has(dl) h2')).toBeVisible();
 });
 
-demoUiTest('finds facility equipment assigned to Riverside R101', async ({ page }) => {
+test('finds facility equipment assigned to Riverside R101', async ({ page }) => {
   await openNavigation(page, 'facility', 'provoz/prehled');
   const asset = Schema.Struct({
     inventoryNumber: Schema.String,
@@ -127,7 +135,7 @@ demoUiTest('finds facility equipment assigned to Riverside R101', async ({ page 
     }),
   );
   const data = read(
-    await records(page, 'facility-operations', () => page.locator('main a[href="/en/provoz/majetek"]').click()),
+    await records(page, 'facility-operations', () => page.browser.locator('main a[href="/en/provoz/majetek"]').click()),
   );
   const desk = data.agendas.assets.state.assets.find((item) => item.inventoryNumber === 'VYB-005');
   if (!desk?.location) {
@@ -136,13 +144,13 @@ demoUiTest('finds facility equipment assigned to Riverside R101', async ({ page 
   expect(desk.name).toBe('Recepční pult a vybavení vstupní haly');
   expect(desk.location.kind).toBe('unit');
   expect(desk.location.label.replace(/ \([^)]*\)$/u, '')).toBe('Riverside Office Park › Obchodní prostor R101');
-  const register = page.getByRole('tabpanel').filter({ has: page.locator('#assets-acquired-from') });
-  await register.locator('input[name="search"]').fill(desk.inventoryNumber);
-  await register.locator('table tbody tr').click();
-  await expect(page.locator(`a[href="/en/nemovitosti?resourceId=${desk.location.id}"]`)).toBeVisible();
+  const register = '[role="tabpanel"]:has(#assets-acquired-from)';
+  await page.browser.locator(`${register} input[name="search"]`).fill(desk.inventoryNumber);
+  await page.browser.locator(`${register} table tbody tr`).click();
+  await expect(page.browser.locator(`a[href="/en/nemovitosti?resourceId=${desk.location.id}"]`)).toBeVisible();
 });
 
-demoUiTest('keeps the rental open pipeline unchanged when the reporting period changes', async ({ page }) => {
+test('keeps the rental open pipeline unchanged when the reporting period changes', async ({ page }) => {
   const tally = Schema.Struct({ count: Schema.Int, stage: Schema.String, valueMinor: Schema.Int });
   const read = Schema.decodeUnknownSync(Schema.Struct({ indicators: Schema.Struct({ byStage: Schema.Array(tally) }) }));
   const { indicators } = read(
@@ -151,17 +159,19 @@ demoUiTest('keeps the rental open pipeline unchanged when the reporting period c
   const open = indicators.byStage.filter((item) => !['WON', 'LOST'].includes(item.stage));
   expect(open.map((item) => item.count)).toEqual([1, 1, 1, 1]);
   expect(open.map((item) => item.valueMinor)).toContain(62_400_000);
-  const stages = page.locator('main dl[aria-label]:has(> div > dt + dd + dd)');
-  await expect(stages.locator('dt')).toHaveCount(open.length);
-  const before = await stages.screenshot();
-  const month = page.locator('main fieldset button[aria-pressed]').first();
+  const stages = 'main dl[aria-label]:has(> div > dt + dd + dd)';
+  await expect(page.browser.locator(`${stages} dt`)).toHaveCount(open.length);
+  const before = await page.browser.locator(stages).textContent();
+  const month = page.browser.locator('main fieldset button[aria-pressed]').first();
   await month.click();
   await expect(month).toHaveAttribute('aria-pressed', 'true');
-  await expect(page).toHaveURL(
-    (url) =>
-      Date.parse(url.searchParams.get('to') ?? '') - Date.parse(url.searchParams.get('from') ?? '') === 29 * 86_400_000,
-  );
-  await expect.poll(() => stages.screenshot()).toEqual(before);
+  await expect
+    .poll(async () => {
+      const [from, to] = await Promise.all([queryOf(page, 'from'), queryOf(page, 'to')]);
+      return Date.parse(to ?? '') - Date.parse(from ?? '');
+    })
+    .toBe(29 * 86_400_000);
+  await expect.poll(() => page.browser.locator(stages).textContent()).toBe(before);
 });
 
 const propertySchema = Schema.Struct({
@@ -179,7 +189,7 @@ const readPortfolio = Schema.decodeUnknownSync(
   }),
 );
 
-demoUiTest('opens Riverside unit R101 and retains its capacity on reload', async ({ page }) => {
+test('opens Riverside unit R101 and retains its capacity on reload', async ({ page }) => {
   const data = readPortfolio(
     await records(page, 'property-portfolio', () => openNavigation(page, 'realEstate', 'nemovitosti')),
   );
@@ -192,8 +202,9 @@ demoUiTest('opens Riverside unit R101 and retains its capacity on reload', async
     throw new Error('Riverside missing from the portfolio');
   }
   const propertyId = property.propertyRef.resourceId;
-  await page.locator('main article h2 button').nth(index).click();
-  await expect(page).toHaveURL((url) => url.searchParams.get('resourceId') === propertyId);
+  await page.browser.locator('main article h2 button').nth(index).click();
+  const shownResource = () => queryOf(page, 'resourceId');
+  await expect.poll(shownResource).toBe(propertyId);
   const units = data.units.filter(
     (item) =>
       item.propertyRef.resourceId === propertyId && item.archive === undefined && item.lifecycleState !== 'RETIRED',
@@ -203,23 +214,21 @@ demoUiTest('opens Riverside unit R101 and retains its capacity on reload', async
   if (!unit) {
     throw new Error('Riverside R101 missing from the hierarchy');
   }
-  const hierarchy = page.locator('main nav:has(> button)');
-  const selected = hierarchy.locator('div > div > div > button').nth(position);
+  const selected = page.browser.locator('main nav:has(> button) >> div > div > div > button').nth(position);
   await selected.click();
-  const selectedUrl = (url: URL) => url.searchParams.get('resourceId') === unit.unitRef.resourceId;
-  await expect(page).toHaveURL(selectedUrl);
+  await expect.poll(shownResource).toBe(unit.unitRef.resourceId);
   const reloaded = readPortfolio(
     await records(page, 'property-portfolio', async () => {
-      await page.reload();
+      await page.browser.reload();
     }),
   );
-  await expect(page).toHaveURL(selectedUrl);
-  await expect(hierarchy.locator(':scope > button')).toBeVisible();
+  await expect.poll(shownResource).toBe(unit.unitRef.resourceId);
+  await expect(page.browser.locator('main nav > button')).toBeVisible();
   await expect(selected).toHaveAttribute('aria-current', 'page');
   expect(reloaded.units.find((item) => item.unitRef.resourceId === unit.unitRef.resourceId)).toMatchObject({
     capacity: Option.some(40),
     code: 'R101',
     propertyRef: property.propertyRef,
   });
-  await expect(page.locator('main h2 + p + dl > div:nth-child(2) dd')).toBeVisible();
+  await expect(page.browser.locator('main h2 + p + dl > div:nth-child(2) dd')).toBeVisible();
 });

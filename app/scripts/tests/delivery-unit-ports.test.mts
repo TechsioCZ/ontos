@@ -131,9 +131,7 @@ it('starts the Shell and its browser tests on the Shell overlay port', () => {
     from: new URL(`${topology.shell.path}/modern.config.ts`, appRoot),
   });
   expect(config.server?.port).toBe(shellPort);
-  expect(readText(`${topology.shell.path}/playwright.config.ts`)).toContain(
-    `playwrightConfig.SHELL_SUPER_APP_PORT ?? ${shellPort};`,
-  );
+  expect(readText(`${topology.shell.path}/e2e.config.ts`)).toContain(`settings.SHELL_SUPER_APP_PORT ?? ${shellPort};`);
 });
 
 it('loads remotes from approved composition and waits for verticals on their overlay ports', () => {
@@ -141,8 +139,8 @@ it('loads remotes from approved composition and waits for verticals on their ove
   expect(federationConfig).toContain('remotes: {}');
 
   const readinessUrls = [
-    ...readText(`${topology.shell.path}/playwright.config.ts`).matchAll(
-      /url: 'http:\/\/127\.0\.0\.1:(?<port>\d+)\/(?<unit>[a-z-]+)-api\//gu,
+    ...readText(`${topology.shell.path}/e2e.config.ts`).matchAll(
+      /owner\('[a-z-]+', 'http:\/\/127\.0\.0\.1:(?<port>\d+)\/(?<unit>[a-z-]+)-api\//gu,
     ),
   ].map((match) => ({ port: match.groups?.['port'], unitId: match.groups?.['unit'] ?? '' }));
   expect(readinessUrls.length).toBeGreaterThan(0);

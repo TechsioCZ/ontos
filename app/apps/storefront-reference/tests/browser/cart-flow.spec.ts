@@ -2,8 +2,10 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
-import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import { expect } from 'e2e';
+import { backendRequest, browserAnswer } from '../support/backend-route.ts';
+import { test } from '../support/shop-page.ts';
+import type { ShopPage } from '../support/shop-page.ts';
 import type { PageView } from '@app/storefront-foundation/render/view';
 import { Option } from 'effect';
 import { build } from 'esbuild';
@@ -95,49 +97,23 @@ const documentOf = (screen: 'cart' | 'product') => {
   ].join('');
 };
 
-/** The cookie a `Set-Cookie` of the backend states, as the browser would keep it for the rest of the test. */
-const kept = (setCookie: string) => {
-  const [pair = '', ...attributes] = setCookie.split(';').map((part) => part.trim());
-  const flags = new Set(attributes.map((attribute) => attribute.toLowerCase()));
-  const separator = pair.indexOf('=');
-  return {
-    domain: HOST,
-    httpOnly: flags.has('httponly'),
-    name: pair.slice(0, separator),
-    path: '/',
-    sameSite: 'Lax' as const,
-    secure: flags.has('secure'),
-    value: pair.slice(separator + 1),
-  };
-};
-
-const serve = async (page: Page, owner: Owner = newOwner()) => {
+const serve = async (page: ShopPage, owner: Owner = newOwner()) => {
   const world = cartWorld(owner);
-  const context = page.context();
-  await context.addCookies([{ domain: HOST, name: 'ontos-market', path: '/', value: `${MARKET}:${SELLER}` }]);
-  await page.route(`${ORIGIN}/**`, async (route) => {
-    const request = route.request();
-    const url = new URL(request.url());
+  await page.browser.setCookies([{ domain: HOST, name: 'ontos-market', path: '/', value: `${MARKET}:${SELLER}` }]);
+  await page.browser.route(`${ORIGIN}/**`, async (route) => {
+    const { request } = route;
+    const url = new URL(request.url);
     const file = files.get(url.pathname);
     if (file !== undefined) {
       await route.fulfill({ body: file.body, contentType: file.type });
     } else if (url.pathname.startsWith('/_bff/')) {
-      const cookies = await context.cookies(ORIGIN);
-      const headers = new Headers(request.headers());
-      headers.set('cookie', cookies.map(({ name, value }) => `${name}=${value}`).join('; '));
-      headers.set('host', HOST);
-      const answered = await world.runtime.runPromise(
-        answerCartBff(new Request(request.url(), { body: request.postData(), headers, method: request.method() })),
-      );
+      const answered = await world.runtime.runPromise(answerCartBff(backendRequest(request)));
       if (Option.isNone(answered)) {
         await route.fulfill({ status: 404 });
         return;
       }
       const response = answered.value;
-      const stored = response.headers.getSetCookie();
-      await context.addCookies(stored.map(kept));
-      const sent = Object.fromEntries([...response.headers].filter(([name]) => name !== 'set-cookie'));
-      await route.fulfill({ body: Buffer.from(await response.arrayBuffer()), headers: sent, status: response.status });
+      await route.fulfill(browserAnswer(response, await response.arrayBuffer()));
     } else {
       await route.fulfill({
         body: documentOf(url.pathname === '/cart' ? 'cart' : 'product'),
@@ -166,8 +142,8 @@ const seeded = (): Owner => {
 };
 
 /** A signed-in customer with no Guest session. */
-const signedIn = async (page: Page) => {
-  await page.context().addCookies([
+const signedIn = async (page: ShopPage) => {
+  await page.browser.setCookies([
     {
       domain: HOST,
       httpOnly: true,
@@ -180,40 +156,35 @@ const signedIn = async (page: Page) => {
   ]);
 };
 
-test.skip(() => test.info().project.name === 'no-javascript', 'the Cart is a client island: it needs JavaScript');
-
-// Finish in-flight requests while the browser cookie jar is still available.
-test.afterEach(({ page }) => page.unrouteAll({ behavior: 'wait' }));
-
 test('a Guest adds from the Product page with the keyboard: one request to the API, the Guest reference stays with the backend', async ({
   page,
 }) => {
   const world = await serve(page);
-  await page.goto(`${ORIGIN}/`);
-  await page.getByRole('button', { name: 'Přidat do košíku' }).focus();
-  await page.keyboard.press('Enter');
-  await expect(page.getByText('Přidáno do košíku.')).toBeVisible();
+  await page.browser.goto(`${ORIGIN}/`);
+  await page.screen.getByRole('button', { name: 'Přidat do košíku' }).focus();
+  await page.browser.keyboard.press('Enter');
+  await expect(page.screen.getByText('Přidáno do košíku.')).toBeVisible();
   const calls = world.apiCalls();
   expect(calls.map(({ method, url }) => `${method} ${url.pathname.replace(/^.*\/storefront\/v1/u, '')}`)).toEqual([
     'POST /carts/current/lines',
   ]);
   expect(calls[0]?.headers['idempotency-key']).toMatch(/^[\da-f]{32}$/u);
   expect(calls[0]?.url.searchParams.get('marketId')).toBe(MARKET);
-  const cookies = await page.context().cookies(ORIGIN);
+  const cookies = await page.browser.cookies(ORIGIN);
   expect(cookies.find(({ name }) => name === GUEST_COOKIE)?.httpOnly).toBe(true);
   // Nothing the page's script or its markup can read holds the Guest reference or the application's token.
   const visible = JSON.stringify([
-    await page.evaluate(() => document.cookie),
-    await page.evaluate(() => JSON.stringify(Object.entries(sessionStorage))),
-    await page.content(),
+    await page.browser.evaluate(() => document.cookie),
+    await page.browser.evaluate(() => JSON.stringify(Object.entries(sessionStorage))),
+    await page.browser.evaluate(() => document.documentElement.outerHTML),
   ]);
   expect(visible).not.toContain(world.owner.guestRef ?? 'no-guest-reference');
   expect(visible).not.toContain(APP_TOKEN);
   expect(visible).not.toContain('guest-session');
   // The Cart then opens as that Guest, named from what the Product page remembered.
-  await page.getByRole('link', { name: 'Zobrazit košík' }).click();
-  await expect(page.getByText('Kladivo').first()).toBeVisible();
-  expect(world.apiCalls().at(-1)?.headers['ontos-guest-session']).toBe(world.owner.guestRef);
+  await page.screen.getByRole('link', { name: 'Zobrazit košík' }).click();
+  await expect(page.screen.getByText('Kladivo').first()).toBeVisible();
+  expect(world.apiCalls().at(-1)?.headers['ontos-guest-session']).toBe(world.owner.guestRef ?? 'no-guest-reference');
 });
 
 test('a refused addition is said in its own words and creates nothing; the first refusal makes no Cart', async ({
@@ -222,11 +193,11 @@ test('a refused addition is said in its own words and creates nothing; the first
   const owner = newOwner();
   owner.rejectAdd = true;
   const world = await serve(page, owner);
-  await page.goto(`${ORIGIN}/`);
-  await page.getByRole('button', { name: 'Přidat do košíku' }).click();
-  await expect(page.getByText('Produkt se nepodařilo přidat. Košík zůstal, jak byl.')).toBeVisible();
+  await page.browser.goto(`${ORIGIN}/`);
+  await page.screen.getByRole('button', { name: 'Přidat do košíku' }).click();
+  await expect(page.screen.getByText('Produkt se nepodařilo přidat. Košík zůstal, jak byl.')).toBeVisible();
   expect(owner.cartOpened).toBe(false);
-  const stored = await page.context().cookies(ORIGIN);
+  const stored = await page.browser.cookies(ORIGIN);
   expect(stored.some(({ name }) => name === GUEST_COOKIE)).toBe(false);
   expect(world.apiCalls()).toHaveLength(1);
 });
@@ -239,14 +210,14 @@ test('a Variant the owner refuses for this purchase is said to be unbuyable, for
   const owner = newOwner();
   owner.rejectAddNotPurchasable = true;
   const world = await serve(page, owner);
-  await page.goto(`${ORIGIN}/`);
-  await page.getByRole('button', { name: 'Přidat do košíku' }).click();
-  await expect(page.getByText(NOT_PURCHASABLE)).toBeVisible();
-  await expect(page.getByText('Košík teď nelze změnit.')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Zopakovat přidání' })).toHaveCount(0);
+  await page.browser.goto(`${ORIGIN}/`);
+  await page.screen.getByRole('button', { name: 'Přidat do košíku' }).click();
+  await expect(page.screen.getByText(NOT_PURCHASABLE)).toBeVisible();
+  await expect(page.screen.getByText('Košík teď nelze změnit.', { exact: false })).toHaveCount(0);
+  await expect(page.screen.getByRole('button', { exact: false, name: 'Zopakovat přidání' })).toHaveCount(0);
   expect(owner.cartOpened).toBe(false);
   expect(world.apiCalls()).toHaveLength(1);
-  const stored = await page.context().cookies(ORIGIN);
+  const stored = await page.browser.cookies(ORIGIN);
   expect(stored.some(({ name }) => name === GUEST_COOKIE)).toBe(false);
 });
 
@@ -257,9 +228,9 @@ test('a Variant the owner refuses for this purchase is said to be unbuyable, for
   owner.rejectAddNotPurchasable = true;
   const world = await serve(page, owner);
   await signedIn(page);
-  await page.goto(`${ORIGIN}/`);
-  await page.getByRole('button', { name: 'Přidat do košíku' }).click();
-  await expect(page.getByText(NOT_PURCHASABLE)).toBeVisible();
+  await page.browser.goto(`${ORIGIN}/`);
+  await page.screen.getByRole('button', { name: 'Přidat do košíku' }).click();
+  await expect(page.screen.getByText(NOT_PURCHASABLE)).toBeVisible();
   expect(owner.cartOpened).toBe(false);
   expect(world.apiCalls()[0]?.headers['ontos-customer-session']).toBe(CUSTOMER_SESSION);
 });
@@ -268,11 +239,11 @@ test('an add whose answer was lost is repeated with the very same key and applie
   const owner = newOwner();
   owner.loseNextWrite = true;
   const world = await serve(page, owner);
-  await page.goto(`${ORIGIN}/`);
-  await page.getByRole('button', { name: 'Přidat do košíku' }).click();
-  await expect(page.getByText(/Nepodařilo se potvrdit, zda se produkt přidal/u)).toBeVisible();
-  await page.getByRole('button', { name: 'Zopakovat přidání' }).click();
-  await expect(page.getByText('Přidáno do košíku.')).toBeVisible();
+  await page.browser.goto(`${ORIGIN}/`);
+  await page.screen.getByRole('button', { name: 'Přidat do košíku' }).click();
+  await expect(page.screen.getByText(/Nepodařilo se potvrdit, zda se produkt přidal/u)).toBeVisible();
+  await page.screen.getByRole('button', { name: 'Zopakovat přidání' }).click();
+  await expect(page.screen.getByText('Přidáno do košíku.')).toBeVisible();
   const adds = world.apiCalls().filter(({ method }) => method === 'POST');
   expect(adds).toHaveLength(2);
   expect(adds[0]?.headers['idempotency-key']).toBe(adds[1]?.headers['idempotency-key']);
@@ -284,7 +255,7 @@ test('the Cart of a pure Guest asks the API for no transfer: there is nothing to
 }) => {
   const owner = seeded();
   const world = await serve(page, owner);
-  await page.context().addCookies([
+  await page.browser.setCookies([
     {
       domain: HOST,
       httpOnly: true,
@@ -295,8 +266,8 @@ test('the Cart of a pure Guest asks the API for no transfer: there is nothing to
       value: encodeURIComponent(GUEST_REFERENCE),
     },
   ]);
-  await page.goto(`${ORIGIN}/cart`);
-  await expect(page.getByRole('button', { name: 'Pokračovat' })).toBeEnabled();
+  await page.browser.goto(`${ORIGIN}/cart`);
+  await expect(page.screen.getByRole('button', { name: 'Pokračovat' })).toBeEnabled();
   expect(world.transferCalls()).toHaveLength(0);
 });
 
@@ -306,24 +277,24 @@ test('an owner that does not answer is never an empty Cart: the Cart says it can
   const owner = seeded();
   owner.outage = true;
   await serve(page, owner);
-  await page.goto(`${ORIGIN}/cart`);
-  await expect(page.getByText('Košík teď nelze načíst ani změnit. Nic se nezměnilo.')).toBeVisible();
-  await expect(page.getByText('Košík je prázdný. Přidejte produkt.')).toHaveCount(0);
-  await expect(page.getByRole('spinbutton')).toHaveCount(0);
+  await page.browser.goto(`${ORIGIN}/cart`);
+  await expect(page.screen.getByText('Košík teď nelze načíst ani změnit. Nic se nezměnilo.')).toBeVisible();
+  await expect(page.screen.getByText('Košík je prázdný. Přidejte produkt.', { exact: false })).toHaveCount(0);
+  await expect(page.screen.getByRole('spinbutton')).toHaveCount(0);
 });
 
 test('a quantity is committed from the keyboard as one change at the shown revision, then read as a request of its own', async ({
   page,
 }) => {
   const world = await serve(page, seeded());
-  await page.goto(`${ORIGIN}/cart`);
-  const field = page.getByRole('spinbutton', { name: /Množství/u });
+  await page.browser.goto(`${ORIGIN}/cart`);
+  const field = page.screen.getByRole('spinbutton', { name: /Množství/u });
   await expect(field).toHaveValue('3');
   await field.focus();
-  await page.keyboard.press('ControlOrMeta+a');
-  await page.keyboard.type('5');
+  await page.browser.keyboard.press('ControlOrMeta+a');
+  await page.browser.keyboard.type('5');
   expect(world.apiCalls()).toHaveLength(1);
-  await page.keyboard.press('Tab');
+  await page.browser.keyboard.press('Tab');
   await expect.poll(() => world.apiCalls().map(({ method }) => method)).toEqual(['GET', 'PATCH', 'GET']);
   await expect(field).toHaveValue('5');
   const [, patch] = world.apiCalls();
@@ -334,12 +305,12 @@ test('a quantity is committed from the keyboard as one change at the shown revis
 
 test('Remove empties the Cart on a 204 and the Cart that is then shown is the owner’s, empty', async ({ page }) => {
   const world = await serve(page, seeded());
-  await page.goto(`${ORIGIN}/cart`);
-  await page
+  await page.browser.goto(`${ORIGIN}/cart`);
+  await page.screen
     .getByRole('button', { name: /Odebrat z košíku/u })
     .first()
     .click();
-  await expect(page.getByText('Košík je prázdný. Přidejte produkt.')).toBeVisible();
+  await expect(page.screen.getByText('Košík je prázdný. Přidejte produkt.')).toBeVisible();
   expect(world.apiCalls().map(({ method }) => method)).toEqual(['GET', 'DELETE', 'GET']);
 });
 
@@ -352,21 +323,21 @@ for (const [price, said] of [
   }) => {
     const owner = seeded();
     const world = await serve(page, owner);
-    await page.goto(`${ORIGIN}/cart`);
-    await expect(page.getByRole('button', { name: 'Pokračovat' })).toBeEnabled();
+    await page.browser.goto(`${ORIGIN}/cart`);
+    await expect(page.screen.getByRole('button', { name: 'Pokračovat' })).toBeEnabled();
     // The owners propose a new price between what is shown and the next read.
     owner.price = price;
-    await page.getByRole('button', { name: 'Odebrat voucher z košíku' }).click();
-    await expect(page.getByText(said)).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Pokračovat' })).toBeDisabled();
+    await page.screen.getByRole('button', { name: 'Odebrat voucher z košíku' }).click();
+    await expect(page.screen.getByText(said)).toBeVisible();
+    await expect(page.screen.getByRole('button', { name: 'Pokračovat' })).toBeDisabled();
     expect(world.apiCalls().filter(({ url }) => url.pathname.endsWith('/price-confirmation'))).toHaveLength(0);
-    await page.getByRole('button', { name: /Přijmout cenu/u }).click();
-    await expect(page.getByText('Košík je připraven k pokračování.')).toBeVisible();
+    await page.screen.getByRole('button', { name: /Přijmout cenu/u }).click();
+    await expect(page.screen.getByText('Košík je připraven k pokračování.')).toBeVisible();
     const confirmation = world.apiCalls().find(({ url }) => url.pathname.endsWith('/price-confirmation'));
     expect(JSON.parse(confirmation?.body ?? '{}')).toEqual({ termsRef: `terms-${price}` });
-    await page.getByRole('button', { name: 'Pokračovat' }).click();
-    await expect(page.getByText('Košík je připravený k dokončení nákupu.')).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Pokračovat k dokončení nákupu' })).toHaveAttribute(
+    await page.screen.getByRole('button', { name: 'Pokračovat' }).click();
+    await expect(page.screen.getByText('Košík je připravený k dokončení nákupu.')).toBeVisible();
+    await expect(page.screen.getByRole('link', { name: 'Pokračovat k dokončení nákupu' })).toHaveAttribute(
       'href',
       '/checkout',
     );
@@ -378,32 +349,32 @@ test('a price that changed again before it was accepted is not accepted: the old
 }) => {
   const owner = seeded();
   await serve(page, owner);
-  await page.goto(`${ORIGIN}/cart`);
-  await expect(page.getByRole('button', { name: 'Pokračovat' })).toBeEnabled();
+  await page.browser.goto(`${ORIGIN}/cart`);
+  await expect(page.screen.getByRole('button', { name: 'Pokračovat' })).toBeEnabled();
   owner.price = 90;
-  await page.getByRole('button', { name: 'Odebrat voucher z košíku' }).click();
-  await expect(page.getByRole('button', { name: /Přijmout cenu/u })).toBeVisible();
+  await page.screen.getByRole('button', { name: 'Odebrat voucher z košíku' }).click();
+  await expect(page.screen.getByRole('button', { name: /Přijmout cenu/u })).toBeVisible();
   owner.price = 95;
-  await page.getByRole('button', { name: /Přijmout cenu/u }).click();
-  await expect(page.getByText(/nepřijal/u).first()).toBeVisible();
+  await page.screen.getByRole('button', { name: /Přijmout cenu/u }).click();
+  await expect(page.screen.getByText(/nepřijal/u).first()).toBeVisible();
   expect(owner.confirmedPrice).toBe(100);
-  await expect(page.getByRole('button', { name: 'Pokračovat' })).toBeDisabled();
+  await expect(page.screen.getByRole('button', { name: 'Pokračovat' })).toBeDisabled();
 });
 
 test('a change whose answer was lost is repeated with the very same key and applied once', async ({ page }) => {
   const owner = seeded();
   const world = await serve(page, owner);
-  await page.goto(`${ORIGIN}/cart`);
-  await expect(page.getByRole('button', { name: 'Pokračovat' })).toBeEnabled();
+  await page.browser.goto(`${ORIGIN}/cart`);
+  await expect(page.screen.getByRole('button', { name: 'Pokračovat' })).toBeEnabled();
   owner.loseNextWrite = true;
-  await page
+  await page.screen
     .getByRole('button', { name: /Odebrat z košíku/u })
     .first()
     .click();
-  await expect(page.getByText(/Nepodařilo se potvrdit, zda se poslední změna uložila/u).first()).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Pokračovat' })).toBeDisabled();
-  await page.getByRole('button', { name: 'Zopakovat změnu' }).click();
-  await expect(page.getByText('Košík je prázdný. Přidejte produkt.')).toBeVisible();
+  await expect(page.screen.getByText(/Nepodařilo se potvrdit, zda se poslední změna uložila/u).first()).toBeVisible();
+  await expect(page.screen.getByRole('button', { name: 'Pokračovat' })).toBeDisabled();
+  await page.screen.getByRole('button', { name: 'Zopakovat změnu' }).click();
+  await expect(page.screen.getByText('Košík je prázdný. Přidejte produkt.')).toBeVisible();
   const removals = world.apiCalls().filter(({ method }) => method === 'DELETE');
   expect(removals).toHaveLength(2);
   expect(removals[0]?.headers['idempotency-key']).toBe(removals[1]?.headers['idempotency-key']);
@@ -415,22 +386,22 @@ test('a stale revision changes nothing: the page reads the current Cart itself, 
 }) => {
   const owner = seeded();
   const world = await serve(page, owner);
-  await page.goto(`${ORIGIN}/cart`);
-  await expect(page.getByRole('button', { name: 'Pokračovat' })).toBeEnabled();
+  await page.browser.goto(`${ORIGIN}/cart`);
+  await expect(page.screen.getByRole('button', { name: 'Pokračovat' })).toBeEnabled();
   // Another tab changed the Cart.
   owner.revision += 1;
-  await page
+  await page.screen
     .getByRole('button', { name: /Odebrat z košíku/u })
     .first()
     .click();
   // The page reads the current Cart itself, says it changed and keeps what the visitor meant to do on screen.
-  await expect(page.getByText(/Košík se mezitím změnil jinde a byl znovu načten/u)).toBeVisible();
-  await expect(page.getByText(/Chtěli jste odebrat: Položka košíku/u)).toBeVisible();
-  await expect(page.getByRole('button', { name: /Odebrat z košíku/u }).first()).toBeVisible();
+  await expect(page.screen.getByText(/Košík se mezitím změnil jinde a byl znovu načten/u)).toBeVisible();
+  await expect(page.screen.getByText(/Chtěli jste odebrat: Položka košíku/u)).toBeVisible();
+  await expect(page.screen.getByRole('button', { name: /Odebrat z košíku/u }).first()).toBeVisible();
   expect(owner.applied).toBe(0);
   expect(world.apiCalls().map(({ method }) => method)).toEqual(['GET', 'DELETE', 'GET']);
   // Each message sits in one live region and none sits in another.
-  const live = await page.evaluate(() => {
+  const live = await page.browser.evaluate(() => {
     const selector = '[role="alert"], [role="status"], [aria-live]';
     const regions = [...document.querySelectorAll(selector)];
     return {
@@ -449,15 +420,15 @@ test('a person who holds several subjects chooses one from the keyboard, and the
   const owner = seeded();
   owner.requireSubject = true;
   const world = await serve(page, owner);
-  await page.goto(`${ORIGIN}/cart`);
-  await expect(page.getByText(/Máte více nákupních subjektů/u).first()).toBeVisible();
+  await page.browser.goto(`${ORIGIN}/cart`);
+  await expect(page.screen.getByText(/Máte více nákupních subjektů/u).first()).toBeVisible();
   expect(world.apiCalls().every(({ url }) => !url.searchParams.has('subject') || url.pathname.endsWith('/me'))).toBe(
     true,
   );
-  const choice = page.getByRole('button', { name: /Nakupovat jako/u });
+  const choice = page.screen.getByRole('button', { name: /Nakupovat jako/u });
   await choice.focus();
-  await page.keyboard.press('Enter');
-  await expect(page.getByRole('button', { name: /Odebrat z košíku/u }).first()).toBeVisible();
+  await page.browser.keyboard.press('Enter');
+  await expect(page.screen.getByRole('button', { name: /Odebrat z košíku/u }).first()).toBeVisible();
   expect(world.apiCalls().at(-1)?.url.searchParams.get('subject')).toBe(SUBJECT);
 });
 
@@ -466,29 +437,30 @@ test('a visitor types a voucher code once, it reaches the API as one request of 
 }) => {
   const owner = seeded();
   const world = await serve(page, owner);
-  await page.goto(`${ORIGIN}/cart`);
-  const field = page.getByLabel('Kód voucheru');
-  const apply = page.getByRole('button', { name: 'Použít voucher' });
+  await page.browser.goto(`${ORIGIN}/cart`);
+  const field = page.screen.getByLabel('Kód voucheru');
+  const apply = page.screen.getByRole('button', { name: 'Použít voucher' });
   await expect(apply).toBeDisabled();
   // A code the owner does not take, whatever the reason: one answer, the Cart as it was, and no code on the page.
   await field.fill('NEZNAMY-KOD');
   await apply.click();
-  await expect(page.getByText(/Kód se nepodařilo přijmout/u)).toBeVisible();
-  await expect(page.getByRole('button', { name: /Odebrat z košíku/u }).first()).toBeVisible();
+  await expect(page.screen.getByText(/Kód se nepodařilo přijmout/u)).toBeVisible();
+  await expect(page.screen.getByRole('button', { name: /Odebrat z košíku/u }).first()).toBeVisible();
   expect(owner.heldVoucher).toBeNull();
-  await expect(page.getByText('NEZNAMY-KOD')).toHaveCount(0);
+  await expect(page.screen.getByText('NEZNAMY-KOD', { exact: false })).toHaveCount(0);
   // The code the owner identifies is held as an identity, and the field is empty again.
   await field.fill(` ${ACCEPTED_VOUCHER_CODE} `);
   await apply.click();
   await expect.poll(() => owner.heldVoucher).toBe(SCRIPTED_VOUCHER_ID);
   await expect(field).toHaveValue('');
-  await expect(page.getByText(/Kód se nepodařilo přijmout/u)).toHaveCount(0);
+  await expect(page.screen.getByText(/Kód se nepodařilo přijmout/u)).toHaveCount(0);
   // One request per decision: the typed code left in the body of those two requests and in no address or later request.
   const typed = world.apiCalls().filter(({ body }) => body.includes('ENTER_VOUCHER_CODE'));
-  expect(typed.map(({ method, url }) => `${method} ${url.pathname.replace(/^.*\/storefront\/v1/u, '')}`)).toStrictEqual(
-    ['POST /carts/current/choices', 'POST /carts/current/choices'],
-  );
-  expect(JSON.parse(typed[1]?.body ?? '{}')).toStrictEqual({
+  expect(typed.map(({ method, url }) => `${method} ${url.pathname.replace(/^.*\/storefront\/v1/u, '')}`)).toEqual([
+    'POST /carts/current/choices',
+    'POST /carts/current/choices',
+  ]);
+  expect(JSON.parse(typed[1]?.body ?? '{}')).toEqual({
     kind: 'ENTER_VOUCHER_CODE',
     target: { kind: 'CART' },
     voucherCode: ACCEPTED_VOUCHER_CODE,
@@ -496,8 +468,8 @@ test('a visitor types a voucher code once, it reaches the API as one request of 
   expect(world.apiCalls().filter(({ url }) => url.href.includes(ACCEPTED_VOUCHER_CODE))).toHaveLength(0);
   expect(world.apiCalls().filter(({ body }) => body.includes(ACCEPTED_VOUCHER_CODE))).toHaveLength(1);
   // The page keeps it nowhere: not in its address, its storage or its markup.
-  expect(page.url()).not.toContain(ACCEPTED_VOUCHER_CODE);
-  const holding = await page.evaluate(
+  expect(await page.browser.url()).not.toContain(ACCEPTED_VOUCHER_CODE);
+  const holding = await page.browser.evaluate(
     () => JSON.stringify([localStorage, sessionStorage, document.cookie]) + document.documentElement.outerHTML,
   );
   expect(holding).not.toContain('JARO-2027');
@@ -507,14 +479,14 @@ test('a repeated order is offered only for an Order the page was opened for, and
   page,
 }) => {
   const world = await serve(page, seeded());
-  await page.goto(`${ORIGIN}/cart`);
+  await page.browser.goto(`${ORIGIN}/cart`);
   // No Order is offered by this address: there is nothing to repeat, and no field to type one into but the voucher's.
-  await expect(page.getByRole('button', { name: /Opakovat|Nahradit/u })).toHaveCount(0);
-  await expect(page.getByRole('searchbox')).toHaveCount(1);
-  await expect(page.getByRole('textbox')).toHaveCount(0);
-  await expect(page.getByLabel('Kód voucheru')).toBeVisible();
+  await expect(page.screen.getByRole('button', { name: /Opakovat|Nahradit/u })).toHaveCount(0);
+  await expect(page.screen.getByRole('searchbox')).toHaveCount(1);
+  await expect(page.screen.getByRole('textbox')).toHaveCount(0);
+  await expect(page.screen.getByLabel('Kód voucheru')).toBeVisible();
   await expect(
-    page.getByText('Objednávku, kterou chcete opakovat, otevřete z historie svých objednávek.'),
+    page.screen.getByText('Objednávku, kterou chcete opakovat, otevřete z historie svých objednávek.'),
   ).toBeVisible();
   // The page's own first asks have been answered before the test ends, so none is answered into a closed context.
   await expect.poll(() => world.apiCalls().length).toBeGreaterThan(0);
@@ -525,12 +497,12 @@ test('each message of the Cart sits in exactly one live region, and no live regi
 }) => {
   const owner = seeded();
   await serve(page, owner);
-  await page.goto(`${ORIGIN}/cart`);
-  await expect(page.getByRole('button', { name: 'Pokračovat' })).toBeEnabled();
+  await page.browser.goto(`${ORIGIN}/cart`);
+  await expect(page.screen.getByRole('button', { name: 'Pokračovat' })).toBeEnabled();
   owner.price = 90;
-  await page.getByRole('button', { name: 'Odebrat voucher z košíku' }).click();
-  await expect(page.getByRole('button', { name: /Přijmout cenu/u })).toBeVisible();
-  const live = await page.evaluate(() => {
+  await page.screen.getByRole('button', { name: 'Odebrat voucher z košíku' }).click();
+  await expect(page.screen.getByRole('button', { name: /Přijmout cenu/u })).toBeVisible();
+  const live = await page.browser.evaluate(() => {
     const selector = '[role="alert"], [role="status"], [aria-live]';
     const regions = [...document.querySelectorAll(selector)];
     return {
@@ -543,8 +515,8 @@ test('each message of the Cart sits in exactly one live region, and no live regi
 });
 
 /** A visitor who signed in while holding a Guest Cart: the customer's session and the Guest reference, both HttpOnly. */
-const signedInWithGuest = async (page: Page) => {
-  await page.context().addCookies([
+const signedInWithGuest = async (page: ShopPage) => {
+  await page.browser.setCookies([
     {
       domain: HOST,
       httpOnly: true,
@@ -581,26 +553,34 @@ test('two Carts that both hold content are named and the customer chooses from t
   owner.transfer.guestLines = [guestLine];
   const world = await serve(page, owner);
   await signedInWithGuest(page);
-  await page.goto(`${ORIGIN}/cart`);
-  await expect(page.getByRole('heading', { name: 'Váš košík z doby před přihlášením' })).toBeVisible();
+  await page.browser.goto(`${ORIGIN}/cart`);
+  await expect(page.screen.getByRole('heading', { name: 'Váš košík z doby před přihlášením' })).toBeVisible();
   // Asking moved nothing: the customer's own Cart is still the one on screen, and one ask reached the API with both authorities.
-  await expect(page.getByRole('spinbutton')).toHaveCount(1);
+  await expect(page.screen.getByRole('spinbutton')).toHaveCount(1);
   expect(world.transferCalls()).toHaveLength(1);
   expect(world.transferCalls()[0]?.headers['ontos-customer-session']).toBe(CUSTOMER_SESSION);
   expect(world.transferCalls()[0]?.headers['ontos-guest-session']).toBe(GUEST_REFERENCE);
   expect(owner.transfer.asked).toEqual([{ choice: null, customerHeld: true, guestHeld: true }]);
   expect(owner.lines).toHaveLength(1);
   // Nothing the page's script or its markup can read holds either session.
-  const visible = JSON.stringify([await page.evaluate(() => document.cookie), await page.content()]);
+  const visible = JSON.stringify([
+    await page.browser.evaluate(() => document.cookie),
+    await page.browser.evaluate(() => document.documentElement.outerHTML),
+  ]);
   expect(visible).not.toContain(CUSTOMER_SESSION);
   expect(visible).not.toContain('guest-session:');
   // The choice is one request with its own key, made from the keyboard, and the Cart it leaves is read as a request of its own.
-  await page.getByRole('button', { name: 'Použít košík z doby před přihlášením' }).focus();
-  await page.keyboard.press('Enter');
-  await expect(page.getByText('Košík z doby před přihlášením je nyní váš košík.')).toBeVisible();
-  await expect(page.getByRole('region', { exact: true, name: 'Váš košík' })).toHaveAttribute('aria-busy', 'false');
-  await expect(page.getByRole('spinbutton')).toHaveCount(1);
-  await expect(page.getByRole('heading', { name: 'Váš košík z doby před přihlášením' })).toHaveCount(0);
+  await page.screen.getByRole('button', { name: 'Použít košík z doby před přihlášením' }).focus();
+  await page.browser.keyboard.press('Enter');
+  await expect(page.screen.getByText('Košík z doby před přihlášením je nyní váš košík.')).toBeVisible();
+  await expect(page.screen.getByRole('region', { exact: true, name: 'Váš košík' })).toHaveAttribute(
+    'aria-busy',
+    'false',
+  );
+  await expect(page.screen.getByRole('spinbutton')).toHaveCount(1);
+  await expect(
+    page.screen.getByRole('heading', { exact: false, name: 'Váš košík z doby před přihlášením' }),
+  ).toHaveCount(0);
   const asks = world.transferCalls();
   expect(asks).toHaveLength(2);
   expect(JSON.parse(asks[1]?.body ?? '')).toEqual({ choice: 'USE_GUEST' });
@@ -617,12 +597,12 @@ test('keeping the customer Cart is its own choice, and a lost answer of the choi
   owner.transfer.guestLines = [guestLine];
   const world = await serve(page, owner);
   await signedInWithGuest(page);
-  await page.goto(`${ORIGIN}/cart`);
-  await expect(page.getByRole('button', { name: 'Ponechat košík na mém účtu' })).toBeVisible();
+  await page.browser.goto(`${ORIGIN}/cart`);
+  await expect(page.screen.getByRole('button', { name: 'Ponechat košík na mém účtu' })).toBeVisible();
   owner.loseNextTransferChoice = true;
-  await page.getByRole('button', { name: 'Ponechat košík na mém účtu' }).click();
-  await page.getByRole('button', { name: 'Zopakovat změnu' }).click();
-  await expect(page.getByText('Váš košík na účtu zůstal zachován.')).toBeVisible();
+  await page.screen.getByRole('button', { name: 'Ponechat košík na mém účtu' }).click();
+  await page.screen.getByRole('button', { name: 'Zopakovat změnu' }).click();
+  await expect(page.screen.getByText('Váš košík na účtu zůstal zachován.')).toBeVisible();
   const asks = world.transferCalls().filter(({ body }) => body.includes('KEEP_RETAIL'));
   expect(asks).toHaveLength(2);
   expect(asks[0]?.headers['idempotency-key']).toBe(asks[1]?.headers['idempotency-key']);
@@ -636,13 +616,16 @@ test('a Guest Cart is moved without a question when the customer has no content,
   owner.transfer.guestLines = [guestLine];
   await serve(page, owner);
   await signedInWithGuest(page);
-  await page.goto(`${ORIGIN}/cart`);
-  await expect(page.getByText('Košík z doby před přihlášením je nyní váš košík.')).toBeVisible();
-  await expect(page.getByRole('spinbutton')).toHaveCount(1);
-  await expect(page.getByRole('heading', { name: 'Váš košík z doby před přihlášením' })).toHaveCount(0);
+  await page.browser.goto(`${ORIGIN}/cart`);
+  await expect(page.screen.getByText('Košík z doby před přihlášením je nyní váš košík.')).toBeVisible();
+  await expect(page.screen.getByRole('spinbutton')).toHaveCount(1);
+  await expect(
+    page.screen.getByRole('heading', { exact: false, name: 'Váš košík z doby před přihlášením' }),
+  ).toHaveCount(0);
 });
 
-const repeatButton = (page: Page) => page.getByRole('button', { name: 'Nahradit můj košík tímto opakováním' });
+const repeatButton = (page: ShopPage) =>
+  page.screen.getByRole('button', { name: 'Nahradit můj košík tímto opakováním' });
 const callsOf = (world: Awaited<ReturnType<typeof serve>>) =>
   world.apiCalls().map(({ method, url }) => `${method} ${url.pathname.replace(/^.*\/storefront\/v1/u, '')}`);
 
@@ -651,12 +634,12 @@ test('a customer repeats an Order from the Cart screen: pressing the button that
 }) => {
   const owner = seeded();
   const world = await serve(page, owner);
-  await page.goto(`${ORIGIN}/cart?repeat=order-1`);
+  await page.browser.goto(`${ORIGIN}/cart?repeat=order-1`);
   // The customer holds a Cart with lines: the button itself says it replaces that Cart, and pressing it confirms exactly it.
   await repeatButton(page).click();
-  await expect(page.getByText('Z vaší objednávky vznikl nový košík.')).toBeVisible();
-  await expect(page.getByText('Přidáno do košíku.')).toBeVisible();
-  await expect(page.getByText(/Nepřidáno: jeho konfigurace už není stejná/u)).toBeVisible();
+  await expect(page.screen.getByText('Z vaší objednávky vznikl nový košík.')).toBeVisible();
+  await expect(page.screen.getByText('Přidáno do košíku.')).toBeVisible();
+  await expect(page.screen.getByText(/Nepřidáno: jeho konfigurace už není stejná/u)).toBeVisible();
   expect(callsOf(world)).toEqual([
     'GET /carts/current',
     'GET /me',
@@ -679,9 +662,9 @@ test('an Order the owner does not show this customer is refused in its own words
 }) => {
   const owner = seeded();
   const world = await serve(page, owner);
-  await page.goto(`${ORIGIN}/cart?repeat=order-of-someone-else`);
+  await page.browser.goto(`${ORIGIN}/cart?repeat=order-of-someone-else`);
   await repeatButton(page).click();
-  await expect(page.getByText('Tuto objednávku nelze opakovat.')).toBeVisible();
+  await expect(page.screen.getByText('Tuto objednávku nelze opakovat.')).toBeVisible();
   expect(owner.applied).toBe(0);
   expect(owner.revision).toBe(3);
   expect(callsOf(world).filter((call) => call.startsWith('POST'))).toHaveLength(1);
@@ -691,11 +674,11 @@ test('a repeat whose answer was lost is sent again with the same key and applied
   const owner = seeded();
   owner.loseNextWrite = true;
   const world = await serve(page, owner);
-  await page.goto(`${ORIGIN}/cart?repeat=order-1`);
+  await page.browser.goto(`${ORIGIN}/cart?repeat=order-1`);
   await repeatButton(page).click();
-  await expect(page.getByText('Nepodařilo se potvrdit, zda se objednávka zopakovala.')).toBeVisible();
-  await page.getByRole('button', { name: 'Zopakovat objednávku znovu' }).click();
-  await expect(page.getByText('Tato objednávka už byla opakována; je to tentýž košík.')).toBeVisible();
+  await expect(page.screen.getByText(/Nepodařilo se potvrdit, zda se objednávka zopakovala\./u)).toBeVisible();
+  await page.screen.getByRole('button', { name: 'Zopakovat objednávku znovu' }).click();
+  await expect(page.screen.getByText('Tato objednávka už byla opakována; je to tentýž košík.')).toBeVisible();
   const keys = world
     .apiCalls()
     .filter(({ method }) => method === 'POST')

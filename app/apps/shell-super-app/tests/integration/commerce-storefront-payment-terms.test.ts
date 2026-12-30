@@ -32,6 +32,7 @@ import {
   registry,
   seedStorefront,
   send,
+  sharedAdmissionEnds,
   signIn,
   storefrontCorrelationId,
   uuid,
@@ -520,6 +521,7 @@ it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices
             yield* readsCounterpartyTerms(world, session, counterparties, terms);
             yield* readsRetailTerms(world, terms);
             const correlationId = yield* followedCorrelationId('terms');
+            yield* sharedAdmissionEnds;
             const path = counterpartyPath(counterparties.held, counterparties.held);
             yield* expectStatus(
               world,

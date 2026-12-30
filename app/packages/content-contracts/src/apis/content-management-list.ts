@@ -5,6 +5,7 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { ContentInternalNameSchema, ContentKindSchema } from '../domain/content.ts';
+import { DeterminationSchema, VariantStateSchema } from './content-management-detail.ts';
 import { ContentIdSchema } from '../domain/identity.ts';
 import { ProductSubjectSchema } from '../domain/subject.ts';
 
@@ -17,10 +18,29 @@ export const ContentManagementListRequestSchema = Schema.Struct({
   limit: Schema.optionalKey(
     Schema.Finite.check(Schema.isInt(), Schema.isBetween({ maximum: CONTENT_LIST_PAGE_LIMIT, minimum: 1 })),
   ),
+  /**
+   * Adds the `overview` of each article and page. It states what their detail, history and preview reads show, so the
+   * caller needs the right to those three reads for every record.
+   */
+  overview: Schema.optionalKey(Schema.Boolean),
 });
 export type ContentManagementListRequest = typeof ContentManagementListRequestSchema.Type;
 
-/** Identity and editorial name only; no document, note, state or selection. */
+/** What the editorial list shows of one article or page, at the Tenant: never a document or a note. */
+const ContentOverviewSchema = Schema.Struct({
+  /** The latest of its creation, its saved head revisions, its publications and its selection changes. */
+  lastChangedAt: Schema.DateTimeUtcFromString,
+  selections: Schema.Array(DeterminationSchema),
+  variants: Schema.Array(
+    Schema.Struct({
+      ...VariantStateSchema.fields,
+      /** The title of the head revision; absent until one is saved. */
+      title: Schema.optionalKey(Schema.String),
+    }),
+  ),
+});
+
+/** Identity and editorial name; the `overview` only when it was asked for. No document or note. */
 export const ContentManagementListResponseSchema = Schema.Struct({
   contents: Schema.Array(
     Schema.Struct({
@@ -28,6 +48,7 @@ export const ContentManagementListResponseSchema = Schema.Struct({
       createdAt: Schema.DateTimeUtcFromString,
       internalName: ContentInternalNameSchema,
       kind: ContentKindSchema,
+      overview: Schema.optionalKey(ContentOverviewSchema),
       subject: Schema.optionalKey(ProductSubjectSchema),
       version: Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1)),
     }),

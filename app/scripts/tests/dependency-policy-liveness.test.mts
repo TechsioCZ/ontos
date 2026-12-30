@@ -262,7 +262,6 @@ const publishedPeers = Schema.decodeUnknownSync(
   Schema.fromJsonString(
     Schema.Struct({
       name: Schema.String,
-      peerDependencies: Ranges,
       peerDependenciesMeta: Schema.optionalKey(
         Schema.Record(Schema.String, Schema.Struct({ optional: Schema.optionalKey(Schema.Boolean) })),
       ),
@@ -279,7 +278,7 @@ const installedOptionalPeer: OptionalPeerProbe = (parent, child) => {
       return (
         pkg.name === parent.name &&
         pkg.version === parent.version &&
-        pkg.peerDependencies?.[child] !== undefined &&
+        // pnpm reads a name that only `peerDependenciesMeta` marks optional as a peer of any version.
         pkg.peerDependenciesMeta?.[child]?.optional === true
       );
     },

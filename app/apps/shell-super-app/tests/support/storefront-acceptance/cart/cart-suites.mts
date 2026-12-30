@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 
 import type { SuiteKey, SuiteNeed, SuiteSpec } from './cart-acceptance-model.mts';
-import { parsePlaywrightJson, parseRstestJson } from './rstest-output.mts';
+import { parseE2eJson, parseRstestJson } from './rstest-output.mts';
 import type { FileOutcomes } from './rstest-output.mts';
 
 /*
@@ -9,7 +9,7 @@ import type { FileOutcomes } from './rstest-output.mts';
  * plan runner, the final proof and the unit tests build one and the same command:
  *
  *   nice -n 10 mise exec -- pnpm exec rstest run --project <project> --reporter json --pool.maxWorkers 1 <file>...
- *   nice -n 10 mise exec -- pnpm exec playwright test --reporter=json <file>...        (reference-browser)
+ *   nice -n 10 mise exec -- pnpm exec e2e run --target <project> --reporter json --workers 1 <file>...   (reference-browser)
  *
  * It runs in `app/<cwd>`, one process per suite, the files one at a time (`--pool.maxWorkers 1`). Environment: see the
  * needs of `SuiteSpecSchema`. A composed suite also wants the SpiceDB restarted before its process (the in-memory store
@@ -29,7 +29,7 @@ export const suiteInvocation = (spec: SuiteSpec, files: readonly string[]): Invo
   const runner =
     spec.runner === 'rstest'
       ? ['rstest', 'run', '--project', spec.project, '--reporter', 'json', '--pool.maxWorkers', '1']
-      : ['playwright', 'test', '--reporter=json', '--workers=1'];
+      : ['e2e', 'run', '--target', spec.project, '--reporter', 'json', '--workers', '1'];
   return {
     args: ['-n', '10', 'mise', 'exec', '--', 'pnpm', 'exec', ...runner, ...files],
     command: 'nice',
@@ -39,7 +39,7 @@ export const suiteInvocation = (spec: SuiteSpec, files: readonly string[]): Invo
 
 /** The outcomes of one finished run of a suite, by file relative to the suite's folder. */
 export const parseSuiteRun = (spec: SuiteSpec, output: string): FileOutcomes =>
-  spec.runner === 'rstest' ? parseRstestJson(output) : parsePlaywrightJson(output, 'tests/browser');
+  spec.runner === 'rstest' ? parseRstestJson(output) : parseE2eJson(output);
 
 const NEED_VARIABLES = new Map<SuiteNeed, string>([
   ['docker', 'ONTOS_TEST_DB_CONTAINER'],

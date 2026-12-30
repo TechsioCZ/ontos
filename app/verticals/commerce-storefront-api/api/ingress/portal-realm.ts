@@ -22,8 +22,8 @@ import type { OwnerCause } from './owner-outcome-mapping.ts';
 
 export const PORTAL_REALM = 'commerce-customer-context';
 const PORTAL_PREFIX = '/api/portal-auth';
-/** The most bytes of a realm answer the edge reads; a page of 100 prices is about 120 kB. */
-const MAX_ANSWER_BYTES = 512 * 1024;
+/** The most bytes of a realm answer the edge reads; a page of 500 prices is about 600 kB. */
+const MAX_ANSWER_BYTES = 2 * 1024 * 1024;
 /** How long the realm may take to answer; the route's own deadline bounds the whole request. */
 const REALM_TIMEOUT = Duration.seconds(25);
 

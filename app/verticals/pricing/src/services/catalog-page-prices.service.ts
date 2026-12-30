@@ -10,6 +10,7 @@ import { compareQuantityTierDecimalValues } from '@app/pricing-contracts/domain/
 import { PriceRefSchema } from '@app/pricing-contracts/resources/price';
 import { DateTime, Effect, Match, Schema } from 'effect';
 
+import { CATALOG_PAGE_VARIANTS } from '@app/pricing-contracts/catalog-page-prices';
 import type {
   CatalogPageCustomer,
   CatalogPagePrice,
@@ -17,7 +18,6 @@ import type {
   CatalogPagePricesRequest,
 } from '@app/pricing-contracts/catalog-page-prices';
 import { resolveCurrentSupportedCurrencies } from '../api/current-supported-currencies.read.ts';
-import { CATALOG_PAGE_ASKERS } from '../persistence/catalog-page-reads.ts';
 import type { CurrencySupportPersistence } from '../persistence/currency-support-persistence.ts';
 import type {
   ExactPriceResolutionService,
@@ -223,12 +223,12 @@ export const readCatalogPagePrices = Effect.fn('CatalogPagePrices.read')(functio
       owner
         .resolveExactPrice({ currencySupport, resolutionInput }, trusted)
         .pipe(Effect.map((resolution) => ({ item, resolution }))),
-    { concurrency: CATALOG_PAGE_ASKERS },
+    { concurrency: CATALOG_PAGE_VARIANTS },
   );
   const prices = yield* Effect.forEach(
     resolved,
     ({ item, resolution }) => catalogPagePriceOf(item, resolution, owner.readCurrentQuantityTierSet),
-    { concurrency: CATALOG_PAGE_ASKERS },
+    { concurrency: CATALOG_PAGE_VARIANTS },
   );
   return { _tag: 'CATALOG_PAGE_PRICED' as const, effectiveAt, prices };
 });

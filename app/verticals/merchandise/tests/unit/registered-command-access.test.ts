@@ -449,6 +449,29 @@ it.effect('a storefront view receives no staff write capabilities even if its ga
   }),
 );
 
+const answerOf = (code: 'allow.actor_identity' | 'allow.granted') =>
+  ({ evidence: [], outcome: 'ALLOWED', reasons: [{ code }], selectors: [] }) as const;
+
+it.effect('a records read never asks the gate again for the answer Core already took for it', () =>
+  Effect.gen(function* ownAnswer() {
+    const own = answerOf('allow.actor_identity');
+    const granted = answerOf('allow.granted');
+    const gate = makeTestAccessDecision({ defaultAnswer: { outcome: 'DENIED' } });
+    const ask = (request: Parameters<typeof merchandiseRecordsGrants>[1], answer: ReturnType<typeof answerOf>) =>
+      merchandiseRecordsGrants(scope, request, answer).pipe(Effect.provideService(AccessDecisionGate, gate));
+    const catalog = { view: { storefront: true, storefrontCatalog: { fields: 'card' as const } } };
+    expect((yield* ask(catalog, own)).readAll).toBe(true);
+    expect(gate.askedDecisions).toHaveLength(0);
+    // The relayed storefront is still no staff member.
+    expect(yield* ask({}, own).pipe(Effect.isFailure)).toBe(true);
+    const asked = gate.askedDecisions.length;
+    expect(yield* ask({}, granted)).toMatchObject({ readAll: true, writeAll: false });
+    expect(gate.askedDecisions.slice(asked).map(({ carrier }) => carrier.accessDeclaration?.key)).not.toContain(
+      recordsCarrier.accessDeclaration.key,
+    );
+  }),
+);
+
 for (const outcome of ['DENIED', 'UNAVAILABLE', 'NEEDS_APPROVAL'] as const) {
   it.effect(`records ${outcome} never becomes a staff read or catalog authority`, () =>
     Effect.gen(function* readDenied() {

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { NodeServices } from '@effect/platform-node';
-import { ConfigProvider, DateTime, Effect, Exit, FileSystem, Option, Schema } from 'effect';
+import { ConfigProvider, DateTime, Effect, Exit, FileSystem, Option, Path, Record, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { StorefrontDeploymentProfileSchema } from '@app/storefront-foundation/host';
@@ -16,11 +16,13 @@ import {
 } from '../support/storefront-acceptance/fixtures.ts';
 import { localizedRead, madeBy } from '../support/storefront-acceptance/callers.ts';
 import {
-  PLAYWRIGHT_RESULT_FILE,
+  BROWSER_RESULT_FILE,
   browserTestName,
   browserTestsOf,
-  ingestPlaywrightResult,
-} from '../support/storefront-acceptance/playwright.ts';
+  ingestBrowserResult,
+  testsOfRun,
+} from '../support/storefront-acceptance/browser-result.ts';
+import type { BrowserTest } from '../support/storefront-acceptance/browser-result.ts';
 import { deploymentProfileOf } from '../support/storefront-acceptance/profiles.ts';
 import { ExchangeSchema } from '../support/storefront-acceptance/exchange.ts';
 import type { RelayedCall } from '../support/storefront-acceptance/owner-relay.ts';
@@ -55,43 +57,33 @@ const holdPort = (port: number) =>
     });
   });
 
-const result = (status: 'expected' | 'unexpected', trace?: string) =>
-  JSON.stringify({
-    suites: [
-      {
-        specs: [],
-        suites: [
-          {
-            specs: [
-              {
-                tests: [
-                  {
-                    projectName: 'chromium',
-                    results: trace === undefined ? [] : [{ attachments: [{ name: 'trace', path: trace }] }],
-                    status,
-                  },
-                ],
-                title: 'serves the first visit',
-              },
-            ],
-            title: 'the storefront',
-          },
-        ],
-        title: 'storefront.spec.ts',
-      },
-    ],
-  });
+const firstVisit = (status: BrowserTest['status'], trace?: string): BrowserTest => ({
+  project: 'chromium',
+  status,
+  test: 'storefront.spec.ts › the storefront › serves the first visit',
+  ...Record.getSomes({ trace: Option.fromUndefinedOr(trace) }),
+});
 
-/** A result file of one test, whose attempts are given as the file states them. */
-const timed = (results: readonly object[]) =>
-  JSON.stringify({
-    suites: [
-      {
-        specs: [{ tests: [{ projectName: 'chromium', results, status: 'expected' }], title: 'first visit' }],
-        title: 'storefront.spec.ts',
-      },
-    ],
-  });
+/** A finished run of one test with the attempts given. */
+const finished = (attempts: Parameters<typeof testsOfRun>[0]['report']['run']['results'][number]['attempts']) => ({
+  projectRoot: '/repository/app',
+  report: {
+    run: {
+      results: [
+        {
+          attempts,
+          file: 'tests/storefront.spec.ts',
+          id: 'first',
+          selected: true,
+          status: attempts.length === 0 ? ('interrupted' as const) : ('passed' as const),
+          targetId: 'chromium',
+          titlePath: ['the storefront', 'serves the first visit'],
+        },
+      ],
+    },
+  },
+  traces: new Map(attempts.length === 0 ? [] : [['first', 'traces/first.md']]),
+});
 
 /** What the pass-through keeps of one answer, sent at the given time and over 20 ms later. */
 const answeredAt = (sentAtMs: number) => ({
@@ -240,28 +232,29 @@ it.layer(NodeServices.layer)((suite) => {
   );
 
   // E1-F02: a browser row cites the owner calls made while its test ran, which the result's own clock bounds
-  suite.effect('a browser test names the time it ran in, when the result states it', () =>
-    Effect.sync(() => {
-      const [ran] = Option.getOrThrow(
-        browserTestsOf(timed([{ duration: 250, startTime: '2026-12-13T00:00:01.000Z' }])),
-      );
-      const startedAt = DateTime.toEpochMillis(DateTime.makeUnsafe('2026-12-13T00:00:01.000Z'));
-      expect(ran?.ran).toEqual({ fromMs: startedAt, toMs: startedAt + 250 });
-      expect(Option.getOrThrow(browserTestsOf(timed([{}])))[0]?.ran).toBeUndefined();
-    }),
+  suite.effect(
+    'a finished run becomes named tests with their time and trace; one that never started states neither',
+    () =>
+      Effect.gen(function* finishedRun() {
+        const paths = yield* Path.Path;
+        const startedAt = '2026-12-13T00:00:01.000Z';
+        const fromMs = DateTime.toEpochMillis(DateTime.makeUnsafe(startedAt));
+        expect(testsOfRun(finished([{ durationMs: 250, startedAt }]), paths)).toEqual([
+          { ...firstVisit('passed', '/repository/app/traces/first.md'), ran: { fromMs, toMs: fromMs + 250 } },
+        ]);
+        expect(testsOfRun(finished([]), paths)).toEqual([firstVisit('failed')]);
+      }),
   );
 
-  suite.effect('a Playwright JSON result becomes named tests; garbage is not a result', () =>
+  suite.effect('a written result is read back by name; garbage is not a result', () =>
     Effect.sync(() => {
-      const tests = Option.getOrThrow(browserTestsOf(result('expected')));
-      expect(tests).toHaveLength(1);
-      expect(tests[0]?.status).toBe('passed');
-      expect(browserTestName(tests[0] ?? { project: '', test: '' })).toBe(
+      const tests = Option.getOrThrow(browserTestsOf(JSON.stringify({ tests: [firstVisit('passed')] })));
+      expect(tests).toEqual([firstVisit('passed')]);
+      expect(browserTestName(firstVisit('passed'))).toBe(
         '[chromium] storefront.spec.ts › the storefront › serves the first visit',
       );
-      expect(Option.getOrThrow(browserTestsOf(result('unexpected')))[0]?.status).toBe('failed');
       expect(Option.isNone(browserTestsOf('<html>'))).toBe(true);
-      expect(Option.isNone(browserTestsOf('{"suites":"x"}'))).toBe(true);
+      expect(Option.isNone(browserTestsOf('{"tests":"x"}'))).toBe(true);
     }),
   );
 
@@ -269,24 +262,23 @@ it.layer(NodeServices.layer)((suite) => {
     'ingesting a result copies it and its trace into the run directory and names the trace as an artifact',
     () =>
       Effect.gen(function* ingested() {
-        const source = temporaryDirectory();
+        const trace = join(temporaryDirectory(), 'trace.md');
         const target = temporaryDirectory();
-        writeFileSync(join(source, 'trace.zip'), 'zip-bytes');
-        const tests = yield* ingestPlaywrightResult(target, result('expected', join(source, 'trace.zip')));
+        writeFileSync(trace, '# ✓ serves the first visit\n<home>');
         const fileSystem = yield* FileSystem.FileSystem;
-        expect(yield* fileSystem.exists(join(target, PLAYWRIGHT_RESULT_FILE))).toBe(true);
+        const tests = yield* ingestBrowserResult(target, [firstVisit('passed', trace)]);
         const artifact = Option.getOrThrow(tests[0]?.artifact ?? Option.none());
         expect(artifact).toMatchObject({ kind: 'BROWSER_TRACE', project: 'chromium', testStatus: 'passed' });
         expect(yield* fileSystem.exists(join(target, artifact.file))).toBe(true);
-
-        const untraced = yield* ingestPlaywrightResult(temporaryDirectory(), result('expected'));
-        expect(Option.isNone(untraced[0]?.artifact ?? Option.none())).toBe(true);
-        const failedRun = yield* ingestPlaywrightResult(
-          temporaryDirectory(),
-          result('unexpected', join(source, 'trace.zip')),
+        // The copy names the trace where it now is.
+        expect(browserTestsOf(yield* fileSystem.readFileString(join(target, BROWSER_RESULT_FILE)))).toEqual(
+          Option.some([firstVisit('passed', artifact.file)]),
         );
+
+        const untraced = yield* ingestBrowserResult(temporaryDirectory(), [firstVisit('passed')]);
+        expect(Option.isNone(untraced[0]?.artifact ?? Option.none())).toBe(true);
+        const failedRun = yield* ingestBrowserResult(temporaryDirectory(), [firstVisit('failed', trace)]);
         expect(Option.getOrThrow(failedRun[0]?.artifact ?? Option.none())).toMatchObject({ testStatus: 'failed' });
-        expect(yield* Effect.exit(ingestPlaywrightResult(temporaryDirectory(), 'nonsense'))).toSatisfy(Exit.isFailure);
       }),
   );
 

@@ -33,7 +33,7 @@
   },
   "no-dotenv-loading": {
     "count": 2,
-    "file": "apps/shell-super-app/playwright.config.ts"
+    "file": "apps/shell-super-app/e2e.config.ts"
   },
   "no-driver-failure-inspection": {
     "count": 8,

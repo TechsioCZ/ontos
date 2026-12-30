@@ -1,5 +1,6 @@
 import { Effect } from 'effect';
 
+import { sharedAdmissionEnds } from '../../commerce-storefront-world.ts';
 import type { StartedDeployment } from '../deployments.ts';
 import { check } from '../scenario.ts';
 import type { Artifact, Check } from '../scenario.ts';
@@ -74,7 +75,8 @@ const whileRevoked = <Value, Failure, Requirements>(
     });
   return Effect.acquireUseRelease(
     run(revoke),
-    () => inside,
+    // A read may still be admitted on the five seconds before the revocation.
+    () => sharedAdmissionEnds.pipe(Effect.andThen(inside)),
     () => run(restore),
   );
 };

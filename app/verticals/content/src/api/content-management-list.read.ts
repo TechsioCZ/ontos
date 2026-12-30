@@ -5,13 +5,19 @@ import {
   ContentManagementListResponseSchema,
 } from '@app/content-contracts/content-management-list';
 import type { ContentManagementListRequest } from '@app/content-contracts/content-management-list';
-import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import type { ReadHandlerContext } from '@app/core-runtime';
-import { DateTime, Effect, Option, Record } from 'effect';
+import { isEditorialKind } from '@app/content-contracts/content';
+import { ReadPermissionDenied, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { canList } from '@app/core-runtime/sdk/read';
+import type { AccessAnswers, ReadLoadContextWithAnswers } from '@app/core-runtime/sdk/read';
+import { Array as Arr, DateTime, Effect, Option, Record, Result } from 'effect';
 
 import { contentManagementServiceForScope } from '../services/content-management.service.ts';
+import { contentHistoryRead } from './content-history.read.ts';
+import { contentManagementDetailRead, variantOf } from './content-management-detail.read.ts';
+import { contentRevisionPreviewRead } from './content-revision-preview.read.ts';
 import { keysetPage } from './keyset-page.ts';
-import { answerableOrUnavailable, readableResponse } from './read-failures.ts';
+import { answeredAtOnePosition } from './one-moment.ts';
+import { answerableOrUnavailable, contentReadUnavailable, readableResponse } from './read-failures.ts';
 
 const OWNER = 'commerce.content';
 
@@ -28,6 +34,63 @@ type ContentRow = Effect.Success<ReturnType<Services['contents']>>[number];
 
 const readable = readableResponse(ContentManagementListResponseSchema);
 
+/** The reads whose facts an overview states: it is shown only to who may run each of them on every record. */
+const overviewQuestions = {
+  detail: canList(contentManagementDetailRead),
+  history: canList(contentHistoryRead),
+  preview: canList(contentRevisionPreviewRead),
+};
+
+const requireOverviewRights = Effect.fnUntraced(function* requireOverviewRights(
+  access: AccessAnswers<typeof overviewQuestions>,
+) {
+  for (const answer of [access.detail, access.history, access.preview]) {
+    if (Result.isFailure(answer)) {
+      return yield* contentReadUnavailable();
+    }
+    // A right narrowed to some records does not cover a list of all of them.
+    if (!Option.exists(answer.success, ({ groups }) => groups.length === 0)) {
+      return yield* new ReadPermissionDenied({
+        code: 'read_permission_denied',
+        reason: 'The Content overview needs the right to every detail, history and preview',
+      });
+    }
+  }
+  return yield* Effect.void;
+});
+
+/** The overview of each article and page among `rows`, by its Content. */
+const overviewsOf = Effect.fnUntraced(function* overviewsOf(rows: readonly ContentRow[], services: Services) {
+  const editorial = rows.filter(({ kind, subject }) => subject === null && isEditorialKind(kind));
+  const { events, selections, variants } = yield* answerableOrUnavailable(
+    services.overviews(editorial.map(({ contentId }) => contentId)),
+  );
+  const variantsBy = Arr.groupBy(variants, ({ contentId }) => contentId);
+  const selectionsBy = Arr.groupBy(selections, ({ contentId }) => contentId);
+  const eventsBy = Arr.groupBy(events, ({ contentId }) => contentId);
+  return new Map(
+    editorial.map(({ contentId, createdAt }) => {
+      const own = variantsBy[contentId] ?? [];
+      const instants = [
+        ...own.map(({ headSavedAt }) => headSavedAt),
+        ...(eventsBy[contentId] ?? []).map(({ at }) => at),
+      ].flatMap((at) => (at === null ? [] : [DateTime.makeUnsafe(at)]));
+      return [
+        contentId,
+        {
+          lastChangedAt: Arr.reduce(instants, DateTime.makeUnsafe(createdAt), (latest, at) => DateTime.max(latest, at)),
+          selections: (selectionsBy[contentId] ?? []).map(({ contentId: _contentId, ...selection }) => selection),
+          variants: own.map(({ contentId: _contentId, headSavedAt: _headSavedAt, title, ...variant }) => ({
+            ...variantOf(variant),
+            ...Record.getSomes({ title: Option.fromNullOr(title) }),
+            scope: { kind: 'TENANT' as const },
+          })),
+        },
+      ] as const;
+    }),
+  );
+});
+
 const listedOf = ({ createdAt, subject, ...row }: ContentRow) => ({
   ...row,
   ...Record.getSomes({ subject: Option.fromNullOr(subject) }),
@@ -35,14 +98,33 @@ const listedOf = ({ createdAt, subject, ...row }: ContentRow) => ({
 });
 
 /** The Tenant's own Content: the owner query holds the Tenant predicate, so no other Tenant's row can be listed. */
-const handleContentManagementList = Effect.fn('ContentManagementListRead.handle')(function* list(
-  { afterContentId, limit = CONTENT_LIST_PAGE_LIMIT }: ContentManagementListRequest,
-  { services }: ReadHandlerContext<Services>,
+const pageOf = Effect.fnUntraced(function* pageOf(
+  { afterContentId, limit = CONTENT_LIST_PAGE_LIMIT, overview = false }: ContentManagementListRequest,
+  services: Services,
 ) {
   const rows = yield* answerableOrUnavailable(services.contents(afterContentId, limit + 1));
   const { next, page } = keysetPage(rows, limit, 'nextAfterContentId', ({ contentId }) => contentId);
-  const result = yield* readable({ ...next, contents: page.map(listedOf) });
+  const overviews = overview ? yield* overviewsOf(page, services) : undefined;
+  const result = yield* readable({
+    ...next,
+    contents: page.map((row) => ({
+      ...listedOf(row),
+      ...Record.getSomes({ overview: Option.fromUndefinedOr(overviews?.get(row.contentId)) }),
+    })),
+  });
   return { evidence: { resultCount: page.length }, result };
+});
+
+const handleContentManagementList = Effect.fn('ContentManagementListRead.handle')(function* list(
+  input: ContentManagementListRequest,
+  { access, services }: ReadLoadContextWithAnswers<Services, typeof overviewQuestions>,
+) {
+  if (input.overview !== true) {
+    return yield* pageOf(input, services);
+  }
+  yield* requireOverviewRights(access);
+  // Publication and selection changes move the change position, so an overview shows one moment of them.
+  return yield* answeredAtOnePosition(answerableOrUnavailable(services.position()), pageOf(input, services));
 });
 
 export const contentManagementListRead = defineRead(
@@ -56,6 +138,7 @@ export const contentManagementListRead = defineRead(
       selectors: [],
     },
     accessKind: 'list',
+    accessQuestions: overviewQuestions,
     entrypoint: contentManagementListEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',
@@ -69,6 +152,6 @@ export const contentManagementListRead = defineRead(
     resultSchema: ContentManagementListResponseSchema,
     schemaVersion: '1',
   },
-  handleContentManagementList,
+  { load: handleContentManagementList },
   contentManagementServiceForScope,
 );

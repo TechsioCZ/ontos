@@ -99,6 +99,12 @@ export const products = merchandiseSchema.table.withRLS(
     sourceGroupId: text('source_group_id'),
     stockOnHand: doublePrecision('stock_on_hand').notNull(),
     stockValueMinor: minor('stock_value_minor').notNull(),
+    /** The product's own texts as the storefront search compares them; every write derives it in PostgreSQL. */
+    storefrontText: text('storefront_text')
+      .generatedAlwaysAs(
+        sql`"demo_merchandise"."storefront_search_text"("document", "sku", "document"->>'shortDescription')`,
+      )
+      .notNull(),
     /** The product's VAT classification (`document.taxClassificationCode`); Tax holds its rate. */
     taxClassificationCode: text('tax_classification_code').notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
@@ -153,6 +159,12 @@ export const productVariants = merchandiseSchema.table.withRLS(
     productId: text('product_id').notNull(),
     sku: text('sku'),
     stockOnHand: doublePrecision('stock_on_hand').notNull(),
+    /** The variant's own texts as the storefront search compares them; without the SKU its product lends it. */
+    storefrontText: text('storefront_text')
+      .generatedAlwaysAs(
+        sql`"demo_merchandise"."storefront_search_text"("document", "document"->>'sku', "document"->>'attributes')`,
+      )
+      .notNull(),
     /** Sales unit (variant unit, source unit, else the product unit). */
     unit: text('unit').notNull(),
     /** Null for informational variants (name/attributes only, not sellable). */

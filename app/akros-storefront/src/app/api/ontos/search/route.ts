@@ -2,7 +2,7 @@ import { StorefrontSearchSuggestionsResponseSchema } from "@app/commerce-storefr
 import type { Operation } from "@ontos/storefront-runtime";
 import { getActiveMarketEntry, marketReadsFor } from "@/ontos/active-market";
 import { articleSlugOf, pageSlugOf } from "@/ontos/articles";
-import { storefrontRead } from "@/ontos/gateway";
+import { OntosError, storefrontRead } from "@/ontos/gateway";
 import { localizeHref } from "@/ontos/market-locale";
 import { getBrandId } from "@/brand/market-policy";
 import { requestChannel } from "@/ontos/channel";
@@ -20,12 +20,15 @@ import { SEARCH_QUERY_MAX_LENGTH, SEARCH_QUERY_MIN_LENGTH } from "@/ontos/search
 import { matchCategories, placeholdersLast, toRemoteSuggestion } from "@/ontos/search-suggestions";
 import type { RemoteContentSuggestion, RemoteSearchResponse } from "@/ontos/search-suggestions";
 import { readSearchVariantMatches } from "@/ontos/search-variants";
+import { createSharedReader } from "@/ontos/shared-read";
 
 /**
- * The header shows ready hits and retries a partial answer within its retry budget. Shared catalogue reads
- * can finish in the background; public content is read afresh on the next request.
+ * The header shows ready hits and retries a partial answer within its retry budget. Every part is a shared read:
+ * one that misses the wait finishes in the background and answers the next ask.
  */
 const SEARCH_WAIT_MS = 600;
+const CONTENT_TTL_MS = 15_000;
+const sharedContent = createSharedReader<RemoteContentSuggestion[]>();
 
 /** `read`'s answer, or undefined when it is not ready within `ms`; a failure within `ms` fails the search. */
 const answeredWithin = async <A>(read: Promise<A>, ms: number): Promise<A | undefined> => {
@@ -39,9 +42,17 @@ const answeredWithin = async <A>(read: Promise<A>, ms: number): Promise<A | unde
 };
 
 // Content is public. Never send a company question without a verified company selection.
-const contentSuggestions = async (query: string, operation: Operation) => {
-  const { locale } = await getActiveMarketEntry(marketReadsFor(operation));
-  const raw = await storefrontRead("/search-suggestions", { locale, query }, { operation });
+const loadContentSuggestions = async (query: string, locale: string, operation: Operation) => {
+  let raw: Schema.Json;
+  try {
+    raw = await storefrontRead("/search-suggestions", { locale, query }, { operation });
+  } catch (error) {
+    // A refusal is an answer: this storefront may not suggest content, and asking again changes nothing.
+    if (OntosError.is(error) && error.status === 403) {
+      return [];
+    }
+    throw error;
+  }
   const decoded = Schema.decodeUnknownResult(StorefrontSearchSuggestionsResponseSchema)(raw);
   if (Result.isFailure(decoded)) {
     throw new Error("Invalid storefront content suggestions");
@@ -68,6 +79,15 @@ const contentSuggestions = async (query: string, operation: Operation) => {
     }
   }
   return content;
+};
+const contentSuggestions = async (query: string, caller: Operation) => {
+  const { locale } = await getActiveMarketEntry(marketReadsFor(caller));
+  return await sharedContent(
+    JSON.stringify([locale, query]),
+    CONTENT_TTL_MS,
+    async (operation) => await loadContentSuggestions(query, locale, operation),
+    { caller, stale: true },
+  );
 };
 
 /** Every search POST and its owner fetches are request-time reads, never framework-cached answers. */

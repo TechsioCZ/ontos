@@ -1,5 +1,6 @@
 import { defineScopedRoutine } from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import { CATALOG_PAGE_VARIANTS } from '@app/pricing-contracts/catalog-page-prices';
 import { ExactPriceOwnerLookupResultSchema } from '@app/pricing-contracts/domain/exact-price-lookup';
 import type { ExactPriceLookupRequest } from '@app/pricing-contracts/domain/exact-price-lookup';
 import { Effect, Schema } from 'effect';
@@ -47,9 +48,6 @@ const tiersUnavailable = (cause: unknown) =>
     cause,
   );
 
-/** The most variants of one page, and so the most askers of one statement. */
-export const CATALOG_PAGE_ASKERS = 100;
-
 /**
  * Askers that arrive together share one statement; each decodes its own answer, so an unreadable one fails alone. The
  * statement runs in an asker's own fiber: a page that is no longer wanted cancels it instead of holding its connection.
@@ -67,7 +65,7 @@ const askedTogether = <Input, Output, Failure>(
         Effect.mapError(unavailable),
         Effect.map((rows) => rows[0]?.payload ?? []),
       ),
-    CATALOG_PAGE_ASKERS,
+    CATALOG_PAGE_VARIANTS,
   );
   return (input: Input) =>
     ask(input).pipe(Effect.flatMap((answer) => decode(answer).pipe(Effect.mapError(unavailable))));

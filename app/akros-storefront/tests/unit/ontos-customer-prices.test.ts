@@ -249,8 +249,15 @@ const pricedAnswer = (variantIds: readonly string[]) =>
     prices: variantIds.map((id) => ({ ...groupPrice, netAmount: "0.80", variantId: id })),
   });
 
-it("asks for the pages of a 350-variant product together, not one after another", async () => {
+it("asks the prices of a 350-variant product in one question", async () => {
   const { ids, page } = largeProduct(350);
+  portalRequest.mockImplementation(async (...request) => pricedAnswer(askedVariants(request)));
+  await readPrices(page, true);
+  expect(portalRequest.mock.calls.map(askedVariants)).toEqual([ids]);
+});
+
+it("asks for the pages of 1750 variants together, not one after another", async () => {
+  const { ids, page } = largeProduct(1750);
   // No page is answered before all four are asked: a sequential read would never finish.
   const allAsked = Promise.withResolvers<null>();
   portalRequest.mockImplementation(async (...request) => {
@@ -269,13 +276,13 @@ it("asks for the pages of a 350-variant product together, not one after another"
 });
 
 it("refuses a charge when an earlier page failed, even if a later page no longer admits the session", async () => {
-  const { ids, page } = largeProduct(350);
+  const { ids, page } = largeProduct(1250);
   portalRequest.mockImplementation(async (...request) => {
     const variants = askedVariants(request);
-    if (variants[0] === ids[100]) {
+    if (variants[0] === ids[500]) {
       return Response.json({ code: "INTERNAL_ERROR" }, { status: 500 });
     }
-    return variants[0] === ids[200]
+    return variants[0] === ids[1000]
       ? Response.json({ code: "STOREFRONT_FORBIDDEN" }, { status: 403 })
       : pricedAnswer(variants);
   });
@@ -283,10 +290,10 @@ it("refuses a charge when an earlier page failed, even if a later page no longer
 });
 
 it("keeps the pages before a failed one and asks no later round", async () => {
-  const { ids, page } = largeProduct(550);
+  const { ids, page } = largeProduct(2250);
   portalRequest.mockImplementation(async (...request) => {
     const variants = askedVariants(request);
-    return variants[0] === ids[100]
+    return variants[0] === ids[500]
       ? Response.json({ code: "OWNER_SERVICE_TIMEOUT" }, { status: 504 })
       : pricedAnswer(variants);
   });
@@ -294,7 +301,7 @@ it("keeps the pages before a failed one and asks no later round", async () => {
   expect(portalRequest).toHaveBeenCalledTimes(4);
   expect(
     priced.products[0]?.detail.variants.filter((variant) => variant.priceMinor === 97),
-  ).toHaveLength(100);
+  ).toHaveLength(500);
   expect(logError).toHaveBeenCalledTimes(1);
 });
 
