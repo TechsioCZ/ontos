@@ -96,6 +96,7 @@ const authorizationFor = (principalId: string, bindings: readonly Binding[]) => 
       );
       return Effect.succeed({ active: held, held });
     },
+    workloadActive: unconfigured,
   });
   return Layer.mergeAll(
     noInternalWorkloadPrincipals,
