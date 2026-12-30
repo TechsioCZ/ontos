@@ -6,7 +6,8 @@
  *
  * Nothing outlives the admission: the memo belongs to the one fiber region `withAdmissionReads` opens, a failed read is
  * never kept, and a read inside a transaction the caller owns is never served from it (that read belongs to that
- * transaction's instant). Every check that consumes an answer still runs.
+ * transaction's instant). Only the transaction the scope resolution opens for the admission itself keeps the answers
+ * read in it (`inAdmissionTransaction`). Every check that consumes an answer still runs.
  */
 import { Context, Effect, Option } from 'effect';
 
@@ -18,6 +19,12 @@ interface AdmissionMemo {
 const AdmissionReadMemo = Context.Reference<Option.Option<AdmissionMemo>>(
   '@app/core-runtime/access/enforcement/admission-reads/AdmissionReadMemo',
   { defaultValue: Option.none },
+);
+
+/** Whether the transaction the reads are handed was opened by the admission itself, for its own identity reads. */
+const AdmissionOwnsTransaction = Context.Reference<boolean>(
+  '@app/core-runtime/access/enforcement/admission-reads/AdmissionOwnsTransaction',
+  { defaultValue: () => false },
 );
 
 /** One kind of identity question, declared once with the type of its answer. */
@@ -44,9 +51,34 @@ export const withAdmissionReads = <A, E, R>(admission: Effect.Effect<A, E, R>): 
     ),
   );
 
+/** Runs `reads` only inside an admission: outside one nothing would keep their answers. */
+export const inAdmissionTransaction = <A, E, R>(reads: Effect.Effect<A, E, R>): Effect.Effect<void, E, R> =>
+  AdmissionReadMemo.pipe(
+    Effect.flatMap((memo) =>
+      Option.isNone(memo)
+        ? Effect.void
+        : reads.pipe(
+            Effect.updateService(AdmissionOwnsTransaction, () => true),
+            Effect.asVoid,
+          ),
+    ),
+  );
+
+/** Keeps an answer the admission already holds, so the question is not asked again. */
+export const rememberAdmissionAnswer = <A>(
+  question: AdmissionQuestion<A>,
+  parameters: readonly string[],
+  answer: A,
+): Effect.Effect<void> =>
+  AdmissionReadMemo.pipe(
+    Effect.flatMap((memo) =>
+      Option.isNone(memo) ? Effect.void : keep(memo.value, question.asked(parameters), answer),
+    ),
+  );
+
 /**
  * `read`, answered once per admission for the same question and parameters. Outside an admission, or inside a
- * transaction the caller owns, it is `read` itself.
+ * transaction the caller owns, it is `read` itself; the admission's own transaction reads and keeps the answer.
  */
 export const rememberedAdmissionRead = <A, E, R>(
   question: AdmissionQuestion<A>,
@@ -54,9 +86,9 @@ export const rememberedAdmissionRead = <A, E, R>(
   ownTransaction: boolean,
   read: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> =>
-  AdmissionReadMemo.pipe(
-    Effect.flatMap((memo) => {
-      if (ownTransaction || Option.isNone(memo)) {
+  Effect.all([AdmissionReadMemo, AdmissionOwnsTransaction], { concurrency: 1 }).pipe(
+    Effect.flatMap(([memo, admissionTransaction]) => {
+      if (Option.isNone(memo) || (ownTransaction && !admissionTransaction)) {
         return read;
       }
       const kept = memo.value;

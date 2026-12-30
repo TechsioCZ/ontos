@@ -11,6 +11,7 @@ import type { CoreDatabaseExecutor, CoreTransaction } from '../../db/types.ts';
 import type { OperationalScope } from '../../operations/context.ts';
 import { accessDecisionUnavailable } from '../decision/errors.ts';
 import type { AccessDecisionUnavailable } from '../decision/errors.ts';
+import { admissionQuestion, rememberedAdmissionRead } from './admission-reads.ts';
 import { withOptional } from '../decision/optional.ts';
 import type { LegalEntityId } from '../ids.ts';
 import { LegalEntityIdSchema, TenantIdSchema } from '../ids.ts';
@@ -52,6 +53,9 @@ export interface AccessLegalEntityCandidateDatabase {
   readonly executor: CoreDatabaseExecutor;
 }
 
+/** The companies of a tenant with its projection token, read in the acting principal's scope. */
+const CompanyCandidatesQuestion = admissionQuestion<AccessLegalEntityCandidateList>('company-candidates');
+
 const listCandidateIdsEffect = Effect.fn('AccessLegalEntityCandidates.listCandidateIds')(function* listCandidateIds(
   database: AccessLegalEntityCandidateDatabase,
   scope: OperationalScope,
@@ -76,13 +80,21 @@ const listCandidateIdsEffect = Effect.fn('AccessLegalEntityCandidates.listCandid
         ),
       ),
     );
-  const [rows, tokens] = yield* transaction === undefined ? database.executor.transaction(read) : read(transaction);
-  const list: AccessLegalEntityCandidateList = withOptional(
-    { legalEntityIds: rows.map(({ legalEntityId }) => LegalEntityIdSchema.make(legalEntityId)) },
-    'projectionToken',
-    tokens[0]?.projectionToken,
+  // One admission asks this once (`rememberedAdmissionRead`).
+  return yield* rememberedAdmissionRead(
+    CompanyCandidatesQuestion,
+    [scope.tenantId, scope.principalId, scope.legalEntityId ?? ''],
+    transaction !== undefined,
+    (transaction === undefined ? database.executor.transaction(read) : read(transaction)).pipe(
+      Effect.map(([rows, tokens]): AccessLegalEntityCandidateList =>
+        withOptional(
+          { legalEntityIds: rows.map(({ legalEntityId }) => LegalEntityIdSchema.make(legalEntityId)) },
+          'projectionToken',
+          tokens[0]?.projectionToken,
+        ),
+      ),
+    ),
   );
-  return list;
 });
 
 export const makeDrizzleLegalEntityCandidates = (
