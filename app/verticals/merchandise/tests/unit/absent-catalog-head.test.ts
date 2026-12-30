@@ -100,11 +100,21 @@ const harness = (options: { readonly concurrentWinner?: boolean; readonly initia
               return Effect.succeed([]);
             }
             if (readsJoinedPage(statement)) {
-              // Empty storefront page with count and head in its own snapshot.
+              // Empty storefront page with count and head in its own snapshot. The relation arrays of its missing product
+              // are empty, not null, as PostgreSQL aggregates them.
               return Effect.succeed([
                 {
                   head: { homepageFeaturedProductIds: [], revision: 0 },
-                  ...Object.fromEntries(targets.slice(1, -2).map((_, i) => [`column${i}`, null])),
+                  ...Object.fromEntries(
+                    targets
+                      .slice(1, -2)
+                      .map((target, i) => [
+                        `column${i}`,
+                        'ResTarget' in target && ['tier_rows', 'variant_rows'].includes(target.ResTarget.name ?? '')
+                          ? []
+                          : null,
+                      ]),
+                  ),
                   taxRates: null,
                   total: 0,
                 },

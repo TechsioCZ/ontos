@@ -300,7 +300,8 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
             return Effect.succeed([
               [
                 { homepageFeaturedProductIds: ['featured-id'], revision: 7 },
-                // Thirteen nullable product columns including the search leaves, then company tax rates and total.
+                // The matched id, thirteen product columns, then company tax rates and total. No product matched, so its
+                // relation arrays are empty, not null, as PostgreSQL aggregates them.
                 null,
                 null,
                 null,
@@ -310,9 +311,10 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
                 null,
                 null,
                 null,
+                [],
                 null,
                 null,
-                null,
+                [],
                 null,
                 null,
                 0,

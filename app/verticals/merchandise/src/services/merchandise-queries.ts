@@ -472,6 +472,7 @@ export const productPage = Effect.fn('MerchandiseQueries.productPage')(function*
               then json_build_object('revision', ${EMPTY_CATALOG_HEAD.revision}::int,
                 'homepageFeaturedProductIds', ${featuredProductIdsOf(scope)}) end)`.as('head')
             : sql<StorefrontHeadEncoded | null>`null::json`.as('head'),
+        matchedId: page.id,
         product: {
           ...productSelection,
           document: input.history === true ? products.document : withoutHistories.as('document'),
@@ -530,7 +531,9 @@ export const productPage = Effect.fn('MerchandiseQueries.productPage')(function*
   const taxRates = yield* decodePageTaxRates(scope, result[0]?.taxRates ?? null);
   const pricedRates = sellableRatesOf(taxRates, yield* DateTime.now);
   const held = heldRatesOf(taxRates);
-  const rows = result.flatMap(({ product }) => (product === null ? [] : [product]));
+  // An empty page still answers one row, for its total and head. Its product is no match, though its relation arrays are
+  // empty rather than null, so only the matched id tells.
+  const rows = result.flatMap(({ matchedId, product }) => (matchedId === null || product === null ? [] : [product]));
   const variantRows = rows.flatMap((row) => row.variantRows);
   const tierRows = rows.flatMap((row) => row.tierRows);
   const hydrated = yield* hydrateProducts(rows, variantRows, tierRows).pipe(

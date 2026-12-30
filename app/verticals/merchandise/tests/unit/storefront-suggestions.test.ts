@@ -79,6 +79,7 @@ const pageRow = (id: string, total: number, variants: readonly object[]) =>
     /* oxlint-disable perfectionist/sort-objects -- The driver maps columns by position. */
     return {
       head,
+      matchedId: id,
       availability: row.availability,
       document: row.document,
       grossPriceMinor: row.grossPriceMinor,

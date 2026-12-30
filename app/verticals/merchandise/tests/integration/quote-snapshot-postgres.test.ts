@@ -166,7 +166,7 @@ const importChanges = Effect.fn('QuoteSnapshotTest.importChanges')(function* imp
 ) {
   for (const input of [
     { _tag: 'ChangePrice', id: 'p2', priceMinor: 70 },
-    { _tag: 'RecordStockMovement', delta: -2, productId: 'p2', reason: 'ISSUE' },
+    { _tag: 'RecordStockMovement', delta: -1, productId: 'p2', reason: 'ISSUE' },
   ] as const) {
     const command = yield* Schema.decodeEffect(MerchandiseCommandSchema)(input);
     const head = yield* loadHead(db, scope, { lock: true });
@@ -233,10 +233,11 @@ const quoteDuringImport = Effect.fn('QuoteSnapshotTest.quoteDuringImport')(funct
   );
 
   // The import is committed: the next quote and the locked path both answer from what it wrote.
-  const after = quoted([washer(1)]);
+  // 1.5 m are left: still orderable, so asking for 2 m is a shortage and not a product out of stock.
+  const after = quoted([washer(2)]);
   const repriced = yield* submit(after);
   expect(repriced.storefrontOrder).toMatchObject({
-    issues: [{ availableQuantity: 0.5, code: 'INSUFFICIENT_STOCK' }],
+    issues: [{ availableQuantity: 1.5, code: 'INSUFFICIENT_STOCK' }],
   });
   expect(repriced.storefrontOrder).toEqual(yield* lockedAnswer(fixture, after));
 
