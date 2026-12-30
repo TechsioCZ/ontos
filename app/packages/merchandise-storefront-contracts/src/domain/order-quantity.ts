@@ -1,6 +1,10 @@
 import { BigDecimal, Option } from 'effect';
 import type { OrderQuantityMode } from './merchandise-model.ts';
 
+/** Physical sales units that cannot be split even when a card supplies a smaller step. */
+export const isWholeSalesUnit = (unit: string | undefined): boolean =>
+  unit === 'tab' || unit === 'rol' || unit === 'Pal.';
+
 /** Quantities are stored and compared to six decimal places, independently of money rounding. */
 export const QUANTITY_DECIMAL_PLACES = 6;
 export const MAX_QUANTITY = 1_000_000;

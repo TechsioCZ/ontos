@@ -1,5 +1,6 @@
 import {
   isStockQuantity,
+  isWholeSalesUnit,
   MAX_QUANTITY,
 } from "@app/merchandise-storefront-contracts/order-quantity";
 import { Schema } from "effect";
@@ -134,8 +135,9 @@ export const typedOrderQuantity = (
   backorders = false,
 ) => {
   const wholePieces =
-    item.unit.trim().toLowerCase() === "ks" &&
-    Number.isInteger(item.quantityStep ?? item.minimumQuantity);
+    isWholeSalesUnit(item.unit) ||
+    (item.unit.trim().toLowerCase() === "ks" &&
+      Number.isInteger(item.quantityStep ?? item.minimumQuantity));
   const maximum = getMaximumOrderQuantity(item, backorders);
   const valid =
     isStockQuantity(requested) &&

@@ -154,6 +154,7 @@ import {
   exactQuantityNumber,
   isOrderQuantityValid,
   isStockQuantity,
+  isWholeSalesUnit,
   isQuantityMultipleOf,
   normalizeQuantity,
   orderQuantityRules,
@@ -2548,7 +2549,7 @@ const refuseOffErpMultiple = Effect.fn('Merchandise.refuseOffErpMultiple')(funct
   unit: Product | ProductVariant,
   quantity: number,
 ) {
-  if ((unit.unit === 'tab' || unit.unit === 'rol' || unit.unit === 'Pal.') && !Number.isInteger(quantity)) {
+  if (isWholeSalesUnit(unit.unit) && !Number.isInteger(quantity)) {
     return yield* conflict('Tabule, role a palety lze objednat pouze celé.');
   }
   const multiple = unit.sourceOrderMultiple;
@@ -3568,7 +3569,10 @@ const storefrontQuantityIssue = (
     return { code: 'MINIMUM_QUANTITY', message: `${label}: minimální množství je ${unit.minimumQuantity}.` };
   }
   const akros = erpFulfilsLine(input, line);
-  if (akros && !isStockQuantity(line.quantity)) {
+  if (
+    (akros && !isStockQuantity(line.quantity)) ||
+    (isWholeSalesUnit(unit.unitLabel) && !Number.isInteger(line.quantity))
+  ) {
     return { code: 'PACKAGE_QUANTITY', message: `${label}: neplatné množství.` };
   }
   const step = orderQuantityStep(unit) ?? (akros && unit.unitLabel.trim().toLowerCase() === 'ks' ? 1 : undefined);
