@@ -20,6 +20,7 @@ import {
   makeWorld,
   registry,
   seedStorefront,
+  sharedAdmissionEnds,
   unavailableOwner,
   uuid,
 } from '../support/commerce-storefront-world.ts';
@@ -365,6 +366,7 @@ const readsOwnBindingOnly = withAccessAdminCase((accessCase) =>
         `update storefront_registry.storefront_applications set current_revision = 2
          where storefront_application_id = '${secondApplicationId}'`,
       );
+      yield* sharedAdmissionEnds;
       const suspended = yield* ask(secondToken, 'shop-eu.example.cz');
       yield* expectProblem(world, suspended, 403, 'STOREFRONT_NOT_CURRENT');
       expect(suspended.text).not.toContain('shop-eu.example.cz');
@@ -380,6 +382,7 @@ const readsOwnBindingOnly = withAccessAdminCase((accessCase) =>
       yield* world.sql(`update auth.apikey set enabled = true where id = '${world.storefront.providerKeyId}'`);
 
       // The Registry unreachable is unavailable, never an empty list.
+      yield* sharedAdmissionEnds;
       const down = yield* during(world, unavailableOwner(registry), ask(firstToken));
       yield* expectProblem(world, down, 503, 'AUTHORIZATION_UNAVAILABLE');
       expect(down.text).not.toContain('"hosts"');

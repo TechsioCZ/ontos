@@ -19,6 +19,7 @@ import {
   assortment,
   ContextSchema,
   ProductDetailSchema,
+  sharedAdmissionEnds,
   uuid,
   ComposedFixtureFailure,
   makeWorld,
@@ -151,6 +152,7 @@ const refusesOtherContexts = Effect.fn(function* refusesOtherContexts(world: Wor
       );
     });
   yield* lifecycle('SUSPENDED', 2);
+  yield* sharedAdmissionEnds;
   yield* expectProblem(world, yield* world.context(token), 403, 'STOREFRONT_NOT_CURRENT');
   yield* lifecycle('ACTIVE', 3);
   expect((yield* world.context(token)).status).toBe(200);

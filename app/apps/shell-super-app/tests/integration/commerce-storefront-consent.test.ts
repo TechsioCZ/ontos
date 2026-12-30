@@ -25,6 +25,7 @@ import {
   privacy,
   registry,
   send,
+  sharedAdmissionEnds,
   signIn,
   storefrontCorrelationId,
   uuid,
@@ -454,6 +455,7 @@ it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices
             yield* recoversFromABindingReadOutage(world, session, { consentId: decided.consentId, subjectId });
 
             const correlationId = yield* followedCorrelationId('consent');
+            yield* sharedAdmissionEnds;
             yield* expectStatus(
               world,
               yield* world.storefrontCall({

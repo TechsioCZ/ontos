@@ -2006,6 +2006,12 @@ export const expectProducts = Effect.fn(function* expectProducts(world: World, a
 export const isOwnerCall = (pathname: string, owner?: Unit) =>
   pathname.includes('/module-api/') && (owner === undefined || pathname.includes(`/${owner}`));
 
+/**
+ * The edge may admit a read on the storefront's Current application and client binding of the last five seconds
+ * (ADR-0034). After this wait it admits the next one on nothing it asked before.
+ */
+export const sharedAdmissionEnds = Effect.sleep('5100 millis');
+
 /** The Shell with a fault for the length of one step. */
 export const during = <Value, Failure, Requirements>(
   world: World,

@@ -138,6 +138,8 @@ const routeLimitsWithUnusable = (routeKey: string) =>
   );
 
 interface ClientIdentity {
+  /** The client's API key its token was issued for. */
+  readonly credentialRef?: string;
   readonly principalId: string;
   readonly sellingLegalEntityId: string;
   readonly storefrontAppId: string;
@@ -313,7 +315,7 @@ const makeWorld = Effect.fnUntraced(function* makeWorld(moduleState: 'active' | 
           compositionRevision: composition.composition.revision,
           principal: {
             authBindingId: '30000000-0000-4000-8000-000000000001',
-            authContextRef: 'storefront-key',
+            authContextRef: client.credentialRef ?? 'storefront-key',
             authenticationNamespaceId: 'ontos.identity.better-auth.v1',
             authMethod: 'api_key',
             legalEntityId: client.sellingLegalEntityId,
@@ -825,6 +827,22 @@ describe('Commerce Storefront Current application', () => {
     }),
   );
 });
+
+it.effect('admits a token of another company or credential itself, whatever it shares with the first', () =>
+  Effect.gen(function* ownAdmission() {
+    const edge = yield* makeEdge();
+    expect((yield* edge.get(shopA)).status).toBe(200);
+    edge.owners.refuse(json(403, { code: 'gateway_context_denied', status: 403 }));
+    // Served on the answer shared a moment ago.
+    expect((yield* edge.get(shopA)).status).toBe(200);
+    for (const other of [
+      { ...shopA, sellingLegalEntityId: '70000000-0000-4000-8000-000000000002' },
+      { ...shopA, credentialRef: 'revoked-key' },
+    ]) {
+      expect((yield* edge.get(other)).status).not.toBe(200);
+    }
+  }),
+);
 
 it.effect('names the reads of five seconds as one request to Shell, so they share one client binding read', () =>
   Effect.gen(function* oneName() {

@@ -905,7 +905,7 @@ it.live('answers from the texts as last written, and to its product for a varian
         {
           ...catalogInput.products[0],
           sku: 'VRUT 5 × 10',
-          variants: [{ id: 'bez-kodu', name: 'DIN  7997', priceMinor: 100 }],
+          variants: [{ attributes: '', id: 'bez-kodu', name: 'DIN  7997', priceMinor: 100 }],
         },
       ],
     }),

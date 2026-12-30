@@ -26,6 +26,7 @@ import {
   productRequests,
   registry,
   send,
+  sharedAdmissionEnds,
   signIn,
   storefrontCorrelationId,
   unavailableOwner,
@@ -226,6 +227,7 @@ const makesFollowedRequests = Effect.fn(function* makesFollowedRequests(
   const recovered = yield* follow('recovered');
   const refused = yield* follow('refused');
 
+  yield* sharedAdmissionEnds;
   yield* expectStatus(world, yield* shopper.read('/addresses', traceOf(read)), 200);
   // The change's Shell and owner calls carry its correlation id and stay in its trace.
   const propagated: (readonly [string, string | null, string | null])[] = [];
@@ -396,8 +398,11 @@ const followsPublicReads = Effect.fn(function* followsPublicReads(world: World, 
   const products = yield* follow('products');
   const guestCookie = `storefront-guest=visitor-${(yield* uuid).slice(0, 12)}`;
   rememberGuestCookie(ledger, guestCookie);
+  yield* sharedAdmissionEnds;
+  const contextAnswer = yield* world.storefrontCall({ bearer, guestCookie, path: 'context', ...traceOf(context) });
+  yield* sharedAdmissionEnds;
   const answered = [
-    yield* world.storefrontCall({ bearer, guestCookie, path: 'context', ...traceOf(context) }),
+    contextAnswer,
     yield* world.storefrontCall({ bearer, guestCookie, path: 'products?locale=en', ...traceOf(products) }),
   ];
   for (const answer of answered) {
@@ -482,6 +487,7 @@ const boundsEveryRequest = Effect.fn(function* boundsEveryRequest(
     ['retail-address-book.add', shopper.change('addresses', addressBody(shopper, '-d'), `fan-${shopper.marker}`)],
     ['products.list', productRequests(world, shopper.bearer).list()],
   ] as const) {
+    yield* sharedAdmissionEnds;
     const { answer, calls, edgeAttempts } = yield* callsOf(world, request);
     yield* expectStatus(world, answer, routeKey === 'retail-address-book.add' ? 201 : 200);
     expect(edgeAttempts.length, routeKey).toBeGreaterThan(0);
@@ -491,7 +497,7 @@ const boundsEveryRequest = Effect.fn(function* boundsEveryRequest(
     }
     fanOut[routeKey] = [edgeAttempts.length, calls.filter((pathname) => isOwnerCall(pathname)).length];
   }
-  // Observed with three Products, one of them hidden; a changed figure is a changed downstream load.
+  // Observed with nothing shared from an earlier read and three Products, one of them hidden; a changed figure is a changed downstream load.
   expect(fanOut).toStrictEqual({
     'context.read': [2, 4],
     'products.list': [5, 11],
@@ -513,15 +519,16 @@ const boundsEveryRequest = Effect.fn(function* boundsEveryRequest(
   // A client over its requests in flight is refused before any module or owner call; another client is served.
   const release = yield* Deferred.make<boolean>();
   const reached = yield* Deferred.make<boolean>();
-  const registryCalls: string[] = [];
+  const ownerCalls: string[] = [];
   const addresses = yield* savedAddresses(world, shopper);
   const foreignBearer = yield* accessTokenOf(world, ledger, world.foreignShop);
   const limited = addressBody(shopper, '-limit');
   const holdTheFirstRequests: ShellInterceptor = (call, forward) => {
-    if (!isOwnerCall(call.pathname, registry)) {
+    // Each request asks Customer Context itself; both wait for one shared Registry answer.
+    if (!isOwnerCall(call.pathname, customerContext)) {
       return forward;
     }
-    const position = registryCalls.push(call.pathname);
+    const position = ownerCalls.push(call.pathname);
     const arrived = position === IN_FLIGHT_LIMIT ? Deferred.succeed(reached, true) : Effect.void;
     const held = position <= IN_FLIGHT_LIMIT ? Deferred.await(release) : Effect.void;
     return arrived.pipe(Effect.andThen(held), Effect.andThen(forward));
@@ -536,7 +543,7 @@ const boundsEveryRequest = Effect.fn(function* boundsEveryRequest(
           yield* Deferred.await(reached);
           const read = seen(ledger, yield* world.context(shopper.bearer));
           const change = yield* shopper.change('addresses', limited, `limit-${shopper.marker}`);
-          const callsWhileRefused = registryCalls.length;
+          const callsWhileRefused = ownerCalls.length;
           const other = yield* world.context(foreignBearer);
           yield* Deferred.succeed(release, true);
           return { callsWhileRefused, change, other, read };

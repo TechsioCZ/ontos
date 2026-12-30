@@ -206,7 +206,8 @@ other route, every write and staff search keep the decisions above unchanged.
   *Extended on 30 December 2026:* every read route shares the Current application the same way, and the read-only
   requests of one client name themselves to Shell as one for five seconds, so they share one binding read. Asking both
   again cost each read two credential exchanges and two Registry reads (about 100 SQL statements). A change, and a
-  signed-in customer's search, still ask both every time.
+  signed-in customer's search, still ask both every time. What Shell admitted is shared for one client, one of its
+  credentials and one selling company: a token of another company, or of another credential, is admitted by Shell itself.
 - **Revocation lag.** A revoked credential or client binding may keep serving storefront searches for up to five
   seconds. The same credential, a suspended or retired Storefront, or a changed origin list, may keep serving other
   reads for up to five seconds. Nothing else lags.

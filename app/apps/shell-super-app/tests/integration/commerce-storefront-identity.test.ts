@@ -24,6 +24,7 @@ import {
   seedMarket,
   seedStorefront,
   send,
+  sharedAdmissionEnds,
   signIn,
   uuid,
 } from '../support/commerce-storefront-world.ts';
@@ -265,6 +266,7 @@ const stopsOneApplicationAlone = Effect.fn(function* stopsOneApplicationAlone(wo
     lifecycle: 'SUSPENDED',
     revision: 2,
   });
+  yield* sharedAdmissionEnds;
   yield* expectProblem(world, yield* world.context(other), 403, 'STOREFRONT_NOT_CURRENT');
   yield* expectStatus(world, yield* world.context(first), 200);
   yield* reviseApplication(world, { applicationId: second.applicationId, channels: '["B2C","B2B"]', revision: 3 });

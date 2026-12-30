@@ -154,9 +154,6 @@ const makeShelf = <Value>(renewals: Scope.Scope) => {
   };
 };
 
-const applicationKey = (tenantId: string, storefrontAppId: string, channel: string) =>
-  `${tenantId}\u0000${storefrontAppId}\u0000${channel}`;
-
 /** Where an application stops being Current on its own: the shared answer ends there at the latest. */
 const applicableUntilMillis = (answer: CurrentApplication): number =>
   Math.min(
@@ -181,7 +178,7 @@ export const makeSearchReadShares = (renewals: Scope.Scope) => {
   const delegations = makeShelf<IssuedSearchDelegation>(renewals);
   const readRequests = new Map<string, { readonly endsAtMillis: number; readonly name: string }>();
   return {
-    /** The one name the reads of one Storefront Client go by at Shell for five seconds; `fresh` starts the next. */
+    /** The one name the reads of one admitted client (`key`) go by at Shell for five seconds; `fresh` starts the next. */
     readRequest: (key: string, nowMillis: number, fresh: string): string => {
       const held = readRequests.get(key);
       if (held !== undefined && nowMillis < held.endsAtMillis) {
@@ -215,19 +212,15 @@ export const makeSearchReadShares = (renewals: Scope.Scope) => {
         )
         .pipe(Effect.asVoid);
     },
-    /** The Current application, shared until it stops being applicable on its own, five seconds at most. */
+    /** The Current application asked for one admitted client and Channel (`key`), shared until it stops being applicable on its own, five seconds at most. */
     currentApplication: <Failure, Requirements, RenewFailure, RenewRequirements>(
-      scope: { readonly channel: string; readonly storefrontAppId: string; readonly tenantId: string },
+      key: string,
       nowMillis: number,
       ask: Effect.Effect<CurrentApplication, Failure, Requirements>,
       renew: Effect.Effect<CurrentApplication, RenewFailure, RenewRequirements>,
     ) =>
-      applications.share(
-        applicationKey(scope.tenantId, scope.storefrontAppId, scope.channel),
-        nowMillis,
-        ask,
-        renew,
-        (answer) => Math.min(nowMillis + SEARCH_READ_SHARE_MILLIS, applicableUntilMillis(answer)),
+      applications.share(key, nowMillis, ask, renew, (answer) =>
+        Math.min(nowMillis + SEARCH_READ_SHARE_MILLIS, applicableUntilMillis(answer)),
       ),
     /**
      * The storefront search read assertion of one Storefront Client for one selling company and Storefront, shared

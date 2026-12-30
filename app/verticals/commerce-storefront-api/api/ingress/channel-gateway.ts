@@ -450,13 +450,14 @@ const verifyStorefrontToken = Effect.fn('ChannelGateway.verifyToken')(function* 
       ActionPrincipalUnavailableError: () => refuse(authorizationUnavailable),
     }),
   );
-  const { legalEntityId, principalId, tenantId, trustedStorefrontId } = claims.principal;
+  const { authContextRef, legalEntityId, principalId, tenantId, trustedStorefrontId } = claims.principal;
   if (!isStorefrontToken(claims) || legalEntityId === undefined || trustedStorefrontId === undefined) {
     return yield* refuse(authenticationFailed);
   }
   return {
     clientPrincipalId: principalId,
     compositionRevision: claims.compositionRevision,
+    credentialRef: authContextRef,
     sellingLegalEntityId: legalEntityId,
     storefrontAppId: trustedStorefrontId,
     tenantId,
@@ -593,11 +594,16 @@ const credentialTransport = ({ discovery }: DelegationInput) =>
 /** The owner a storefront search read assertion is for. */
 const SEARCH_AUDIENCE = 'commerce-search';
 
-/** One Storefront Client of one selling company and Storefront, in the release its token names. */
-const searchDelegationKey = (token: VerifiedToken) =>
+/**
+ * One Storefront Client by one of its credentials, for one selling company and Storefront, in the release its token
+ * names. What Shell admitted for this key is shared under it alone: a token of another company or another (perhaps
+ * revoked) credential of the same client is admitted by Shell itself.
+ */
+const admittedClientKey = (token: VerifiedToken) =>
   [
     token.tenantId,
     token.clientPrincipalId,
+    token.credentialRef ?? '',
     token.sellingLegalEntityId,
     token.storefrontAppId,
     token.compositionRevision,
@@ -666,7 +672,7 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
   // five seconds go by one name, so they share one binding read.
   const ownRequest = yield* crypto.uuidV4();
   const storefrontRequest = input.sharesAdmission
-    ? shares.readRequest(searchDelegationKey(input.token), yield* Clock.currentTimeMillis, ownRequest)
+    ? shares.readRequest(admittedClientKey(input.token), yield* Clock.currentTimeMillis, ownRequest)
     : ownRequest;
   return Effect.fn('ChannelGateway.delegate')(function* delegate(
     audience: string,
@@ -706,7 +712,7 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
     // the client and selling company at most once per its short life in this process, renewed off the request path.
     if (searchRead && audience === SEARCH_AUDIENCE && legalEntityScope === 'subject') {
       return yield* shares.searchDelegation(
-        searchDelegationKey(token),
+        admittedClientKey(token),
         yield* Clock.currentTimeMillis,
         issue(input, storefrontRequest).pipe(Effect.provideContext(identity)),
         input.renewal(
@@ -876,8 +882,9 @@ const renewCurrentApplication = (channel: StorefrontChannelRequestContext, deleg
 
 /**
  * Storefront Registry's Current registration and Channel. A read shares a Current answer for at most five seconds
- * (`SearchReadShares`), renewed off the request path while it is held: it is a fact of the storefront, no customer's,
- * and Shell still admits the client itself before every owner. A change, and a customer's search, ask it every time.
+ * (`SearchReadShares`) with the reads of the same client, credential and selling company, renewed off the request path
+ * while it is held: it is a fact of the storefront, no customer's, and asking it is also where Shell first admits the
+ * token's company. Shell still admits the client itself before every owner. A change, and a customer's search, ask it every time.
  */
 const requireCurrentApplication = Effect.fn('ChannelGateway.currentApplication')(function* currentApplication(
   channel: StorefrontChannelRequestContext,
@@ -889,7 +896,7 @@ const requireCurrentApplication = Effect.fn('ChannelGateway.currentApplication')
   }
   const shares = yield* SearchReadShares;
   return yield* shares.currentApplication(
-    channel,
+    [admittedClientKey(delegation.token), channel.channel].join('\u0000'),
     yield* Clock.currentTimeMillis,
     ask,
     renewCurrentApplication(channel, delegation),
