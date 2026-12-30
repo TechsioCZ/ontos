@@ -86,8 +86,8 @@ export const recordsRead = defineRead(
     schemaVersion: '1',
   },
   {
-    prepare: (_input, context) =>
-      taggingRecordsGrants(context.scope, context.listAccess).pipe(Effect.mapError(readFailure)),
+    prepare: (input, context) =>
+      taggingRecordsGrants(input, context.scope, context.listAccess).pipe(Effect.mapError(readFailure)),
     load: (_input, context) =>
       context.services.loadRecords(context.prepared.predicate).pipe(Effect.mapError(readFailure)),
     finish: (input: RecordsRequest, context) =>

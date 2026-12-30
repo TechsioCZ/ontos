@@ -8,11 +8,11 @@ import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { recordsCarrier, applyCommandCarrier } from '../../shared/access-declarations.ts';
 import { recordReachSql, recordVisible, validRecordPredicate } from '../../src/services/record-reach.ts';
-import { taggingRecordsGrants } from '../../src/services/persistence.service.ts';
+import { finishTaggingRecords, taggingRecordsGrants } from '../../src/services/persistence.service.ts';
 import { recordsRead } from '../../src/api/records.read.ts';
 import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
 import { taggingRegistration } from '../../vertical.registration.ts';
-import { TagIdSchema } from '../../shared/apis/records.ts';
+import { RecordsRequestSchema, TagIdSchema } from '../../shared/apis/records.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const principalId = '20000000-0000-4000-8000-000000000001';
@@ -26,6 +26,7 @@ const scope = {
   tenantId,
 };
 const row = { id: Schema.decodeSync(TagIdSchema)(recordId) };
+const rowsRequest = Schema.decodeSync(RecordsRequestSchema)({ subjectIds: 'customer-1', subjectKind: 'customer' });
 const reach: ListAccessPredicate = {
   groups: [{ clauses: [{ conditions: [{ _tag: 'RecordKeyIn', recordKeys: [RecordKeySchema.make(recordId)] }] }] }],
 };
@@ -44,7 +45,9 @@ it.effect('selector reads use list, preserve the full predicate and never treat 
         [recordsCarrier.accessDeclaration.key]: { outcome: 'ALLOWED', predicate: reach },
       },
     });
-    const grants = yield* taggingRecordsGrants(scope).pipe(Effect.provideService(AccessDecisionGate, gate));
+    const grants = yield* taggingRecordsGrants(rowsRequest, scope).pipe(
+      Effect.provideService(AccessDecisionGate, gate),
+    );
     expect(grants.predicate).toEqual(reach);
     expect(grants.writeAll).toBe(false);
     expect(gate.askedLists).toHaveLength(1);
@@ -54,12 +57,33 @@ it.effect('selector reads use list, preserve the full predicate and never treat 
     expect(gate.askedLists[0]?.scope).toEqual(scope);
   }),
 );
+it.effect('asks for the write right only when the read names the rows of a list', () =>
+  Effect.gen(function* test() {
+    const gate = makeTestAccessDecision({ defaultAnswer: { outcome: 'ALLOWED', predicate: reach } });
+    const read = Effect.fn(
+      function* read(request: typeof rowsRequest) {
+        const grants = yield* taggingRecordsGrants(request, scope, reach);
+        return yield* finishTaggingRecords(request, undefined, grants, scope);
+      },
+      Effect.provideService(AccessDecisionGate, gate),
+    );
+    expect((yield* read({})).canWrite).toBe(false);
+    expect((yield* read({ subjectKind: 'customer', tagId: row.id })).canWrite).toBe(false);
+    expect(gate.askedDecisions).toHaveLength(0);
+    expect((yield* read(rowsRequest)).canWrite).toBe(true);
+    expect(gate.askedDecisions).toHaveLength(1);
+    expect(gate.askedLists).toHaveLength(0);
+  }),
+);
 for (const outcome of ['DENIED', 'UNAVAILABLE', 'NEEDS_APPROVAL'] as const) {
   it.effect(`read ${outcome} never becomes an ALL predicate`, () =>
     Effect.gen(function* test() {
       const gate = makeTestAccessDecision({ defaultAnswer: { outcome } });
       expect(
-        yield* taggingRecordsGrants(scope).pipe(Effect.provideService(AccessDecisionGate, gate), Effect.isFailure),
+        yield* taggingRecordsGrants(rowsRequest, scope).pipe(
+          Effect.provideService(AccessDecisionGate, gate),
+          Effect.isFailure,
+        ),
       ).toBe(true);
     }),
   );
@@ -73,7 +97,10 @@ it.effect('an allowed list without a predicate fails closed', () =>
         scripted.list(input).pipe(Effect.map((answer) => ({ decision: answer.decision }))),
     };
     expect(
-      yield* taggingRecordsGrants(scope).pipe(Effect.provideService(AccessDecisionGate, gate), Effect.isFailure),
+      yield* taggingRecordsGrants(rowsRequest, scope).pipe(
+        Effect.provideService(AccessDecisionGate, gate),
+        Effect.isFailure,
+      ),
     ).toBe(true);
   }),
 );

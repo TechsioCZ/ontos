@@ -250,8 +250,12 @@ export const evolveTaggingState = Effect.fn('Tagging.evolveState')(function* evo
   );
 });
 
-/** Resolve the registered read and Action before opening owner SQL. */
+/**
+ * Resolve the registered read before opening owner SQL. The write Action is decided only for a read that names
+ * `subjectIds`: the catalog and tag-filter reads never show it, and one decision costs about 25 statements.
+ */
 export const taggingRecordsGrants = Effect.fn('Tagging.recordsGrants')(function* recordsGrants(
+  request: RecordsRequest,
   scope: OperationalScope,
   listAccess?: ListAccessPredicate,
 ) {
@@ -261,8 +265,9 @@ export const taggingRecordsGrants = Effect.fn('Tagging.recordsGrants')(function*
   const gate = yield* AccessDecisionGate;
   const question = { legalEntityScope: 'required' as const, now: yield* DateTime.nowAsDate, scope };
   const read = listAccess === undefined ? yield* gate.list({ ...question, carrier: recordsCarrier }) : undefined;
-  const write = yield* gate.decide({ ...question, carrier: applyCommandCarrier });
-  if (read?.decision.outcome === 'UNAVAILABLE' || write.outcome === 'UNAVAILABLE') {
+  const write =
+    request.subjectIds === undefined ? undefined : yield* gate.decide({ ...question, carrier: applyCommandCarrier });
+  if (read?.decision.outcome === 'UNAVAILABLE' || write?.outcome === 'UNAVAILABLE') {
     return yield* referenceUnavailable();
   }
   const predicate = listAccess ?? (read?.decision.outcome === 'ALLOWED' ? read.predicate : undefined);
@@ -272,7 +277,11 @@ export const taggingRecordsGrants = Effect.fn('Tagging.recordsGrants')(function*
       reason: 'Records are forbidden',
     });
   }
-  return { predicate, readAll: predicate.groups.length === 0, writeAll: write.outcome === 'ALLOWED' };
+  return {
+    predicate,
+    readAll: predicate.groups.length === 0,
+    writeAll: write?.outcome === 'ALLOWED',
+  };
 });
 export type RecordsGrants = Effect.Success<ReturnType<typeof taggingRecordsGrants>>;
 

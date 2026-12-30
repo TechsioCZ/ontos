@@ -80,6 +80,7 @@ export type RecordsRequestEncoded = typeof RecordsRequestSchema.Encoded;
 
 export const RecordsResponseSchema = Schema.Struct({
   assignments: Schema.Array(AssignmentSchema),
+  /** Whether the caller may change tags. Decided only for a read that names `subjectIds`; any other answers `false`. */
   canWrite: Schema.Boolean,
   indicators: Schema.Struct({
     assignmentCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
