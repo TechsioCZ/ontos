@@ -29,7 +29,7 @@ import {
   partyBulkSourceCommand,
   withPartyClientSourcePrivacyRequirement,
 } from '../services/party-client-source-privacy.service.ts';
-import { prepareVies } from '../services/vies-observations.ts';
+import { candidateViesIdentifiers, prepareVies } from '../services/vies-observations.ts';
 import type { ViesObservations } from '../services/vies-observations.ts';
 import {
   CreatePartyErrorSchema,
@@ -140,7 +140,7 @@ export const createPartiesBulkAction = defineAction(
       { items },
       { scope },
     ) {
-      const vies = yield* prepareVies(items.flatMap(({ payload }) => payload.candidate.officialIdentifiers));
+      const vies = yield* prepareVies(items.flatMap(({ payload }) => candidateViesIdentifiers(payload.candidate)));
       const questions = yield* Effect.forEach(items, prepareItem, { concurrency: 1 });
       const decisions = yield* preparePartySourceDecisions(scope, questions).pipe(
         withPartyClientSourcePrivacyRequirement(ACTION_KEY),

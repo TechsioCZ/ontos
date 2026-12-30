@@ -3,7 +3,21 @@ import { HttpClient, HttpClientResponse } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 import { ViesCheckService, ViesCheckServiceLive } from '../../src/integrations/vies/vies-check.service.ts';
-import { prepareVies } from '../../src/services/vies-observations.ts';
+import { candidateViesIdentifiers, prepareVies } from '../../src/services/vies-observations.ts';
+
+it('excludes source persons and birth-number DIČ before single or bulk VIES preparation', () => {
+  const company = { identifierType: 'CZ_DIC', value: 'CZ01234567' } as const;
+  const source = {
+    provenance: { method: 'CLIENT_SOURCE_ASSERTION', source: 'example' },
+    officialIdentifiers: [
+      company,
+      { identifierType: 'CZ_DIC', value: 'CZ123456789' },
+      { identifierType: 'CZ_DIC', value: 'CZ1234567890' },
+    ],
+  } as const;
+  expect(candidateViesIdentifiers({ ...source, partyType: 'PERSON' })).toEqual([]);
+  expect(candidateViesIdentifiers({ ...source, partyType: 'ORGANIZATION' })).toEqual([company]);
+});
 
 const dic = 'CZ01234567';
 const identity = { countryCode: 'CZ', vatNumber: '01234567' };
