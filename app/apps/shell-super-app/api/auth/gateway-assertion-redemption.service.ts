@@ -58,7 +58,8 @@ export const makeShellGatewayAssertionRedemption = (
     );
     const expiresAt = DateTime.toDateUtc(DateTime.makeUnsafe(input.expiresAtEpochSeconds * 1000));
     // Cleanup and claim are one statement: a claim never races a cleanup of the evidence it is compared with, the
-    // unique (issuer, audience, jti) index alone decides it, and it never waits for rows another redemption removes.
+    // unique (issuer, audience, jti) index alone decides it. The runtime role may not update this table, so the
+    // cleanup takes no row lock of its own (`FOR UPDATE` needs that right).
     const inserted = yield* executor
       .execute(
         sql`
@@ -67,7 +68,6 @@ export const makeShellGatewayAssertionRedemption = (
           where (issuer, audience, jti) in (
             select issuer, audience, jti from ${gatewayAssertionRedemptions}
             where expires_at < ${expiredBefore} order by expires_at limit ${CLEANUP_BATCH}
-            for update skip locked
           )
         )
         insert into ${gatewayAssertionRedemptions} (issuer, audience, jti, expires_at)

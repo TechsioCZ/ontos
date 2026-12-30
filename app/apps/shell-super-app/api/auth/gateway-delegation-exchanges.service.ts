@@ -66,7 +66,7 @@ export const makeGatewayDelegationExchangeLedger = (
       DateTime.toDateUtc,
     );
     // One statement claims the slot and removes expired ones: the unique (source_jti, exchange_id) index alone decides
-    // the claim, and no exchange waits for the expired rows another one is removing.
+    // the claim. The cleanup takes no row lock of its own: `FOR UPDATE` needs a right to update that no ledger role has.
     const inserted = yield* executor
       .execute(
         sql`
@@ -76,7 +76,6 @@ export const makeGatewayDelegationExchangeLedger = (
             select source_jti, exchange_id from ${gatewayRelayExchanges}
             where expires_at < ${cleanupBefore}
             order by expires_at limit 256
-            for update skip locked
           )
         )
         insert into ${gatewayRelayExchanges} (source_jti, exchange_id, request_fingerprint, expires_at)

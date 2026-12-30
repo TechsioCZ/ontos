@@ -46,7 +46,8 @@ it.effect('claims an exchange and removes expired ones in one statement, and ref
     yield* ledger.reserve(exchange);
     expect(free.statements).toHaveLength(1);
     expect(free.statements[0]).toContain('on conflict (source_jti, exchange_id) do nothing');
-    expect(free.statements[0]).toContain('for update skip locked');
+    // The runtime role may only select, insert and delete here: a row lock would refuse every exchange.
+    expect(free.statements[0]).not.toMatch(/for (?:no key )?update/iu);
     const taken = yield* scripted([]);
     const replayed = yield* makeGatewayDelegationExchangeLedger(taken.executor).reserve(exchange).pipe(Effect.flip);
     expect(Schema.is(GatewayDelegationExchangeReplay)(replayed)).toBe(true);
@@ -65,6 +66,8 @@ it.effect('redeems an assertion and removes expired evidence in one statement, a
     yield* store.consume(redemption);
     expect(free.statements).toHaveLength(1);
     expect(free.statements[0]).toContain('on conflict do nothing');
+    // The runtime role may only select, insert and delete here: a row lock would refuse every redemption.
+    expect(free.statements[0]).not.toMatch(/for (?:no key )?update/iu);
     const taken = yield* scripted([]);
     const replayed = yield* makeShellGatewayAssertionRedemption(taken.executor).consume(redemption).pipe(Effect.flip);
     expect(Schema.is(GatewayAssertionReplayError)(replayed)).toBe(true);
