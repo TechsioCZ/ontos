@@ -309,7 +309,7 @@ overrides:
   '@rspack/core@>=2.3.2 <2.3.7': 2.3.7
   '@rsbuild/core@>=2.3.2 <2.3.10': 2.3.10
   oxlint@1.99.0>oxlint-tsgolint: '-'
-  minimizer-webpack-plugin>@napi-rs/image: '-'
+  minimizer-webpack-plugin@5.16.2>@napi-rs/image: '-'
   '@effect/tsgo': 0.80.0
   tsrs: 7.1.0
   '@tanstack/router-core': https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
