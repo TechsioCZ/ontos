@@ -9,6 +9,7 @@ import { expect, it } from 'effect-rstest';
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { gatewayRelayExchanges } from '../../api/auth/db/schema.ts';
 import { makeGatewayDelegationExchangeLedger } from '../../api/auth/gateway-delegation-exchanges.service.ts';
+import { pruneReplayLedger } from '../../api/auth/replay-ledger-cleanup.service.ts';
 
 it.live(
   'durably rejects replay across separate ledger instances, including changed request tuples and concurrent claims',
@@ -113,6 +114,13 @@ it.live('retains a consumed slot throughout source clock skew and cleans only fu
         requestFingerprint: 'c'.repeat(64),
         sourceJti,
       });
+      yield* pruneReplayLedger(
+        database.executor,
+        'exchanges',
+        DateTime.toDateUtc(
+          DateTime.makeUnsafe(now - Duration.toMillis(Duration.seconds(GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS))),
+        ),
+      );
       const rows = yield* database.executor
         .select()
         .from(gatewayRelayExchanges)

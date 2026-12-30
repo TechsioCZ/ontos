@@ -1,13 +1,23 @@
-import { GatewayAssertionReplayError } from '@app/core-runtime';
+import { makeEffectDrizzleAuthAdapter } from '@app/better-auth-effect-drizzle/server';
+import { GatewayAssertionRedemptionService, GatewayAssertionReplayError } from '@app/core-runtime';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
-import { Effect, Layer, Schema } from 'effect';
+import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
+import { Context, Effect, Layer, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
+import { SqlError, UnknownError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
 
-import { makeShellGatewayAssertionRedemption } from '../../api/auth/gateway-assertion-redemption.service.ts';
+import { AuthDatabase } from '../../api/auth/db/client.ts';
+import { authDatabaseSchema, authRelations } from '../../api/auth/db/schema.ts';
 import {
+  ShellGatewayAssertionRedemptionLive,
+  makeShellGatewayAssertionRedemption,
+} from '../../api/auth/gateway-assertion-redemption.service.ts';
+import {
+  GatewayDelegationExchangeLedger,
+  GatewayDelegationExchangeLedgerLive,
   GatewayDelegationExchangeReplay,
   makeGatewayDelegationExchangeLedger,
 } from '../../api/auth/gateway-delegation-exchanges.service.ts';
@@ -39,15 +49,14 @@ const scripted = (rows: readonly object[]) => {
   );
 };
 
-it.effect('claims an exchange and removes expired ones in one statement, and refuses a claim without a row', () =>
+it.effect('claims an exchange in one statement that cleans nothing, and refuses a claim without a row', () =>
   Effect.gen(function* exchangeClaim() {
     const free = yield* scripted([{ exchange_id: exchange.exchangeId }]);
     const ledger = makeGatewayDelegationExchangeLedger(free.executor);
     yield* ledger.reserve(exchange);
     expect(free.statements).toHaveLength(1);
     expect(free.statements[0]).toContain('on conflict (source_jti, exchange_id) do nothing');
-    // The runtime role may only select, insert and delete here: a row lock would refuse every exchange.
-    expect(free.statements[0]).not.toMatch(/for (?:no key )?update/iu);
+    expect(free.statements[0]).not.toContain('delete');
     const taken = yield* scripted([]);
     const replayed = yield* makeGatewayDelegationExchangeLedger(taken.executor).reserve(exchange).pipe(Effect.flip);
     expect(Schema.is(GatewayDelegationExchangeReplay)(replayed)).toBe(true);
@@ -59,15 +68,14 @@ it.effect('claims an exchange and removes expired ones in one statement, and ref
   }),
 );
 
-it.effect('redeems an assertion and removes expired evidence in one statement, and refuses a second redemption', () =>
+it.effect('redeems an assertion in one statement that cleans nothing, and refuses a second redemption', () =>
   Effect.gen(function* assertionClaim() {
     const free = yield* scripted([{ jti }]);
     const store = makeShellGatewayAssertionRedemption(free.executor);
     yield* store.consume(redemption);
     expect(free.statements).toHaveLength(1);
     expect(free.statements[0]).toContain('on conflict do nothing');
-    // The runtime role may only select, insert and delete here: a row lock would refuse every redemption.
-    expect(free.statements[0]).not.toMatch(/for (?:no key )?update/iu);
+    expect(free.statements[0]).not.toContain('delete');
     const taken = yield* scripted([]);
     const replayed = yield* makeShellGatewayAssertionRedemption(taken.executor).consume(redemption).pipe(Effect.flip);
     expect(Schema.is(GatewayAssertionReplayError)(replayed)).toBe(true);
@@ -75,5 +83,50 @@ it.effect('redeems an assertion and removes expired evidence in one statement, a
     const expired = yield* store.consume(redemption).pipe(Effect.flip);
     expect(Schema.is(GatewayAssertionReplayError)(expired)).toBe(true);
     expect(free.statements).toHaveLength(1);
+  }),
+);
+
+it.effect('keeps claims valid and single-use while the background cleanup fails', () =>
+  Effect.gen(function* failingCleanup() {
+    const claimed = new Set<string>();
+    let cleanups = 0;
+    const connection = testSqlConnection((statement) => {
+      if (statement.includes('delete from')) {
+        cleanups += 1;
+        // The runtime role may only select, insert and delete here: a row lock would refuse every cleanup.
+        expect(statement).not.toMatch(/for (?:no key )?update/iu);
+        expect(statement).toContain('pg_try_advisory_xact_lock');
+        return Effect.fail(new SqlError({ reason: new UnknownError({ cause: new Error('cleanup refused') }) }));
+      }
+      const ledger = statement.includes('gateway_relay_exchanges') ? 'exchange' : 'assertion';
+      const rows = claimed.has(ledger) ? [] : [{ jti }];
+      claimed.add(ledger);
+      return Effect.succeed(rows);
+    });
+    const client = yield* Layer.build(
+      scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer)),
+    );
+    const executor = yield* makeWithDefaults({ relations: authRelations }).pipe(Effect.provideContext(client));
+    const adapter = yield* makeEffectDrizzleAuthAdapter(executor, authDatabaseSchema);
+    const services = yield* Layer.build(
+      Layer.mergeAll(ShellGatewayAssertionRedemptionLive, GatewayDelegationExchangeLedgerLive).pipe(
+        Layer.provide(Layer.succeed(AuthDatabase, { adapter, executor })),
+      ),
+    );
+    const redemptions = Context.get(services, GatewayAssertionRedemptionService);
+    const exchanges = Context.get(services, GatewayDelegationExchangeLedger);
+    // No request cleans: the first cleanup of each ledger runs a minute after start, and its failure stays there.
+    yield* redemptions.consume(redemption);
+    expect(cleanups).toBe(0);
+    yield* TestClock.adjust('61 seconds');
+    expect(cleanups).toBe(2);
+    yield* exchanges.reserve(exchange);
+    const redeemedAgain = yield* redemptions.consume(redemption).pipe(Effect.flip);
+    expect(Schema.is(GatewayAssertionReplayError)(redeemedAgain)).toBe(true);
+    const reservedAgain = yield* exchanges.reserve(exchange).pipe(Effect.flip);
+    expect(Schema.is(GatewayDelegationExchangeReplay)(reservedAgain)).toBe(true);
+    // The next minute tries again.
+    yield* TestClock.adjust('60 seconds');
+    expect(cleanups).toBe(4);
   }),
 );
