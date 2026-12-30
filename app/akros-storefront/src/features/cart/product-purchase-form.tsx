@@ -899,13 +899,18 @@ const VariantRowQuantityField = ({
             }
             icon="token-icon-minus"
           />
-          <NumericInput.Input
-            aria-describedby={describedBy}
-            aria-errormessage={hasError ? `${inputId}-error` : undefined}
-            aria-label={
-              countsPackages ? cs.product.packagesOf(label) : cs.product.quantityOf(label)
-            }
-          />
+          <span className="sf-variant-table__quantity-input">
+            <NumericInput.Input
+              aria-describedby={describedBy}
+              aria-errormessage={hasError ? `${inputId}-error` : undefined}
+              aria-label={
+                countsPackages ? cs.product.packagesOf(label) : cs.product.quantityOf(label)
+              }
+            />
+            <span aria-hidden="true" className="sf-variant-table__quantity-unit">
+              {item.unit}
+            </span>
+          </span>
           <NumericInput.IncrementTrigger
             aria-label={
               countsPackages ? cs.product.incrementPackages : cs.product.incrementQuantity
@@ -1137,6 +1142,7 @@ const VariantRow = ({
             />
           </strong>
           <span className="sf-variant-table__sku">
+            <span className="sf-variant-table__code-label">{cs.product.code}: </span>
             <span>{item.sku}</span>
           </span>
         </div>
@@ -1182,6 +1188,12 @@ const VariantRow = ({
                 )}
               <strong className="sf-variant-table__amount">
                 {primaryPrice.replace(/\s(?=\S+$)/u, " ")}
+                {channel?.brand === "akros" && channel.business !== true && (
+                  <span className="sf-variant-table__including-vat">
+                    {" "}
+                    {cs.product.includingVat}
+                  </span>
+                )}
                 <span className="sf-variant-table__unit"> / {item.unit}</span>
               </strong>
               {amounts.secondary !== null && (
@@ -1347,7 +1359,7 @@ const VariantPurchaseTable = ({
                 </Table.ColumnHeader>
                 <Table.ColumnHeader
                   className="group/header relative"
-                  style={columnHeaderStyle("11%")}
+                  style={columnHeaderStyle("12%")}
                 >
                   <div className="inline-flex items-center gap-100 whitespace-nowrap">
                     {cs.product.table.total}
