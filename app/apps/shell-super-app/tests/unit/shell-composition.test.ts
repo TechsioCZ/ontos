@@ -12,7 +12,8 @@ import {
   ONTOS_SHELL_CONTRIBUTION_ABI,
 } from '@app/core-runtime';
 import { LegalEntityNavigationExclusionsUnavailableError } from '@app/core-runtime/modules/legal-entity-navigation-exclusions';
-import { Effect, Schema } from 'effect';
+import { Effect, Predicate, Schema } from 'effect';
+import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
 import { contentDigest, makeCompositionSnapshot } from '../fixtures/application-composition.ts';
@@ -20,6 +21,7 @@ import {
   InstalledModuleCatalogUnavailableError,
   makeInstalledModuleCatalogLoader,
 } from '../../api/modules/installed-module-catalog.ts';
+import { loadOwnerPage } from '../../api/modules/module-document.ts';
 import {
   makeShellCompositionAccess,
   makeShellCompositionData,
@@ -30,7 +32,7 @@ import type {
   ShellCompositionContext,
   ShellCompositionDataSources,
 } from '../../api/modules/shell-composition.ts';
-import { ShellCompositionSchema } from '../../shared/browser-api.ts';
+import { ResolvedModuleTargetSchema, ShellCompositionSchema } from '../../shared/browser-api.ts';
 import { moduleTargetLogAnnotations } from '../../api/modules/module-target-log.ts';
 import { makeShellTestAccessGate, shellTestScope } from '../support/access-decision-double.ts';
 import type { GateInput } from '@app/core-runtime/access/enforcement';
@@ -754,6 +756,75 @@ it.effect('resolves independently addressable page views and their details under
   }),
 );
 
+const manifestOf = (buildId: string) =>
+  JSON.stringify({
+    metaData: {
+      ultramodernRenderer: { identities: { index: { appId: 'property-registry', buildId, renderer: 'react' } } },
+    },
+  });
+
+it.effect('checks the owner manifest beside every page, also after the same release was already served', () =>
+  Effect.gen(function* checksEveryOwnerPage() {
+    const approved = yield* catalog();
+    const { page: contribution, ...admitted } = yield* makeShellComposition({
+      catalog: Effect.succeed(approved),
+      contextAccess: contextAccess({ 'property.registry': 'allowed' }),
+      moduleStates: {
+        getTenantModuleStates: (_tenantId, moduleIds) =>
+          Effect.succeed(moduleIds.map((moduleKey) => ({ moduleKey, state: 'active' }))),
+      },
+      navigationExclusions: noExclusions,
+    })
+      .resolveModuleTarget(context, { canonicalPath: '/property-registry' })
+      .pipe(
+        Effect.flatMap((answer) =>
+          answer.outcome === 'resolved' ? Effect.succeed(answer) : Effect.die('The fixture page must resolve'),
+        ),
+      );
+    const manifest = manifestOf('release');
+    const target = yield* Schema.decodeUnknownEffect(ResolvedModuleTargetSchema)({
+      ...admitted,
+      componentKey: contribution.componentKey,
+      entrypointKey: contribution.entrypoint.entrypointKey,
+      federation: {
+        ...admitted.federation,
+        manifest: { ...admitted.federation.manifest, sha256: contentDigest(manifest) },
+      },
+    });
+    const page =
+      '<div data-app-id="property-registry" data-build-marker="release"><section data-modern-mf-expose="./PageHome"><h1>Property</h1></section></div>';
+    const requested: string[] = [];
+    const load = (served: { readonly manifest: string; readonly page: string }) =>
+      loadOwnerPage(approved, target, 'en').pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request, url) =>
+            Effect.sync(() => {
+              requested.push(url.pathname);
+              return HttpClientResponse.fromWeb(
+                request,
+                url.pathname === '/mf-manifest.json'
+                  ? new Response(served.manifest)
+                  : new Response(served.page, { headers: { 'content-type': 'text/html' } }),
+              );
+            }),
+          ),
+        ),
+      );
+
+    expect(yield* load({ manifest, page })).toHaveProperty('initialPage');
+    for (const served of [
+      // Another release whose page names no build: only its manifest tells it apart.
+      { manifest: manifestOf('other'), page: '<main data-app-id="property-registry">Property</main>' },
+      // Other bytes under the approved build ID.
+      { manifest: `${manifest} `, page },
+    ]) {
+      expect(Predicate.isTagged(yield* Effect.flip(load(served)), 'ModuleDocumentUnavailable')).toBe(true);
+    }
+    expect(requested.filter((path) => path === '/mf-manifest.json')).toHaveLength(3);
+  }),
+);
+
 it.effect('returns the approved release and safe named parameters for canonical routes', () =>
   Effect.gen(function* resolvesPinnedCanonicalPage() {
     const approvedCatalog = yield* catalogWithSecondPropertyPage('/property-registry/customers/:customerId');
@@ -1460,11 +1531,6 @@ it.effect('keeps the admitted Shell frame available when every contributed modul
       },
       navigationExclusions: noExclusions,
     };
-    yield* makeShellCompositionAccess({
-      access: sources.contextAccess,
-      catalog: sources.catalog,
-      search: searchCarrier,
-    }).prefetchCompositionDecisions(context);
     const result = yield* makeShellComposition(sources).compose(context);
     expect(result).toEqual({
       compositionRevision: approvedCatalog.composition.revision,

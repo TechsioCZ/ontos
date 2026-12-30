@@ -851,40 +851,12 @@ export const makeShellCompositionAccess = (sources: ShellCompositionAccessSource
     return Effect.succeed(moduleTargetAuthorization({ outcome: 'selection_required' as const }));
   };
 
-  /**
-   * Warms the gate's decisions for the contributions a composition read will ask, inside the same
-   * request-scoped decision window as the read itself. It grants nothing: the read's own authorize step
-   * asks the same questions and acts on the answers.
-   */
-  const prefetchCompositionDecisions = (context: ShellCompositionContext) =>
-    Effect.gen(function* prefetchCompositionDecisionsEffect() {
-      const gated = gatedContributions(yield* loadCatalog(sources));
-      const now = yield* DateTime.nowAsDate;
-      yield* sources.access.decideMany([
-        ...gated.map(({ contribution }) => pageGateInput(context, contribution, now)),
-        searchGateInput(context, now),
-      ]);
-    }).pipe(Effect.ignore);
-
-  /** The module target's counterpart of `prefetchCompositionDecisions`: the entrypoint page's own question. */
-  const prefetchModuleTargetDecisions = (context: ShellCompositionContext, input: ShellModuleTargetSelector) =>
-    Effect.gen(function* prefetchModuleTargetDecisionsEffect() {
-      const selected = resolvePageSelection(yield* loadCatalog(sources), input);
-      if (selected === null || !isProtectedContribution(selected.page)) {
-        return;
-      }
-      const now = yield* DateTime.nowAsDate;
-      yield* sources.access.decide(pageGateInput(context, selected.page, now));
-    }).pipe(Effect.ignore);
-
   return Object.freeze({
     authorizeComposition,
     authorizeModuleTarget,
     authorizeTenantModuleTarget,
     finishComposition,
     finishModuleTarget: finishShellModuleTarget,
-    prefetchCompositionDecisions,
-    prefetchModuleTargetDecisions,
   });
 };
 
