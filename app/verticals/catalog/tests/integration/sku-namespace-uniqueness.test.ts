@@ -186,8 +186,9 @@ const confirmedReplacementScenario = Effect.gen(function* confirmedReplacement()
       expectTagged(yield* assign(replacement, code), 'unchanged', { revision: 2 });
       expectTagged(yield* assign(original, 'LATE-CODE'), 'conflict');
       expectTagged(yield* assign(other, code), 'conflict');
-      expect(yield* page.count(query)).toBe(2);
-      expect((yield* page.rows(query)).map((row) => row.productId)).toEqual([replacement.productId, next.productId]);
+      const current = yield* page.page(query);
+      expect(current.total).toBe(2);
+      expect(current.rows.map((row) => row.productId)).toEqual([replacement.productId, next.productId]);
       const skus = () => page.variantSkus(query, [original.productId, replacement.productId, next.productId]);
       const proof = {
         previousProductId: original.productId,

@@ -297,7 +297,12 @@ class LedgerStore {
     const joins = leftJoins(sql);
     return rows
       .map((row) => this.join(table, row, joins))
-      .map((joined) => positional(items.map((item) => this.joinedCell(item, table, joined))));
+      .map((joined) =>
+        positional(
+          // A page joined to its keys carries the total of the feed in each of its rows.
+          items.map((item) => (item === '"paged"."total"' ? rows.length : this.joinedCell(item, table, joined))),
+        ),
+      );
   }
 }
 

@@ -163,7 +163,7 @@ export const queriedCatalogRows: CatalogRows = {
  */
 const differentlySpelledUuid = /^(?=.*[A-F])[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$/u;
 
-const keyText = (values: readonly Value[]): string => values.join('|');
+const keyText = <Item>(values: readonly Item[]): string => values.join('|');
 
 /** The key columns a set of loaded rows is complete for, and the key values it was loaded for. */
 export interface CatalogRowCoverage<Name extends CatalogRowTable> {
@@ -172,12 +172,20 @@ export interface CatalogRowCoverage<Name extends CatalogRowTable> {
   readonly keys: readonly (readonly Value[])[];
 }
 
+interface LoadedRow<Name extends CatalogRowTable> {
+  /** The row's columns by name, for matching. */
+  readonly fields: ReadonlyMap<string, unknown>;
+  /** Its place in the load, whose order an answer keeps. */
+  readonly position: number;
+  readonly row: CatalogRow<Name>;
+}
+
 interface LoadedTable<Name extends CatalogRowTable> {
-  readonly coverages: readonly { readonly columns: readonly string[]; readonly keys: ReadonlySet<string> }[];
-  readonly rows: readonly {
-    /** The row's columns by name, for matching. */
-    readonly fields: ReadonlyMap<string, unknown>;
-    readonly row: CatalogRow<Name>;
+  readonly coverages: readonly {
+    readonly columns: readonly string[];
+    readonly keys: ReadonlySet<string>;
+    /** The rows under each key, so that a question looks only at the rows of the keys it names. */
+    readonly rowsByKey: ReadonlyMap<string, readonly LoadedRow<Name>[]>;
   }[];
 }
 
@@ -196,20 +204,37 @@ const keyCombinations = (columns: readonly string[], equalities: Equalities): re
   return combinations;
 };
 
-const completeFor = (coverages: LoadedTable<CatalogRowTable>['coverages'], equalities: Equalities): boolean =>
-  ![...equalities.values()].some((value) =>
-    valuesOf(value).some((item) => differentlySpelledUuid.test(String(item))),
-  ) &&
-  coverages.some(({ columns, keys }) => {
+/** The rows under the keys a question names, in the order of the load, or `null` when no coverage holds them all. */
+const rowsUnderKeys = <Name extends CatalogRowTable>(
+  coverages: LoadedTable<Name>['coverages'],
+  equalities: Equalities,
+): readonly LoadedRow<Name>[] | null => {
+  if (
+    [...equalities.values()].some((value) => valuesOf(value).some((item) => differentlySpelledUuid.test(String(item))))
+  ) {
+    return null;
+  }
+  for (const { columns, keys, rowsByKey } of coverages) {
     const combinations = keyCombinations(columns, equalities);
-    return combinations !== null && combinations.every((combination) => keys.has(keyText(combination)));
-  });
+    if (combinations !== null) {
+      const named = [...new Set(combinations.map(keyText))];
+      if (named.every((key) => keys.has(key))) {
+        const found = named.flatMap((key) => rowsByKey.get(key) ?? []);
+        return named.length > 1 ? found.toSorted((left, right) => left.position - right.position) : found;
+      }
+    }
+  }
+  return null;
+};
 
 const equalTo = (fields: ReadonlyMap<string, unknown>, equalities: Equalities): boolean =>
   [...equalities].every(([key, value]) => {
     const field = fields.get(key);
     return valuesOf(value).some((item) => item === field);
   });
+
+const rowsByKeyOf = <Name extends CatalogRowTable>(rows: readonly LoadedRow<Name>[], columns: readonly string[]) =>
+  Map.groupBy(rows, ({ fields }) => keyText(columns.map((column) => fields.get(column))));
 
 /** One table's rows for one Tenant, complete for each stated coverage and in the order the rules expect. */
 export interface CatalogTableLoad<Name extends CatalogRowTable> {
@@ -230,11 +255,15 @@ export const catalogRowLoads = (tenantId: string): CatalogRowLoads => {
   /** The loaded rows equal to the match, or `null` when they cannot answer it. */
   const answer = <Name extends CatalogRowTable>(table: Name, equalities: Equalities): CatalogRow<Name>[] | null => {
     const loaded: LoadedTables[Name] = tables[table];
-    if (loaded === undefined || equalities.get('tenantId') !== tenantId || !completeFor(loaded.coverages, equalities)) {
+    const candidates =
+      loaded === undefined || equalities.get('tenantId') !== tenantId
+        ? null
+        : rowsUnderKeys<Name>(loaded.coverages, equalities);
+    if (candidates === null) {
       return null;
     }
     const found: CatalogRow<Name>[] = [];
-    for (const { fields, row } of loaded.rows) {
+    for (const { fields, row } of candidates) {
       if (equalTo(fields, equalities)) {
         found.push(row);
       }
@@ -251,9 +280,17 @@ export const catalogRowLoads = (tenantId: string): CatalogRowLoads => {
     });
   return {
     add: <Name extends CatalogRowTable>({ coverages, rows, table }: CatalogTableLoad<Name>) => {
+      const entries = rows.map((row, position): LoadedRow<Name> => ({
+        fields: new Map(Object.entries(row)),
+        position,
+        row,
+      }));
       const loaded: LoadedTable<Name> = {
-        coverages: coverages.map(({ columns, keys }) => ({ columns, keys: new Set(keys.map(keyText)) })),
-        rows: rows.map((row) => ({ fields: new Map(Object.entries(row)), row })),
+        coverages: coverages.map(({ columns, keys }) => ({
+          columns,
+          keys: new Set(keys.map(keyText)),
+          rowsByKey: rowsByKeyOf(entries, columns),
+        })),
       };
       Object.assign(tables, { [table]: loaded });
     },

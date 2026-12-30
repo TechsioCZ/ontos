@@ -71,31 +71,34 @@ const withSourceTransaction = <A, E, R>(
 const tableRow = <Row extends object>(columns: readonly (keyof NoInfer<Row> & string)[], row: Row) =>
   Object.fromEntries(columns.map((key) => [key, row[key]]));
 
+const readUnseenPage = (offset: number) => (transaction: ScopedTransactionExecutor) =>
+  Effect.flatMap(catalogSourceProductPageForScope(transaction, scope), (services) =>
+    readCatalogSourceProductPage({ ...source, limit: 1, offset, search: 'unseen' }, services),
+  );
+
 it.layer(NodeCrypto.layer)((suite) => {
   suite.effect('constructs the real source page services and returns an unseen search without product hydration', () =>
     Effect.gen(function* test() {
       const phases: string[] = [];
-      const result = yield* withSourceTransaction(
-        (statement) => {
-          if (statement.includes('count(*)')) {
-            phases.push('count');
-            return Effect.succeed([{ total: 0 }]);
-          }
-          if (statement.includes('catalog_source_correlations')) {
-            phases.push('rows');
-            return Effect.succeed([]);
-          }
-          return Effect.die('Unexpected source page query');
-        },
-        (transaction) =>
-          catalogSourceProductPageForScope(transaction, scope).pipe(
-            Effect.flatMap((services) =>
-              readCatalogSourceProductPage({ ...source, limit: 1, offset: 0, search: 'unseen' }, services),
-            ),
-          ),
-      );
-      expect(result).toEqual({ count: 0, items: [] });
-      expect(phases).toEqual(['count', 'rows']);
+      const answer: Parameters<typeof withSourceTransaction>[0] = (statement) => {
+        if (statement.startsWith('select count(*)')) {
+          phases.push('total');
+          return Effect.succeed([{ total: 3 }]);
+        }
+        if (statement.includes('(count(*) over ())::int')) {
+          phases.push('page');
+          // Only the few continued records rule a record out, never the whole SKU history.
+          expect(statement).toContain('"previous_source_variant_id" is not null');
+          return Effect.succeed([]);
+        }
+        return Effect.die('Unexpected source page query');
+      };
+      const read = (offset: number) => withSourceTransaction(answer, readUnseenPage(offset));
+      expect(yield* read(0)).toEqual({ count: 0, items: [] });
+      expect(phases).toEqual(['page']);
+      // A page past the end has no row to carry the total, which is then read alone.
+      expect(yield* read(5)).toEqual({ count: 3, items: [] });
+      expect(phases).toEqual(['page', 'page', 'total']);
     }),
   );
 });
@@ -335,9 +338,8 @@ const testScenario = Effect.gen(function* test() {
           { ...source, limit: 1, offset: 0 },
           {
             ...pageServices,
-            count: () => Effect.succeed(1),
             currentProducts: () => Effect.succeed(new Map([[productId, result.product]])),
-            rows: () => Effect.succeed([row]),
+            page: () => Effect.succeed({ rows: [row], total: 1 }),
             variantNames: () => Effect.succeed([]),
             variants: () => Effect.succeed([]),
             variantSkus: () => Effect.succeed([]),
@@ -397,7 +399,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))((suite) =
 
 it.layer(NodeCrypto.layer)((suite) => {
   suite.effect(
-    'selects only the requested source parents for count and page, and reads all their variant bindings once',
+    'selects only the requested source parents for the page, and reads all their variant bindings once',
     () =>
       Effect.gen(function* targetedPage() {
         const record = 'variant:variantId:123';
@@ -406,7 +408,7 @@ it.layer(NodeCrypto.layer)((suite) => {
         yield* withSourceTransaction(
           (statement, params) => {
             statements += 1;
-            if (statements <= 2) {
+            if (statements === 1) {
               expect(statement).toContain('in (select');
               expect(params).toEqual(
                 expect.arrayContaining([
@@ -419,9 +421,10 @@ it.layer(NodeCrypto.layer)((suite) => {
                   record,
                 ]),
               );
-              expect(params.filter((value) => value === tenantId)).toHaveLength(2);
-              expect(params.filter((value) => value === source.issuerId)).toHaveLength(2);
-              return Effect.succeed(statements === 1 ? [{ total: 0 }] : []);
+              // The page, the requested keys and the paged rows are each qualified by the whole source scope.
+              expect(params.filter((value) => value === tenantId)).toHaveLength(3);
+              expect(params.filter((value) => value === source.issuerId)).toHaveLength(3);
+              return Effect.succeed([]);
             }
             expect(params).toEqual([
               tenantId,
@@ -442,7 +445,7 @@ it.layer(NodeCrypto.layer)((suite) => {
               yield* services.variants(request, [productId, second]);
             }),
         );
-        expect(statements).toBe(3);
+        expect(statements).toBe(2);
       }),
   );
 });

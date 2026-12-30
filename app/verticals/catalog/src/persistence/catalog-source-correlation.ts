@@ -14,6 +14,7 @@ import {
   isNull,
   notExists,
   or,
+  sql,
 } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
@@ -42,6 +43,7 @@ import { CatalogPersistenceUnavailable } from './errors.ts';
 import type { CatalogSourceProductPageRequest } from '../../shared/apis/catalog-source-product-page.ts';
 import type { CatalogSourceProductsRequest } from '../../shared/apis/catalog-source-products.ts';
 import { loadCurrentProducts, loadProductFacts } from './catalog-persistence.ts';
+import { catalogSelectionEvidenceForScope } from './catalog-selection-evidence-service.ts';
 import { catalogProductCreateFingerprint as fingerprint } from './catalog-source-product-intent.ts';
 import { localizedFactsReadsForScope } from './localized-facts-reads.ts';
 
@@ -411,6 +413,8 @@ const sourceProductsMatching = (
         .from(handover)
         .where(
           and(
+            // Only continued records count: their partial index holds a few rows, the table every SKU assignment.
+            isNotNull(handover.previousSourceVariantId),
             eq(handover.tenantId, catalogSourceCorrelations.tenantId),
             eq(handover.previousSourceProductId, catalogSourceCorrelations.productId),
             eq(handover.previousSourceVariantId, catalogSourceCorrelations.variantId),
@@ -445,8 +449,21 @@ const sourceProductsMatching = (
     input.search === undefined
       ? undefined
       : or(
-          ilike(products.name, containsPattern(input.search)),
-          ilike(products.description, containsPattern(input.search)),
+          inArray(
+            catalogSourceCorrelations.productId,
+            transaction
+              .select({ productId: products.productId })
+              .from(products)
+              .where(
+                and(
+                  eq(products.tenantId, tenantId),
+                  or(
+                    ilike(products.name, containsPattern(input.search)),
+                    ilike(products.description, containsPattern(input.search)),
+                  ),
+                ),
+              ),
+          ),
           inArray(
             catalogSourceCorrelations.productId,
             transaction
@@ -465,10 +482,57 @@ const sourceProductsMatching = (
   );
 const onlyTotal = (rows: readonly { readonly total: number }[]) =>
   rows.length === 1 && rows[0] !== undefined ? Effect.succeed(rows[0].total) : Effect.fail(unavailable());
-const sourceProductOf = and(
-  eq(products.tenantId, catalogSourceCorrelations.tenantId),
-  eq(products.productId, catalogSourceCorrelations.productId),
-);
+
+/** The total of the feed alone, for a page past its end: such a page has no row to carry the total. */
+const sourceProductTotal = (
+  transaction: Parameters<ReadServiceFactory<void>>[0],
+  tenantId: string,
+  input: CatalogSourceProductPageRequest,
+) =>
+  transaction
+    .select({ total: count() })
+    .from(catalogSourceCorrelations)
+    .where(sourceProductsMatching(transaction, tenantId, input))
+    .pipe(Effect.mapError(unavailable), Effect.flatMap(onlyTotal));
+
+/** One page and the total from one pass over the feed. Only the keys are counted and paged, not the whole rows. */
+const sourceProductPage = Effect.fn('CatalogSourceCorrelation.sourceProductPage')(function* sourceProductPage(
+  transaction: Parameters<ReadServiceFactory<void>>[0],
+  tenantId: string,
+  input: CatalogSourceProductPageRequest,
+) {
+  const paged = transaction
+    .select({
+      recordId: catalogSourceCorrelations.recordId,
+      total: sql<number>`(count(*) over ())::int`.as('total'),
+    })
+    .from(catalogSourceCorrelations)
+    .where(sourceProductsMatching(transaction, tenantId, input))
+    .orderBy(asc(catalogSourceCorrelations.recordId))
+    .limit(input.limit)
+    .offset(input.offset)
+    .as('paged');
+  const found = yield* transaction
+    .select({ row: getTableColumns(catalogSourceCorrelations), total: paged.total })
+    .from(catalogSourceCorrelations)
+    .innerJoin(paged, eq(paged.recordId, catalogSourceCorrelations.recordId))
+    .where(
+      and(
+        eq(catalogSourceCorrelations.tenantId, tenantId),
+        eq(catalogSourceCorrelations.issuerId, input.issuerId),
+        eq(catalogSourceCorrelations.routeScope, input.routeScope),
+        eq(catalogSourceCorrelations.recordNamespace, input.recordNamespace),
+        eq(catalogSourceCorrelations.entityKind, 'PRODUCT'),
+      ),
+    )
+    .orderBy(asc(catalogSourceCorrelations.recordId))
+    .pipe(Effect.mapError(unavailable));
+  const [first] = found;
+  if (first !== undefined) {
+    return { rows: found.map(({ row }) => row), total: first.total };
+  }
+  return { rows: [], total: input.offset === 0 ? 0 : yield* sourceProductTotal(transaction, tenantId, input) };
+});
 
 /**
  * A page of the source products of one qualified scope, ordered by source record id, with the total of the
@@ -479,15 +543,15 @@ export const catalogSourceProductPageForScope = (
   scope: Parameters<ReadServiceFactory<void>>[1],
 ) =>
   Effect.succeed({
-    count: (input: CatalogSourceProductPageRequest) =>
-      transaction
-        .select({ total: count() })
-        .from(catalogSourceCorrelations)
-        .innerJoin(products, sourceProductOf)
-        .where(sourceProductsMatching(transaction, scope.tenantId, input))
-        .pipe(Effect.mapError(unavailable), Effect.flatMap(onlyTotal)),
-    /** The page states each Product's readiness, assessed for the whole page together. */
-    currentProducts: (productIds: readonly string[]) => loadCurrentProducts(transaction, scope, productIds),
+    /** The page states each Product's readiness, assessed and its Variants locked for the whole page together. */
+    currentProducts: (productIds: readonly string[]) =>
+      loadCurrentProducts(
+        transaction,
+        scope,
+        productIds,
+        catalogSelectionEvidenceForScope(transaction, scope, undefined, 'TOGETHER'),
+      ),
+    page: (input: CatalogSourceProductPageRequest) => sourceProductPage(transaction, scope.tenantId, input),
     // Only current SET facts of the already-qualified page products (a removed locale has no texts); a locale may hold a
     // name, a description or both.
     productTexts: (productIds: readonly string[]) =>
@@ -510,16 +574,6 @@ export const catalogSourceProductPageForScope = (
             )
             .orderBy(asc(productLocalizedFacts.locale))
             .pipe(Effect.mapError(unavailable)),
-    rows: (input: CatalogSourceProductPageRequest) =>
-      transaction
-        .select(getTableColumns(catalogSourceCorrelations))
-        .from(catalogSourceCorrelations)
-        .innerJoin(products, sourceProductOf)
-        .where(sourceProductsMatching(transaction, scope.tenantId, input))
-        .orderBy(asc(catalogSourceCorrelations.recordId))
-        .limit(input.limit)
-        .offset(input.offset)
-        .pipe(Effect.mapError(unavailable)),
     // Only Current loose-Variant codes of the already-qualified source, never package or historical codes.
     variantSkus: (input: CatalogSourceProductPageRequest, productIds: readonly string[]) =>
       productIds.length === 0

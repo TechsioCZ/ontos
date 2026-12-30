@@ -289,17 +289,18 @@ export const catalogSelectionEvidenceFromCurrentReader = (
  * the pure assessment, and the purpose minimalisation; it reads no foreign owner and treats no
  * cache, event, or timestamp as validity. An unavailable owner read is a typed operational
  * outcome, never a reused earlier VALID. The rows behind all requested selections are loaded together, once for the
- * assessment and once more for its revalidation.
+ * assessment and once more for its revalidation. `TOGETHER` also locks the Variants of all their Products in one
+ * statement of each load, instead of one Product at a time as the rules reach them.
  */
 export const catalogSelectionEvidenceForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
   injectedOwnerEvidence?: CatalogSelectionInjectedOwnerEvidence,
-  variantLockWait?: CatalogVariantLockWait,
+  variantLocks?: CatalogVariantLockWait | 'TOGETHER',
 ) =>
   catalogSelectionEvidenceFromSource(
     (requests) =>
-      loadCatalogSelectionRows(transaction, scope, requests, variantLockWait).pipe(
+      loadCatalogSelectionRows(transaction, scope, requests, variantLocks).pipe(
         Effect.map((rows) => catalogSelectionCurrentBasisForScope(transaction, scope, rows)),
       ),
     injectedOwnerEvidence,

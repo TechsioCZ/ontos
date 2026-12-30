@@ -354,16 +354,16 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))(
       }),
     );
 
-    suite.effect('reads a page of Products together, so only the Variant locks grow with it', () =>
+    suite.effect('reads a page of Products in the same statements whatever their number', () =>
       Effect.gen(function* pages() {
         const page = yield* readPage(20);
         expect(page.value.items).toHaveLength(20);
-        // Before: 6 for the page and 31 for each of its Products, 626 in all.
-        expect(page.statements).toHaveLength(55);
-        // The assessment and its revalidation each lock the Variants of one Product at a time.
-        expect(lockedRowsOf(page.statements).filter((lock) => lock === 'product_variants share')).toHaveLength(40);
+        // The assessment and its revalidation each lock the Variants of the whole page in one statement, after the
+        // Products and Types. Locked one Product at a time, with the total read apart, this page took 55 statements.
+        expect(page.statements).toHaveLength(16);
+        expect(lockedRowsOf(page.statements)).toEqual([...ASSESSMENT, ...ASSESSMENT]);
         const single = yield* readPage(1);
-        expect(page.statements.length - single.statements.length).toBe(2 * 19);
+        expect(single.statements).toHaveLength(page.statements.length);
       }),
     );
 

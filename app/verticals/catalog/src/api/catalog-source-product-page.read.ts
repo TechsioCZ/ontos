@@ -31,7 +31,7 @@ const sourceOf = (row: CatalogSourceCorrelation) => ({
 
 export const readCatalogSourceProductPage = Effect.fn('CatalogSourceProductPage.read')(
   function* readCatalogSourceProductPage(input: CatalogSourceProductPageRequest, services: SourceProductPageServices) {
-    const [total, rows] = yield* Effect.all([services.count(input), services.rows(input)], { concurrency: 1 });
+    const { rows, total } = yield* services.page(input);
     const productIds = rows.map(({ productId }) => productId);
     const [productTexts, names, skus, sources] = yield* Effect.all(
       [

@@ -4,8 +4,8 @@
  * locking, because a rule's `for share` question answered from loaded rows takes no lock of its own. So it locks only
  * what every assessment that gets past the target checks locks first: the Product, its Product Type assignment, Type
  * and Type revision. A lock the rules reach only for some outcomes stays with the rule's own query: the Product's
- * Variants (locked together before facts on a Pricing handoff), and the Category classification, read for all of the Products at the first
- * question about one.
+ * Variants (locked together before the facts on a Pricing handoff and on a page of source Products), and the Category
+ * classification, read for all of the Products at the first question about one.
  */
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { and, asc, eq, inArray, or } from 'drizzle-orm';

@@ -65,10 +65,9 @@ const readPage = (
   }[] = [],
 ) =>
   readCatalogSourceProductPage(request, {
-    count: () => Effect.succeed(1),
     currentProducts: () => Effect.succeed(new Map([[productId, product]])),
+    page: () => Effect.succeed({ rows: [row], total: 1 }),
     productTexts: () => Effect.succeed([...texts]),
-    rows: () => Effect.succeed([row]),
     variantNames: () => Effect.succeed([]),
     variants: () =>
       Effect.succeed([{ ...row, entityKind: 'VARIANT', recordId: 'variant:variantId:source-realization' }]),
