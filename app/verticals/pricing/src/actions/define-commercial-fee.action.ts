@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.pricing
 // @ontos-action-slug define-commercial-fee
 import type { ActionHandlerContext, ActionServiceFactory, ActionServicePreparationContext } from '@app/core-runtime';
-import { OperationContextUnavailable, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { OperationContextUnavailable, defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import {
   PricingCommercialFeeFamilySchema,
   PricingCommercialFeeRefSchema,
@@ -204,7 +204,7 @@ export const handleDefineCommercialFee = Effect.fn('DefineCommercialFeeAction.ha
         legalEntityId: context.scope.legalEntityId,
         requestCorrelationId: context.scope.correlationId,
         tenantId: context.scope.tenantId,
-        trustedOperationAt: yield* DateTime.nowAsDate,
+        trustedOperationAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
       },
       context.services,
     );

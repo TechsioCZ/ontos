@@ -16,6 +16,7 @@ import {
   currencySupportPersistence,
   decodeSetCurrencySupportOutcome,
 } from '../../src/persistence/currency-support-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const otherTenantId = '22222222-2222-4222-8222-222222222222';
@@ -134,7 +135,7 @@ describe('Set supported currencies Action', () => {
           trustedOperationAt,
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('accepts governed currency sets and rejects invalid sets before persistence', () =>
@@ -170,7 +171,7 @@ describe('Set supported currencies Action', () => {
         );
         expect(failure).toBeInstanceOf(SupportedCurrenciesAdministrationRejected);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('checks expected state before recognizing a no-op', () =>
@@ -199,7 +200,7 @@ describe('Set supported currencies Action', () => {
         Effect.succeed({ outcome: 'UNCHANGED' as const, result: { ...result, changed: false } }),
       );
       expect(unchanged.changed).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('returns a blocking future-schedule acknowledgement challenge and preserves typed stale conflicts', () =>
@@ -236,7 +237,7 @@ describe('Set supported currencies Action', () => {
       );
       expect(stale).toBeInstanceOf(SupportedCurrenciesRevisionConflict);
       expect(stale).toMatchObject({ reason: 'SCHEDULE_ACKNOWLEDGEMENT_STALE' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('commits the blocking schedule challenge with Action evidence before rejecting the request', () =>
@@ -281,7 +282,7 @@ describe('Set supported currencies Action', () => {
       expect(challenge).toBeDefined();
       expect(auditCount).toBe(1);
       expect(accessCount).toBe(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects cross-Principal acknowledgements and cross-Tenant expected state before persistence', () =>
@@ -327,7 +328,7 @@ describe('Set supported currencies Action', () => {
         applySupportedCurrencies(crossTenant, trusted, () => Effect.die('must not persist cross-Tenant state')),
       );
       expect(tenantFailure).toMatchObject({ code: 'supported_currencies_scope_mismatch' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails closed when persistence returns untrusted scope or substituted currencies', () =>
@@ -343,7 +344,7 @@ describe('Set supported currencies Action', () => {
         );
         expect(failure).toBeInstanceOf(CurrencySupportPersistenceUnavailable);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('carries the driver failure as the cause and keeps it out of the contract error', () =>
@@ -391,6 +392,6 @@ describe('Set supported currencies Action', () => {
         : contractFailure;
       expect(encoded).not.toHaveProperty('cause');
       expect(encoded).toHaveProperty('reason', 'Pricing currency support could not be verified');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

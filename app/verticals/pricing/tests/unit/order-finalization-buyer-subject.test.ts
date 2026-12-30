@@ -16,6 +16,7 @@ import {
 import { makeFinalCartCandidateWire } from '@app/commerce-cart-finalization-contracts/testing/final-cart-candidate';
 import { makeIssue788Binding, makeIssue788CommercialTotal } from './support/issue-788-confirmation.fixture.ts';
 import { makeOwnerTransport, ownerBearer, ownerTransportConfiguration } from './support/owner-transport.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const buyer = '11111111-1111-4111-8111-111111111111';
 const otherBuyer = '22222222-2222-4222-8222-222222222222';
@@ -114,7 +115,7 @@ it.layer(gateways)('Order finalization owner gateways act for the buyer through 
           subject: { _tag: 'Assertion', sourceAssertion: 'verified-order-source-assertion' },
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses a final candidate that names another buyer', () =>
@@ -125,7 +126,7 @@ it.layer(gateways)('Order finalization owner gateways act for the buyer through 
       // The owner answer decoded; the gateway refused it because it names another buyer.
       expect(failure).toHaveProperty('cause', 'Cart returned a different immutable final candidate for this buyer');
       expect(transport.requestsTo('/reads/final-cart-candidate')).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses a session caller without the Order module actor before any owner read', () =>
@@ -135,7 +136,7 @@ it.layer(gateways)('Order finalization owner gateways act for the buyer through 
       expect(failure).toBeInstanceOf(PricingFinalizationAuthorityUnavailable);
       expect(failure).toHaveProperty('cause', 'The caller is not the Order module acting for its buyer');
       expect(transport.requests).toHaveLength(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses a Customer Context actor even for its own buyer', () =>
@@ -145,7 +146,7 @@ it.layer(gateways)('Order finalization owner gateways act for the buyer through 
       expect(failure).toBeInstanceOf(PricingFinalizationAuthorityUnavailable);
       expect(failure).toHaveProperty('cause', 'The caller is not the Order module acting for its buyer');
       expect(transport.requests).toHaveLength(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses a retained commitment binding whose prepared Order names another buyer', () =>
@@ -182,6 +183,6 @@ it.layer(gateways)('Order finalization owner gateways act for the buyer through 
       expect(transport.requestsTo('/reads/prepared-order-pricing-binding')).toHaveLength(1);
       expect(transport.requestsTo('/reads/final-cart-candidate')).toHaveLength(0);
       expect(transport.delegations.map(({ audience }) => audience)).toEqual(['commerce-order']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

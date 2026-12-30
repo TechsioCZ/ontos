@@ -1,4 +1,5 @@
 import type { PreparedOrderPricingBindingResponse } from '@app/commerce-order-contracts/prepared-order-pricing-binding';
+import { trustedNow } from '@app/core-runtime';
 import type { OperationContextUnavailable, OperationalScope } from '@app/core-runtime';
 import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import type { CurrentPricingDecisionRequest } from '@app/pricing-contracts/current-pricing-decision';
@@ -211,7 +212,11 @@ export const issueProductionCurrent = Effect.fn('PricingCommitmentConfirmation.i
   if (Option.isNone(resolver)) {
     return sourceUnverifiable('Fresh Current Pricing authority is unavailable for this scope');
   }
-  const now = yield* DateTime.now;
+  const started = yield* Effect.option(trustedNow);
+  if (Option.isNone(started)) {
+    return sourceUnverifiable('The database clock is unavailable for this evaluation');
+  }
+  const now = started.value;
   const resolved = yield* resolver
     .value({
       candidateRef: binding.purchase.candidateRef,
@@ -287,7 +292,19 @@ export const issueProductionCurrent = Effect.fn('PricingCommitmentConfirmation.i
           ? Effect.succeed(source.value)
           : Effect.fail(unavailable('The Current source belongs to another evaluation attempt')),
     },
-    trustedTime: { readIssuedAt: DateTime.now.pipe(Effect.map(DateTime.formatIso)) },
+    trustedTime: {
+      readIssuedAt: trustedNow.pipe(
+        Effect.mapBoth({
+          onFailure: (cause) =>
+            new PricingCurrentBackedConfirmationUnavailable({
+              cause,
+              reason: 'The database clock is unavailable',
+              retryable: true,
+            }),
+          onSuccess: DateTime.formatIso,
+        }),
+      ),
+    },
     validityPolicy: { selectDurationMilliseconds: () => Effect.succeed(CURRENT_CONFIRMATION_VALIDITY_MILLISECONDS) },
   });
 });

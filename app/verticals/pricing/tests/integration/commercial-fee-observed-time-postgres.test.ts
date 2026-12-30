@@ -61,6 +61,7 @@ import { currencySupportPersistenceForScope } from '../../src/persistence/curren
 import { pricePersistenceForScope } from '../../src/services/price-persistence.service.ts';
 import { preparePriceSourceEvidence } from '../../src/services/price-source-provenance.service.ts';
 import { makeIssue779Scenario } from '../unit/support/issue-779-line-value.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const FixtureValueSchema = Schema.Union([
@@ -624,7 +625,7 @@ it.live(
             .pipe(Effect.provideContext(fixtureContext));
         }
       }),
-    ).pipe(withNativeCrypto),
+    ).pipe(withNativeCrypto, withStandInDatabaseClock),
 );
 
 it.live('keeps missing authority and crossed start/end boundaries unverifiable (#1242)', () =>
@@ -653,7 +654,7 @@ it.live('keeps missing authority and crossed start/end boundaries unverifiable (
         }),
       );
     }
-  }).pipe(withNativeCrypto),
+  }).pipe(withNativeCrypto, withStandInDatabaseClock),
 );
 
 it.live('rejects forged authority and native material insertion/revision/retirement at final validation (#1242)', () =>
@@ -780,7 +781,7 @@ it.live('rejects forged authority and native material insertion/revision/retirem
       ).toMatchObject({ outcome: 'COMMERCIAL_FEE_SET_GENERATION_CHANGED' });
       return yield* Effect.void;
     }),
-  ).pipe(withNativeCrypto),
+  ).pipe(withNativeCrypto, withStandInDatabaseClock),
 );
 
 it.live('rejects invalid native observation/through intervals without committing a pseudo-success (#1242)', () =>
@@ -844,7 +845,7 @@ it.live('rejects invalid native observation/through intervals without committing
             ),
       ).toBe('22023');
     }
-  }).pipe(withNativeCrypto),
+  }).pipe(withNativeCrypto, withStandInDatabaseClock),
 );
 
 interface NativeFeeReadServices {
@@ -1065,5 +1066,5 @@ it.live('settles real Core Fee evidence and rolls back a SQL-aborted pseudo-succ
       ).toMatchObject({ code: 'read_permission_denied' });
       return yield* Effect.void;
     }),
-  ).pipe(withNativeCrypto),
+  ).pipe(withNativeCrypto, withStandInDatabaseClock),
 );

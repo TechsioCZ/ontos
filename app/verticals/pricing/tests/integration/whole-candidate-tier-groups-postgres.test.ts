@@ -186,6 +186,7 @@ import { preparePriceSourceEvidence } from '../../src/services/price-source-prov
 import { selectQuantityTier } from '../../src/services/quantity-tier-selection.service.ts';
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime/modules/active-application-composition';
 import { repeatableReadClaims } from '../support/repeatable-read-claims.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 // The fixture Shell admits only a relayed requester assertion, never an Originator subject.
 const isAssertionSubject = (subject: (typeof GatewayDelegatedContextRequestSchema.Type)['subject']): boolean =>
@@ -2848,7 +2849,7 @@ it.live(
     Effect.scoped(
       Effect.gen(function* nativeWholeCandidateBoundary() {
         const nativeClock = yield* Clock.Clock;
-        const context = yield* Layer.build(services);
+        const context = yield* services.pipe(Layer.merge(standInDatabaseClock), Layer.build);
         return yield* nativeWholeCandidateComponents(nativeClock).pipe(Effect.provideContext(context));
       }),
     ),

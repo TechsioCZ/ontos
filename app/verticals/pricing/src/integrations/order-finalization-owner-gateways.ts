@@ -1,5 +1,5 @@
 import type { CoreSearchResourceRefSchema, OperationalScope } from '@app/core-runtime';
-import { readVerifiedGatewayActor } from '@app/core-runtime';
+import { readVerifiedGatewayActor, trustedNow } from '@app/core-runtime';
 import {
   FinalCartCandidateRefSchema,
   FinalCartCandidateRequestSchema,
@@ -158,7 +158,7 @@ export const pricingFinalizationOwnerGateways = Effect.fn('PricingFinalization.o
       scope.correlationId,
       { baseUrl: owner.baseUrl, compositionRevision },
     ).pipe(Effect.mapError(unavailable));
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.mapError(unavailable));
     if (
       !sameBinding(prepared.binding, binding) ||
       prepared.tenantId !== scope.tenantId ||

@@ -9,7 +9,7 @@ import type {
   ActionServiceFactory,
   OperationContextUnavailable,
 } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import type {
   PricingCommitmentConfirmationBinding,
   PricingCommitmentConfirmationIssuanceOutcome,
@@ -711,7 +711,7 @@ export const handleManageCommitmentConfirmation = Effect.fn('ManageCommitmentCon
     payload: ManageCommitmentConfirmationPayload,
     context: ActionHandlerContext<typeof domainEvents, ManageCommitmentConfirmationActionServices>,
   ) {
-    const trustedOperationAt = DateTime.formatIso(yield* DateTime.now);
+    const trustedOperationAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
     const trusted = {
       actionInvocationId: context.actionInvocationId,
       legalEntityId: context.scope.legalEntityId,

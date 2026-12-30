@@ -1,4 +1,5 @@
 import { QuantityTierDefinitionSchema } from '@app/pricing-contracts/domain/quantity-tier';
+import { trustedNow } from '@app/core-runtime';
 import { PRICING_CZK_PUBLICATION_PROFILE_VERSION } from '@app/pricing-contracts/domain/exact-decimal';
 import type { CurrentPricingDecisionRequest } from '@app/pricing-contracts/current-pricing-decision';
 import type {
@@ -654,7 +655,7 @@ const unavailableAttempt = Effect.fn('CurrentPricingDecisionWholeEvaluation.unav
     ordinal: 1 | 2,
     ownerRefs: CurrentPricingDecisionRequiredOwnerRefs,
   ): Effect.fn.Return<PricingEvaluationAttempt> {
-    const recordedAt = DateTime.formatIso(yield* DateTime.now);
+    const recordedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
     const candidateRef = [
       'pricing-current',
       request.decision.tenantId,

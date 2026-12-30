@@ -57,6 +57,7 @@ import {
   firstRawLine,
   makeIssue779Scenario,
 } from '../unit/support/issue-779-line-value.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FixtureValueSchema = Schema.Union([
   Schema.ObjectKeyword,
@@ -470,7 +471,7 @@ it.live('proves native Price→production floor query→empty authority at posit
           .pipe(Effect.provideContext(fixtureContext));
       }
     }),
-  ).pipe(withNativeCrypto),
+  ).pipe(withNativeCrypto, withStandInDatabaseClock),
 );
 
 it.live(
@@ -540,7 +541,7 @@ it.live(
           )
           .pipe(Effect.provideContext(fixtureContext));
       }),
-    ).pipe(withNativeCrypto),
+    ).pipe(withNativeCrypto, withStandInDatabaseClock),
 );
 
 const NativeFloorConfirmationWitnessSchema = Schema.Struct({
@@ -767,7 +768,7 @@ it.live(
           )
           .pipe(Effect.provideContext(fixtureContext));
       }),
-    ).pipe(withNativeCrypto),
+    ).pipe(withNativeCrypto, withStandInDatabaseClock),
 );
 
 it.live(
@@ -897,7 +898,7 @@ it.live(
           )
           .pipe(Effect.provideContext(missingContext));
       }),
-    ).pipe(withNativeCrypto),
+    ).pipe(withNativeCrypto, withStandInDatabaseClock),
 );
 
 const floorReadEntrypoint = defineTenantModuleEntrypoint({
@@ -1078,7 +1079,7 @@ it.live(
         expect(deniedResult).toMatchObject({ code: 'read_permission_denied' });
         return yield* Effect.void;
       }),
-    ).pipe(withNativeCrypto),
+    ).pipe(withNativeCrypto, withStandInDatabaseClock),
 );
 
 it.live('keeps the economic envelope and expired persisted approval fail-closed on native owner inputs (#1277)', () =>
@@ -1137,5 +1138,5 @@ it.live('keeps the economic envelope and expired persisted approval fail-closed 
       );
       expect(failureCode(failed)).toBe('P0002');
     }),
-  ).pipe(withNativeCrypto),
+  ).pipe(withNativeCrypto, withStandInDatabaseClock),
 );

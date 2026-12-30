@@ -4,6 +4,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { Hex } from 'effect/encoding';
 import { executePricingCurrentMarketEvidenceWithAuthorization } from '@app/commerce-market-catalog/api/pricing-current-market-evidence-client';
+import { trustedNow } from '@app/core-runtime';
 import {
   PricingCurrentMarketEvidenceRequestSchema,
   PricingCurrentMarketEvidenceResponseSchema,
@@ -164,6 +165,10 @@ const pricingOwnerUnavailable = (reason: string, cause?: unknown) => {
   });
   return cause === undefined ? failure : Object.defineProperty(failure, 'cause', { configurable: true, value: cause });
 };
+/** The database clock, its outage told as the owner's own. */
+const nowOr = (failure: (reason: string, cause: unknown) => PricingOwnerMaterialEvidenceFenceGatewayUnavailable) =>
+  trustedNow.pipe(Effect.mapError((cause) => failure('The database clock is unavailable', cause)));
+const pricingNow = nowOr(pricingOwnerUnavailable);
 const sameMultiset = <A>(left: readonly A[], right: readonly A[], key: (value: A) => string) => {
   const leftKeys = left.map(key).toSorted();
   const rightKeys = right.map(key).toSorted();
@@ -1258,7 +1263,7 @@ export const makePricingCurrentDecisionPricingOwnerFinalFenceGateway = <
         }),
         { concurrency: 1 },
       );
-      const completedAt = DateTime.formatIso(yield* DateTime.now);
+      const completedAt = DateTime.formatIso(yield* pricingNow);
       return { completedAt, observations };
     }),
   };
@@ -1386,6 +1391,10 @@ const ownerCorrelationOf = (candidateRef: string): string =>
 const catalogGatewayUnavailable = (reason: string, cause?: unknown) =>
   ownerGatewayUnavailable('commerce.catalog', reason, cause);
 
+const marketNow = nowOr(marketGatewayUnavailable);
+const customerContextNow = nowOr(customerContextGatewayUnavailable);
+const catalogNow = nowOr(catalogGatewayUnavailable);
+
 const indexSetBackedSourcesByProof = (sources: readonly PricingMaterialEvidenceFenceSource[]) => {
   const sourcesByProof = new Map<string, PricingSetBackedFenceSource>();
   for (const source of sources) {
@@ -1474,7 +1483,7 @@ export const makePricingCurrentDecisionMarketOwnerFinalFenceGateway = (dependenc
     readonly source: PricingSetBackedFenceSource;
     readonly verifyThrough?: string;
   }) {
-    const requestedAt = yield* DateTime.now;
+    const requestedAt = yield* marketNow;
     const material = source.verificationMaterial;
     if (material.kind !== 'MARKET_CONTEXT_AUTHORITY') {
       return yield* marketGatewayUnavailable('Market source does not retain owner-native replay authority');
@@ -1672,7 +1681,7 @@ export const makePricingCurrentDecisionMarketOwnerFinalFenceGateway = (dependenc
           }),
         { concurrency: 5 },
       );
-      const completedAt = DateTime.formatIso(yield* DateTime.now);
+      const completedAt = DateTime.formatIso(yield* marketNow);
       return { completedAt, observations };
     }),
   };
@@ -1865,7 +1874,7 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
     if (isPurchasePurposeDecisionContext(retainedRequest.purchasingContext.contextRef)) {
       // A purchase-purpose context is replayed through Customer Context's purchase-purpose verification, by the
       // very request that issued it (#898); the display verification cannot state it.
-      const now = yield* DateTime.now;
+      const now = yield* customerContextNow;
       const replayed = yield* purchasePurposeReplayed(now.pipe(DateTime.formatIso));
       const retainedPurpose = yield* Schema.decodeUnknownEffect(PricingPurchaseContextVerificationEvidenceSchema)(
         material.evidence,
@@ -1902,7 +1911,7 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
           ),
         ),
       Effect.fnUntraced(function* askAboutNow({ baseUrl, credential }) {
-        const now = DateTime.formatIso(yield* DateTime.now);
+        const now = DateTime.formatIso(yield* customerContextNow);
         const replayed = yield* (dependencies.executePurchaseContext ?? executeAuthorizedPurchaseContext)(
           { ...retainedRequest, operationTime: now },
           credential,
@@ -2081,7 +2090,7 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
         },
         { concurrency: 2 },
       );
-      return { confirmations, verifiedThrough: DateTime.formatIso(yield* DateTime.now) };
+      return { confirmations, verifiedThrough: DateTime.formatIso(yield* customerContextNow) };
     }),
     verifyOpaqueProofsAgainstCurrentState: Effect.fn(
       'makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway.verifyOpaqueProofsAgainstCurrentState',
@@ -2134,7 +2143,7 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
         },
         { concurrency: 2 },
       );
-      return { completedAt: DateTime.formatIso(yield* DateTime.now), observations };
+      return { completedAt: DateTime.formatIso(yield* customerContextNow), observations };
     }),
   };
 };
@@ -2449,7 +2458,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
           }),
         { concurrency: 5 },
       );
-      return { confirmations, verifiedThrough: DateTime.formatIso(yield* DateTime.now) };
+      return { confirmations, verifiedThrough: DateTime.formatIso(yield* catalogNow) };
     }),
     verifyOpaqueProofsAgainstCurrentState: Effect.fn(
       'makePricingCurrentDecisionCatalogOwnerFinalFenceGateway.verifyOpaqueProofsAgainstCurrentState',
@@ -2483,7 +2492,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
           }),
         { concurrency: 5 },
       );
-      return { completedAt: DateTime.formatIso(yield* DateTime.now), observations };
+      return { completedAt: DateTime.formatIso(yield* catalogNow), observations };
     }),
   };
 };

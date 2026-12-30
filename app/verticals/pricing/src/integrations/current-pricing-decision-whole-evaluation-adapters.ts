@@ -8,6 +8,7 @@ import {
   ActiveApplicationCompositionService,
   loadActiveApplicationComposition,
   OperationContextUnavailable,
+  trustedNow,
 } from '@app/core-runtime';
 import type { CurrentSupportedCurrenciesSuccess } from '@app/pricing-contracts/current-supported-currencies';
 import { CurrentSupportedCurrenciesSuccessSchema } from '@app/pricing-contracts/current-supported-currencies';
@@ -170,6 +171,10 @@ const failure = (
 };
 const unavailable = (ownerRef: string, reason: string) => (cause: unknown) =>
   failure('UNAVAILABLE', ownerRef, reason, cause);
+
+const readNow = trustedNow.pipe(
+  Effect.mapError(unavailable('pricing-current-decision:database-clock', 'The database clock is unavailable')),
+);
 
 const identityBasis = (
   request: CurrentPricingDecisionRequest,
@@ -445,9 +450,7 @@ export const makeCurrentPricingDecisionAttemptSource = (
   loadFresh: Effect.fn('CurrentPricingDecisionAttemptSource.loadFresh')(
     function* loadFresh(request, trusted, ordinal, onFound) {
       const startedAt =
-        ordinal === 1 && trusted.requestedAt !== undefined
-          ? trusted.requestedAt
-          : DateTime.formatIso(yield* DateTime.now);
+        ordinal === 1 && trusted.requestedAt !== undefined ? trusted.requestedAt : DateTime.formatIso(yield* readNow);
       if (
         request.decision.tenantId !== trusted.tenantId ||
         request.decision.commercialScope.sellingLegalEntityId !== trusted.sellingLegalEntityId
@@ -577,7 +580,7 @@ export const makeCurrentPricingDecisionAttemptSource = (
       const candidateRef = trusted.candidateRef ?? currentPricingDecisionCandidateRef(request);
       const runId = `${candidateRef}:run:${request.decision.operationTime}`;
       const attemptId = `${runId}:attempt:${ordinal}`;
-      const completedAt = DateTime.formatIso(yield* DateTime.now);
+      const completedAt = DateTime.formatIso(yield* readNow);
       const attempt = yield* Schema.decodeEffect(PricingEvaluationAttemptSchema, { onExcessProperty: 'error' })({
         attemptId,
         attemptOrdinal: ordinal,

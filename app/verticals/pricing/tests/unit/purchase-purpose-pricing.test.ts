@@ -57,6 +57,7 @@ import {
   unitPriceFixtureEffectiveAt,
   unitPriceFixtureTenantId,
 } from './support/unit-price-calculation.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const candidateDigest = 'a'.repeat(64);
 const guestSessionRef = 'ccc:guest-session:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -516,7 +517,7 @@ describe('Guest Cart Voucher evidence from the verified Promotion composition', 
             onExcessProperty: 'error',
           })(current),
         ).toStrictEqual(current);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
   it.effect('binds the unrounded owner benefit even when publication and every NET contribution stay identical', () =>
     Effect.gen(function* preciseReplay() {
@@ -549,7 +550,7 @@ describe('Guest Cart Voucher evidence from the verified Promotion composition', 
         currentTermsRef: again.evidenceRef,
         status: 'STALE',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses missing, contradictory, misbound and non-conserving owner evidence on both reads', () =>
@@ -606,7 +607,7 @@ describe('Guest Cart Voucher evidence from the verified Promotion composition', 
       expect(
         accepts(pricedWith([{ ...cartOutcome, discount: { ...cartOutcome.discount, currencyCode: 'EUR' } }])),
       ).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('isolates the NET Cart allocation from a Product Voucher and a Pricing discount on the same purchase', () =>
@@ -644,7 +645,7 @@ describe('Guest Cart Voucher evidence from the verified Promotion composition', 
         status: 'CURRENT',
         terms: issued.terms,
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -665,7 +666,7 @@ describe('Purchase-purpose Pricing (#898)', () => {
       expect(answer).not.toHaveProperty('termsChange');
       expect(calls).toStrictEqual({ evaluate: 1, verify: 1 });
       expect(Schema.is(PurchasePurposePricingResponseSchema)(answer)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('states the same terms reference for the same published amounts, and another for other amounts', () =>
@@ -678,7 +679,7 @@ describe('Purchase-purpose Pricing (#898)', () => {
       const changed = yield* issue('20.01');
       expect(again.evidenceRef).toBe(first.evidenceRef);
       expect(changed.evidenceRef).not.toBe(first.evidenceRef);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('never prices when the owner refuses, cannot answer or answers for another candidate', () =>
@@ -708,7 +709,7 @@ describe('Purchase-purpose Pricing (#898)', () => {
         expect(yield* issuePurchasePurposePricing(input, ports)).toMatchObject(expected);
         expect(calls.evaluate).toBe(0);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses a verified context held by another actor than the one receiving the request', () =>
@@ -720,7 +721,7 @@ describe('Purchase-purpose Pricing (#898)', () => {
         status: 'REJECTED',
       });
       expect(calls.evaluate).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses a request outside the trusted Tenant, Legal Entity or Storefront before asking any owner', () =>
@@ -740,7 +741,7 @@ describe('Purchase-purpose Pricing (#898)', () => {
         });
         expect(calls).toStrictEqual({ evaluate: 0, verify: 0 });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses an operation time outside the verified validity', () =>
@@ -752,7 +753,7 @@ describe('Purchase-purpose Pricing (#898)', () => {
         status: 'REJECTED',
       });
       expect(calls.evaluate).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('states a known non-price class, never a zero', () =>
@@ -785,7 +786,7 @@ describe('Purchase-purpose Pricing (#898)', () => {
         status: 'NOT_PRICED',
         voucherRejection: { reasonCode: 'INACTIVE_PROMOTION' },
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('states a missing monetary basis as its own class, not as an indeterminate price or an outage', () =>
@@ -809,7 +810,7 @@ describe('Purchase-purpose Pricing (#898)', () => {
         status: 'NOT_PRICED',
       });
       expect(missing).not.toHaveProperty('voucherRejection');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('asks for reconfirmation in both directions and not when the terms are the same', () =>
@@ -837,7 +838,7 @@ describe('Purchase-purpose Pricing (#898)', () => {
         { direction: 'INCREASED', kind: 'PRICING_RECONFIRMATION_REQUIRED', reconfirmationRequired: true },
         { direction: 'DECREASED', kind: 'PRICING_RECONFIRMATION_REQUIRED', reconfirmationRequired: true },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('replays the context with its owner when the final fence asks, with the candidate it was issued for', () =>
@@ -864,7 +865,7 @@ describe('Purchase-purpose Pricing (#898)', () => {
           subjectAuthority: { guestSessionAuthorityRef: guestSessionRef, kind: 'GUEST' },
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('states no replay evidence when the owner no longer verifies the context', () =>
@@ -895,7 +896,7 @@ describe('Purchase-purpose Pricing (#898)', () => {
         },
       });
       expect(replayed).toStrictEqual([true]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('carries a Guest Voucher choice to Promotion for the Storefront workload only', () =>
@@ -911,7 +912,7 @@ describe('Purchase-purpose Pricing (#898)', () => {
         },
       });
       expect(observed).toStrictEqual([true]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('states a valid Voucher that lost on priority apart from an invalid, a zero and an applied one', () =>
@@ -947,7 +948,7 @@ describe('Purchase-purpose Pricing (#898)', () => {
           voucherOutcomes: [{ outcome: reason, slot: 'CART', voucherId: voucherA }],
         });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reads what Promotion stated about each held choice and states nothing it did not', () =>
@@ -985,7 +986,7 @@ describe('Purchase-purpose Pricing (#898)', () => {
         ],
       });
       expect(promotionStatementOf({ kind: 'NOT_ASKED' })).toStrictEqual({ kind: 'PROMOTION_NOT_ASKED' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -1036,7 +1037,7 @@ describe('Purchase-purpose Pricing binds what the owner verified (#898)', () => 
         expect(session.answer).toMatchObject({ reason: 'ACTOR_MISMATCH', status: 'REJECTED' });
         expect(session.calls).toStrictEqual({ evaluate: 0, verify: 0 });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect("carries TAX's GROSS basis to the evaluation only for the candidate it names (PO decision H4)", () =>
@@ -1052,7 +1053,7 @@ describe('Purchase-purpose Pricing binds what the owner verified (#898)', () => 
       expect(foreign.calls).toStrictEqual({ evaluate: 0, verify: 0 });
       // A candidate that holds none carries none.
       expect((yield* issueWithGrossBasis(input, evaluation, null)).grossBasis).toBeNull();
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('compares the verified subject with the request in verification too, whoever asks', () =>
@@ -1073,7 +1074,7 @@ describe('Purchase-purpose Pricing binds what the owner verified (#898)', () => 
         status: 'REJECTED',
       });
       expect(calls.evaluate).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -1092,7 +1093,7 @@ describe('Purchase-purpose Pricing binds what the owner verified (#898)', () => 
             verifiedFor(input, { profile: { subjectResourceId: '56565656-5656-4656-8656-565656565656' } }),
           ),
         ).not.toBe(profile);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -1128,7 +1129,7 @@ describe('Purchase-purpose Pricing binds what the owner verified (#898)', () => 
         expect(profileSession.answer).toMatchObject({ reason: 'ACTOR_MISMATCH', status: 'REJECTED' });
         // The Storefront workload carries an admitted signed-in holder's choice (admission is asked before this point).
         expect((yield* observe({ profile: {} }, true)).observed).toStrictEqual([true]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('states no price when a held Voucher choice is neither applied nor explained by the owner', () =>
@@ -1166,7 +1167,7 @@ describe('Purchase-purpose Pricing binds what the owner verified (#898)', () => 
           makePorts(input, { evaluation: yield* asked(voucherB), verify }).ports,
         ),
       ).toMatchObject({ reason: 'PROMOTION_UNVERIFIABLE', status: 'UNAVAILABLE' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -1192,7 +1193,7 @@ describe('Purchase-purpose Pricing prices a signed-in customer only for the cust
         expect(asked).toStrictEqual([
           { candidateDigest: input.candidateDigest, contextRef, principalId: customerPrincipalId },
         ]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses a customer without an admission before anything is priced', () =>
@@ -1210,7 +1211,7 @@ describe('Purchase-purpose Pricing prices a signed-in customer only for the cust
         status: 'REJECTED',
       });
       expect(made.calls.evaluate).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses the context of another customer than the one who was admitted', () =>
@@ -1229,7 +1230,7 @@ describe('Purchase-purpose Pricing prices a signed-in customer only for the cust
         status: 'REJECTED',
       });
       expect(made.calls.evaluate).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('states an unavailable owner, not a mismatch, when the admission cannot be read', () =>
@@ -1248,7 +1249,7 @@ describe('Purchase-purpose Pricing prices a signed-in customer only for the cust
         status: 'UNAVAILABLE',
       });
       expect(made.calls.evaluate).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -1273,7 +1274,7 @@ describe('Purchase-purpose Pricing prices a signed-in customer only for the cust
         expect(answer.status).toBe('PRICED');
         expect(observed).toStrictEqual([true]);
         expect(made.admissionCalls.asked).toBe(1);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('asks nobody about a held choice of a holder whose own first hop did not admit the candidate', () =>
@@ -1289,7 +1290,7 @@ describe('Purchase-purpose Pricing prices a signed-in customer only for the cust
         status: 'REJECTED',
       });
       expect(made.calls.evaluate).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('carries no choice of a signed-in holder when the receiving actor is not the Storefront workload', () =>
@@ -1304,7 +1305,7 @@ describe('Purchase-purpose Pricing prices a signed-in customer only for the cust
         status: 'REJECTED',
       });
       expect(made.calls.evaluate).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('asks the admission in verification too when the candidate holds a choice, and only then', () =>
@@ -1362,7 +1363,7 @@ describe('Purchase-purpose Pricing prices a signed-in customer only for the cust
         yield* verifyPurchasePurposePricing(yield* verificationOf(free, freeIssued.evidenceRef), freeMade.ports),
       ).toMatchObject({ status: 'CURRENT' });
       expect(freeMade.admissionCalls.asked).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('does not ask for an admission for a Guest, whose path is unchanged', () =>
@@ -1372,7 +1373,7 @@ describe('Purchase-purpose Pricing prices a signed-in customer only for the cust
       const made = makePorts(input, { admitted: () => false, evaluation, verify: verifiedFor(input) });
       expect(yield* issuePurchasePurposePricing(input, made.ports)).toMatchObject({ status: 'PRICED' });
       expect(made.admissionCalls.asked).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -1395,7 +1396,7 @@ describe('Purchase-purpose Pricing verification (#898)', () => {
       const answer = yield* verifyPurchasePurposePricing(verification, ports);
       expect(answer).toMatchObject({ status: 'CURRENT', subject: { guestSessionRef, kind: 'GUEST' } });
       expect(Schema.is(PurchasePurposePricingVerificationResponseSchema)(answer)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -1459,7 +1460,7 @@ describe('Purchase-purpose Pricing verification (#898)', () => {
             reconfirmationRequired: true,
           },
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('states STALE when the terms changed, and the known class when the candidate cannot be priced', () =>
@@ -1486,7 +1487,7 @@ describe('Purchase-purpose Pricing verification (#898)', () => {
         makePorts(input, { evaluation: { kind: 'NOT_RESOLVED', outcome: 'NO_APPLICABLE_PRICE' }, verify }).ports,
       );
       expect(gone).toMatchObject({ outcome: 'NO_APPLICABLE_PRICE', status: 'NOT_PRICED' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -1623,7 +1624,7 @@ describe('Purchase-purpose Pricing respects a valid Quotation it stores itself (
         terms: { authority: { kind: 'VALID_QUOTATION' } },
         termsChange: { kind: 'GUARANTEED_TERMS_RETAINED' },
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('guarantees nothing a Quotation does not exactly cover: time, subject, quantity or a held Voucher', () =>
@@ -1661,7 +1662,7 @@ describe('Purchase-purpose Pricing respects a valid Quotation it stores itself (
         ),
       );
       expect(voucherAnswer.terms.authority).toStrictEqual({ kind: 'ORDINARY_CURRENT' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('states its own store unavailable instead of guessing a price', () =>
@@ -1674,6 +1675,6 @@ describe('Purchase-purpose Pricing respects a valid Quotation it stores itself (
           Effect.fail(new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'down' })),
       });
       expect(answer).toMatchObject({ reason: 'CONTEXT_OWNER_UNAVAILABLE', retryable: true, status: 'UNAVAILABLE' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

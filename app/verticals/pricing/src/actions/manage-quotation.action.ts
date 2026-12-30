@@ -16,6 +16,7 @@ import {
   TrustedPrincipalContextSchema,
   defineAction,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import type { CurrentPricingDecisionRequest } from '@app/pricing-contracts/current-pricing-decision';
@@ -697,7 +698,8 @@ const handleManageQuotation = Effect.fn('ManageQuotationAction.handle')(function
       legalEntityId: context.scope.legalEntityId,
       principalId: context.scope.principalId,
       tenantId: context.scope.tenantId,
-      trustedOperationAt: context.services.preparedOperationAt ?? (yield* DateTime.nowAsDate),
+      trustedOperationAt:
+        context.services.preparedOperationAt ?? DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
     },
     context.services,
   );
@@ -781,7 +783,11 @@ const prepareQuotationActionServices: ActionServicePreflight<
       Effect.mapError((cause) => currentAuthorityUnavailable('Final Cart authority could not be verified', cause)),
     );
   }
-  const preparedOperationAt = yield* DateTime.nowAsDate;
+  const preparedOperationAt = DateTime.toDateUtc(
+    yield* trustedNow.pipe(
+      Effect.mapError((cause) => currentAuthorityUnavailable('The database clock is unavailable', cause)),
+    ),
+  );
   const trusted = {
     actionInvocationId: context.actionInvocationId,
     legalEntityId: scope.legalEntityId,
@@ -838,7 +844,7 @@ const prepareQuotationActionServices: ActionServicePreflight<
         yield* revalidatePreparedPricingOwnerEvidence(transaction, {
           compositionRevision: revision,
           material: prepared.materialEvidence,
-          now: DateTime.formatIso(yield* DateTime.now),
+          now: DateTime.formatIso(yield* trustedNow),
           scope: currentScope,
         }).pipe(
           Effect.mapError((cause) =>
@@ -871,7 +877,17 @@ const prepareQuotationActionServices: ActionServicePreflight<
               ),
         store: Effect.fn('ManageQuotationAction.storePrepared')(function* storePreparedQuotation(command) {
           const stored = yield* persistence.store(command);
-          const now = DateTime.formatIso(yield* DateTime.now);
+          const now = DateTime.formatIso(
+            yield* trustedNow.pipe(
+              Effect.mapError((cause) =>
+                Object.defineProperty(
+                  new QuotationPersistenceUnavailable({ reason: 'The database clock is unavailable' }),
+                  'cause',
+                  { value: cause },
+                ),
+              ),
+            ),
+          );
           if (now < command.quotation.validity.validFrom || now >= command.quotation.validity.validUntil) {
             return yield* new QuotationPersistenceUnavailable({
               reason: 'Prepared Quotation expired while waiting for its SQL write',

@@ -53,6 +53,7 @@ import {
   unitPriceFixtureEffectiveAt,
 } from '../unit/support/unit-price-calculation.fixture.ts';
 import { authorizationSetFor } from '../unit/support/issue-779-line-value.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 type MarketFixture = Effect.Success<ReturnType<typeof makeMarketRevisionNativeFixture>>;
 
@@ -911,7 +912,7 @@ it.layer(marketRevisionNativeServices, { excludeTestServices: true })((suite) =>
           },
         });
         expect(refused.selectedDefinitionRefs).toEqual([]);
-      }).pipe(Effect.scoped),
+      }).pipe(Effect.scoped, withStandInDatabaseClock),
     // Covers child startup, both revisions, refusal and shutdown on CI runners.
     120_000,
   ),

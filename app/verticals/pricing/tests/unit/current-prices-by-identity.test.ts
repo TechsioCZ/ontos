@@ -5,6 +5,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { CurrentPricesByIdentityRequestSchema } from '../../shared/apis/current-prices-by-identity.ts';
 import { currentPricesByIdentityPersistenceForScope } from '../../src/persistence/current-prices-by-identity-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'a5500000-0000-4000-8000-000000000001';
 const scope = {
@@ -51,7 +52,7 @@ describe('current prices by identity read boundary', () => {
         commercialScope: { ...key.commercialScope, sellingLegalEntityId: 'a5500000-0000-4000-8000-000000000099' },
       };
       expect(yield* service.read({ keys: [foreignKey] }).pipe(Effect.flip)).toBeInstanceOf(ReadHandlerNotFound);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('answers each requested key in order or is unavailable', () =>
@@ -60,6 +61,6 @@ describe('current prices by identity read boundary', () => {
       expect(yield* (yield* serviceReturning(absent)).read({ keys })).toEqual(absent);
       const missing = yield* serviceReturning({ results: [] });
       expect(yield* missing.read({ keys }).pipe(Effect.flip)).toBeInstanceOf(ReadHandlerUnavailable);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

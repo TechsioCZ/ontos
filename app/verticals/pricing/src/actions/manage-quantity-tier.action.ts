@@ -7,6 +7,7 @@ import {
   commitActionThenReject,
   defineAction,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import {
   QuantityTierEffectivePeriodSchema,
@@ -277,7 +278,7 @@ export const handleManageQuantityTier = Effect.fn('ManageQuantityTierAction.hand
       legalEntityId: context.scope.legalEntityId,
       requestCorrelationId: context.scope.correlationId,
       tenantId: context.scope.tenantId,
-      trustedOperationAt: yield* DateTime.nowAsDate,
+      trustedOperationAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
     },
     context.services,
   ).pipe(

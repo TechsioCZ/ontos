@@ -7,7 +7,7 @@ import {
   commitActionThenReject,
   defineAction,
   defineTenantModuleEntrypoint,
-  requireTrustedNow,
+  trustedNow,
 } from '@app/core-runtime';
 import {
   PricingDiscountEffectivePeriodSchema,
@@ -271,7 +271,7 @@ export const handleManageContractualDiscount = Effect.fn('ManageContractualDisco
         legalEntityId: context.scope.legalEntityId,
         requestCorrelationId: context.scope.correlationId,
         tenantId: context.scope.tenantId,
-        trustedOperationAt: DateTime.toDateUtc(yield* requireTrustedNow(context).pipe(Effect.orDie)),
+        trustedOperationAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
       },
       context.services,
     ).pipe(

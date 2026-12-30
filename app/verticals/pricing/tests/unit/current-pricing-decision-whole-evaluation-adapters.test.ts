@@ -62,6 +62,7 @@ import { composePricingRawLines } from '../../src/services/line-value-compositio
 import { unitPriceCalculationAttempt } from './support/unit-price-calculation.fixture.ts';
 import { makeIssue787Snapshot } from './support/issue-787-material-change.fixture.ts';
 import { calculatePricingUnitPrice } from '../../src/services/unit-price-calculation.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -784,7 +785,7 @@ it.layer(NodeCrypto.layerSecureRandom)(
           `zero-floor-authorization:${firstLine.occurrenceId}`,
           `zero-floor-authorization:${secondLine.occurrenceId}`,
         ]);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect(
@@ -811,7 +812,7 @@ it.layer(NodeCrypto.layerSecureRandom)(
           expect(absent.loaded.exactPriceLines[0].priceCandidateSetAuthorities).toEqual([
             { authority: absent.expectedAuthority, factProofs: [], lookupEvidence: absent.lookupEvidence },
           ]);
-        }),
+        }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('rejects missing native bindings, changed exact owner state, and stale observations (#1279)', () =>
@@ -822,7 +823,7 @@ it.layer(NodeCrypto.layerSecureRandom)(
             expect(failure).toMatchObject({ kind: 'UNVERIFIABLE' });
           }
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('builds canonical NO_APPLICABLE_PRICE only from the owner-proven absence path', () =>
@@ -856,7 +857,7 @@ it.layer(NodeCrypto.layerSecureRandom)(
           );
           return outcome;
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('keeps ordinary Promotion unselected and exposes no fabricated Promotion success', () =>
@@ -881,7 +882,7 @@ it.layer(NodeCrypto.layerSecureRandom)(
 
           expect(selection).toStrictEqual({ kind: 'PROMOTION_NOT_SELECTED' });
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('keeps missing atomic snapshot authority as an explicit typed unavailable result', () =>
@@ -939,7 +940,7 @@ it.layer(NodeCrypto.layerSecureRandom)(
           kind: 'UNAVAILABLE',
           ownerRefs: ['pricing-currency-support:current-set'],
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('does not encode an assigned Discount audience with retained contributions as nonselection', () =>
@@ -966,7 +967,7 @@ it.layer(NodeCrypto.layerSecureRandom)(
         });
 
         expect(selection).toEqual({ kind: 'DISCOUNT_AUDIENCE_SELECTED' });
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('rejects forged Guest CCC evidence for a Profile Discount audience decision', () =>
@@ -997,7 +998,7 @@ it.layer(NodeCrypto.layerSecureRandom)(
           kind: 'UNVERIFIABLE',
           ownerRefs: ['commerce-customer-context:discount-audience'],
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('rejects forged Profile CCC evidence for a Guest Discount audience decision', () =>
@@ -1025,11 +1026,11 @@ it.layer(NodeCrypto.layerSecureRandom)(
           kind: 'UNVERIFIABLE',
           ownerRefs: ['commerce-customer-context:discount-audience'],
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
     suite.effect(
       'carries the real preproposal candidate through registered issuance and basis completion verification',
-      () => preproposalProducerBindingScenario,
+      () => preproposalProducerBindingScenario.pipe(withStandInDatabaseClock),
     );
   },
 );
@@ -1294,7 +1295,7 @@ it.layer(NodeCrypto.layerSecureRandom)('Counterparty Discount verified-empty evi
 
       expect(result.read).toEqual({ applicabilityInputs: [], currentSets: [empty] });
       expect(result.calls).toBe(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('retains each exact line basis before the whole purchase in material-evidence order', () =>
@@ -1336,7 +1337,7 @@ it.layer(NodeCrypto.layerSecureRandom)('Counterparty Discount verified-empty evi
         'WHOLE_PURCHASE',
       ]);
       expect(result.calls).toBe(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('keeps the next applicability boundary of a verified-empty set', () =>
@@ -1351,7 +1352,7 @@ it.layer(NodeCrypto.layerSecureRandom)('Counterparty Discount verified-empty evi
       expect(
         read.currentSets.map(({ completenessEvidence }) => completenessEvidence.nextApplicabilityBoundary),
       ).toEqual([boundary]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('selects the Counterparty Discount audience on an owner NONE Price path', () =>
@@ -1391,7 +1392,7 @@ it.layer(NodeCrypto.layerSecureRandom)('Counterparty Discount verified-empty evi
         kind: 'DISCOUNT_NOT_SELECTED',
         selection: { audienceDecision: { kind: 'PROFILE_OWNER_NONE' } },
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('publishes a verified-empty set as VERIFIED_ABSENT bounded by its next boundary', () =>
@@ -1412,7 +1413,7 @@ it.layer(NodeCrypto.layerSecureRandom)('Counterparty Discount verified-empty evi
       expect(evidence.completeness.completenessEvidence.nextApplicabilityBoundary).toBe(boundary);
       expect(evidence.completeness.ownerScope.predicateRef).toBe(scheduled.authority.predicateRef);
       expect(evidence.completeness.verification.verificationRef).toBe(scheduled.authority.verificationRef);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('fails STALE when the whole attempt completes at the next applicability boundary', () =>
@@ -1428,7 +1429,7 @@ it.layer(NodeCrypto.layerSecureRandom)('Counterparty Discount verified-empty evi
 
       expect(Schema.is(CurrentPricingDecisionOwnerReadFailure)(failure)).toBe(true);
       expect(failure).toMatchObject({ kind: 'STALE', ownerRefs: [scheduled.authority.ownerRootRef] });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('fails closed when a Discount exists for the Counterparty audience', () =>
@@ -1443,7 +1444,7 @@ it.layer(NodeCrypto.layerSecureRandom)('Counterparty Discount verified-empty evi
       );
 
       expectFailure(failure, 'UNVERIFIABLE', OWNER_AUDIENCE_REF);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('fails closed without any lookup when a Price Group audience is assigned', () =>
@@ -1464,7 +1465,7 @@ it.layer(NodeCrypto.layerSecureRandom)('Counterparty Discount verified-empty evi
 
       expectFailure(outcome.failure, 'UNVERIFIABLE', OWNER_AUDIENCE_REF);
       expect(outcome.calls).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('fails closed when the owner returns no verification for the Current set', () =>
@@ -1475,7 +1476,7 @@ it.layer(NodeCrypto.layerSecureRandom)('Counterparty Discount verified-empty evi
       );
 
       expectFailure(failure, 'UNAVAILABLE', OWNER_DISCOUNT_REF);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('fails closed when the owner proof binds a different predicate than the one requested', () =>
@@ -1490,7 +1491,7 @@ it.layer(NodeCrypto.layerSecureRandom)('Counterparty Discount verified-empty evi
       );
 
       expectFailure(failure, 'UNAVAILABLE', OWNER_DISCOUNT_REF);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('fails closed when the owner read itself is unavailable', () =>
@@ -1501,6 +1502,6 @@ it.layer(NodeCrypto.layerSecureRandom)('Counterparty Discount verified-empty evi
       );
 
       expectFailure(failure, 'UNAVAILABLE', OWNER_DISCOUNT_REF);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

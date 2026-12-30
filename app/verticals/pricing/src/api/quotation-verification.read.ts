@@ -4,6 +4,7 @@ import {
   defineTenantModuleEntrypoint,
   ReadHandlerUnavailable,
   OperationContextUnavailable,
+  trustedNow,
 } from '@app/core-runtime';
 import type {
   ReadFinishContext,
@@ -152,7 +153,7 @@ const readVerification = Effect.fn('PricingQuotationVerification.read')(function
   const candidate = yield* finalOwners
     .readCandidate(input.candidateRef, input.candidateHash)
     .pipe(Effect.mapError(unavailable));
-  const current = DateTime.formatIso(yield* DateTime.now);
+  const current = DateTime.formatIso(yield* trustedNow.pipe(Effect.mapError(unavailable)));
   const status = finalQuotationStatus(quotation, candidate, current);
   if (status === 'EXPIRED') {
     // Expiry is terminal only for the authentic stored Quotation of this exact final candidate.

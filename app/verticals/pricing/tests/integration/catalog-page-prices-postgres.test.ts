@@ -1,6 +1,6 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { TrustedPrincipalContextSchema, trustedNowFrom } from '@app/core-runtime';
-import { getReadHandler, getReadServiceFactory } from '@app/core-runtime/testing/reads';
+import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { getReadHandler, getReadServiceFactory, withTrustedClock } from '@app/core-runtime/testing/reads';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 import { CurrentSupportedCurrenciesSuccessSchema } from '@app/pricing-contracts/current-supported-currencies';
 import { SetSupportedCurrenciesV2PayloadSchema } from '@app/pricing-contracts/domain/currency-support';
@@ -445,10 +445,10 @@ const readPage = (
           readKey: catalogPagePricesRead.descriptor.readKey,
           scope,
           services,
-          trustedNow: trustedNowFrom(database),
         }),
       ),
       Effect.map(({ result }) => result),
+      withTrustedClock(database),
     ),
   );
 

@@ -31,6 +31,7 @@ import { afterCalculation } from './support/external-owner-evidence.fixture.ts';
 import { candidateRef, makeIssue779PreRoundScenario } from './support/issue-779-line-value.fixture.ts';
 import { makeIssue788Attempt, makeIssue788MaterialEvidence } from './support/issue-788-confirmation.fixture.ts';
 import { unitPriceFixtureEffectiveAt, unitPriceFixtureTenantId } from './support/unit-price-calculation.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const evidencePort = (
   owners: Owners,
@@ -224,7 +225,7 @@ it.effect('calls each owner operation once per phase for three alternatives, wit
       quantity: 2,
     });
     expect([separate, together].map((run) => total(run.evidenceCalls) + total(run.fenceCalls))).toEqual([42, 14]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('closes the owner evidence at one instant after the calculation, however early the owners answered', () =>
@@ -245,7 +246,7 @@ it.effect('closes the owner evidence at one instant after the calculation, howev
     const { retained } = yield* Fiber.join(reading);
     expect(retained.validatedAt).toBe(DateTime.formatIso(DateTime.makeUnsafe(start + 250)));
     expect(owners.asked()).toMatchObject({ equivalence: 0, market: 0, priceGroup: 0, quantity: 0 });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('confirms the Market of each alternative through its own cut when the cuts differ', () =>
@@ -299,5 +300,5 @@ it.effect('confirms the Market of each alternative through its own cut when the 
     expect(owners.asked().market).toBe(2);
     yield* confirm([6, 6]);
     expect(owners.asked().market).toBe(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

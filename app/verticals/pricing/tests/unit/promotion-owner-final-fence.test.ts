@@ -11,6 +11,7 @@ import {
 import { VerifiedPromotionApplicationSetSchema } from '@app/pricing-contracts/domain/promotion-application-set';
 import type { PricingDecision } from '@app/pricing-contracts/pricing-decision';
 import { DateTime, Effect, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -28,6 +29,7 @@ import {
 } from '../../src/services/promotion-application.service.ts';
 import { verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
 import { makeIssue779Scenario } from './support/issue-779-line-value.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const revision = 'a'.repeat(64);
 const observedAt = '2026-09-28T12:00:00.000Z';
@@ -119,6 +121,7 @@ const verificationContext = (decision: PricingDecision): Omit<PricingTypedOwnerF
 });
 
 const makeVerifyRequest = Effect.gen(function* makePromotionVerifyRequest() {
+  yield* DateTime.makeUnsafe(evaluatedAt).pipe(DateTime.toEpochMillis, TestClock.setTime);
   const { compositionRequest } = yield* makeIssue779Scenario();
   return {
     candidateRef,
@@ -135,7 +138,7 @@ describe('Promotion owner final fence without selected material (#790)', () => {
     return Effect.gen(function* provesAbsentModule() {
       const verifyRequest = yield* makeVerifyRequest;
       const verification = yield* gateway.verifyOpaqueProofsAgainstCurrentState(verifyRequest);
-      expect(verification).toEqual({ completedAt: observedAt, observations: [] });
+      expect(verification).toEqual({ completedAt: evaluatedAt, observations: [] });
 
       const generation = yield* gateway.confirmObservedGenerationsThrough({
         candidateRef: verifyRequest.candidateRef,
@@ -145,8 +148,8 @@ describe('Promotion owner final fence without selected material (#790)', () => {
         through: evaluatedAt,
         typedSources: [],
       });
-      expect(generation).toEqual({ confirmations: [], verifiedThrough: '2026-09-28T12:00:59.999Z' });
-    });
+      expect(generation).toEqual({ confirmations: [], verifiedThrough: evaluatedAt });
+    }).pipe(withStandInDatabaseClock);
   });
 
   it.effect('publishes a source-free price once the installed owner answers again that no offer reaches', () =>
@@ -183,7 +186,7 @@ describe('Promotion owner final fence without selected material (#790)', () => {
       });
       expect(generation).toEqual({ confirmations: [], verifiedThrough: evaluatedAt });
       expect(asked).toBe(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('never reclassifies selected Promotion material as a module-absence proof', () => {
@@ -198,7 +201,7 @@ describe('Promotion owner final fence without selected material (#790)', () => {
         .pipe(Effect.flip);
       expect(failure.reason).toMatch(/exact typed Promotion authority/iu);
       expect(failure).not.toHaveProperty('completedAt');
-    });
+    }).pipe(withStandInDatabaseClock);
   });
 
   it.effect('fails closed for unavailable, future-observed, and expired composition authority', () =>
@@ -218,9 +221,9 @@ describe('Promotion owner final fence without selected material (#790)', () => {
       ]) {
         const gateway = absentGateway(Effect.succeed(staleSnapshot));
         const failure = yield* gateway.verifyOpaqueProofsAgainstCurrentState(verifyRequest).pipe(Effect.flip);
-        expect(failure.reason).toMatch(/not Current/iu);
+        expect(failure.reason).toMatch(/authoritative.*unavailable/iu);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('rejects a different captured revision in both final-fence phases', () =>
     Effect.gen(function* rejectsCrossRevisionAbsence() {
@@ -245,7 +248,7 @@ describe('Promotion owner final fence without selected material (#790)', () => {
         .pipe(Effect.flip);
       expect(first.reason).toMatch(/different composition revision/u);
       expect(second.reason).toMatch(/different composition revision/u);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -401,7 +404,7 @@ describe('Promotion owner final fence with selected material (#1808)', () => {
         confirmations: [{ currentOwnerSetRevisionRef: calculatedRevision }],
         verifiedThrough: confirmedAt,
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails closed when the installed owner cannot confirm that no offer reaches', () =>
@@ -420,7 +423,7 @@ describe('Promotion owner final fence with selected material (#1808)', () => {
         expect(failure).toBeInstanceOf(PricingOwnerMaterialEvidenceFenceGatewayUnavailable);
         expect(failure).not.toHaveProperty('observations');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses publication when the owner changes before or between the fence reads', () =>
@@ -446,7 +449,7 @@ describe('Promotion owner final fence with selected material (#1808)', () => {
         })
         .pipe(Effect.flip);
       expect(failure.reason).toMatch(/changed after the price was calculated/u);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -481,7 +484,7 @@ describe('a known Promotion rejection at the final fence is not an outage (#1957
         const failure = yield* outage.verifyOpaqueProofsAgainstCurrentState(verifyRequest).pipe(Effect.flip);
         expect(failure).toBeInstanceOf(PricingOwnerMaterialEvidenceFenceGatewayUnavailable);
         expect(failure).toMatchObject({ retryable: true });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('maps a rejected replay of retained material to a non-retryable rejection', () =>
@@ -494,7 +497,7 @@ describe('a known Promotion rejection at the final fence is not an outage (#1957
       const failure = yield* gateway.verifyOpaqueProofsAgainstCurrentState(request).pipe(Effect.flip);
       expect(failure).toBeInstanceOf(PricingOwnerMaterialEvidenceFenceGatewayRejected);
       expect(failure).toMatchObject({ reasonCode: 'INELIGIBLE_CHOICE', retryable: false });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses a candidate that holds a Voucher choice before any owner call, as a rejection', () =>
@@ -522,7 +525,7 @@ describe('a known Promotion rejection at the final fence is not an outage (#1957
         .pipe(Effect.flip);
       expect(failure).toMatchObject({ reasonCode: 'CHOICES_NOT_ADMITTED', retryable: false });
       expect(asked).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reaches the publication fence as a non-retryable unverifiable failure naming the code', () =>
@@ -564,6 +567,6 @@ describe('a known Promotion rejection at the final fence is not an outage (#1957
       expect(failure).toBeInstanceOf(PricingMaterialEvidenceUnverifiableFailure);
       expect(failure).toMatchObject({ retryable: false });
       expect(failure.reason).toContain('INACTIVE_PROMOTION');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

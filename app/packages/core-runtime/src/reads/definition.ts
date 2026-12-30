@@ -1641,23 +1641,19 @@ const pipelineWorkOf = <
             withOptional(
               withOptional(
                 withOptional(
-                  withOptional(
-                    {
-                      readKey: context.readKey,
-                      scope: context.scope,
-                      transaction: noOwnerTransaction,
-                    },
-                    'access',
-                    context.access,
-                  ),
-                  'deniedFieldPaths',
-                  context.deniedFieldPaths,
+                  {
+                    readKey: context.readKey,
+                    scope: context.scope,
+                    transaction: noOwnerTransaction,
+                  },
+                  'access',
+                  context.access,
                 ),
-                'listAccess',
-                context.listAccess,
+                'deniedFieldPaths',
+                context.deniedFieldPaths,
               ),
-              'trustedNow',
-              context.trustedNow,
+              'listAccess',
+              context.listAccess,
             ),
           ),
         ).pipe(

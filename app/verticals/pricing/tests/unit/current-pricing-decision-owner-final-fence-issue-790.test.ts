@@ -63,6 +63,7 @@ import { ReadExactPriceCandidateSetPersistenceOutcomeSchema } from '../../src/se
 import { makeIssue787SourceEvidence, makeIssue787Snapshot } from './support/issue-787-material-change.fixture.ts';
 import { answeringEach } from '../support/catalog-question-set.fixture.ts';
 import { verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const subjectScope = verifiedTestScope({
   correlationId: 'owner-final-fence-790',
@@ -499,7 +500,7 @@ it.layer(NodeCrypto.layerSecureRandom)(
             { ...retainedWitness, query, through: completeness.temporal.nextMaterialBoundary },
           ]);
           return yield* Effect.void;
-        }),
+        }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('confirms Fee history with original observation despite a later fresh read (#1242)', () =>
@@ -641,7 +642,7 @@ it.layer(NodeCrypto.layerSecureRandom)(
         }
         expect(checked).toEqual([{ ...query, authority, through }]);
         return yield* Effect.void;
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect(
@@ -767,7 +768,7 @@ it.layer(NodeCrypto.layerSecureRandom)(
           }
           expect(checked).toEqual([{ authority: originalAuthority, ...lookupRequest, through }]);
           return checked;
-        }),
+        }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('accepts a fresh Tier receipt and verifies the original proof through completion', () => {
@@ -1024,7 +1025,7 @@ it.layer(NodeCrypto.layerSecureRandom)(
           verificationContext,
         });
         expect(second.verifiedThrough).toBe(through);
-      });
+      }).pipe(withStandInDatabaseClock);
     });
 
     suite.effect('rebinds an absent Discount set to durable proof and confirms its generation', () => {
@@ -1205,7 +1206,7 @@ it.layer(NodeCrypto.layerSecureRandom)(
           verificationContext,
         });
         expect(second.verifiedThrough).toBe(through);
-      });
+      }).pipe(withStandInDatabaseClock);
     });
 
     suite.effect(
@@ -1410,7 +1411,7 @@ it.layer(NodeCrypto.layerSecureRandom)(
           });
           expect(second.verifiedThrough).toBe(through);
           expect(verifiedInstants).toEqual([through]);
-        });
+        }).pipe(withStandInDatabaseClock);
       },
     );
 
@@ -1459,7 +1460,7 @@ it.layer(NodeCrypto.layerSecureRandom)(
           .pipe(Effect.flip);
         expect(sourceFailure.reason).toBeTruthy();
         expect(generationFailure.reason).toBeTruthy();
-      });
+      }).pipe(withStandInDatabaseClock);
     });
 
     suite.effect('provides all owner tags and keeps every unavailable authority fail-closed', () =>
@@ -1500,7 +1501,7 @@ it.layer(NodeCrypto.layerSecureRandom)(
           expect(failure).toBeInstanceOf(PricingOwnerMaterialEvidenceFenceGatewayUnavailable);
           expect(failure).toMatchObject({ ownerModuleId: 'commerce.promotion', retryable: true });
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('accepts real owner adapters and permits an unchanged five-owner aggregate fence', () => {
@@ -1544,7 +1545,7 @@ it.layer(NodeCrypto.layerSecureRandom)(
             expectations.map(({ evidenceVerificationRef }) => evidenceVerificationRef),
           );
         }),
-      );
+      ).pipe(withStandInDatabaseClock);
     });
 
     suite.effect('invokes the source-free Promotion owner when Promotion was not selected', () => {
@@ -1585,7 +1586,7 @@ it.layer(NodeCrypto.layerSecureRandom)(
           expect(result.sources.some(({ ownerModuleId }) => ownerModuleId === 'commerce.promotion')).toBe(false);
           expect(result.observedAt).toBe('2026-09-28T12:00:10.500Z');
         }),
-      );
+      ).pipe(withStandInDatabaseClock);
     });
 
     suite.effect('routes the source-free Purchase Context singleton without treating it as set evidence', () => {
@@ -1756,11 +1757,10 @@ it.layer(NodeCrypto.layerSecureRandom)(
           .pipe(Effect.flip);
         expect(failure.reason).toBeTruthy();
         expect(failure.cause).toMatchObject({ ownerModuleId: 'commerce.customer-context', retryable: true });
-      });
+      }).pipe(withStandInDatabaseClock);
     });
-    suite.effect(
-      'Catalog final replay preserves distinct occurrence material with identical proof refs #1225',
-      () => catalogCollisionReplayScenario,
+    suite.effect('Catalog final replay preserves distinct occurrence material with identical proof refs #1225', () =>
+      catalogCollisionReplayScenario.pipe(withStandInDatabaseClock),
     );
   },
 );
@@ -1818,7 +1818,7 @@ it.layer(NodeCrypto.layerSecureRandom)('native generated Market client wire boun
           expect(DateTime.formatIso(decoded.request.effectiveAt)).toBe(rawRequest.effectiveAt);
         }
         expect(requests).toBe(1);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 });

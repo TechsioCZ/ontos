@@ -1,3 +1,4 @@
+import { TrustedClock } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -143,8 +144,7 @@ describe('Compensate Currency Support recovery Action', () => {
             return Effect.succeed({ outcome: 'COMPENSATED' as const, result });
           },
         },
-        trustedNow: Effect.succeed(DateTime.fromDateUnsafe(trustedOperationAt)),
-      });
+      }).pipe(Effect.provideService(TrustedClock, Effect.succeed(DateTime.fromDateUnsafe(trustedOperationAt))));
 
       expect(actionResult).toEqual(result);
       expect(command).toMatchObject({

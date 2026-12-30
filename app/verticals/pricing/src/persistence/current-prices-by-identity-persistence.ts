@@ -1,5 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { defineScopedRoutine, ReadHandlerUnavailable, ReadHandlerNotFound } from '@app/core-runtime';
+import { defineScopedRoutine, ReadHandlerUnavailable, ReadHandlerNotFound, trustedNow } from '@app/core-runtime';
 import { PriceIdentityKeySchema } from '@app/pricing-contracts/domain/price-definition';
 import { DateTime, Effect, Schema } from 'effect';
 import { CurrentPricesByIdentityResponseSchema } from '../../shared/apis/current-prices-by-identity.ts';
@@ -46,7 +46,7 @@ export const currentPricesByIdentityPersistenceForScope = (
           reason: 'The requested Pricing scope does not exist',
         });
       }
-      const trustedOperationAt = yield* DateTime.nowAsDate;
+      const trustedOperationAt = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable)));
       const rows = yield* transaction
         .invoke(routine, [{ keys: input.keys, trustedOperationAt }])
         .pipe(Effect.mapError(unavailable));

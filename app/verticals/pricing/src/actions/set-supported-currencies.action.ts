@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.pricing
 // @ontos-action-slug set-supported-currencies
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { commitActionThenReject, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { commitActionThenReject, defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import {
   CurrencySupportScheduleAcknowledgementSchema,
   PricingNonEmptyCurrencyCodeSetSchema,
@@ -184,7 +184,7 @@ export const handleSetSupportedCurrencies = Effect.fn('SetSupportedCurrenciesAct
       actionInvocationId: context.actionInvocationId,
       actorPrincipalId: context.scope.principalId,
       tenantId: context.scope.tenantId,
-      trustedOperationAt: yield* DateTime.nowAsDate,
+      trustedOperationAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
     },
     context.services.setCurrent,
   ).pipe(

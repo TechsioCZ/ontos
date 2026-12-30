@@ -24,6 +24,7 @@ import {
 } from '../modules/application-composition-authority.ts';
 import type { GovernedTransactionFence } from '../modules/application-composition-authority.ts';
 import { OperationContextUnavailable } from '../operations/errors.ts';
+import { withTrustedClock } from '../operations/transaction-time.ts';
 import { TransactionAborted } from '../sdk/index.ts';
 import type { TransactionFacts } from '../sdk/index.ts';
 import { ExecutionRuleViolation } from './contract.ts';
@@ -330,6 +331,7 @@ const openTransaction = Effect.fn('KernelTransactions.open')(function* openTrans
     executor.transaction(
       (driverTransaction) =>
         ownerTransaction(database, driverTransaction, request, owner, body, frame).pipe(
+          withTrustedClock(driverTransaction),
           Effect.ensuring(endFrame(frame)),
         ),
       driverConfig(request),

@@ -71,6 +71,7 @@ import {
   makePricingExternalOwnerEvidenceValidationService,
   PricingExternalOwnerEvidenceValidation,
 } from '../../src/services/external-owner-evidence-validation.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const publicationScope = verifiedTestScope({
   correlationId: 'exact-price-publication-1279',
@@ -576,7 +577,7 @@ it.live(
           )
           .pipe(Effect.provideContext(fixtureContext));
       }),
-    ).pipe(withNativeCrypto),
+    ).pipe(withNativeCrypto, withStandInDatabaseClock),
 );
 
 it.live('rejects missing, malformed, backdated, and future native generation-fence instants (#1279)', () =>
@@ -624,7 +625,7 @@ it.live('rejects missing, malformed, backdated, and future native generation-fen
         });
       }
     }),
-  ).pipe(withNativeCrypto),
+  ).pipe(withNativeCrypto, withStandInDatabaseClock),
 );
 
 // #1279 tests the Pricing native proof/comparator and final fence. These Catalog,
@@ -1483,5 +1484,5 @@ it.live(
       });
       const fixtureContext = yield* Layer.build(fixture.layer);
       yield* fixture.prepareOwner(nativeWhole1279).pipe(Effect.provideContext(fixtureContext));
-    }).pipe(Effect.scoped, withNativeCrypto),
+    }).pipe(Effect.scoped, withNativeCrypto, withStandInDatabaseClock),
 );

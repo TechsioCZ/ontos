@@ -66,6 +66,7 @@ import {
 import type { Composition, OwnerCall, Owners } from './support/counting-owners.fixture.ts';
 import { authorizationSetFor, makeIssue779PreRoundScenario } from './support/issue-779-line-value.fixture.ts';
 import { unitPriceCalculationAttempt, unitPriceFixtureEffectiveAt } from './support/unit-price-calculation.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const start = DateTime.makeUnsafe(unitPriceFixtureEffectiveAt).pipe(DateTime.toEpochMillis);
 const unpricedVariantId = '33333333-3333-4333-8333-333333333334';
@@ -533,7 +534,7 @@ it.layer(services)('owner waves of one alternatives Read', (suite) => {
       ]);
       expect(calls.filter(({ call }) => call === 'equivalence' || call === 'quantity')).toHaveLength(7);
       expect(calls.filter(({ call }) => !call.startsWith('pricing-'))).toHaveLength(19);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('asks a set without any price for no price evidence and no fence', () =>
@@ -546,7 +547,7 @@ it.layer(services)('owner waves of one alternatives Read', (suite) => {
         { equivalence: 1, 'price-group': 1 },
         { 'purchase-context': 1 },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('proves an absence and its subject again when a repeated price moves the cut past them', () =>
@@ -568,6 +569,6 @@ it.layer(services)('owner waves of one alternatives Read', (suite) => {
       // A is verified again after the refusal; then both fences, which began before the moved cut, repeat in full.
       expect(calls.filter(({ call }) => call === 'pricing-verify')).toHaveLength(5);
       expect(calls.filter(({ call }) => call === 'pricing-confirm')).toHaveLength(4);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

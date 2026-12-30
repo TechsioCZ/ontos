@@ -7,6 +7,7 @@
  * failure, never an absent Promotion.
  */
 import type { PricingDecision } from '@app/pricing-contracts/pricing-decision';
+import { trustedNow } from '@app/core-runtime';
 import {
   addPricingExactDecimals,
   comparePricingExactDecimals,
@@ -548,7 +549,9 @@ export const evaluatePricingPromotion = Effect.fn('PricingPromotionApplication.e
     allocation,
     candidate,
     gross: Option.getOrUndefined(gross),
-    observedAt: yield* DateTime.now,
+    observedAt: yield* trustedNow.pipe(
+      Effect.mapError((cause) => unverifiablePricingPromotion('The database clock is unavailable', cause)),
+    ),
     purchaseRef,
   });
   const answer = yield* owner.ask({ ownerRequest, pricingBasis }, candidate.decision);

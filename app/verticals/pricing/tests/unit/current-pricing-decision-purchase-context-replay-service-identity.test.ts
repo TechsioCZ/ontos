@@ -15,6 +15,7 @@ import { OwnerGatewayConnectionError } from '../../src/integrations/owner-gatewa
 import type { OwnerGatewayConnectionInput } from '../../src/integrations/owner-gateway-connection.ts';
 import { verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
 import { makeIssue787Snapshot } from './support/issue-787-material-change.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const candidateRef = 'candidate:purchase-replay';
 /** Owners are told a digest of the candidate: a candidate reference is longer than a correlation may be. */
@@ -224,7 +225,7 @@ describe('Pricing final fence Purchase Context replay for the verified subject',
       expect(call?.correlation).toMatch(ownerCorrelation);
       // The retained buyer actor travels as data; the buyer's own gateway assertion is never retained or forwarded.
       expect(call?.payload).toEqual({ ...purchaseRequest, operationTime: yield* nowIso });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('replays once per final-fence phase, including generation confirmation', () =>
@@ -242,7 +243,7 @@ describe('Pricing final fence Purchase Context replay for the verified subject',
       });
 
       expect(executorCalls.map(({ credential }) => credential)).toEqual([ownerConnectionSecret]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails the fence when the verified verification reference no longer matches the retained evidence', () =>
@@ -254,7 +255,7 @@ describe('Pricing final fence Purchase Context replay for the verified subject',
       );
 
       expectFailsClosed(yield* replay(gateway).pipe(Effect.flip));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails the fence when the verified subject authority differs from the retained evidence', () =>
@@ -272,7 +273,7 @@ describe('Pricing final fence Purchase Context replay for the verified subject',
       );
 
       expectFailsClosed(yield* replay(gateway).pipe(Effect.flip));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails the fence when the owner no longer verifies the Purchase Context', () =>
@@ -288,7 +289,7 @@ describe('Pricing final fence Purchase Context replay for the verified subject',
       );
 
       expectFailsClosed(yield* replay(gateway).pipe(Effect.flip));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails closed when the owner replay is unavailable', () =>
@@ -297,7 +298,7 @@ describe('Pricing final fence Purchase Context replay for the verified subject',
       const { gateway } = makeGateway(() => Schema.decodeUnknownEffect(Schema.Finite)('owner down'));
 
       expectFailsClosed(yield* replay(gateway).pipe(Effect.flip));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails closed on an unverifiable owner response body', () =>
@@ -305,7 +306,7 @@ describe('Pricing final fence Purchase Context replay for the verified subject',
       const { gateway } = makeGateway(() => Effect.succeed({ outcome: 'PURCHASE_CONTEXT_VERIFIED' }));
 
       expectFailsClosed(yield* replay(gateway).pipe(Effect.flip));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails closed without calling the owner when the Pricing service credential is unavailable', () =>
@@ -314,7 +315,7 @@ describe('Pricing final fence Purchase Context replay for the verified subject',
 
       expectFailsClosed(yield* replay(gateway).pipe(Effect.flip));
       expect(executorCalls).toHaveLength(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails closed without calling the owner when the Purchase Context singleton is absent', () =>
@@ -334,7 +335,7 @@ describe('Pricing final fence Purchase Context replay for the verified subject',
 
       expectFailsClosed(failure);
       expect(executorCalls).toHaveLength(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('asks the current owner now when the evaluation outlasts the owner request currency', () =>
     Effect.gen(function* longEvaluation() {
@@ -349,7 +350,7 @@ describe('Pricing final fence Purchase Context replay for the verified subject',
       expect(executorCalls.map(({ payload }) => payload)).toEqual([
         { ...purchaseRequest, operationTime: yield* nowIso },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails the fence when the current owner revision moved during a long evaluation', () =>
@@ -358,7 +359,7 @@ describe('Pricing final fence Purchase Context replay for the verified subject',
       const { gateway } = makeGateway(currentOwner('context-revision:moved'));
 
       expectFailsClosed(yield* replay(gateway).pipe(Effect.flip));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails the fence when the owner verifies the retained operation time instead of now', () =>
@@ -367,6 +368,6 @@ describe('Pricing final fence Purchase Context replay for the verified subject',
       const { gateway } = makeGateway(() => Effect.succeed(verifiedResponse(retainedRequest)));
 
       expectFailsClosed(yield* replay(gateway).pipe(Effect.flip));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

@@ -66,6 +66,7 @@ import {
   unitPriceFixtureEffectiveAt,
   unitPriceFixtureTenantId,
 } from './support/unit-price-calculation.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const sellingLegalEntityId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
@@ -249,13 +250,14 @@ it.live(
         const snapshot = yield* composition;
         const { revision } = snapshot.composition;
         const correlationId = 'pricing-alternatives-http';
+        const now = yield* DateTime.now;
         const harness = yield* makeReadTestHarness({
           access: 'allowed',
           applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
           compositionRevision: revision,
           executeOwnerQuery: unexpected,
           expectedDeployment: ultramodernApiMarker,
-          operationTime: DateTime.toDateUtc(DateTime.makeUnsafe(unitPriceFixtureEffectiveAt)),
+          operationTime: DateTime.toDateUtc(now),
           ownerAuthorizationDecision: 'allowed',
           ownerRegistration: pricingRegistration,
           scope: { ...principal, correlationId },
@@ -281,7 +283,6 @@ it.live(
             ),
           }),
         );
-        const now = yield* DateTime.now;
         const testServices = yield* Layer.build(TestClock.layer());
         const operationClock = Context.make(Clock.Clock, Context.get(testServices, Clock.Clock));
         yield* now.pipe(DateTime.toEpochMillis, TestClock.setTime, Effect.provideContext(operationClock));
@@ -739,5 +740,5 @@ it.live(
         expect(yield* Effect.promise(() => denied.json())).toStrictEqual({ kind: 'unavailable' });
         expect(events).toEqual(['verify:2']);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
 );

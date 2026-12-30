@@ -32,6 +32,7 @@ import { priceSourceFactFingerprint } from '../../src/services/price-source-prov
 import { executeManageProductPricesBulkWithAuthorization } from '../../src/api/manage-product-prices-bulk-action-client.ts';
 import { pricingManifest } from '../../vertical.manifest.ts';
 import { pricingRegistration } from '../../vertical.registration.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -238,7 +239,7 @@ describe('Product Price bulk management acceptance', () => {
       expect(requests[0]?.url).toBe('https://pricing.example/pricing-api/pricing/actions/manage-product-prices-bulk');
       expect(requests[0]?.headers.get('idempotency-key')).toBe('bulk-fixed-snapshot-797');
       expect(requests[0]?.headers.get('x-correlation-id')).toBe('bulk-request-correlation');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reconciles original target intents before retry and never repeats a known success', () =>
@@ -268,7 +269,7 @@ describe('Product Price bulk management acceptance', () => {
       expect(result.outcomes.map(({ outcome }) => outcome)).toEqual(['APPLIED', 'REJECTED']);
       expect(result.outcomes[0]).toMatchObject({ resolvedBy: 'OWNER_RECONCILIATION' });
       expect(result.outcomes[1]).toMatchObject({ resolvedBy: 'OWNER_COMMAND' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('does not attach a replayed Price result from a different fixed snapshot target', () =>
@@ -390,7 +391,7 @@ describe('Product Price bulk management acceptance', () => {
           status: 'RESOLVED',
         });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('returns an indeterminate per-target outcome when owner result lookup is unavailable', () =>
@@ -413,7 +414,7 @@ describe('Product Price bulk management acceptance', () => {
       expect(result.outcomes).toHaveLength(snapshot.targets.length);
       expect(result.outcomes.every(({ outcome }) => outcome === 'INDETERMINATE')).toBe(true);
       expect(result.outcomes.every(({ resolvedBy }) => resolvedBy === 'OWNER_RECONCILIATION')).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a Selling Legal Entity substitution before owner reconciliation or execution', () =>
@@ -451,7 +452,7 @@ describe('Product Price bulk management acceptance', () => {
       expect(failure).toBeInstanceOf(ProductPriceBulkRejected);
       expect(failure).toMatchObject({ code: 'BULK_SCOPE_MISMATCH' });
       expect(portCalls).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects omitted, substituted, or newly discovered Variant targets before owner execution', () =>
@@ -489,7 +490,7 @@ describe('Product Price bulk management acceptance', () => {
       expect(omitted).toMatchObject({ code: 'BULK_TARGET_SET_MISMATCH' });
       expect(addedLater).toMatchObject({ code: 'BULK_TARGET_SET_MISMATCH' });
       expect(portCalls).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('keeps Product-level administration as explicit exact-Variant intents, not inheritance', () => {

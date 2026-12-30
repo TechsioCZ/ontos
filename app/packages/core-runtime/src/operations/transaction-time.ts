@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
-import { DateTime, Effect, Predicate, Schema } from 'effect';
+import { Context, DateTime, Effect, Predicate, Schema } from 'effect';
 import type { CoreDbExecutor, CoreTransaction } from '../db/types.ts';
 import { OperationContextUnavailable } from './errors.ts';
 
@@ -39,27 +39,25 @@ export const trustedTransactionTime = (database: Pick<CoreDbExecutor, 'execute'>
 export const trustedStatementTime = (transaction: CoreTransaction) =>
   readOperationTime(transaction, sql`select statement_timestamp() as operation_at`);
 
-/** An owner's "now": see {@link trustedNowFrom}. Core gives it to the steps that may name an instant themselves. */
-export interface TrustedNowContext {
-  /** Asked when run, so an owner that needs no instant costs no statement. */
-  readonly trustedNow?: Effect.Effect<DateTime.Utc, OperationContextUnavailable>;
-}
+/**
+ * The clock of an owner step: the database's own `clock_timestamp()`, asked afresh every time. Core provides it to every
+ * owner step, over the step's open transaction where there is one. Without Core there is none, and it fails closed.
+ */
+export const TrustedClock = Context.Reference<Effect.Effect<DateTime.Utc, OperationContextUnavailable>>(
+  '@app/core-runtime/operations/transaction-time/TrustedClock',
+  { defaultValue: () => Effect.failSync(transactionTimeUnavailable) },
+);
 
 /**
- * The present instant that has come on both clocks: the earlier of the database's and the application's. An owner routine
- * refuses an instant ahead of the database clock, and another owner's service one ahead of its own, so the application
- * clock alone fails as soon as it runs milliseconds ahead.
+ * An owner's "now". Every owner asks the one database clock, so an instant asked for later is never earlier than one
+ * another owner already put on its proof, and an owner routine never sees one ahead of its own clock. Never compare or
+ * mix it with the application clock. Ask once where a computation starts, and again where a proof states its end.
  */
-export const trustedNowFrom = (
-  database: Pick<CoreDbExecutor, 'execute'>,
-): NonNullable<TrustedNowContext['trustedNow']> =>
-  Effect.suspend(() => trustedTransactionTime(database)).pipe(
-    Effect.zipWith(DateTime.now, (stored, local) => DateTime.min(stored, local)),
-  );
+export const trustedNow = Effect.flatten(TrustedClock);
 
-/** The owner step's trusted now; a context Core did not build has none and fails closed. */
-export const requireTrustedNow = (context: TrustedNowContext) =>
-  context.trustedNow ?? Effect.fail(transactionTimeUnavailable());
+/** Runs an owner step on the clock of `database`: its open transaction, or the pool where none is open. */
+export const withTrustedClock = (database: Pick<CoreDbExecutor, 'execute'>) =>
+  Effect.updateService(TrustedClock, () => readOperationTime(database, sql`select clock_timestamp() as operation_at`));
 
 /**
  * The select-list item `operation_at`: PostgreSQL's `statement_timestamp()`, the start of the statement

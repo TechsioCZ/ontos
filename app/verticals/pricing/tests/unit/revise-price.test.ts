@@ -26,6 +26,7 @@ import {
   preparePriceSourceEvidence,
   priceSourceFactFingerprint,
 } from '../../src/services/price-source-provenance.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '22222222-2222-4222-8222-222222222222';
 const legalEntityId = '33333333-3333-4333-8333-333333333333';
@@ -371,7 +372,7 @@ describe('Revise Price Action', () => {
         expect(result.outcome).toBe('PRICE_REVISION_CREATED');
         expect(result.revision.definition.identityKey).toEqual(historicalKey);
         expect(historical.definition.identityKey).toEqual(historicalKey);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('maps persistence revision and no-op outcomes distinctly', () =>
@@ -382,7 +383,7 @@ describe('Revise Price Action', () => {
       );
       expect(revised.outcome).toBe('PRICE_REVISION_CREATED');
       expect(unchanged.outcome).toBe('PRICE_REVISION_UNCHANGED');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('binds source authority assessment to the owner-resolved exact Price identity', () =>
@@ -411,7 +412,7 @@ describe('Revise Price Action', () => {
           trustedOperationAt: trusted.trustedOperationAt,
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('takes the effective time a value-only revision asks for, for the source check and the write', () =>
@@ -438,7 +439,7 @@ describe('Revise Price Action', () => {
       expect(result.outcome).toBe('PRICE_REVISION_CREATED');
       expect(assessed).toMatchObject([{ effectiveFrom: assertedAt }]);
       expect(written).toMatchObject([{ effectiveFrom: assertedAt, intent: 'VALUE_ONLY_CURRENT' }]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('assesses and writes an opened period from its stated instant', () =>
@@ -473,7 +474,7 @@ describe('Revise Price Action', () => {
       expect(result.outcome).toBe('PRICE_REVISION_CREATED');
       expect(assessed).toMatchObject([{ effectiveFrom: assertedAt }]);
       expect(written).toMatchObject([{ effectiveFrom: assertedAt, intent: 'OPEN_PERIOD' }]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses an assertion whose time is not the effective time the revision takes', () =>
@@ -484,7 +485,7 @@ describe('Revise Price Action', () => {
         Effect.flip,
       );
       expect(failure).toBeInstanceOf(RevisePriceSourceInvalid);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('never combines an acknowledgement with an own effective time', () =>
@@ -492,7 +493,7 @@ describe('Revise Price Action', () => {
       const both = valueOnlyPayload({ acknowledgement, effectiveFrom: assertedAt });
       const failure = yield* applyPriceRevision(both, trusted, () => Effect.die('must not persist')).pipe(Effect.flip);
       expect(failure).toBeInstanceOf(RevisePriceRejected);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails closed before the canonical write when source authority is not established', () =>
@@ -540,7 +541,7 @@ describe('Revise Price Action', () => {
         expect(failure).toBeInstanceOf(assessment.expected);
       }
       expect(persistenceCalls).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps duplicate source facts distinct from invalid provenance conflicts', () =>
@@ -556,7 +557,7 @@ describe('Revise Price Action', () => {
       expect(duplicate).toMatchObject({ reason: 'DUPLICATE_CORRELATION_HELD' });
       expect(invalid).toBeInstanceOf(RevisePriceSourceInvalid);
       expect(invalid).toMatchObject({ reason: 'MAPPING_REJECTED' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails a mismatched persisted commercial scope closed', () =>
@@ -580,7 +581,7 @@ describe('Revise Price Action', () => {
 
       expect(failure).toBeInstanceOf(RevisePriceRejected);
       expect(failure).toMatchObject({ code: 'revise_price_scope_mismatch' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('forwards a same-value edit with complete expected-Current evidence instead of short-circuiting', () =>
@@ -610,7 +611,7 @@ describe('Revise Price Action', () => {
       if (Schema.is(RevisePriceConflict)(failure)) {
         expect(failure.reason).toBe('EXPECTED_CURRENT_MISMATCH');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps future-schedule acknowledgement and stale schedule conflict typed', () =>
@@ -627,7 +628,7 @@ describe('Revise Price Action', () => {
       );
       expect(acknowledgementExit.toString()).toContain(RevisePriceAcknowledgementRequired.name);
       expect(staleExit.toString()).toContain(RevisePriceConflict.name);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects cross-principal and cross-Price acknowledgement redemption before persistence', () =>
@@ -650,7 +651,7 @@ describe('Revise Price Action', () => {
           expect(failure.code).toBe('revise_price_acknowledgement_mismatch');
         }
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('redeems a challenged edit at a later server time without moving its authenticated start', () =>
@@ -675,7 +676,7 @@ describe('Revise Price Action', () => {
         return Effect.succeed(persistenceSuccess('REVISED'));
       });
       expect(result.outcome).toBe('PRICE_REVISION_CREATED');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('commits the Action challenge before a distinct later Action redeems it', () =>
@@ -714,7 +715,7 @@ describe('Revise Price Action', () => {
       );
       expect(redeemed).toMatchObject({ outcome: 'PRICE_REVISION_CREATED' });
       expect(auditCount).toBe(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a mismatched Price target before persistence', () =>
@@ -728,7 +729,7 @@ describe('Revise Price Action', () => {
       };
       const exit = yield* Effect.exit(applyPriceRevision(mismatched, trusted, () => Effect.die('must not persist')));
       expect(exit.toString()).toContain(RevisePriceRejected.name);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps a correction target bound to the exact Price identity', () =>
@@ -802,7 +803,7 @@ describe('Revise Price Action', () => {
         applyPriceRevision(mismatchedTenant, trusted, () => Effect.die('must not persist a cross-Tenant correction')),
       );
       expect(exit.toString()).toContain(RevisePriceRejected.name);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('binds valid expected-Current evidence to the complete branded PriceRef before persistence', () =>
@@ -820,7 +821,7 @@ describe('Revise Price Action', () => {
         );
         expect(exit.toString()).toContain(RevisePriceRejected.name);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('preserves generalized currency decoding but holds unsupported Tenant currency before persistence', () =>
@@ -851,7 +852,7 @@ describe('Revise Price Action', () => {
         reason: 'CURRENCY_NOT_SUPPORTED_FOR_TENANT',
       });
       expect(persistenceCalls).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('rejects an invalid period and non-representable monetary amount', () => {

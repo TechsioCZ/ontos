@@ -32,6 +32,7 @@ import { composePricingDiscountFeeAllocations } from '../../src/services/discoun
 import { ownerConnectionStub, verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
 import { makeIssue779Scenario } from './support/issue-779-line-value.fixture.ts';
 import { noApplicableOffer } from './support/promotion-application-set.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const voucherA = '00000000-0000-4000-8000-0000000019a1';
 const voucherB = '00000000-0000-4000-8000-0000000019b2';
@@ -117,7 +118,7 @@ describe('the candidate states its Voucher choices (#1957)', () => {
       // Removal leaves the candidate without the field, and the owner is then asked with no choice at all.
       const { voucherChoices: _removed, ...removed } = selectedB;
       expect((yield* requestFor(removed)).voucherChoices).toEqual({ product: [] });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses a choice for a foreign occurrence, a second product slot and an empty statement', () =>
@@ -143,7 +144,7 @@ describe('the candidate states its Voucher choices (#1957)', () => {
       expect(decodesVoucherId(voucherA)).toBe(true);
       expect(decodesVoucherId('SHOUTED-CODE')).toBe(false);
       expect(decodesVoucherId(voucherA.toUpperCase())).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('never turns a held choice into a confirmed absence of offers', () =>
@@ -168,7 +169,7 @@ describe('the candidate states its Voucher choices (#1957)', () => {
         owner: { ask: () => Effect.die('A held Voucher choice must never reach the owner') },
       }).pipe(Effect.flip);
       expect(failure).toBeInstanceOf(PricingPromotionVoucherRejected);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -223,7 +224,7 @@ describe('the owner question carries the held choices and only those (#1957)', (
       const heldRequest = yield* ownerRequestParts(held);
       const choiceFree = yield* ask({ ownerRequest: heldRequest }, decision).pipe(Effect.flip);
       expect(choiceFree).toBeInstanceOf(PricingPromotionUnverifiable);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -284,7 +285,7 @@ describe('the owner question carries the held choices and only those (#1957)', (
             PricingPromotionUnavailable,
           );
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -340,7 +341,7 @@ describe('the display pair carries no Voucher choice (ADR-0035 amendment, #898)'
 
       // A choice-free candidate still asks as before.
       expect(yield* pricingPromotionOwnerRequest(decision)).toMatchObject({ purchaseRef: expect.any(String) });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -359,7 +360,7 @@ describe('the display pair carries no Voucher choice (ADR-0035 amendment, #898)'
         expect(
           yield* askerFor(scope, () => Effect.fail(cause))(freeQuestion, decision).pipe(Effect.flip),
         ).toBeInstanceOf(PricingPromotionUnverifiable);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('classes every published 422 Voucher rejection code, and only for a candidate that holds a choice', () =>
@@ -384,7 +385,7 @@ describe('the display pair carries no Voucher choice (ADR-0035 amendment, #898)'
           yield* askerFor(scope, () => Effect.fail(cause))(freeQuestion, decision).pipe(Effect.flip),
         ).toBeInstanceOf(PricingPromotionUnverifiable);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -418,7 +419,7 @@ describe('a missing monetary basis is its own class (#1957, #1808)', () => {
       expect(yield* askerFor(scope, () => Effect.fail(outage))(question, held).pipe(Effect.flip)).toBeInstanceOf(
         PricingPromotionUnavailable,
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -432,7 +433,7 @@ describe('the display pair states exactly why a held Voucher choice is refused (
       expect(refused).toMatchObject({ reason: expect.stringContaining('ADR-0035') });
       expect(refused).toMatchObject({ reason: expect.stringContaining('purchase-purpose Read') });
       expect(refused).toMatchObject({ reason: expect.not.stringContaining('#1808') });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -457,7 +458,7 @@ describe('Voucher choices are canonical, so equal choices are one candidate (#19
       const slotB = { occurrenceId: 'line-b', voucherId: voucherB };
       expect(accepts(withChoices(decision, { product: [slotA, slotB] }))).toBe(true);
       expect(accepts(withChoices(decision, { product: [slotB, slotA] }))).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('matches a Quotation only for the very choices it was issued for', () =>
@@ -491,6 +492,6 @@ describe('Voucher choices are canonical, so equal choices are one candidate (#19
         ),
       ).toBe(false);
       expect(pricingQuotationMatchesCurrentDecision(quotation, currentRequestFor(decision))).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

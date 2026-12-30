@@ -1,3 +1,4 @@
+import { withTrustedClock } from '@app/core-runtime/testing/reads';
 import type { OperationalScope } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { PriceSourceAssertionInputSchema } from '@app/pricing-contracts/domain/price-source-provenance';
@@ -122,7 +123,7 @@ const runGrant = (runtime: PricingTestDatabase, selectedPayload: GrantExternalPr
         recordDataAccess: () => Effect.void,
         scope,
         services,
-      });
+      }).pipe(withTrustedClock(transaction));
     }),
   );
 

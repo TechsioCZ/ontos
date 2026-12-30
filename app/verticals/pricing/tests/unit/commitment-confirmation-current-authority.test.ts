@@ -1,3 +1,4 @@
+import { TrustedClock } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import type { CurrentPricingDecisionRequest } from '@app/pricing-contracts/current-pricing-decision';
@@ -33,6 +34,7 @@ import {
   makeIssue788CommercialTotal,
   makeIssue788MaterialEvidence,
 } from './support/issue-788-confirmation.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const ownerProofConfiguration = ConfigProvider.fromUnknown({
   ONTOS_PRICING_CONFIRMATION_KEY_LINEAGE_REF: 'pricing-current-unit-lineage',
@@ -103,13 +105,15 @@ interface Calls {
 const issue = Effect.fn('test.issueCurrent')(function* issueCurrent(
   given: Scenario,
   overrides: {
+    /** How far the application clock runs ahead of the database clock. */
+    readonly applicationAheadMillis?: number;
     readonly authority?: 'absent' | 'unavailable';
     readonly bound?: readonly (PricingCommitmentBoundCurrentPurchase | 'unavailable')[];
     readonly proof?: 'unavailable';
     readonly resolve?: PricingCommitmentCurrentResolver;
   } = {},
 ) {
-  yield* issuanceInstant.pipe(DateTime.toEpochMillis, TestClock.setTime);
+  yield* TestClock.setTime(DateTime.toEpochMillis(issuanceInstant) + (overrides.applicationAheadMillis ?? 0));
   const calls: Calls = { bindings: [], resolutions: [] };
   const proof = yield* pricingCommitmentOwnerProof;
   const answers: readonly (PricingCommitmentBoundCurrentPurchase | 'unavailable')[] = overrides.bound ?? [
@@ -200,7 +204,7 @@ it.layer(withProof)('Production Current-backed Pricing Confirmation (#902)', (su
       expect(calls.resolutions[0]?.currentDecision.decision.operationTime).toBe(DateTime.formatIso(issuanceInstant));
       expect(calls.resolutions[0]?.trusted).toMatchObject(trusted);
       expect(calls.bindings).toContainEqual(given.binding);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('stays unverifiable when the production Current authority is not installed', () =>
@@ -216,7 +220,7 @@ it.layer(withProof)('Production Current-backed Pricing Confirmation (#902)', (su
         retryable: true,
       });
       expect(calls.bindings).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('fails closed without evaluating when the permanent Order binding cannot be verified', () =>
@@ -232,7 +236,7 @@ it.layer(withProof)('Production Current-backed Pricing Confirmation (#902)', (su
         retryable: true,
       });
       expect(calls.resolutions).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses a legacy binding with no direct pricing source', () =>
@@ -248,6 +252,20 @@ it.layer(withProof)('Production Current-backed Pricing Confirmation (#902)', (su
       });
       expect(Predicate.isTagged(outcome, 'SOURCE_UNVERIFIABLE')).toBe(true);
       expect(calls.resolutions).toEqual([]);
+    }).pipe(withStandInDatabaseClock),
+  );
+
+  suite.effect('prices and issues at the database instant however far the application clock runs ahead', () =>
+    Effect.gen(function* applicationClockAhead() {
+      const given = yield* scenario();
+      const databaseInstant = DateTime.formatIso(issuanceInstant);
+      for (const applicationAheadMillis of [20, 5000]) {
+        const { calls, outcome } = yield* issue(given, { applicationAheadMillis }).pipe(
+          Effect.provideService(TrustedClock, Effect.succeed(issuanceInstant)),
+        );
+        expect(calls.resolutions[0]?.currentDecision.decision.operationTime).toBe(databaseInstant);
+        expect(outcome).toMatchObject({ confirmation: { issuedAt: databaseInstant } });
+      }
     }),
   );
 
@@ -289,7 +307,7 @@ it.layer(withProof)('Production Current-backed Pricing Confirmation (#902)', (su
         subject,
       });
       expect(Predicate.isTagged(outcome, 'SOURCE_UNVERIFIABLE')).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses to price a guest binding with the gateway principal’s retail profile', () =>
@@ -304,7 +322,7 @@ it.layer(withProof)('Production Current-backed Pricing Confirmation (#902)', (su
         ),
       ).toEqual({ reason: 'PURCHASE_CHANGED', retryable: false });
       expect(calls.resolutions).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('never reprices a Quotation-backed prepared purchase as Current', () =>
@@ -329,7 +347,7 @@ it.layer(withProof)('Production Current-backed Pricing Confirmation (#902)', (su
         retryable: false,
       });
       expect(calls.resolutions).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('maps unavailable, unresolved and ineligible owner evaluation to typed non-success', () =>
@@ -389,7 +407,7 @@ it.layer(withProof)('Production Current-backed Pricing Confirmation (#902)', (su
         reason: 'Customer Context rejected the exact quotation subject authority',
         retryable: false,
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses a fresh result for another purchase or price than the bound one', () =>
@@ -436,7 +454,7 @@ it.layer(withProof)('Production Current-backed Pricing Confirmation (#902)', (su
         reason: 'The accepted Current attempt does not retain one complete coherent material snapshot',
         retryable: true,
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses evidence from another attempt revision instead of repairing the snapshot', () =>
@@ -462,7 +480,7 @@ it.layer(withProof)('Production Current-backed Pricing Confirmation (#902)', (su
         reason: 'The accepted Current attempt does not retain one complete coherent material snapshot',
         retryable: true,
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('rechecks the Order binding at mint time and fails closed on change or unavailability', () =>
@@ -502,7 +520,7 @@ it.layer(withProof)('Production Current-backed Pricing Confirmation (#902)', (su
         reason: 'PERMANENT_ORDER_BINDING_UNVERIFIABLE',
         retryable: true,
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('issues nothing when the owner proof issuer is unavailable', () =>
@@ -514,7 +532,7 @@ it.layer(withProof)('Production Current-backed Pricing Confirmation (#902)', (su
           Match.orElse(({ _tag }) => _tag),
         ),
       ).toEqual({ reason: 'ISSUER_UNAVAILABLE', retryable: true });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('issues nothing once a known material boundary has passed before issuance', () =>
@@ -561,7 +579,7 @@ it.layer(withProof)('Production Current-backed Pricing Confirmation (#902)', (su
         reason: 'Current material evidence crossed a known boundary before issuance',
         retryable: true,
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -588,7 +606,7 @@ describe('Current-backed source completion', () => {
           }),
         ),
       ).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('selects only the single observed attempt that carries the published result', () =>
@@ -612,6 +630,6 @@ describe('Current-backed source completion', () => {
       expect(acceptedCurrentAttempt(given.issuance, [stale, ready])).toEqual(Option.some(given.acceptedAttempt));
       expect(Option.isNone(acceptedCurrentAttempt(given.issuance, [ready, ready]))).toBe(true);
       expect(Option.isNone(acceptedCurrentAttempt(given.issuance, [stale]))).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

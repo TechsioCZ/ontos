@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.pricing
 // @ontos-action-slug revise-price
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { commitActionThenReject, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { commitActionThenReject, defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { PriceIdentityKeySchema } from '@app/pricing-contracts/domain/price-definition';
 import {
   PriceSourceAssertionDependencySchema,
@@ -426,7 +426,7 @@ export const handleRevisePrice = Effect.fn('RevisePriceAction.handle')(function*
       legalEntityId: context.scope.legalEntityId,
       requestCorrelationId: context.scope.correlationId,
       tenantId: context.scope.tenantId,
-      trustedOperationAt: yield* DateTime.nowAsDate,
+      trustedOperationAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
     },
     context.services,
   ).pipe(

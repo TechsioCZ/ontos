@@ -1,7 +1,7 @@
 import { freshCurrentOwnersForPreparation, freshCurrentOwnersForScope } from '../actions/manage-quotation.action.ts';
 import type { FreshCurrentOwners } from '../actions/manage-quotation.action.ts';
 import { revalidatePreparedPricingOwnerEvidence } from './prepared-pricing-owner-evidence.ts';
-import { OperationContextUnavailable } from '@app/core-runtime';
+import { OperationContextUnavailable, trustedNow } from '@app/core-runtime';
 import type {
   OperationalScope,
   ScopedTransactionExecutor,
@@ -391,9 +391,10 @@ export const commitmentConfirmationProductionForScope = Effect.fn('PricingCommit
                   reason: 'PAYLOAD_TAMPERED' as const,
                 };
               }
-              const evidence = yield* proof
-                .quotationEvidence(quotation, DateTime.formatIso(yield* DateTime.now))
-                .pipe(Effect.option);
+              const evidence = yield* trustedNow.pipe(
+                Effect.flatMap((now) => proof.quotationEvidence(quotation, DateTime.formatIso(now))),
+                Effect.option,
+              );
               return Option.isSome(evidence)
                 ? { evidence: evidence.value, kind: 'QUOTATION_AUTHENTIC' as const }
                 : {
@@ -551,7 +552,7 @@ export const prepareCommitmentConfirmationProductionServices = Effect.fn(
     }
     const { confirmation } = prepared;
     const check = Effect.gen(function* checkCurrentEvidence() {
-      const now = DateTime.formatIso(yield* DateTime.now);
+      const now = DateTime.formatIso(yield* trustedNow);
       if (now < confirmation.issuedAt || now >= confirmation.expiresAt) {
         return yield* unavailable('The prepared Current confirmation expired during commit');
       }

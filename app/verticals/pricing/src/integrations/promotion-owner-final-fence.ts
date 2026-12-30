@@ -5,7 +5,12 @@
  * owner answering again that no offer reaches the purchase.
  */
 import type { ActiveApplicationCompositionLoad, ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
-import { ActiveApplicationCompositionService, loadActiveApplicationComposition } from '@app/core-runtime';
+import {
+  ActiveApplicationCompositionService,
+  loadActiveApplicationComposition,
+  requireLiveActiveApplicationCompositionLease,
+  trustedNow,
+} from '@app/core-runtime';
 import type { PricingMaterialEvidenceFenceSource } from '@app/pricing-contracts/domain/material-evidence';
 import type { VerifiedPromotionApplicationSet } from '@app/pricing-contracts/domain/promotion-application-set';
 import { DateTime, Effect, Layer, Schema } from 'effect';
@@ -61,33 +66,24 @@ const ownerAnswerFailure = (reason: string, cause: unknown) =>
       })
     : unavailable(reason, cause);
 
-const assertCompositionCurrentAt = (
-  snapshot: ActiveApplicationCompositionSnapshot,
-  instant: string,
-  compositionRevision: string,
-): Effect.Effect<ActiveApplicationCompositionSnapshot, PricingOwnerMaterialEvidenceFenceGatewayUnavailable> => {
-  if (snapshot.composition.revision !== compositionRevision) {
-    return Effect.fail(unavailable('Promotion module-absence evidence belongs to a different composition revision'));
-  }
-  const checkedAt = DateTime.makeUnsafe(instant);
-  if (
-    DateTime.toEpochMillis(snapshot.observedAt) > DateTime.toEpochMillis(checkedAt) ||
-    DateTime.toEpochMillis(checkedAt) >= DateTime.toEpochMillis(snapshot.validUntil)
-  ) {
-    return Effect.fail(
-      unavailable('Active Application Composition evidence is not Current through the Promotion final-fence instant'),
-    );
-  }
-  return Effect.succeed(snapshot);
-};
+const readNow = trustedNow.pipe(Effect.mapError((cause) => unavailable('The database clock is unavailable', cause)));
 
-const loadComposition = (load: ActiveApplicationCompositionLoad, instant: string, compositionRevision: string) =>
-  load.pipe(
+/** The lease is the application's own and is judged by its own clock; it never enters the proof's timeline. */
+const loadComposition = Effect.fnUntraced(function* loadComposition(
+  load: ActiveApplicationCompositionLoad,
+  compositionRevision: string,
+) {
+  const snapshot = yield* load.pipe(
+    Effect.tap(requireLiveActiveApplicationCompositionLease),
     Effect.mapError((cause) =>
       unavailable('Authoritative active Application Composition evidence for Promotion is unavailable', cause),
     ),
-    Effect.flatMap((snapshot) => assertCompositionCurrentAt(snapshot, instant, compositionRevision)),
   );
+  if (snapshot.composition.revision !== compositionRevision) {
+    return yield* unavailable('Promotion module-absence evidence belongs to a different composition revision');
+  }
+  return snapshot;
+});
 
 export const installsPromotion = (snapshot: ActiveApplicationCompositionSnapshot): boolean =>
   snapshot.composition.modules.some(({ moduleId }) => moduleId === PROMOTION_MODULE_ID);
@@ -207,12 +203,11 @@ export const makePricingPromotionOwnerFinalFenceGateway = (
     function* confirm(request) {
       const { compositionRevision, observations, through, typedSources } = request;
       if (observations.length === 0 && (typedSources === undefined || typedSources.length === 0)) {
-        const snapshot = yield* loadComposition(load, through, compositionRevision);
+        // Asked before the load: a lease live afterwards was live at this instant, which is not before `through`.
+        const verifiedThrough = DateTime.formatIso(yield* readNow);
+        const snapshot = yield* loadComposition(load, compositionRevision);
         if (!installsPromotion(snapshot)) {
-          return {
-            confirmations: [],
-            verifiedThrough: snapshot.validUntil.pipe(DateTime.subtract({ milliseconds: 1 }), DateTime.formatIso),
-          };
+          return { confirmations: [], verifiedThrough };
         }
         const absence = yield* confirmNoApplicableOffer(replayFor, request);
         const absentThrough = DateTime.formatIso(absence.verifiedAt);
@@ -256,16 +251,16 @@ export const makePricingPromotionOwnerFinalFenceGateway = (
           'Exact candidate evaluation context is required for Promotion module-absence verification',
         );
       }
-      const snapshot = yield* loadComposition(load, verificationContext.evaluatedAt, compositionRevision);
+      const snapshot = yield* loadComposition(load, compositionRevision);
       if (!installsPromotion(snapshot)) {
-        return { completedAt: DateTime.formatIso(snapshot.observedAt), observations: [] };
+        return { completedAt: DateTime.formatIso(yield* readNow), observations: [] };
       }
       const absence = yield* confirmNoApplicableOffer(replayFor, request);
       return { completedAt: DateTime.formatIso(absence.verifiedAt), observations: [] };
     }
     const replayed = yield* replaySelected(replayFor, { ...request, expectations: sources });
     const observations = replayed.map(({ observation }) => observation);
-    const now = DateTime.formatIso(yield* DateTime.now);
+    const now = DateTime.formatIso(yield* readNow);
     return {
       completedAt: [now, ...observations.map(({ observedAt }) => observedAt)].toSorted().at(-1) ?? now,
       observations,

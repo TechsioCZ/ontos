@@ -69,6 +69,7 @@ import { makeIssue788MaterialEvidence } from './support/issue-788-confirmation.f
 import { makeProvenAbsentOutcome } from './support/proven-absence.fixture.ts';
 import { testCompositionRevision, verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
 import { unitPriceCalculationAttempt, unitPriceFixtureEffectiveAt } from './support/unit-price-calculation.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const decodeVerification = Schema.decodeUnknownSync(
   Schema.fromJsonString(PricingPurchaseContextVerificationRequestSchema),
@@ -997,7 +998,7 @@ const sixAlternatives = Effect.fn('Pricing.testConcurrentAlternatives')(function
 
 it.layer(services)('Current Pricing alternatives', (suite) => {
   suite.effect('prepares six alternatives before publishing three at a time and drains one SQL lane on failure', () =>
-    withModuleOperationExecution(execution, sixAlternatives()),
+    withModuleOperationExecution(execution, sixAlternatives()).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('rejects a missing lease, another verified scope or different composition before asking CCC', () => {
@@ -1042,7 +1043,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
         });
       }
       expect(owner.calls).toEqual([]);
-    }).pipe(...owner.services);
+    }).pipe(...owner.services, withStandInDatabaseClock);
   });
 
   suite.effect('prepared purchases cannot be finished outside the lease or under a different correlation', () => {
@@ -1064,7 +1065,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
         ),
       ).toEqual({ kind: 'unavailable' });
       expect(owner.calls).toHaveLength(1);
-    }).pipe(...owner.services);
+    }).pipe(...owner.services, withStandInDatabaseClock);
   });
 
   suite.effect('holds the original CCC cutoff through release and bounds each validation by its dispatch', () =>
@@ -1156,7 +1157,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
           });
         }
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('withholds single, all-absent and mixed answers when rights are revoked before the last absence', () =>
@@ -1194,7 +1195,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
         expect((yield* runPublicationBatch([a, b], { issuing })).result.kind).toBe('verified');
         expect(grants).toBe(1);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('answers a proven absence per purchase beside the prices, and any other outcome for none', () =>
@@ -1268,7 +1269,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
           result: { kind: 'unavailable' },
         });
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('proves an absence again after the cut, at one instant with the prices, or answers none', () =>
@@ -1322,7 +1323,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
           result: { kind: 'unavailable' },
         });
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('ends an absence where a price of its exact key starts', () =>
@@ -1346,7 +1347,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
           result: { kind: 'unavailable' },
         });
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('one CCC denial withholds every amount before any Pricing evaluation', () => {
@@ -1367,10 +1368,10 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
         expect(owner.calls.map(({ headers }) => headers.get('authorization'))).toEqual(['Bearer grant-1']);
         expect(result).toStrictEqual({ kind: 'unavailable' });
       }),
-    ).pipe(...owner.services);
+    ).pipe(...owner.services, withStandInDatabaseClock);
   });
 
   suite.effect('two independent six-unit choices never receive the ten-unit tier of a joint purchase', () =>
-    withModuleOperationExecution(execution, compareTiers),
+    withModuleOperationExecution(execution, compareTiers).pipe(withStandInDatabaseClock),
   );
 });

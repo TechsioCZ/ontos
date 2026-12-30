@@ -1,5 +1,5 @@
 import { PricingPurchaseContextVerificationEvidenceSchema } from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
-import { readModuleOperationRequirement, readVerifiedGatewayCompositionRevision } from '@app/core-runtime';
+import { readModuleOperationRequirement, readVerifiedGatewayCompositionRevision, trustedNow } from '@app/core-runtime';
 import type { OperationalScope, ReadOwnerTransaction } from '@app/core-runtime';
 import type { CurrentPricingDecisionRequest } from '@app/pricing-contracts/current-pricing-decision';
 import {
@@ -177,7 +177,11 @@ const guardedClock = (initial: string) => {
   let latest = initial;
   return () =>
     Effect.gen(function* monotonicObservation() {
-      const now = DateTime.formatIso(yield* DateTime.now);
+      const asked = yield* Effect.option(trustedNow);
+      if (Option.isNone(asked)) {
+        return yield* Effect.fail(unavailable);
+      }
+      const now = DateTime.formatIso(asked.value);
       if (now < latest) {
         return yield* Effect.fail(unavailable);
       }
@@ -314,7 +318,11 @@ export const prepareCurrentPricingAlternatives = Effect.fn('Pricing.prepareCurre
     if (compositionRevision === undefined || readVerifiedGatewayCompositionRevision(scope) !== compositionRevision) {
       return unavailable;
     }
-    const startedAt = DateTime.formatIso(yield* DateTime.now);
+    const started = yield* Effect.option(trustedNow);
+    if (Option.isNone(started)) {
+      return unavailable;
+    }
+    const startedAt = DateTime.formatIso(started.value);
     const readClock = guardedClock(startedAt);
     const requests = decodePurchases(inputRequests);
     if (Option.isNone(requests) || !comparable(requests.value, startedAt)) {

@@ -105,7 +105,7 @@ import {
   lockApplicationCompositionReadScope,
   precheckApplicationCompositionAdmission,
 } from '../modules/application-composition-authority.ts';
-import { trustedNowFrom, trustedTransactionTime } from '../operations/transaction-time.ts';
+import { trustedTransactionTime, withTrustedClock } from '../operations/transaction-time.ts';
 import type { ModuleEntrypointGatewayService } from '../modules/module-entrypoint-gateway.ts';
 import { ModuleEntrypointGateway } from '../modules/module-entrypoint-gateway.ts';
 import type { OperationalScope, OperationalScopeResolverService } from '../operations/context.ts';
@@ -2180,7 +2180,7 @@ const readRuntimeFromDependencies = <
             ).pipe(Effect.provideContext(kernel)),
           ),
         ),
-      );
+      ).pipe(withTrustedClock(database.executor));
 
     /**
      * A storefront search read admitted earlier in this process runs on that admission while the assertion lives
@@ -2461,6 +2461,7 @@ const readRuntimeFromDependencies = <
                   );
                 }),
                 insideDatabaseTransaction(descriptor.readKey),
+                withTrustedClock(transaction),
               ),
             )
             .pipe(
@@ -2481,12 +2482,7 @@ const readRuntimeFromDependencies = <
             withOptional(
               withOptional(
                 withOptional(
-                  {
-                    readKey: descriptor.readKey,
-                    scope,
-                    transaction: ownerTransaction,
-                    trustedNow: trustedNowFrom(executor),
-                  },
+                  { readKey: descriptor.readKey, scope, transaction: ownerTransaction },
                   'compositionRevision',
                   admittedCompositionRevision,
                 ),
@@ -2508,6 +2504,7 @@ const readRuntimeFromDependencies = <
         // Owner `prepare`: SpiceDB grants and other remote calls, before any transaction exists, so a
         // slow authorization round trip never holds a pooled connection. It yields the transaction step.
         const loadWith = yield* Effect.suspend(() => getReadStages(registration)(decodedInput, ownerStepsContext)).pipe(
+          withTrustedClock(executor),
           sanitizeOwnerFailure,
         );
         let closeWorkloadAdmission: (() => void) | undefined;
@@ -2620,6 +2617,7 @@ const readRuntimeFromDependencies = <
           .transaction((transaction) =>
             readTransactionBody(transaction).pipe(
               insideDatabaseTransaction(descriptor.readKey),
+              withTrustedClock(transaction),
               trustedSettlement.capture,
             ),
           )
@@ -2650,6 +2648,7 @@ const readRuntimeFromDependencies = <
               finishing = false;
             }),
           ),
+          withTrustedClock(executor),
           sanitizeOwnerFailure,
         );
         const result = yield* Schema.decodeUnknownEffect(Schema.toType(descriptor.resultSchema), {

@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.pricing
 // @ontos-action-slug manage-external-price-source-policy
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 
 import {
@@ -151,7 +151,7 @@ export const handleManageExternalPriceSourcePolicy = Effect.fn('ManageExternalPr
       {
         legalEntityId: context.scope.legalEntityId,
         tenantId: context.scope.tenantId,
-        trustedOperationAt: yield* DateTime.nowAsDate,
+        trustedOperationAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
       },
       context.services,
     );

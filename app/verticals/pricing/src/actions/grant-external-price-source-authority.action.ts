@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.pricing
 // @ontos-action-slug grant-external-price-source-authority
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 
 import {
@@ -109,7 +109,7 @@ export const handleGrantExternalPriceSourceAuthority = Effect.fn('GrantExternalP
       {
         legalEntityId: context.scope.legalEntityId,
         tenantId: context.scope.tenantId,
-        trustedOperationAt: yield* DateTime.nowAsDate,
+        trustedOperationAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
       },
       context.services.store,
     );

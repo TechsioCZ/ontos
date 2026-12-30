@@ -5,7 +5,6 @@ import type { ListAccessPredicate } from '../access/decision/list-access.ts';
 import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
 import type { OperationalScope } from '../operations/context.ts';
 import type { OperationContextUnavailable } from '../operations/errors.ts';
-import type { TrustedNowContext } from '../operations/transaction-time.ts';
 import { ResourceIdentitySchema } from '../resources/scoped-resource-id.ts';
 import type { AccessAnswers, AccessQuestions } from '../sdk/read.ts';
 import type { ReadEvidenceCaptureMode } from './definition.ts';
@@ -36,7 +35,7 @@ export interface ReadEvidenceMetadata {
  * What every owner step of a Read knows: the Read, its Core-verified scope, the verified composition,
  * and the access gate's own answer for this caller's rows and fields.
  */
-export interface ReadPrepareContext extends TrustedNowContext {
+export interface ReadPrepareContext {
   /**
    * Core's answers to the descriptor's `accessQuestions`, by the names it gave them. Present exactly
    * when a `{ load }` or staged read declares questions: Core asks them after the read's own decision
@@ -87,8 +86,7 @@ export type ReadOwnerTransaction = <Value, Failure, Requirements>(
 
 /**
  * The owner transaction step: scoped database services and whatever `prepare` established. A pipeline without
- * `prepare` has nothing prepared, so its load step may be called without it. Ask `trustedNow` in `prepare`:
- * here it would take a second connection while the transaction holds one.
+ * `prepare` has nothing prepared, so its load step may be called without it.
  */
 export type ReadLoadContext<Services, Prepared = undefined> = ReadPrepareContext & {
   readonly services: Services;
@@ -102,7 +100,7 @@ export interface ReadFinishContext<Prepared, Loaded> extends ReadPrepareContext 
 }
 
 /** What a single-handler Read receives: the Read, its Core-verified scope, and the scoped owner services. */
-export interface ReadHandlerContext<Services> extends TrustedNowContext {
+export interface ReadHandlerContext<Services> {
   /** Core's answers to the descriptor's `accessQuestions`; see {@link ReadPrepareContext}. */
   readonly access?: AccessAnswers<AccessQuestions>;
   /** The declared result paths this caller's field grants deny (O17, O25); see {@link ReadPrepareContext}. */

@@ -206,7 +206,7 @@ import {
   OperationContextInvalid,
   OperationContextUnavailable,
 } from '../operations/errors.ts';
-import { trustedNowFrom } from '../operations/transaction-time.ts';
+import { withTrustedClock } from '../operations/transaction-time.ts';
 import type { ActionPolicy, ActionPolicyEvaluatorInput, ActionPreparationPolicyEvaluator } from './policy.ts';
 import { PolicyDenied } from './policy.ts';
 import type {
@@ -3349,7 +3349,11 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                 ),
               );
               return yield* snapshot(scoped);
-            }).pipe(insideDatabaseTransaction(input.registration.descriptor.actionKey), settlement.capture),
+            }).pipe(
+              insideDatabaseTransaction(input.registration.descriptor.actionKey),
+              withTrustedClock(transaction),
+              settlement.capture,
+            ),
           )
           .pipe(
             settlement.recover,
@@ -3453,7 +3457,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                   transaction: preparationTransaction,
                 }),
               ),
-            ),
+            ).pipe(withTrustedClock(database.executor)),
           ),
         );
         preparationOpen = false;
@@ -3906,7 +3910,6 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               recordDataAccess: collector.recordDataAccess,
               scope,
               services,
-              trustedNow: trustedNowFrom(drizzleTransaction),
             };
             const handlerContext = Object.freeze(
               accessDecision === undefined
@@ -4075,6 +4078,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                         },
                         transactionProgram(transaction).pipe(
                           insideDatabaseTransaction(input.registration.descriptor.actionKey),
+                          withTrustedClock(transaction),
                           Effect.ensuring(Effect.sync(() => closeWorkloadAdmission?.())),
                         ),
                       ).pipe(Effect.onExit((exit) => Ref.set(transactionBodyExit, exit))),

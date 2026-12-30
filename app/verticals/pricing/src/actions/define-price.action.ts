@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.pricing
 // @ontos-action-slug define-price
 import type { ActionHandlerContext, ActionServicePreparationContext, ActionServiceFactory } from '@app/core-runtime';
-import { OperationContextUnavailable, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { OperationContextUnavailable, defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
 import { PricingCurrencyCodeSchema } from '@app/pricing-contracts/current-supported-currencies';
 import type {
@@ -404,7 +404,7 @@ export const handleDefinePrice = Effect.fn('DefinePriceAction.handle')(function*
       legalEntityId: context.scope.legalEntityId,
       requestCorrelationId: context.scope.correlationId,
       tenantId: context.scope.tenantId,
-      trustedOperationAt: yield* DateTime.nowAsDate,
+      trustedOperationAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
     },
     context.services,
   ).pipe(Effect.flatMap(failOnDependencyOutage));
@@ -524,7 +524,21 @@ export const prepareDefinePriceOwnerPorts = Effect.fn('DefinePriceAction.prepare
           : Effect.gen(function* validatePreparedSelection() {
               const assessment = yield* Effect.fromResult(observed.selection);
               if ('status' in assessment && assessment.status === 'VALID') {
-                const now = DateTime.toEpochMillis(yield* DateTime.now);
+                const now = DateTime.toEpochMillis(
+                  yield* trustedNow.pipe(
+                    Effect.mapError((cause) =>
+                      Object.defineProperty(
+                        new PricingCatalogSelectionUnavailable({
+                          code: 'pricing_catalog_selection_unavailable',
+                          reason: 'The database clock is unavailable',
+                          retryable: true,
+                        }),
+                        'cause',
+                        { value: cause },
+                      ),
+                    ),
+                  ),
+                );
                 if (
                   DateTime.toEpochMillis(DateTime.makeUnsafe(assessment.assessedAt)) > now ||
                   (assessment.validUntil !== undefined &&

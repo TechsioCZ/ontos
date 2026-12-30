@@ -49,6 +49,7 @@ import {
 import { pricingManifest } from '../../vertical.manifest.ts';
 import { pricingRegistration } from '../../vertical.registration.ts';
 import { makeOwnerTransport, ownerBearer, ownerTransportConfiguration } from './support/owner-transport.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -318,7 +319,7 @@ describe('Product Commercial Fee bulk management (#797)', () => {
         snapshot.targets.map(({ targetId }) => targetId),
       );
       expect(executed).toEqual(snapshot.targets.map(({ targetId }) => targetId));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reconciles once before command execution and preserves acknowledgement challenges', () =>
@@ -363,7 +364,7 @@ describe('Product Commercial Fee bulk management (#797)', () => {
       expect(result.outcomes.map(({ outcome }) => outcome)).toEqual(['UNCHANGED', 'REJECTED']);
       expect(result.outcomes[1]).toMatchObject({ acknowledgementChallenge, resolvedBy: 'OWNER_RECONCILIATION' });
       expect(Schema.is(ManageProductCommercialFeesBulkResultSchema)(result)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -397,7 +398,7 @@ describe('Product Commercial Fee bulk management (#797)', () => {
           { outcome: 'INDETERMINATE', reasonCode: 'OwnerOutcomeOperationMismatch' },
         ]);
         expect(Schema.is(ManageProductCommercialFeesBulkResultSchema)(result)).toBe(true);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reports an authorized command outage as indeterminate without a second command attempt', () =>
@@ -425,7 +426,7 @@ describe('Product Commercial Fee bulk management (#797)', () => {
           resolvedBy: 'OWNER_COMMAND',
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('does not attach a replayed Commercial Fee result from a different fixed target', () =>
@@ -456,7 +457,7 @@ describe('Product Commercial Fee bulk management (#797)', () => {
         outcome: { outcome: 'CONFLICT', reasonCode: 'IDEMPOTENCY_CONFLICT' },
         status: 'RESOLVED',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('requires the original Fee operation proof before translating a recovered success (#1278)', () =>
@@ -502,7 +503,7 @@ describe('Product Commercial Fee bulk management (#797)', () => {
         );
       }
       return yield* Effect.void;
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a stale Catalog snapshot before target execution', () =>
@@ -519,7 +520,7 @@ describe('Product Commercial Fee bulk management (#797)', () => {
 
       expect(failure).toMatchObject({ code: 'BULK_TARGET_IDENTITY_MISMATCH' });
       expect(executions).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('accepts a later Catalog observation of the same source cut and rejects changed owner revisions', () => {
@@ -639,7 +640,7 @@ describe('Product Commercial Fee bulk management (#797)', () => {
         { outcome: 'CREATED' },
       ]);
       expect(definedTargets).toEqual([variantRefs[1].resourceId]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('checks VALUE_ONLY_CURRENT currency support at the requested effective boundary', () =>
@@ -696,7 +697,7 @@ describe('Product Commercial Fee bulk management (#797)', () => {
         ),
       ).toBe(true);
       expect(queries).toEqual([{ effectiveAt: requestedEffectiveFrom, tenantId }]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -781,6 +782,6 @@ it.layer(
       }
       expect(Cause.squash(forbidden.cause)).toBeInstanceOf(IoInsideDatabaseTransaction);
       expect(catalogReads()).toBe(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   ),
 );

@@ -6,7 +6,7 @@ import {
   ReadPermissionDenied,
   defineRead,
   defineTenantModuleEntrypoint,
-  requireTrustedNow,
+  trustedNow,
 } from '@app/core-runtime';
 import {
   readVerifiedGatewayActor,
@@ -162,7 +162,7 @@ const prepareCatalogPagePrices = Effect.fn('CatalogPagePricesRead.prepare')(func
   if (legalEntityId === undefined) {
     return yield* legalEntityRequired();
   }
-  const trusted = { legalEntityId, tenantId, trustedOperationAt: yield* requireTrustedNow(context) };
+  const trusted = { legalEntityId, tenantId, trustedOperationAt: yield* trustedNow };
   const staffGroups = input.priceLists?.groups ?? input.compareGroups;
   if (staffGroups !== undefined) {
     if (

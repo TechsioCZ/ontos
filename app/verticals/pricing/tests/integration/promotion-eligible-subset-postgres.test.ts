@@ -43,6 +43,7 @@ import {
 import { promotionOwnerFixture } from '../unit/support/promotion-application-set.fixture.ts';
 import { mapFixtureChildren, nextId, produceNativePrice } from '../support/native-price-producer.ts';
 import type { FixtureValue } from '../support/native-price-producer.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 type Composition = typeof PricingRawCompositionReadySchema.Type;
 
@@ -543,6 +544,6 @@ it.live(
           expect(yield* fixture.evidenceCount()).toBe(before + 1);
         }).pipe(Effect.provideContext(services));
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   120_000,
 );

@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.pricing
 // @ontos-action-slug manage-product-commercial-fees-bulk
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { PriceProductTargetSnapshotIdSchema } from '@app/pricing-contracts/domain/catalog-price-target';
 import { DateTime, Effect, Schema } from 'effect';
 
@@ -119,7 +119,7 @@ export const handleManageProductCommercialFeesBulk = Effect.fn('ManageProductCom
       compositionRevision: context.compositionRevision,
       principalContext: context.scope,
       requestCorrelationId: context.scope.correlationId,
-      trustedOperationAt: yield* DateTime.nowAsDate,
+      trustedOperationAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
     } satisfies ProductCommercialFeeBulkTrustedContext;
     const result = yield* applyProductCommercialFeeBulkManagement(payload, trusted, context.services);
     yield* context.recordAuditEvidence({

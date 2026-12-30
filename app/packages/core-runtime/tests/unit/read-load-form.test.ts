@@ -8,9 +8,10 @@ import { TrustedPrincipalContextSchema } from '../../src/actions/principal-conte
 import { defineOntosModuleManifest } from '../../src/modules/manifest.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import { defineVerticalRuntimeRegistration } from '../../src/modules/runtime-registration.ts';
-import { requireTrustedNow } from '../../src/operations/transaction-time.ts';
+import { OperationContextUnavailable } from '../../src/operations/errors.ts';
+import { trustedNow } from '../../src/operations/transaction-time.ts';
 import { defineRead } from '../../src/reads/definition.ts';
-import type { ReadLoadContext } from '../../src/reads/context.ts';
+import type { ReadFinishContext, ReadLoadContext } from '../../src/reads/context.ts';
 import { makeModuleContractFixture } from '../../src/testing/module-contract.ts';
 import { makeReadTestHarness } from '../../src/testing/reads.ts';
 
@@ -137,15 +138,21 @@ it.layer(NodeCrypto.layer)('the { load } form through the read runtime', (suite)
     }),
   );
 
-  suite.effect('names the earlier of the database and the application clock as the trusted now', () =>
+  suite.effect('gives every step the database clock, wherever the application clock stands', () =>
     Effect.gen(function* twoClocks() {
       const stored = DateTime.makeUnsafe('2026-11-18T12:00:00.000Z');
       const registration = defineRead(
         loadFormDescriptor('test.read-load.clock'),
         {
-          load: (_input, { prepared }: ReadLoadContext<{ readonly suffix: string }, DateTime.Utc>) =>
-            Effect.succeed({ evidence: { resultCount: 1 }, result: [DateTime.formatIso(prepared)] }),
-          prepare: (_input, context) => requireTrustedNow(context),
+          finish: (_input, { loaded, prepared }: ReadFinishContext<DateTime.Utc, DateTime.Utc>) =>
+            trustedNow.pipe(
+              Effect.map((finished) => ({
+                evidence: { resultCount: 1 },
+                result: [prepared, loaded, finished].map(DateTime.formatIso),
+              })),
+            ),
+          load: (_input, _context: ReadLoadContext<{ readonly suffix: string }, DateTime.Utc>) => trustedNow,
+          prepare: () => trustedNow,
         },
         loadFormServices,
       );
@@ -175,9 +182,11 @@ it.layer(NodeCrypto.layer)('the { load } form through the read runtime', (suite)
           transport: { correlationId: loadFormScope.correlationId },
         });
       });
-      expect(yield* nowWith(-20)).toEqual(['2026-11-18T11:59:59.980Z']);
-      expect(yield* nowWith(20)).toEqual(['2026-11-18T12:00:00.000Z']);
-      expect(yield* nowWith(5000)).toEqual(['2026-11-18T12:00:00.000Z']);
+      const databaseTime = '2026-11-18T12:00:00.000Z';
+      for (const applicationAhead of [-20, 20, 5000]) {
+        expect(yield* nowWith(applicationAhead)).toEqual([databaseTime, databaseTime, databaseTime]);
+      }
+      expect(yield* Effect.flip(trustedNow)).toBeInstanceOf(OperationContextUnavailable);
     }),
   );
 });

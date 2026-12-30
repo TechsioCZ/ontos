@@ -64,6 +64,7 @@ import {
 } from './support/unit-price-calculation.fixture.ts';
 import { answeringEach } from '../support/catalog-question-set.fixture.ts';
 import { verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const unexpected = () => Effect.die('The pipeline must stop at the unavailable Tier owner read');
 const unavailableExternalOwnerEvidence = { loadFresh: unexpected } as const;
@@ -325,7 +326,7 @@ describe('Current Pricing Decision whole evaluation source', () => {
         reasonCode: 'OWNER_STATE_UNAVAILABLE',
         retryable: true,
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('builds an environment-free evaluator around the supplied scoped source', () =>
@@ -377,7 +378,7 @@ describe('Current Pricing Decision whole evaluation source', () => {
       const result = yield* evaluator.evaluate(request, trustedScopeFor(request));
 
       expect(result).toEqual({ kind: 'NON_RESOLVED', outcome: expected });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps an unavailable Current Tier set typed and never treats it as an empty set', () =>
@@ -424,7 +425,7 @@ describe('Current Pricing Decision whole evaluation source', () => {
         reasonCode: 'OWNER_STATE_UNAVAILABLE',
         retryable: true,
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -490,7 +491,7 @@ describe('Current Pricing Decision whole evaluation source', () => {
         expect(abandoned.ended()).toBe(0);
         yield* Fiber.interrupt(abandoned.reading);
         expect(abandoned.ended()).toBe(1);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('allows exact Price absence to close without fabricating a Price-backed Quantity basis', () =>
@@ -560,7 +561,7 @@ describe('Current Pricing Decision whole evaluation source', () => {
         outcome: 'PRICING_INDETERMINATE',
         reasonCode: 'OWNER_STATE_UNAVAILABLE',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('requires the exact scheduled Price-backed Quantity basis only after Price resolves', () =>
@@ -596,7 +597,7 @@ describe('Current Pricing Decision whole evaluation source', () => {
         outcome: 'PRICING_INDETERMINATE',
         reasonCode: 'CURRENTNESS_UNVERIFIABLE',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('continues ordinary Pricing without calling Promotion when no contribution was selected', () =>
@@ -793,7 +794,7 @@ describe('Current Pricing Decision whole evaluation source', () => {
         kind: 'INDETERMINATE_OR_UNVERIFIABLE',
         reason: expect.stringContaining('INELIGIBLE_CHOICE'),
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects same-count reordered lines and foreign trusted Tenant, SLE, or operation time before lookup', () =>
@@ -871,7 +872,7 @@ describe('Current Pricing Decision whole evaluation source', () => {
           retryable: true,
         });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -1270,7 +1271,7 @@ for (const variant of [
       );
       expect(result.outcome.outcome).toBe('PRICING_INDETERMINATE');
       expect(observedGroupSizes).toEqual(inputs.map(() => (variant === 'equal-valued distinct occurrences' ? 2 : 1)));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 }
 
@@ -1413,6 +1414,6 @@ for (const materialChange of ['none', 'Price owner revision', 'Group definition 
         expect(secondPrice.path).toMatchObject({
           resolutionInput: { interpretation: { compatibilityEvidence: { verifiedAt: compatibility.verifiedAt } } },
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 }

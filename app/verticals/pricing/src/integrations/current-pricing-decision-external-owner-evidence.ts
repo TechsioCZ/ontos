@@ -2,6 +2,7 @@ import {
   CatalogQuantityBasisSchema,
   CatalogQuantityHandoffReadySchema,
 } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
+import { trustedNow } from '@app/core-runtime';
 import { CatalogResourceRefSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
 import { CatalogSelectionBasisListSchema } from '@app/catalog-selection-contracts/catalog-selection-evidence';
 import type { PricingPurchaseContextVerificationEvidence } from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
@@ -483,7 +484,11 @@ export const makeCurrentPricingDecisionExternalOwnerEvidencePort = (
 
     // The calculated attempt is still a draft. Finalize its completion boundary only after the calculation and every
     // owner read have returned, at one real clock instant retained for all downstream consumers.
-    const validatedAt = DateTime.formatIso(yield* DateTime.now);
+    const validatedAt = DateTime.formatIso(
+      yield* trustedNow.pipe(
+        Effect.mapError((cause) => failed(EXTERNAL_OWNERS, 'The database clock is unavailable', cause)),
+      ),
+    );
 
     const readFailure =
       validateCatalog(reads.catalog, context, validatedAt) ??

@@ -15,6 +15,7 @@ import { OwnerGatewayConnectionError } from '../../src/integrations/owner-gatewa
 import { PurchasePurposeContextReplay } from '../../src/services/purchase-purpose-pricing.service.ts';
 import { verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
 import { makeIssue787Snapshot } from './support/issue-787-material-change.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * The final fence of a purchase-purpose price replays the context through the very request that issued it, never through
@@ -135,7 +136,7 @@ describe('Purchase-purpose final fence (#898)', () => {
         purchaseRequest,
       );
       expect(request.purchasingContext.contextRef).toBe(contextRef);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('passes when the purpose owner states the same context again and asks no display verification', () =>
@@ -145,7 +146,7 @@ describe('Purchase-purpose final fence (#898)', () => {
       const result = yield* withReplay(replayed);
       expect(result.observations).toEqual([]);
       expect(gatewayCalls.owner).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails closed when the owner no longer verifies the context or states another revision or subject', () =>
@@ -165,7 +166,7 @@ describe('Purchase-purpose final fence (#898)', () => {
       }
       const gone = yield* Effect.flip(withReplay());
       expect(gone.reason).toMatch(/no longer verified/iu);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails closed when no purpose replay is provided, so another request can never replay this context', () =>
@@ -173,6 +174,6 @@ describe('Purchase-purpose final fence (#898)', () => {
       yield* atOperationTime;
       const failure = yield* replay.pipe(Effect.flip);
       expect(failure.reason).toMatch(/can only be replayed by its own request/iu);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

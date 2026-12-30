@@ -338,7 +338,7 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
           },
         ];
       }
-      if (text === 'select transaction_timestamp() as operation_at') {
+      if (/^select (?:transaction|clock)_timestamp\(\) as operation_at$/u.test(text)) {
         return [{ operation_at: options.operationTime }];
       }
       if (text.startsWith('insert into "core"."data_access_events"')) {
@@ -555,6 +555,9 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
     }),
   };
 });
+
+/** The database clock Core gives an owner step, for a test that runs the step itself. */
+export { withTrustedClock } from '../operations/transaction-time.ts';
 
 /** Test-owned access to the original registration factory. */
 export { getReadServiceFactory } from '../reads/definition.ts';

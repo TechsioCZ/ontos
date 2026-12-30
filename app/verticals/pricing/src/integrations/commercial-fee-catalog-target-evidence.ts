@@ -1,5 +1,5 @@
 import type { ActionServicePreparationContext, OperationalScope } from '@app/core-runtime';
-import { OperationContextUnavailable, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { OperationContextUnavailable, TrustedPrincipalContextSchema, trustedNow } from '@app/core-runtime';
 import { executeProductVariantSnapshotWithAuthorization } from '@app/catalog/api/client';
 import type { PricingCommercialFeeCatalogTargetEvidence } from '@app/pricing-contracts/domain/commercial-fee';
 import { PricingCommercialFeeCatalogTargetEvidenceSchema } from '@app/pricing-contracts/domain/commercial-fee';
@@ -196,7 +196,11 @@ export const prepareCommercialFeeCatalogTargets = Effect.fn('CommercialFeeCatalo
             if (!valid) {
               return false;
             }
-            const now = DateTime.toEpochMillis(yield* DateTime.now);
+            const now = DateTime.toEpochMillis(
+              yield* trustedNow.pipe(
+                Effect.mapError((cause) => unavailable('The database clock is unavailable', cause)),
+              ),
+            );
             const target = observed.snapshot?.targets.find((item) => item.targetId === selector.targetId);
             if (
               observed.snapshot === undefined ||

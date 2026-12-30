@@ -168,6 +168,10 @@ const compositionFenceRows = (statement: string, revision: string): readonly obj
       ];
 
 /** The trusted statement time the governed opener's scope read-back also observes (`installGovernedOperationalScope`). */
+const OPERATION_TIME_STATEMENTS = new Set([
+  'select transaction_timestamp() as operation_at',
+  'select clock_timestamp() as operation_at',
+]);
 const OBSERVED_OPERATION_TIME = ', statement_timestamp() as operation_at';
 const GOVERNED_INSTALL_AND_READ_TEST_SCOPE_SQL = `${INSTALL_AND_READ_TEST_SCOPE_SQL}${OBSERVED_OPERATION_TIME}`;
 const OBSERVED_SCOPE_READ_BACKS: ReadonlySet<string> = new Set([
@@ -648,7 +652,7 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
       } else if (SOURCE_WRITE_STATEMENTS.has(statement)) {
         const parameters = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.String))(values ?? []);
         return { rows: sourceWriteRows(scope, statement, options.sourceExecutionInvocations ?? [], parameters) };
-      } else if (statement === 'select transaction_timestamp() as operation_at') {
+      } else if (OPERATION_TIME_STATEMENTS.has(statement)) {
         return {
           rows: [{ operation_at: transactionTime() }],
         };

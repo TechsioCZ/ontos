@@ -3,7 +3,7 @@
 // @ontos-action-slug manage-price-reduction
 import { PriceRevisionIdSchema } from '@app/pricing-contracts/domain/price-definition';
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 
 import {
@@ -130,7 +130,7 @@ export const handleManagePriceReduction = Effect.fn('ManagePriceReductionAction.
       actionInvocationId: context.actionInvocationId,
       legalEntityId: context.scope.legalEntityId,
       tenantId: context.scope.tenantId,
-      trustedOperationAt: yield* DateTime.nowAsDate,
+      trustedOperationAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
     },
     context.services,
   );

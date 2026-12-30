@@ -7,6 +7,7 @@ import {
   commitActionThenReject,
   defineAction,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import {
   PricingCommercialFeeFamilySchema,
@@ -301,7 +302,7 @@ export const handleReviseCommercialFee = Effect.fn('ReviseCommercialFeeAction.ha
         legalEntityId: context.scope.legalEntityId,
         requestCorrelationId: context.scope.correlationId,
         tenantId: context.scope.tenantId,
-        trustedOperationAt: yield* DateTime.nowAsDate,
+        trustedOperationAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
       },
       context.services,
     ).pipe(

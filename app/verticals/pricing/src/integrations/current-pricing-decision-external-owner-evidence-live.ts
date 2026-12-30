@@ -26,7 +26,7 @@ import {
 } from '@app/commerce-market-catalog/api/pricing-current-market-evidence';
 import { executePricingCurrentMarketEvidenceWithAuthorization } from '@app/commerce-market-catalog/api/pricing-current-market-evidence-client';
 import type { ActiveApplicationCompositionServiceContract, OperationalScope } from '@app/core-runtime';
-import { ActiveApplicationCompositionService, loadActiveApplicationComposition } from '@app/core-runtime';
+import { ActiveApplicationCompositionService, loadActiveApplicationComposition, trustedNow } from '@app/core-runtime';
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
 import { PricingInstantSchema } from '@app/pricing-contracts/domain/currency-support';
 import type { PricingPromotionCompositionReady } from '@app/pricing-contracts/domain/promotion-composition';
@@ -931,7 +931,9 @@ const makePromotionReader = (
         'Authoritative active Application Composition evidence for Promotion is unavailable',
       );
     }
-    const checkedAt = DateTime.formatIso(yield* DateTime.now);
+    const checkedAt = DateTime.formatIso(
+      yield* trustedNow.pipe(Effect.mapError(mapFailure(PROMOTION_OWNER, 'The database clock is unavailable'))),
+    );
     const gateway = makePricingPromotionOwnerFinalFenceGateway(
       loadActiveApplicationComposition(applicationComposition),
       replayFor,

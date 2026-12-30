@@ -13,6 +13,7 @@ import {
 import type { ExternalPriceSourceAuthorityPersistence } from '../../src/persistence/external-price-source-authority-persistence.ts';
 import { makeExternalPriceInputBoundary } from '../../src/services/external-price-input-boundary.service.ts';
 import type { ExternalPriceSourceAuthorityGrant } from '../../src/services/external-price-input-boundary.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -145,7 +146,7 @@ describe('Grant external Price Source Authority Action', () => {
 
       expect(result).toEqual({ outcome: 'STORED', verifiedAt: operationAt });
       expect(stored).toEqual([expectedGrant]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('the stored grant is exactly what the external Price input boundary accepts for that key', () =>
@@ -174,7 +175,7 @@ describe('Grant external Price Source Authority Action', () => {
       });
 
       expect(assessed.outcome).toBe('READY_FOR_CANONICAL_WRITE');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses a key outside the trusted Tenant or Selling Legal Entity without storing anything', () =>
@@ -191,7 +192,7 @@ describe('Grant external Price Source Authority Action', () => {
         ).pipe(Effect.flip);
         expect(failure).toBeInstanceOf(ExternalPriceSourceAuthorityGrantRejected);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('never replaces an existing grant of the same key, authority, mapping and start', () =>
@@ -202,7 +203,7 @@ describe('Grant external Price Source Authority Action', () => {
 
       expect(failure).toBeInstanceOf(ExternalPriceSourceAuthorityGrantConflict);
       expect(failure).toMatchObject({ code: 'external_price_source_authority_already_granted' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('records the operator reason, verification reference and the Legal Entity it acted on', () =>
@@ -248,6 +249,6 @@ describe('Grant external Price Source Authority Action', () => {
         targetResourceId: legalEntityId,
         targetResourceType: 'commerce.pricing.external-price-source-authority',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

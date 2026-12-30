@@ -27,6 +27,7 @@ import {
   PROMOTION_PROOF_ID,
 } from './support/promotion-application-set.fixture.ts';
 import type { PromotionOwnerFixtureInput } from './support/promotion-application-set.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const money = (amount: string) => ({ amount, currencyCode: 'CZK' });
 const productApplicationId = '00000000-0000-4000-8000-000000000911';
@@ -95,7 +96,7 @@ describe('Pricing applies the Promotion application set (#1808)', () => {
         first.currentnessEvidence.pricingCompositionRevision,
       );
       expect(retried.lines).toEqual(first.lines);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('publishes no composition that deducts a line twice or drops an application', () =>
@@ -125,7 +126,7 @@ describe('Pricing applies the Promotion application set (#1808)', () => {
           },
         }),
       ).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps a proven empty set NOT_APPLICABLE with unchanged line values', () =>
@@ -135,7 +136,7 @@ describe('Pricing applies the Promotion application set (#1808)', () => {
       expect(composed.promotion.outcome).toBe('PROMOTION_NOT_APPLICABLE');
       expect(composed.lines.map(({ rawPreTaxValue }) => rawPreTaxValue.amount)).toEqual(['100', '50']);
       expect(composed.lines.every(({ promotionAllocation }) => promotionAllocation === undefined)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses a GROSS answer instead of treating it as NET', () =>
@@ -145,7 +146,7 @@ describe('Pricing applies the Promotion application set (#1808)', () => {
       ).pipe(Effect.flip);
 
       expect(failure).toBeInstanceOf(PricingPromotionUnverifiable);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('composes without Promotion only when the owner answers that no offer reaches', () =>
@@ -156,7 +157,7 @@ describe('Pricing applies the Promotion application set (#1808)', () => {
           PricingPromotionUnverifiable,
         );
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('never reports no Promotion when the owner is unavailable', () =>
@@ -166,7 +167,7 @@ describe('Pricing applies the Promotion application set (#1808)', () => {
       }).pipe(Effect.flip);
 
       expect(failure).toBeInstanceOf(PricingPromotionUnavailable);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -238,7 +239,7 @@ describe("Pricing hands TAX's GROSS basis to Promotion without deriving it (PO d
       });
       // Pricing's own NET values of these lines are 100 and 50: none of them is stated as the GROSS basis.
       expect(basis?.lines.map(({ amount }) => amount)).not.toContain('100');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('states the NET basis unchanged when the candidate holds no GROSS evidence', () =>
@@ -246,7 +247,7 @@ describe("Pricing hands TAX's GROSS basis to Promotion without deriving it (PO d
       const { questions } = yield* askWith(() => {});
       expect(questions[0]?.pricingBasis).toMatchObject({ amountBasis: 'NET_TAX_EXCLUSIVE' });
       expect(questions[0]?.pricingBasis).not.toHaveProperty('grossEvidence');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -267,7 +268,7 @@ describe("Pricing hands TAX's GROSS basis to Promotion without deriving it (PO d
           expect(questions).toHaveLength(0);
           expect(Result.isFailure(outcome) && outcome.failure).toBeInstanceOf(PricingPromotionVoucherRejected);
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -365,7 +366,7 @@ describe("Pricing composes a GROSS Voucher result as its NET effect, from TAX's 
       expect(composed.promotion.applicationSet).toMatchObject({ basisMode: 'GROSS_TAX_INCLUSIVE' });
       expect(composed.promotion.applicationSet.applications[0]?.appliedBenefit).toBe('18.15');
       expect(Schema.is(PricingPromotionCompositionReadySchema)(composed)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('gives the cent a rounding leaves to the first occurrence by id, so the NET lines add up exactly', () =>
@@ -378,7 +379,7 @@ describe("Pricing composes a GROSS Voucher result as its NET effect, from TAX's 
       ).toEqual(['0.09', '0.08']);
       expect(composed.promotion).toMatchObject({ contribution: money('-0.17') });
       expect(composed.lines.map(({ rawPreTaxValue }) => rawPreTaxValue.amount)).toEqual(['99.91', '49.92']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps an allocated GROSS benefit below half a cent without inventing a NET reduction', () =>
@@ -397,7 +398,7 @@ describe("Pricing composes a GROSS Voucher result as its NET effect, from TAX's 
       const half = yield* selectedGross(grossCart('0.00605', '0'));
       expect(half.promotion).toMatchObject({ contribution: money('-0.01') });
       expect(half.lines.map(({ rawPreTaxValue }) => rawPreTaxValue.amount)).toEqual(['99.99', '50']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('a benefit of the whole GROSS line leaves a NET price of zero and never a negative one', () =>
@@ -405,7 +406,7 @@ describe("Pricing composes a GROSS Voucher result as its NET effect, from TAX's 
       const composed = yield* selectedGross(grossCart('121', '60.5'));
       expect(composed.lines.map(({ rawPreTaxValue }) => rawPreTaxValue.amount)).toEqual(['0', '0']);
       expect(composed.promotion).toMatchObject({ contribution: money('-150') });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses a conversion the TAX amounts cannot carry instead of guessing a NET benefit', () =>
@@ -422,7 +423,7 @@ describe("Pricing composes a GROSS Voucher result as its NET effect, from TAX's 
       for (const failure of failures) {
         expect(failure).toBeInstanceOf(PricingPromotionUnverifiable);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('publishes no GROSS composition whose NET effect was edited, dropped or double counted', () =>
@@ -457,7 +458,7 @@ describe("Pricing composes a GROSS Voucher result as its NET effect, from TAX's 
         }),
       ).toBe(false);
       expect(accepts({ ...composed, promotion: { ...promotion, contribution: money('-18.15') } })).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps a GROSS set with no application as unchanged NET lines', () =>
@@ -468,7 +469,7 @@ describe("Pricing composes a GROSS Voucher result as its NET effect, from TAX's 
         expect(selection.composition.promotion.outcome).toBe('PROMOTION_NOT_APPLICABLE');
         expect(selection.composition.lines.map(({ rawPreTaxValue }) => rawPreTaxValue.amount)).toEqual(['100', '50']);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -532,7 +533,7 @@ describe('Promotion owner question binding (#1808)', () => {
         const failure = yield* ask(replayFor(foreign), decision).pipe(Effect.flip);
         expect(failure).toBeInstanceOf(PricingPromotionUnverifiable);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('asks the owner without a handle and keeps an unreachable owner unavailable', () =>
@@ -562,6 +563,6 @@ describe('Promotion owner question binding (#1808)', () => {
       });
       const failure = yield* offline(replayFor({}), decision).pipe(Effect.flip);
       expect(failure).toBeInstanceOf(PricingPromotionUnavailable);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

@@ -39,6 +39,7 @@ import {
   makeIssue788Quotation,
   makeIssue788QuotationSource,
 } from './support/issue-788-confirmation.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const actionInvocationId = '80000000-0000-4000-8000-000000000001';
 const actorPrincipalId = '80000000-0000-4000-8000-000000000002';
@@ -174,7 +175,7 @@ it.layer(Layer.mergeAll(pricingCommitmentAlgorithmFactoriesLive, NodeCrypto.laye
           resultCount: 1,
           servingModuleKey: 'commerce.pricing',
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('records Quotation lineage and redacts an unverifiable source reason without persisting a proof', () =>
@@ -240,7 +241,7 @@ it.layer(Layer.mergeAll(pricingCommitmentAlgorithmFactoriesLive, NodeCrypto.laye
         expect(evidence).not.toHaveProperty('confirmationRef');
         expect(yield* encodeJson(evidence)).not.toContain('provider-secret-token');
         expect(accessEvidence).toMatchObject({ accessKind: 'read', resultCount: 1 });
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('records verification use with trusted operation time and separate effective time', () =>
@@ -296,7 +297,7 @@ it.layer(Layer.mergeAll(pricingCommitmentAlgorithmFactoriesLive, NodeCrypto.laye
           sourceKind: 'QUOTATION_BACKED',
         });
         expect(evidence?.operationAt).toBe(trustedOperationAt);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('returns semantic absence and corruption outcomes only after authoritative owner reads', () =>
@@ -379,7 +380,7 @@ it.layer(Layer.mergeAll(pricingCommitmentAlgorithmFactoriesLive, NodeCrypto.laye
         }
 
         expect(new Set(queryHashes).size).toBe(3);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('propagates owner persistence failures and immutable proof conflicts', () =>
@@ -449,7 +450,7 @@ it.layer(Layer.mergeAll(pricingCommitmentAlgorithmFactoriesLive, NodeCrypto.laye
         ).pipe(Effect.flip);
         expect(proofConflict).toBeInstanceOf(ManageCommitmentConfirmationPersistenceConflict);
         expect(recordedEvidence).toBe(0);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('rolls back an unavailable owner read and retries the same open Action invocation', () =>
@@ -530,7 +531,7 @@ it.layer(Layer.mergeAll(pricingCommitmentAlgorithmFactoriesLive, NodeCrypto.laye
         expect(committedSnapshot.transactionCount).toBe(2);
         expect(readAttempts).toBe(2);
         expect(issuanceAttempts).toBe(1);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('records previous/new identity and source lineage for both renewal paths', () =>
@@ -601,7 +602,7 @@ it.layer(Layer.mergeAll(pricingCommitmentAlgorithmFactoriesLive, NodeCrypto.laye
             expect(evidence).not.toHaveProperty('quotationRef');
           }
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('persists standard Action evidence for successful Quotation issuance and Current verification', () =>
@@ -653,6 +654,7 @@ it.layer(Layer.mergeAll(pricingCommitmentAlgorithmFactoriesLive, NodeCrypto.laye
           access: 'allowed',
           ownerRegistration: pricingRegistration,
           services: [bindActionTestServices(manageCommitmentConfirmationAction, actionServices)],
+          transactionTime: () => DateTime.toDateUtc(DateTime.makeUnsafe(trustedRuntimeAt)),
         });
         const principal = {
           authBindingId: '80000000-0000-4000-8000-000000000010',
@@ -728,7 +730,7 @@ it.layer(Layer.mergeAll(pricingCommitmentAlgorithmFactoriesLive, NodeCrypto.laye
           const encodedAuditEvidence = yield* encodeJson(evidence.auditEvidence);
           expect(new TextEncoder().encode(encodedAuditEvidence).byteLength).toBeLessThan(4096);
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('decodes exactly the versioned contract for all four operations', () =>
@@ -799,7 +801,7 @@ it.layer(Layer.mergeAll(pricingCommitmentAlgorithmFactoriesLive, NodeCrypto.laye
             retryable: false,
           },
         }).pipe(Effect.flip);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   },
 );
