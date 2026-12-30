@@ -13,7 +13,7 @@ import { coreOperations } from '@app/core-runtime/sdk/core';
 import { currentStorefrontApplicationOperation } from '@app/storefront-registry-contracts/current-storefront-application';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
-import { Effect, Option, Schema } from 'effect';
+import { Array as Arr, Effect, Option, Schema } from 'effect';
 
 import { articleAssets, projectImages } from '../domain/article-images.ts';
 import { answeredBytes } from '../domain/answer-budget.ts';
@@ -25,15 +25,16 @@ import {
 } from '../domain/public-projection.ts';
 import { answerPublicUse } from '../integrations/core-media-public-use.ts';
 import { expectedContent, resolveUse } from '../domain/resolution.ts';
+import { referencedBlockVariantIds } from '../domain/wording.ts';
 import {
   PUBLICATION_WORKLOAD,
   STOREFRONT_CLIENT_WORKLOAD,
   publishedContentQueryServiceForScope,
 } from '../services/published-content-query.service.ts';
 import type { PublishedContentQueries } from '../services/published-content-query.service.ts';
-import { answeredFromOneMoment } from './one-moment.ts';
+import { answeredUnlessMoved } from './one-moment.ts';
 import { PUBLISHED_ANSWER_MAX_BYTES, publishedContentTooLarge, readPublishedDocuments } from './published-documents.ts';
-import { admittedContext, publicReadRefused } from './public-read.ts';
+import { answeredInContext, publicReadRefused } from './public-read.ts';
 import type { AdmittedContext } from './public-read.ts';
 import { answerableOrUnavailable, contentReadUnavailable, readableResponse } from './read-failures.ts';
 
@@ -67,22 +68,29 @@ interface Asked extends AdmittedContext {
   readonly tenantId: string;
 }
 
+/** The statements an answer is built from. */
+export type PublishedTextQueries = Pick<
+  PublishedContentQueries,
+  'articleDimensions' | 'blockVariants' | 'determinations' | 'documents' | 'languages' | 'position' | 'publishedUse'
+>;
+
+/** What the use shows at the context's exact target, read in one statement. */
+type OpenedUse = Effect.Success<ReturnType<PublishedTextQueries['publishedUse']>>;
+type OpenedPage = Option.Option.Value<OpenedUse['uses'][number]['page']>;
+
 /** The determinations of one use at the context's exact target, decided by the only rules that decide them. */
 const resolved = Effect.fnUntraced(function* resolved(
-  { input, storefront, storefrontApplicationId, target }: Asked,
-  services: PublishedContentQueries,
+  { input, storefront, target }: Asked,
+  { uses }: OpenedUse,
+  services: PublishedTextQueries,
 ) {
   const { expectedContentRef, language, use } = input;
-  const subjectKey = subjectKeyOf(use.subject);
-  const rows = yield* answerableOrUnavailable(
-    services.determinations({ language, storefrontApplicationId, subjectKey, target, useKeys: [use.useKey] }),
-  );
-  const stated = { determinations: rows.map(({ determination }) => determination), language, storefront, target };
+  const stated = { determinations: uses.map(({ determination }) => determination), language, storefront, target };
   if (expectedContentRef === undefined) {
     return resolveUse(stated);
   }
   const { resourceId } = expectedContentRef;
-  const languages = yield* answerableOrUnavailable(services.languages([resourceId], subjectKey, target));
+  const languages = yield* answerableOrUnavailable(services.languages([resourceId], subjectKeyOf(use.subject), target));
   return resolveUse({ ...stated, expected: expectedContent(resourceId, languages) });
 });
 
@@ -92,11 +100,15 @@ type RunContext = ReadRunContext<PublishedContentQueries, typeof publishedConten
 const publishedText = Effect.fnUntraced(function* publishedText(
   asked: Asked,
   selected: { readonly contentId: string; readonly revisionId: string; readonly variantId: string },
-  services: PublishedContentQueries,
+  page: OpenedPage,
+  services: PublishedTextQueries,
 ) {
   const { input, tenantId } = asked;
-  const page = yield* answerableOrUnavailable(services.page(selected.variantId, selected.revisionId));
-  const { blockDocuments, document, placed } = yield* readPublishedDocuments(page, services);
+  if (Option.isNone(page.document)) {
+    return yield* contentReadUnavailable();
+  }
+  const document = page.document.value;
+  const { blockDocuments, placed } = yield* readPublishedDocuments({ bytes: page.bytes, document }, services);
   const targets = referencedTargets([document, ...blockDocuments]);
   // A link names a use without a subject.
   const noSubject = SubjectKeySchema.make('');
@@ -174,13 +186,10 @@ const publishedText = Effect.fnUntraced(function* publishedText(
   });
 });
 
-const answerAt = Effect.fnUntraced(function* answerAt(
-  asked: Asked,
-  services: PublishedContentQueries,
-  changePosition: number,
-) {
+const answerAt = Effect.fnUntraced(function* answerAt(asked: Asked, services: PublishedTextQueries, opened: OpenedUse) {
   const { input, tenantId } = asked;
-  const resolution = yield* resolved(asked, services);
+  const changePosition = opened.position;
+  const resolution = yield* resolved(asked, opened, services);
   if (resolution.outcome === 'OWNER_UNAVAILABLE') {
     return yield* contentReadUnavailable();
   }
@@ -195,7 +204,15 @@ const answerAt = Effect.fnUntraced(function* answerAt(
   if (resolution.outcome !== 'PUBLISHED') {
     return yield* readable({ changePosition, outcome: resolution.outcome });
   }
-  const text = yield* publishedText(asked, resolution, services);
+  const page = Arr.findFirst(
+    opened.uses,
+    ({ determination }) =>
+      determination.choice === 'VARIANT' && determination.variant.variantId === resolution.variantId,
+  ).pipe(Option.flatMap((use) => use.page));
+  if (Option.isNone(page)) {
+    return yield* contentReadUnavailable();
+  }
+  const text = yield* publishedText(asked, resolution, page.value, services);
   const answer = yield* readable({
     ...text,
     changePosition,
@@ -213,16 +230,39 @@ const answerAt = Effect.fnUntraced(function* answerAt(
   return answer;
 });
 
-/**
- * One answer from one moment: every publication, selection and host decision moves the change position, so an answer
- * read between two equal positions mixes no revisions. Nothing a draft holds is read at all.
- */
-export const answerPublishedContent = (asked: Asked, services: PublishedContentQueries) =>
-  answeredFromOneMoment(
-    answerableOrUnavailable(services.position()),
-    (position) => position,
-    (position) => answerAt(asked, services, position),
+/** Whether the page's text needs other published facts: the blocks it places, or what its links show. */
+const dependsOnOthers = ({ document }: OpenedPage) =>
+  Option.exists(
+    document,
+    (read) => referencedBlockVariantIds(read).length > 0 || referencedTargets([read]).contentLinks.length > 0,
   );
+
+/**
+ * One answer from one moment. The use, its text and the change position are read in one statement. Every publication,
+ * selection and host decision moves that position, so an answer that also needed other published facts mixes no
+ * revisions while the position still stands after them. Nothing a draft holds is read at all. The stored dimensions
+ * of an image never change, so they need no second look.
+ */
+export const answerPublishedContent = (asked: Asked, services: PublishedTextQueries) => {
+  const { input, storefrontApplicationId, target } = asked;
+  const { expectedContentRef, language, use } = input;
+  return answeredUnlessMoved(
+    answerableOrUnavailable(
+      services.publishedUse({
+        language,
+        storefrontApplicationId,
+        subjectKey: subjectKeyOf(use.subject),
+        target,
+        useKey: use.useKey,
+      }),
+    ),
+    ({ position, uses }) =>
+      expectedContentRef !== undefined || uses.some(({ page }) => Option.exists(page, dependsOnOthers))
+        ? answerableOrUnavailable(services.position()).pipe(Effect.map((now) => now !== position))
+        : Effect.succeed(false),
+    (opened) => answerAt(asked, services, opened),
+  );
+};
 
 /**
  * A published text with the public ids of its media, asked after the Content's own transaction closed. Core Media
@@ -246,17 +286,13 @@ const withMediaPublicUse = Effect.fnUntraced(function* withMediaPublicUse(
   return marked;
 });
 
-const runPublishedContent = Effect.fn('PublishedContentRead.run')(function* run(
+/** The answer of an admitted request, refused before any lookup where it names what it may not. */
+const answerAdmitted = Effect.fnUntraced(function* answerAdmitted(
+  admitted: AdmittedContext,
   input: PublishedContentRequest,
-  context: RunContext,
+  tenantId: string,
+  services: PublishedTextQueries,
 ) {
-  const admitted = yield* admittedContext(
-    input.context,
-    context,
-    (request) => context.call('storefrontCurrent', request),
-    { publication: input.publication },
-  );
-  const { tenantId } = context.scope;
   const references = { expectedContentRef: { ...input.expectedContentRef }, subject: { ...input.use.subject } };
   if (foreignReferencePaths(references, tenantId).length > 0) {
     return yield* publicReadRefused('foreign_tenant_reference', 422, 'A reference names another Tenant');
@@ -272,8 +308,18 @@ const runPublishedContent = Effect.fn('PublishedContentRead.run')(function* run(
       reason: 'Media is answered for the confirmed registration of this Storefront only',
     });
   }
-  const text = yield* context.transaction((services) =>
-    answerPublishedContent({ ...admitted, input, tenantId }, services),
+  return yield* answerPublishedContent({ ...admitted, input, tenantId }, services);
+});
+
+const runPublishedContent = Effect.fn('PublishedContentRead.run')(function* run(
+  input: PublishedContentRequest,
+  context: RunContext,
+) {
+  const text = yield* answeredInContext(
+    input,
+    context,
+    (request) => context.call('storefrontCurrent', request),
+    (admitted, services: PublishedContentQueries) => answerAdmitted(admitted, input, context.scope.tenantId, services),
   );
   const result = yield* withMediaPublicUse(text, input, context);
   return readAnswer(result, { resultCount: result.outcome === 'PUBLISHED' ? 1 : 0 });

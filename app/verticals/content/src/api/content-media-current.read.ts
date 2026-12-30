@@ -22,7 +22,7 @@ import { publishedContentQueryServiceForScope } from '../services/published-cont
 import type { PublishedContentQueries } from '../services/published-content-query.service.ts';
 import { answeredAtOnePosition } from './one-moment.ts';
 import { admittedCollectionContext, publicReadRefused } from './public-read.ts';
-import { readPublishedDocuments } from './published-documents.ts';
+import { readPublishedDocuments, readableDocument } from './published-documents.ts';
 import {
   answerableOrUnavailable,
   contentReadUnavailable,
@@ -123,7 +123,8 @@ const publishedPlacements = Effect.fnUntraced(function* publishedPlacements(
   const { variantId } = input;
   const revisionId = yield* publishedRevision(services, input, target);
   const page = yield* answerableOrUnavailable(services.page(variantId, revisionId));
-  const { document, placed } = yield* readPublishedDocuments(page, services);
+  const document = yield* readableDocument(page.formatVersion, page.document);
+  const { placed } = yield* readPublishedDocuments({ bytes: page.bytes, document }, services);
   const published = new Map(
     [...placed].flatMap(([id, slot]) => (slot.state === 'PUBLISHED' ? [[id, slot.revisionId] as const] : [])),
   );

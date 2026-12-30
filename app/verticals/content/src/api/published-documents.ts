@@ -19,7 +19,7 @@ export const publishedContentTooLarge = () =>
   publicReadRefused('published_content_too_large', 422, 'The published text is too large to answer');
 
 /** The document of a stored revision, or the read stays unavailable: no partial or empty text stands in. */
-const readableDocument = (
+export const readableDocument = (
   formatVersion: number,
   document: Schema.Json,
 ): Effect.Effect<ContentDocument, ReadHandlerUnavailable> =>
@@ -51,16 +51,15 @@ export const documentsByRevision = Effect.fnUntraced(function* documentsByRevisi
  * the number of statements does not grow with the number of places.
  */
 export const readPublishedDocuments = Effect.fnUntraced(function* readDocuments(
-  page: { readonly bytes: number; readonly document: Schema.Json; readonly formatVersion: number },
+  { bytes, document }: { readonly bytes: number; readonly document: ContentDocument },
   services: Pick<PublishedContentQueries, 'blockVariants' | 'documents'>,
 ) {
-  const document = yield* readableDocument(page.formatVersion, page.document);
   const placedIds = referencedBlockVariantIds(document);
   const variants = placedIds.length === 0 ? [] : yield* answerableOrUnavailable(services.blockVariants(placedIds));
   const bytesOf = new Map(
-    variants.map(({ bytes, publication, variantId }) => [variantId, publication.state === 'PUBLISHED' ? bytes : 0]),
+    variants.map((variant) => [variant.variantId, variant.publication.state === 'PUBLISHED' ? variant.bytes : 0]),
   );
-  let stated = page.bytes;
+  let stated = bytes;
   for (const block of document.blocks) {
     if (block.type === 'blockReference') {
       stated += bytesOf.get(block.blockVariantRef.resourceId) ?? 0;
@@ -86,5 +85,5 @@ export const readPublishedDocuments = Effect.fnUntraced(function* readDocuments(
     }
     placed.set(variantId, { contentId, document: text, revisionId, state: 'PUBLISHED' });
   }
-  return { blockDocuments: [...texts.values()], document, placed };
+  return { blockDocuments: [...texts.values()], placed };
 });

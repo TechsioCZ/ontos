@@ -211,6 +211,38 @@ export const admittedContext = Effect.fn('ContentPublicRead.admit')(function* ad
 });
 
 /**
+ * Admits a published read and answers it. A Tenant context that names no publication asks no owner, so it is admitted
+ * in the very transaction that answers it; any other context is admitted first, as its owner is asked with none open.
+ */
+export const answeredInContext = Effect.fn('ContentPublicRead.answer')(function* answerInContext<
+  Services extends Pick<PublishedContentQueries, 'admittedMachines'>,
+  Answer,
+  Failure,
+  Requirements,
+>(
+  { context, publication }: { readonly context: RequestContext; readonly publication?: ContentPublication | undefined },
+  run: {
+    readonly scope: OperationalScope;
+    readonly transaction: <Value, Refusal, Needs>(
+      body: (services: Services) => Effect.Effect<Value, Refusal, Needs>,
+    ) => Effect.Effect<Value, Refusal | TransactionAborted, Needs>;
+  },
+  askStorefront: StorefrontRead['call'],
+  answer: (admitted: AdmittedContext, services: Services) => Effect.Effect<Answer, Failure, Requirements>,
+) {
+  const rules = { publication };
+  if (publication === undefined && targetOfContext(context).kind === 'TENANT') {
+    return yield* run.transaction((services) =>
+      admittedContext(context, { scope: run.scope, transaction: (body) => body(services) }, askStorefront, rules).pipe(
+        Effect.flatMap((admitted) => answer(admitted, services)),
+      ),
+    );
+  }
+  const admitted = yield* admittedContext(context, run, askStorefront, rules);
+  return yield* run.transaction((services) => answer(admitted, services));
+});
+
+/**
  * The same admission for the set and the change feed, which have no outcome to answer with: a channel or Storefront its
  * owner does not confirm as Current is no context of theirs.
  */

@@ -13,7 +13,6 @@ import {
   publishedContentQueryServiceForScope,
 } from '../services/published-content-query.service.ts';
 import type { PublishedContentQueries } from '../services/published-content-query.service.ts';
-import { answeredAtOnePosition } from './one-moment.ts';
 import { answerableOrUnavailable, contentRecordNotFound } from './read-failures.ts';
 
 const owner = 'commerce.content';
@@ -38,10 +37,8 @@ const handle = Effect.fn('ArticleImage.read')(function* read(
       return yield* contentRecordNotFound();
     }
   }
-  const found = yield* answeredAtOnePosition(
-    answerableOrUnavailable(services.position()),
-    answerableOrUnavailable(services.articleImage(input)),
-  );
+  // One statement decides that the publication places the image; the bytes of a stored image never change.
+  const found = yield* answerableOrUnavailable(services.articleImage(input));
   if (Option.isNone(found)) {
     return yield* contentRecordNotFound();
   }

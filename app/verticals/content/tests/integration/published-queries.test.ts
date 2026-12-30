@@ -947,6 +947,9 @@ it.layer(nativeServices, { excludeTestServices: true })('the statements of the p
     () =>
       Effect.gen(function* worstCase() {
         const model = yield* newModel();
+        // Nothing determined still answers the position it holds at, from the same one statement.
+        const none = yield* model.queried((services) => answerPublishedContent(asked(model), services));
+        expect(none).toEqual({ statements: 1, value: { changePosition: 0, outcome: 'NO_SELECTION' } });
         const plain = yield* model.publishing(text('Plain'));
         yield* model.select({ choice: 'VARIANT', variantId: plain.variantId });
         const least = yield* model.queried((services) => answerPublishedContent(asked(model), services));
@@ -980,10 +983,11 @@ it.layer(nativeServices, { excludeTestServices: true })('the statements of the p
         yield* model.select({ choice: 'VARIANT', expectedVersion: 1, variantId: page.variantId });
 
         const most = yield* model.queried((services) => answerPublishedContent(asked(model, page.contentId), services));
-        // Position twice, determinations and the page; then languages, blocks, their texts, link determinations,
-        // and link languages, each once however many there are.
-        expect(least.statements).toBe(4);
-        expect(most.statements).toBe(9);
+        // The use, its text and the position in one; then languages, blocks, their texts, link determinations, link
+        // languages and the position again, each once however many there are.
+        expect(least.statements).toBe(1);
+        expect(least.value).toMatchObject({ outcome: 'PUBLISHED', title: 'Plain' });
+        expect(most.statements).toBe(7);
         expect(most.value).toMatchObject({ outcome: 'PUBLISHED' });
 
         for (const [index, block] of blocks.slice(0, 5).entries()) {

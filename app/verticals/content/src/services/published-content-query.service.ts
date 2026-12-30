@@ -14,7 +14,14 @@ import { Effect, Option, Schema } from 'effect';
 
 import { committedChangePosition } from '../database/change-position.ts';
 import { contentPersistenceUnavailable, withContentPersistenceFailure } from '../database/persistence-failure.ts';
-import { contentChanges, contentRevisions, contentVariants, contents, useSelections } from '../database/schema.ts';
+import {
+  changePositions,
+  contentChanges,
+  contentRevisions,
+  contentVariants,
+  contents,
+  useSelections,
+} from '../database/schema.ts';
 import {
   nullableColumn,
   ofRegistration,
@@ -40,6 +47,13 @@ export interface DeterminationFilter extends ReadTarget {
   readonly language: string;
   readonly subjectKey: SubjectKey;
   readonly useKeys: readonly string[];
+}
+
+/** One use: one language, subject and exact target. */
+export interface UseFilter extends ReadTarget {
+  readonly language: string;
+  readonly subjectKey: SubjectKey;
+  readonly useKey: string;
 }
 
 /** The keyset the published set is ordered by. */
@@ -110,6 +124,16 @@ const determinationOf = Effect.fnUntraced(function* determinationOf(
 /** The stored size of a revision's text, 0 where no revision is joined. */
 const documentBytes = sql<number>`coalesce(octet_length(${contentRevisions.document}::text), 0)`.mapWith(Number);
 
+/** The facts a public answer states beside the text of a variant, with its stored revision. */
+const pageColumns = {
+  ...variantScopeColumns,
+  bytes: documentBytes,
+  document: contentRevisions.document,
+  formatVersion: contentRevisions.documentFormatVersion,
+  kind: contents.kind,
+  subjectKey: contents.subjectKey,
+};
+
 /** The variant scopes that fit a context: the rule a variant may be selected for its target by. */
 const fitting = (target: ContentScope) =>
   or(
@@ -125,6 +149,32 @@ const fitting = (target: ContentScope) =>
         )
       : undefined,
   );
+
+interface PageRow {
+  readonly bytes: number;
+  readonly channel: string | null;
+  readonly document: Schema.Json;
+  readonly formatVersion: number | null;
+  readonly kind: string | null;
+  readonly scopeKind: string | null;
+  readonly storefrontAppId: string | null;
+  readonly subjectKey: string | null;
+}
+
+/** The page a determined variant publishes, none where it publishes nothing. Its document is none when unreadable. */
+const publishedPageOf = Effect.fnUntraced(function* publishedPageOf(row: PageRow) {
+  const { bytes, channel, document, formatVersion, kind, scopeKind, storefrontAppId, subjectKey } = row;
+  if (formatVersion === null || kind === null || scopeKind === null || subjectKey === null) {
+    return Option.none();
+  }
+  return Option.some({
+    bytes,
+    document: storedDocument(formatVersion, document),
+    kind,
+    scope: yield* scopeOfColumns({ channel, scopeKind, storefrontAppId }),
+    subjectKey,
+  });
+});
 
 /**
  * The reads of the named blocks a text places, which only the Tenant's rows decide: the published read answers with
@@ -401,14 +451,7 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
     /** The Content facts a public answer states beside the text of one of its variants. */
     page: Effect.fn('PublishedContent.page')(function* page(variantId: string, revisionId: string) {
       const [row] = yield* transaction
-        .select({
-          ...variantScopeColumns,
-          bytes: documentBytes,
-          document: contentRevisions.document,
-          formatVersion: contentRevisions.documentFormatVersion,
-          kind: contents.kind,
-          subjectKey: contents.subjectKey,
-        })
+        .select(pageColumns)
         .from(contentRevisions)
         .innerJoin(
           contentVariants,
@@ -434,6 +477,59 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
       return { ...row, scope: yield* scopeOfColumns(row) };
     }, withContentPersistenceFailure),
     position: committedChangePosition(transaction, tenantId),
+    /**
+     * The determinations of one use at the exact target, each with the page it publishes, and the change position they
+     * stand at: one statement, so all of it is one moment. The position is answered also where nothing is determined.
+     */
+    publishedUse: Effect.fn('PublishedContent.publishedUse')(function* publishedUse({
+      language,
+      storefrontApplicationId,
+      subjectKey,
+      target,
+      useKey,
+    }: UseFilter) {
+      const rows = yield* transaction
+        .select({
+          ...pageColumns,
+          choice: useSelections.choice,
+          contentId: contentVariants.contentId,
+          position: changePositions.position,
+          publicationState: contentVariants.publicationState,
+          publishedRevisionId: contentVariants.publishedRevisionId,
+          variantId: useSelections.variantId,
+        })
+        .from(sql`(values (true)) as moment(present)`)
+        .leftJoin(changePositions, eq(changePositions.tenantId, tenantId))
+        .leftJoin(
+          useSelections,
+          and(
+            ofTarget({ storefrontApplicationId, target }),
+            eq(useSelections.language, language),
+            eq(useSelections.subjectKey, subjectKey),
+            eq(useSelections.useKey, useKey),
+          ),
+        )
+        .leftJoin(contentVariants, determinedVariant)
+        .leftJoin(
+          contents,
+          and(eq(contents.tenantId, contentVariants.tenantId), eq(contents.id, contentVariants.contentId)),
+        )
+        .leftJoin(
+          contentRevisions,
+          and(
+            eq(contentRevisions.tenantId, contentVariants.tenantId),
+            eq(contentRevisions.variantId, contentVariants.id),
+            eq(contentRevisions.id, contentVariants.publishedRevisionId),
+          ),
+        );
+      const uses = yield* Effect.forEach(
+        rows.flatMap(({ choice, ...row }) => (choice === null ? [] : [{ ...row, choice }])),
+        (row) =>
+          Effect.all({ determination: determinationOf(row, target), page: publishedPageOf(row) }, { concurrency: 1 }),
+        { concurrency: 1 },
+      );
+      return { position: rows[0]?.position ?? 0, uses };
+    }, withContentPersistenceFailure),
     /**
      * The determinations made for the exact target, in `(useKey, subjectKey, language)` order after the cursor. A
      * removed determination is none. `bytes` sizes what a published one would answer from.

@@ -25,9 +25,14 @@ import {
 import type { PublishedContentQueries } from '../services/published-content-query.service.ts';
 import { answeredFromOneMoment } from './one-moment.ts';
 import { PUBLISHED_ANSWER_MAX_BYTES, documentsByRevision } from './published-documents.ts';
-import { admittedCollectionContext, publicReadRefused } from './public-read.ts';
+import { answeredInContext, publicReadRefused } from './public-read.ts';
 import type { AdmittedContext } from './public-read.ts';
-import { answerableOrUnavailable, contentReadUnavailable, readableResponse } from './read-failures.ts';
+import {
+  answerableOrUnavailable,
+  contentReadUnavailable,
+  contentRecordNotFound,
+  readableResponse,
+} from './read-failures.ts';
 
 const OWNER = 'commerce.content';
 
@@ -223,24 +228,35 @@ export const answerPublishedContentSet = (asked: Asked, services: PublishedConte
     (position) => answerAt(asked, services, position),
   );
 
-const runPublishedContentSet = Effect.fn('PublishedContentSetRead.run')(function* run(
+/** One page for an admitted request. A set has no outcome to say its Storefront is not confirmed: it is not found. */
+const answerAdmitted = Effect.fnUntraced(function* answerAdmitted(
+  admitted: AdmittedContext,
   input: PublishedContentSetRequest,
-  context: ReadRunContext<PublishedContentQueries, typeof publishedContentSetCalls, NoAccessQuestions>,
+  tenantId: string,
+  services: PublishedContentQueries,
 ) {
-  const admitted = yield* admittedCollectionContext(
-    input.context,
-    context,
-    (request) => context.call('storefrontCurrent', request),
-    { publication: input.publication },
-  );
+  if (admitted.storefront === 'NOT_ELIGIBLE') {
+    return yield* contentRecordNotFound();
+  }
   const predicateRef = predicateRefOf(input, admitted);
   // A cursor continues only the context and filter it names. The proof of the last page still rests on the caller
   // sending each cursor back as received, as the contract says.
   if (input.cursor !== undefined && input.cursor.predicateRef !== predicateRef) {
     return yield* publicReadRefused('cursor_of_another_set', 422, 'The cursor belongs to another context or filter');
   }
-  const asked = { ...admitted, input, predicateRef, tenantId: context.scope.tenantId };
-  const result = yield* context.transaction((services) => answerPublishedContentSet(asked, services));
+  return yield* answerPublishedContentSet({ ...admitted, input, predicateRef, tenantId }, services);
+});
+
+const runPublishedContentSet = Effect.fn('PublishedContentSetRead.run')(function* run(
+  input: PublishedContentSetRequest,
+  context: ReadRunContext<PublishedContentQueries, typeof publishedContentSetCalls, NoAccessQuestions>,
+) {
+  const result = yield* answeredInContext(
+    input,
+    context,
+    (request) => context.call('storefrontCurrent', request),
+    (admitted, services: PublishedContentQueries) => answerAdmitted(admitted, input, context.scope.tenantId, services),
+  );
   return readAnswer(result, { resultCount: result.entries.length });
 });
 
