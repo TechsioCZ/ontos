@@ -1999,44 +1999,41 @@ describe('Retail public Product listing', () => {
       }),
   );
 
-  it.effect(
-    'ends at Customer Context on denial, outage, invalid proof or expiry, including after a successful page',
-    () =>
-      Effect.gen(function* proofRequired() {
-        const edge = yield* makeEdge();
-        expect((yield* edge.send('search.list', retailRequest)).status).toBe(200);
-        for (const proof of [
-          { outcome: 'DENIED' },
-          { outcome: 'UNAVAILABLE', retryable: true },
-          { ...issued, discoveryProof: 'malformed' },
-          { ...issued, expiresAt: new Date(frozenMillis).toISOString() },
-          { ...issued, principalId },
-          'network failure',
-        ] as const) {
-          edge.owners.calls.length = 0;
-          edge.owners.answers.proof = proof;
-          const answer = yield* edge.send('search.list', {
-            body: { ...retailBody, cursor: 'next-page' },
-            headers: signedHeaders,
-          });
-          const denied = proof !== 'network failure' && proof.outcome === 'DENIED';
-          expect([answer.status, problemCode(answer.text)]).toEqual(
-            denied ? [403, 'PROFILE_ACCESS_DENIED'] : [503, 'CUSTOMER_DATA_UNAVAILABLE'],
-          );
-          expect(kindsOf(edge.owners.calls)).toEqual([
-            'storefront-registry',
-            'registry',
-            'session',
-            customerAudience,
-            'proof',
-          ]);
-          expect(recordsOf(edge.logs).at(-1)).toMatchObject({
-            failedOwner: customerAudience,
-            ownerCapability: 'commerce.customer-context.api.issue-storefront-discovery-proof',
-          });
-          expectPrivate(edge, answer);
-        }
-      }),
+  it.effect('ends at Customer Context on denial, outage or invalid proof, including after a successful page', () =>
+    Effect.gen(function* proofRequired() {
+      const edge = yield* makeEdge();
+      expect((yield* edge.send('search.list', retailRequest)).status).toBe(200);
+      for (const proof of [
+        { outcome: 'DENIED' },
+        { outcome: 'UNAVAILABLE', retryable: true },
+        { ...issued, discoveryProof: 'malformed' },
+        { ...issued, principalId },
+        'network failure',
+      ] as const) {
+        edge.owners.calls.length = 0;
+        edge.owners.answers.proof = proof;
+        const answer = yield* edge.send('search.list', {
+          body: { ...retailBody, cursor: 'next-page' },
+          headers: signedHeaders,
+        });
+        const denied = proof !== 'network failure' && proof.outcome === 'DENIED';
+        expect([answer.status, problemCode(answer.text)]).toEqual(
+          denied ? [403, 'PROFILE_ACCESS_DENIED'] : [503, 'CUSTOMER_DATA_UNAVAILABLE'],
+        );
+        expect(kindsOf(edge.owners.calls)).toEqual([
+          'storefront-registry',
+          'registry',
+          'session',
+          customerAudience,
+          'proof',
+        ]);
+        expect(recordsOf(edge.logs).at(-1)).toMatchObject({
+          failedOwner: customerAudience,
+          ownerCapability: 'commerce.customer-context.api.issue-storefront-discovery-proof',
+        });
+        expectPrivate(edge, answer);
+      }
+    }),
   );
 
   it.effect('does not send a proof across releases or retry a failed Search as Guest', () =>

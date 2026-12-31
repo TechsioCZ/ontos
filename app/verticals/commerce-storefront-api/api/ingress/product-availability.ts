@@ -8,6 +8,7 @@ import { StorefrontGuestSessionRefSchema } from '@app/commerce-storefront-api-co
 import { Clock, DateTime, Duration, Effect, Option, Redacted, Schema } from 'effect';
 
 import { channelOutboundTransport } from './channel-gateway.ts';
+import { OwnerClock } from './owner-clock.ts';
 import type { ProductAvailabilityQuestion } from './product-projection.ts';
 
 const catalogRef = (resourceType: string, resourceId: string, tenantId: string) => ({
@@ -34,6 +35,7 @@ const currentMaterials = (
   { evaluatedAt, materialEvidence: entries, purchasingContext }: Decision,
   view: IssuedView,
   evaluated: number,
+  /** The latest the owners' clock can stand at the receipt. */
   received: number,
 ) =>
   entries.length === availabilityMaterialOwners.length &&
@@ -102,7 +104,9 @@ const askAvailability = Effect.fn('ProductsIngress.availability')(function* askA
   const { purchasingContext: issued } = view;
   const ready = yield* Clock.currentTimeMillis;
   const operationTime = millis(view.operationTime);
-  const until = Math.min(finishBy, millis(view.validUntil));
+  const owners = new OwnerClock();
+  const dated = owners.observes(operationTime, channel.startedAtMillis, ready);
+  const until = Math.min(finishBy, owners.localEnd(millis(view.validUntil)));
   if (
     issued === undefined ||
     view.marketId !== marketId ||
@@ -112,7 +116,7 @@ const askAvailability = Effect.fn('ProductsIngress.availability')(function* askA
     view.sellingLegalEntityId !== channel.sellingLegalEntityId ||
     issued.currencyResolution.currencyCode !== view.currencyCode ||
     !sameGuest(channel, issued) ||
-    !(started <= ready && channel.startedAtMillis <= operationTime && operationTime <= ready && ready < until)
+    !(dated && started <= ready && ready < until)
   ) {
     return Option.none();
   }
@@ -152,8 +156,8 @@ const askAvailability = Effect.fn('ProductsIngress.availability')(function* askA
   return Option.some(answer).pipe(
     Option.filter(
       () =>
-        sent <= evaluated &&
-        evaluated <= received &&
+        operationTime <= evaluated &&
+        owners.observes(evaluated, sent, received) &&
         received < until &&
         decision.useBoundary.requiredAt === decision.evaluatedAt &&
         decision.useBoundary.kind === payload.requestedUse &&
@@ -166,7 +170,7 @@ const askAvailability = Effect.fn('ProductsIngress.availability')(function* askA
         sameContext(channel, view, decision.purchasingContext) &&
         sameSelection(payload.selection, decision.selection) &&
         sameQuantity(payload.quantity, decision.quantity) &&
-        currentMaterials(decision, view, evaluated, received),
+        currentMaterials(decision, view, evaluated, owners.latestAt(received)),
     ),
   );
 });

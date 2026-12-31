@@ -93,6 +93,7 @@ import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { runSuggestions } from '../../src/query/suggestions.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import { withGroupPages } from '../support/group-page-fakes.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const withReactivity = Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make);
 
@@ -925,7 +926,11 @@ it.live(
       expect(yield* found('hoodie')).toEqual([[sweatshirtId], [sweatshirtId]]);
       expect(yield* found('jumper')).toEqual([[], []]);
       expect(yield* found('pullover')).toEqual([[pulloverId], [pulloverId]]);
-    }).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment), withReactivity),
+    }).pipe(
+      Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment),
+      withReactivity,
+      withStandInDatabaseClock,
+    ),
   240_000,
 );
 
@@ -1043,7 +1048,11 @@ it.live(
       expect(yield* found('dětského')).toEqual([[tableId], [tableId]]);
       expect(yield* found('křeslo')).toEqual([[], []]);
       expect(yield* found('lavice')).toEqual([[tableId], [tableId]]);
-    }).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment), withReactivity),
+    }).pipe(
+      Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment),
+      withReactivity,
+      withStandInDatabaseClock,
+    ),
   240_000,
 );
 
@@ -1129,7 +1138,11 @@ it.live(
       expect(exposedIds(caughtUp, ids)).toEqual([lampId]);
       expect(caughtUp).not.toHaveProperty('products.total');
       expect(exposedIds(yield* suggest('alpine'), ids)).toEqual([lampId]);
-    }).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment), withReactivity),
+    }).pipe(
+      Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment),
+      withReactivity,
+      withStandInDatabaseClock,
+    ),
   240_000,
 );
 
@@ -1158,6 +1171,10 @@ it.live(
       // Counts over the restored copy would still include the rejected Products, so none are released.
       expect(caughtUp).not.toHaveProperty('products.total');
       expect(caughtUp).not.toMatchObject({ facets: { state: 'ready' } });
-    }).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment), withReactivity),
+    }).pipe(
+      Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment),
+      withReactivity,
+      withStandInDatabaseClock,
+    ),
   240_000,
 );

@@ -69,6 +69,7 @@ import {
   writeReconcilePass,
 } from '../../src/projection/run/run-state.ts';
 import { catalogOf, changesAnswer, inventoryOf } from '../support/group-unit-fakes.ts';
+import { standInDatabaseClock, withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const withReactivity = Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make);
 
@@ -406,7 +407,7 @@ it.live('arbitrates competing leases, recovers expiry and isolates all projectio
       from commerce_search.discovery_slices where slice_id = ${b.slice}`,
       ),
     ).toEqual([{ version: '0' }]);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 const waitForBlock = (admin: PgClient.PgClient, pid: number, attempts = 500): Effect.Effect<void, SqlError | string> =>
@@ -472,7 +473,7 @@ it.live('checks page and finish lease expiry after acquiring the run lock', () =
       });
     yield* check(page);
     yield* check(finish);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('grants full runner and slice lease durations after waiting for their locks', () =>
@@ -501,7 +502,7 @@ it.live('grants full runner and slice lease durations after waiting for their lo
       yield* admin`select lease_expires_at > clock_timestamp() as live
       from commerce_search.slice_runs where tenant_id = ${tenant} and run_id = ${run}`,
     ).toEqual([{ live: true }]);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('starts a fresh run with a full lease when the conflicting run finishes during the wait', () =>
@@ -533,7 +534,7 @@ it.live('starts a fresh run with a full lease when the conflicting run finishes 
         lease_expires_at >= ${release}::timestamptz + ${duration}::integer * interval '1 millisecond' as "fullLease"
       from commerce_search.slice_runs where tenant_id = ${tenant} and run_id = ${fresh}`,
     ).toEqual([{ fullLease: true, owner: successor, status: 'RUNNING' }]);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('rejects SQL NULL lane bindings without treating them as empty maps', () =>
@@ -583,7 +584,7 @@ it.live('rejects SQL NULL lane bindings without treating them as empty maps', ()
     expect(yield* ops.promote(lane, emptyBinding)).toEqual(applied);
     expect(Option.getOrNull(findPostgresFailure(yield* clearRevision(null)))?.code).toBe('23514');
     expect(yield* readLanes(seller, slice)).toEqual([expect.objectContaining({ ...sealedPair, state: 'SERVING' })]);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('requires the full definition binding to seal and replace a serving lane', () =>
@@ -632,7 +633,7 @@ it.live('requires the full definition binding to seal and replace a serving lane
         expect.objectContaining({ lane: laneB, state: 'SERVING' }),
       ]),
     );
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('keeps the serving lane through stale seller promotions, then claims a clean replacement exactly once', () =>
@@ -701,7 +702,7 @@ it.live('keeps the serving lane through stale seller promotions, then claims a c
     expect(yield* ops.seal(replacement, binding, owner, 0, 'replacement')).toEqual(applied);
     expect(yield* ops.promote(replacement, binding)).toEqual(applied);
     expect(yield* readSlice(seller, slice)).toEqual([{ lane: replacement, state: 'ACTIVE', version: '0' }]);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('denies a former runner and a stale revision independently when resealing a serving lane', () =>
@@ -746,7 +747,7 @@ it.live('denies a former runner and a stale revision independently when resealin
     );
     expect(yield* readLanes(seller, slice)).toEqual(lanes);
     expect(yield* readSlice(seller, slice)).toEqual(active);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 const installCoreAuthority = Effect.fn('CommerceSearchTest.installCoreAuthority')(function* installCoreAuthority(
@@ -1171,6 +1172,7 @@ it.live('withholds a fenced Core page between Core commit and the seller seal CA
   }).pipe(
     Effect.provideService(DatabaseIdentityEnrollmentContext, defineDatabaseIdentityEnrollment([])),
     withReactivity,
+    withStandInDatabaseClock,
   ),
 );
 
@@ -1238,7 +1240,7 @@ it.live('serializes request and retirement in both orders and re-enrolls without
         }),
       { discard: true },
     );
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('serializes first runner claims across commit and rollback of an uncommitted insert', () =>
@@ -1281,7 +1283,7 @@ it.live('serializes first runner claims across commit and rollback of an uncommi
         }),
       { discard: true },
     );
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('keeps one slice per company of a tuple beside its Guest slice, and the Guest slice names no company', () =>
@@ -1324,7 +1326,7 @@ it.live('keeps one slice per company of a tuple beside its Guest slice, and the 
         subjectClass: 'COUNTERPARTY',
       })),
     ]);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('remembers each enrolled tuple of a seller once, without any slice, and only for that seller', () =>
@@ -1370,7 +1372,7 @@ it.live('remembers each enrolled tuple of a seller once, without any slice, and 
         first`select count(*)::int as slices from commerce_search.discovery_slices where selling_legal_entity_id = ${seller}`,
       ),
     ).toEqual([{ slices: 0 }]);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('preserves opaque Market spellings and rejects invalid stored enrollment shapes', () =>
@@ -1418,7 +1420,7 @@ it.live('preserves opaque Market spellings and rejects invalid stored enrollment
       { market: 'OpaqueMarket', sliceId: upper?.sliceId },
       { market: 'opaquemarket', sliceId: lower?.sliceId },
     ]);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('claims a run once concurrently and preserves its ID on expired takeover', () =>
@@ -1437,7 +1439,7 @@ it.live('claims a run once concurrently and preserves its ID on expired takeover
     yield* admin`update commerce_search.slice_runs set lease_expires_at = ${expired}
       where tenant_id = ${tenant} and lane_id = ${lane}`;
     expect(yield* claim(second, seller, lane, crypto.randomUUID(), successor)).toEqual(winners);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('fences only the scoped seller and replays the original committed receipt', () =>
@@ -1629,7 +1631,7 @@ it.live('fences only the scoped seller and replays the original committed receip
       },
     ]);
     expect(yield* readSlice(a.seller, requested.slice)).toEqual([{ lane: fresh, state: 'ACTIVE', version: '0' }]);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 /**
@@ -1716,7 +1718,7 @@ it.live('admits requests once, keeps receipts and rewrites the queue only under 
     expect(yield* claimAs(successor)).toEqual(applied);
     expect(yield* Effect.flip(read(owner))).toMatchObject(leaseLost);
     expect(yield* read(successor)).toEqual([third, first]);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('hands a released lease only to a newer runner key and an expired lease to any key', () =>
@@ -1744,7 +1746,7 @@ it.live('hands a released lease only to a newer runner key and an expired lease 
       where tenant_id = ${tenant} and selling_legal_entity_id = ${seller}`;
     expect(yield* claimAs(older)).toEqual(applied);
     expect(yield* release(newer)).toBeNull();
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('keeps a notice accepted during an overdue pass due until a pass that observed it checkpoints', () =>
@@ -1793,7 +1795,7 @@ it.live('keeps a notice accepted during an overdue pass due until a pass that ob
       where tenant_id = ${tenant} and selling_legal_entity_id = ${seller}`;
     expect(yield* Effect.flip(write('2', later, 'expired'))).toMatchObject(leaseLost);
     expect(yield* Effect.flip(schedule())).toMatchObject(leaseLost);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 const sealedReconcileLane = Effect.fn('CommerceSearchTest.sealedReconcileLane')(function* sealedReconcileLane(
@@ -1913,7 +1915,7 @@ it.live('acknowledges a lane rebuild only for the exact request appended or pend
     expect(yield* read(successor)).toEqual([]);
     expect(yield* rebuild(evidenceKey, successor)).toBe(true);
     expect(yield* read(successor)).toEqual(appended);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('replays write-ahead records exactly and refuses a wrong expected value or section fence', () =>
@@ -1973,7 +1975,7 @@ it.live('replays write-ahead records exactly and refuses a wrong expected value 
       where tenant_id = ${tenant} and selling_legal_entity_id = ${seller}`;
     expect(yield* write('retirement', { retired: 1 }, { retired: 2 })).toBe(false);
     expect(yield* records()).toEqual({ base: advanced, retirement: { retired: 1 }, serving: { served: 1 } });
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 /*
@@ -2103,7 +2105,7 @@ it.live('promotes a lane only with serving group units, moves a pointer in attac
     expect(yield* ops.retire(slice)).toEqual(applied);
     expect(yield* pointer()).toEqual([{ category: null, lane: null }]);
     expect(yield* units((state) => state.retireUnits([]))).toEqual([lastUnit]);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 /*
@@ -2240,7 +2242,7 @@ it.live('points a slice only at the Content unit of the registration its basis n
     expect(yield* units((state) => state.attachUnits([contentUnit(again)], 0))).toEqual([slice]);
     expect(yield* contentPointer()).toEqual([{ content: secondUnit }]);
     expect(yield* units((state) => state.retireUnits([contentUnit(again)]))).toEqual([firstUnit]);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 /*
@@ -2345,7 +2347,7 @@ it.live('keeps a slice that served before the gates, and rebuilds a successor wh
     expect(yield* promote(fresh, { [role]: definitionA })).toEqual(applied);
     expect(yield* serving()).toEqual([{ category: unitId, lane: fresh }]);
     expect(yield* laneState(before)).toEqual([{ state: 'RETIRED' }]);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 /*
@@ -2618,7 +2620,7 @@ it.live('applies Category effective edges at an unchanged Catalog epoch as keyed
     expect([yield* group.total('zidle'), yield* group.total('stoly'), yield* group.total('kategorie')]).toEqual([
       1, 1, 1,
     ]);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('applies the first change after a rebuild activates as a keyed change in Core', () =>
@@ -2643,7 +2645,7 @@ it.live('applies the first change after a rebuild activates as a keyed change in
     yield* group.catchUp([tables], '9');
     yield* group.keyedChange(restarted, '9');
     expect([yield* group.total('zidle'), yield* group.total('stoly')]).toEqual([1, 1]);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('applies the first change after a RECOVER rebuild as a keyed change in Core', () =>
@@ -2665,7 +2667,7 @@ it.live('applies the first change after a RECOVER rebuild as a keyed change in C
     yield* group.catchUp([tables], '9');
     yield* group.keyedChange(recovered, '9');
     expect([yield* group.total('zidle'), yield* group.total('stoly')]).toEqual([1, 1]);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('withdraws a hidden Category by a keyed delete in Core, never by a rebuild', () =>
@@ -2688,7 +2690,7 @@ it.live('withdraws a hidden Category by a keyed delete in Core, never by a rebui
     const hidden = yield* group.keyedChange(lapsed, '8');
     expect(yield* group.entry(second, hidden.activeGenerationKey)).toMatchObject([{ deleted: true }]);
     expect(yield* group.total('kategorie')).toBe(1);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 /** The stall columns of one run with the parts of the run a stall write must never move. */
@@ -2802,7 +2804,7 @@ it.live(
       );
       // The stall check refuses a stall on a run that is not RUNNING.
       expect(Option.getOrNull(findPostgresFailure(violation))?.code).toBe('23514');
-    }).pipe(withReactivity),
+    }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 /** One staff member's projection status read through the native read runtime, as the API serves it. */
@@ -2897,7 +2899,7 @@ const stallStatus = Effect.gen(function* stallStatus() {
   expect(yield* Effect.flip(staffStatus(denied))).toMatchObject({ code: 'read_permission_denied' });
 }).pipe(Effect.scoped, withReactivity);
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'shows a run stall to the staff of its own Tenant and seller only, and to nobody without the read right',
     () => stallStatus,

@@ -21,6 +21,7 @@ import {
 import { verifyDiscoveryRelease } from '../../src/query/release.ts';
 import type { DiscoveryReleaseContext, DiscoveryReleaseEvidence } from '../../src/query/release.ts';
 import { discoveryQueryCalls, discoveryQueryRequirements } from '../../src/requirements/query-calls.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const entrypoints = [
   'commerce.search.api.storefront-product-search',
@@ -199,7 +200,7 @@ describe('discovery release', () => {
       const proof = yield* verifyPage({ ...evidence, productRefs }, { call, scope });
       expect(proof.rejectedProductRefs).toEqual(rejectedProductRefs);
       expect(proof.allowsReleaseAt(at(1000))).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('declares distinct requirements for all Guest calls, the signed-in calls and the listing-only Retail pricing', () => {
@@ -334,7 +335,7 @@ describe('discovery release', () => {
       expect(order).toEqual(['coverage', 'recheck']);
       // Exactly one top-level owner call: Catalog's basis is observed inside Assortment's verifier.
       expect(steps).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('passes through explicit market selection and rejects changed publication identity', () =>
@@ -365,7 +366,7 @@ describe('discovery release', () => {
             ),
           ),
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a first identity that does not match the evidence before calling owners', () =>
@@ -437,7 +438,7 @@ describe('discovery release', () => {
       const failure = yield* verifyPage(page(legalEntityId), { call: foreign.call, scope }).pipe(Effect.flip);
       expect(failure).toMatchObject({ code: 'commerce_search_unavailable', retryable: true });
       expect(foreign.steps).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('verifies exactly the Product refs on the page and discards it if coverage is stale', () =>
@@ -460,7 +461,7 @@ describe('discovery release', () => {
       expect((yield* verify(currentCoverage)).releasedAt).toEqual(readAt);
       const failure = yield* verify({ status: 'STALE' }).pipe(Effect.flip);
       expect(failure).toMatchObject({ code: 'commerce_search_unavailable', retryable: true });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('discards the response when a verifier is unavailable at the call boundary', () =>
@@ -494,7 +495,7 @@ describe('discovery release', () => {
       yield* expectUnavailable(withDeadline(readAt), currentCoverage);
       yield* TestClock.setTime(epoch + 1000);
       yield* expectUnavailable(evidence, currentCoverage);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('keeps the issued seal separate from the local deadline and expires the same proof without new calls', () =>
     Effect.gen(function* deadlineProof() {
@@ -535,7 +536,7 @@ describe('discovery release', () => {
       expect(proof.allowsReleaseAt(yield* DateTime.now)).toBe(false);
       expect(steps).toHaveLength(2);
       yield* expectUnavailable(page, currentCoverage);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects each deadline change after the combined owner proof confirms currentness', () =>
@@ -563,7 +564,7 @@ describe('discovery release', () => {
       expect(exact.releasedAt).toEqual(readAt);
       expect(exact.allowsReleaseAt(at(1))).toBe(true);
       expect(inside.allowsReleaseAt(at(1))).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects an independently invalid seal, scope and exclusive validity edges', () =>
@@ -589,6 +590,6 @@ describe('discovery release', () => {
       return yield* Effect.forEach(invalidPages, (invalidPage) => expectUnavailable(invalidPage, currentCoverage), {
         discard: true,
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

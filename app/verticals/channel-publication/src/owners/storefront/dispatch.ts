@@ -1,6 +1,8 @@
+import { trustedNow } from '@app/core-runtime';
 import { StorefrontDispatchTimeRequestSchema } from '@app/storefront-registry-contracts/storefront-dispatch-time';
 import type { StorefrontDispatchTimeResponse } from '@app/storefront-registry-contracts/storefront-dispatch-time';
-import { DateTime, Effect, Layer, Match, Option, Schema } from 'effect';
+import { Effect, Layer, Match, Option, Schema } from 'effect';
+import type { DateTime } from 'effect';
 
 import { DispatchPort } from '../../ports/dispatch.ts';
 import type { OfferFactRequest } from '../../ports/offer-fact.ts';
@@ -65,7 +67,7 @@ export const dispatchPortWith = (acquire?: OwnerCallAcquirer) =>
             ),
             Effect.mapError(({ reason }) => unverifiable(reason, 'The Storefront Registry did not answer')),
           );
-        return outcomeOf(request, answer, yield* DateTime.now);
+        return outcomeOf(request, answer, yield* trustedNow.pipe(Effect.orDie));
       },
       Effect.catchTag('Unverifiable', Effect.succeed),
     ),

@@ -1,6 +1,6 @@
 import { refreshCrypto } from '../../support/refresh-world.fixture.ts';
 import { createActionCollector, getActionHandler, getActionServiceFactory } from '@app/core-runtime/testing/actions';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -12,6 +12,7 @@ import { recordInvalidationAction } from '../../../src/actions/record-invalidati
 import { makeLifecycleWorld, scopeFor } from '../../support/lifecycle-world.fixture.ts';
 import type { LifecycleWorld } from '../../support/lifecycle-world.fixture.ts';
 import { uuid } from '../../support/schema-world.fixture.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * The two system Actions of the refresh lane (#1738) as Core executes them: the registered handler and service factory
@@ -73,7 +74,7 @@ const invalidateThroughTheAction = (world: LifecycleWorld, tenantId: string, sto
     }),
   );
 
-it.layer(refreshCrypto, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(refreshCrypto, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'admits and invalidates through the registered handlers, announcing one refresh each',
     () =>

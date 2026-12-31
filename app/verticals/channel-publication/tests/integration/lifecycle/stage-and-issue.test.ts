@@ -1,6 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
-import { DateTime, Deferred, Effect, Fiber, Option, Predicate, Schema } from 'effect';
+import { Layer, DateTime, Deferred, Effect, Fiber, Option, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { AttemptFenced, RevisionNotIssuable, RevisionUnknown } from '../../../shared/lifecycle-errors.ts';
@@ -20,6 +20,7 @@ import { Count, uuid } from '../../support/schema-world.fixture.ts';
 import type { SeededTarget } from '../../support/schema-world.fixture.ts';
 import { pauseFor } from '../../support/real-time.fixture.ts';
 import { expectTagged } from '../../support/tagged.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 const S = '"channel_publication"';
 const Reason = Schema.Struct({ failure_reason: Schema.OptionFromNullOr(Schema.String), state: Schema.String });
@@ -131,7 +132,7 @@ const admissible = (world: LifecycleWorld, target: SeededTarget, revisionId: str
     ])
     .pipe(Effect.map(([row]) => row));
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })(
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })(
   'Channel Publication lifecycle: staging and issuing a revision',
   (suite) => {
     suite.effect('stages a cut multi-part candidate without publishing it, then issues it as one switch', () =>

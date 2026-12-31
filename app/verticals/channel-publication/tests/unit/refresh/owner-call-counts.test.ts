@@ -12,6 +12,7 @@ import {
   measureVerification,
   sitemapOf,
 } from '../../support/owner-call-counts.fixture.ts';
+import { withStandInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * How often one representative build asks each owner, before and after reads are shared inside the build (#2244): 200
@@ -92,7 +93,7 @@ describe('Owner call counts of one representative build (#2244)', () => {
         // Every byte, every listed and every kept-out Offer, with the evidence each rests on.
         expect(after.outcome).toEqual(before.outcome);
         expect(after.outcome).toMatchObject({ itemCount: 188 });
-      }),
+      }).pipe(withStandInDatabaseClock),
     120_000,
   );
 
@@ -107,7 +108,7 @@ describe('Owner call counts of one representative build (#2244)', () => {
         expectTagged(before.outcome, 'Built');
         expect(after.outcome).toEqual(before.outcome);
         expect(after.outcome).toMatchObject({ itemCount: 474 });
-      }),
+      }).pipe(withStandInDatabaseClock),
     120_000,
   );
 
@@ -123,7 +124,7 @@ describe('Owner call counts of one representative build (#2244)', () => {
           // Two confirmations, as a build makes before and after it: the second is of a later moment and asks for itself.
           expect(twice.get('Registry.current-storefront-application')).toBe(2);
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
     120_000,
   );
 });

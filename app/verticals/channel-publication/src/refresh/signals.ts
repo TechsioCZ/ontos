@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import { and, eq, sql } from 'drizzle-orm';
 import { Array as EffectArray, DateTime, Duration, Effect, Match, Option, Predicate, Schema } from 'effect';
 
@@ -248,7 +249,7 @@ const applyRefusal = Effect.fn('RefreshSignals.applyRefusal')(function* applyRef
 ) {
   if (!(yield* phase(refusalKnown(feed)))) {
     const actions = yield* RefreshSystemActions;
-    const observedAt = yield* DateTime.now;
+    const observedAt = yield* trustedNow.pipe(Effect.orDie);
     const signalKey = `refused:${feed.owner}:${channel}:${DateTime.toEpochMillis(observedAt)}`;
     const payload = yield* Schema.decodeUnknownEffect(RecordInvalidationPayloadSchema)({
       channel,
@@ -346,7 +347,7 @@ const takePage = Effect.fn('RefreshSignals.takePage')(function* takePage<Failure
   if (Predicate.isTagged(outcome, 'SignalPositionLost')) {
     // Anything may have changed since the lost position: rebuild now and read from the beginning next time.
     if (WITHDRAWING.has(feed.owner)) {
-      const observedAt = yield* DateTime.now;
+      const observedAt = yield* trustedNow.pipe(Effect.orDie);
       const lost = `lost:${read.channel}:${DateTime.toEpochMillis(observedAt)}`;
       yield* applyWithdrawingChange(tenantId, feed, read.channel, lost, observedAt);
     }

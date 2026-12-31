@@ -6,6 +6,7 @@ import { StorefrontContextPort } from '../../../src/ports/storefront-context.ts'
 import { makeLifecycleWorld } from '../../support/lifecycle-world.fixture.ts';
 import { admit, candidate, ownersConfirming, runWorker, refreshCrypto } from '../../support/refresh-world.fixture.ts';
 import { Count } from '../../support/schema-world.fixture.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * The addresses are confirmed again at the switch (#1735): a preferred host that moves while a build runs, or after it
@@ -60,7 +61,7 @@ const buildWhileAHostMoves = Effect.fnUntraced(function* buildWhileAHostMoves(fr
   return { published: published?.n, result, sequence: fence?.n };
 });
 
-it.layer(refreshCrypto, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(refreshCrypto, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'keeps a candidate unissued when the arrangement of hosts changed after the build',
     () =>

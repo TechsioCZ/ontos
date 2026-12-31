@@ -711,10 +711,10 @@ const issueDiscoveryProof = Effect.fnUntraced(function* issueDiscoveryProof(
     return yield* refuseOwnerFailure(channel, { code: 'PROFILE_ACCESS_DENIED' }, capability);
   }
   const now = yield* Clock.currentTimeMillis;
+  // The proof ends on its owner's clock, so only Customer Context, which Search asks with it, judges its age.
   if (
     proof.outcome !== 'ISSUED' ||
     proof.discoveryProof === previousProof ||
-    DateTime.toEpochMillis(proof.expiresAt) <= now ||
     (window !== undefined && !window.accepts(now))
   ) {
     return yield* refuseOwnerFailure(channel, { code: 'CUSTOMER_DATA_UNAVAILABLE' }, capability);
@@ -1010,7 +1010,7 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
     if (!sameRetailListing(original.listing, renewed.listing) || !window.accepts(yield* Clock.currentTimeMillis)) {
       return yield* unavailable();
     }
-    return { ...priced, begun, kind: 'priced' as const, validUntil: DateTime.makeUnsafe(window.until), window };
+    return { ...priced, begun, kind: 'priced' as const, window };
   },
 );
 

@@ -1,4 +1,5 @@
 import type { ScopedTransactionExecutor, SystemPrincipalContextResolver } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option, Predicate } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
@@ -77,7 +78,7 @@ const waitingOf = Effect.fn('BackgroundHolds.waiting')(function* waitingOf(
   transaction: ScopedTransactionExecutor,
   status: Status,
 ) {
-  const now = DateTime.toEpochMillis(yield* DateTime.now);
+  const now = DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.orDie));
   const long = (since: DateTime.Utc) => now - DateTime.toEpochMillis(since) > DUE_AGE_WARNING_MS;
   const unanswered = status.openRefreshRequests.some(({ requestedAt }) => long(requestedAt));
   const [schedule] = yield* transaction

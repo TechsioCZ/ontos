@@ -56,6 +56,7 @@ import { buildDiscoveryDocument } from '../../src/projection/document/build.ts';
 import { withPreviousClassificationLayout } from '../support/classification-layouts.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import { discoveryCodeTarget } from '../../src/projection/document/evidence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const entrypoints = [
   'commerce.search.api.storefront-product-search',
@@ -329,7 +330,7 @@ it.effect('certifies genuine zero only when the page belongs to the same publica
     expect(
       yield* read(listing, { core: () => Effect.succeed({ ...evidence.identity, analyzerIdentity: 'changed' }) }),
     ).toEqual({ kind: 'unavailable' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const rejectForeignListing = Effect.fn('Test.readForeignGuest')(function* rejectForeignListing(
@@ -428,7 +429,7 @@ it.effect('binds even an empty complete read to the original scope and actual Gu
     yield* checkForeignGuest({ ...scope, trustedStorefrontId: 'other-shop' });
     yield* checkForeignGuest({ ...scope, legalEntityId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' });
     yield* checkForeignGuest({ ...scope, tenantId: 'ffffffff-ffff-4fff-8fff-ffffffffffff' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('requires the complete plan bound before the page read', () =>
@@ -470,7 +471,7 @@ it.effect('requires the complete plan bound before the page read', () =>
     });
     expect(rereads).toBe(1);
     expect(owners).toEqual(['coverage']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects a matching Core revision pair from a different Core scope', () =>
@@ -479,7 +480,7 @@ it.effect('rejects a matching Core revision pair from a different Core scope', (
     expect(
       yield* read({ ...listing, publication: { ...listing.publication, coreScopeId: '2' } }, { forbidReread: true }),
     ).toEqual({ kind: 'unavailable' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('checks the bound identity locally without replaying owners', () =>
@@ -515,7 +516,7 @@ it.effect('checks the bound identity locally without replaying owners', () =>
         core: () => Effect.fail(new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true })),
       }),
     ).toEqual({ kind: 'unavailable' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const checkSample = (
@@ -567,7 +568,7 @@ it.effect('samples all exclusive validity ends after the final Core wait', () =>
         }),
       ),
     );
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const edge = Schema.decodeUnknownSync(OwnerRelationshipSchema)({
@@ -707,7 +708,7 @@ it.effect('certifies only the checked members when the provider appends during t
     );
     expect(members).toEqual([first.member]);
     expect(result).toMatchObject({ evidence: { distinctCount: 0 }, kind: 'ready', members: [] });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('certifies two ordered distinct Products and fails closed on each local or owner disagreement', () =>
@@ -797,7 +798,7 @@ it.effect('certifies two ordered distinct Products and fails closed on each loca
     );
     expect(yield* read(nonempty, { coverage: { status: 'STALE' }, query })).toEqual({ kind: 'unavailable' });
     expect(yield* read(nonempty, { coverage: { status: 'UNVERIFIABLE' }, query })).toEqual({ kind: 'unavailable' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('requires the full evidence union and strongest membership from the verified paths', () =>
@@ -885,7 +886,7 @@ it.effect('requires the full evidence union and strongest membership from the ve
         Effect.tap((outcome) => Effect.sync(() => expect(outcome).toEqual({ kind: 'unavailable' }))),
       ),
     );
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects unsupported request shapes without reading the listing', () => {
@@ -941,7 +942,7 @@ it.effect('preflights all applicable current reads before proving either Product
     expect(yield* read({ ...nonempty, root: false }, { forbidReread: true, query: nonemptyInput })).toEqual({
       kind: 'unavailable',
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const category = (id: string) => ({ ...edge.target, resourceId: id });
@@ -1085,7 +1086,7 @@ it.effect('traverses a real local registration with only independently disclosed
       kind: 'available',
     });
     expect(owners).toEqual(['coverage']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects copied and foreign-reader complete results without consulting disclosure or owners', () =>
@@ -1125,7 +1126,7 @@ it.effect('rejects copied and foreign-reader complete results without consulting
     ).toEqual({ kind: 'unavailable' });
     expect(disclosures).toBe(0);
     expect(owners).toEqual(['coverage']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('withholds all categories when the final disclosure crosses the duration or owner release end', () =>
@@ -1201,7 +1202,7 @@ it.effect('withholds all categories when the final disclosure crosses the durati
         }),
     );
     expect(owners).toEqual(['coverage']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('withholds enrichment for stale evidence, foreign scope, expiry or exhausted budgets', () =>
@@ -1304,5 +1305,5 @@ it.effect('withholds enrichment for stale evidence, foreign scope, expiry or exh
     expect(yield* run(budget, bounded.index, bounded.classificationRequest)).toEqual({ kind: 'unavailable' });
     yield* TestClock.setTime(epoch + 50);
     expect(yield* run()).toEqual({ kind: 'unavailable' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

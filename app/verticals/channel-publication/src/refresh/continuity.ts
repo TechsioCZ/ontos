@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Match, Predicate, Schema } from 'effect';
 
@@ -39,7 +40,7 @@ export const stopIssuing = Effect.fn('Refresh.stopIssuing')(function* stopIssuin
 ) {
   yield* transaction.insert(invalidations).values({
     businessIntentKey: `continuity:${input.occasion}`,
-    observedAt: DateTime.toDate(yield* DateTime.now),
+    observedAt: DateTime.toDate(yield* trustedNow.pipe(Effect.orDie)),
     reason: 'REVALIDATION',
     sequence: input.invalidationSequence + 1,
     subjectKey: input.subjectKey,
@@ -157,7 +158,7 @@ export const applyContinuity = Effect.fn('Refresh.continuity')(function* applyCo
   );
   const knownInvalidation = published.invalidationSequenceSeen < published.invalidationSequence;
   const decision = decideOutput({
-    now: yield* DateTime.now,
+    now: yield* trustedNow.pipe(Effect.orDie),
     partialInterpretation: 'NOT_PROVEN',
     previous: { evidence, knownInvalidation },
     situation: situationOf(staged, new Set(evidence.map(({ owner }) => owner))),

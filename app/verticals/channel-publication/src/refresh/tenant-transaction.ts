@@ -1,4 +1,4 @@
-import { scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
+import { scopedRoutineInvokerFromTransaction, withTrustedClock } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
 import { Effect } from 'effect';
 
@@ -41,7 +41,10 @@ export const tenantTransactionOn = <Value, Failure, Requirements>(
   database: typeof ChannelPublicationDatabase.Service,
   tenantId: string,
   phase: (transaction: LifecycleTransaction) => Effect.Effect<Value, Failure, Requirements>,
-) => database.executor.transaction((transaction) => runScoped(transaction, tenantId, phase));
+) =>
+  database.executor.transaction((transaction) =>
+    runScoped(transaction, tenantId, phase).pipe(withTrustedClock(transaction)),
+  );
 
 export const inTenantTransaction = Effect.fn('TenantTransaction.inTenant')(function* inTenant<
   Value,

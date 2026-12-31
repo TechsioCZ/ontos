@@ -10,6 +10,7 @@ import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { Effect } from 'effect';
+import { onReadClock } from '../query/read-clock.ts';
 import {
   answerStorefrontQuery,
   discoveryQueryServiceFactory,
@@ -134,7 +135,7 @@ export const runStorefrontProductSearch = Effect.fn('CommerceSearch.storefrontPr
           Effect.flatMap((admission) => listingOf({ ...context, retail: admission }, intent, admission.context)),
         );
   return yield* answerStorefrontQuery(query, StorefrontProductSearchResponseSchema);
-});
+}, onReadClock);
 
 export const storefrontProductSearchRead = defineRead(
   {

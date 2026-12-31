@@ -3,47 +3,78 @@ import { Cause, Clock, Context, DateTime, Duration, Effect, MutableRef, Option, 
 import { FetchHttpClient } from 'effect/http';
 import { AdmittedRouteDeadline } from './channel-routes.ts';
 import type { ChannelRouteKey } from './channel-routes.ts';
+import { OwnerClock } from './owner-clock.ts';
 
 export type SearchRouteKey = Extract<ChannelRouteKey, `search.${string}`>;
 export const listingRoute = 'search.list';
 
-/** One clock across grants, wire dispatches and owner replies. Each new lease can only shorten the read. */
+/**
+ * The window of one read. Dispatches, receipts and the deadline are this process's own times; an owner's instants and
+ * leases are the owners', and only {@link OwnerClock} relates the two. Each new lease can only shorten the read.
+ */
 export class RetailReadWindow {
   dispatchedAt = Number.POSITIVE_INFINITY;
   receivedAt = Number.NEGATIVE_INFINITY;
   checkedAt: number;
-  until: number;
+  private deadline: number;
+  private lease = Number.POSITIVE_INFINITY;
+  private readonly owners: OwnerClock;
 
-  constructor(checkedAt: number, until: number) {
+  constructor(checkedAt: number, until: number, owners = new OwnerClock()) {
     this.checkedAt = checkedAt;
-    this.until = until;
+    this.deadline = until;
+    this.owners = owners;
+  }
+
+  /** This process's time at which the read ends: its deadline, or the earliest lease an owner gave it. */
+  get until() {
+    return Math.min(this.deadline, this.owners.localEnd(this.lease));
+  }
+
+  /** The latest instant an owner named to this read. */
+  get ownerInstant() {
+    return DateTime.make(this.owners.reached);
+  }
+
+  /** The latest the owners' clock can stand at `now`; none before an owner named an instant to this read. */
+  ownerNow(now: DateTime.Utc) {
+    return DateTime.make(this.owners.latestAt(DateTime.toEpochMillis(now)));
   }
 
   /** A window for reads that run beside this one's: each window judges only its own dispatch and receipt. */
   beside() {
-    return new RetailReadWindow(this.checkedAt, this.until);
+    const window = new RetailReadWindow(this.checkedAt, this.deadline, this.owners.copy());
+    window.lease = this.lease;
+    return window;
   }
 
-  /** Takes the clock and the leases of a window beside this one, once its answer is used. */
-  join({ checkedAt, until }: RetailReadWindow) {
+  /** Takes the clocks and the leases of a window beside this one, once its answer is used. */
+  join({ checkedAt, deadline, lease, owners }: RetailReadWindow) {
     this.checkedAt = Math.max(this.checkedAt, checkedAt);
-    this.until = Math.min(this.until, until);
+    this.deadline = Math.min(this.deadline, deadline);
+    this.lease = Math.min(this.lease, lease);
+    this.owners.join(owners);
   }
 
+  /** Ends the read no later than this process's own time `until`. */
+  endBy(until: number) {
+    this.deadline = Math.min(this.deadline, until);
+  }
+
+  /** Ends the read with a lease an owner stated in its own time. */
   shorten(end: DateTime.Utc) {
-    this.until = Math.min(this.until, DateTime.toEpochMillis(end));
+    this.lease = Math.min(this.lease, DateTime.toEpochMillis(end));
     return this.checkedAt < this.until;
   }
 
   observed(time: DateTime.Utc) {
-    const at = DateTime.toEpochMillis(time);
-    return this.dispatchedAt <= at && at <= this.receivedAt;
+    return this.owners.observes(DateTime.toEpochMillis(time), this.dispatchedAt, this.receivedAt);
   }
 
   accepts(now: number) {
     if (!(this.checkedAt <= now && now < this.until)) {
       // Transport failures are mapped by the client. A later clock sample must not revive this read.
-      this.until = Number.NEGATIVE_INFINITY;
+      this.deadline = Number.NEGATIVE_INFINITY;
       return false;
     }
     this.checkedAt = now;

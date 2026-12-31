@@ -1,4 +1,4 @@
-import { Effect, Ref, Schema } from 'effect';
+import { Layer, Effect, Ref, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeLifecycleWorld } from '../../support/lifecycle-world.fixture.ts';
@@ -6,6 +6,7 @@ import type { LifecycleWorld } from '../../support/lifecycle-world.fixture.ts';
 import { admit, buildRun, candidate, ownersConfirming, refreshCrypto } from '../../support/refresh-world.fixture.ts';
 import type { SeededTarget } from '../../support/schema-world.fixture.ts';
 import type { SystemCall } from '../../support/system-actions.fixture.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * The one system withdrawal of a sitemap (#1737): the Storefront Registry states that its application is retired. A
@@ -75,7 +76,7 @@ const retiredScenario = Effect.gen(function* retired() {
   expect(yield* withdrawals).toBe(1);
 });
 
-it.layer(refreshCrypto, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(refreshCrypto, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'withdraws a sitemap once its application is stated retired, and nothing for a refusal that may end',
     () => retiredScenario,

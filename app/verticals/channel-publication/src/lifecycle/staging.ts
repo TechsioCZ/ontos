@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import { and, desc, eq, gt, inArray, ne, sql } from 'drizzle-orm';
 import { Array as Arr, DateTime, Effect, Option, Predicate, Schema } from 'effect';
 import type { Data, Effect as EffectType } from 'effect';
@@ -523,7 +524,7 @@ export const stagingOver = (transaction: LifecycleTransaction) => {
     const { attempt } = held;
     const [firstProof, ...otherProof] = outcome.evidence;
     const proof = firstProof === undefined ? undefined : ([firstProof, ...otherProof] as const);
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.orDie);
     const current = outcome.evidence.every(
       ({ validUntil }) => validUntil === undefined || DateTime.isGreaterThan(validUntil, now),
     );

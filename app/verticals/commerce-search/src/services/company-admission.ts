@@ -12,6 +12,7 @@ import type { DeclaredCall } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
+import { readNow } from '../query/read-clock.ts';
 import { QueryUnavailable } from '../query/outcome.ts';
 import { storefrontEdgeRelay } from './guest-admission.ts';
 
@@ -123,7 +124,7 @@ export const admitStorefrontCompany = Effect.fn('CommerceSearch.admitStorefrontC
   if (admitted !== counterpartyId) {
     return yield* denied();
   }
-  if (!admissionMatches(context, { languageTag: language, marketId, now: yield* DateTime.now }, relay, scope)) {
+  if (!admissionMatches(context, { languageTag: language, marketId, now: yield* readNow }, relay, scope)) {
     return yield* unavailable();
   }
   return { context, counterpartyId: admitted, discoveryProof };

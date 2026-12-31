@@ -31,6 +31,7 @@ import {
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { Array as Arr, DateTime, Duration, Effect, Option, Schema } from 'effect';
 
+import { readNow } from './read-clock.ts';
 import { lexicalTierOrder } from '../configuration/policy/schema.ts';
 import type { SearchOptions } from '../configuration/policy/schema.ts';
 import { GROUP_CATCH_UP_BOUND } from '../projection/groups/catch-up.ts';
@@ -758,7 +759,7 @@ export const groupRelease = (
                 const observed = yield* groupHits
                   .observe(groupHitQuestion(presented, guest))
                   .pipe(Effect.tapError(noteReadFailure));
-                const now = yield* DateTime.now;
+                const now = yield* readNow;
                 return releaseGroupHits(presented, observed, {
                   languageTag: guest.languageTag,
                   now,

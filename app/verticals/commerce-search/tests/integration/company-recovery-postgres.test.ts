@@ -37,6 +37,7 @@ import {
 } from '@app/core-runtime';
 import type {
   CoreSearchProjectionRegistration,
+  OperationContextUnavailable,
   ReadHandlerUnavailable,
   ReadInputValidationError,
   ScopedRoutineInvoker,
@@ -99,6 +100,7 @@ import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import { withGroupPages } from '../support/group-page-fakes.ts';
 import { admitStorefrontCompany } from '../../src/services/company-admission.ts';
 import type { SignedInSelectionDenied } from '../../shared/domain/signed-in-selection-denied.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const languageTag = 'en';
 const marketId = 'wholesale';
@@ -806,7 +808,12 @@ type ReadAnswer =
   | typeof StorefrontSearchSuggestionsResponseSchema.Type
   | typeof StorefrontProductSearchResponseSchema.Type;
 /** What a storefront read refuses with: the public 403, 503 or 400 problem, or a Retail shopper's typed denial. */
-type ReadRefusal = ReadHandlerUnavailable | ReadInputValidationError | ReadPermissionDenied | SignedInSelectionDenied;
+type ReadRefusal =
+  | OperationContextUnavailable
+  | ReadHandlerUnavailable
+  | ReadInputValidationError
+  | ReadPermissionDenied
+  | SignedInSelectionDenied;
 
 /** Every Product resource ID an answer exposes anywhere: hits, suggestions, facets and counts. */
 const exposedIds = (answer: ReadAnswer, ids: readonly string[]): readonly string[] => {
@@ -987,6 +994,7 @@ it.live(
     }).pipe(
       Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment),
       Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      withStandInDatabaseClock,
     ),
   240_000,
 );
@@ -1058,6 +1066,7 @@ it.live(
     }).pipe(
       Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment),
       Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      withStandInDatabaseClock,
     ),
   240_000,
 );

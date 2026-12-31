@@ -1,5 +1,5 @@
 import { createActionCollector } from '@app/core-runtime/testing/actions';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { Layer, DateTime, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { recordInvalidationAction } from '../../../src/actions/record-invalidation.action.ts';
@@ -18,6 +18,7 @@ import { testOwnerPorts } from '../../support/owner-ports.fixture.ts';
 import { holdText, restoreHoldOf } from '../../support/restore-hold.fixture.ts';
 import { Count } from '../../support/schema-world.fixture.ts';
 import type { SeededTarget } from '../../support/schema-world.fixture.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * The refresh path end to end against PostgreSQL (#1738, #1739, #1740, #1741): admission, the outbox announcement, one
@@ -46,7 +47,7 @@ const setup = Effect.gen(function* setup() {
   return { target, world };
 });
 
-it.layer(refreshCrypto, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(refreshCrypto, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'admits a due target once, builds and issues it, and answers the request with the attempt',
     () =>

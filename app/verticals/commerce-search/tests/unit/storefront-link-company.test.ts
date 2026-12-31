@@ -67,6 +67,7 @@ import {
   pageChoiceOf,
   withGroupPages,
 } from '../support/group-page-fakes.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const tenantId = id(1);
@@ -580,7 +581,7 @@ it.effect("links a company buyer's hits with the Registry's addresses, asked for
         sorted([...productTargets, ...productTargets, ...productTargets, ...categories, ...categories]),
       );
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('asks no address at all for a buyer whose company Customer Context refuses', () =>

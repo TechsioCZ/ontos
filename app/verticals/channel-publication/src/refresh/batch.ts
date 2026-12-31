@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import { and, desc, eq, inArray, lte, sql } from 'drizzle-orm';
 import { DateTime, Effect, Exit, Match, Option, Predicate } from 'effect';
 
@@ -210,7 +211,7 @@ const claimAttempt = (run: BuildRun) =>
       inArray(generationAttempts.state, ['RUNNING', 'UNKNOWN']),
     );
     const [inFlight] = yield* transaction.select().from(generationAttempts).where(inFlightWhere).for('no key update');
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.orDie);
     if (inFlight !== undefined) {
       if (
         inFlight.state === 'RUNNING' &&

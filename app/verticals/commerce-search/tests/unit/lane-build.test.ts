@@ -53,6 +53,7 @@ import { discoveryProjectionUnit } from '../../src/projection/run/registration.t
 import { runRoutines } from '../../src/projection/run/routines.sql.ts';
 import { makeRunState } from '../../src/projection/run/run-state.ts';
 import type { RunnerRequest, RunnerStore } from '../../src/projection/runner/run.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'c3948390-5bbc-464c-9d52-2507709eba16';
 const seller = 'dbcf043e-eca2-43fa-9ac7-d2fd07481001';
@@ -1050,7 +1051,7 @@ it.effect('the lane build stages and publishes the scheduled merchandising relea
     );
     expect(stagedParameter.value.releaseDeadline).toBe(expected);
     expect(publicationParameter.value.releaseDeadline).toBe(expected);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('the lane build fails as unavailable when the active configuration generation moves', () =>

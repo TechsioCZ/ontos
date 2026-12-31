@@ -83,6 +83,7 @@ import { runDiscoveryQuery } from '../../src/query/discovery-pipeline.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { decodeListing } from '../../src/query/request.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const uuid = (prefix: string, number: number) =>
   `${prefix}-${prefix.slice(0, 4)}-4${prefix.slice(0, 3)}-8${prefix.slice(0, 3)}-${String(number).padStart(12, '0')}`;
@@ -1194,7 +1195,7 @@ it.effect('patches across parts, commits once, withholds the publication window 
     );
     expect(refusals.map(({ refused }) => refused)).toMatchObject(controls.map(() => ({ reason: expect.any(String) })));
     expect(refusals.map(({ after }) => after)).toEqual(controls);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('refuses a retry whose terminal owner exchange differs from the pinned one and keeps the pin', () =>
@@ -1246,7 +1247,7 @@ it.effect('refuses a retry whose terminal owner exchange differs from the pinned
     expect(serving.pending.get('0')?.intent).toBe(pinned);
     expect(yield* world.generation).toMatchObject({ activeRevision: '1', invalidationRevision: '0' });
     expect(serving.seals).toHaveLength(0);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('replans a drifted pre-write read from the original basis and patches only the converged set', () =>
@@ -1292,7 +1293,7 @@ it.effect('replans a drifted pre-write read from the original basis and patches 
     expect(applies).toHaveLength(1);
     expect(serving.seals).toHaveLength(1);
     expect(serving.lane.row).toMatchObject({ catalogBasis: basisAt(32), sealRevision: 1n });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('defers after five drifting rounds without any owner or Core write, then converges in a later wake', () =>
@@ -1315,7 +1316,7 @@ it.effect('defers after five drifting rounds without any owner or Core write, th
     expect(converged).toMatchObject({ revision: '1' });
     expect(impactStarts(owner)).toEqual(Array.from({ length: 6 }, () => basis));
     expect(serving.reserved.map(({ toBasis: target }) => target)).toEqual([basisAt(36)]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const restartPatch = () => Effect.die('A RESTART reached PATCH');
@@ -1362,7 +1363,7 @@ it.effect('turns only a correlated reference RESTART into a rebuild, before any 
       ),
     );
     expect(duplicated).toMatchObject({ reason: expect.any(String) });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const ownerNever = () => Effect.die('An invalid build version reached an owner');
@@ -1405,7 +1406,7 @@ it.effect('issues no PATCH or Core write for an unsafe, equal or older build ver
     );
     expect(unsafe).toMatchObject({ reason: expect.any(String) });
     expect([world.patches.length, serving.seals.length]).toEqual([0, 0]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('withholds the whole command for an included OVERSIZE or unrepresentable positive', () =>
@@ -1451,7 +1452,7 @@ it.effect('withholds the whole command for an included OVERSIZE or unrepresentab
     }).pipe(Effect.flatMap(appliedOutcome));
     expect(representable).toMatchObject({ revision: '1' });
     expect(yield* world.visible).toEqual([1, 2]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const unexpectedWrite = () => Effect.fail(discoveryCatchUpUnavailable('Empty watermark attempted a write'));
@@ -1487,7 +1488,7 @@ it.effect('does not let an empty owner traversal cover an outstanding Core inval
         ),
       ),
     ).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const coverageNever = () => Effect.die('Unvalidated Catalog facts reached PATCH');
@@ -1549,7 +1550,7 @@ it.effect('patches a BY_REFS candidate only when its assembled content matches t
       { _tag: 'PARTS_FROM', basis: toBasis, fromPart: 1, productRef },
     ];
     expect(requests).toMatchObject([...reads, ...reads]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects changed BY_REFS snapshots, stale observations and unrelated PATCH receipts', () =>
@@ -1603,7 +1604,7 @@ it.effect('rejects changed BY_REFS snapshots, stale observations and unrelated P
       { reason: expect.any(String) },
       { reason: expect.any(String) },
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 type PendingPromotion = Option.Option.Value<Effect.Success<ReturnType<DiscoveryCatchUpPorts['readPromotion']>>>;
@@ -1827,7 +1828,7 @@ it.effect('converges against moving Core fences, defers after five rounds and re
       progress: { generationKey: stagedKey, status: 'active' },
     });
     expect(record.pinned?.command.coveredChangeKeys).toEqual(staging.keys.map(({ changeKey }) => changeKey));
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('resumes the newer acknowledgment over a stale promotion intent and refuses a divergent prefix', () =>
@@ -1973,7 +1974,7 @@ it.effect('resumes the newer acknowledgment over a stale promotion intent and re
     });
     expect(replayed).toEqual(promoted);
     expect(record.promotions).toBe(promotions + 1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('requires a new build when a later invalidation overtakes a lost covered activation reply', () =>
@@ -1988,7 +1989,7 @@ it.effect('requires a new build when a later invalidation overtakes a lost cover
     expect(isDiscoveryRebuild(yield* catchUpDiscoveryLane(input, ports))).toBe(true);
     expect(record.promotions).toBe(2);
     expect(yield* world.generation).toMatchObject({ coveredInvalidationRevision: '1', invalidationRevision: '2' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('replays a committed staging patch with a lost reply before admitting a distinct key', () =>
@@ -2012,7 +2013,7 @@ it.effect('replays a committed staging patch with a lost reply before admitting 
       ['1', '2'],
     ]);
     expect(record.acknowledged?.coveredChangeKeys).toHaveLength(2);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('round-trips an absent serving deadline without adopting a new horizon', () =>
@@ -2042,7 +2043,7 @@ it.effect('round-trips an absent serving deadline without adopting a new horizon
       ),
     );
     expect(errors).toHaveLength(2);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const filled = (length: number) => Array.from({ length }, () => 0);
@@ -2094,5 +2095,5 @@ it.effect('admits exactly the intervening-key and structured patch budgets and n
       fitsDiscoveryPatchBudget(virtualDocuments(20_000)),
       fitsDiscoveryPatchBudget(virtualDocuments(20_001)),
     ]).toEqual([true, false, false, true, false]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

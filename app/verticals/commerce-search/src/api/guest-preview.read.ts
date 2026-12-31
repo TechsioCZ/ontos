@@ -8,6 +8,7 @@ import { signedInStorefrontDiscoveryContextOperation } from '@app/commerce-custo
 import { ReadHandlerUnavailable, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
+import { onReadClock } from '../query/read-clock.ts';
 import { previewQueryServiceFactory, runGuestPreview } from '../../api/preview-live.ts';
 import type { PreviewQueryServices } from '../../api/preview-live.ts';
 import { readAnswer } from '@app/core-runtime/sdk/read';
@@ -95,8 +96,8 @@ export const guestPreviewRead = defineRead(
       input: GuestPreviewRequest,
       context: GuestPreviewContext,
     ) {
-      const result = yield* runGuestPreview(input.request, input.proof, context).pipe(
-        Effect.catchTag('QueryUnavailable', () => Effect.fail(unavailable())),
+      const result = yield* onReadClock(runGuestPreview(input.request, input.proof, context)).pipe(
+        Effect.catchTag(['QueryUnavailable', 'OperationContextUnavailable'], () => Effect.fail(unavailable())),
       );
       if (!Schema.is(GuestPreviewResponseSchema)(result)) {
         return yield* unavailable();

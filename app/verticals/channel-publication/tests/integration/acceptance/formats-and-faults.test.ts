@@ -38,6 +38,7 @@ import { homepage, product } from '../../support/sitemap-world.fixture.ts';
 import { schemaProblem, schemasAvailable, validateAgainstSchema } from '../../support/sitemap-xsd.ts';
 import { feedItemsOf } from '../../support/xml-wellformed.ts';
 import { hasXmllint, xmllintOf } from '../../support/xmllint.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * Acceptance of #1747 for the D27 layer: the served bytes of the three feeds and the sitemap validated, the sitemap going
@@ -104,7 +105,7 @@ const switchState = Effect.fnUntraced(function* switchState(world: LifecycleWorl
   return state ?? (yield* Effect.die('Expected an issued feed'));
 });
 
-it.layer(acceptanceServices, { excludeTestServices: true })(
+it.layer(Layer.merge(acceptanceServices, standInDatabaseClock), { excludeTestServices: true })(
   'acceptance #1747: served formats and interrupted work',
   (suite) => {
     suite.effect(

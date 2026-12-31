@@ -9,6 +9,7 @@ import type { CoreSearchPublicGenerationPin } from '@app/core-runtime/search/str
 import { TransactionAborted } from '@app/core-runtime/sdk';
 import { Context, DateTime, Deferred, Effect, Exit, Layer, Option, Ref, Result, Schema } from 'effect';
 
+import { readNow } from './read-clock.ts';
 import type { CommerceSearchCapabilities } from '../capabilities/registry.ts';
 import { readEffectiveConfiguration } from './configuration.ts';
 import { copyConfiguration, copyObservation } from './discovery-pipeline.ts';
@@ -359,7 +360,7 @@ const admissionOf = Effect.fnUntraced(function* admissionOf(
     if (memo === undefined) {
       return Option.none<AdmissionMemo>();
     }
-    if (admissionLive(memo, yield* DateTime.now)) {
+    if (admissionLive(memo, yield* readNow)) {
       return Option.some(memo);
     }
     // A clock correction must never revive a rejected lease. Do not remove a concurrent replacement.
@@ -455,7 +456,7 @@ const laneOf = Effect.fnUntraced(function* laneOf(
 
 /** The admission and lane of one fast attempt; none sends the read to the full path. */
 const prepare = Effect.fnUntraced(function* prepare(slot: MemoSlot, context: FastContext, guest: GuestRequest) {
-  const now = yield* DateTime.now;
+  const now = yield* readNow;
   const admission = Option.getOrUndefined(yield* admissionOf(slot, context, guest, now));
   if (admission === undefined) {
     return Option.none<Prepared>();
@@ -556,7 +557,7 @@ const makeHandle = ({
           const observedFence = yield* observeStorefrontFence(services, evidence);
           // Decode only this statement's facts. Re-evaluate the verdict against the clock after group reads.
           const fence = { ...observedFence, catalog: decodeGuestSearchFenceRow(observedFence.catalog) };
-          const checkedAt = yield* DateTime.now;
+          const checkedAt = yield* readNow;
           const decision =
             groupReads === undefined ? undefined : decideStorefrontFence(fence, admission, evidence, checkedAt);
           if (
@@ -581,7 +582,7 @@ const makeHandle = ({
     if (observed.value === null) {
       return yield* moved('lane');
     }
-    const now = yield* DateTime.now;
+    const now = yield* readNow;
     // If both moved, renew the admission first: its Market and basis select the next lane.
     if (!admissionStands(observed.value, admission, evidence, now)) {
       return yield* moved('admission');
@@ -644,7 +645,7 @@ const makeHandle = ({
     // Core rejected the lane before release. Only unchanged owners can justify reusing the original Guest lease.
     laneMoved: Effect.gen(function* restartRejectedLane() {
       const generations = yield* readGenerations(context);
-      const now = yield* DateTime.now;
+      const now = yield* readNow;
       const retain =
         Option.isSome(generations) &&
         sameGenerations(generations.value, admission.generations) &&
@@ -672,7 +673,7 @@ const confirmAdmission = Effect.fnUntraced(function* confirmAdmission(
   if (Option.isNone(generations)) {
     return 'undecided' as const;
   }
-  if (sameGenerations(generations.value, admission.generations) && admissionLive(admission, yield* DateTime.now)) {
+  if (sameGenerations(generations.value, admission.generations) && admissionLive(admission, yield* readNow)) {
     return 'stands' as const;
   }
   yield* forgetObserved(slot, { admission });

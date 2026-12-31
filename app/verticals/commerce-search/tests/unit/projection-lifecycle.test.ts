@@ -48,6 +48,7 @@ import {
 import type { DiscoveryActivationRunEvidence } from '../../src/projection/run/registration.ts';
 import { audienceCoverage } from '../../src/projection/slice/coverage.ts';
 import type { DiscoveryCoverageSlice } from '../../src/projection/slice/coverage.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'ab111111-1111-4111-8111-111111111111';
 const ref = <const Kind extends string>(kind: Kind, digit: string) => ({
@@ -601,7 +602,7 @@ it.effect('resumes a positive page without activating when the Core write is omi
     expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
     expect(yield* Ref.get(attempts)).toBe(3);
     expect(yield* Ref.get(pages)).toHaveLength(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('reconciles an acknowledged positive page after a lost stage reply', () =>
@@ -612,7 +613,7 @@ it.effect('reconciles an acknowledged positive page after a lost stage reply', (
     expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
     expect(yield* Ref.get(attempts)).toBe(1);
     expect(yield* Ref.get(pages)).toHaveLength(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('resumes a pending legacy Guest page without claiming an indexed subset in its stored receipt', () =>
@@ -630,7 +631,7 @@ it.effect('resumes a pending legacy Guest page without claiming an indexed subse
     expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
     expect(yield* browse()).toEqual([productRef.resourceId]);
     expect(yield* Ref.get(pages)).toEqual(legacy);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('does not replay a pending receipt with a different same-count subset of the observed Products', () =>
@@ -667,8 +668,10 @@ const verifyEmpty = (mode: 'empty' | 'hidden') =>
       mode === 'hidden' ? [[], []] : [[]],
     );
   });
-it.effect('activates empty inventory without Core pages', () => verifyEmpty('empty'));
-it.effect('advances past hidden Products without Core pages', () => verifyEmpty('hidden'));
+it.effect('activates empty inventory without Core pages', () => verifyEmpty('empty').pipe(withStandInDatabaseClock));
+it.effect('advances past hidden Products without Core pages', () =>
+  verifyEmpty('hidden').pipe(withStandInDatabaseClock),
+);
 
 it.effect('abandons when Catalog asks for RESTART', () =>
   Effect.gen(function* verify() {
@@ -679,7 +682,7 @@ it.effect('abandons when Catalog asks for RESTART', () =>
     expect(yield* Ref.get(attempts)).toBe(0);
     expect(yield* Ref.get(pages)).toHaveLength(1);
     expect(yield* Ref.get(seals)).toBe(0);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects foreign Catalog restarts without discarding the traversal', () =>
@@ -728,7 +731,7 @@ it.effect('rejects foreign Catalog restarts without discarding the traversal', (
     expect(yield* Ref.get(publications)).toBe(0);
     expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
     expect(yield* Ref.get(pages)).toHaveLength(2);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('keeps the previous generation active until the owner seals the build', () =>
@@ -747,7 +750,7 @@ it.effect('keeps the previous generation active until the owner seals the build'
     expect((yield* projectionStore.readGenerationForWorker(unit, context)).activeGenerationKey).toBe(previousKey);
     expect(yield* Ref.get(attempts)).toBe(1);
     expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('an unavailable second Catalog page preserves the serving index until the same rebuild resumes', () =>
@@ -797,7 +800,7 @@ it.effect('an unavailable second Catalog page preserves the serving index until 
     expect(yield* Ref.get(pages)).toHaveLength(2);
     expect((yield* projectionStore.readGenerationForWorker(unit, context)).activeGenerationKey).toBe(generationKey);
     expect(yield* browse()).toEqual([productRef.resourceId]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const verifyMultipartRebuild = (mode: 'valid' | 'restart' | 'foreign-basis' | 'altered-text') =>
@@ -876,7 +879,7 @@ const verifyMultipartRebuild = (mode: 'valid' | 'restart' | 'foreign-basis' | 'a
   });
 
 it.effect('activates a positive Product after two ordered Catalog continuations', () =>
-  verifyMultipartRebuild('valid'),
+  verifyMultipartRebuild('valid').pipe(withStandInDatabaseClock),
 );
 it.effect('abandons the unobserved page if Catalog restarts during a continuation', () =>
   verifyMultipartRebuild('restart'),
@@ -903,7 +906,7 @@ it.effect('covers a positive untitled Product but serves only the positive candi
       },
     ]);
     expect(yield* browse()).toEqual([productRef.resourceId]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('does not activate a page with a positive oversize Product', () =>
@@ -934,7 +937,7 @@ it.effect('abandons a terminal B1 receipt after a Catalog edit and starts B2 fro
     expect(yield* Ref.get(pages)).toMatchObject([
       { cursorAfter: { coverage: { basis: basisB2, interval: { _tag: root } } } },
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const verifyPublicationBasis = (mode: 'normal' | 'lost' | 'different-generation' | 'different-revisions') =>
@@ -1003,13 +1006,15 @@ const verifyPublicationBasis = (mode: 'normal' | 'lost' | 'different-generation'
     expect((yield* Ref.get(commands)).filter((kind) => kind === promote)).toHaveLength(1);
   });
 
-it.effect('publishes the revision pair read after Core commits', () => verifyPublicationBasis('normal'));
+it.effect('publishes the revision pair read after Core commits', () =>
+  verifyPublicationBasis('normal').pipe(withStandInDatabaseClock),
+);
 it.effect('recovers the committed revision pair after losing the activation reply', () =>
-  verifyPublicationBasis('lost'),
+  verifyPublicationBasis('lost').pipe(withStandInDatabaseClock),
 );
 it.effect('rejects a post-activation read of another generation', () => verifyPublicationBasis('different-generation'));
 it.effect('does not accept an existing seal with different Core revisions', () =>
-  verifyPublicationBasis('different-revisions'),
+  verifyPublicationBasis('different-revisions').pipe(withStandInDatabaseClock),
 );
 
 it.effect('stages the exact seal it publishes on the lane before Core activates the generation', () =>
@@ -1036,7 +1041,7 @@ it.effect('stages the exact seal it publishes on the lane before Core activates 
     const [staged] = yield* Ref.get(successors);
     const published = (yield* Ref.get(lane)).history.at(-1)?.seal;
     expect(staged).toEqual({ ...published, generationKey: run.generationKey });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const verifyLostActivation = (change: 'catalog' | 'expiry' | 'none' | 'offline' | 'stale' | 'unverifiable') =>
@@ -1066,16 +1071,22 @@ const verifyLostActivation = (change: 'catalog' | 'expiry' | 'none' | 'offline' 
   });
 
 it.effect('publishes the seal after a lost promotion reply without promoting twice', () =>
-  verifyLostActivation('none'),
+  verifyLostActivation('none').pipe(withStandInDatabaseClock),
 );
-it.effect('does not publish a recovered promotion after a Catalog edit', () => verifyLostActivation('catalog'));
+it.effect('does not publish a recovered promotion after a Catalog edit', () =>
+  verifyLostActivation('catalog').pipe(withStandInDatabaseClock),
+);
 it.effect('does not publish a recovered promotion after an Assortment stale status', () =>
-  verifyLostActivation('stale'),
+  verifyLostActivation('stale').pipe(withStandInDatabaseClock),
 );
-it.effect('does not publish a recovered promotion at the exclusive seal end', () => verifyLostActivation('expiry'));
-it.effect('keeps a recovered promotion resumable when the owner is unavailable', () => verifyLostActivation('offline'));
+it.effect('does not publish a recovered promotion at the exclusive seal end', () =>
+  verifyLostActivation('expiry').pipe(withStandInDatabaseClock),
+);
+it.effect('keeps a recovered promotion resumable when the owner is unavailable', () =>
+  verifyLostActivation('offline').pipe(withStandInDatabaseClock),
+);
 it.effect('keeps a recovered promotion resumable when the seal is unverifiable', () =>
-  verifyLostActivation('unverifiable'),
+  verifyLostActivation('unverifiable').pipe(withStandInDatabaseClock),
 );
 
 it.effect('abandons when a committed Assortment BEGIN is replayed with a different Catalog basis', () =>
@@ -1142,7 +1153,7 @@ const verifyRejectedStep = (
 it.effect('abandons on PAGE_OUT_OF_ORDER', () => verifyRejectedStep(pageTag, 'PAGE_OUT_OF_ORDER'));
 it.effect('abandons on NO_COMMON_INTERVAL', () => verifyRejectedStep(sealStep, 'NO_COMMON_INTERVAL'));
 it.effect('retries a temporary Assortment rejection in the same run', () =>
-  verifyRejectedStep(pageTag, 'POLICY_UNAVAILABLE'),
+  verifyRejectedStep(pageTag, 'POLICY_UNAVAILABLE').pipe(withStandInDatabaseClock),
 );
 
 const verifyLostBegin = (invalidate: boolean) =>
@@ -1168,8 +1179,12 @@ const verifyLostBegin = (invalidate: boolean) =>
     );
   });
 
-it.effect('replays a compatible Core BEGIN after its reply is lost', () => verifyLostBegin(false));
-it.effect('abandons a receiptless Core stage whose original fence changed', () => verifyLostBegin(true));
+it.effect('replays a compatible Core BEGIN after its reply is lost', () =>
+  verifyLostBegin(false).pipe(withStandInDatabaseClock),
+);
+it.effect('abandons a receiptless Core stage whose original fence changed', () =>
+  verifyLostBegin(true).pipe(withStandInDatabaseClock),
+);
 it.effect('does not open a Core stage with an exhausted delivery budget', () =>
   Effect.gen(function* verify() {
     const { commands, ports, run } = yield* setup('positive');
@@ -1754,38 +1769,44 @@ const verifyCoveredPromotion = (
   });
 
 it.effect('catches a serving change racing ordinary promotion and publishes only the terminal seal', () =>
-  verifyCoveredPromotion('normal'),
+  verifyCoveredPromotion('normal').pipe(withStandInDatabaseClock),
 );
 it.effect('reconciles a terminal base-stage receipt after both serving fences move before cold resume', () =>
-  verifyCoveredPromotion('cold-stage-loss'),
+  verifyCoveredPromotion('cold-stage-loss').pipe(withStandInDatabaseClock),
 );
 it.effect('refuses catch-up when an acknowledged base page conflicts with the patched Product fact', () =>
-  verifyCoveredPromotion('base-conflict'),
+  verifyCoveredPromotion('base-conflict').pipe(withStandInDatabaseClock),
 );
 it.effect('patches a genuinely new Product beside a base Product with the acknowledged base facts', () =>
-  verifyCoveredPromotion('new-product'),
+  verifyCoveredPromotion('new-product').pipe(withStandInDatabaseClock),
 );
 it.effect('does not publish when the terminal Assortment seal expires during the final Core read', () =>
-  verifyCoveredPromotion('expires-at-publication'),
+  verifyCoveredPromotion('expires-at-publication').pipe(withStandInDatabaseClock),
 );
-it.effect('resumes an acknowledged Core patch whose reply was lost', () => verifyCoveredPromotion('patch-loss'));
+it.effect('resumes an acknowledged Core patch whose reply was lost', () =>
+  verifyCoveredPromotion('patch-loss').pipe(withStandInDatabaseClock),
+);
 it.effect('reconciles an exact covered promotion after losing its replies', () =>
-  verifyCoveredPromotion('promotion-loss'),
+  verifyCoveredPromotion('promotion-loss').pipe(withStandInDatabaseClock),
 );
-it.effect('does not publish a stale terminal seal after covered promotion', () => verifyCoveredPromotion('stale'));
-it.effect('does not publish against an unrelated Core active revision', () => verifyCoveredPromotion('wrong-revision'));
+it.effect('does not publish a stale terminal seal after covered promotion', () =>
+  verifyCoveredPromotion('stale').pipe(withStandInDatabaseClock),
+);
+it.effect('does not publish against an unrelated Core active revision', () =>
+  verifyCoveredPromotion('wrong-revision').pipe(withStandInDatabaseClock),
+);
 it.effect('defers five moving rounds and resumes without replaying the acknowledged patch', () =>
-  verifyCoveredPromotion('nonconvergent'),
+  verifyCoveredPromotion('nonconvergent').pipe(withStandInDatabaseClock),
 );
 it.effect('abandons on lost impact history and starts the next Catalog walk at ROOT', () =>
-  verifyCoveredPromotion('history-loss'),
+  verifyCoveredPromotion('history-loss').pipe(withStandInDatabaseClock),
 );
 
 it.effect('recognizes the exact completed lane CAS after losing its reply', () =>
-  verifyCoveredPromotion('publication-loss'),
+  verifyCoveredPromotion('publication-loss').pipe(withStandInDatabaseClock),
 );
 it.effect('neither overwrites nor adopts an unrelated reseal after the predecessor was pinned', () =>
-  verifyCoveredPromotion('unrelated-reseal'),
+  verifyCoveredPromotion('unrelated-reseal').pipe(withStandInDatabaseClock),
 );
 
 const verifyCommittedOwnerRace = (change: 'catalog' | 'stale') =>
@@ -1827,10 +1848,10 @@ const verifyCommittedOwnerRace = (change: 'catalog' | 'stale') =>
   });
 
 it.effect('does not publish a successful ordinary promotion after a Catalog edit before the CAS', () =>
-  verifyCommittedOwnerRace('catalog'),
+  verifyCommittedOwnerRace('catalog').pipe(withStandInDatabaseClock),
 );
 it.effect('consults Assortment STATUS after a successful ordinary promotion and does not publish a stale seal', () =>
-  verifyCommittedOwnerRace('stale'),
+  verifyCommittedOwnerRace('stale').pipe(withStandInDatabaseClock),
 );
 
 it.effect('recognizes an exact ordinary lane CAS after losing its reply without resealing', () =>
@@ -1848,7 +1869,7 @@ it.effect('recognizes an exact ordinary lane CAS after losing its reply without 
     expect(yield* resumeDiscoveryRun(run, lossy)).toBe(active);
     expect((yield* Ref.get(lane)).history).toHaveLength(1);
     expect((yield* Ref.get(commands)).filter((kind) => kind === promote)).toHaveLength(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('acknowledges a committed finish after losing its reply without republishing', () =>
@@ -1880,7 +1901,7 @@ it.effect('acknowledges a committed finish after losing its reply without republ
     expect(yield* Ref.get(disposition)).toBe(active);
     expect(yield* resumeDiscoveryRun(run, lossy)).toBe(active);
     expect(yield* Ref.get(publications)).toBe(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects an impossible pinned release date before checking or writing the lane', () =>
@@ -1911,7 +1932,7 @@ it.effect('rejects an impossible pinned release date before checking or writing 
     };
     expect(isProjectionUnavailable(yield* Effect.flip(resumeDiscoveryRun(run, malformed)))).toBe(true);
     expect(yield* Ref.get(attempts)).toBe(0);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const verifyPinnedDeadline = (edge: DateTime.Utc | null) =>
@@ -1953,9 +1974,11 @@ const verifyPinnedDeadline = (edge: DateTime.Utc | null) =>
   });
 
 it.effect('replays the original typed release deadline from its durable ISO pin', () =>
-  verifyPinnedDeadline(DateTime.makeUnsafe('2070-01-01T00:00:00.000Z')),
+  verifyPinnedDeadline(DateTime.makeUnsafe('2070-01-01T00:00:00.000Z')).pipe(withStandInDatabaseClock),
 );
-it.effect('replays a durable null deadline without substituting a later horizon', () => verifyPinnedDeadline(null));
+it.effect('replays a durable null deadline without substituting a later horizon', () =>
+  verifyPinnedDeadline(null).pipe(withStandInDatabaseClock),
+);
 
 it.effect('recognizes a recovery-abandoned claim after Core activation without replaying its seal', () =>
   Effect.gen(function* verify() {
@@ -2000,7 +2023,7 @@ it.effect('recognizes a recovery-abandoned claim after Core activation without r
     expect((yield* projectionStore.readGenerationForWorker(unit, context)).activeGenerationKey).toBe(
       fresh.generationKey,
     );
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('checks the durable claim after a zero-row finish instead of assuming recovery', () =>
@@ -2026,7 +2049,7 @@ it.effect('checks the durable claim after a zero-row finish instead of assuming 
     expect(yield* resumeDiscoveryRun(run, racing)).toBe(abandoned);
     expect(yield* Ref.get(finishCalls)).toBe(2);
     expect(yield* Ref.get(publications)).toBe(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const verifyRejectedStage = (change: 'moved' | 'moved-nonterminal' | 'unchanged') =>
@@ -2080,12 +2103,14 @@ const verifyRejectedStage = (change: 'moved' | 'moved-nonterminal' | 'unchanged'
   });
 
 it.effect('abandons in the same delivery when the serving fence moves after the page receipt', () =>
-  verifyRejectedStage('moved'),
+  verifyRejectedStage('moved').pipe(withStandInDatabaseClock),
 );
 it.effect('does not promote an incomplete nonterminal base after the serving fence moves', () =>
-  verifyRejectedStage('moved-nonterminal'),
+  verifyRejectedStage('moved-nonterminal').pipe(withStandInDatabaseClock),
 );
-it.effect('keeps a rejected stage with unchanged fences retryable', () => verifyRejectedStage('unchanged'));
+it.effect('keeps a rejected stage with unchanged fences retryable', () =>
+  verifyRejectedStage('unchanged').pipe(withStandInDatabaseClock),
+);
 
 const verifySupersededRun = (lost: 'stage' | 'publication') =>
   Effect.gen(function* verify() {
@@ -2132,10 +2157,10 @@ const verifySupersededRun = (lost: 'stage' | 'publication') =>
   });
 
 it.effect('abandons an invalidated terminal stage without a catch-up adapter and rebuilds from ROOT', () =>
-  verifySupersededRun('stage'),
+  verifySupersededRun('stage').pipe(withStandInDatabaseClock),
 );
 it.effect('abandons an invalidated publication pin instead of retrying the old seal forever', () =>
-  verifySupersededRun('publication'),
+  verifySupersededRun('publication').pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects a superseded replay without rewriting an already activated claim', () =>
@@ -2149,7 +2174,7 @@ it.effect('rejects a superseded replay without rewriting an already activated cl
       state: { ...ports.state, finishRun: () => Effect.die('Rewrote a terminal claim') },
     };
     expect(isProjectionInvalid(yield* Effect.flip(resumeDiscoveryRun(run, replay)))).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('admits only SQL bigint fences when resuming page receipts', () =>
@@ -2245,5 +2270,5 @@ it.effect('a company index holds exactly the Products Assortment sealed for that
     expect(yield* b.browse()).toEqual([]);
     expect(asked).not.toContain('guest');
     expect(asked).toEqual(expect.arrayContaining([`company:${companyA}`, `company:${companyB}`, 'company:continued']));
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

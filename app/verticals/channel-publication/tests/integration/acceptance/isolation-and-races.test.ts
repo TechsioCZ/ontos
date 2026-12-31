@@ -1,4 +1,4 @@
-import { Deferred, Effect, Exit, Fiber, Order, Predicate, Schema } from 'effect';
+import { Layer, Deferred, Effect, Exit, Fiber, Order, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { CreateTargetPayloadSchema, SetCategoryMappingPayloadSchema } from '../../../shared/operator-contracts.ts';
@@ -45,6 +45,7 @@ import { polled } from '../../support/real-time.fixture.ts';
 import { Count, uuid } from '../../support/schema-world.fixture.ts';
 import type { SeededTarget } from '../../support/schema-world.fixture.ts';
 import { contentPage, homepage, keyOf, product } from '../../support/sitemap-world.fixture.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * Acceptance of #1746 for the D27 layer: two Tenants and two applications with the same local keys, protected data,
@@ -160,7 +161,7 @@ const unregistered = Effect.fnUntraced(function* unregistered(world: LifecycleWo
   return { output: 'HEUREKA', publicKey: '', targetId: created.targetId, tenantId } satisfies SeededTarget;
 });
 
-it.layer(acceptanceServices, { excludeTestServices: true })(
+it.layer(Layer.merge(acceptanceServices, standInDatabaseClock), { excludeTestServices: true })(
   'acceptance #1746: isolation and races on the served bytes',
   (suite) => {
     suite.effect(

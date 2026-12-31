@@ -5,6 +5,7 @@ import { compareCoreSearchText, coreSearchStableJson } from '@app/core-runtime/s
 import { TransactionAborted } from '@app/core-runtime/sdk';
 import type { TransactionCapability } from '@app/core-runtime/sdk';
 import { DateTime, Effect, Option, Schema } from 'effect';
+import { readNow } from './read-clock.ts';
 import { normalizeMerchandisingConditionText } from '../../shared/configuration/merchandising.ts';
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
 import type { CommerceSearchCapabilityStates } from '../../shared/configuration/capabilities.ts';
@@ -319,7 +320,7 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
       ],
       { concurrency: 1 },
     );
-    const now = yield* DateTime.now;
+    const now = yield* readNow;
     if (
       !matchesLive(discovery.lane) ||
       !currentForSlice(discovery.lane, discovery, now) ||
@@ -409,8 +410,9 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
   ) {
     return yield* unavailable();
   }
-  const releaseAt = yield* DateTime.now;
-  if (!allowsReleaseAt(releaseAt)) {
+  const releaseAt = yield* readNow;
+  // The staff receipt is sealed and judged on the process clock; the owners' evidence only on theirs.
+  if (!allowsReleaseAt(yield* DateTime.now)) {
     return yield* denied();
   }
   if (

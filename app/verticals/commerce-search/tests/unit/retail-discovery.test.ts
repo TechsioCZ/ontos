@@ -74,6 +74,7 @@ import {
   pageChoiceOf,
   withCategoryPages,
 } from '../support/group-page-fakes.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * A signed-in Retail shopper on Full Search and suggestions, through the real storefront reads, Retail admission and
@@ -704,7 +705,7 @@ it.effect('answers each signed-in Retail shopper exactly its disclosed range on 
     );
     expect(new Set(attempt.disclosed.map(({ proof }) => proof))).toEqual(new Set([proofs.wide, proofs.narrow]));
     expect(new Set(attempt.ownerCalls())).toEqual(new Set(['signedIn', 'disclosure']));
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('answers a Guest the same public Category and Content groups without any Retail admission call', () =>
@@ -717,7 +718,7 @@ it.effect('answers a Guest the same public Category and Content groups without a
       state: 'results',
     });
     expect(attempt.ownerCalls()).toEqual(['coverage']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('refuses a revoked shopper on the very next request before any lane is read, never as a Guest', () =>
@@ -732,7 +733,7 @@ it.effect('refuses a revoked shopper on the very next request before any lane is
     }
     expect(attempt.lookups).toEqual([]);
     expect(attempt.ownerCalls()).toEqual(['signedIn', 'signedIn']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('refuses a shopper revoked between a suggestion and a Full Search, before any lane is read', () =>
@@ -746,7 +747,7 @@ it.effect('refuses a shopper revoked between a suggestion and a Full Search, bef
     expect(Schema.is(SignedInSelectionDenied)(refused)).toBe(true);
     expect(attempt.lookups).toHaveLength(lanesRead);
     expect(callCounts(attempt)).toEqual({ ...before, signedIn: (before['signedIn'] ?? 0) + 1 });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect("keeps a refusal of the storefront workload's call the storefront's, never the shopper's", () =>
@@ -761,7 +762,7 @@ it.effect("keeps a refusal of the storefront workload's call the storefront's, n
       expect(Schema.is(SignedInSelectionDenied)(failure)).toBe(false);
     }
     expect(attempt.lookups).toEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('answers unavailable, never another storefront or Market, when the admission names either', () =>
@@ -782,7 +783,7 @@ it.effect('answers unavailable, never another storefront or Market, when the adm
       expect(attempt.lookups).toEqual([]);
       expect(attempt.ownerCalls()).toEqual(['signedIn', 'signedIn']);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('answers unavailable, never a Guest answer, when Assortment refuses the admitted shopper', () =>
@@ -795,7 +796,7 @@ it.effect('answers unavailable, never a Guest answer, when Assortment refuses th
       expect(Schema.is(ReadHandlerUnavailable)(yield* refused)).toBe(true);
     }
     expect(new Set(attempt.ownerCalls())).toEqual(new Set(['signedIn', 'disclosure']));
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect("restarts a Full Search cursor presented by another shopper and leaks nothing of the first one's page", () =>
@@ -814,7 +815,7 @@ it.effect("restarts a Full Search cursor presented by another shopper and leaks 
     expect(yield* attempt.search({ ...searchRequest, ...shopper('narrow'), cursor, pageSize: 1 })).toEqual({
       state: 'restart_required',
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect(
@@ -834,7 +835,7 @@ it.effect(
       expect(productIds(replayed)).toEqual([]);
       // The Guest is admitted as a Guest: nothing of the shopper's admission or disclosure is asked again.
       expect(callCounts(attempt)).toEqual({ ...before, guest: 1 });
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('discloses no Product of the lane to a shopper whose suggestions ask for none', () =>
@@ -870,7 +871,7 @@ it.effect('discloses no Product of the lane to a shopper whose suggestions ask f
     expect(lookups(attempt)).toEqual([{ channel: 'B2C', marketId }]);
     const refused = yield* Effect.flip(attempt.suggest({ ...searchRequest, ...shopper('revoked') }));
     expect(Schema.is(SignedInSelectionDenied)(refused)).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('never serves an admitted shopper from the storefront fast path, even with a memo and a relay', () =>
@@ -920,5 +921,5 @@ it.effect("a Content page naming a Product outside a Retail shopper's approval i
     expect(
       wide.state === 'results' && 'content' in wide && wide.content.state === 'ready' && wide.content.hits[0],
     ).toMatchObject({ identity: publishedContentHit(tenantId, languageTag, aboutOwn).identity });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

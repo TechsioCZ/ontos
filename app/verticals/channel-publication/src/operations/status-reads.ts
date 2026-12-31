@@ -1,4 +1,5 @@
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, count, desc, eq, inArray } from 'drizzle-orm';
 import { DateTime, Effect, Option, Predicate } from 'effect';
 
@@ -166,7 +167,7 @@ export const statusSummary = Effect.fn('StatusReads.summary')(function* statusSu
     ],
     { concurrency: 1 },
   );
-  const serving = servingOf(target, published, yield* DateTime.now);
+  const serving = servingOf(target, published, yield* trustedNow.pipe(Effect.orDie));
   const status = {
     ...requests,
     history: historyOf(standing.history),

@@ -1,4 +1,4 @@
-import { Effect, Option, Order, Predicate, Schema } from 'effect';
+import { Layer, Effect, Option, Order, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { ConfigurationVersionSchema, PublicationTargetIdSchema } from '../../../src/domain/identifiers.ts';
@@ -33,6 +33,7 @@ import { admit } from '../../support/refresh-world.fixture.ts';
 import { Count, uuid } from '../../support/schema-world.fixture.ts';
 import type { SeededTarget } from '../../support/schema-world.fixture.ts';
 import { feedItemsOf, textOf } from '../../support/xml-wellformed.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * Acceptance of #1741, #1743, #1746 and #1747 for the D27 layer: a manual and an automatic build of one target that
@@ -80,7 +81,7 @@ const buildersOf = (world: LifecycleWorld, facts: OwnerFacts) => buildersOver(wo
 /** The prices a served Heureka feed states. */
 const pricesIn = (text: string) => feedItemsOf(text).map((item) => textOf(item, 'PRICE_VAT'));
 
-it.layer(acceptanceServices, { excludeTestServices: true })(
+it.layer(Layer.merge(acceptanceServices, standInDatabaseClock), { excludeTestServices: true })(
   'acceptance #1741 and #1746: overlapping work, new key conflicts and expiring evidence',
   (suite) => {
     suite.effect(

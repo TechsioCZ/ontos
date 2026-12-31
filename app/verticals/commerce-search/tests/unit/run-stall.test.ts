@@ -47,6 +47,7 @@ import { makeRunState } from '../../src/projection/run/run-state.ts';
 import type { RunnerStore } from '../../src/projection/runner/run.ts';
 import { makeReleasedPopulationReader } from '../../src/query/released-population.ts';
 import type { RunStallOwner } from '../../src/database/run-stall.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -662,7 +663,7 @@ it.effect(
       expect(active.stage).toMatchObject({ documentCount: 1, generationKey, status: 'active' });
       const released = yield* retailInventory(store, active);
       expect(released.pipe(Option.map(({ productRefs }) => productRefs))).toEqual(Option.some([productRef]));
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('a company rebuild that stalls on an owner, recovers and activates keeps no stall either', () =>
@@ -676,7 +677,7 @@ it.effect('a company rebuild that stalls on an owner, recovers and activates kee
     expect(store.run.stall).toBeNull();
     expect([...store.run.cursor.keys()].toSorted()).toEqual(['base', 'publication']);
     expect((yield* generation).stage).toMatchObject({ documentCount: 1, generationKey, status: 'active' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('counts the failed attempts of the current stall and restarts the count after a staged page', () =>
@@ -700,7 +701,7 @@ it.effect('counts the failed attempts of the current stall and restarts the coun
     });
     expect(yield* attempt()).toBe(activated);
     expect(store.run.stall).toBeNull();
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect("stores a failure that is no owner's declared one as UNKNOWN, without an owner and without its text", () =>

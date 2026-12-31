@@ -24,9 +24,10 @@ import type {
   CoreSearchStructuredPage,
   CoreSearchStructuredPageBasis,
 } from '@app/core-runtime/search/structured/contracts';
-import { DateTime, Effect, Option, Ref, Result, Schema } from 'effect';
+import { Effect, Option, Ref, Result, Schema } from 'effect';
 
 import { DiscoveryCatalogProductRefSchema } from '@app/commerce-search-contracts/domain/target-hint';
+import { readNow } from '../read-clock.ts';
 import { sameIdentity } from '../release.ts';
 import type { QueryUnavailable } from '../outcome.ts';
 import type { DiscoveryReleaseEvidence, DiscoveryReleaseIdentity, VerifiedDiscoveryRelease } from '../release.ts';
@@ -394,7 +395,7 @@ export const commerceCompleteSetRead = Effect.fn('CommerceSearch.makeCompleteSet
           return unavailable;
         }
         const ready = { evidence: evidence.value, kind: 'ready', members } as const;
-        if (!verified.value.proof.allowsReleaseAt(yield* DateTime.now)) {
+        if (!verified.value.proof.allowsReleaseAt(yield* readNow)) {
           return unavailable;
         }
         yield* Ref.update(verifiedResults, (results) => [...results, { result: ready, verified: verified.value }]);

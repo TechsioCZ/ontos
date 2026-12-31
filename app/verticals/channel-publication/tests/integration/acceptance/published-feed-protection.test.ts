@@ -44,6 +44,7 @@ import { uuid } from '../../support/schema-world.fixture.ts';
 import type { SeededTarget } from '../../support/schema-world.fixture.ts';
 import { expectTagged } from '../../support/tagged.ts';
 import { feedItemsOf, textOf } from '../../support/xml-wellformed.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 // A local HTTP boundary over the D27 document service. All owners are fixtures.
 // Only the seller rule test adds the production retention evaluator.
@@ -493,7 +494,7 @@ const scripted = (...pages: readonly SellablePage[]) => {
   return { cursors, facts: { ...both, inventory } };
 };
 
-it.layer(acceptanceServices, { excludeTestServices: true })(
+it.layer(Layer.merge(acceptanceServices, standInDatabaseClock), { excludeTestServices: true })(
   'acceptance #2387: an issued feed against doubt, exclusion, lost inventory and missing retention rules',
   (suite) => {
     suite.effect(

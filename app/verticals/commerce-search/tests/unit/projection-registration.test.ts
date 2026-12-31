@@ -56,6 +56,7 @@ import {
   allocateDiscoveryProjectionVersion,
   DiscoveryProjectionVersionSchema,
 } from '../../src/projection/run/versions.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const laneId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -570,7 +571,7 @@ describe('discovery projection registration', () => {
           );
         }),
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('activates only an exact empty retirement stage without reading owners or a build run', () =>
@@ -733,7 +734,7 @@ describe('discovery projection registration', () => {
       const activated = yield* projectionStore.rebuildGeneration(activate, context);
       expect([activated.documentCount, activated.digest, activated.activeRevision]).toStrictEqual([0, digest, '2']);
       expect((yield* readState).activeGenerationKey).toBe(otherId);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects other writers, unattested delivery, different count, digest or profile, and unsealed sets', () =>
@@ -785,7 +786,7 @@ describe('discovery projection registration', () => {
       expect(yield* failureReason(unavailable.validateCoverage(input, context))).toBe(
         'Discovery Catalog basis is unavailable',
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('compares the seal catalogBasis with the Catalog stamp of the receipt basis, boundary included', () =>
@@ -808,7 +809,7 @@ describe('discovery projection registration', () => {
           validate({ ...input, coverage: { ...coverage, catalogReceipt: unboundedReceipt } }, context),
         ),
       ).toBe(stageRefused);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('requires the current full seal of this build and enforces the half-open interval', () =>
@@ -851,7 +852,7 @@ describe('discovery projection registration', () => {
       expect(yield* failureReason(validate(input, context))).toBe(outsideInterval);
       yield* TestClock.setTime(seal.validUntil.epochMilliseconds);
       expect(yield* failureReason(validate(input, context))).toBe(outsideInterval);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('accepts a terminal AFTER only for the run that acknowledged the two-page fold', () =>
@@ -865,7 +866,7 @@ describe('discovery projection registration', () => {
       const otherGeneration = registration({ readRun: readRun(run, otherId) });
       expect(yield* failureReason(otherGeneration.validateCoverage(input, context))).toBe(receiptMismatch);
       expect(yield* registration().validateCoverage(input, context)).toBeUndefined();
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('requires the recorded positive count, page acknowledgments and Core progress', () =>
@@ -907,7 +908,7 @@ describe('discovery projection registration', () => {
         readRun: readRun({ ...run, stage: { ...run.stage, acknowledgedFingerprint: 'other-page' } }),
       });
       expect(yield* failureReason(different.validateCoverage(input, context))).toBe(stageMismatch);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('uses the primary subtag for the analyzer but the exact locale for owner evidence', () =>
@@ -920,7 +921,7 @@ describe('discovery projection registration', () => {
       );
       const otherLocale = registration({ readRun: readRun({ ...run, slice: { ...run.slice, languageTag: 'cs-SK' } }) });
       expect(yield* failureReason(otherLocale.validateCoverage(input, context))).toBe(receiptMismatch);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('requires a covered invocation for a mixed serving checkpoint', () =>
@@ -978,7 +979,7 @@ describe('discovery projection registration', () => {
       const ordinary = yield* Effect.flip(setup.ordinaryCheckpoint);
       expect(ordinary.reason).toBe(missingInvocation);
       expect(yield* failureReason(validate(checkpoint, context))).toBe(missingInvocation);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('validates a private snapshot of the admitted command and prepared evidence', () =>
@@ -1035,7 +1036,7 @@ describe('discovery projection registration', () => {
       const edited = yield* Effect.flip(apply(stores.catchUpStore, caller, context, callerPrepared));
       expect(edited.reason).toEqual(expect.any(String));
       expect(yield* apply(stores.catchUpStore, command, context, prepared)).toStrictEqual(applied);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('snapshots PATCH membership by index without freezing or calling caller array methods', () =>
@@ -1074,7 +1075,7 @@ describe('discovery projection registration', () => {
           expect(applied.invalidationRevision).toBe('1');
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('compares nested PATCH membership metadata as it was at admission', () =>
@@ -1107,7 +1108,7 @@ describe('discovery projection registration', () => {
           expect(applied.invalidationRevision).toBe('1');
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('preserves own-field presence and nested undefined array entries in PATCH membership', () =>
@@ -1132,7 +1133,7 @@ describe('discovery projection registration', () => {
       expect(yield* readState).toStrictEqual(before);
       const applied = yield* applyWithMetadata([[undefined]], [[undefined]]);
       expect(applied.invalidationRevision).toBe('1');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses non-plain, cyclic and accessor evidence before invoking Core', () =>
@@ -1171,7 +1172,7 @@ describe('discovery projection registration', () => {
       expect(accessed).toBe(false);
       expect(invoked).toBe(false);
       expect(yield* readState).toStrictEqual(before);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('copies caller-owned seal validity instants at admission', () =>
@@ -1189,7 +1190,7 @@ describe('discovery projection registration', () => {
         response: { ...prepared.response, seal: { ...seal, validFrom, validUntil } },
       });
       expect(applied.invalidationRevision).toBe('1');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('snapshots each array member at its own index whatever the key enumeration order', () =>
@@ -1210,7 +1211,7 @@ describe('discovery projection registration', () => {
       expect(yield* applyDiscoveryCoveredChange(stores.catchUpStore, command, context, prepared)).toStrictEqual(
         applied,
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('activates an actual two-key interval through the registered covered activation', () =>
@@ -1347,7 +1348,7 @@ describe('discovery projection registration', () => {
       expect(promoted.status).toBe('active');
       const state = yield* stores.projectionStore.readGenerationForWorker(unit, context);
       expect([state.activeGenerationKey, state.coveredInvalidationRevision]).toStrictEqual([generationKey, '12']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps the acknowledged base manifest when no changes are covered', () =>
@@ -1398,7 +1399,7 @@ describe('discovery projection registration', () => {
             );
           }),
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('decodes revisions only within the PostgreSQL bigint range', () =>

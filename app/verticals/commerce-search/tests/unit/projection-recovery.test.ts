@@ -47,6 +47,7 @@ import { recoverDiscoveryScope } from '../../src/projection/runner/recovery.ts';
 import type { DiscoveryRecoveryPorts } from '../../src/projection/runner/recovery.ts';
 import { retireDiscoveryLanes } from '../../src/projection/runner/retirement.ts';
 import type { DiscoveryRetirementLane, DiscoveryRetirementPorts } from '../../src/projection/runner/retirement.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'ab111111-1111-4111-8111-111111111111';
 const seller = 'ab222222-2222-4222-8222-222222222222';
@@ -1418,7 +1419,7 @@ it.effect('fences the seller before claiming fresh lanes and resumes only unfini
     expect((yield* freshB.read()).activeGenerationKey).toBe(second.generationKey);
     expect(yield* neighbor.read()).toEqual(before[2]);
     expect(published.get(fixtureId(3))).toBe(fixtureId(14));
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('confirms empty activation before one Core retirement batch in either row order', () =>
@@ -1531,7 +1532,7 @@ it.effect('confirms empty activation before one Core retirement batch in either 
         expect(yield* Ref.get(ownerReads)).toBe(initialOwnerReads);
       }),
     { concurrency: 1, discard: true },
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.effect('refuses empty activation when protected retirement evidence is missing or mismatched', () =>
@@ -1583,7 +1584,7 @@ it.effect('refuses empty activation when protected retirement evidence is missin
         expect(yield* Ref.get(ownerReads)).toBe(initialOwnerReads);
       }),
     { concurrency: 1, discard: true },
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects wrong retirement jobs without displacing re-enrolled staging work', () =>
@@ -1644,7 +1645,7 @@ it.effect('rejects wrong retirement jobs without displacing re-enrolled staging 
         expect(yield* read()).toEqual(before);
       }),
     { concurrency: 1, discard: true },
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.effect('reclaims superseded rows without replacing active or staging generations', () =>
@@ -1678,5 +1679,5 @@ it.effect('reclaims superseded rows without replacing active or staging generati
     });
     expect(yield* Ref.get(deleted)).toBeGreaterThan(0);
     expect(yield* read()).toEqual(before);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

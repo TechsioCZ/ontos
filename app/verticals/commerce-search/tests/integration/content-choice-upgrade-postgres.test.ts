@@ -15,6 +15,7 @@ import {
 import { contentPageChoice } from '../../src/projection/groups/page-choice.ts';
 import { GroupUnitRowSchema, contentReadScopeOf, pageChoiceOfRow } from '../../src/projection/groups/units.ts';
 import { wantedGroupPointers } from '../../src/query/group-readers.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -388,7 +389,7 @@ const upgradeContent = Effect.gen(function* upgradeContent() {
   expect(yield* pointers()).toEqual(expected(a.unit, b.unit));
 });
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'upgrades shared Content without serving unscoped pages or losing Categories, then retires only after release',
     () => upgradeContent,

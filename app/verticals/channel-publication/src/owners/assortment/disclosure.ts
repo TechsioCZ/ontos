@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import {
   PublicationDisclosurePositionSchema,
   PublicationDisclosureRequestSchema,
@@ -224,7 +225,7 @@ const sitemapScopes = Effect.fnUntraced(function* sitemapScopes(
   const tenantId = tenantOf(caller);
   const asked = {
     channel: context.channel,
-    effectiveAt: DateTime.formatIso(yield* DateTime.now),
+    effectiveAt: DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
     storefrontRef: { appId: context.application.storefrontAppId, tenantId },
   };
   const question = yield* Schema.decodeUnknownEffect(ResolveCommerceMarketRequestSchema)(asked).pipe(

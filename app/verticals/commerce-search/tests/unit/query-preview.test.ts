@@ -53,6 +53,7 @@ import { mixedClassificationMetadata } from '../support/classification-layouts.t
 import type { GuestPreviewServices, PreviewReads } from '../../src/query/preview.ts';
 import { decodeFullSearch } from '../../src/query/request.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const id = (digit: string) =>
   `${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`;
@@ -616,7 +617,7 @@ describe('Guest configuration preview', () => {
       const test = yield* fixture({ expireReceipt: true });
       expect(yield* Effect.flip(test.run())).toBeInstanceOf(ReadPermissionDenied);
       expect(test.requests).toHaveLength(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('checks the capability before Guest admission', () =>
@@ -697,7 +698,7 @@ describe('Guest configuration preview', () => {
         'catalog',
       ]);
       expect(result.kind === 'comparison' && ('next' in result.live || 'next' in result.proposed)).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('explains a Product from the two released pages with the reads of the comparison', () =>
@@ -735,7 +736,7 @@ describe('Guest configuration preview', () => {
           expect(test.requests).toEqual(merchandisingRules ? attributed : compared.requests);
         }
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('binds the staff grant to the explained Product before Guest admission', () =>
@@ -774,7 +775,7 @@ describe('Guest configuration preview', () => {
       expect(proposed).toEqual({ ...controlProposed, groupOrder: reordered });
       expect(test.steps).toEqual(control.steps);
       expect(test.requests).toEqual(control.requests);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reuses serving when full role bindings differ only by key order', () =>
@@ -801,7 +802,7 @@ describe('Guest configuration preview', () => {
           }),
         ),
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('distinguishes a verified no-match from incomplete owner evidence', () =>
@@ -810,7 +811,7 @@ describe('Guest configuration preview', () => {
       const empty = { groupOrder: discoveryDefaultsV1.options.groupOrder, productRefs: [], total: 0 };
       expect(yield* test.run()).toEqual({ kind: 'comparison', live: empty, proposed: empty });
       expect(test.steps.filter((step) => step === 'coverage')).toHaveLength(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects unbound or stale comparisons before any query plan runs', () =>
@@ -864,7 +865,7 @@ describe('Guest configuration preview', () => {
         ),
         { concurrency: 1 },
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('ignores future draft pins outside the admitted whole-query condition', () =>
@@ -882,7 +883,7 @@ describe('Guest configuration preview', () => {
           }),
         { discard: true },
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('withholds a draft read sampled before the schedule preflight on either lane', () =>
@@ -924,7 +925,7 @@ describe('Guest configuration preview', () => {
           }),
         { discard: true },
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a successful named configuration read with the wrong revision ID', () =>
@@ -961,7 +962,7 @@ describe('Guest configuration preview', () => {
           }),
         ),
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('previews the fix of an active revision activation now refuses, and withholds the refused draft', () =>
@@ -979,7 +980,7 @@ describe('Guest configuration preview', () => {
           }),
         { concurrency: 1, discard: true },
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('never reports a change of owner evidence as a configuration effect', () =>
@@ -993,7 +994,7 @@ describe('Guest configuration preview', () => {
           }),
         { concurrency: 1, discard: true },
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('withholds a comparison while either owner proof is catching up, even without rejected page hits', () =>
@@ -1008,7 +1009,7 @@ describe('Guest configuration preview', () => {
         const test = yield* fixture(settings);
         expect(yield* Effect.flip(test.run())).toBeInstanceOf(QueryUnavailable);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('withholds both sides on independent failures or later publication changes', () =>
@@ -1037,6 +1038,6 @@ describe('Guest configuration preview', () => {
         ),
         { concurrency: 1 },
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

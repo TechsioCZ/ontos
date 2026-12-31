@@ -20,6 +20,7 @@ import { DisclosurePort } from '../../../src/ports/disclosure.ts';
 import { MinimumQuantityPort } from '../../../src/ports/minimum-quantity.ts';
 import { expectTagged } from '../../support/tagged.ts';
 import { application, feedContext, legalEntity, sitemapContext } from '../domain/fixtures.ts';
+import { withStandInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * What Assortment, the Market Catalog, the Catalog and Customer Context answers mean for a publication (#1722, #1731,
@@ -294,7 +295,7 @@ describe('Assortment disclosure of a publication (#1720, #1722, #1745)', () => {
         'Absent',
         { reason: 'NOT_PUBLIC' },
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('discloses no address where no seller serves anyone, and asks nobody without a caller', () =>
@@ -314,7 +315,7 @@ describe('Assortment disclosure of a publication (#1720, #1722, #1745)', () => {
       );
       expectTagged(unattributed, 'Unverifiable', { reason: 'NOT_ADMITTED' });
       expect(world.delegated).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('signals a moved rule state once for the Tenant and keeps the position it was told', () =>

@@ -1,4 +1,5 @@
 import type { ActionCollectorMethods, ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { DateTime, Effect, Equal } from 'effect';
 import type { Schema } from 'effect';
@@ -50,7 +51,7 @@ const recordConfigurationInvalidation = Effect.fn('Configuration.invalidate')(fu
   target: TargetRow,
   version: number,
 ) {
-  const observedAt = DateTime.toDateUtc(yield* DateTime.now);
+  const observedAt = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
   yield* transaction
     .insert(invalidations)
     .values({

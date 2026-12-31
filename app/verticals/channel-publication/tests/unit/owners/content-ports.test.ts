@@ -40,6 +40,7 @@ import {
 } from '../../support/feed-world.fixture.ts';
 import { expectTagged } from '../../support/tagged.ts';
 import { feedContext, otherApplication } from '../domain/fixtures.ts';
+import { withStandInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * The Content ports over the production calls (#1722, #2230), with a test Shell and a test Content: what is asked, under
@@ -191,7 +192,7 @@ describe('Content ports over the governed Reads (#1722, #2230)', () => {
           operationRequirementKey: 'commerce.channel-publication.requirement.published-content-set',
         },
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('asks nothing outside a claimed delivery', () =>
@@ -202,7 +203,7 @@ describe('Content ports over the governed Reads (#1722, #2230)', () => {
       const read = yield* provided(owners, readRoute(), Option.none());
       expectTagged(read, 'Unverifiable', { reason: 'NOT_ADMITTED' });
       expect(owners.delegated).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('stops the context on a refusal of Content, and learns nothing from one of the Shell', () =>
@@ -216,7 +217,7 @@ describe('Content ports over the governed Reads (#1722, #2230)', () => {
         acquire: () => Effect.fail(new GatewayDelegationSourceError({ reason: 'not delegated' })),
       };
       expectTagged(yield* provided(undelegated, readPage()), 'Unverifiable', { reason: 'NOT_ADMITTED' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('takes a NOT_FOUND of a listed page as unconfirmed, never as a page confirmed gone', () =>
@@ -224,7 +225,7 @@ describe('Content ports over the governed Reads (#1722, #2230)', () => {
       // the answer Content gives when the Channel stopped being public after the set was listed
       const owners = world({ body: published(unpublishedUse('NOT_FOUND')) });
       expectTagged(yield* provided(owners, readRoute()), 'Unverifiable', { reason: 'INDETERMINATE' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reads exactly the page a route names, and nothing answered for another one', () =>
@@ -253,7 +254,7 @@ describe('Content ports over the governed Reads (#1722, #2230)', () => {
       );
       expectTagged(foreign, 'Unverifiable', { reason: 'OWNER_CONFLICT' });
       expect(owners.asked).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps a change position to its own scope and loses a foreign one without asking', () =>
@@ -272,7 +273,7 @@ describe('Content ports over the governed Reads (#1722, #2230)', () => {
         { after: 0, context: {}, publication },
         { after: 9, context: {}, publication },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('requires the pinned sitemap page, exact selection and delivering Tenant in the point answer', () =>
@@ -308,7 +309,7 @@ describe('Content ports over the governed Reads (#1722, #2230)', () => {
         expectTagged(yield* provided(owners, read), 'Unverifiable', { reason: 'OWNER_CONFLICT' });
         expect(owners.asked).toEqual(control.asked);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -368,7 +369,7 @@ describe('The approved feed description of a Variant (#1730)', () => {
           use: { subject: { resourceId: variantId }, useKey: 'product-feed-description' },
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -386,7 +387,7 @@ describe('The approved feed description of a Variant (#1730)', () => {
         for (const blocks of [[], more]) {
           expectTagged(yield* textFrom(publishedFeedText(variantId, blocks, storefront)), 'Absent');
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses a text about another Variant or in another language, and stops on a context Content drops', () =>
@@ -399,7 +400,7 @@ describe('The approved feed description of a Variant (#1730)', () => {
         expectTagged(yield* textFrom(response), 'Unverifiable');
       }
       expectTagged(yield* textFrom(unpublishedUse('NOT_FOUND')), 'OwnerRefused');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -497,7 +498,7 @@ describe('One Variant in the feeds of two applications (#2368)', () => {
           askedOf(otherApplication, 'de'),
           askedOf(application),
         ]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps the Catalog text on confirmed absence in the second shop, without reusing the first answer', () =>
@@ -513,7 +514,7 @@ describe('One Variant in the feeds of two applications (#2368)', () => {
         expectCatalog(yield* describedIn(owners, otherApplication));
         expect(owners.asked).toEqual([askedOf(application), askedOf(otherApplication)]);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -565,7 +566,7 @@ describe('One Variant in the feeds of two applications (#2368)', () => {
         expect(outcomeLabel(yield* describedIn(owners, application))).toBe('STOPPED MANDATORY_FACT_UNVERIFIABLE');
         expect(owners.asked).toEqual([askedOf(application), askedOf(application)]);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('accepts a covering authored scope only with an exact Storefront selection', () =>
@@ -574,7 +575,7 @@ describe('One Variant in the feeds of two applications (#2368)', () => {
         const owners = world({ body: published({ ...first, scope: authored }) });
         expect(Result.getOrThrow(yield* describedIn(owners, application)).facts.description).toBe('First shop.');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('stops without a fallback on an outage or an unreadable answer and never asks without a delivery', () =>
@@ -607,6 +608,6 @@ describe('One Variant in the feeds of two applications (#2368)', () => {
       expectTagged(yield* provided(owners, feedText, Option.none()), 'Unverifiable', { reason: 'NOT_ADMITTED' });
       expect(owners.asked).toEqual([]);
       expect(owners.delegated).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

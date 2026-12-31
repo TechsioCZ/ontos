@@ -43,6 +43,7 @@ import { Count, uuid } from '../../support/schema-world.fixture.ts';
 import type { SeededTarget } from '../../support/schema-world.fixture.ts';
 import { homepage, product } from '../../support/sitemap-world.fixture.ts';
 import { systemActionsOf } from '../../support/system-actions.fixture.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * Acceptance of #2244 section 1 (rows 2 to 4), section 3.I and section 6 (rows 4 and 11) for the D27 layer: what a
@@ -201,7 +202,7 @@ const watchDocument = Effect.fnUntraced(function* watchDocument(
   return { read };
 });
 
-it.layer(acceptanceServices, { excludeTestServices: true })(
+it.layer(Layer.merge(acceptanceServices, standInDatabaseClock), { excludeTestServices: true })(
   'acceptance #2244: languages of one site scope and of one feed',
   (suite) => {
     for (const change of ['profile', 'refusal', 'retirement'] as const) {

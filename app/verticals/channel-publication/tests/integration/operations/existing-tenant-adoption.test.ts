@@ -34,6 +34,7 @@ import {
   scopeOf,
 } from '../../support/existing-tenant.spec.ts';
 import type { Core } from '../../support/existing-tenant.spec.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * #1746, #2388: a Role a person changed, through the mounted routes of one D27 Read and one D27 change. It holds D27
@@ -101,115 +102,118 @@ const leaveListing = Effect.fnUntraced(function* leaveListing(core: Core, scope:
 const services = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Reactivity.layer);
 
 // The published composition and the gateway assertion are read against the real clock.
-it.layer(services, { excludeTestServices: true })('a tenant that existed before D27 (#1746, #2388)', (suite) => {
-  suite.effect(
-    'is refused on the mounted D27 routes until its changed Role adopts them, and refused again after the undo',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* changedRoleAdopts() {
-          const { core, mounted, other, publish, tenant } = yield* existingTenants();
-          const scope = yield* scopeOf(tenant.owner);
-          const { feed } = yield* seedTargets(mounted, tenant.owner);
-          const seeded = yield* storedState(mounted, tenant.tenantId);
-          const first = { expectedScheduleVersion: 1, intervalSeconds: 3600, targetId: feed };
-          expect(yield* askedBy(mounted, tenant.owner, first)).toMatchObject(REFUSED);
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })(
+  'a tenant that existed before D27 (#1746, #2388)',
+  (suite) => {
+    suite.effect(
+      'is refused on the mounted D27 routes until its changed Role adopts them, and refused again after the undo',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* changedRoleAdopts() {
+            const { core, mounted, other, publish, tenant } = yield* existingTenants();
+            const scope = yield* scopeOf(tenant.owner);
+            const { feed } = yield* seedTargets(mounted, tenant.owner);
+            const seeded = yield* storedState(mounted, tenant.tenantId);
+            const first = { expectedScheduleVersion: 1, intervalSeconds: 3600, targetId: feed };
+            expect(yield* askedBy(mounted, tenant.owner, first)).toMatchObject(REFUSED);
 
-          const { editedCells, full } = yield* customiseFullAccess(core, scope);
-          yield* endTenantAssignment(core, scope, tenant.former, full);
-          const catalogSnapshotId = yield* publish;
-          expect(yield* askedBy(mounted, tenant.owner, first)).toMatchObject(REFUSED);
-          expect(
-            (yield* followReleaseFullAccess(catalogSnapshotId, [tenant.tenantId]).pipe(Effect.provide(core))).report,
-          ).toEqual([{ followed: 0, retired: 0, tenantId: tenant.tenantId }]);
-          expect(yield* askedBy(mounted, tenant.owner, first)).toMatchObject(REFUSED);
+            const { editedCells, full } = yield* customiseFullAccess(core, scope);
+            yield* endTenantAssignment(core, scope, tenant.former, full);
+            const catalogSnapshotId = yield* publish;
+            expect(yield* askedBy(mounted, tenant.owner, first)).toMatchObject(REFUSED);
+            expect(
+              (yield* followReleaseFullAccess(catalogSnapshotId, [tenant.tenantId]).pipe(Effect.provide(core))).report,
+            ).toEqual([{ followed: 0, retired: 0, tenantId: tenant.tenantId }]);
+            expect(yield* askedBy(mounted, tenant.owner, first)).toMatchObject(REFUSED);
 
-          yield* endTenantAssignment(core, scope, tenant.reader, full);
-          yield* leaveListing(core, scope, tenant.reader);
-          const readOnly = { change: REFUSED.change, list: listed(feed) };
-          expect(yield* askedBy(mounted, tenant.reader, first)).toMatchObject(readOnly);
-          expect(yield* storedState(mounted, tenant.tenantId)).toEqual(seeded);
+            yield* endTenantAssignment(core, scope, tenant.reader, full);
+            yield* leaveListing(core, scope, tenant.reader);
+            const readOnly = { change: REFUSED.change, list: listed(feed) };
+            expect(yield* askedBy(mounted, tenant.reader, first)).toMatchObject(readOnly);
+            expect(yield* storedState(mounted, tenant.tenantId)).toEqual(seeded);
 
-          const roleId = full.role.id;
-          const people = Context.get(core, AccessPeopleCommands);
-          const edited = yield* people.read(scope);
-          expect(findRole(edited.roles, roleId)?.revision.cells).toEqual(editedCells);
-          const holders = edited.assignments.filter((entry) => entry.roleId === roleId && entry.status === 'active');
-          const changes = Context.get(core, AccessChangesCommands);
-          const { change, list } = yield* itemsOf(core, scope);
-          expect([change.suggestedRoleIds, list.suggestedRoleIds]).toEqual([[roleId], [roleId]]);
-          const decide = Effect.fnUntraced(function* decide(mode: 'adopt' | 'undo', id: string) {
-            const itemIds = [id];
-            const preview = yield* changes.preview(scope, { itemIds, mode });
-            const receipt = yield* changes[mode](scope, {
-              catalogSnapshotId,
-              idempotencyKey: `${mode}-${id}`,
-              itemIds,
-              previewToken: preview.token,
+            const roleId = full.role.id;
+            const people = Context.get(core, AccessPeopleCommands);
+            const edited = yield* people.read(scope);
+            expect(findRole(edited.roles, roleId)?.revision.cells).toEqual(editedCells);
+            const holders = edited.assignments.filter((entry) => entry.roleId === roleId && entry.status === 'active');
+            const changes = Context.get(core, AccessChangesCommands);
+            const { change, list } = yield* itemsOf(core, scope);
+            expect([change.suggestedRoleIds, list.suggestedRoleIds]).toEqual([[roleId], [roleId]]);
+            const decide = Effect.fnUntraced(function* decide(mode: 'adopt' | 'undo', id: string) {
+              const itemIds = [id];
+              const preview = yield* changes.preview(scope, { itemIds, mode });
+              const receipt = yield* changes[mode](scope, {
+                catalogSnapshotId,
+                idempotencyKey: `${mode}-${id}`,
+                itemIds,
+                previewToken: preview.token,
+              });
+              expect(receipt.decisionIds).toHaveLength(1);
+              return receipt.decisionIds[0];
             });
-            expect(receipt.decisionIds).toHaveLength(1);
-            return receipt.decisionIds[0];
-          });
 
-          const adoptedList = yield* decide('adopt', list.id);
-          expect(yield* askedBy(mounted, tenant.owner, first)).toMatchObject(readOnly);
-          expect(yield* storedState(mounted, tenant.tenantId)).toEqual(seeded);
+            const adoptedList = yield* decide('adopt', list.id);
+            expect(yield* askedBy(mounted, tenant.owner, first)).toMatchObject(readOnly);
+            expect(yield* storedState(mounted, tenant.tenantId)).toEqual(seeded);
 
-          const adoptedChange = yield* decide('adopt', change.id);
-          const ownerUpdate = yield* updateInterval(mounted, tenant.owner, first, seeded);
-          const second = {
-            expectedScheduleVersion: ownerUpdate.scheduleVersion,
-            intervalSeconds: 7200,
-            targetId: feed,
-          };
-          const colleagueUpdate = yield* updateInterval(mounted, tenant.colleague, second, ownerUpdate.stored);
-          const next = { ...first, expectedScheduleVersion: colleagueUpdate.scheduleVersion };
-          expect(yield* askedBy(mounted, tenant.reader, next)).toMatchObject(readOnly);
-          for (const caller of [tenant.former, other.owner]) {
-            expect(yield* askedBy(mounted, caller, next)).toMatchObject(REFUSED);
-          }
-          expect(yield* storedState(mounted, tenant.tenantId)).toEqual(colleagueUpdate.stored);
+            const adoptedChange = yield* decide('adopt', change.id);
+            const ownerUpdate = yield* updateInterval(mounted, tenant.owner, first, seeded);
+            const second = {
+              expectedScheduleVersion: ownerUpdate.scheduleVersion,
+              intervalSeconds: 7200,
+              targetId: feed,
+            };
+            const colleagueUpdate = yield* updateInterval(mounted, tenant.colleague, second, ownerUpdate.stored);
+            const next = { ...first, expectedScheduleVersion: colleagueUpdate.scheduleVersion };
+            expect(yield* askedBy(mounted, tenant.reader, next)).toMatchObject(readOnly);
+            for (const caller of [tenant.former, other.owner]) {
+              expect(yield* askedBy(mounted, caller, next)).toMatchObject(REFUSED);
+            }
+            expect(yield* storedState(mounted, tenant.tenantId)).toEqual(colleagueUpdate.stored);
 
-          yield* decide('undo', change.id);
-          for (const caller of [tenant.owner, tenant.colleague]) {
-            expect(yield* askedBy(mounted, caller, next)).toMatchObject(readOnly);
-          }
-          yield* decide('undo', list.id);
-          for (const caller of [tenant.owner, tenant.colleague]) {
-            expect(yield* askedBy(mounted, caller, next)).toMatchObject(REFUSED);
-          }
-          expect(yield* askedBy(mounted, tenant.reader, next)).toMatchObject(readOnly);
-          expect(yield* storedState(mounted, tenant.tenantId)).toEqual(colleagueUpdate.stored);
+            yield* decide('undo', change.id);
+            for (const caller of [tenant.owner, tenant.colleague]) {
+              expect(yield* askedBy(mounted, caller, next)).toMatchObject(readOnly);
+            }
+            yield* decide('undo', list.id);
+            for (const caller of [tenant.owner, tenant.colleague]) {
+              expect(yield* askedBy(mounted, caller, next)).toMatchObject(REFUSED);
+            }
+            expect(yield* askedBy(mounted, tenant.reader, next)).toMatchObject(readOnly);
+            expect(yield* storedState(mounted, tenant.tenantId)).toEqual(colleagueUpdate.stored);
 
-          // Undo advances the same role and holders, preserving the customer's removal of an approval.
-          const undone = yield* people.read(scope);
-          const head = findRole(undone.roles, roleId)?.revision;
-          expect(head?.cells).toEqual(editedCells);
-          for (const holder of holders) {
-            expect(undone.assignments).toContainEqual({ ...holder, roleRevisionId: head?.id });
-          }
-          const original = {
-            author: tenant.owner.principalId,
-            catalog: full.revision.catalogSnapshotId,
-            provenance: 'template',
-            revision: 1,
-            template_key: 'full_access',
-          };
-          const custom = { ...original, provenance: 'customer_changed', revision: 2 };
-          expect(yield* revisionsOf(mounted, full)).toEqual([
-            original,
-            custom,
-            ...[3, 4, 5, 6].map((revision) => ({ ...custom, catalog: catalogSnapshotId, revision })),
-          ]);
-          const { decisions } = yield* itemsOf(core, scope);
-          expect(decisions).toHaveLength(4);
-          for (const [itemId, undoesDecisionId] of [
-            [list.id, adoptedList],
-            [change.id, adoptedChange],
-          ]) {
-            expect(decisions).toContainEqual(expect.objectContaining({ decision: 'undo', itemId, undoesDecisionId }));
-          }
-        }),
-      ),
-    { timeout: 180_000 },
-  );
-});
+            // Undo advances the same role and holders, preserving the customer's removal of an approval.
+            const undone = yield* people.read(scope);
+            const head = findRole(undone.roles, roleId)?.revision;
+            expect(head?.cells).toEqual(editedCells);
+            for (const holder of holders) {
+              expect(undone.assignments).toContainEqual({ ...holder, roleRevisionId: head?.id });
+            }
+            const original = {
+              author: tenant.owner.principalId,
+              catalog: full.revision.catalogSnapshotId,
+              provenance: 'template',
+              revision: 1,
+              template_key: 'full_access',
+            };
+            const custom = { ...original, provenance: 'customer_changed', revision: 2 };
+            expect(yield* revisionsOf(mounted, full)).toEqual([
+              original,
+              custom,
+              ...[3, 4, 5, 6].map((revision) => ({ ...custom, catalog: catalogSnapshotId, revision })),
+            ]);
+            const { decisions } = yield* itemsOf(core, scope);
+            expect(decisions).toHaveLength(4);
+            for (const [itemId, undoesDecisionId] of [
+              [list.id, adoptedList],
+              [change.id, adoptedChange],
+            ]) {
+              expect(decisions).toContainEqual(expect.objectContaining({ decision: 'undo', itemId, undoesDecisionId }));
+            }
+          }),
+        ),
+      { timeout: 180_000 },
+    );
+  },
+);

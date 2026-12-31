@@ -320,6 +320,10 @@ const run = (
       return routes.get(path)?.clone() ?? new Response(null, { status: 404 });
     };
     const window = new RetailReadWindow(channel.startedAtMillis, finishBy);
+    // Search answered this listing in an exchange of the same read: the owners' clock stands where this one does.
+    window.dispatchedAt = now;
+    window.receivedAt = now;
+    window.observed(DateTime.makeUnsafe(now));
     const result = yield* readRetailPricingAlternatives(
       channel,
       pageInput,
@@ -436,8 +440,8 @@ it.effect('refuses a backward clock step during Pricing delegation before sendin
 it.effect('bounds customer issuance by Market, not the shorter listing budget', () =>
   Effect.gen(function* marketWindow() {
     for (const view of [
-      { ...issued, operationTime: '2026-12-01T07:59:59.999Z' },
-      { ...issued, operationTime: '2026-12-01T08:00:00.001Z' },
+      { ...issued, operationTime: '2026-12-01T07:59:59.998Z' },
+      { ...issued, operationTime: '2026-12-01T08:00:00.002Z' },
       { ...issued, validUntil: '2026-12-01T08:01:00.001Z' },
     ]) {
       const { grants, result } = yield* run(view);
@@ -446,7 +450,8 @@ it.effect('bounds customer issuance by Market, not the shorter listing budget', 
     }
     const { result } = yield* run(issued, now + 1000);
     const verifiedAnswer = Result.getOrThrow(result);
-    expect(DateTime.toEpochMillis(verifiedAnswer.validUntil)).toBe(now + 1000);
+    // The prices end where their owners said; the shorter budget of the read ends the read, not them.
+    expect(DateTime.formatIso(verifiedAnswer.validUntil)).toBe(validUntil);
   }),
 );
 
@@ -1149,7 +1154,8 @@ it.effect('reissues discovery and repeats one-unit Search after pricing the orig
   Effect.gen(function* renewedEvidence() {
     const { bodies, deadlines, result } = yield* verifyListing();
     expect([deadlines[0], deadlines[1], deadlines[5], deadlines[6]]).toStrictEqual(
-      [40_000, 30_000, 25_000, 20_000].map((delay) => Option.some(now + delay)),
+      // The proof's end is an owner's time, which bounds the read once Search has named the owners' instant.
+      [40_000, 40_000, 25_000, 20_000].map((delay) => Option.some(now + delay)),
     );
     const discovery = { ...retail, channel: 'B2C', languageTag, storefrontAppId: 'shop', tenantId };
     const search = (discoveryProof: string) => ({
@@ -1198,7 +1204,7 @@ it.effect('reissues discovery and repeats one-unit Search after pricing the orig
       { price: listingPrices[1], purchase: purchases[1] },
     ]);
     expect(verifiedAnswer.listing.products).toStrictEqual(listing.products);
-    expect(DateTime.formatIso(verifiedAnswer.validUntil)).toBe(isoAfter(15_000));
+    expect(verifiedAnswer.window.until).toBe(now + 15_000);
   }),
 );
 
@@ -1569,13 +1575,13 @@ it.effect('requires fresh membership IDs even when both Search observations shar
   }),
 );
 
-it.effect('accepts a Catalog assessment at renewed Search receipt but not one millisecond later', () =>
+it.effect('accepts a Catalog assessment at renewed Search receipt but not later', () =>
   Effect.gen(function* futureAssessment() {
-    const future = observedPage(1000, 15_000, 1001);
+    const future = observedPage(1000, 15_000, 1002);
     expect(Option.getOrThrow(Result.getFailure((yield* verifyListing(future)).result))).toMatchObject(
       unavailableListing,
     );
-    expect(Result.isSuccess((yield* verifyListing(future, { receiptAt: 1001 })).result)).toBe(true);
+    expect(Result.isSuccess((yield* verifyListing(future, { receiptAt: 1002 })).result)).toBe(true);
   }),
 );
 

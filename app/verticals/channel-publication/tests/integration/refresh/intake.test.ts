@@ -16,6 +16,7 @@ import { Count, uuid } from '../../support/schema-world.fixture.ts';
 import { systemActionsOf } from '../../support/system-actions.fixture.ts';
 import type { SystemCall } from '../../support/system-actions.fixture.ts';
 import type { SeededTarget } from '../../support/schema-world.fixture.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * What the refresh path reads besides the build (#1738, #1739, #1732): the change signals of Content, the scheduler's
@@ -42,7 +43,7 @@ const signalCount = (world: LifecycleWorld, target: SeededTarget) =>
     .select(Count, `SELECT count(*)::int AS n FROM ${S}.change_signal WHERE tenant_id = $1`, [target.tenantId])
     .pipe(Effect.map(([row]) => row?.n));
 
-it.layer(refreshCrypto, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(refreshCrypto, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'brings the targets of a changed application forward once, keeps the read position and rebuilds when it is lost',
     () =>

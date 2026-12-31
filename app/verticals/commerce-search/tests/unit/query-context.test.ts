@@ -73,6 +73,7 @@ import type { DiscoveryGroupPointers, SliceDirectory } from '../../src/query/sli
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import { makeGroupHitChecks } from '../../src/query/group-hit-checks.ts';
 import { pageChoiceOf, TEST_STOREFRONT_REGISTRATION } from '../support/group-page-fakes.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const sellerId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -314,7 +315,7 @@ describe('guest discovery context', () => {
       expect(accepted.steps).toEqual([
         { input: { channel: 'B2C', languageTag: 'cs', storefrontAppId, tenantId }, kind: 'call', name: 'guest' },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('admits only the signed edge actor relaying a seller-scoped managed storefront client', () =>
@@ -351,7 +352,7 @@ describe('guest discovery context', () => {
           }),
         { concurrency: 1, discard: true },
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('stops blank and continuation requests on an owner refusal such as a revoked binding', () =>
@@ -386,7 +387,7 @@ describe('guest discovery context', () => {
       expectRetryableUnavailable(failure);
       expect(messages).toEqual([diagnostic('GuestScopeMismatch')]);
       expect(steps.map(({ kind }) => kind)).toEqual(['call']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('proceeds only on an admission for the signed tenant, seller, storefront and requested locale', () =>
@@ -415,7 +416,7 @@ describe('guest discovery context', () => {
           }),
         { concurrency: 1, discard: true },
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('forwards an explicit market and admits only the matching answer', () =>
@@ -443,7 +444,7 @@ describe('guest discovery context', () => {
       expectRetryableUnavailable(failure);
       expect(messages).toEqual([diagnostic('GuestScopeMismatch')]);
       expect(mismatched.steps.map(({ kind }) => kind)).toEqual(['call']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('admits before a continuation and looks up its exact owner tuple, not cursor scope', () =>
@@ -463,7 +464,7 @@ describe('guest discovery context', () => {
         Schema.is(ReadPermissionDenied)(yield* Effect.flip(runRequest('table', 'opaque-cursor', denied.context))),
       ).toBe(true);
       expect(denied.steps.map(({ kind }) => kind)).toEqual(['call']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('admits a Guest context evaluated on a clock ahead of Search until its exclusive boundary', () =>
@@ -492,7 +493,7 @@ describe('guest discovery context', () => {
       expectRetryableUnavailable(failure);
       expect(messages).toEqual([diagnostic('GuestNotCurrent')]);
       expect(atBoundary.steps.map(({ kind }) => kind)).toEqual(['call']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('translates unavailable admission once and does not open a directory transaction', () =>
@@ -825,7 +826,7 @@ describe('guest discovery context', () => {
           }),
         { concurrency: 1, discard: true },
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reads only the exact bound lane and keeps the seal end separate from the local deadline', () =>
@@ -977,7 +978,7 @@ describe('guest discovery context', () => {
         scope,
       );
       expect(config.merchandising.rules.map(({ id }) => id).toSorted()).toEqual(['only-b', 'tenant']);
-    }).pipe(withCapabilities, withEmptyCache),
+    }).pipe(withCapabilities, withEmptyCache, withStandInDatabaseClock),
   );
 
   it.effect('caches successful resolution by tenant generation, storefront, locale and capabilities revision', () =>
@@ -1036,7 +1037,7 @@ describe('guest discovery context', () => {
       expect(yield* read(nextDiscovery)).toBe(next);
       expectRetryableUnavailable(yield* Effect.flip(read()));
       expect(sectionLoads).toBe(5);
-    }).pipe(withCapabilities, withEmptyCache),
+    }).pipe(withCapabilities, withEmptyCache, withStandInDatabaseClock),
   );
 
   it.effect('answers the next query under an activation that retires a synonym or switches a field off', () =>
@@ -1100,7 +1101,7 @@ describe('guest discovery context', () => {
       expect(after.generation).toBe(2);
       expect(after.lexicon).toEqual([]);
       expect(brandEnabled(after)).toBe(false);
-    }).pipe(withCapabilities, withEmptyCache),
+    }).pipe(withCapabilities, withEmptyCache, withStandInDatabaseClock),
   );
 
   it.effect('reloads the policy after a material variant or price policy activation instead of the cached one', () => {
@@ -1169,7 +1170,7 @@ describe('guest discovery context', () => {
           expect(sectionLoads).toBe(2);
         }).pipe(withCapabilities, withEmptyCache),
       { concurrency: 1, discard: true },
-    );
+    ).pipe(withStandInDatabaseClock);
   });
 
   it.effect('materializes separate immutable revisions under the same head without poisoning the active cache', () =>
@@ -1218,7 +1219,7 @@ describe('guest discovery context', () => {
       expect(active.options.wordPrefixEnabled).toBe(true);
       expect(namedActive).toEqual(active);
       expect((yield* named(proposedId)).options.wordPrefixEnabled).toBe(false);
-    }).pipe(withCapabilities, withEmptyCache),
+    }).pipe(withCapabilities, withEmptyCache, withStandInDatabaseClock),
   );
 
   it.effect('selects historical defaults by the active revision pin, and before activation by the head pin', () =>
@@ -1272,7 +1273,7 @@ describe('guest discovery context', () => {
       expect(fresh.businessDefaultsVersion).toBe(currentVersion);
       expectRetryableUnavailable(yield* Effect.flip(read(2, 'unsupported-defaults', BUSINESS_DEFAULTS_VERSION)));
       expectRetryableUnavailable(yield* Effect.flip(read(0, BUSINESS_DEFAULTS_VERSION, 'unsupported-defaults')));
-    }).pipe(withCapabilities, withEmptyCache),
+    }).pipe(withCapabilities, withEmptyCache, withStandInDatabaseClock),
   );
 
   it.effect('applies the current serving safety invariant to an old defaults pin too', () =>
@@ -1306,7 +1307,7 @@ describe('guest discovery context', () => {
       const safe = yield* readWith(discoveryDefaultsV1);
       expect(safe.businessDefaultsVersion).toBe(BUSINESS_DEFAULTS_VERSION);
       expect(safe.options.semanticEnabled).toBe(false);
-    }).pipe(withCapabilities, withEmptyCache),
+    }).pipe(withCapabilities, withEmptyCache, withStandInDatabaseClock),
   );
 });
 
@@ -1405,6 +1406,6 @@ describe('guest configuration preview admission', () => {
           }),
         { concurrency: 1, discard: true },
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

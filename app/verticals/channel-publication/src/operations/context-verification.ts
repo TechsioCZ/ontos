@@ -1,5 +1,6 @@
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
-import { DateTime, Effect, Match, Option, Predicate } from 'effect';
+import { trustedNow } from '@app/core-runtime';
+import { Effect, Match, Option, Predicate } from 'effect';
 
 import { ContextVerificationUnavailable, PublicationContextRefused } from '../../shared/operator-errors.ts';
 import { contextEvidence } from '../database/schema.ts';
@@ -71,7 +72,7 @@ export const observeDeclaredContext = Effect.fn('ContextVerification.observe')(f
   // next confirmation, which is of a later moment, asks again.
   const outcomes = yield* withReadScope(confirmationsOf(context));
   const evidence = outcomes.flatMap((outcome) => Option.toArray(toContextEvidence(outcome)));
-  const verification = verifyContext(context, evidence, yield* DateTime.now);
+  const verification = verifyContext(context, evidence, yield* trustedNow.pipe(Effect.orDie));
   const refused = outcomes.some(
     (outcome) => Predicate.isTagged(outcome, 'OwnerRefused') || Predicate.isTagged(outcome, 'Absent'),
   );

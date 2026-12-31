@@ -10,9 +10,10 @@ import type {
 } from '@app/core-runtime/search/relations/contract';
 import { makeRelationshipTraversal } from '@app/core-runtime/search/relations/runtime';
 import type { RetrievalCompleteRead } from '@app/core-runtime/search/retrieval/ports';
-import { Clock, Context, DateTime, Effect, Match, Option, Schema } from 'effect';
+import { Clock, Context, Effect, Match, Option, Schema } from 'effect';
 
 import { DiscoveryCatalogProductRefSchema } from '@app/commerce-search-contracts/domain/target-hint';
+import { readNow } from '../read-clock.ts';
 import { decodeDiscoveryDirectCategoryIds, discoveryClassificationDigest } from '../../projection/document/build.ts';
 import type { VerifiedDiscoveryRelease } from '../release.ts';
 
@@ -53,7 +54,7 @@ type BoundAccess = RelationshipService & {
 
 const decision = (allowed: boolean) => Effect.succeed(allowed ? ('allowed' as const) : ('denied' as const));
 const proofDecision = (proof: VerifiedDiscoveryRelease) =>
-  DateTime.now.pipe(Effect.map((at) => (proof.allowsReleaseAt(at) ? ('allowed' as const) : ('unavailable' as const))));
+  readNow.pipe(Effect.map((at) => (proof.allowsReleaseAt(at) ? ('allowed' as const) : ('unavailable' as const))));
 
 export const commerceRelationshipAccess = Effect.fn('CommerceSearch.bindClassification')(function* bindClassification(
   request: ClassificationRequest,
@@ -70,7 +71,7 @@ export const commerceRelationshipAccess = Effect.fn('CommerceSearch.bindClassifi
     Option.isNone(catalogOwner) ||
     request.scope !== scope ||
     request.sliceBinding !== seal.sliceBasisKey ||
-    !proof.allowsReleaseAt(yield* DateTime.now)
+    !proof.allowsReleaseAt(yield* readNow)
   ) {
     return Option.none();
   }
@@ -111,7 +112,7 @@ export const commerceRelationshipAccess = Effect.fn('CommerceSearch.bindClassifi
         input.purpose !== purpose ||
         input.relation !== commerceClassificationRelation ||
         document === undefined ||
-        !proof.allowsReleaseAt(yield* DateTime.now)
+        !proof.allowsReleaseAt(yield* readNow)
       ) {
         return unavailable;
       }
@@ -213,7 +214,7 @@ export const traverseCommerceClassification = Effect.fn('CommerceSearch.traverse
     const categories = outcome.hits.flatMap(({ ref }) => (isCategory(ref) ? [ref] : []));
     // A synchronous final disclosure check can overrun before the interrupting timeout gets to run.
     if (
-      !access.value.proof.allowsReleaseAt(yield* DateTime.now) ||
+      !access.value.proof.allowsReleaseAt(yield* readNow) ||
       (yield* Clock.currentTimeMillis) - started >= budget.durationMs
     ) {
       return unavailable;

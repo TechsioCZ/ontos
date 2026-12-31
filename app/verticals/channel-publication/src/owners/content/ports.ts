@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import type { ContentChangesRequest, ContentChangesResponse } from '@app/content-contracts/content-changes';
 import { PublishedContentRequestSchema } from '@app/content-contracts/published-content';
 import type { PublishedContentRequest, PublishedContentResponse } from '@app/content-contracts/published-content';
@@ -5,7 +6,7 @@ import type {
   PublishedContentSetRequest,
   PublishedContentSetResponse,
 } from '@app/content-contracts/published-content-set';
-import { DateTime, Effect, Layer, Match, Option, Predicate, Result, Schema } from 'effect';
+import { Effect, Layer, Match, Option, Predicate, Result, Schema } from 'effect';
 
 import type { ApplicationRef } from '../../domain/context.ts';
 import type { Channel, LanguageTag } from '../../domain/identifiers.ts';
@@ -67,7 +68,7 @@ const contentSelectionWith = (ask: ContentReadsAsk): (typeof ContentSelectionPor
     channel: Channel,
     cursor?: OpaqueCursor,
   ) {
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.orDie);
     const state = decodeSetCursor(cursor, application, channel);
     if (Result.isFailure(state)) {
       return foreignSetCursor(now);
@@ -156,7 +157,7 @@ const sitemapContentReadWith = (ask: ContentReadsAsk): (typeof SitemapContentRea
     if (Result.isFailure(request)) {
       return refusedContext;
     }
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.orDie);
     const outcome = yield* ask.published(request.success).pipe(
       Effect.map((response) => translatePublishedContent({ now, request: request.success, response })),
       Effect.catch((error) => Effect.succeed(translatePublishedContentFailure({ now, status: statusOf(error) }))),
@@ -194,7 +195,7 @@ const offerTextWith = (ask: ContentReadsAsk): (typeof OfferTextPort)['Service'] 
     if (Result.isFailure(request)) {
       return refusedContext;
     }
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.orDie);
     return yield* ask.published(request.success).pipe(
       Effect.map((response) => translateOfferText({ now, request: request.success, response })),
       Effect.catch((error) => Effect.succeed(translatePublishedContentFailure({ now, status: statusOf(error) }))),
@@ -213,7 +214,7 @@ export const contentOwnerPortsWith = (ask: ContentReadsAsk) =>
 export const contentChangesSinceWith = (ask: ContentReadsAsk): (typeof ChangeSignalsPort.Service)['changesSince'] =>
   Effect.fn('ContentOwner.changesSince')(function* changesSince(read: ChangeRead, position?: OpaqueCursor) {
     const { application, channel, scope } = read;
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.orDie);
     const after = decodeChangesPosition(position, application, channel, scope);
     if (Result.isFailure(after)) {
       return {

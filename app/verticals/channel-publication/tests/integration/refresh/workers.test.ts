@@ -26,6 +26,7 @@ import { admit, candidate, confirmingOwners, databaseOf, refreshCrypto } from '.
 import { Count, uuid } from '../../support/schema-world.fixture.ts';
 import { systemActionsOf } from '../../support/system-actions.fixture.ts';
 import type { SeededTarget } from '../../support/schema-world.fixture.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * The two delivery handlers (#1739, #1737, #1741) against PostgreSQL. Core's Tenant scope is a test implementation that
@@ -75,7 +76,7 @@ const workerInputs = (world: LifecycleWorld, outcome: BuildOutcome, hold: Restor
     Layer.succeed(OutputBuilders, { build: () => Effect.succeed(outcome) }),
   );
 
-it.layer(refreshCrypto, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(refreshCrypto, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'builds on a delivery of an admitted refresh, and checks a withdrawal also while the Tenant is held for a restore',
     () =>

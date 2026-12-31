@@ -1,4 +1,5 @@
 import type { ActionCollectorMethods, ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq, sql } from 'drizzle-orm';
 import { DateTime, Effect } from 'effect';
 
@@ -67,7 +68,7 @@ export const refreshAdmissionOver = (transaction: ScopedTransactionExecutor) => 
       return { activationEpoch, outcome: 'NOT_ACTIVE' } satisfies AdmissionResult;
     }
     const { facts, intervalSeconds } = yield* refreshFactsOf(transaction, target);
-    const due = dueSlotOf(facts, DateTime.toEpochMillis(yield* DateTime.now));
+    const due = dueSlotOf(facts, DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.orDie)));
     if (due === undefined) {
       return { activationEpoch, outcome: 'NOT_DUE' } satisfies AdmissionResult;
     }

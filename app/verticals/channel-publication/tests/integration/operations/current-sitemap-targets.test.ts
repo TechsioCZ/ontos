@@ -31,6 +31,7 @@ import { makeLifecycleWorld } from '../../support/lifecycle-world.fixture.ts';
 import type { LifecycleWorld } from '../../support/lifecycle-world.fixture.ts';
 import { operatorOwners, testPublicKeyOf } from '../../support/operator-owners.fixture.ts';
 import { uuid } from '../../support/schema-world.fixture.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 const base = 'https://publication.example/channel-publication-api';
 const area = Schema.decodeUnknownSync(StorefrontSiteAreaSchema);
@@ -188,11 +189,14 @@ const lookup = Effect.fnUntraced(function* lookup(world: LifecycleWorld, input: 
 });
 
 it.layer(
-  Layer.mergeAll(
-    Digest.layerWebCrypto,
-    NodeCrypto.layer,
-    operatorOwners,
-    ConfigProvider.layer(ConfigProvider.fromUnknown({ [PUBLIC_BASE_URL_VARIABLE]: base })),
+  Layer.merge(
+    Layer.mergeAll(
+      Digest.layerWebCrypto,
+      NodeCrypto.layer,
+      operatorOwners,
+      ConfigProvider.layer(ConfigProvider.fromUnknown({ [PUBLIC_BASE_URL_VARIABLE]: base })),
+    ),
+    standInDatabaseClock,
   ),
   { excludeTestServices: true },
 )((suite) => {

@@ -71,6 +71,7 @@ import { ConfigurationScopeSchema } from '../../shared/configuration/policy.ts';
 import type { SearchOptionsPatch } from '../../shared/configuration/policy.ts';
 import { observeGuestRefusal } from '../support/guest-refusal.ts';
 import type { CatalogStockRosterRead } from '../../src/services/stock-roster.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const tenantId = id(1);
@@ -908,7 +909,7 @@ it.effect(
         expect(foreign.events).not.toContain('dictionary');
         expect(foreign.events).not.toContain('page');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 const hitsOf = (...refs: readonly ProductRef[]) => ({
@@ -933,7 +934,7 @@ it.effect('a Pin and Boost for an indexed but unapproved Product change no visib
     });
     const promoted = yield* (yield* fixture(first))(narrowed).result;
     expect(promoted).toStrictEqual(baseline);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('filters before paging, totals and facets even when no indexed Product is approved', () =>
@@ -953,7 +954,7 @@ it.effect('filters before paging, totals and facets even when no indexed Product
     expectWholePopulation(empty.events);
     expect(result).toMatchObject({ products: { hits: [], total: { kind: 'exact', value: 0 } }, state: 'results' });
     expect(result).not.toHaveProperty('products.next');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('makes hidden-only and unknown categories indistinguishable but allows a valid filter with no matches', () =>
@@ -974,7 +975,7 @@ it.effect('makes hidden-only and unknown categories indistinguishable but allows
     const page = yield* attempt({ approved: indexedResourceIds.slice(2) }).result;
     expect(page).toMatchObject({ products: { hits: [], total: { kind: 'exact', value: 0 } }, state: 'results' });
     expect(page).not.toHaveProperty('products.next');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects a changed off-page approval at renewal even within the same policy generation', () =>
@@ -987,7 +988,7 @@ it.effect('rejects a changed off-page approval at renewal even within the same p
       'page',
       'disclose',
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('checks excluded Products too and refuses an approved Product absent from the published generation', () =>
@@ -1011,7 +1012,7 @@ it.effect('checks excluded Products too and refuses an approved Product absent f
       'page',
       'disclose',
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('does not open a dictionary or page without inventory and a fresh disclosure, even after success', () =>
@@ -1026,7 +1027,7 @@ it.effect('does not open a dictionary or page without inventory and a fresh disc
       yield* expectUnavailable(refused);
       expect(refused.events.filter((event) => event !== 'fence')).toEqual(['inventory', 'disclose']);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('discards hits, totals, facets and the cursor on refusal, a policy change or expiry during renewal', () =>
@@ -1041,7 +1042,7 @@ it.effect('discards hits, totals, facets and the cursor on refusal, a policy cha
         'disclose',
       ]);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect(
@@ -1064,7 +1065,7 @@ it.effect(
         yield* expectUnavailable(read);
         expect(read.events).toContain('page');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('prices only approved matches in inventory order before renewing the entire Retail publication', () =>
@@ -1100,7 +1101,7 @@ it.effect('prices only approved matches in inventory order before renewing the e
     ]);
     const narrowed = attempt({ approved: indexedResourceIds.slice(1), pricing: products.slice(1, 2) });
     expect(yield* narrowed.result).toMatchObject({ retailPricing: { catalog: narrowed.catalog } });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('releases a page Catalog states is too many to price without prices, saying so', () =>
@@ -1120,7 +1121,7 @@ it.effect('releases a page Catalog states is too many to price without prices, s
       expect(stale.events).toContain('catalog');
       yield* TestClock.setTime(before);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('refuses a price order the storefront does not offer instead of answering another order', () =>
@@ -1135,7 +1136,7 @@ it.effect('refuses a price order the storefront does not offer instead of answer
         expect(read.events).not.toContain('catalog');
       }
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('keeps the Retail publication across fresh attempts but binds it to the customer and full approval', () =>
@@ -1183,7 +1184,7 @@ it.effect('keeps the Retail publication across fresh attempts but binds it to th
       expect(changed.catalog).toStrictEqual(fresh.catalog);
       expect(changed.publication).not.toBe(fresh.publication);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('skips Catalog for empty, partial and continuation pages', () =>
@@ -1201,7 +1202,7 @@ it.effect('skips Catalog for empty, partial and continuation pages', () =>
       expect(yield* skipped.result).toStrictEqual(yield* attempt(query).result);
       expect(skipped.events).not.toContain('catalog');
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('discards Catalog results on expiry, revocation or publication change during release', () =>
@@ -1217,7 +1218,7 @@ it.effect('discards Catalog results on expiry, revocation or publication change 
         'disclose',
       ]);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('serves no late Catalog price change after the customer scope is revoked', () =>
@@ -1252,7 +1253,7 @@ it.effect('serves no late Catalog price change after the customer scope is revok
       'catalog',
       'disclose',
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects a missing or moved serving entry only observed at the final fence', () =>
@@ -1267,7 +1268,7 @@ it.effect('rejects a missing or moved serving entry only observed at the final f
         'fence',
       ]);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects duplicate exhaustive hits before dispatching Catalog pricing', () =>
@@ -1277,7 +1278,7 @@ it.effect('rejects duplicate exhaustive hits before dispatching Catalog pricing'
     yield* expectUnavailable(read);
     expect(read.events).toContain('page');
     expect(read.events).not.toContain('catalog');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('requires a one-unit assessment within the Catalog call even while its lease remains valid', () =>
@@ -1298,7 +1299,7 @@ it.effect('requires a one-unit assessment within the Catalog call even while its
       yield* expectUnavailable(outside);
       expect(outside.events).toContain('catalog');
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('caps pricing at the exclusive one-unit handoff deadline and rejects renewal at that instant', () =>
@@ -1321,7 +1322,7 @@ it.effect('caps pricing at the exclusive one-unit handoff deadline and rejects r
       'catalog',
       'disclose',
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('requires renewed Retail disclosure after Registry confirmation to cover the emitted pricing deadline', () =>
@@ -1348,7 +1349,7 @@ it.effect('requires renewed Retail disclosure after Registry confirmation to cov
         'disclose',
       ]);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect(
   'G7 #1703: a T1 index copy restored after the price context changed answers with the current Catalog pricing, never the old one',
@@ -1424,7 +1425,7 @@ it.effect(
       expect(thirdPricing.context.subject).toMatchObject({ bindingId: id(25) });
       expect(t3.events).toContain('catalog');
       expect(t3.events.filter((event) => event === 'catalog')).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('refuses listing terms without scope facts and names ScopeFactsMissing on the Guest timing record', () =>
@@ -1518,7 +1519,7 @@ it.effect('names the page stock roster from Catalog only when stock is asked (#1
     const unasked = yield* plain.result;
     expect(plain.stockAsked).toEqual([]);
     expect(unasked).not.toHaveProperty('products.stock');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('limits price orders to one page of visible matches, not indexed matches (#1696)', () =>
@@ -1548,7 +1549,7 @@ it.effect('limits price orders to one page of visible matches, not indexed match
       sorts: ['RELEVANCE'],
     });
     expect(ordinary.events).not.toContain('catalog');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('offers a price order only beside released prices, and states the price policy (#1687 E5-F16, #1767)', () =>
@@ -1568,7 +1569,7 @@ it.effect('offers a price order only beside released prices, and states the pric
       metricScope: 'PRODUCT_LEVEL',
       sorts: options.allowedSorts,
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('names the stock of a priced page from its priced roster, asking Catalog once (#1767)', () =>
@@ -1584,7 +1585,7 @@ it.effect('names the stock of a priced page from its priced roster, asking Catal
       products: { stock: { products: roster.map(({ productRef }) => ({ productRef, variants: [] })), state: 'named' } },
       retailPricing: { catalog: priced.catalog },
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('names facet hypotheses only of Products this customer may see, each read under its access (#1599 B5)', () =>
@@ -1612,7 +1613,7 @@ it.effect('names facet hypotheses only of Products this customer may see, each r
     expect(JSON.stringify(page)).not.toContain(`"resourceId":"${products[0]?.resourceId ?? ''}"`);
     // The fixture checks every page read against this customer's constraint: the hypothesis was one of them.
     expect(narrowed.events.filter((event) => event === 'page')).toHaveLength(2);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const pricedPage = {
@@ -1636,7 +1637,7 @@ it.effect('reads the facet hypotheses beside the Catalog call and discloses only
     expect(order.slice(2, 4).toSorted()).toEqual(['catalog', 'page']);
     // The closing disclosure stays the last question of the Read, after every fact it protects.
     expect(order.slice(4)).toEqual(['disclose']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('releases nothing it read beside Catalog when the closing disclosure refuses or changes', () =>
@@ -1659,7 +1660,7 @@ it.effect('releases nothing it read beside Catalog when the closing disclosure r
       expect(denied.events).not.toContain('page');
       expect(denied.events).not.toContain('catalog');
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('answers a Catalog refusal exactly as without hypotheses, and stops the reads still in flight', () =>
@@ -1677,7 +1678,7 @@ it.effect('answers a Catalog refusal exactly as without hypotheses, and stops th
     expect(refused.events.slice(-1)).toEqual(['interrupted']);
     // Refused before the closing disclosure, as a priced page always was.
     expect(refused.events.filter((event) => event === 'disclose')).toHaveLength(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('names no hypothesis read of another publication, and keeps the verified page', () =>
@@ -1685,7 +1686,7 @@ it.effect('names no hypothesis read of another publication, and keeps the verifi
     const attempt = yield* fixture();
     const plain = yield* attempt(pricedPage).result;
     expect(yield* attempt({ ...hypothesesBesidePrices, hypothesis: 'moved' }).result).toStrictEqual(plain);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 /** Each evaluated value's Products and their selections, in identity order: what a count reads, whatever the order. */
@@ -1726,7 +1727,7 @@ it.effect('a Pin and Boost reorder a priced page but change no facet hypothesis 
       hypothesisProducts((yield* decodeHypotheses(plain)).metricFacets),
     );
     expect(promoted).toMatchObject({ metricScope: 'MATCHING_SELECTIONS', products: { total: { value: 2 } } });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('keeps stock in hit order when a price-sorted page differs from Catalog inventory order', () =>
@@ -1754,5 +1755,5 @@ it.effect('keeps stock in hit order when a price-sorted page differs from Catalo
       });
       yield* answerStorefrontQuery(Effect.succeed(page), StorefrontProductSearchResponseSchema);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

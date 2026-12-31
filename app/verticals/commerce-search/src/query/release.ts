@@ -12,6 +12,7 @@ import { callAnswer } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { Context, DateTime, Effect, Match, Option, Schema } from 'effect';
 import type { FacetGroup } from '@app/commerce-search-contracts/domain/facets';
+import { readNow } from './read-clock.ts';
 import type { DiscoveryQueryCallSet } from '../requirements/query-calls.ts';
 import { recordCoverageVerdict } from './context.ts';
 import type { DeferredAdmission, DiscoveryContext, DiscoveryContextServices } from './context.ts';
@@ -171,7 +172,7 @@ export const releaseProof = Effect.fnUntraced(function* releaseProof(
 ): Effect.fn.Return<VerifiedDiscoveryRelease, InstanceType<typeof QueryUnavailable>> {
   const sealEnd = seal.validUntil;
   const catalogEnd = catalogBasis.nextBoundary;
-  const releasedAt = yield* DateTime.now;
+  const releasedAt = yield* readNow;
   const allowsReleaseAt = (at: DateTime.Utc): boolean => {
     // A sample represents a whole millisecond; compare its exclusive end at Catalog precision.
     const sampleEnd = DateTime.add(at, { milliseconds: 1 });

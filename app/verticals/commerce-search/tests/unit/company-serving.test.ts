@@ -85,6 +85,7 @@ import {
 import type { DiscoveryGroupPointers, DiscoveryLaneKey } from '../../src/query/slice-directory.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import type { CompanyAdmission } from '../../src/services/company-admission.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const tenantId = id(1);
@@ -876,7 +877,7 @@ it.effect("serves company A's buyer A's private Product on listing, full search 
       expect(verification).toMatchObject({ counterpartyId: companyA, digest: audiences.A.digest, proof: proofs.A });
     }
     expect(attempt.ownerCalls().filter((name) => name !== 'signedIn' && name !== 'companyCoverage')).toEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('recounts the same company index under a complete live restriction on all three routes', () =>
@@ -892,7 +893,7 @@ it.effect('recounts the same company index under a complete live restriction on 
     for (const result of [listing, full, suggestions]) {
       expect(productIds(result)).toEqual([publicProduct.resourceId]);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('refuses a company restriction that changes while Core recounts the publication', () =>
@@ -900,7 +901,7 @@ it.effect('refuses a company restriction that changes while Core recounts the pu
     const attempt = (yield* fixture())({ seal: 'RESTRICTED', secondSeal: 'CURRENT' });
     const failure = yield* Effect.flip(attempt.listing({ ...listingRequest, ...buyer('A'), pageSize: 2 }));
     expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('gives every business buyer and a Guest the same public Category and Content groups', () =>
@@ -925,7 +926,7 @@ it.effect('gives every business buyer and a Guest the same public Category and C
       });
     }
     return yield* Effect.void;
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect("gives company B's buyer and a Guest no hit, suggestion, facet value or count of A's Product", () =>
@@ -946,7 +947,7 @@ it.effect("gives company B's buyer and a Guest no hit, suggestion, facet value o
     expect(
       attempt.verified.every(({ counterpartyId, proof }) => counterpartyId === companyB && proof === proofs.B),
     ).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('never lets a Guest positive entry authorize a company without explicit Assortment equivalence', () =>
@@ -974,7 +975,7 @@ it.effect('never lets a Guest positive entry authorize a company without explici
         publicProduct.resourceId,
       ]);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect(
@@ -1015,7 +1016,7 @@ it.effect(
       expect(JSON.stringify(refused)).not.toContain(privateSku);
       expect(JSON.stringify(refused)).not.toContain('Table private');
       expect(JSON.stringify(refused)).not.toContain(privateProduct.resourceId);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('refuses a revoked buyer before any lane is read, even with a still valid session and a stored cursor', () =>
@@ -1032,7 +1033,7 @@ it.effect('refuses a revoked buyer before any lane is read, even with a still va
       expect(Schema.is(ReadPermissionDenied)(yield* refused)).toBe(true);
     }
     expect(attempt.lookups).toHaveLength(lookups);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('restarts a cursor after a company switch or a moved seal and leaks nothing of the first company', () =>
@@ -1056,7 +1057,7 @@ it.effect('restarts a cursor after a company switch or a moved seal and leaks no
       b2b: { counterpartyId: companyA, discoveryProof: proofs.B, marketId },
     });
     expect(Schema.is(ReadPermissionDenied)(yield* Effect.flip(crossed))).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('drops the named Products and hides exact totals and facets while the company seal catches up', () =>
@@ -1080,7 +1081,7 @@ it.effect('drops the named Products and hides exact totals and facets while the 
       publicProduct.resourceId,
       thirdProduct.resourceId,
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect(
@@ -1104,7 +1105,7 @@ it.effect(
       expect(yield* served.search({ ...searchRequest, ...buyer('A') })).toMatchObject({
         content: { hits: [publicContentHit], state: 'ready' },
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('answers unavailable, never an empty result, for a stale or unverifiable seal, an outage or no index', () =>
@@ -1126,7 +1127,7 @@ it.effect('answers unavailable, never an empty result, for a stale or unverifiab
         expect(Schema.is(ReadHandlerUnavailable)(yield* answer)).toBe(true);
       }
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 /**
@@ -1161,7 +1162,7 @@ it.effect("ends a business buyer's read at its caller's deadline while an owner 
         expect(attempt.ownerCalls().at(-1)).toBe(owner);
       }
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 /** Customer Context's admission of a buyer of `counterpartyId`, as Search holds it once admitted. */
@@ -1224,7 +1225,7 @@ it.effect('never serves an admission of one storefront, seller or Tenant to a re
       expect(Schema.is(QueryUnavailable)(forged)).toBe(true);
       expect(attempt.lookups).toEqual([]);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('serves nothing to a company whose id is not the canonical spelling, at admission or at release', () =>
@@ -1239,7 +1240,7 @@ it.effect('serves nothing to a company whose id is not the canonical spelling, a
     expect(Schema.is(QueryUnavailable)(forged)).toBe(true);
     expect(attempt.lookups.map(({ counterpartyId }) => counterpartyId)).toContain(upperCompany);
     expect(attempt.verified).toEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect("leaves company B's and a Guest's complete answers unchanged when A's private Product is added", () =>
@@ -1259,7 +1260,7 @@ it.effect("leaves company B's and a Guest's complete answers unchanged when A's 
     const without = yield* observe(false);
     expect(yield* observe(true)).toStrictEqual(without);
     expect(without.flatMap(productIds)).not.toContain(privateProduct.resourceId);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect("answers unavailable when the grant is revoked between Search's admission and Assortment's", () =>
@@ -1274,7 +1275,7 @@ it.effect("answers unavailable when the grant is revoked between Search's admiss
       'signedIn',
       'companyCoverage',
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect(
@@ -1303,7 +1304,7 @@ it.effect(
       );
       expect(Schema.is(ReadHandlerUnavailable)(stale)).toBe(true);
       return yield* Effect.void;
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('verifies suggestions without a Product group against the company seal too', () =>
@@ -1322,7 +1323,7 @@ it.effect('verifies suggestions without a Product group against the company seal
       );
       expect(Schema.is(ReadHandlerUnavailable)(refused)).toBe(true);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('still enters the storefront fast path for a Guest, and never for a company or its memo', () =>
@@ -1340,7 +1341,7 @@ it.effect('still enters the storefront fast path for a Guest, and never for a co
     yield* company.suggest({ ...searchRequest, ...buyer('A') });
     expect(company.fastPathReads).toEqual([]);
     expect(yield* Ref.get(company.memo)).toBe(before);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 /**
@@ -1370,7 +1371,7 @@ it.effect("resolves the serving configuration once per business buyer's page, no
       });
     }
     return yield* Effect.void;
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 /**
@@ -1397,7 +1398,7 @@ it.effect("proves a business buyer's page once before and once after its address
       loadSections: 1,
     });
     return yield* Effect.void;
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 /*
@@ -1458,7 +1459,7 @@ it.effect("a Content page naming company A's private Product is A's alone and le
     expect(withPage.verified.filter(({ counterpartyId }) => counterpartyId === companyA)).toContainEqual(
       expect.objectContaining({ productCount: 1, proof: proofs.A }),
     );
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect("withholds A's page while A's seal catches up on its Product, and the next page takes its slot", () =>
@@ -1477,5 +1478,5 @@ it.effect("withholds A's page while A's seal catches up on its Product, and the 
     const suggested = yield* withPage.suggest(request);
     expect(suggested).toStrictEqual(yield* without.suggest(request));
     expect(JSON.stringify([searched, suggested])).not.toContain('private-table');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

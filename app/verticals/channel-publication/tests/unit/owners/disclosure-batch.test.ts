@@ -17,6 +17,7 @@ import type { OwnerCallAcquirer } from '../../../src/owners/clients.ts';
 import { DisclosurePort, DisclosurePrefetch } from '../../../src/ports/disclosure.ts';
 import { withReadScope } from '../../../src/owners/read-memos.ts';
 import { feedContext, legalEntity, sitemapContext } from '../domain/fixtures.ts';
+import { withStandInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * What Assortment is asked once for a whole build (#2244). Its batch read takes up to 50 Products; what it states for
@@ -246,7 +247,7 @@ describe('Assortment is asked for a build in batches (#2244)', () => {
         expect(productsAsked(world)).toEqual([3, 1, 1, 1]);
         const single = owners(honest);
         expect(answers).toEqual(yield* within(single, false)(judgeFeed([1, 2, 3])));
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 
@@ -280,6 +281,6 @@ describe('Assortment is asked for a build in batches (#2244)', () => {
       expect(productsAsked(world)).toEqual([2, 0]);
       expect(calls(world, DISCLOSURE).map(({ question }) => question.kind)).toEqual(['products', 'category']);
       expect(answers.every(Predicate.isTagged('Usable'))).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

@@ -11,6 +11,7 @@ import { mountChannelPublication } from '../../support/operator-http.fixture.ts'
 import { seedTargets, storedState } from '../../support/operator-targets.fixture.ts';
 import type { Mounted } from '../../support/operator-targets.fixture.ts';
 import { uuid } from '../../support/schema-world.fixture.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * #1743: who may read and change publication targets, asked through the mounted HTTP routes of the production assembly
@@ -239,185 +240,188 @@ const permissionUnavailable = Effect.fnUntraced(function* permissionUnavailable(
 
 const services = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Reactivity.layer);
 
-it.layer(services, { excludeTestServices: true })('Channel Publication operator authorization', (suite) => {
-  suite.effect(
-    'Reads and changes need their own Current permission in the target Tenant',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* verifyOperatorAuthorization() {
-          const mounted = yield* mountChannelPublication(makeChannelPublicationApiRuntime);
-          const tenant = yield* mounted.newTenant;
-          const other = yield* mounted.newTenant;
-          const targets = yield* seedTargets(mounted, tenant.manager);
-          const before = yield* storedState(mounted, tenant.tenantId);
-          expect(before).toHaveLength(2);
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })(
+  'Channel Publication operator authorization',
+  (suite) => {
+    suite.effect(
+      'Reads and changes need their own Current permission in the target Tenant',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* verifyOperatorAuthorization() {
+            const mounted = yield* mountChannelPublication(makeChannelPublicationApiRuntime);
+            const tenant = yield* mounted.newTenant;
+            const other = yield* mounted.newTenant;
+            const targets = yield* seedTargets(mounted, tenant.manager);
+            const before = yield* storedState(mounted, tenant.tenantId);
+            expect(before).toHaveLength(2);
 
-          // The Read permission reads and changes nothing.
-          const listed = yield* mounted.read(tenant.reader, 'list-targets', {});
-          expect(listed.status, listed.text).toBe(200);
-          expect(listed.text).toContain(targets.feed);
-          for (const [name, body] of diagnosticsOf(targets.feed)) {
-            const answer = yield* mounted.read(tenant.reader, name, body);
-            expect(answer.status, `${name} ${answer.text}`).toBe(200);
-          }
-          const changes = changesOf(targets, yield* sitemapContextPayload);
-          for (const [action, body] of changes) {
-            const answer = yield* mounted.post(tenant.reader, action, body);
-            expect(yield* answerOf(answer), `${action} ${answer.text}`).toEqual({
-              code: 'action_permission_denied',
-              status: 403,
+            // The Read permission reads and changes nothing.
+            const listed = yield* mounted.read(tenant.reader, 'list-targets', {});
+            expect(listed.status, listed.text).toBe(200);
+            expect(listed.text).toContain(targets.feed);
+            for (const [name, body] of diagnosticsOf(targets.feed)) {
+              const answer = yield* mounted.read(tenant.reader, name, body);
+              expect(answer.status, `${name} ${answer.text}`).toBe(200);
+            }
+            const changes = changesOf(targets, yield* sitemapContextPayload);
+            for (const [action, body] of changes) {
+              const answer = yield* mounted.post(tenant.reader, action, body);
+              expect(yield* answerOf(answer), `${action} ${answer.text}`).toEqual({
+                code: 'action_permission_denied',
+                status: 403,
+              });
+            }
+            expect(yield* storedState(mounted, tenant.tenantId)).toEqual(before);
+
+            // A person with every operator permission is not the workload an internal Action admits.
+            const internal = [
+              ['issue-revision', { revisionId: yield* uuid }],
+              ['withdraw-target', { activationEpoch: 1, targetId: targets.feed }],
+              ['admit-scheduled-refresh', { targetId: targets.feed }],
+              [
+                'record-invalidation',
+                {
+                  observedAt: '2026-12-12T00:00:00.000Z',
+                  owner: 'CONTENT',
+                  reason: 'OWNER_SIGNAL',
+                  signalKey: 'signal-1',
+                  storefrontApplicationId: yield* uuid,
+                },
+              ],
+            ] as const satisfies readonly (readonly [string, Schema.Json])[];
+            for (const [action, body] of internal) {
+              const answer = yield* mounted.post(tenant.manager, action, body);
+              expect(yield* answerOf(answer), `${action} ${answer.text}`).toEqual({
+                code: 'action_permission_denied',
+                status: 403,
+              });
+            }
+            expect(yield* storedState(mounted, tenant.tenantId)).toEqual(before);
+
+            // No role: every Read is refused, and says nothing about the target.
+            const reads = [['list-targets', {}], ...diagnosticsOf(targets.feed)] as const;
+            for (const [name, body] of reads) {
+              const answer = yield* mounted.read(tenant.denied, name, body);
+              expect(answer.status, `${name} ${answer.text}`).toBe(403);
+              expect(answer.text).not.toContain(targets.feed);
+            }
+
+            // One Read capability and one change capability reach those two operations and no other.
+            const held = new Set(['status-summary', 'request-manual-refresh']);
+            const narrow = yield* mounted.newTenantGranting([
+              'commerce.channel-publication.status-summary.read',
+              'commerce.channel-publication.manual-refresh.request',
+            ]);
+            const own = yield* seedTargets(mounted, narrow.manager);
+            for (const [name, body] of [['list-targets', {}], ...diagnosticsOf(own.feed)] as const) {
+              const answer = yield* mounted.read(narrow.denied, name, body);
+              expect(answer.status, `${name} ${answer.text}`).toBe(held.has(name) ? 200 : 403);
+            }
+            for (const [action, body] of changesOf(own, yield* sitemapContextPayload)) {
+              const answer = yield* mounted.post(narrow.denied, action, body);
+              expect(answer.status, `${action} ${answer.text}`).toBe(held.has(action) ? 200 : 403);
+            }
+
+            yield* proposeOnly(mounted);
+            yield* restrictedToOneTarget(mounted);
+
+            // Every permission of another Tenant reaches nothing here, and learns nothing.
+            const foreignList = yield* mounted.read(other.manager, 'list-targets', {});
+            expect(foreignList.status, foreignList.text).toBe(200);
+            expect(foreignList.text).not.toContain(targets.feed);
+            for (const [name, body] of diagnosticsOf(targets.feed)) {
+              const answer = yield* mounted.read(other.manager, name, body);
+              expect(answer.status, `${name} ${answer.text}`).toBe(404);
+            }
+            for (const [action, body] of changes.filter(([name]) => name !== 'create-target')) {
+              const answer = yield* mounted.post(other.manager, action, body);
+              expect(answer.status, `${action} ${answer.text}`).toBe(404);
+              expect(answer.text).not.toContain(tenant.tenantId);
+            }
+            expect(yield* storedState(mounted, tenant.tenantId)).toEqual(before);
+
+            // An owner that cannot be asked stops an authorized change: nothing is created.
+            const created = yield* mounted.post(tenant.manager, 'create-target', yield* sitemapContextPayload);
+            expect(created.status, created.text).toBe(503);
+            expect(yield* storedState(mounted, tenant.tenantId)).toEqual(before);
+
+            // The accepted change happens once; a repeat and a stale view change nothing.
+            const interval = { expectedScheduleVersion: 1, intervalSeconds: 3600, targetId: targets.feed };
+            const key = yield* uuid;
+            const accepted = yield* mounted.post(tenant.manager, 'set-refresh-interval', interval, key);
+            expect(accepted.status, accepted.text).toBe(200);
+            const repeated = yield* mounted.post(tenant.manager, 'set-refresh-interval', interval, key);
+            // Core answers the same key with the stored result and runs the Action no second time.
+            expect([repeated.status, repeated.body]).toEqual([200, accepted.body]);
+            const stale = yield* mounted.post(tenant.manager, 'set-refresh-interval', interval);
+            expect(yield* answerOf(stale)).toEqual({ code: 'refresh_schedule_version_conflict', status: 409 });
+
+            // These operations belong to the Tenant: a selected company neither blocks them nor widens them.
+            const inCompany = { ...tenant.manager, legalEntityId: tenant.legalEntityId };
+            const companyRead = yield* mounted.read(inCompany, 'status-summary', { targetId: targets.feed });
+            expect(companyRead.status, companyRead.text).toBe(200);
+            const companyChange = yield* mounted.post(inCompany, 'set-refresh-interval', {
+              ...interval,
+              expectedScheduleVersion: 2,
+              intervalSeconds: 7200,
             });
-          }
-          expect(yield* storedState(mounted, tenant.tenantId)).toEqual(before);
+            expect(companyChange.status, companyChange.text).toBe(200);
 
-          // A person with every operator permission is not the workload an internal Action admits.
-          const internal = [
-            ['issue-revision', { revisionId: yield* uuid }],
-            ['withdraw-target', { activationEpoch: 1, targetId: targets.feed }],
-            ['admit-scheduled-refresh', { targetId: targets.feed }],
-            [
-              'record-invalidation',
-              {
-                observedAt: '2026-12-12T00:00:00.000Z',
-                owner: 'CONTENT',
-                reason: 'OWNER_SIGNAL',
-                signalKey: 'signal-1',
-                storefrontApplicationId: yield* uuid,
-              },
-            ],
-          ] as const satisfies readonly (readonly [string, Schema.Json])[];
-          for (const [action, body] of internal) {
-            const answer = yield* mounted.post(tenant.manager, action, body);
-            expect(yield* answerOf(answer), `${action} ${answer.text}`).toEqual({
-              code: 'action_permission_denied',
-              status: 403,
+            // A sitemap has no operator disable, whatever output the caller declares.
+            const declared = { expectedActivationEpoch: 1, output: 'SITEMAP', targetId: targets.sitemap };
+            const refused = yield* mounted.post(tenant.manager, 'deactivate-feed', declared);
+            expect(yield* answerOf(refused)).toEqual({ code: 'action_policy_denied', status: 422 });
+            const disguised = yield* mounted.post(tenant.manager, 'deactivate-feed', {
+              ...declared,
+              output: 'HEUREKA',
             });
-          }
-          expect(yield* storedState(mounted, tenant.tenantId)).toEqual(before);
+            expect(yield* answerOf(disguised)).toEqual({ code: 'target_is_not_a_feed', status: 422 });
 
-          // No role: every Read is refused, and says nothing about the target.
-          const reads = [['list-targets', {}], ...diagnosticsOf(targets.feed)] as const;
-          for (const [name, body] of reads) {
-            const answer = yield* mounted.read(tenant.denied, name, body);
-            expect(answer.status, `${name} ${answer.text}`).toBe(403);
-            expect(answer.text).not.toContain(targets.feed);
-          }
-
-          // One Read capability and one change capability reach those two operations and no other.
-          const held = new Set(['status-summary', 'request-manual-refresh']);
-          const narrow = yield* mounted.newTenantGranting([
-            'commerce.channel-publication.status-summary.read',
-            'commerce.channel-publication.manual-refresh.request',
-          ]);
-          const own = yield* seedTargets(mounted, narrow.manager);
-          for (const [name, body] of [['list-targets', {}], ...diagnosticsOf(own.feed)] as const) {
-            const answer = yield* mounted.read(narrow.denied, name, body);
-            expect(answer.status, `${name} ${answer.text}`).toBe(held.has(name) ? 200 : 403);
-          }
-          for (const [action, body] of changesOf(own, yield* sitemapContextPayload)) {
-            const answer = yield* mounted.post(narrow.denied, action, body);
-            expect(answer.status, `${action} ${answer.text}`).toBe(held.has(action) ? 200 : 403);
-          }
-
-          yield* proposeOnly(mounted);
-          yield* restrictedToOneTarget(mounted);
-
-          // Every permission of another Tenant reaches nothing here, and learns nothing.
-          const foreignList = yield* mounted.read(other.manager, 'list-targets', {});
-          expect(foreignList.status, foreignList.text).toBe(200);
-          expect(foreignList.text).not.toContain(targets.feed);
-          for (const [name, body] of diagnosticsOf(targets.feed)) {
-            const answer = yield* mounted.read(other.manager, name, body);
-            expect(answer.status, `${name} ${answer.text}`).toBe(404);
-          }
-          for (const [action, body] of changes.filter(([name]) => name !== 'create-target')) {
-            const answer = yield* mounted.post(other.manager, action, body);
-            expect(answer.status, `${action} ${answer.text}`).toBe(404);
-            expect(answer.text).not.toContain(tenant.tenantId);
-          }
-          expect(yield* storedState(mounted, tenant.tenantId)).toEqual(before);
-
-          // An owner that cannot be asked stops an authorized change: nothing is created.
-          const created = yield* mounted.post(tenant.manager, 'create-target', yield* sitemapContextPayload);
-          expect(created.status, created.text).toBe(503);
-          expect(yield* storedState(mounted, tenant.tenantId)).toEqual(before);
-
-          // The accepted change happens once; a repeat and a stale view change nothing.
-          const interval = { expectedScheduleVersion: 1, intervalSeconds: 3600, targetId: targets.feed };
-          const key = yield* uuid;
-          const accepted = yield* mounted.post(tenant.manager, 'set-refresh-interval', interval, key);
-          expect(accepted.status, accepted.text).toBe(200);
-          const repeated = yield* mounted.post(tenant.manager, 'set-refresh-interval', interval, key);
-          // Core answers the same key with the stored result and runs the Action no second time.
-          expect([repeated.status, repeated.body]).toEqual([200, accepted.body]);
-          const stale = yield* mounted.post(tenant.manager, 'set-refresh-interval', interval);
-          expect(yield* answerOf(stale)).toEqual({ code: 'refresh_schedule_version_conflict', status: 409 });
-
-          // These operations belong to the Tenant: a selected company neither blocks them nor widens them.
-          const inCompany = { ...tenant.manager, legalEntityId: tenant.legalEntityId };
-          const companyRead = yield* mounted.read(inCompany, 'status-summary', { targetId: targets.feed });
-          expect(companyRead.status, companyRead.text).toBe(200);
-          const companyChange = yield* mounted.post(inCompany, 'set-refresh-interval', {
-            ...interval,
-            expectedScheduleVersion: 2,
-            intervalSeconds: 7200,
-          });
-          expect(companyChange.status, companyChange.text).toBe(200);
-
-          // A sitemap has no operator disable, whatever output the caller declares.
-          const declared = { expectedActivationEpoch: 1, output: 'SITEMAP', targetId: targets.sitemap };
-          const refused = yield* mounted.post(tenant.manager, 'deactivate-feed', declared);
-          expect(yield* answerOf(refused)).toEqual({ code: 'action_policy_denied', status: 422 });
-          const disguised = yield* mounted.post(tenant.manager, 'deactivate-feed', {
-            ...declared,
-            output: 'HEUREKA',
-          });
-          expect(yield* answerOf(disguised)).toEqual({ code: 'target_is_not_a_feed', status: 422 });
-
-          // Withdrawal names the human who asked, and a suspended module takes no change.
-          const withdrawal = { expectedActivationEpoch: 1, output: 'HEUREKA', targetId: targets.feed };
-          // The same caller reads everything while the module is active and nothing while it is suspended. A refused
-          // Read names no code, so the pair is what tells the gate apart from a missing permission.
-          const beforeSuspension = yield* storedState(mounted, tenant.tenantId);
-          const readStatuses = Effect.forEach(
-            reads,
-            ([name, body]) =>
-              mounted.read(tenant.manager, name, body).pipe(Effect.map(({ status }) => [name, status] as const)),
-            { concurrency: 1 },
-          );
-          expect(yield* readStatuses).toEqual(reads.map(([name]) => [name, 200]));
-          yield* mounted.setModuleState(tenant.tenantId, 'suspended');
-          expect(yield* readStatuses).toEqual(reads.map(([name]) => [name, 403]));
-          for (const [action, body] of [...changes, ['deactivate-feed', withdrawal] as const]) {
-            const answer = yield* mounted.post(tenant.manager, action, body);
-            expect(yield* answerOf(answer), `${action} ${answer.text}`).toEqual({
-              code: 'module_state_denied',
-              status: 403,
-            });
-          }
-          expect(yield* storedState(mounted, tenant.tenantId)).toEqual(beforeSuspension);
-          yield* mounted.setModuleState(tenant.tenantId, 'active');
-          const withdrawn = yield* mounted.post(tenant.manager, 'deactivate-feed', withdrawal);
-          expect(withdrawn.status, withdrawn.text).toBe(200);
-          expect(withdrawn.body).toMatchObject({ outcome: 'WITHDRAWN' });
-          const actors = yield* mounted.administrator`
+            // Withdrawal names the human who asked, and a suspended module takes no change.
+            const withdrawal = { expectedActivationEpoch: 1, output: 'HEUREKA', targetId: targets.feed };
+            // The same caller reads everything while the module is active and nothing while it is suspended. A refused
+            // Read names no code, so the pair is what tells the gate apart from a missing permission.
+            const beforeSuspension = yield* storedState(mounted, tenant.tenantId);
+            const readStatuses = Effect.forEach(
+              reads,
+              ([name, body]) =>
+                mounted.read(tenant.manager, name, body).pipe(Effect.map(({ status }) => [name, status] as const)),
+              { concurrency: 1 },
+            );
+            expect(yield* readStatuses).toEqual(reads.map(([name]) => [name, 200]));
+            yield* mounted.setModuleState(tenant.tenantId, 'suspended');
+            expect(yield* readStatuses).toEqual(reads.map(([name]) => [name, 403]));
+            for (const [action, body] of [...changes, ['deactivate-feed', withdrawal] as const]) {
+              const answer = yield* mounted.post(tenant.manager, action, body);
+              expect(yield* answerOf(answer), `${action} ${answer.text}`).toEqual({
+                code: 'module_state_denied',
+                status: 403,
+              });
+            }
+            expect(yield* storedState(mounted, tenant.tenantId)).toEqual(beforeSuspension);
+            yield* mounted.setModuleState(tenant.tenantId, 'active');
+            const withdrawn = yield* mounted.post(tenant.manager, 'deactivate-feed', withdrawal);
+            expect(withdrawn.status, withdrawn.text).toBe(200);
+            expect(withdrawn.body).toMatchObject({ outcome: 'WITHDRAWN' });
+            const actors = yield* mounted.administrator`
             SELECT requested_by_principal_id::text AS principal FROM channel_publication.withdrawal
              WHERE tenant_id = ${tenant.tenantId} AND target_id = ${targets.feed}
           `.pipe(Effect.orDie);
-          expect(actors).toEqual([{ principal: tenant.manager.principalId }]);
+            expect(actors).toEqual([{ principal: tenant.manager.principalId }]);
 
-          // A withdrawn feed is not revived by an owner nobody can ask.
-          const reactivated = yield* mounted.post(tenant.manager, 'activate-feed', withdrawal);
-          expect(reactivated.status, reactivated.text).toBe(503);
-          const after = yield* storedState(mounted, tenant.tenantId);
-          expect(after.map(({ activation_epoch, intent_state }) => [intent_state, activation_epoch])).toEqual([
-            ['WITHDRAWN', 1],
-            ['ACTIVE', 1],
-          ]);
-          yield* acceptedChanges(mounted);
-          yield* permissionUnavailable(mounted);
-        }),
-      ),
-    { timeout: 120_000 },
-  );
-});
+            // A withdrawn feed is not revived by an owner nobody can ask.
+            const reactivated = yield* mounted.post(tenant.manager, 'activate-feed', withdrawal);
+            expect(reactivated.status, reactivated.text).toBe(503);
+            const after = yield* storedState(mounted, tenant.tenantId);
+            expect(after.map(({ activation_epoch, intent_state }) => [intent_state, activation_epoch])).toEqual([
+              ['WITHDRAWN', 1],
+              ['ACTIVE', 1],
+            ]);
+            yield* acceptedChanges(mounted);
+            yield* permissionUnavailable(mounted);
+          }),
+        ),
+      { timeout: 120_000 },
+    );
+  },
+);

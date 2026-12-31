@@ -6,7 +6,7 @@ import {
   sameCatalogSearchBasis,
 } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { catalogSearchSourceResponseMatchesRequest } from '@app/catalog-selection-contracts/catalog-search-source-contract';
-import { CoreSearchProjectionUnavailable, coreSearchGenerationPageFingerprint } from '@app/core-runtime';
+import { CoreSearchProjectionUnavailable, coreSearchGenerationPageFingerprint, trustedNow } from '@app/core-runtime';
 import type {
   CoreSearchGenerationProgress,
   CoreSearchProjectionInvalid,
@@ -14,7 +14,7 @@ import type {
   OutboxWorkerHandlerContext,
 } from '@app/core-runtime';
 import { coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
-import { Clock, DateTime, Effect, Option, Predicate, Result, Schema } from 'effect';
+import { DateTime, Effect, Option, Predicate, Result, Schema } from 'effect';
 
 import { buildDiscoveryDocument } from '../document/build.ts';
 import type { DiscoveryDocumentInput } from '../document/build.ts';
@@ -52,6 +52,15 @@ const deferred = 'DEFERRED';
 const terminal = 'SUFFIX_EXHAUSTED';
 const unavailable = (reason: string) =>
   new CoreSearchProjectionUnavailable({ code: 'core_search_projection_unavailable', reason });
+
+/** Assortment and Catalog stamped their evidence on the database clock, so its interval is judged there. */
+const activationNow = trustedNow.pipe(
+  Effect.mapBoth({
+    onFailure: (cause) =>
+      Object.assign(unavailable('The discovery activation time could not be established'), { cause }),
+    onSuccess: DateTime.toEpochMillis,
+  }),
+);
 
 type LaneSeal = Parameters<RunState['sealLane']>[0];
 export interface DiscoveryPublication {
@@ -427,7 +436,7 @@ const checkOwnerCurrentness = Effect.fn('CommerceSearch.checkDiscoveryOwnerCurre
   terminalBasis: CatalogPage['basis'],
   proof: GuestCoverageSeal,
 ) {
-  const now = yield* Clock.currentTimeMillis;
+  const now = yield* activationNow;
   if (now >= proof.validUntil.epochMilliseconds) {
     return false;
   }
@@ -449,7 +458,7 @@ const checkOwnerCurrentness = Effect.fn('CommerceSearch.checkDiscoveryOwnerCurre
   ) {
     return yield* unavailable('Cannot verify the exact Assortment seal for discovery activation');
   }
-  const checkedAt = yield* Clock.currentTimeMillis;
+  const checkedAt = yield* activationNow;
   if (checkedAt < proof.validFrom.epochMilliseconds) {
     return yield* unavailable('The discovery seal activation interval has not started');
   }
@@ -547,7 +556,7 @@ const applyDiscoveryPublication = Effect.fn('CommerceSearch.applyDiscoveryPublic
   if (published) {
     return activated;
   }
-  const now = yield* Clock.currentTimeMillis;
+  const now = yield* activationNow;
   if (
     now < proof.validFrom.epochMilliseconds ||
     now >= proof.validUntil.epochMilliseconds ||

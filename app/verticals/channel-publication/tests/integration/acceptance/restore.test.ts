@@ -35,6 +35,7 @@ import type { LifecycleWorld } from '../../support/lifecycle-world.fixture.ts';
 import { uuid } from '../../support/schema-world.fixture.ts';
 import type { SeededTarget } from '../../support/schema-world.fixture.ts';
 import { homepage, product } from '../../support/sitemap-world.fixture.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * Acceptance of #1747 and #2244 for the D27 layer: a backup of the whole database taken with `pg_dump` and restored with
@@ -134,7 +135,9 @@ const heldDuringRestore = Effect.fnUntraced(function* heldDuringRestore(
   return { held, hold };
 });
 
-it.layer(Layer.mergeAll(NodeServices.layer, acceptanceServices), { excludeTestServices: true })(
+it.layer(Layer.merge(Layer.mergeAll(NodeServices.layer, acceptanceServices), standInDatabaseClock), {
+  excludeTestServices: true,
+})(
   'acceptance #1747, #2244: a restored backup under the restore hold and late work of an earlier activation',
   (suite) => {
     suite.effect(

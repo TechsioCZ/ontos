@@ -23,6 +23,7 @@ import {
   isVerifiedOutboxWorkerHandlerContext,
   registerSystemWorkload,
   resolveCoreSearchStructuredProfile,
+  trustedNow,
 } from '@app/core-runtime';
 import type {
   CoreSearchCoverageValidation,
@@ -40,7 +41,7 @@ import type {
   CoreSearchCoveredChange,
 } from '@app/core-runtime/search/catch-up/contracts';
 import { coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
-import { Clock, Context, DateTime, Effect, Option, Predicate, Result, Schema } from 'effect';
+import { Context, DateTime, Effect, Option, Predicate, Result, Schema } from 'effect';
 
 import {
   DiscoveryChangeCoverageSchema,
@@ -435,7 +436,13 @@ const verifyOwnerEvidence = Effect.fn('CommerceSearch.verifyDiscoveryOwnerEviden
   if (Option.isNone(currentBasis) || !sameCatalogSearchBasis(currentBasis.value, basis)) {
     return yield* invalid('Discovery Catalog basis is not current');
   }
-  const now = yield* Clock.currentTimeMillis;
+  // Assortment stamped the seal on the database clock, so its interval is judged there.
+  const now = yield* trustedNow.pipe(
+    Effect.mapBoth({
+      onFailure: (cause) => invalid('The activation time could not be established', cause),
+      onSuccess: DateTime.toEpochMillis,
+    }),
+  );
   if (now < seal.validFrom.epochMilliseconds || now >= seal.validUntil.epochMilliseconds) {
     return yield* invalid('Discovery seal is outside its activation interval');
   }

@@ -52,6 +52,7 @@ import {
 } from '../../support/sitemap-world.fixture.ts';
 import type { SitemapWorld, WorldAddress } from '../../support/sitemap-world.fixture.ts';
 import { systemActionsOf } from '../../support/system-actions.fixture.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * Acceptance of #1746 and #1747 for the D27 layer, on the served sitemap: two languages of one site, addresses that
@@ -243,7 +244,7 @@ const editedWhileTraversed = Effect.fnUntraced(function* editedWhileTraversed(
   });
 });
 
-it.layer(acceptanceServices, { excludeTestServices: true })(
+it.layer(Layer.merge(acceptanceServices, standInDatabaseClock), { excludeTestServices: true })(
   'acceptance #1746 and #1747: served sitemap languages, returning addresses and lost reading',
   (suite) => {
     suite.effect(

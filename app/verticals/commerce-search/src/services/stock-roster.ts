@@ -12,7 +12,8 @@ import type { VariantRef } from '@app/catalog-selection-contracts/resources/vari
 import { STOREFRONT_SEARCH_PARSE_OPTIONS } from '@app/commerce-search-contracts/domain/storefront-search';
 import { callAnswer } from '@app/core-runtime/sdk';
 import type { CallOutcome } from '@app/core-runtime/sdk';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
+import { readNow } from '../query/read-clock.ts';
 
 /** Catalog's verified roster of the asked Products: each selection with the Unit Catalog states for it. */
 export type StockRosterProducts = readonly {
@@ -66,7 +67,7 @@ export const catalogStockRoster = (
     if (
       roster.kind !== 'verified' ||
       !catalogRetailSearchPricingMatchesRequest(request.value, roster) ||
-      !catalogRetailSearchPricingCurrent(roster, yield* DateTime.now)
+      !catalogRetailSearchPricingCurrent(roster, yield* readNow)
     ) {
       return unavailable;
     }

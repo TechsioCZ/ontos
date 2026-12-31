@@ -22,6 +22,7 @@ import { servingLayer } from '../../support/public-documents-harness.fixture.ts'
 import { Count } from '../../support/schema-world.fixture.ts';
 import type { SeededTarget } from '../../support/schema-world.fixture.ts';
 import { expectTagged } from '../../support/tagged.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * What a build that produced nothing does to the published revision (#1724, #1728, #1735, #1737). Only the owners'
@@ -143,7 +144,7 @@ const publishedWithPart = Effect.fnUntraced(function* publishedWithPart(world: L
   return yield* publishSitemap(world, target, { parts: [partOf(host, 'part-1.xml')] });
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })(
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })(
   'Channel Publication lifecycle: a build that produced nothing',
   (suite) => {
     suite.effect('ends the published revision on a proven empty set and serves nothing of the old document', () =>

@@ -26,6 +26,7 @@ import { databaseOf } from '../../support/refresh-world.fixture.ts';
 import { uuid } from '../../support/schema-world.fixture.ts';
 import { feedItemsOf, textOf } from '../../support/xml-wellformed.ts';
 import { xmllintOf, hasXmllint } from '../../support/xmllint.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * Acceptance of #1745 for the D27 layer: the three feeds are downloaded without any session from the serving boundary and
@@ -122,7 +123,7 @@ const rebuild = (setup: Feeds, facts: OwnerFacts) =>
 
 const issuedAll = OUTPUTS.map((output) => ({ outcome: 'ISSUED', output }));
 
-it.layer(acceptanceServices, { excludeTestServices: true })(
+it.layer(Layer.merge(acceptanceServices, standInDatabaseClock), { excludeTestServices: true })(
   'acceptance #1745: the served feeds state the owners’ offer facts',
   (suite) => {
     suite.effect(

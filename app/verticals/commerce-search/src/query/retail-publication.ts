@@ -14,6 +14,7 @@ import type { CoreSearchGenerationState, CoreSearchProjectionUnit } from '@app/c
 import { coreSearchStableDigest, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import type { CoreSearchStructuredReadConstraint } from '@app/core-runtime/search/structured/contracts';
 import { DateTime, Effect, Equal, Option, Result } from 'effect';
+import { readNow } from './read-clock.ts';
 import type { RetailAdmission } from '../services/retail-admission.ts';
 import type { DiscoveryContext, DiscoveryContextServices } from './context.ts';
 import type { CursorBindingInput } from './cursor.ts';
@@ -75,7 +76,7 @@ export const readRetailInventory = Effect.fnUntraced(function* readRetailInvento
       { basis: generation, sealedStage: true, unit },
     )
     .pipe(Effect.catch(unavailableCoreQuery));
-  const now = yield* DateTime.now;
+  const now = yield* readNow;
   if (
     Option.isNone(fence.entry) ||
     fence.entry.value.sliceState !== 'ACTIVE' ||
@@ -197,7 +198,7 @@ export const authorizeRetailPublication = Effect.fnUntraced(function* authorizeR
   const published = new Set(publishedResourceIds);
   const authorize = Effect.fnUntraced(function* authorize() {
     const answer = yield* disclose(productRefs).pipe(Effect.catch(unavailableCoreQuery));
-    const now = yield* DateTime.now;
+    const now = yield* readNow;
     if (
       answer.policyGeneration !== policyGeneration ||
       !answer.approvedResourceIds.every((id) => published.has(id)) ||
@@ -253,7 +254,7 @@ export const authorizeRetailPublication = Effect.fnUntraced(function* authorizeR
     }
     const ordered = productRefs.filter(({ resourceId }) => ids.has(resourceId));
     const { catalogBasis, releaseDeadline } = identity;
-    const start = yield* DateTime.now;
+    const start = yield* readNow;
     const end = pricingDeadline(validUntil, lane.validUntil, identity);
     if (
       !matchesPricingScope(context, guest, identity, pin) ||
@@ -270,7 +271,7 @@ export const authorizeRetailPublication = Effect.fnUntraced(function* authorizeR
     }
     const request = { amount: '1', expectedBasis: catalogBasis, productRefs: ordered } as const;
     const catalog = yield* admission.pricing(request).pipe(Effect.catch(unavailableCoreQuery));
-    const now = yield* DateTime.now;
+    const now = yield* readNow;
     // Catalog's statement is about this page and this basis: it is released only while both still hold.
     if (DateTime.isLessThan(now, start) || !DateTime.isLessThan(now, end)) {
       return yield* unavailableCoreQuery();
@@ -323,7 +324,7 @@ export const authorizeRetailPublication = Effect.fnUntraced(function* authorizeR
  */
 export const retailReleaseWithoutProducts = ({ context }: RetailAdmission) =>
   Effect.fnUntraced(function* releaseWithoutProducts(refs: DiscoveryReleaseEvidence['productRefs']) {
-    const now = yield* DateTime.now;
+    const now = yield* readNow;
     if (
       refs.length > 0 ||
       DateTime.isLessThan(now, context.evaluatedAt) ||

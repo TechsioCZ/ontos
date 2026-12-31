@@ -1,8 +1,9 @@
-import { loadActiveApplicationComposition } from '@app/core-runtime';
+import { loadActiveApplicationComposition, trustedNow, withTrustedClock } from '@app/core-runtime';
 import { ActiveApplicationCompositionService } from '@app/core-runtime/outbox/worker';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Duration, Effect, Layer, Option, Schedule, Schema } from 'effect';
 
+import { ChannelPublicationDatabase } from '../database/client.ts';
 import { publicationTargets } from '../database/schema.ts';
 import { PublicationTargetIdSchema, PublicationTenantIdSchema } from '../domain/identifiers.ts';
 import { withLifecyclePersistenceFailure } from '../lifecycle/persistence-failure.ts';
@@ -71,7 +72,7 @@ export const dueTargetsOf = Effect.fn('RefreshScheduler.due')(function* dueTarge
     )
     .orderBy(publicationTargets.id)
     .pipe(withLifecyclePersistenceFailure);
-  const now = DateTime.toEpochMillis(yield* DateTime.now);
+  const now = DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.orDie));
   const found = yield* Effect.forEach(targets, dueOf(transaction, now), { concurrency: 1 });
   const due = found.flatMap(Option.toArray);
   return {
@@ -133,7 +134,7 @@ const takeInSignals = Effect.fn('RefreshScheduler.signals')(function* takeInSign
   }
   const actions = yield* RefreshSystemActions;
   yield* actions.enrolled(signalIntakeWorkload, tenantId);
-  const slot = Math.floor(DateTime.toEpochMillis(yield* DateTime.now) / SIGNAL_CHECK_MS);
+  const slot = Math.floor(DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.orDie)) / SIGNAL_CHECK_MS);
   const feeds = yield* inTenantTransaction(tenantId, signalFeedTargetsOf);
   return yield* Effect.forEach(
     feeds,
@@ -179,7 +180,7 @@ const scheduleTenant = Effect.fn('RefreshScheduler.tenant')(function* scheduleTe
     yield* Effect.logWarning('Publication targets are long overdue').pipe(Effect.annotateLogs({ overdue }));
   }
   // Two replicas in one minute state the same key; the Action's own record of the occasion is what makes it once.
-  const minute = Math.floor(DateTime.toEpochMillis(yield* DateTime.now) / 60_000);
+  const minute = Math.floor(DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.orDie)) / 60_000);
   yield* Effect.forEach(
     windowOf(due, minute),
     (target) =>
@@ -216,13 +217,15 @@ export const schedulerTick = Effect.fn('RefreshScheduler.tick')(function* schedu
     return yield* idle('RELEASE_NOT_APPROVED', 'Scheduled refresh is held: this build is not the approved release');
   }
   const tenants = yield* Schema.decodeEffect(TenantsSchema)(named.value);
+  // No Core operation surrounds a tick, so it names the module's own database as its clock.
+  const { executor } = yield* ChannelPublicationDatabase;
   yield* Effect.forEach(
     tenants,
     (tenantId) =>
       contained(
         scheduleTenant({ compositionRevision: composition.revision, tenantId }),
         'A Tenant could not be scheduled',
-      ).pipe(inTenantLogContext(tenantId)),
+      ).pipe(withTrustedClock(executor), inTenantLogContext(tenantId)),
     { concurrency: 1, discard: true },
   );
   return 'TICKED' as const;

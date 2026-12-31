@@ -15,6 +15,7 @@ import { mountChannelPublication } from '../../support/operator-http.fixture.ts'
 import type { Caller } from '../../support/operator-http.fixture.ts';
 import { feedContextPayload, operatorOwners } from '../../support/operator-owners.fixture.ts';
 import { uuid } from '../../support/schema-world.fixture.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * Acceptance of #1746: a withdrawal whose answer was lost, the permission then removed and the original request sent
@@ -71,7 +72,7 @@ const storedState = (mounted: Mounted, targetId: string) =>
 
 const services = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Reactivity.layer);
 
-it.layer(services, { excludeTestServices: true })(
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })(
   'acceptance #1746: permission removal and replay of a lost response',
   (suite) => {
     suite.effect(

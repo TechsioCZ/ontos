@@ -12,6 +12,7 @@ import { dispatchPortWith } from '../../../src/owners/storefront/dispatch.ts';
 import { DispatchPort } from '../../../src/ports/dispatch.ts';
 import { expectTagged } from '../../support/tagged.ts';
 import { feedContext, legalEntity } from '../domain/fixtures.ts';
+import { withStandInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * What the Storefront Registry's dispatch statement means for a feed (#1722, #1731). Every answer is encoded by the
@@ -102,7 +103,7 @@ describe('Dispatch time of a published offer (#1722, #1731)', () => {
         },
       ]);
       expect(world.delegated).toMatchObject([{ audience: 'storefront-registry', legalEntityScope: 'tenant' }]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('states no number where the Tenant stated none or the owner cannot say', () =>
@@ -115,6 +116,6 @@ describe('Dispatch time of a published offer (#1722, #1731)', () => {
         yield* ask({ dispatchDays: -1, outcome: 'STATED', statedFor: 'STOREFRONT' }).outcome,
         'Unverifiable',
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

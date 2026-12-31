@@ -1,6 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { createActionCollector, getActionHandler, getActionServiceFactory } from '@app/core-runtime/testing/actions';
-import { Effect, Predicate, Schema } from 'effect';
+import { Layer, Effect, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { RevisionNotIssuable, RevisionUnknown, TargetUnknown } from '../../../shared/lifecycle-errors.ts';
@@ -25,6 +25,7 @@ import {
 import type { LifecycleWorld } from '../../support/lifecycle-world.fixture.ts';
 import { uuid } from '../../support/schema-world.fixture.ts';
 import type { SeededTarget } from '../../support/schema-world.fixture.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * The two lifecycle Actions executed as Core executes them: the registered handler and the registered service
@@ -110,97 +111,100 @@ const stageOne = Effect.fnUntraced(function* stageOne(world: LifecycleWorld, tar
   return staged.revisionId;
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })('Channel Publication lifecycle: the two Actions', (suite) => {
-  suite.effect(
-    'issue-revision issues a staged revision, answers a repeat from the stored fact and maps its refusals',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* verifyIssueAction() {
-          const world = yield* makeLifecycleWorld;
-          const target = yield* world.seedTarget('SITEMAP');
-          const first = yield* stageOne(world, target);
-          const issued = yield* runIssue(world, target.tenantId, { revisionId: first });
-          // The result is one the Action's result schema accepts, and issuing emits nothing: no worker is asked.
-          const decoded = yield* decodeIssueResult(issued.result);
-          expect(decoded).toMatchObject({ outcome: 'ISSUED', revisionId: first, stillPublished: true });
-          expect(issued.events.outboxMessages).toEqual([]);
-          // The repeat of the same call answers from the issuance that took effect and writes no second one.
-          const repeat = yield* runIssue(world, target.tenantId, { revisionId: first });
-          expect(yield* decodeIssueResult(repeat.result)).toMatchObject({
-            issuanceId: decoded.issuanceId,
-            outcome: 'ALREADY_ISSUED',
-            stillPublished: true,
-          });
-          const issuances = yield* world.select(
-            Schema.Struct({ n: Schema.Number }),
-            `SELECT count(*)::int AS n FROM ${S}.issuance WHERE target_id = $1`,
-            [target.targetId],
-          );
-          expect(issuances[0]?.n).toBe(1);
-          // A refusal carries every reason and maps to one problem; an unknown revision maps to another.
-          const second = yield* stageOne(world, target);
-          const refused = yield* runIssue(world, target.tenantId, { revisionId: second }).pipe(
-            Effect.flip,
-            Effect.filterOrFail(isRevisionNotIssuable, unexpected),
-            Effect.orDie,
-          );
-          expect(refused.reasons).toContain('PUBLISHED_REVISION_CHANGED');
-          expect(mapIssueRevisionActionProblem(refused)).toMatchObject({ status: 409 });
-          const unknown = yield* runIssue(world, target.tenantId, { revisionId: yield* uuid }).pipe(
-            Effect.flip,
-            Effect.filterOrFail(isRevisionUnknown, unexpected),
-            Effect.orDie,
-          );
-          expect(mapIssueRevisionActionProblem(unknown)).toMatchObject({ status: 404 });
-        }),
-      ),
-  );
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })(
+  'Channel Publication lifecycle: the two Actions',
+  (suite) => {
+    suite.effect(
+      'issue-revision issues a staged revision, answers a repeat from the stored fact and maps its refusals',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* verifyIssueAction() {
+            const world = yield* makeLifecycleWorld;
+            const target = yield* world.seedTarget('SITEMAP');
+            const first = yield* stageOne(world, target);
+            const issued = yield* runIssue(world, target.tenantId, { revisionId: first });
+            // The result is one the Action's result schema accepts, and issuing emits nothing: no worker is asked.
+            const decoded = yield* decodeIssueResult(issued.result);
+            expect(decoded).toMatchObject({ outcome: 'ISSUED', revisionId: first, stillPublished: true });
+            expect(issued.events.outboxMessages).toEqual([]);
+            // The repeat of the same call answers from the issuance that took effect and writes no second one.
+            const repeat = yield* runIssue(world, target.tenantId, { revisionId: first });
+            expect(yield* decodeIssueResult(repeat.result)).toMatchObject({
+              issuanceId: decoded.issuanceId,
+              outcome: 'ALREADY_ISSUED',
+              stillPublished: true,
+            });
+            const issuances = yield* world.select(
+              Schema.Struct({ n: Schema.Number }),
+              `SELECT count(*)::int AS n FROM ${S}.issuance WHERE target_id = $1`,
+              [target.targetId],
+            );
+            expect(issuances[0]?.n).toBe(1);
+            // A refusal carries every reason and maps to one problem; an unknown revision maps to another.
+            const second = yield* stageOne(world, target);
+            const refused = yield* runIssue(world, target.tenantId, { revisionId: second }).pipe(
+              Effect.flip,
+              Effect.filterOrFail(isRevisionNotIssuable, unexpected),
+              Effect.orDie,
+            );
+            expect(refused.reasons).toContain('PUBLISHED_REVISION_CHANGED');
+            expect(mapIssueRevisionActionProblem(refused)).toMatchObject({ status: 409 });
+            const unknown = yield* runIssue(world, target.tenantId, { revisionId: yield* uuid }).pipe(
+              Effect.flip,
+              Effect.filterOrFail(isRevisionUnknown, unexpected),
+              Effect.orDie,
+            );
+            expect(mapIssueRevisionActionProblem(unknown)).toMatchObject({ status: 404 });
+          }),
+        ),
+    );
 
-  suite.effect(
-    'withdraw-target withdraws once, announces the withdrawal through the outbox and repeats without a new message',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* verifyWithdrawAction() {
-          const world = yield* makeLifecycleWorld;
-          const target = yield* world.seedTarget('SITEMAP');
-          const first = yield* runWithdraw(world, target.tenantId, { activationEpoch: 1, targetId: target.targetId });
-          const decoded = yield* decodeWithdrawResult(first.result);
-          expect(decoded).toMatchObject({ activationEpoch: 1, outcome: 'WITHDRAWN' });
-          // One domain event and one outbox message, naming the withdrawal and its epoch for the confirming worker.
-          expect(first.events.domainEvents).toHaveLength(1);
-          expect(first.events.outboxMessages).toHaveLength(1);
-          expect(first.events.outboxMessages[0]?.message).toMatchObject({
-            payloadJson: {
-              data: { activationEpoch: 1, targetId: target.targetId, withdrawalId: decoded.withdrawalId },
-            },
-            producerModuleKey: MODULE_KEY,
-            topic: WITHDRAWAL_TOPIC,
-          });
-          // The principal that called is the one recorded as the actor of the withdrawal.
-          const recorded = yield* world.select(
-            Schema.Struct({ requested_by_principal_id: Schema.String }),
-            `SELECT requested_by_principal_id::text FROM ${S}.withdrawal WHERE target_id = $1`,
-            [target.targetId],
-          );
-          expect(recorded[0]?.requested_by_principal_id).toBe(CALLER_PRINCIPAL);
-          const again = yield* runWithdraw(world, target.tenantId, { activationEpoch: 1, targetId: target.targetId });
-          expect(yield* decodeWithdrawResult(again.result)).toMatchObject({
-            outcome: 'ALREADY_WITHDRAWN',
-            withdrawalId: decoded.withdrawalId,
-          });
-          expect(again.events.outboxMessages).toEqual([]);
-          const stale = yield* runWithdraw(world, target.tenantId, { activationEpoch: 2, targetId: target.targetId });
-          expect(yield* decodeWithdrawResult(stale.result)).toEqual({
-            outcome: 'NOT_WITHDRAWN',
-            reason: 'EPOCH_NOT_REACHED',
-          });
-          expect(stale.events.outboxMessages).toEqual([]);
-          const missing = yield* runWithdraw(world, target.tenantId, {
-            activationEpoch: 1,
-            targetId: yield* uuid,
-          }).pipe(Effect.flip, Effect.filterOrFail(isTargetUnknown, unexpected), Effect.orDie);
-          expect(mapWithdrawTargetActionProblem(missing)).toMatchObject({ code: 'target_not_found', status: 404 });
-        }),
-      ),
-  );
-});
+    suite.effect(
+      'withdraw-target withdraws once, announces the withdrawal through the outbox and repeats without a new message',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* verifyWithdrawAction() {
+            const world = yield* makeLifecycleWorld;
+            const target = yield* world.seedTarget('SITEMAP');
+            const first = yield* runWithdraw(world, target.tenantId, { activationEpoch: 1, targetId: target.targetId });
+            const decoded = yield* decodeWithdrawResult(first.result);
+            expect(decoded).toMatchObject({ activationEpoch: 1, outcome: 'WITHDRAWN' });
+            // One domain event and one outbox message, naming the withdrawal and its epoch for the confirming worker.
+            expect(first.events.domainEvents).toHaveLength(1);
+            expect(first.events.outboxMessages).toHaveLength(1);
+            expect(first.events.outboxMessages[0]?.message).toMatchObject({
+              payloadJson: {
+                data: { activationEpoch: 1, targetId: target.targetId, withdrawalId: decoded.withdrawalId },
+              },
+              producerModuleKey: MODULE_KEY,
+              topic: WITHDRAWAL_TOPIC,
+            });
+            // The principal that called is the one recorded as the actor of the withdrawal.
+            const recorded = yield* world.select(
+              Schema.Struct({ requested_by_principal_id: Schema.String }),
+              `SELECT requested_by_principal_id::text FROM ${S}.withdrawal WHERE target_id = $1`,
+              [target.targetId],
+            );
+            expect(recorded[0]?.requested_by_principal_id).toBe(CALLER_PRINCIPAL);
+            const again = yield* runWithdraw(world, target.tenantId, { activationEpoch: 1, targetId: target.targetId });
+            expect(yield* decodeWithdrawResult(again.result)).toMatchObject({
+              outcome: 'ALREADY_WITHDRAWN',
+              withdrawalId: decoded.withdrawalId,
+            });
+            expect(again.events.outboxMessages).toEqual([]);
+            const stale = yield* runWithdraw(world, target.tenantId, { activationEpoch: 2, targetId: target.targetId });
+            expect(yield* decodeWithdrawResult(stale.result)).toEqual({
+              outcome: 'NOT_WITHDRAWN',
+              reason: 'EPOCH_NOT_REACHED',
+            });
+            expect(stale.events.outboxMessages).toEqual([]);
+            const missing = yield* runWithdraw(world, target.tenantId, {
+              activationEpoch: 1,
+              targetId: yield* uuid,
+            }).pipe(Effect.flip, Effect.filterOrFail(isTargetUnknown, unexpected), Effect.orDie);
+            expect(mapWithdrawTargetActionProblem(missing)).toMatchObject({ code: 'target_not_found', status: 404 });
+          }),
+        ),
+    );
+  },
+);

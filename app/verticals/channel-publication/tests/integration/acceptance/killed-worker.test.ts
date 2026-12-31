@@ -26,6 +26,7 @@ import { uuid } from '../../support/schema-world.fixture.ts';
 import type { SeededTarget } from '../../support/schema-world.fixture.ts';
 import { matchAnnounced, WORKER_PRICE } from '../../support/worker-process.fixture.ts';
 import type { WorkerStop } from '../../support/worker-process.fixture.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * Acceptance of #1741 and #1747 for the D27 layer, with a process that is really killed (SIGKILL): an activation
@@ -250,73 +251,76 @@ const deployment = Effect.fnUntraced(function* deployment() {
 
 const services = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Reactivity.layer);
 
-it.layer(services, { excludeTestServices: true })('acceptance #1741 and #1747: a killed Outbox Worker', (suite) => {
-  suite.effect(
-    'the same delivery given to a second process ends with one issuance and one served output',
-    () =>
-      Effect.gen(function* killedAtEachPoint() {
-        const { download, killAt, mounted, recoverUntil } = yield* deployment();
-        const points = [
-          { issuedWhenKilled: 0, stop: 'BUILD' },
-          { issuedWhenKilled: 0, stop: 'BEFORE_ISSUE' },
-          { issuedWhenKilled: 1, stop: 'AFTER_ISSUE' },
-        ] as const;
-        for (const { issuedWhenKilled, stop } of points) {
-          const { target } = yield* activatedFeed(mounted);
-          yield* killAt(target, stop);
-          const lost = yield* stateOf(mounted, target.tenantId);
-          // The activation itself announced one build; the killed process still holds its claim.
-          expect({ ...lost, stop }).toEqual({
-            attempts: 1,
-            deliveries: 1,
-            issuances: issuedWhenKilled,
-            running: issuedWhenKilled === 0 && stop === 'BUILD' ? 1 : 0,
-            stop,
-            unfinished: 1,
-          });
-          expect((yield* download(documentPath(target))).status).toBe(issuedWhenKilled === 0 ? 503 : 200);
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })(
+  'acceptance #1741 and #1747: a killed Outbox Worker',
+  (suite) => {
+    suite.effect(
+      'the same delivery given to a second process ends with one issuance and one served output',
+      () =>
+        Effect.gen(function* killedAtEachPoint() {
+          const { download, killAt, mounted, recoverUntil } = yield* deployment();
+          const points = [
+            { issuedWhenKilled: 0, stop: 'BUILD' },
+            { issuedWhenKilled: 0, stop: 'BEFORE_ISSUE' },
+            { issuedWhenKilled: 1, stop: 'AFTER_ISSUE' },
+          ] as const;
+          for (const { issuedWhenKilled, stop } of points) {
+            const { target } = yield* activatedFeed(mounted);
+            yield* killAt(target, stop);
+            const lost = yield* stateOf(mounted, target.tenantId);
+            // The activation itself announced one build; the killed process still holds its claim.
+            expect({ ...lost, stop }).toEqual({
+              attempts: 1,
+              deliveries: 1,
+              issuances: issuedWhenKilled,
+              running: issuedWhenKilled === 0 && stop === 'BUILD' ? 1 : 0,
+              stop,
+              unfinished: 1,
+            });
+            expect((yield* download(documentPath(target))).status).toBe(issuedWhenKilled === 0 ? 503 : 200);
 
-          yield* recoverUntil(target, (state) => state.unfinished === 0);
-          expect({ ...(yield* stateOf(mounted, target.tenantId)), stop }).toEqual({
-            attempts: 2,
-            deliveries: 1,
-            issuances: 1,
-            running: 0,
-            stop,
-            unfinished: 0,
-          });
-          const served = yield* download(documentPath(target));
-          expect(served.status).toBe(200);
-          expect(served.text).toContain(`<PRICE_VAT>${WORKER_PRICE}</PRICE_VAT>`);
-        }
-      }),
-    { timeout: 240_000 },
-  );
+            yield* recoverUntil(target, (state) => state.unfinished === 0);
+            expect({ ...(yield* stateOf(mounted, target.tenantId)), stop }).toEqual({
+              attempts: 2,
+              deliveries: 1,
+              issuances: 1,
+              running: 0,
+              stop,
+              unfinished: 0,
+            });
+            const served = yield* download(documentPath(target));
+            expect(served.status).toBe(200);
+            expect(served.text).toContain(`<PRICE_VAT>${WORKER_PRICE}</PRICE_VAT>`);
+          }
+        }),
+      { timeout: 240_000 },
+    );
 
-  suite.effect(
-    'a recovery whose bindings were revoked, or whose feed was withdrawn, publishes nothing and makes no identity',
-    () =>
-      Effect.gen(function* recoveryRefused() {
-        const { download, killAt, mounted, recoverUntil } = yield* deployment();
+    suite.effect(
+      'a recovery whose bindings were revoked, or whose feed was withdrawn, publishes nothing and makes no identity',
+      () =>
+        Effect.gen(function* recoveryRefused() {
+          const { download, killAt, mounted, recoverUntil } = yield* deployment();
 
-        const revoked = yield* activatedFeed(mounted);
-        yield* killAt(revoked.target, 'BUILD');
-        yield* mounted.administrator`UPDATE core.access_workload_bindings
+          const revoked = yield* activatedFeed(mounted);
+          yield* killAt(revoked.target, 'BUILD');
+          yield* mounted.administrator`UPDATE core.access_workload_bindings
             SET status = 'revoked', revoked_at = now() WHERE tenant_id = ${revoked.target.tenantId}`;
-        const identities = yield* identitiesOf(mounted, revoked.target.tenantId);
-        yield* recoverUntil(revoked.target, (state) => state.attempts > 1 && state.unfinished === 0);
-        expect((yield* stateOf(mounted, revoked.target.tenantId)).issuances).toBe(0);
-        expect((yield* download(documentPath(revoked.target))).status).toBe(503);
-        expect(yield* identitiesOf(mounted, revoked.target.tenantId)).toEqual(identities);
+          const identities = yield* identitiesOf(mounted, revoked.target.tenantId);
+          yield* recoverUntil(revoked.target, (state) => state.attempts > 1 && state.unfinished === 0);
+          expect((yield* stateOf(mounted, revoked.target.tenantId)).issuances).toBe(0);
+          expect((yield* download(documentPath(revoked.target))).status).toBe(503);
+          expect(yield* identitiesOf(mounted, revoked.target.tenantId)).toEqual(identities);
 
-        const withdrawn = yield* activatedFeed(mounted);
-        yield* killAt(withdrawn.target, 'BUILD');
-        expect((yield* withdrawn.withdraw).outcome).toBe('WITHDRAWN');
-        yield* matchAnnounced(mounted.compositionRevision);
-        yield* recoverUntil(withdrawn.target, (state) => state.attempts > 1 && state.unfinished === 0);
-        expect((yield* stateOf(mounted, withdrawn.target.tenantId)).issuances).toBe(0);
-        expect((yield* download(documentPath(withdrawn.target))).status).toBe(404);
-      }),
-    { timeout: 240_000 },
-  );
-});
+          const withdrawn = yield* activatedFeed(mounted);
+          yield* killAt(withdrawn.target, 'BUILD');
+          expect((yield* withdrawn.withdraw).outcome).toBe('WITHDRAWN');
+          yield* matchAnnounced(mounted.compositionRevision);
+          yield* recoverUntil(withdrawn.target, (state) => state.attempts > 1 && state.unfinished === 0);
+          expect((yield* stateOf(mounted, withdrawn.target.tenantId)).issuances).toBe(0);
+          expect((yield* download(documentPath(withdrawn.target))).status).toBe(404);
+        }),
+      { timeout: 240_000 },
+    );
+  },
+);

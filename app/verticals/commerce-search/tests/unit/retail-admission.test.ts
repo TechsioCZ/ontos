@@ -30,6 +30,7 @@ import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import { admitStorefrontGuest } from '../../src/services/guest-admission.ts';
 import { admitStorefrontRetail, withRetailPricing } from '../../src/services/retail-admission.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const epoch = 1_800_000_000_000;
 const at = (offset: number) => DateTime.makeUnsafe(epoch + offset);
@@ -201,7 +202,7 @@ it.effect('refuses Retail before any owner call when Core reuses a successfully 
     });
     expect(yield* admitStorefrontGuest('cs-CZ', { call: listing.call, scope: guestScope })).toEqual(guest);
     yield* Effect.andThen(TestClock.setTime(epoch + 100), expectGuestScopeRefused);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect(
@@ -234,7 +235,7 @@ it.effect(
           name: 'disclosure',
         })),
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects a stale, future, foreign or mismatched CCC admission before consulting Assortment', () =>
@@ -257,7 +258,7 @@ it.effect('rejects a stale, future, foreign or mismatched CCC admission before c
       expect(yield* Effect.flip(admit)).toBeInstanceOf(QueryUnavailable);
       expect(steps).toHaveLength(1);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('never submits an empty, oversized, duplicate, foreign or noncanonical Product set', () =>
@@ -277,7 +278,7 @@ it.effect('never submits an empty, oversized, duplicate, foreign or noncanonical
     yield* TestClock.setTime(epoch + 500);
     expect(yield* Effect.flip(admission.disclose(products))).toBeInstanceOf(QueryUnavailable);
     expect(steps).toHaveLength(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('accepts explicit exclusions but never interprets missing disclosure as a denial', () =>
@@ -303,7 +304,7 @@ it.effect('accepts explicit exclusions but never interprets missing disclosure a
     ]) {
       expect(yield* Effect.flip(disclose({ ...mixed, excludedProductRefs }))).toBeInstanceOf(QueryUnavailable);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('requires one matching decision per requested Product, never Guest, partial or substituted coverage', () =>
@@ -340,7 +341,7 @@ it.effect('requires one matching decision per requested Product, never Guest, pa
     ]) {
       expect(yield* Effect.flip(disclose(response))).toBeInstanceOf(QueryUnavailable);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('refuses even self-consistent Assortment answers for a different CCC evidence ref, subject or scope', () =>
@@ -363,7 +364,7 @@ it.effect('refuses even self-consistent Assortment answers for a different CCC e
         QueryUnavailable,
       );
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('uses the earliest exclusive boundary and rejects a window that closes during disclosure', () =>
@@ -377,7 +378,7 @@ it.effect('uses the earliest exclusive boundary and rejects a window that closes
       disclosure: () => TestClock.setTime(epoch + 100).pipe(Effect.andThen(ok(scheduled))),
     }).admit;
     expect(yield* Effect.flip(admission.disclose(products))).toBeInstanceOf(QueryUnavailable);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('distinguishes owner call failures, unavailable answers, mismatched scope and expired proof', () =>
@@ -418,7 +419,7 @@ it.effect('distinguishes owner call failures, unavailable answers, mismatched sc
       expect(failure).toMatchObject({ code: 'commerce_search_unavailable', retryable: true });
       expect(messages.splice(0)).toEqual([`storefront-read-failure ${client.correlationId} ${stage}`]);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('never admits a value carried by a forbidden or unknown owner outcome', () =>
@@ -462,7 +463,7 @@ it.effect('preserves explicit denials and discards all provider diagnostics at b
         expect(String(refused)).not.toContain(selection.discoveryProof);
       }
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const wireUntil = (offset: number) =>
@@ -496,7 +497,7 @@ it.effect('relays only the exact one-unit Catalog request without the discovery 
     const { pricing, steps } = yield* pricedAdmission(() => ok(verifiedPricing));
     expect(yield* pricing(pricingRequest)).toEqual(verifiedPricing);
     expect(steps.slice(1)).toEqual([{ input: pricingRequest, kind: 'call', name: 'catalogPricing' }]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('relays a roster Catalog states is too many to price as such, never as an outage', () =>
@@ -504,7 +505,7 @@ it.effect('relays a roster Catalog states is too many to price as such, never as
     yield* TestClock.setTime(epoch);
     const { pricing } = yield* pricedAdmission(() => ok({ kind: 'too_many' }));
     expect(yield* pricing(pricingRequest)).toEqual({ kind: 'too_many' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects foreign, non-unit and expired requests before Catalog', () =>
@@ -530,7 +531,7 @@ it.effect('rejects foreign, non-unit and expired requests before Catalog', () =>
     yield* TestClock.setTime(epoch + 500);
     expect(yield* Effect.flip(pricing(pricingRequest))).toBeInstanceOf(QueryUnavailable);
     expect(steps).toHaveLength(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects substituted, malformed, unavailable and expired paired Catalog answers', () =>
@@ -552,7 +553,7 @@ it.effect('rejects substituted, malformed, unavailable and expired paired Catalo
       const relay = yield* pricedAdmission(() => Effect.andThen(TestClock.setTime(epoch + offset), ok(answer)));
       expect(yield* Effect.flip(relay.pricing(pricingRequest))).toBeInstanceOf(QueryUnavailable);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('preserves Catalog denials without owner diagnostics', () =>
@@ -567,5 +568,5 @@ it.effect('preserves Catalog denials without owner diagnostics', () =>
       expect(refused).toBeInstanceOf(expected);
       expect(String(refused)).not.toContain(selection.discoveryProof);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

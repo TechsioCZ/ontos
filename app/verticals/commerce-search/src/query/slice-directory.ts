@@ -1,3 +1,4 @@
+import { readNow } from './read-clock.ts';
 import { SliceMetricLayoutSchema } from '../configuration/lifecycle/lane-routines.ts';
 import type { DiscoveryContext } from './context.ts';
 import { GuestStorefrontDiscoveryContextSchema } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
@@ -683,7 +684,7 @@ export const readPreviewProfile = Effect.fnUntraced(function* readPreviewProfile
   if (Option.isNone(layout)) {
     return yield* queryUnavailable(scope, 'QueryProjectionUnavailable');
   }
-  const now = yield* DateTime.now;
+  const now = yield* readNow;
   const candidates = rows.flatMap(({ candidate }) => {
     if (candidate === null) {
       return [];

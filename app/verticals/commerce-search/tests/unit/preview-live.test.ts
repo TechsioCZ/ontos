@@ -31,6 +31,7 @@ import {
 import type { DiscoveryContext } from '../../src/query/context.ts';
 import { readPreviewProfile } from '../../src/query/slice-directory.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const fields = {
   authBindingId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -224,7 +225,7 @@ describe('Guest preview production composition', () => {
       const layout = { metricBindings: {}, metrics: [] };
       const result = yield* profileRead([[...Array.from({ length: 9 }, () => null), layout]]);
       expect(Result.getOrThrow(result)).toEqual({ candidates: [], metrics: [] });
-    }).pipe(withCapabilities),
+    }).pipe(withCapabilities, withStandInDatabaseClock),
   );
   it.effect('returns only slim alternatives still valid before both exclusive deadlines', () =>
     Effect.gen(function* alternatives() {
@@ -261,6 +262,6 @@ describe('Guest preview production composition', () => {
         ],
         metrics: [],
       });
-    }).pipe(withCapabilities),
+    }).pipe(withCapabilities, withStandInDatabaseClock),
   );
 });

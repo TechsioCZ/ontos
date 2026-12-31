@@ -52,6 +52,7 @@ import type {
 import { pageChoiceOf, TEST_STOREFRONT_REGISTRATION } from '../support/group-page-fakes.ts';
 import { planLexical } from '../../src/query/lexical-plan.ts';
 import type { DiscoveryGroupPointer, DiscoveryGroupPointers } from '../../src/query/slice-directory.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const storefrontAppId = 'tool-shop';
@@ -684,7 +685,7 @@ describe('releasing group hits through the owners keyed checks', () => {
       const withoutChecks = groupRelease(presented, { languageTag, storefrontAppId, tenantId });
       yield* withoutChecks.read({});
       expect(Option.isNone(withoutChecks.released())).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -909,7 +910,7 @@ describe('Category and Content groups from the index', () => {
         const { tiers, titles } = yield* searchGroup(group, 'zidle', ['Sklad se židlemi']);
         expect(titles).toEqual(['Sklad se židlemi']);
         expect(tiers).toEqual(['morphology']);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     it.effect(`${group} finds a hit by a managed synonym only while synonyms are enabled`, () =>
@@ -919,7 +920,7 @@ describe('Category and Content groups from the index', () => {
         expect(enabled.tiers).toEqual(['synonym']);
         const disabled = yield* searchGroup(group, 'zidle', ['Barové sedadlo'], 24, { synonymsEnabled: false });
         expect(disabled.titles).toEqual([]);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     it.effect(`${group} finds a hit by a one-edit typo only while typo correction is enabled`, () =>
@@ -929,7 +930,7 @@ describe('Category and Content groups from the index', () => {
         expect(enabled.tiers).toEqual(['typo']);
         const disabled = yield* searchGroup(group, 'zidle', ['Zidke stojan'], 24, { typoEnabled: false });
         expect(disabled.titles).toEqual([]);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     const ranked = ['Židle', 'Kancelářské židle', 'Sklad se židlemi', 'Barové sedadlo', 'Zidke stojan'];
@@ -939,7 +940,7 @@ describe('Category and Content groups from the index', () => {
         const { tiers, titles } = yield* searchGroup(group, 'zidle', ranked);
         expect(titles).toEqual(ranked);
         expect(tiers).toEqual(['exact_title', 'direct', 'morphology', 'synonym', 'typo']);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     it.effect(`${group} keeps a second ranked window for owner rejection`, () =>
@@ -947,7 +948,7 @@ describe('Category and Content groups from the index', () => {
         const { tiers, titles } = yield* searchGroup(group, 'zidle', ranked, 2);
         expect(titles).toEqual(ranked.slice(0, 4));
         expect(tiers).toEqual(['exact_title', 'direct', 'morphology', 'synonym']);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     it.effect(`${group} ties order by title, then id`, () =>
@@ -960,7 +961,7 @@ describe('Category and Content groups from the index', () => {
         const tied = yield* searchGroup(group, 'zidle', ['Barové židle', 'Barové židle']);
         expect(tied.titles).toEqual(['Barové židle', 'Barové židle']);
         expect(tied.ids).toEqual([resourceIdentityOf(group, 1), resourceIdentityOf(group, 2)]);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 

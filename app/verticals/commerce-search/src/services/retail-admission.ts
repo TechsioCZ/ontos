@@ -29,6 +29,7 @@ import { CallForbiddenSchema } from '@app/core-runtime/sdk';
 import type { CallOutcome, DeclaredCall } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { DateTime, Effect, Match, Schema } from 'effect';
+import { readNow } from '../query/read-clock.ts';
 import { SignedInSelectionDenied } from '../../shared/domain/signed-in-selection-denied.ts';
 import { QueryUnavailable } from '../query/outcome.ts';
 import { describeProductSearchCallFailure, logProductSearchFailure, storefrontEdgeRelay } from './guest-admission.ts';
@@ -125,7 +126,7 @@ const disclosureFor = (
     ) {
       return yield* refuse(scope, 'RetailDisclosureScopeMismatch');
     }
-    if (DateTime.Order(yield* DateTime.now, admitted.nextApplicabilityBoundary) >= 0) {
+    if (DateTime.Order(yield* readNow, admitted.nextApplicabilityBoundary) >= 0) {
       return yield* refuse(scope, 'RetailProofExpired');
     }
     const requestedIds = productRefs.map(({ resourceId }) => resourceId);
@@ -166,7 +167,7 @@ const disclosureFor = (
     }
     const expires = DateTime.min(admitted.nextApplicabilityBoundary, nextApplicabilityBoundary);
     const validUntil = policyBoundary === undefined ? expires : DateTime.min(expires, policyBoundary);
-    const now = yield* DateTime.now;
+    const now = yield* readNow;
     if (DateTime.Order(now, evaluatedAt) < 0 || DateTime.Order(now, validUntil) >= 0) {
       return yield* refuse(scope, 'RetailDisclosureNotCurrent');
     }
@@ -194,7 +195,7 @@ const pricingFor = (
       Effect.catchTag('SchemaError', () => refuse(scope, 'RetailPricingInputInvalid')),
     );
     const { expectedBasis } = request;
-    const start = yield* DateTime.now;
+    const start = yield* readNow;
     if (
       request.amount !== '1' ||
       expectedBasis.tenantId !== context.tenantId ||
@@ -217,7 +218,7 @@ const pricingFor = (
     if (!catalogRetailSearchPricingMatchesRequest(request, verified)) {
       return yield* refuse(scope, 'RetailPricingMismatch');
     }
-    const now = yield* DateTime.now;
+    const now = yield* readNow;
     if (
       DateTime.Order(now, start) < 0 ||
       !admissionCurrent(context, now) ||
@@ -270,7 +271,7 @@ export const admitStorefrontRetail = Effect.fn('CommerceSearch.admitStorefrontRe
   const context = yield* readAdmission(answer.context).pipe(
     Effect.catchTag('SchemaError', () => refuse(scope, 'RetailContextInvalid')),
   );
-  const now = yield* DateTime.now;
+  const now = yield* readNow;
   if (
     context.tenantId !== scope.tenantId ||
     context.sellingLegalEntityId !== relay.legalEntityId ||

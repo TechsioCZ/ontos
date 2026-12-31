@@ -7,6 +7,7 @@ import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-a
 import { Clock, Duration, Effect, Option, Redacted, Schema } from 'effect';
 
 import { channelOutboundTransport } from './channel-gateway.ts';
+import { OwnerClock } from './owner-clock.ts';
 import { millis, sameContext, sameGuest } from './product-availability.ts';
 
 export type NamedRoster = Extract<StorefrontStockRoster, { readonly state: 'named' }>['products'];
@@ -26,7 +27,9 @@ const askListingStock = Effect.fn('StorefrontSearch.askListingStock')(function* 
   const { purchasingContext: issued } = view;
   const ready = yield* Clock.currentTimeMillis;
   const operationTime = millis(view.operationTime);
-  const until = Math.min(finishBy, millis(view.validUntil));
+  const owners = new OwnerClock();
+  const dated = owners.observes(operationTime, channel.startedAtMillis, ready);
+  const until = Math.min(finishBy, owners.localEnd(millis(view.validUntil)));
   if (
     issued === undefined ||
     view.marketId !== marketId ||
@@ -36,7 +39,7 @@ const askListingStock = Effect.fn('StorefrontSearch.askListingStock')(function* 
     view.sellingLegalEntityId !== channel.sellingLegalEntityId ||
     issued.currencyResolution.currencyCode !== view.currencyCode ||
     !sameGuest(channel, issued) ||
-    !(started <= ready && channel.startedAtMillis <= operationTime && operationTime <= ready && ready < until)
+    !(dated && started <= ready && ready < until)
   ) {
     return Option.none<SetItems>();
   }
@@ -61,8 +64,8 @@ const askListingStock = Effect.fn('StorefrontSearch.askListingStock')(function* 
   return Option.some<SetItems>(answer.items).pipe(
     Option.filter(
       () =>
-        sent <= evaluated &&
-        evaluated <= received &&
+        operationTime <= evaluated &&
+        owners.observes(evaluated, sent, received) &&
         received < until &&
         answer.purchasingContext.verificationRef ===
           `ccc:display-only:verification:${issued.accessDecision.decisionRevision}` &&

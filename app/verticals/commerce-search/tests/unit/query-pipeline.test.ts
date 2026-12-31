@@ -99,6 +99,7 @@ import {
   pageChoiceOf,
   withGroupPages,
 } from '../support/group-page-fakes.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const id = (digit: string) =>
   `${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`;
@@ -1322,7 +1323,7 @@ describe('shared discovery pipeline', () => {
           expect(steps).toContain(catalogStep);
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('expires a sealed cursor at the local deadline independently of the lane release gate', () =>
@@ -1347,7 +1348,7 @@ describe('shared discovery pipeline', () => {
       expect(yield* Effect.flip(runResult(continued))).toBeInstanceOf(RestartRequired);
       expect(steps.slice(before)).toContain(keyStep);
       expect(requests).toHaveLength(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a deadline-only change after Catalog, including null transitions', () =>
@@ -1361,7 +1362,7 @@ describe('shared discovery pipeline', () => {
           expect(steps).not.toContain(keyStep);
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps the raw terminal fact and original proof private, and rereads the same binding without owners', () =>
@@ -1390,7 +1391,7 @@ describe('shared discovery pipeline', () => {
           expect(requests).toHaveLength(1);
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('binds only a paired complete listing whose compiled request matches the Product read', () =>
@@ -1426,7 +1427,7 @@ describe('shared discovery pipeline', () => {
           }
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('does not trust a request callback that substitutes only the complete relation', () =>
@@ -1445,7 +1446,7 @@ describe('shared discovery pipeline', () => {
       expect(readVerifiedDiscoveryPage(trustedResult.verifiedPage)).toHaveProperty('completeInput');
       expect(readVerifiedDiscoveryPage(result.verifiedPage)).not.toHaveProperty('completeInput');
       return yield* Effect.void;
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('materializes the named revision and compares complete provenance by path', () =>
@@ -1465,7 +1466,7 @@ describe('shared discovery pipeline', () => {
           }
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -1484,7 +1485,7 @@ describe('shared discovery pipeline', () => {
         expect(steps).toEqual([...prefix, coverageStep, catalogStep, ...recheck, 'groups', keyStep]);
         expect(proof.allowsReleaseAt(DateTime.makeUnsafe(startedAt + 29))).toBe(true);
         expect(proof.allowsReleaseAt(DateTime.makeUnsafe(startedAt + 30))).toBe(false);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('withholds optional groups when the bound profile or attribute roles do not match', () =>
@@ -1498,7 +1499,7 @@ describe('shared discovery pipeline', () => {
           expect(steps).toEqual(prefix.slice(0, 4));
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('does not allow a genuine handle’s constructor to mint a replacement page', () =>
@@ -1520,7 +1521,7 @@ describe('shared discovery pipeline', () => {
       expect(Constructor).toBeInstanceOf(Function);
       expect(() => Reflect.construct(Constructor, [replacement])).toThrow();
       expect(() => Reflect.construct(Constructor, [Symbol('outside mint'), replacement])).toThrow();
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rereads Core-only and named-configuration-only changes without rerunning the request', () =>
@@ -1551,7 +1552,7 @@ describe('shared discovery pipeline', () => {
           expect(requests).toHaveLength(1);
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('executes a named revision against its exact VERIFIED unit without admitting or using a continuation', () =>
@@ -1594,7 +1595,7 @@ describe('shared discovery pipeline', () => {
           ]);
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('releases the exact page and re-admits an unchanged Core keyset decoded from the public token', () =>
@@ -1661,7 +1662,7 @@ describe('shared discovery pipeline', () => {
       const rejected = yield* Effect.flip(run(changed));
       expect(yield* mapDiscoveryOutcome(changed, rejected)).toEqual({ state: 'restart_required' });
       expect(requests).toHaveLength(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('restarts a withdrawn category continuation, answers it afresh as empty and keeps dictionary outages', () =>
@@ -1711,7 +1712,7 @@ describe('shared discovery pipeline', () => {
       // Asked afresh it is a valid filter with nothing to show: a complete empty page, not an outage (#1625, #1684).
       expect(yield* replacement.run(intent)).toMatchObject({ hits: [], total: 0 });
       expect(replacement.steps).toContain('dictionary');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -1736,7 +1737,7 @@ describe('shared discovery pipeline', () => {
         expectUnavailable(observed.failure);
         expect(moved.steps).toContain('dictionary');
         expect(moved.requests).toHaveLength(0);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('forwards only an explicit market selection through admission and coverage', () =>
@@ -1753,7 +1754,7 @@ describe('shared discovery pipeline', () => {
       expectUnavailable(yield* Effect.flip(mismatch.run(mismatch.intent)));
       expect(mismatch.steps).toEqual(['admit']);
       expect(mismatch.transactions).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('ends a decoded blank query immediately after guest admission', () =>
@@ -1764,7 +1765,7 @@ describe('shared discovery pipeline', () => {
       expect(steps).toEqual(['admit']);
       expect(transactions).toEqual([]);
       expect(requests).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('checks both owners on zero hits and omits unrequested aggregates', () =>
@@ -1775,7 +1776,7 @@ describe('shared discovery pipeline', () => {
       expect(result).not.toHaveProperty('total');
       expect(requests[0]).toMatchObject({ counts: [], include: { total: false }, pageSize: 1 });
       expectReleaseOrder(steps, false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('discards hits, totals, facets and next for stale or unverifiable owner stamps', () =>
@@ -1792,7 +1793,7 @@ describe('shared discovery pipeline', () => {
           expect(steps).toEqual([...prefix, coverageStep, ...(settings.catalogStale === true ? [catalogStep] : [])]);
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a stale continuation after forwarding the unchanged Core cursor, without resealing', () =>
@@ -1813,7 +1814,7 @@ describe('shared discovery pipeline', () => {
           expect(steps.filter((step) => step === keyStep)).toHaveLength(2);
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('withholds nonterminal pages at hard ends and at a fractional Catalog edge', () =>
@@ -1827,7 +1828,7 @@ describe('shared discovery pipeline', () => {
           expectReleaseOrder(steps, false);
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('halts at the first unavailable owner and emits no partial output', () =>
@@ -1841,7 +1842,7 @@ describe('shared discovery pipeline', () => {
           expect(steps).toEqual(order.slice(0, order.indexOf(unavailableOwner) + 1));
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('withholds populated and empty pages while Core is ahead of the published lane', () =>
@@ -1858,7 +1859,7 @@ describe('shared discovery pipeline', () => {
           expectReleaseOrder(steps, !empty);
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects missing counters and independent revision mismatches before the verifier calls', () =>
@@ -1871,7 +1872,7 @@ describe('shared discovery pipeline', () => {
           expect(steps).toEqual(publication === 'absent' ? prefix.slice(0, 2) : prefix);
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('checks the newly observed publication after both owners answer CURRENT', () =>
@@ -1895,7 +1896,7 @@ describe('shared discovery pipeline', () => {
           expect(steps).not.toContain(keyStep);
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('answers from the new publication when a catch-up re-seals the lane during the read', () =>
@@ -1916,7 +1917,7 @@ describe('shared discovery pipeline', () => {
       const window = yield* fixture({ publication: 'window', restart: true });
       expectUnavailable(yield* Effect.flip(window.run(window.intent)));
       expect(window.steps.filter((step) => step === 'admit')).toHaveLength(3);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('withholds a nonterminal page after a coherent configuration activation', () =>
@@ -1942,7 +1943,7 @@ describe('shared discovery pipeline', () => {
       const unchanged = yield* fixture();
       expect(yield* unchanged.run(unchanged.intent)).toMatchObject({ kind: 'page', next: expect.any(String) });
       expectReleaseOrder(unchanged.steps, true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('samples release only after the local recheck finishes', () =>
@@ -1950,7 +1951,7 @@ describe('shared discovery pipeline', () => {
       const { intent, run, steps } = yield* fixture({ recheckDelay: true });
       expectUnavailable(yield* Effect.flip(run(intent)));
       expectReleaseOrder(steps, false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('mints no verified observation when cursor sealing fails', () =>
@@ -1966,7 +1967,7 @@ describe('shared discovery pipeline', () => {
         (spy) => Effect.sync(() => spy.mockRestore()),
       );
       expectReleaseOrder(steps, true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('withholds the whole page when successful encryption finishes at the hard end', () =>
@@ -1995,7 +1996,7 @@ describe('shared discovery pipeline', () => {
           }),
         (spy) => Effect.sync(() => spy.mockRestore()),
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('does not open or seal an oversized suggestions continuation', () =>
@@ -2007,7 +2008,7 @@ describe('shared discovery pipeline', () => {
       expect(result).not.toHaveProperty('next');
       expect(cursors[0]).toBeDefined();
       expectReleaseOrder(steps, false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('merges reordered equivalent role counts into one valid public group', () =>
@@ -2031,7 +2032,7 @@ describe('shared discovery pipeline', () => {
       // The release recheck reads the revision the lane was bound under, which is this generation's: it proves the
       // generation with one head read and takes the configuration the bind already resolved.
       expect(steps).toEqual([...configuredPrefix, coverageStep, catalogStep, ...recheck, keyStep]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('withholds different prospective counts or different bucket sets for one public key', () =>
@@ -2045,7 +2046,7 @@ describe('shared discovery pipeline', () => {
           expect(steps).toEqual(configuredPrefix);
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a mixed-tenant facet collection even when its groups have distinct keys', () =>
@@ -2060,7 +2061,7 @@ describe('shared discovery pipeline', () => {
       expect(cursors[0]).toBeDefined();
       expect(requests[0]?.counts).toHaveLength(2);
       expect(steps).toEqual(configuredPrefix);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('resolves a populated axis bucket only through its exact internal facet key', () =>
@@ -2081,7 +2082,7 @@ describe('shared discovery pipeline', () => {
           }),
         { discard: true },
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reconciles populated ranges only when their public identity and exact facts agree', () =>
@@ -2115,7 +2116,7 @@ describe('shared discovery pipeline', () => {
           expect(cursors[0]).toBeDefined();
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('accepts empty authorized ranges but rejects missing authority or inconsistent extrema', () =>
@@ -2138,7 +2139,7 @@ describe('shared discovery pipeline', () => {
           }
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('maps profile and analyzer mismatches to unavailable before release', () =>
@@ -2151,7 +2152,7 @@ describe('shared discovery pipeline', () => {
           expect(steps).toEqual('analyzerMismatch' in settings ? prefix.slice(0, 3) : prefix.slice(0, -1));
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('maps unsupported and too-complex Core lexical requests to QueryInvalid', () =>
@@ -2164,7 +2165,7 @@ describe('shared discovery pipeline', () => {
           expect(steps).toEqual(prefix);
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails closed on a foreign or unresolved facet bucket', () =>
@@ -2178,7 +2179,7 @@ describe('shared discovery pipeline', () => {
           expect(steps).toEqual(prefix);
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('releases a nonterminal page without next when no cursor capability is installed', () =>
@@ -2189,7 +2190,7 @@ describe('shared discovery pipeline', () => {
       expect(page).not.toHaveProperty('next');
       expect(cursors[0]).toBeDefined();
       expectReleaseOrder(steps, false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   // A group reads twice its limit (at most 24 candidates) so that a hit its owner does not confirm can be replaced;
@@ -2264,7 +2265,7 @@ describe('shared discovery pipeline', () => {
         });
         expect(requests.map(({ pageSize }) => pageSize)).toEqual([24, products]);
         expect(groupRequests.map(({ pageSize }) => pageSize)).toEqual([24, 24, categoryRead, contentRead]);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 
@@ -2275,7 +2276,7 @@ describe('shared discovery pipeline', () => {
       expectUnavailable(yield* Effect.flip(run(search, true, 'CATEGORIES')));
       expect(requests).toEqual([]);
       expect(yield* run(search)).toMatchObject({ hits: [expect.anything()], total: 2 });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a changed facet mode even when both modes compile to the same Core request', () =>
@@ -2294,7 +2295,7 @@ describe('shared discovery pipeline', () => {
       const rejected = yield* Effect.flip(run(changed));
       expect(yield* mapDiscoveryOutcome(changed, rejected)).toEqual({ state: 'restart_required' });
       expect(requests).toHaveLength(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('restarts a continuation across a material variant or price policy activation', () =>
@@ -2321,7 +2322,7 @@ describe('shared discovery pipeline', () => {
           expect(requests).toHaveLength(2);
         }),
       { concurrency: 1, discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.effect('does not turn a page into a successful terminal page when sealing fails', () =>
@@ -2330,6 +2331,6 @@ describe('shared discovery pipeline', () => {
       expectUnavailable(yield* Effect.flip(run(intent)));
       expect(cursors[0]).toBeDefined();
       expectReleaseOrder(steps, true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

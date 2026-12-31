@@ -37,6 +37,7 @@ import {
 } from '@app/commerce-search-contracts/domain/facets';
 import type { FacetGroup } from '@app/commerce-search-contracts/domain/facets';
 import type { StorefrontListingFacets } from '@app/commerce-search-contracts/domain/storefront-search';
+import { readNow } from './read-clock.ts';
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../configuration/policy/profile.ts';
 import { facetTermOf, facetUnitOf, groupFacetDictionary } from '../facets/model.ts';
@@ -486,7 +487,7 @@ const afterRegistry = Effect.fnUntraced(function* afterRegistry(
   scope: QueryContext['scope'],
 ) {
   const fresh = yield* check(groups);
-  const now = yield* DateTime.now;
+  const now = yield* readNow;
   if (
     (groups !== undefined && Option.isNone(groups.released())) ||
     releaseRefusal(proof, now, pricing) !== undefined ||
@@ -739,7 +740,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
   if (!matchesBoundExecution(bound)) {
     return yield* unavailable();
   }
-  const readAt = yield* DateTime.now;
+  const readAt = yield* readNow;
   const identity = yield* readReleaseIdentity(discovery, configuration, scope);
   const { catalogBasis } = identity;
   const seal = yield* Schema.decodeUnknownEffect(
@@ -909,7 +910,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
       );
     const proof = yield* check(groupReads).pipe(timeGuestPhase('release'));
     const guard = (pricing?: RetailPublishedPricing) => {
-      const local = DateTime.now.pipe(
+      const local = readNow.pipe(
         Effect.flatMap((now) => {
           const refusal = releaseRefusal(proof, now, pricing);
           return refusal === undefined ? Effect.void : queryUnavailable(scope, refusal);
@@ -1313,7 +1314,7 @@ const companyRestriction = Effect.fnUntraced(function* companyRestriction(
   if (
     companyRead !== undefined &&
     (firstProof.rejectedProductRefs !== undefined ||
-      !companyRead.proof.allowsReleaseAt(yield* DateTime.now) ||
+      !companyRead.proof.allowsReleaseAt(yield* readNow) ||
       coreSearchStableJson(firstProof.companyFilter ?? null) !==
         coreSearchStableJson(companyRead.proof.companyFilter ?? null))
   ) {
@@ -1547,7 +1548,7 @@ const readBoundPage = Effect.fnUntraced(function* readBoundPage<E, R>(
           unavailable,
         )
       : undefined;
-  if (!proof.allowsReleaseAt(yield* DateTime.now)) {
+  if (!proof.allowsReleaseAt(yield* readNow)) {
     return yield* unavailable();
   }
   const priceFields = retailFields(pricing, proof.validUntil);

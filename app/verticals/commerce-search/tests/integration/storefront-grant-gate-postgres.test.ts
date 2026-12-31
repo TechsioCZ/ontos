@@ -82,6 +82,7 @@ import { discoveryDefaultsV2 as currentDefaults } from '../../src/configuration/
 import { configurationHeads, configurationRevisions } from '../../src/database/schema.ts';
 import { commerceSearchRegistration } from '../../vertical.registration.ts';
 import { configurationLaneSeeding, emptySliceLayout } from '../support/configuration-lanes.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const storefrontKey = 'commerce.search.storefront-search-configuration-draft.save';
 const validateKey = 'commerce.search.storefront-search-configuration.validate';
@@ -435,7 +436,7 @@ const searchNodeLayer = Layer.merge(NodeChildProcessSpawner.layer, CommerceSearc
   Layer.provideMerge(NodeCrypto.layerSecureRandom),
 );
 
-it.layer(searchNodeLayer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(searchNodeLayer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'a tenant-context Storefront grant passes the gate only for its Storefront and refuses a foreign and a missing one alike',
     () =>

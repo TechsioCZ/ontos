@@ -22,6 +22,7 @@ import type { CoreSearchStructuredHit } from '@app/core-runtime/search/structure
 import { filterReleasedPage } from '../../src/query/discovery-pipeline.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { queryUnavailable } from '../../src/query/slice-directory.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const calls = discoveryQueryCalls('commerce.search.api.storefront-search');
 
@@ -183,7 +184,7 @@ describe('discovery uncertainty', () => {
       const current = yield* release({ ...interval, status: 'CURRENT' });
       expect(current.page).toEqual(page);
       expect(current.total).toBe(3);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect(
     'H4-04 keeps all-uncertain Product candidates a safe empty group without completeness or Partial metadata',
@@ -203,7 +204,7 @@ describe('discovery uncertainty', () => {
           page: { basis, counts: [], hits: [] },
           total: null,
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
   it.effect('H5-R09 requires owner proof even for an empty page', () =>
     Effect.gen(function* missingOwnerProof() {

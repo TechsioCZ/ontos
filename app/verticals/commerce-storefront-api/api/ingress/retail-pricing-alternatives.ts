@@ -161,12 +161,13 @@ const retailAlternativesRequest = Effect.fnUntraced(function* request(
     context: discovery,
   }: RetailListingPricing,
   { view }: RetailContext,
-  now: DateTime.Utc,
+  /** An instant the owners have reached: Pricing refuses one ahead of its own clock. */
+  operationAt: DateTime.Utc,
 ) {
   const { marketId, retailProfileId: profileId } = discovery;
   const { currencyCode, purchasingContext } = view;
   const { actor, subject } = purchasingContext;
-  const operationTime = DateTime.formatIso(now);
+  const operationTime = DateTime.formatIso(operationAt);
 
   if (
     actor.kind !== 'PRINCIPAL' ||
@@ -226,9 +227,10 @@ const pairReleasedPrices = (
   const absent = HashMap.fromIterable(
     answer.noApplicablePrice.map((absence) => [absence.occurrenceId, absence] as const),
   );
+  const ownerNow = window.ownerNow(DateTime.makeUnsafe(window.checkedAt));
   const pairs = [];
   const withoutPrice = [];
-  let expires = DateTime.makeUnsafe(window.until);
+  let expires = customerExpiry;
   for (const purchase of request.purchases) {
     const [line] = purchase.decision.lines;
     if (line === undefined || purchase.decision.lines.length !== 1 || line.catalog.evidence.validUntil === undefined) {
@@ -247,7 +249,7 @@ const pairReleasedPrices = (
       !Option.exists(DateTime.make(observedAt), (time) => window.observed(time)) ||
       Option.isNone(lease) ||
       Option.isNone(boundary) ||
-      DateTime.toEpochMillis(boundary.value) <= window.checkedAt ||
+      !Option.exists(ownerNow, DateTime.isLessThan(boundary.value)) ||
       DateTime.isGreaterThan(boundary.value, DateTime.min(customerExpiry, lease.value))
     ) {
       return stale;
@@ -410,11 +412,11 @@ const askPricing = Effect.fnUntraced(function* askPricing(
 ) {
   const unavailable = () => channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
   const context = yield* customerContext;
-  const nowAtRequest = yield* DateTime.now;
-  if (!window.accepts(DateTime.toEpochMillis(nowAtRequest))) {
+  const operationAt = window.ownerInstant;
+  if (!window.accepts(yield* Clock.currentTimeMillis) || Option.isNone(operationAt)) {
     return yield* unavailable();
   }
-  const request = yield* retailAlternativesRequest(channel, retailPricing, context, nowAtRequest);
+  const request = yield* retailAlternativesRequest(channel, retailPricing, context, operationAt.value);
   const answer = yield* dispatchPricing(channel, window, request);
   const released = pairReleasedPrices(request, answer, context, window);
   if (released.kind === 'unpaired') {
@@ -422,16 +424,14 @@ const askPricing = Effect.fnUntraced(function* askPricing(
     return yield* pricesUnavailable(released.reason);
   }
   const { expires, pairs, withoutPrice } = released;
-  const checkedAt = yield* DateTime.now;
-  if (!window.shorten(expires) || !window.accepts(DateTime.toEpochMillis(checkedAt))) {
+  if (!window.shorten(expires) || !window.accepts(yield* Clock.currentTimeMillis)) {
     yield* recordPricingFailure(channel, 'answer_expired');
     return yield* unavailable();
   }
-  const dispatchedAt = DateTime.makeUnsafe(window.dispatchedAt);
   // The storefront's display purchasing context of the Market, issued for this request: a stocked listing asks
   // Availability in it rather than asking Customer Context again.
   const { market } = context;
-  return { answer, checkedAt, dispatchedAt, market, pairs, request, retailPricing, validUntil: expires, withoutPrice };
+  return { answer, market, pairs, request, retailPricing, validUntil: expires, withoutPrice };
 });
 
 /**
@@ -448,17 +448,10 @@ export const readRetailPricingAlternatives = Effect.fn('RetailPricingAlternative
 ) {
   const unavailable = () => channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
   const inherited = yield* RequestDeadline;
-  const deadline = DateTime.make(
-    Math.min(
-      window.until,
-      Option.getOrElse(inherited, () => window.until),
-    ),
-  );
+  window.endBy(Option.getOrElse(inherited, () => window.until));
   const start = yield* DateTime.now;
   if (
-    Option.isNone(deadline) ||
     !window.accepts(DateTime.toEpochMillis(start)) ||
-    DateTime.isGreaterThanOrEqualTo(start, deadline.value) ||
     channel.channel !== 'B2C' ||
     channel.customer === undefined ||
     channel.guestSessionRef !== undefined
@@ -470,22 +463,28 @@ export const readRetailPricingAlternatives = Effect.fn('RetailPricingAlternative
   }
   const { retailPricing } = listing;
   const { catalog, context: discovery, validUntil } = retailPricing;
-  const cutoff = DateTime.min(deadline.value, validUntil);
   const { handoffs } = catalog.pricing;
   if (
     !matchesDiscovery(discovery, channel, retail, languageTag) ||
-    DateTime.isGreaterThan(discovery.evaluatedAt, start) ||
     handoffs.length === 0 ||
     new Set(handoffs.map(({ evidence }) => evidence.membership.attestationId)).size !== handoffs.length ||
-    !catalogRetailSearchPricingCurrent(catalog, start)
+    !Option.exists(
+      window.ownerNow(start),
+      (ownerNow) =>
+        DateTime.isLessThanOrEqualTo(discovery.evaluatedAt, ownerNow) &&
+        catalogRetailSearchPricingCurrent(catalog, ownerNow),
+    )
   ) {
     return yield* unavailable();
   }
-  if (!window.shorten(cutoff)) {
+  if (!window.shorten(validUntil)) {
     return yield* unavailable();
   }
   const priced = yield* askPricing(channel, retailPricing, window, customerContext).pipe(
-    Effect.timeoutOrElse({ duration: DateTime.distance(start, cutoff), orElse: unavailable }),
+    Effect.timeoutOrElse({
+      duration: Duration.millis(window.until - DateTime.toEpochMillis(start)),
+      orElse: unavailable,
+    }),
   );
   return { ...priced, listing };
 });

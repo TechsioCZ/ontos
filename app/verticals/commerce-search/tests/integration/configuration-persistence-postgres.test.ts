@@ -53,6 +53,7 @@ import {
 import { runRoutines } from '../../src/projection/run/routines.sql.ts';
 import { verifyCommerceSearchSchema } from '../../scripts/verify-db-schema.mts';
 import { configurationLaneSeeding, emptySliceLayout } from '../support/configuration-lanes.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const withReactivity = Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make);
 
@@ -285,7 +286,7 @@ it.live('persists draft, validation and activation with CAS and denies rewriting
         }),
       { discard: true },
     );
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 const stamp = 'lane-proof';
@@ -454,7 +455,7 @@ it.live(
         'Activation requires the latest READY validation of this exact revision and generation',
       );
       yield* checkActive(second);
-    }).pipe(withReactivity),
+    }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 const sealCandidate = Effect.fn('CommerceSearch.sealCandidate')(function* sealCandidate(
@@ -523,7 +524,7 @@ it.live('reads each persisted metric layout through tenant-wide lane inventory',
       ]),
     );
     expect(inventory).toHaveLength(2);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 /*
@@ -677,7 +678,7 @@ it.live('requests, holds and points configuration group units and orders a hold 
     const fresh = crypto.randomUUID();
     expect(yield* candidate(fresh, 'retired-profile')).toEqual([{ unitId: fresh }]);
     expect(yield* unitRow(fresh)).toEqual([{ held: true, state: 'REQUESTED' }]);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('requires current seals, rechecks a blocked promotion and lets the runner refresh each lane once', () =>
@@ -800,7 +801,7 @@ it.live('requires current seals, rechecks a blocked promotion and lets the runne
     ).toEqual([{ state: 'RETIRED' }]);
     yield* refresh(replacement.lane, otherSeller);
     expect((yield* validate()).outcome).toBe('READY');
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('activates only the targeted storefront across sellers and refuses seller configuration sessions', () =>
@@ -1035,7 +1036,7 @@ it.live('activates only the targeted storefront across sellers and refuses selle
       client`select * from commerce_search.commerce_search_configuration_lane_inventory(${tenantId})`,
     );
     expect(yield* state).toEqual(promoted);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('re-resolves RESET after a concurrent draft save and historical validation commit', () =>
@@ -1138,7 +1139,7 @@ it.live('re-resolves RESET after a concurrent draft save and historical validati
     expect(
       yield* admin`select revision_id from commerce_search.configuration_activations where tenant_id = ${tenantId}`,
     ).toEqual([]);
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('returns configuration history and activation status only for the granted Storefronts', () =>
@@ -1236,7 +1237,7 @@ it.live('returns configuration history and activation status only for the grante
       state: 'ACCEPTED',
       target: shopATarget,
     });
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 const rejectGrant = (client: PgClient.PgClient, statements: readonly string[], reason: string) => {
@@ -1280,7 +1281,7 @@ it.live('schema verifier rejects direct and inherited column-level grant options
       ],
       'Commerce Search runtime privileges mismatch on configuration_sections',
     );
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );
 
 it.live('schema verifier rejects inherited column INSERT and unrelated routine EXECUTE independently', () =>
@@ -1305,5 +1306,5 @@ it.live('schema verifier rejects inherited column INSERT and unrelated routine E
       [`create role ${role}`, `grant execute on function ${signature} to ${role}`],
       `Commerce Search routine scope mismatch: ${signature}`,
     );
-  }).pipe(withReactivity),
+  }).pipe(withReactivity, withStandInDatabaseClock),
 );

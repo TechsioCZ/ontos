@@ -1,4 +1,4 @@
-import { DateTime, Effect, Predicate, Ref, Schema } from 'effect';
+import { Layer, DateTime, Effect, Predicate, Ref, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { ItemIdentityKeySchema, OfferExternalIdSchema } from '../../../src/domain/identifiers.ts';
@@ -15,6 +15,7 @@ import { admit, buildRun, candidate, intentsOf, refreshCrypto } from '../../supp
 import { Count } from '../../support/schema-world.fixture.ts';
 import type { SeededTarget } from '../../support/schema-world.fixture.ts';
 import type { SystemCall } from '../../support/system-actions.fixture.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * What a build that does not end well leaves behind (#1739, #1740, #1741), and what a candidate holds at the recipient
@@ -58,7 +59,7 @@ const issuedSitemap = Effect.fnUntraced(function* issuedSitemap(world: Lifecycle
   return target;
 });
 
-it.layer(refreshCrypto, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(refreshCrypto, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'decides continuity for a build that ends with a defect or vanishes, and brings the target back shortly',
     () =>

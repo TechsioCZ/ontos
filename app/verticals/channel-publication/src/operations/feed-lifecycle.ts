@@ -1,4 +1,5 @@
 import type { ActionCollectorMethods, ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, count, desc, eq, gte, notExists, sql } from 'drizzle-orm';
 import { DateTime, Effect, Match } from 'effect';
 
@@ -240,7 +241,7 @@ const standingOfWork = Effect.fn('FeedLifecycle.standingOfWork')(function* stand
     ],
     { concurrency: 1 },
   );
-  const now = DateTime.toEpochMillis(yield* DateTime.now);
+  const now = DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.orDie));
   return {
     current:
       revision !== undefined &&
@@ -321,7 +322,7 @@ export const attestRegistrationRelease = Effect.fn('TargetOperations.attestRegis
   if (claims.every((claim) => claim.state !== 'HELD')) {
     return { outcome: 'ALREADY_RELEASED' as const, releasedOfferKeys: 0 };
   }
-  const releasedAt = DateTime.toDateUtc(yield* DateTime.now);
+  const releasedAt = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
   yield* transaction
     .update(recipientRegistrationClaims)
     .set({

@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import type {
   StorefrontAddressesResponseSchema,
   StorefrontAddressesRequest,
@@ -191,7 +192,7 @@ export const storefrontContextPortWith = (acquire?: OwnerCallAcquirer) => {
     if (Option.isNone(caller)) {
       return yield* Effect.fail(notAdmitted(method));
     }
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.orDie);
     const tenantId = tenantOf(caller.value);
     const request = yield* Schema.decodeUnknownEffect(CurrentStorefrontApplicationRequestSchema)({
       // Unpinned: the Registry lets only a Binding proof pin an identity, so the answer's identity is compared below.
@@ -270,7 +271,7 @@ export const storefrontContextPortWith = (acquire?: OwnerCallAcquirer) => {
     if (Option.isNone(caller)) {
       return yield* Effect.fail(notAdmitted('confirmCommercialScope'));
     }
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.orDie);
     const tenantId = tenantOf(caller.value);
     const sellingLegalEntityRef = {
       moduleId: 'core.identity',
@@ -551,7 +552,7 @@ export const registrySiteScopesPortWith = (acquire?: OwnerCallAcquirer) => {
       { concurrency: 1 },
     );
     const value = entries.flatMap(Option.toArray);
-    return { evidence: addressEvidence(stated, yield* DateTime.now), stated, value };
+    return { evidence: addressEvidence(stated, yield* trustedNow.pipe(Effect.orDie)), stated, value };
   });
   return Layer.succeed(SiteScopesPort, {
     addressInventory: (application, area, cursor) =>
@@ -643,7 +644,7 @@ export const registrySiteScopesPortWith = (acquire?: OwnerCallAcquirer) => {
           { concurrency: 1 },
         );
         const items = entries.flatMap(Option.toArray);
-        const proof = addressEvidence(before, yield* DateTime.now);
+        const proof = addressEvidence(before, yield* trustedNow.pipe(Effect.orDie));
         if (Predicate.isTagged(answer, 'COMPLETE')) {
           return {
             _tag: 'FinalPage' as const,
@@ -704,7 +705,7 @@ export const registrySiteScopesPortWith = (acquire?: OwnerCallAcquirer) => {
           ),
         );
         const answer = yield* ask(application, query.query);
-        const proof = addressEvidence(current, yield* DateTime.now);
+        const proof = addressEvidence(current, yield* trustedNow.pipe(Effect.orDie));
         const absent = { _tag: 'Absent' as const, evidence: proof, reason: 'NOT_PUBLIC' as const };
         if (
           (!Predicate.isTagged(answer, 'FOUND') && !Predicate.isTagged(answer, 'UNKNOWN')) ||
@@ -761,7 +762,7 @@ export const registrySiteScopesPortWith = (acquire?: OwnerCallAcquirer) => {
     confirmLanguage: (application, language) =>
       Effect.gen(function* confirmLanguage() {
         const current = yield* profile(application);
-        const proof = addressEvidence(current, yield* DateTime.now);
+        const proof = addressEvidence(current, yield* trustedNow.pipe(Effect.orDie));
         return registryLanguageIsEnabled(current, language)
           ? {
               _tag: 'Usable' as const,
@@ -837,7 +838,7 @@ export const registryAddressChangesWith =
           unverifiable('OWNER_CONFLICT', 'The Registry profile poll answered another application'),
         );
       }
-      const observedAt = yield* DateTime.now;
+      const observedAt = yield* trustedNow.pipe(Effect.orDie);
       const evidence = addressEvidence(answer, observedAt);
       const snapshot = {
         application: read.application,

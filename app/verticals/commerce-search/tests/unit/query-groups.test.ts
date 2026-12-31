@@ -127,6 +127,7 @@ import type { CatalogStockRosterRead } from '../../src/services/stock-roster.ts'
 import { detectCodes } from '../../src/query/codes.ts';
 import { observeGuestRefusal } from '../support/guest-refusal.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const id = (digit: string) =>
   digit.length > 1
@@ -1483,7 +1484,7 @@ describe('commerce discovery groups', () => {
         'guest',
         'coverage',
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('attributes a role to the only coherent Variant and distinguishes current from historical targets', () =>
@@ -1535,7 +1536,7 @@ describe('commerce discovery groups', () => {
       // H5-R05: one changed digit must not match either package code above.
       expect(exactHits(yield* read('PACK-13'))).toEqual([]);
       expect(exactHits(yield* read('4006381333932'))).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps the same Current SKU choice in Full Search and suggestions, but not for a prefix', () =>
@@ -1563,7 +1564,7 @@ describe('commerce discovery groups', () => {
         groups: [{ group: 'PRODUCTS', hits: [{ ...product, matchReasons: [] }] }],
         state: 'suggestions',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('releases a code reason only for a Catalog MATCH grant and an exact target only for a shown choice', () =>
@@ -1619,7 +1620,7 @@ describe('commerce discovery groups', () => {
           matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: optionTarget }],
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('decides title and brand per role and discloses only the independently displayable brand', () =>
@@ -1647,7 +1648,7 @@ describe('commerce discovery groups', () => {
       expect((yield* assembleProducts(observation)).map(({ matchReasons }) => matchReasons)).toEqual(
         Array.from({ length: 2 }, () => [{ field: 'BRAND_NAME', kind: 'text', mechanism: 'direct' }]),
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('probes a legal storefront query whose uppercase form exceeds the query bound', () =>
@@ -1662,7 +1663,7 @@ describe('commerce discovery groups', () => {
       expect(requests.map(({ codes }) => codes)).toEqual([
         { compatibility: 'strict', prefix: true, probes: ['SS'.repeat(110)] },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reads one direct structured page per operation, after admission and before the release checks', () =>
@@ -1738,7 +1739,7 @@ describe('commerce discovery groups', () => {
           pages: 1,
         })),
       );
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('seals a worst-width Core row-handle continuation within the Commerce token bound', () =>
@@ -1818,7 +1819,7 @@ describe('commerce discovery groups', () => {
       // A nonmatching code of the same length is a released, verified zero, never a match of everything.
       const other = yield* run(`SKU-${'8'.repeat(125)}`);
       expect(other).toMatchObject({ products: { hits: [], total: { kind: 'exact', value: 0 } }, state: 'results' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps an unfiltered exact SKU on its Variant across broad listing, Full Search and suggestions', () =>
@@ -1844,7 +1845,7 @@ describe('commerce discovery groups', () => {
         groups: [{ group: 'PRODUCTS', hits }],
         state: 'suggestions',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('answers the stock roster of a Full Search page and a Guest listing', () =>
@@ -1872,7 +1873,7 @@ describe('commerce discovery groups', () => {
       const plainFull = yield* provide(runFullSearch(plain, { ...options, stockRoster }, context));
       expect(plainFull).not.toHaveProperty('products.stock');
       expect(asked).toHaveLength(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('withholds the broad target when the SKU also matches text on an undisclosed sibling Variant', () =>
@@ -1893,7 +1894,7 @@ describe('commerce discovery groups', () => {
           title: 'Table 0',
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   for (const variantPolicy of ['BROAD_PRODUCT', 'STRICT_COMPATIBILITY'] as const) {
@@ -1923,7 +1924,7 @@ describe('commerce discovery groups', () => {
           groups: [{ group: 'PRODUCTS', hits }],
           state: 'suggestions',
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 
@@ -1956,7 +1957,7 @@ describe('commerce discovery groups', () => {
           title: 'Table 0',
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('retains a displayable Product without disclosing a MATCH-only label', () =>
@@ -1982,7 +1983,7 @@ describe('commerce discovery groups', () => {
           title: 'Table 0',
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('does not choose the displayable source when two Category labels occupy the same role', () =>
@@ -2005,7 +2006,7 @@ describe('commerce discovery groups', () => {
       expect(result.state === 'results' && 'appliedSort' in result && result.products.hits[0]).not.toHaveProperty(
         'exactTarget',
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('does not disclose the better-disclosed source for an ambiguous matched Variant role', () =>
@@ -2019,7 +2020,7 @@ describe('commerce discovery groups', () => {
           title: 'Table 0',
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('certifies only the actual descriptive definition without exposing its identity', () =>
@@ -2041,7 +2042,7 @@ describe('commerce discovery groups', () => {
       expect(
         (yield* readListingClassificationRoot(page, claimDefinition(complete, 'ATTRIBUTE', product, attributeB))).kind,
       ).toBe('ready');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   // A red Variant the shopper may not see changes nothing in the answer: not the named Variants,
@@ -2069,7 +2070,7 @@ describe('commerce discovery groups', () => {
           title: 'Table 0',
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect.each(['distinct', 'competing', 'saturated'] as const)(
@@ -2103,7 +2104,7 @@ describe('commerce discovery groups', () => {
           (yield* readListingClassificationRoot(page, claimDefinition(complete, field, redVariant, definitionRef)))
             .kind,
         ).toBe('ready');
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('cannot rewrap a verified capped page with a larger trusted member limit', () =>
@@ -2146,7 +2147,7 @@ describe('commerce discovery groups', () => {
         readListingClassificationRoot(capped.verifiedPage, claimDefinition(complete, field, variant, definitionRef));
       expect((yield* classify(redVariant)).kind).toBe('ready');
       expect(yield* classify(catalogRef('variant', '7'))).toEqual({ kind: 'unavailable' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('withholds the exact-title reason from an actual Catalog projection without title grants', () =>
@@ -2167,7 +2168,7 @@ describe('commerce discovery groups', () => {
           title: 'Table 0',
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('explains an exact title only from the title the Catalog candidate granted for DISPLAY and MATCH', () =>
@@ -2188,7 +2189,7 @@ describe('commerce discovery groups', () => {
           title: 'Table 0',
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('maps independently granted title evidence in the Core exact-title tier', () => {
@@ -2311,7 +2312,7 @@ describe('commerce discovery groups', () => {
       expect(requests[0]).toMatchObject({ counts: [], include: { matchedMembers: 50, total: false }, pageSize: 1 });
       expect(requests[0]).not.toHaveProperty('after');
       expect(accesses).toBe(0);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('honors distinct explicit suppressions and makes one bounded Product suggest read', () =>
@@ -2384,7 +2385,7 @@ describe('commerce discovery groups', () => {
         pageSize: 5,
       });
       expect(requests.at(-1)).not.toHaveProperty('after');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('withholds Full Search for each missing dependency and for a failed owner check', () =>
@@ -2448,7 +2449,7 @@ describe('commerce discovery groups', () => {
       expect(JSON.stringify(suggestions)).not.toContain(foreign.identity.categoryRef.tenantId);
       // An owner's answer is checked after it arrives: the Product page was read while the groups were asked.
       expect(ready.requests).toHaveLength(3);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -2474,7 +2475,7 @@ describe('commerce discovery groups', () => {
         expect(events.indexOf('groupHits')).toBeGreaterThan(events.indexOf('call:coverage'));
         expect(events.filter((event) => event === 'groupHits')).toHaveLength(1);
         expect(events.filter((event) => event === 'page')).toHaveLength(1);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps 5/2/2 autocomplete quotas separate from Full Search settings', () =>
@@ -2747,7 +2748,7 @@ describe('commerce discovery groups', () => {
         ],
         state: 'suggestions',
       });
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('orders Full Search groups as configured, changing nothing else in the answer or its reads', () =>
@@ -2810,7 +2811,7 @@ describe('commerce discovery groups', () => {
       expect(
         configured.suggestions.state === 'suggestions' && configured.suggestions.groups.map(({ group }) => group),
       ).toEqual(reordered);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -2856,7 +2857,7 @@ describe('commerce discovery groups', () => {
         expect(single.answers[2]).toMatchObject({
           products: { hits: [{ title: 'Table 0' }, { title: 'Table 1' }], total: { kind: 'exact', value: 2 } },
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('suppresses an explicitly disabled autocomplete operation and zero Product quota without Core', () =>
@@ -2875,7 +2876,7 @@ describe('commerce discovery groups', () => {
         yield* Effect.flip(oversized.provide(runSuggestions(query, oversized.options, oversized.context))),
       );
       expect(oversized.requests).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses an already-active revision above a suggestion limit bound for every group', () =>
@@ -2907,7 +2908,7 @@ describe('commerce discovery groups', () => {
           }),
         { discard: true },
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('certifies the bound terminal MATCH-only listing only with its original scope and independent grants', () =>
@@ -3054,7 +3055,7 @@ describe('commerce discovery groups', () => {
       expect(steps).toEqual(afterBroad);
       expect(disclosure).toEqual(disclosureAfterBound);
       expect(requests).toHaveLength(3);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('does not bind a lexical-only listing under an enabled semantic EXPAND policy', () =>
@@ -3072,7 +3073,7 @@ describe('commerce discovery groups', () => {
         .pipe(withListingPlanner);
       expectUnavailable(yield* Effect.flip(read));
       expect(expanded.requests).toHaveLength(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects nonterminal, inbound continuation, and limited Product reads for complete traversal', () =>
@@ -3148,7 +3149,7 @@ describe('commerce discovery groups', () => {
       expect(limitedProvider.steps).toEqual(limitedSteps);
       expect(limitedProvider.requests).toHaveLength(1);
       expect(requests).toHaveLength(4);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects stale listings and admits an empty Full Search without opening Core', () =>
@@ -3171,7 +3172,7 @@ describe('commerce discovery groups', () => {
         kind: 'call',
         name: 'guest',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -3242,7 +3243,7 @@ describe('storefront fast path', () => {
         }
         expect(selected.requests).toHaveLength(0);
       }
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('answers exactly what the full release check answers, on the same fixtures', () =>
@@ -3273,7 +3274,7 @@ describe('storefront fast path', () => {
           { discard: true },
         ),
       { discard: true },
-    ).pipe(withKeyring),
+    ).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   /** The Guest's answer over a real Content unit of `pages`, its events and how many Core reads it made. */
@@ -3310,7 +3311,7 @@ describe('storefront fast path', () => {
           expect(JSON.stringify(allowed.exit)).toContain('shown-table');
         }
       }
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('a page naming a Product withdrawn live leaves no gap: the group is read again without it', () =>
@@ -3335,7 +3336,7 @@ describe('storefront fast path', () => {
           }
         }
       }
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('a third withdrawn page after two refills answers the catch-up outcome, never a complete group', () =>
@@ -3373,7 +3374,7 @@ describe('storefront fast path', () => {
         expect(shortHits).toStrictEqual(completeHits?.slice(0, 23));
         expect(JSON.stringify(answered)).not.toContain('withdrawn-');
       }
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('a query with nothing withdrawn reads Core once and asks the owners what it asked before', () =>
@@ -3391,7 +3392,7 @@ describe('storefront fast path', () => {
           expect(owners).toEqual(fast ? ['call:guest', 'page', 'fence'] : ['page', 'call:coverage']);
         }
       }
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('names an implicitly disabled Full Search group and disabled Products on the Guest timing record', () =>
@@ -3421,7 +3422,7 @@ describe('storefront fast path', () => {
         expect(observed.refusal).toBe(tag);
         expect(observed.failure).toEqual(unavailableCoreQuery());
       }
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('a revoked first Product takes no slot on any one-hit surface', () =>
@@ -3446,7 +3447,7 @@ describe('storefront fast path', () => {
         { groups: [{ group: 'PRODUCTS', hits }] },
       ]);
       expect(yield* read([0, 1])).toEqual(visible);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
   it.effect('stops after two rejected refills without claiming completeness or an outage', () =>
     Effect.gen(function* boundedRefill() {
@@ -3458,7 +3459,7 @@ describe('storefront fast path', () => {
       expect(requests.map(({ pageSize }) => pageSize)).toEqual([1, 1, 1]);
       expect(result).toHaveProperty('products', { hits: [] });
       expect(result).toHaveProperty('facets', { state: 'unavailable' });
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
   it.effect('fences the kept hits again with their refill, so a Product withdrawn in between is not served', () =>
     Effect.gen(function* withdrawBeforeRefill() {
@@ -3470,7 +3471,7 @@ describe('storefront fast path', () => {
       const result = yield* yield* answer(selected, full, yield* makeMemo);
       expect(result).toMatchObject({ products: { hits: [{ title: 'Table 2' }] }, state: 'results' });
       expect(selected.requests.map(({ pageSize }) => pageSize)).toEqual([2, 1]);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
   it.effect('restarts, never answering an invalid query, when Core moves between a first page and its refill', () =>
     Effect.gen(function* moveBeforeRefill() {
@@ -3483,7 +3484,7 @@ describe('storefront fast path', () => {
       const result = yield* yield* answer(selected, listed, yield* makeMemo);
       expect(result).toMatchObject({ products: { hits: [{ title: 'Table 2' }] }, state: 'results' });
       expect(selected.requests.map(({ after }) => after === undefined)).toEqual([true, false, true]);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('refills all three suggestion groups in released order on both serving paths', () =>
@@ -3515,7 +3516,7 @@ describe('storefront fast path', () => {
           });
         }),
       { discard: true },
-    ).pipe(withKeyring),
+    ).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('answers an undisclosed SKU or package GTIN exactly like an unknown code', () =>
@@ -3541,7 +3542,7 @@ describe('storefront fast path', () => {
       expect(payload).not.toContain(id('4'));
       expect(payload).not.toContain(sku);
       expect(payload).not.toContain(packageGtin);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('serves all three maximum suggestion quotas together in configured order', () =>
@@ -3564,7 +3565,7 @@ describe('storefront fast path', () => {
         state: 'suggestions',
       });
       expect(result.state === 'suggestions' && result.groups.map(({ hits }) => hits.length)).toEqual([24, 24, 24]);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('drops the Products of an unapplied Catalog change and answers the rest while catching up', () =>
@@ -3626,7 +3627,7 @@ describe('storefront fast path', () => {
           expect(selected.fenceStatements.slice(initialFences)).toEqual(path === 'fast' ? [both, both, both] : []);
         }),
       { discard: true },
-    ).pipe(withKeyring),
+    ).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect.each([
@@ -3669,7 +3670,7 @@ describe('storefront fast path', () => {
         continuation: { state: 'restart_required' },
         hasNext: false,
       });
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('re-reads Content on a continuation and never releases Content withdrawn after the first page', () =>
@@ -3725,7 +3726,7 @@ describe('storefront fast path', () => {
       });
       expect(second).not.toHaveProperty('products.next');
       expect(catalogState.contentReads).toBe(2);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   /*
@@ -3796,7 +3797,7 @@ describe('storefront fast path', () => {
           });
         }),
       { discard: true },
-    ).pipe(withKeyring),
+    ).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('times the deferred Guest call when missing generations and stale coverage prevent reuse', () =>
@@ -3815,7 +3816,7 @@ describe('storefront fast path', () => {
       expect(entries).toMatchObject([
         { admissionCalls: 2, admissionMillis: 16, generationsMillis: 5, guestContextMillis: 11, operation: 'listing' },
       ]);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('times Guest admission and lane only on the cold request, but page and release on both', () =>
@@ -3852,7 +3853,7 @@ describe('storefront fast path', () => {
       expect(JSON.stringify([cold, warm])).not.toMatch(
         /(?:admission|page|release)Calls|(?:admission|generations|guestContext|lane|links|memoWait|page|publication|recheck|release|total)Millis/u,
       );
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect(
@@ -3864,7 +3865,7 @@ describe('storefront fast path', () => {
         expect('products' in answered ? titlesOf(answered.products.hits) : []).toEqual(['Table 0']);
         // Only a successful live owner decision needs a second fence before release, not a coverage call.
         expect(moved.events).toEqual(['generations', 'call:guest', 'lane', 'page', 'fence', 'call:decideNow', 'fence']);
-      }).pipe(withKeyring),
+      }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('hides a Product withdrawn by Catalog while live Assortment admits the entire page', () =>
@@ -3893,7 +3894,7 @@ describe('storefront fast path', () => {
         state: 'results',
       });
       expect(result).not.toHaveProperty('products.total');
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('drops the exact Variant suggestion when Catalog withdraws its Product during live admission', () =>
@@ -3923,7 +3924,7 @@ describe('storefront fast path', () => {
       const result = yield* yield* read();
       expect(selected.events.slice(start)).toContain('call:decideNow');
       expect(result).toEqual({ groups: [{ group: 'PRODUCTS', hits: [] }], state: 'suggestions' });
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect.each(['fast', 'coverage', 'live'] as const)(
@@ -3948,7 +3949,7 @@ describe('storefront fast path', () => {
             expect(catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
           }
         }
-      }).pipe(withKeyring),
+      }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   for (const kind of ['full', 'suggestions', 'optional'] as const) {
@@ -3961,7 +3962,7 @@ describe('storefront fast path', () => {
         yield* yield* answer(selected, () => run(selected));
         expect(selected.events.filter((event) => event === 'call:coverage')).toHaveLength(2);
         expect(selected.catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
-      }).pipe(withKeyring),
+      }).pipe(withKeyring, withStandInDatabaseClock),
     );
     it.effect(`skips ${kind} owners when the fence withdraws a warm lane`, () =>
       Effect.gen(function* withdrawnWarmLane() {
@@ -3975,7 +3976,7 @@ describe('storefront fast path', () => {
         expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
         expect(selected.localLaneReads.length).toBeGreaterThan(1);
         expect(selected.catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
-      }).pipe(withKeyring),
+      }).pipe(withKeyring, withStandInDatabaseClock),
     );
     it.effect.each(['fast', 'coverage'] as const)(
       `preserves a one-shot ${kind} owner check failure across a concurrent withdrawal (%s)`,
@@ -4003,7 +4004,7 @@ describe('storefront fast path', () => {
               expect(selected.catalogState.categoryReads).toBe(1);
             }
           }
-        }).pipe(withKeyring),
+        }).pipe(withKeyring, withStandInDatabaseClock),
     );
     it.effect(`answers ${kind} unavailable and releases neither group when the keyed owner check fails`, () =>
       Effect.gen(function* failedCategory() {
@@ -4013,7 +4014,7 @@ describe('storefront fast path', () => {
         expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
         expect(selected.catalogState.categoryReads).toBe(1);
         expect(selected.catalogState.contentReads).toBe(1);
-      }).pipe(withKeyring),
+      }).pipe(withKeyring, withStandInDatabaseClock),
     );
     it.effect.each(['fast', 'coverage'] as const)(
       `does not dispatch ${kind} groups when Catalog coverage refuses release (%s)`,
@@ -4025,7 +4026,7 @@ describe('storefront fast path', () => {
           const result = yield* answer(selected, () => run(selected), memo);
           expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
           expect(catalogState).toMatchObject({ categoryReads: 0, contentReads: 0 });
-        }).pipe(withKeyring),
+        }).pipe(withKeyring, withStandInDatabaseClock),
     );
     it.effect(`does not dispatch ${kind} groups on a stale fast admission`, () =>
       Effect.gen(function* staleAdmission() {
@@ -4038,7 +4039,7 @@ describe('storefront fast path', () => {
         selected.guestAnswer.denied = true;
         expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(yield* read())))).toBe(true);
         expect(catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
-      }).pipe(withKeyring),
+      }).pipe(withKeyring, withStandInDatabaseClock),
     );
     it.effect.each(['fast', 'coverage'] as const)(
       `propagates ${kind} owner check interruption even when a Category is withdrawn (%s)`,
@@ -4061,7 +4062,7 @@ describe('storefront fast path', () => {
               expect(catalogState).toMatchObject({ categoryReads: 2, contentReads: 2 });
             }
           }
-        }).pipe(withKeyring),
+        }).pipe(withKeyring, withStandInDatabaseClock),
     );
   }
 
@@ -4084,7 +4085,7 @@ describe('storefront fast path', () => {
         });
         expect(catalogState.categoryReads).toBe(1);
         expect(selected.requests.map(({ pageSize }) => pageSize)).toEqual([1]);
-      }).pipe(withKeyring),
+      }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect.each(['fast', 'coverage', 'live'] as const)(
@@ -4125,7 +4126,7 @@ describe('storefront fast path', () => {
             });
           }
         }
-      }).pipe(withKeyring),
+      }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('returns to coverage only when Catalog catch-up expires during group reads', () =>
@@ -4148,7 +4149,7 @@ describe('storefront fast path', () => {
           expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
         }
       }
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('stops a Storefront suspended while Assortment is deciding the page live', () =>
@@ -4158,7 +4159,7 @@ describe('storefront fast path', () => {
       const result = yield* answer(selected, operations.listing, yield* makeMemo);
       expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(result)))).toBe(true);
       expect(selected.events.slice(-4)).toEqual(['call:decideNow', 'fence', 'generations', 'call:guest']);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   it.effect('takes the full path when Assortment decided at another generation than the fence observed', () =>
@@ -4178,7 +4179,7 @@ describe('storefront fast path', () => {
         'call:coverage',
         'lane',
       ]);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
   const renewedBasis = `v1:${'b'.repeat(64)}`;
   for (const [reason, change] of [
@@ -4226,7 +4227,7 @@ describe('storefront fast path', () => {
           'page',
           'fence',
         ]);
-      }).pipe(withKeyring),
+      }).pipe(withKeyring, withStandInDatabaseClock),
     );
   }
   it.effect('renews a warm optional-only lane when Core replaces its generation', () =>
@@ -4241,7 +4242,7 @@ describe('storefront fast path', () => {
       expect(yield* yield* read()).toMatchObject({ state: 'suggestions' });
       expect(selected.catalogState).toMatchObject({ categoryReads: 2, contentReads: 2 });
       expect(selected.requests.map(({ pageSize }) => pageSize)).toEqual([1, 1, 1]);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
   it.effect(
     "reads both group pages under the request's one configuration, and nothing Core receives reaches a later request",
@@ -4277,7 +4278,7 @@ describe('storefront fast path', () => {
             expect(categories?.order.priorities, path).toEqual(content?.order.priorities);
           }).pipe(withKeyring),
         { discard: true },
-      ),
+      ).pipe(withStandInDatabaseClock),
   );
   it.effect('withholds warm Category-only suggestions when Catalog withdraws the hit during link confirmation', () =>
     Effect.gen(function* withdrawDuringConfirmation() {
@@ -4332,7 +4333,7 @@ describe('storefront fast path', () => {
       expect(selected.events.slice(start)).toEqual(['page', 'fence', 'confirmed', 'fence']);
       expect(confirmations).toEqual([false, false, true]);
       expect(selected.requests.map(({ pageSize }) => pageSize)).toEqual([1, 1, 1]);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
   it.effect('withholds warm Content-only suggestions when the publication changes during link confirmation', () =>
     Effect.gen(function* republishDuringConfirmation() {
@@ -4407,7 +4408,7 @@ describe('storefront fast path', () => {
       expect(events.slice(next)).toEqual(['page', 'fence', 'confirmed', 'fence']);
       expect(catalogState.contentReads - reads).toBe(4);
       expect(selected.requests.map(({ pageSize }) => pageSize)).toEqual([1, 1, 1]);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
   it.effect('keeps one warm fence only when the installed Registry consumer makes no contact', () =>
     Effect.gen(function* warmLinkedListing() {
@@ -4447,7 +4448,7 @@ describe('storefront fast path', () => {
       expect(yield* yield* read(tenantId)).toMatchObject(expected);
       expect(wire.seen).toHaveLength(1);
       expect(selected.events.slice(attempted)).toEqual(['page', 'fence', 'fence']);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
   it.effect('withholds the warm signed listing when Core moves during link confirmation before lane reseal', () =>
     Effect.gen(function* moveDuringConfirmation() {
@@ -4482,7 +4483,7 @@ describe('storefront fast path', () => {
       const pin = { basis: selected.pageBases.at(-1), unit: selected.unit };
       expect(selected.generationPins.slice(-2)).toEqual([pin, pin]);
       expect(selected.serving.sealRevision).toBe(1n);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
   it.effect('withholds warm hits when Core moves after the page read but the original lane is still sealed', () =>
     Effect.gen(function* moveBeforeFence() {
@@ -4497,7 +4498,7 @@ describe('storefront fast path', () => {
       expect(selected.events.slice(start, start + 3)).toEqual(['page', 'core-moved', 'fence']);
       expect(selected.generationPins[1]).toEqual({ basis: selected.pageBases[1], unit: selected.unit });
       expect(selected.serving.sealRevision).toBe(1n);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   for (const [status, scenario] of Object.entries({ CATCHING_UP: scenarios.catchingUp, CURRENT: scenarios.current })) {
@@ -4513,7 +4514,7 @@ describe('storefront fast path', () => {
         expect(result).toMatchObject({ state: 'results' });
         expect(selected.coverageStatuses).toEqual([status]);
         expect(selected.events.filter((event) => event.startsWith('call:'))).toEqual(['call:coverage']);
-      }).pipe(withKeyring),
+      }).pipe(withKeyring, withStandInDatabaseClock),
     );
   }
 
@@ -4537,7 +4538,7 @@ describe('storefront fast path', () => {
       const other = yield* read(id('9'));
       expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(other)));
       expect(selected.events.filter((event) => event === 'call:guest')).toHaveLength(2);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
 
   for (const [moved, operation] of [
@@ -4580,7 +4581,7 @@ describe('storefront fast path', () => {
         expect(yield* yield* read()).toMatchObject(products);
         expect(guestCalls()).toBe(moved === 'Registry generation' ? 2 : 1);
         expect(selected.localLaneReads).toHaveLength(laneReads);
-      }).pipe(withKeyring),
+      }).pipe(withKeyring, withStandInDatabaseClock),
     );
   }
   for (const owners of ['unchanged owners', 'moved Registry generation'] as const) {
@@ -4619,7 +4620,7 @@ describe('storefront fast path', () => {
         expect(yield* yield* read()).toMatchObject(resealed);
         expect(guestCalls()).toBe(owners === 'moved Registry generation' ? 2 : 1);
         expect(selected.localLaneReads).toHaveLength(laneReads);
-      }).pipe(withKeyring),
+      }).pipe(withKeyring, withStandInDatabaseClock),
     );
   }
   it.effect('serves the next read when a read is interrupted right after it takes the Guest admission to make', () =>
@@ -4651,7 +4652,7 @@ describe('storefront fast path', () => {
         products: { hits: [{ title: 'Table 0' }, { title: 'Table 1' }] },
       });
       expect(selected.events).toEqual(['generations', 'call:guest', 'lane', 'page', 'fence']);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
   it.effect('reuses Guest admission but reloads the resealed lane when only Core moves', () =>
     Effect.gen(function* replaceCoreOnly() {
@@ -4664,7 +4665,7 @@ describe('storefront fast path', () => {
       const start = selected.events.length;
       expect(yield* yield* read()).toMatchObject({ products: { hits: [{ title: 'Table 2' }, { title: 'Table 3' }] } });
       expect(selected.events.slice(start)).toEqual(['page', 'generations', 'lane', 'page', 'fence']);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
   it.effect('stops after two restarts when Core stays ahead of the serving lane', () =>
     Effect.gen(function* repeatedCoreMismatch() {
@@ -4685,7 +4686,7 @@ describe('storefront fast path', () => {
         'page',
         'generations',
       ]);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
   it.effect('does not reuse Guest authority before its local start even when the owner clock is earlier', () =>
     Effect.gen(function* clockRollback() {
@@ -4703,7 +4704,7 @@ describe('storefront fast path', () => {
       yield* TestClock.adjust(1000);
       expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(yield* read())))).toBe(true);
       expect(selected.events.slice(start)).toEqual(['generations', 'call:guest', 'generations', 'call:guest']);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
   for (const reason of [
     'Registry suspension',
@@ -4742,7 +4743,7 @@ describe('storefront fast path', () => {
           );
           expect(selected.events.slice(-2)).toEqual(['generations', 'call:guest']);
         }
-      }).pipe(withKeyring),
+      }).pipe(withKeyring, withStandInDatabaseClock),
     );
   }
   // The owner writes that end a warm Guest admission: Storefront Registry's for a revoked client binding or a retired
@@ -4769,7 +4770,7 @@ describe('storefront fast path', () => {
           const refused = yield* read();
           expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(refused)))).toBe(true);
           expect(selected.events.slice(start)).toContain('call:guest');
-        }).pipe(withKeyring),
+        }).pipe(withKeyring, withStandInDatabaseClock),
     );
     // Answers no fence statement decides: a blank question, suggestions switched off or limited to nothing.
     const blank = { ...query, query: ' ' };
@@ -4811,7 +4812,7 @@ describe('storefront fast path', () => {
           selected.ownerGenerations[owner] = '2';
           const refused = yield* read();
           expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(refused)))).toBe(true);
-        }).pipe(withKeyring),
+        }).pipe(withKeyring, withStandInDatabaseClock),
       );
     }
   }
@@ -4835,7 +4836,7 @@ describe('storefront fast path', () => {
         const reloaded = selected.configuration.sectionLoads;
         expect(yield* yield* read()).toEqual(first);
         expect(selected.configuration.sectionLoads).toBe(reloaded);
-      }).pipe(withKeyring),
+      }).pipe(withKeyring, withStandInDatabaseClock),
   );
   it.effect('renews Guest admission when Core replaces the generation before the warm page reaches its fence', () =>
     Effect.gen(function* renewAfterCoreReplacement() {
@@ -4870,7 +4871,7 @@ describe('storefront fast path', () => {
       });
       expect(renewed).toEqual(fresh);
       expect(warm).toEqual(fresh);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
   for (const missingAt of ['lookup', 'fence'] as const) {
     it.effect(`refuses a renewed Guest lane missing at ${missingAt}`, () =>
@@ -4891,7 +4892,7 @@ describe('storefront fast path', () => {
         } else {
           expect(selected.fencedLanes[1]).toEqual({ laneId, marketId: 'outlet' });
         }
-      }).pipe(withKeyring),
+      }).pipe(withKeyring, withStandInDatabaseClock),
     );
   }
   it.effect('never revives a refused Guest admission when its next renewal cannot be answered', () =>
@@ -4908,7 +4909,7 @@ describe('storefront fast path', () => {
       const outage = yield* answer(selected, operations.listing, memo);
       expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(outage)));
       expect(selected.events.filter((event) => event === 'page')).toHaveLength(1);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
   it.effect('retires only the admission a refused renewal observed, not one another read stored meanwhile', () =>
     Effect.gen(function* refuseObservedRenewal() {
@@ -4927,7 +4928,7 @@ describe('storefront fast path', () => {
       const refusal = yield* answer(selected, operations.listing, memo);
       expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(refusal)))).toBe(true);
       expect([...(yield* Ref.get(memo)).admissions]).toEqual([...fresh]);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
   it.effect('keeps the standing admission when Customer Context cannot answer its renewal ahead of the end', () =>
     Effect.gen(function* checkRenewalOutage() {
@@ -4940,7 +4941,7 @@ describe('storefront fast path', () => {
       selected.guestAnswer.unavailable = true;
       expect(Exit.isSuccess(yield* answer(selected, operations.listing, memo))).toBe(true);
       expect(selected.events.filter((event) => event === 'call:guest')).toHaveLength(2);
-    }).pipe(withKeyring),
+    }).pipe(withKeyring, withStandInDatabaseClock),
   );
   it.effect(
     'stops a suspended Storefront at the next request: a moved Registry generation admits the Guest again',
@@ -4957,6 +4958,6 @@ describe('storefront fast path', () => {
         const suspended = yield* answer(selected, operations.listing, memo);
         expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(suspended)))).toBe(true);
         expect(selected.events.filter((event) => event === 'call:guest')).toHaveLength(2);
-      }).pipe(withKeyring),
+      }).pipe(withKeyring, withStandInDatabaseClock),
   );
 });

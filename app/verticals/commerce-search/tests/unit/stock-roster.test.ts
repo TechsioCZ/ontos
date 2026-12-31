@@ -15,6 +15,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { discoveryMemberKey } from '../../src/projection/document/evidence.ts';
 import { listingStockRoster } from '../../src/query/listing.ts';
 import { catalogStockRoster } from '../../src/services/stock-roster.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'ab111111-1111-4111-8111-111111111111';
 const assessedAt = DateTime.makeUnsafe(1_800_000_000_000);
@@ -52,7 +53,7 @@ describe('Catalog stock roster', () => {
       const { answer, asked } = read(ok(verified));
       expect(yield* answer).toEqual({ kind: 'named', products: verified.selections.products });
       expect(asked).toEqual([{ amount: '1', expectedBasis, productRefs }]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reports too_many as a fact about the question', () =>
@@ -87,7 +88,7 @@ describe('Catalog stock roster', () => {
       yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.add(assessedAt, { seconds: 10 })));
       const { answer } = read(ok(verified));
       expect(yield* answer).toEqual({ kind: 'unavailable' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses to ask for no Products', () =>

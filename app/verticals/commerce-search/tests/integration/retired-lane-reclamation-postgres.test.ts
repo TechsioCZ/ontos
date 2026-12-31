@@ -63,6 +63,7 @@ import {
 } from '../../src/projection/run/registration.ts';
 import { claimRunnerLease, makeRunState } from '../../src/projection/run/run-state.ts';
 import type { RunnerStore } from '../../src/projection/runner/run.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const withReactivity = Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make);
 
@@ -697,7 +698,7 @@ it.live(
       expect(yield* fixture.reclaim(otherSeller, 'none')).toEqual(Option.none());
       expect(yield* unitRows(foreign.laneId)).toEqual(reclaimedRows);
       expect(yield* unitRows(y.laneId)).toEqual(before.y);
-    }).pipe(withReactivity),
+    }).pipe(withReactivity, withStandInDatabaseClock),
   240_000,
 );
 
@@ -729,7 +730,7 @@ it.live(
       expect(yield* unitRows(x.laneId)).toEqual(reclaimedRows);
       expect(yield* fixture.orphanRows).toBe(0);
       expect(yield* unitRows(y.laneId)).toEqual(yBefore);
-    }).pipe(withReactivity),
+    }).pipe(withReactivity, withStandInDatabaseClock),
   240_000,
 );
 
@@ -782,7 +783,7 @@ it.live(
       expect(yield* fixture.reclaim(seller, 'none')).toEqual(Option.none());
       expect(yield* unitRows(x.laneId)).toEqual(reclaimedRows);
       expect(yield* fixture.attemptsOf(x.laneId)).toEqual({ failedAttempts: 0, failure: null, retrying: false });
-    }).pipe(withReactivity),
+    }).pipe(withReactivity, withStandInDatabaseClock),
   240_000,
 );
 
@@ -860,7 +861,7 @@ it.live(
       expect(yield* fixture.claimRun(x)).toEqual([]);
       expect(yield* unitRows(x.laneId)).toEqual(reclaimedRows);
       expect(yield* fixture.orphanRows).toBe(0);
-    }).pipe(withReactivity),
+    }).pipe(withReactivity, withStandInDatabaseClock),
   240_000,
 );
 
@@ -888,7 +889,7 @@ it.live(
       expect((yield* store.readGenerationForWorker(unit, worker)).activeGenerationKey).toBe(reclamation?.generationKey);
       expect(yield* unitRows(x.laneId)).toEqual(reclaimedRows);
       expect(yield* fixture.orphanRows).toBe(0);
-    }).pipe(withReactivity),
+    }).pipe(withReactivity, withStandInDatabaseClock),
   240_000,
 );
 
@@ -932,6 +933,6 @@ it.live(
         expect(yield* unitRows(laneId)).toEqual(reclaimedRows);
       }
       expect(yield* fixture.orphanRows).toBe(0);
-    }).pipe(withReactivity),
+    }).pipe(withReactivity, withStandInDatabaseClock),
   240_000,
 );

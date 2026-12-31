@@ -15,6 +15,7 @@ import { CallForbiddenSchema, callAnswer } from '@app/core-runtime/sdk';
 import type { CallFailure, DeclaredCall } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { readNow } from '../query/read-clock.ts';
 
 export type GuestAdmissionContext = Pick<
   ReadRunContext<unknown, { guest: DeclaredCall<typeof guestStorefrontDiscoveryContextOperation> }, NoAccessQuestions>,
@@ -217,12 +218,11 @@ export const admitStorefrontGuest = Effect.fn('CommerceSearch.admitStorefrontGue
     return yield* productSearchUnavailable(scope, 'GuestUnavailable');
   }
   const admitted = guest.context;
-  const now = yield* DateTime.now;
+  const now = yield* readNow;
   if (!matchesGuestScope(admitted, scope, languageTag, requestedMarketId)) {
     return yield* productSearchUnavailable(scope, 'GuestScopeMismatch');
   }
-  // Owner instants are not ordered against this host's clock (W7-4): the answer arrived after the call was
-  // issued. Only the exclusive applicability boundary the owner names ends the admission.
+  // The answer arrived after the call was issued, so its own instant needs no check. Only the exclusive applicability boundary the owner names ends the admission.
   if (
     admitted.nextApplicabilityBoundary !== undefined &&
     DateTime.Order(now, admitted.nextApplicabilityBoundary) >= 0

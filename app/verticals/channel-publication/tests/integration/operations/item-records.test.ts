@@ -26,6 +26,7 @@ import { Count } from '../../support/schema-world.fixture.ts';
 import type { SeededTarget } from '../../support/schema-world.fixture.ts';
 import { homepage } from '../../support/sitemap-world.fixture.ts';
 import { expectTagged } from '../../support/tagged.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * The per-item record of an attempt (#1742, #1739) over real Tenant transactions on PostgreSQL: every item of a build
@@ -193,310 +194,313 @@ const readWhileStaging = <Value, Failure, Requirements, Staged, StageFailure, St
 
 const services = Layer.mergeAll(NodeCrypto.layer, operatorOwners);
 
-it.layer(services, { excludeTestServices: true })('Channel Publication per-item record', (suite) => {
-  suite.effect('pages every item a build withheld, past the entries its report keeps (#1734, #1742)', () =>
-    Effect.scoped(
-      Effect.gen(function* verifyEveryItem() {
-        const world = yield* makeLifecycleWorld;
-        const target = yield* world.seedTarget('SITEMAP');
-        const outcome = allWithheld(450);
-        expectTagged(yield* stage(world, target, outcome), 'NotStaged');
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })(
+  'Channel Publication per-item record',
+  (suite) => {
+    suite.effect('pages every item a build withheld, past the entries its report keeps (#1734, #1742)', () =>
+      Effect.scoped(
+        Effect.gen(function* verifyEveryItem() {
+          const world = yield* makeLifecycleWorld;
+          const target = yield* world.seedTarget('SITEMAP');
+          const outcome = allWithheld(450);
+          expectTagged(yield* stage(world, target, outcome), 'NotStaged');
 
-        const first = yield* problemsOf(world, target);
-        expect(first).toMatchObject({
-          affectedItems: { count: 450, exact: true },
-          coverage: { attemptState: 'FAILED', state: 'RECORDED' },
-          entriesOmitted: { heldBack: 0, notes: 0, settings: 0 },
-          groups: [{ fact: 'PRICE', items: { count: 450, exact: true }, reason: 'OWNER_ABSENT' }],
-          nextItemKeyOffset: 20,
-        });
-        const pages = yield* Effect.forEach(Arr.range(0, 22), (page) => problemsOf(world, target, page * 20), {
-          concurrency: 1,
-        });
-        expect(pages.flatMap(({ groups }) => groups.flatMap(({ itemKeys }) => itemKeys.map(String)))).toEqual(
-          outcome.items?.findings.map(({ key }) => key),
-        );
-        expect(pages.at(-1)).not.toHaveProperty('nextItemKeyOffset');
-      }),
-    ),
-  );
-
-  suite.effect('tells new, changed, ended and unverified items apart, and a lost pass ends nothing (#1739)', () =>
-    Effect.scoped(
-      Effect.gen(function* verifyChanges() {
-        const world = yield* makeLifecycleWorld;
-        const target = yield* world.seedTarget('SITEMAP');
-        yield* pass(world, target, { cs: '1', de: '2', en: '3', pl: '4' });
-        expect(changesOf(yield* problemsOf(world, target))).toEqual({ NEW: keys('cs', 'de', 'en', 'pl') });
-
-        // `en` is gone and nothing speaks of it; `pl` is left out because no owner confirmed it.
-        yield* pass(world, target, { cs: '1', de: '2b', sk: '5' }, unconfirmedOf('pl'));
-        const second = yield* problemsOf(world, target);
-        expect(changesOf(second)).toEqual({
-          CHANGED: keys('de'),
-          ENDED: keys('en'),
-          NEW: keys('sk'),
-          UNCHANGED: keys('cs'),
-          UNVERIFIED: keys('pl'),
-        });
-        expect(yield* explanationOf(world, target, 'en')).toMatchObject({ change: 'ENDED' });
-
-        // A pass that did not judge the whole set compares nothing: what was listed is unverified, nothing ended.
-        yield* stage(world, target, {
-          _tag: 'NotBuilt',
-          code: 'OWNER_UNAVAILABLE',
-          detail: 'An owner did not answer',
-          evidence: [],
-          items: { findings: [], listed: [] },
-          reason: 'ELIGIBLE_SET_NOT_ESTABLISHED',
-        });
-        const lost = yield* problemsOf(world, target);
-        expect(lost.itemChanges?.comparedAttemptId).toBe(second.itemChanges?.comparedAttemptId);
-        expect(changesOf(lost)).toEqual({ UNVERIFIED: keys('cs', 'de', 'pl', 'sk') });
-        expect(yield* explanationOf(world, target, 'cs')).toMatchObject({ change: 'UNVERIFIED' });
-        expect(yield* explanationOf(world, target, 'en')).not.toHaveProperty('change');
-
-        // The baseline is still the last whole pass, and `pl` stays in it while nothing confirms it gone.
-        const whole = { cs: '1', de: '2b', sk: '5' };
-        yield* pass(world, target, whole, unconfirmedOf('pl'));
-        expect(changesOf(yield* problemsOf(world, target))).toEqual({
-          UNCHANGED: keys('cs', 'de', 'sk'),
-          UNVERIFIED: keys('pl'),
-        });
-        // Listed again with what it had before, it is unchanged and not new.
-        yield* pass(world, target, { ...whole, pl: '4' });
-        expect(changesOf(yield* problemsOf(world, target))).toEqual({ UNCHANGED: keys('cs', 'de', 'pl', 'sk') });
-
-        // Unverified once more, and then confirmed gone: it is ended.
-        yield* pass(world, target, whole, unconfirmedOf('pl'));
-        yield* pass(world, target, whole);
-        expect(changesOf(yield* problemsOf(world, target))).toEqual({
-          ENDED: keys('pl'),
-          UNCHANGED: keys('cs', 'de', 'sk'),
-        });
-      }),
-    ),
-  );
-
-  suite.effect('issues no file that would drop a published item nobody can confirm gone (#1724)', () =>
-    Effect.scoped(
-      Effect.gen(function* verifyHeldFile() {
-        const world = yield* makeLifecycleWorld;
-        const target = yield* world.seedTarget('SITEMAP');
-        yield* publishedPass(world, target, { cs: '1', de: '1', pl: '1' });
-
-        const held = yield* offeredPass(world, target, ['cs', 'de'], unconfirmedOf('pl'));
-        expectTagged(held, 'NotStaged', {
-          code: 'PUBLISHED_ITEM_NOT_VERIFIED',
-          publishedRevision: 'KEPT',
-          reason: 'MANDATORY_FACT_UNVERIFIABLE',
-          withdrawsPublished: false,
-        });
-        expect(held).toMatchObject({ detail: expect.stringContaining(keyOf('pl')) });
-        // The operator reads why, and nothing of the published file is reported ended.
-        const seen = yield* problemsOf(world, target);
-        expect(seen).toMatchObject({
-          coverage: { attemptState: 'FAILED' },
-          groups: [{ itemKeys: keys('pl'), reason: 'INVENTORY_DOES_NOT_COVER' }],
-        });
-        expect(changesOf(seen)).toEqual({ UNVERIFIED: keys('cs', 'de', 'pl') });
-
-        // A build stopped for a missing retention rule keeps the file, and still withdraws what it confirms gone.
-        const retentionGated = (findings: ItemRecords['findings']) =>
-          stage(world, target, {
-            _tag: 'NotBuilt',
-            code: 'retention_rule_not_approved',
-            detail: 'No approved Retention Rule covers these records',
-            evidence: [],
-            items: { findings, listed: ['cs', 'de'].map((name) => ({ digest: '1', key: keyOf(name) })) },
-            reason: 'MANDATORY_FACT_UNVERIFIABLE',
+          const first = yield* problemsOf(world, target);
+          expect(first).toMatchObject({
+            affectedItems: { count: 450, exact: true },
+            coverage: { attemptState: 'FAILED', state: 'RECORDED' },
+            entriesOmitted: { heldBack: 0, notes: 0, settings: 0 },
+            groups: [{ fact: 'PRICE', items: { count: 450, exact: true }, reason: 'OWNER_ABSENT' }],
+            nextItemKeyOffset: 20,
           });
-        expectTagged(yield* retentionGated(unconfirmedOf('pl')), 'NotStaged', { withdrawsPublished: false });
-        expectTagged(yield* retentionGated([]), 'NotStaged', { withdrawsPublished: true });
+          const pages = yield* Effect.forEach(Arr.range(0, 22), (page) => problemsOf(world, target, page * 20), {
+            concurrency: 1,
+          });
+          expect(pages.flatMap(({ groups }) => groups.flatMap(({ itemKeys }) => itemKeys.map(String)))).toEqual(
+            outcome.items?.findings.map(({ key }) => key),
+          );
+          expect(pages.at(-1)).not.toHaveProperty('nextItemKeyOffset');
+        }),
+      ),
+    );
 
-        // An item an owner withdrew leaves with it: the published file cannot be kept either.
-        const withdrawn = yield* offeredPass(
-          world,
-          target,
-          ['cs'],
-          [...unconfirmedOf('pl'), { key: keyOf('de'), list: 'withheld', reason: 'TENANT_EXCLUDED' }],
-        );
-        expectTagged(withdrawn, 'NotStaged', { withdrawsPublished: true });
-        // So does one that is confirmed gone without a word, or whose address its owner no longer serves publicly.
-        expectTagged(yield* offeredPass(world, target, ['cs'], unconfirmedOf('pl')), 'NotStaged', {
-          withdrawsPublished: true,
-        });
-        expectTagged(
-          yield* offeredPass(
+    suite.effect('tells new, changed, ended and unverified items apart, and a lost pass ends nothing (#1739)', () =>
+      Effect.scoped(
+        Effect.gen(function* verifyChanges() {
+          const world = yield* makeLifecycleWorld;
+          const target = yield* world.seedTarget('SITEMAP');
+          yield* pass(world, target, { cs: '1', de: '2', en: '3', pl: '4' });
+          expect(changesOf(yield* problemsOf(world, target))).toEqual({ NEW: keys('cs', 'de', 'en', 'pl') });
+
+          // `en` is gone and nothing speaks of it; `pl` is left out because no owner confirmed it.
+          yield* pass(world, target, { cs: '1', de: '2b', sk: '5' }, unconfirmedOf('pl'));
+          const second = yield* problemsOf(world, target);
+          expect(changesOf(second)).toEqual({
+            CHANGED: keys('de'),
+            ENDED: keys('en'),
+            NEW: keys('sk'),
+            UNCHANGED: keys('cs'),
+            UNVERIFIED: keys('pl'),
+          });
+          expect(yield* explanationOf(world, target, 'en')).toMatchObject({ change: 'ENDED' });
+
+          // A pass that did not judge the whole set compares nothing: what was listed is unverified, nothing ended.
+          yield* stage(world, target, {
+            _tag: 'NotBuilt',
+            code: 'OWNER_UNAVAILABLE',
+            detail: 'An owner did not answer',
+            evidence: [],
+            items: { findings: [], listed: [] },
+            reason: 'ELIGIBLE_SET_NOT_ESTABLISHED',
+          });
+          const lost = yield* problemsOf(world, target);
+          expect(lost.itemChanges?.comparedAttemptId).toBe(second.itemChanges?.comparedAttemptId);
+          expect(changesOf(lost)).toEqual({ UNVERIFIED: keys('cs', 'de', 'pl', 'sk') });
+          expect(yield* explanationOf(world, target, 'cs')).toMatchObject({ change: 'UNVERIFIED' });
+          expect(yield* explanationOf(world, target, 'en')).not.toHaveProperty('change');
+
+          // The baseline is still the last whole pass, and `pl` stays in it while nothing confirms it gone.
+          const whole = { cs: '1', de: '2b', sk: '5' };
+          yield* pass(world, target, whole, unconfirmedOf('pl'));
+          expect(changesOf(yield* problemsOf(world, target))).toEqual({
+            UNCHANGED: keys('cs', 'de', 'sk'),
+            UNVERIFIED: keys('pl'),
+          });
+          // Listed again with what it had before, it is unchanged and not new.
+          yield* pass(world, target, { ...whole, pl: '4' });
+          expect(changesOf(yield* problemsOf(world, target))).toEqual({ UNCHANGED: keys('cs', 'de', 'pl', 'sk') });
+
+          // Unverified once more, and then confirmed gone: it is ended.
+          yield* pass(world, target, whole, unconfirmedOf('pl'));
+          yield* pass(world, target, whole);
+          expect(changesOf(yield* problemsOf(world, target))).toEqual({
+            ENDED: keys('pl'),
+            UNCHANGED: keys('cs', 'de', 'sk'),
+          });
+        }),
+      ),
+    );
+
+    suite.effect('issues no file that would drop a published item nobody can confirm gone (#1724)', () =>
+      Effect.scoped(
+        Effect.gen(function* verifyHeldFile() {
+          const world = yield* makeLifecycleWorld;
+          const target = yield* world.seedTarget('SITEMAP');
+          yield* publishedPass(world, target, { cs: '1', de: '1', pl: '1' });
+
+          const held = yield* offeredPass(world, target, ['cs', 'de'], unconfirmedOf('pl'));
+          expectTagged(held, 'NotStaged', {
+            code: 'PUBLISHED_ITEM_NOT_VERIFIED',
+            publishedRevision: 'KEPT',
+            reason: 'MANDATORY_FACT_UNVERIFIABLE',
+            withdrawsPublished: false,
+          });
+          expect(held).toMatchObject({ detail: expect.stringContaining(keyOf('pl')) });
+          // The operator reads why, and nothing of the published file is reported ended.
+          const seen = yield* problemsOf(world, target);
+          expect(seen).toMatchObject({
+            coverage: { attemptState: 'FAILED' },
+            groups: [{ itemKeys: keys('pl'), reason: 'INVENTORY_DOES_NOT_COVER' }],
+          });
+          expect(changesOf(seen)).toEqual({ UNVERIFIED: keys('cs', 'de', 'pl') });
+
+          // A build stopped for a missing retention rule keeps the file, and still withdraws what it confirms gone.
+          const retentionGated = (findings: ItemRecords['findings']) =>
+            stage(world, target, {
+              _tag: 'NotBuilt',
+              code: 'retention_rule_not_approved',
+              detail: 'No approved Retention Rule covers these records',
+              evidence: [],
+              items: { findings, listed: ['cs', 'de'].map((name) => ({ digest: '1', key: keyOf(name) })) },
+              reason: 'MANDATORY_FACT_UNVERIFIABLE',
+            });
+          expectTagged(yield* retentionGated(unconfirmedOf('pl')), 'NotStaged', { withdrawsPublished: false });
+          expectTagged(yield* retentionGated([]), 'NotStaged', { withdrawsPublished: true });
+
+          // An item an owner withdrew leaves with it: the published file cannot be kept either.
+          const withdrawn = yield* offeredPass(
             world,
             target,
             ['cs'],
-            [
-              ...unconfirmedOf('pl'),
-              { detail: 'ADDRESS: NOT_PUBLIC', key: keyOf('de'), list: 'withheld', reason: 'OWNER_ABSENT' },
-            ],
-          ),
-          'NotStaged',
-          { withdrawsPublished: true },
-        );
-        // Offers that are all withheld withdraw the published one a confirmed reason took off.
-        expectTagged(
-          yield* stage(world, target, {
-            _tag: 'NotBuilt',
-            code: 'ALL_OFFERS_WITHHELD',
-            detail: 'Every offer is kept out',
-            evidence: [],
-            items: {
-              findings: ['cs', 'de', 'pl'].map((key) => ({
-                detail: 'ADDRESS: NOT_PUBLIC',
-                key: keyOf(key),
-                list: 'withheld' as const,
-                reason: 'OWNER_ABSENT',
-              })),
-              listed: [],
-            },
-            reason: 'ALL_OFFERS_WITHHELD',
-          }),
-          'NotStaged',
-          { withdrawsPublished: true },
-        );
-
-        // An item that was never published is only reported, and one that is confirmed gone is ended.
-        expectTagged(yield* offeredPass(world, target, ['cs', 'de', 'pl'], unconfirmedOf('sk')), 'Staged');
-        expectTagged(yield* offeredPass(world, target, ['cs', 'de'], []), 'Staged');
-      }),
-    ),
-  );
-
-  suite.effect('a build that states no per-item record compares nothing and ends nothing (#1739)', () =>
-    Effect.scoped(
-      Effect.gen(function* verifyUnstatedRecord() {
-        const world = yield* makeLifecycleWorld;
-        const target = yield* world.seedTarget('SITEMAP');
-        yield* pass(world, target, { cs: '1', de: '2' });
-        const stated = yield* problemsOf(world, target);
-        const unchanged = Effect.gen(function* verifyNothingEnded() {
-          const problems = yield* problemsOf(world, target);
-          expect(problems.itemChanges?.comparedAttemptId).toBe(stated.itemChanges?.comparedAttemptId);
-          expect(changesOf(problems)).toEqual({ UNVERIFIED: keys('cs', 'de') });
-        });
-
-        // A built candidate and a whole-set stop, neither with the record.
-        yield* stage(
-          world,
-          target,
-          yield* builtOf([yield* artifactOf('sitemap.xml', 'SITEMAP_INDEX', textBytes(indexListing([])))]),
-        );
-        yield* unchanged;
-        const { items: _, ...stop } = allWithheld(2);
-        yield* stage(world, target, stop);
-        yield* unchanged;
-
-        // The next stated pass is compared with the last stated one.
-        yield* pass(world, target, { cs: '1', de: '2' });
-        expect(changesOf(yield* problemsOf(world, target))).toEqual({ UNCHANGED: keys('cs', 'de') });
-      }),
-    ),
-  );
-
-  suite.effect('no longer counts an attempt as listed item by item once its rows are removed (#1742)', () =>
-    Effect.scoped(
-      Effect.gen(function* verifyRemovedRows() {
-        const world = yield* makeLifecycleWorld;
-        const target = yield* world.seedTarget('SITEMAP');
-        yield* stage(world, target, allWithheld(450));
-        const listed = yield* problemsOf(world, target);
-        expect(listed).toMatchObject({ affectedItems: { count: 450, exact: true }, coverage: { state: 'RECORDED' } });
-
-        // As the record of a later attempt removes them; what this attempt stored about them cannot be rewritten.
-        yield* world.run('DELETE FROM "channel_publication".attempt_item WHERE attempt_id = $1', [
-          listed.coverage.attemptId,
-        ]);
-        expect(yield* problemsOf(world, target)).toMatchObject({
-          affectedItems: { count: 0, exact: false },
-          coverage: { state: 'PARTIAL' },
-          // All but the 50 entries the stored report keeps.
-          entriesOmitted: { heldBack: 400 },
-        });
-      }),
-    ),
-  );
-
-  suite.effect(
-    'answers from one attempt while a newer build is staged (#1742)',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* verifyConsistentRead() {
-          const world = yield* makeLifecycleWorld;
-          const target = yield* world.seedTarget('SITEMAP');
-          const newerBuild = Effect.gen(function* stageNewerBuild() {
-            const attempt = yield* startedAttempt(world, target);
-            const built = yield* builtOf([
-              yield* artifactOf('sitemap.xml', 'SITEMAP_INDEX', textBytes(indexListing([]))),
-            ]);
-            return world.inTenant(target.tenantId, (transaction) =>
-              world.services(transaction).staging.stage({
-                attemptId: attempt.attemptId,
-                contextVerified: true,
-                fencingToken: attempt.fencingToken,
-                outcome: { ...built, items: { findings: [], listed: [] } },
-              }),
-            );
+            [...unconfirmedOf('pl'), { key: keyOf('de'), list: 'withheld', reason: 'TENANT_EXCLUDED' }],
+          );
+          expectTagged(withdrawn, 'NotStaged', { withdrawsPublished: true });
+          // So does one that is confirmed gone without a word, or whose address its owner no longer serves publicly.
+          expectTagged(yield* offeredPass(world, target, ['cs'], unconfirmedOf('pl')), 'NotStaged', {
+            withdrawsPublished: true,
           });
-          const report: BuildReport = {
-            ineligible: [{ key: keyOf('cs'), reason: 'INVENTORY_DOES_NOT_COVER' }],
-            missing: [],
-            withoutLastmod: [],
-          };
-          // A candidate that is never issued, so the newer build removes its rows.
-          const held = stage(world, target, {
-            ...(yield* builtOf([yield* artifactOf('sitemap.xml', 'SITEMAP_INDEX', textBytes(indexListing([])))])),
-            items: { findings: unconfirmedOf('cs'), listed: [] },
-            report,
-          });
+          expectTagged(
+            yield* offeredPass(
+              world,
+              target,
+              ['cs'],
+              [
+                ...unconfirmedOf('pl'),
+                { detail: 'ADDRESS: NOT_PUBLIC', key: keyOf('de'), list: 'withheld', reason: 'OWNER_ABSENT' },
+              ],
+            ),
+            'NotStaged',
+            { withdrawsPublished: true },
+          );
+          // Offers that are all withheld withdraw the published one a confirmed reason took off.
+          expectTagged(
+            yield* stage(world, target, {
+              _tag: 'NotBuilt',
+              code: 'ALL_OFFERS_WITHHELD',
+              detail: 'Every offer is kept out',
+              evidence: [],
+              items: {
+                findings: ['cs', 'de', 'pl'].map((key) => ({
+                  detail: 'ADDRESS: NOT_PUBLIC',
+                  key: keyOf(key),
+                  list: 'withheld' as const,
+                  reason: 'OWNER_ABSENT',
+                })),
+                listed: [],
+              },
+              reason: 'ALL_OFFERS_WITHHELD',
+            }),
+            'NotStaged',
+            { withdrawsPublished: true },
+          );
 
-          yield* held;
-          const problems = yield* readWhileStaging(world, problemsOf(world, target), yield* newerBuild);
-          expect(problems).toMatchObject({
-            affectedItems: { count: 1, exact: true },
-            groups: [{ reason: 'INVENTORY_DOES_NOT_COVER' }],
-          });
-
-          yield* held;
-          const explained = yield* readWhileStaging(world, explanationOf(world, target, 'cs'), yield* newerBuild);
-          expect(explained).toMatchObject({ findings: [{ reason: 'INVENTORY_DOES_NOT_COVER' }] });
+          // An item that was never published is only reported, and one that is confirmed gone is ended.
+          expectTagged(yield* offeredPass(world, target, ['cs', 'de', 'pl'], unconfirmedOf('sk')), 'Staged');
+          expectTagged(yield* offeredPass(world, target, ['cs', 'de'], []), 'Staged');
         }),
       ),
-    { timeout: 60_000 },
-  );
+    );
 
-  suite.effect('says what the published file lists apart from what a later candidate found (#1742)', () =>
-    Effect.scoped(
-      Effect.gen(function* verifyIssuance() {
-        const world = yield* makeLifecycleWorld;
-        const target = yield* world.seedTarget('SITEMAP');
-        const issued = yield* pass(world, target, { cs: '1' });
-        yield* world.inTenant(target.tenantId, (transaction) =>
-          world.services(transaction).switching.issue({ revisionId: issued }),
-        );
-        yield* pass(world, target, { cs: '1', de: '2' });
-        yield* pass(world, target, { de: '2' });
-        expect(yield* explanationOf(world, target, 'de')).toMatchObject({
-          change: 'UNCHANGED',
-          inPublishedRevision: false,
-        });
-        expect(yield* explanationOf(world, target, 'cs')).toMatchObject({
-          change: 'ENDED',
-          inPublishedRevision: true,
-        });
-        // Only the record of the published attempt and of the newest one is kept.
-        const [kept] = yield* world.select(
-          Schema.Struct({ attempts: Schema.Number }),
-          'SELECT count(DISTINCT attempt_id)::int AS attempts FROM "channel_publication".attempt_item WHERE target_id = $1',
-          [target.targetId],
-        );
-        expect(kept?.attempts).toBe(2);
-      }),
-    ),
-  );
-});
+    suite.effect('a build that states no per-item record compares nothing and ends nothing (#1739)', () =>
+      Effect.scoped(
+        Effect.gen(function* verifyUnstatedRecord() {
+          const world = yield* makeLifecycleWorld;
+          const target = yield* world.seedTarget('SITEMAP');
+          yield* pass(world, target, { cs: '1', de: '2' });
+          const stated = yield* problemsOf(world, target);
+          const unchanged = Effect.gen(function* verifyNothingEnded() {
+            const problems = yield* problemsOf(world, target);
+            expect(problems.itemChanges?.comparedAttemptId).toBe(stated.itemChanges?.comparedAttemptId);
+            expect(changesOf(problems)).toEqual({ UNVERIFIED: keys('cs', 'de') });
+          });
+
+          // A built candidate and a whole-set stop, neither with the record.
+          yield* stage(
+            world,
+            target,
+            yield* builtOf([yield* artifactOf('sitemap.xml', 'SITEMAP_INDEX', textBytes(indexListing([])))]),
+          );
+          yield* unchanged;
+          const { items: _, ...stop } = allWithheld(2);
+          yield* stage(world, target, stop);
+          yield* unchanged;
+
+          // The next stated pass is compared with the last stated one.
+          yield* pass(world, target, { cs: '1', de: '2' });
+          expect(changesOf(yield* problemsOf(world, target))).toEqual({ UNCHANGED: keys('cs', 'de') });
+        }),
+      ),
+    );
+
+    suite.effect('no longer counts an attempt as listed item by item once its rows are removed (#1742)', () =>
+      Effect.scoped(
+        Effect.gen(function* verifyRemovedRows() {
+          const world = yield* makeLifecycleWorld;
+          const target = yield* world.seedTarget('SITEMAP');
+          yield* stage(world, target, allWithheld(450));
+          const listed = yield* problemsOf(world, target);
+          expect(listed).toMatchObject({ affectedItems: { count: 450, exact: true }, coverage: { state: 'RECORDED' } });
+
+          // As the record of a later attempt removes them; what this attempt stored about them cannot be rewritten.
+          yield* world.run('DELETE FROM "channel_publication".attempt_item WHERE attempt_id = $1', [
+            listed.coverage.attemptId,
+          ]);
+          expect(yield* problemsOf(world, target)).toMatchObject({
+            affectedItems: { count: 0, exact: false },
+            coverage: { state: 'PARTIAL' },
+            // All but the 50 entries the stored report keeps.
+            entriesOmitted: { heldBack: 400 },
+          });
+        }),
+      ),
+    );
+
+    suite.effect(
+      'answers from one attempt while a newer build is staged (#1742)',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* verifyConsistentRead() {
+            const world = yield* makeLifecycleWorld;
+            const target = yield* world.seedTarget('SITEMAP');
+            const newerBuild = Effect.gen(function* stageNewerBuild() {
+              const attempt = yield* startedAttempt(world, target);
+              const built = yield* builtOf([
+                yield* artifactOf('sitemap.xml', 'SITEMAP_INDEX', textBytes(indexListing([]))),
+              ]);
+              return world.inTenant(target.tenantId, (transaction) =>
+                world.services(transaction).staging.stage({
+                  attemptId: attempt.attemptId,
+                  contextVerified: true,
+                  fencingToken: attempt.fencingToken,
+                  outcome: { ...built, items: { findings: [], listed: [] } },
+                }),
+              );
+            });
+            const report: BuildReport = {
+              ineligible: [{ key: keyOf('cs'), reason: 'INVENTORY_DOES_NOT_COVER' }],
+              missing: [],
+              withoutLastmod: [],
+            };
+            // A candidate that is never issued, so the newer build removes its rows.
+            const held = stage(world, target, {
+              ...(yield* builtOf([yield* artifactOf('sitemap.xml', 'SITEMAP_INDEX', textBytes(indexListing([])))])),
+              items: { findings: unconfirmedOf('cs'), listed: [] },
+              report,
+            });
+
+            yield* held;
+            const problems = yield* readWhileStaging(world, problemsOf(world, target), yield* newerBuild);
+            expect(problems).toMatchObject({
+              affectedItems: { count: 1, exact: true },
+              groups: [{ reason: 'INVENTORY_DOES_NOT_COVER' }],
+            });
+
+            yield* held;
+            const explained = yield* readWhileStaging(world, explanationOf(world, target, 'cs'), yield* newerBuild);
+            expect(explained).toMatchObject({ findings: [{ reason: 'INVENTORY_DOES_NOT_COVER' }] });
+          }),
+        ),
+      { timeout: 60_000 },
+    );
+
+    suite.effect('says what the published file lists apart from what a later candidate found (#1742)', () =>
+      Effect.scoped(
+        Effect.gen(function* verifyIssuance() {
+          const world = yield* makeLifecycleWorld;
+          const target = yield* world.seedTarget('SITEMAP');
+          const issued = yield* pass(world, target, { cs: '1' });
+          yield* world.inTenant(target.tenantId, (transaction) =>
+            world.services(transaction).switching.issue({ revisionId: issued }),
+          );
+          yield* pass(world, target, { cs: '1', de: '2' });
+          yield* pass(world, target, { de: '2' });
+          expect(yield* explanationOf(world, target, 'de')).toMatchObject({
+            change: 'UNCHANGED',
+            inPublishedRevision: false,
+          });
+          expect(yield* explanationOf(world, target, 'cs')).toMatchObject({
+            change: 'ENDED',
+            inPublishedRevision: true,
+          });
+          // Only the record of the published attempt and of the newest one is kept.
+          const [kept] = yield* world.select(
+            Schema.Struct({ attempts: Schema.Number }),
+            'SELECT count(DISTINCT attempt_id)::int AS attempts FROM "channel_publication".attempt_item WHERE target_id = $1',
+            [target.targetId],
+          );
+          expect(kept?.attempts).toBe(2);
+        }),
+      ),
+    );
+  },
+);

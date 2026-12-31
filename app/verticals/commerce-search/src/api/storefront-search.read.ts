@@ -10,6 +10,7 @@ import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { Effect } from 'effect';
+import { onReadClock } from '../query/read-clock.ts';
 import {
   answerStorefrontQuery,
   discoveryQueryServiceFactory,
@@ -123,7 +124,7 @@ export const runStorefrontSearch = Effect.fn('CommerceSearch.storefrontSearch')(
     return search(context, intent.languageTag).pipe(withGuestTiming(context.scope, 'full'));
   };
   return yield* answerStorefrontQuery(query(), StorefrontSearchResponseSchema);
-});
+}, onReadClock);
 
 export const storefrontSearchRead = defineRead(
   {

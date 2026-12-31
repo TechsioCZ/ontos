@@ -15,6 +15,7 @@ import { expect, it } from 'effect-rstest';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import { admitStorefrontCompany } from '../../src/services/company-admission.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const epoch = 1_800_000_000_000;
 const at = (offset: number) => DateTime.makeUnsafe(epoch + offset);
@@ -155,7 +156,7 @@ it.effect('admits the buyer for the named company with the relayed storefront, t
         name: 'signedIn',
       },
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('refuses before asking Customer Context without the edge relay, binding, own person or a fresh relay', () =>
@@ -225,7 +226,7 @@ it.effect('is unavailable for an admission of another tenant, seller, storefront
     expectUnavailable((yield* attempt({ scope: secondStorefront })).outcome);
     // A foreign Tenant's relay is never served the first Tenant's admission.
     expectUnavailable((yield* attempt({ scope: relayed({ ...client, tenantId: otherTenantId }) })).outcome);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('never admits a company id in any spelling but the canonical lowercase one Search keys indexes by', () =>
@@ -233,5 +234,5 @@ it.effect('never admits a company id in any spelling but the canonical lowercase
     const upper = companyA.toUpperCase();
     const spelled = admission({ subject: { counterpartyId: upper, kind: 'COUNTERPARTY', profileId: id(21) } });
     expectUnavailable((yield* attempt({ answer: ok(spelled), counterpartyId: upper })).outcome);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

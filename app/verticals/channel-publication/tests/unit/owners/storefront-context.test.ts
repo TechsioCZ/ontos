@@ -22,6 +22,7 @@ import {
 import { StorefrontContextPort } from '../../../src/ports/storefront-context.ts';
 import { feedContext, legalEntity } from '../domain/fixtures.ts';
 import { expectTagged } from '../../support/tagged.ts';
+import { withStandInDatabaseClock } from '../../support/trusted-clock.ts';
 /*
  * What the Storefront Registry and Market Catalog answers confirm (#1720, #1722). Every answer is encoded by the
  * owner's own schema. The same adapter runs against the real Reads in
@@ -179,7 +180,7 @@ describe('Storefront context confirmations (#1720, #1722)', () => {
         );
         expectTagged(unstated, 'Absent', { reason: 'NOT_PUBLIC' });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('confirms nothing from an answer about another application or another request', () =>
@@ -194,7 +195,7 @@ describe('Storefront context confirmations (#1720, #1722)', () => {
         const outcome = yield* ask(owners(answer), (port) => port.confirmChannel(application, channel));
         expectTagged(outcome, tag, { reason });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('asks the other Channel for the application when the first one is refused', () =>
@@ -213,7 +214,7 @@ describe('Storefront context confirmations (#1720, #1722)', () => {
       expectTagged(outcome, 'Usable');
       expect(outcome).toMatchObject({ value: { dimension: 'STOREFRONT_APPLICATION' } });
       expect(world.delegated).toHaveLength(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('confirms the commercial scope asked inside its selling company, and no other scope', () =>
@@ -232,7 +233,7 @@ describe('Storefront context confirmations (#1720, #1722)', () => {
         (port) => port.confirmCommercialScope(application, channel, commercial),
       );
       expectTagged(inactive, 'Absent', { reason: 'NOT_ELIGIBLE' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('states why no owner answered, and asks nobody without a caller', () =>
@@ -254,7 +255,7 @@ describe('Storefront context confirmations (#1720, #1722)', () => {
       );
       expectTagged(unattributed, 'Unverifiable', { reason: 'NOT_ADMITTED' });
       expect(world.delegated).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -316,7 +317,7 @@ describe('Registry address adapter', () => {
       expect(yield* referenceAt(1, 1)).toBe(first);
       expect(yield* referenceAt(2, 1)).not.toBe(first);
       expect(yield* referenceAt(1, 2)).not.toBe(first);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('confirms only configured languages and site scopes', () =>
     Effect.gen(function* registryAdapterCase() {
@@ -332,7 +333,7 @@ describe('Registry address adapter', () => {
         ),
       );
       expectTagged(foreign, 'Absent');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('refuses a profile for another application', () =>
     Effect.gen(function* registryAdapterCase() {
@@ -361,7 +362,7 @@ describe('Registry address adapter', () => {
         port.addressInventory(application, area),
       );
       expectTagged(changed, 'Unverifiable', { reason: 'OWNER_CONFLICT' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('rejects a profile change between inventory pages before certifying completeness', () =>
     Effect.gen(function* registryAdapterCase() {
@@ -400,7 +401,7 @@ describe('Registry address adapter', () => {
         port.addressInventory(application, area, first.next),
       );
       expectTagged(changed, 'Unverifiable', { reason: 'OWNER_CONFLICT' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('refuses exact offer addresses without delegating a product lookup (#2386)', () =>
     Effect.gen(function* offerAddressFailsClosed() {
@@ -474,7 +475,7 @@ it.effect('resolves a canonical only at a stable current profile', () =>
       (port) => port.canonicalAddress(application, { _tag: 'HomepageRoute' }, feedContext().language, channel),
     );
     expectTagged(unknownAtAnotherRevision, 'Unverifiable', { reason: 'OWNER_CONFLICT' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('polls Registry revisions without treating silence or a foreign cursor as proof', () =>
@@ -517,5 +518,5 @@ it.effect('polls Registry revisions without treating silence or a foreign cursor
     expect(changed.value.signals).toHaveLength(1);
     const foreign = yield* poll(owners(addressProfile()), OpaqueCursorSchema.make('foreign'));
     expectTagged(foreign, 'SignalPositionLost');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

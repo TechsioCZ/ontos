@@ -10,6 +10,7 @@ import {
   defineRead,
   defineTenantModuleEntrypoint,
   readVerifiedGatewayActor,
+  trustedNow,
 } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement';
@@ -96,7 +97,7 @@ const publicChannel = Effect.fn('CurrentSitemapTargets.publicChannel')(function*
   call: Context['call'],
 ) {
   const request = yield* Schema.decodeUnknownEffect(CurrentStorefrontApplicationRequestSchema)({
-    effectiveAt: DateTime.formatIso(yield* DateTime.now),
+    effectiveAt: DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
     requestedChannel: channel,
     storefrontAppId: application.storefrontAppId,
     tenantId: application.tenantId,
@@ -174,7 +175,7 @@ export const runCurrentSitemapTargets = Effect.fn('CurrentSitemapTargets.run')(f
   }
   // A move and a Channel revocation can share one application revision. Never combine two different revisions.
   const rechecked = yield* publicChannel(application, channel, call);
-  const now = DateTime.formatIso(yield* DateTime.now);
+  const now = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
   if (
     rechecked?.ownerRevision !== current.ownerRevision ||
     [current.effectiveInterval.effectiveTo, current.nextApplicabilityBoundary].some(

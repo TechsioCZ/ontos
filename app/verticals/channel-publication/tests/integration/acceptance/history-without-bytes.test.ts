@@ -1,5 +1,5 @@
 import { createActionCollector } from '@app/core-runtime/testing/actions';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -27,6 +27,7 @@ import { scopeFor } from '../../support/lifecycle-world.fixture.ts';
 import type { LifecycleWorld } from '../../support/lifecycle-world.fixture.ts';
 import { uuid } from '../../support/schema-world.fixture.ts';
 import type { SeededTarget } from '../../support/schema-world.fixture.ts';
+import { standInDatabaseClock } from '../../support/trusted-clock.ts';
 
 /*
  * Acceptance of #1742 "Historical bytes no longer retained" for the D27 layer: a revision whose file was served and then
@@ -72,72 +73,75 @@ const summaryOf = (world: LifecycleWorld, target: SeededTarget) =>
 
 const Count = Schema.Struct({ n: Schema.Int });
 
-it.layer(acceptanceServices, { excludeTestServices: true })('acceptance #1742: history without bytes', (suite) => {
-  suite.effect('reports the references and digests of a withdrawn revision and no file or value of it', () =>
-    Effect.scoped(
-      Effect.gen(function* withoutBytes() {
-        const world = yield* makeAcceptanceWorld;
-        const tenantId = yield* uuid;
-        const target = yield* activeFeed(world, {
-          account: yield* uuid,
-          application: yield* newApplication,
-          output: 'HEUREKA',
-          sellingLegalEntityId: yield* uuid,
-          tenantId,
-        });
-        yield* refresh(world, target, facts);
-        const { download } = yield* serve(world);
-        const served = yield* download(documentPath(target));
-        expect(served.text).toContain(PRICE);
-        const before = yield* summaryOf(world, target);
+it.layer(Layer.merge(acceptanceServices, standInDatabaseClock), { excludeTestServices: true })(
+  'acceptance #1742: history without bytes',
+  (suite) => {
+    suite.effect('reports the references and digests of a withdrawn revision and no file or value of it', () =>
+      Effect.scoped(
+        Effect.gen(function* withoutBytes() {
+          const world = yield* makeAcceptanceWorld;
+          const tenantId = yield* uuid;
+          const target = yield* activeFeed(world, {
+            account: yield* uuid,
+            application: yield* newApplication,
+            output: 'HEUREKA',
+            sellingLegalEntityId: yield* uuid,
+            tenantId,
+          });
+          yield* refresh(world, target, facts);
+          const { download } = yield* serve(world);
+          const served = yield* download(documentPath(target));
+          expect(served.text).toContain(PRICE);
+          const before = yield* summaryOf(world, target);
 
-        yield* act(world, tenantId, (operations) =>
-          operations.deactivateFeed(
-            createActionCollector(
-              deactivateFeedAction.descriptor.domainEvents,
-              'commerce.channel-publication',
-              deactivateFeedAction.descriptor.accessEvidencePolicy,
+          yield* act(world, tenantId, (operations) =>
+            operations.deactivateFeed(
+              createActionCollector(
+                deactivateFeedAction.descriptor.domainEvents,
+                'commerce.channel-publication',
+                deactivateFeedAction.descriptor.accessEvidencePolicy,
+              ),
+              {
+                expectedActivationEpoch: ActivationEpochSchema.make(1),
+                output: 'HEUREKA',
+                targetId: PublicationTargetIdSchema.make(target.targetId),
+              },
+              OPERATOR,
             ),
-            {
-              expectedActivationEpoch: ActivationEpochSchema.make(1),
-              output: 'HEUREKA',
-              targetId: PublicationTargetIdSchema.make(target.targetId),
-            },
-            OPERATOR,
-          ),
-        );
-        const chunks = yield* world.select(
-          Count,
-          `SELECT count(*)::int AS n FROM "channel_publication".artifact_chunk WHERE target_id = $1`,
-          [target.targetId],
-        );
-        expect(chunks[0]?.n).toBe(0);
-        const gone = yield* download(documentPath(target));
-        expect(gone.status).toBe(404);
-        expect(gone.text).not.toContain(PRICE);
+          );
+          const chunks = yield* world.select(
+            Count,
+            `SELECT count(*)::int AS n FROM "channel_publication".artifact_chunk WHERE target_id = $1`,
+            [target.targetId],
+          );
+          expect(chunks[0]?.n).toBe(0);
+          const gone = yield* download(documentPath(target));
+          expect(gone.status).toBe(404);
+          expect(gone.text).not.toContain(PRICE);
 
-        const after = yield* summaryOf(world, target);
-        // The established evidence: the same references and the digest of exactly the bytes that were served.
-        expect(after.history.latestRevision).toEqual(before.history.latestRevision);
-        expect(after.history.latestRevision?.evidence.length).toBeGreaterThan(0);
-        expect(after.history.latestRevision?.artifacts).toEqual([
-          expect.objectContaining({ byteLength: served.bytes.byteLength, sha256: yield* sha256Of(served.bytes) }),
-        ]);
-        expect(after.history.lastIssuance).toEqual(before.history.lastIssuance);
-        // The limits: withdrawn, refused and not published.
-        expect(after.history.withdrawal).toMatchObject({ epoch: 1, state: 'ACCEPTED' });
-        expect(after.history.serving).toEqual({ reason: 'WITHDRAWN', state: 'REFUSED' });
-        expect(after.history.published).toBeUndefined();
-        expect(before.explanation).toHaveProperty('publishedRevision');
-        expect(after.explanation).not.toHaveProperty('publishedRevision');
-        expect(after.explanation).not.toHaveProperty('inPublishedRevision');
-        // Nothing of the file or of an owner's value is given back.
-        for (const answered of [after.reported, after.explained]) {
-          for (const value of [PRICE, NAME, ADDRESS, 'SHOPITEM']) {
-            expect(answered).not.toContain(value);
+          const after = yield* summaryOf(world, target);
+          // The established evidence: the same references and the digest of exactly the bytes that were served.
+          expect(after.history.latestRevision).toEqual(before.history.latestRevision);
+          expect(after.history.latestRevision?.evidence.length).toBeGreaterThan(0);
+          expect(after.history.latestRevision?.artifacts).toEqual([
+            expect.objectContaining({ byteLength: served.bytes.byteLength, sha256: yield* sha256Of(served.bytes) }),
+          ]);
+          expect(after.history.lastIssuance).toEqual(before.history.lastIssuance);
+          // The limits: withdrawn, refused and not published.
+          expect(after.history.withdrawal).toMatchObject({ epoch: 1, state: 'ACCEPTED' });
+          expect(after.history.serving).toEqual({ reason: 'WITHDRAWN', state: 'REFUSED' });
+          expect(after.history.published).toBeUndefined();
+          expect(before.explanation).toHaveProperty('publishedRevision');
+          expect(after.explanation).not.toHaveProperty('publishedRevision');
+          expect(after.explanation).not.toHaveProperty('inPublishedRevision');
+          // Nothing of the file or of an owner's value is given back.
+          for (const answered of [after.reported, after.explained]) {
+            for (const value of [PRICE, NAME, ADDRESS, 'SHOPITEM']) {
+              expect(answered).not.toContain(value);
+            }
           }
-        }
-      }),
-    ),
-  );
-});
+        }),
+      ),
+    );
+  },
+);

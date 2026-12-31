@@ -150,6 +150,7 @@ import {
 } from '../../src/module.ts';
 import { commerceSearchManifest } from '../../vertical.manifest.ts';
 import { commerceSearchRegistration } from '../../vertical.registration.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const draftRisks = new Map([
   ['commerce.search.save-storefront-search-configuration-draft', 'routine'],
@@ -1779,7 +1780,7 @@ describe('storefront reads on the discovery pipeline', () => {
       expect(result).toMatchObject({ appliedSort: 'RELEVANCE', products: { total: { value: 2 } }, state: 'results' });
       expect(evidence).toEqual({ resultCount: 2 });
       expect(pipeline.calls()).toEqual(pipelineCalls);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('admits a Retail listing even before an empty result and never retries a refused proof as Guest', () =>
@@ -1834,7 +1835,7 @@ describe('storefront reads on the discovery pipeline', () => {
       }
       expect(timing.entries).toEqual([]);
       expect(pipeline.calls()).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('browses a Category filter without a query as results, not empty_query', () =>
@@ -1849,7 +1850,7 @@ describe('storefront reads on the discovery pipeline', () => {
       expect(result.state).toBe('results');
       expect(evidence).toEqual({ resultCount: 1 });
       expect(pipeline.calls()).toEqual(pipelineCalls);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('answers a listing with facets included and every facet disabled without any count', () =>
@@ -1869,7 +1870,7 @@ describe('storefront reads on the discovery pipeline', () => {
       expect(result).toMatchObject({ facets: { groups: [], state: 'ready' }, state: 'results' });
       expect(evidence).toEqual({ resultCount: 2 });
       expect(pipeline.calls()).toEqual(pipelineCalls);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('answers the Products of a listing whose enabled facets have no facet dictionary, facets unavailable', () =>
@@ -1890,7 +1891,7 @@ describe('storefront reads on the discovery pipeline', () => {
       });
       expect(evidence).toEqual({ resultCount: 2 });
       expect(pipeline.calls()).toEqual(pipelineCalls);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('counts a Product assigned to two siblings once under their shared parent', () =>
@@ -1920,7 +1921,7 @@ describe('storefront reads on the discovery pipeline', () => {
         },
         products: { hits: [expect.anything()], total: { value: 1 } },
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('counts off-page FACET grants and prospective OR additions, never the MATCH-only Brand', () =>
@@ -1950,7 +1951,7 @@ describe('storefront reads on the discovery pipeline', () => {
         facets: { groups: [{ values: [{ ...categoryValues[1], count: 2 }, categoryValues[0]] }], state: 'ready' },
         products: { total: { value: 1 } },
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('names for each counted value exactly the Products its own filtered answer has (#1599 B5)', () =>
@@ -1997,7 +1998,7 @@ describe('storefront reads on the discovery pipeline', () => {
         runStorefrontProductSearch({ ...tableQuery, facets: 'include' }, pipeline.context),
       );
       expect(unasked.result).not.toHaveProperty('metricFacets');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('answers hidden-only, MATCH-only and unknown Brands and Categories with byte-identical empty pages', () =>
@@ -2025,7 +2026,7 @@ describe('storefront reads on the discovery pipeline', () => {
         expect(JSON.parse(visible ?? '')).toMatchObject({ products: { total: { value: 1 } }, state: 'results' });
       }
       expect(yield* category('c')).not.toContain(pipelineId('c'));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('answers hidden-only, MATCH-only and unknown attribute values with byte-identical empty pages', () =>
@@ -2060,7 +2061,7 @@ describe('storefront reads on the discovery pipeline', () => {
       // A range no released length falls into is the same kind of empty page, in a Unit every length is indexed in.
       const range = yield* ask({ definitionRef: lengthAxis, range: { min: '500', unitRef: lengthUnit } });
       expect(JSON.parse(range)).toMatchObject({ products: { hits: [], total: { value: 0 } }, state: 'results' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps Products but refuses ambiguous facets and filters when an axis is also descriptive', () =>
@@ -2094,7 +2095,7 @@ describe('storefront reads on the discovery pipeline', () => {
         pipeline.provide(runStorefrontProductSearch({ ...tableQuery, filters }, pipeline.context)),
       );
       expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('binds exact units and coherent member paths, counting each Product only once', () =>
@@ -2158,7 +2159,7 @@ describe('storefront reads on the discovery pipeline', () => {
       );
       expect(exact.result).toMatchObject({ products: { total: { value: 1 } } });
       expect(exact.result).not.toHaveProperty('facets');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('finds a range asked in a Unit Catalog converted to, still counting each quantity once', () =>
@@ -2211,7 +2212,7 @@ describe('storefront reads on the discovery pipeline', () => {
           ({ key }) => 'definitionRef' in key && key.definitionRef.resourceId === lengthAxis.resourceId,
         ),
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses two range selections for one definition as an invalid request', () =>
@@ -2234,7 +2235,7 @@ describe('storefront reads on the discovery pipeline', () => {
         ),
       );
       expect(failure).toBeInstanceOf(ReadInputValidationError);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses a second range on one definition in an unindexed Unit before any data lookup', () =>
@@ -2259,7 +2260,7 @@ describe('storefront reads on the discovery pipeline', () => {
       );
       expect(failure).toBeInstanceOf(ReadInputValidationError);
       expect(failure).not.toBeInstanceOf(ReadHandlerUnavailable);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses a range in a Unit that some listed value is not indexed in, instead of missing it', () =>
@@ -2279,7 +2280,7 @@ describe('storefront reads on the discovery pipeline', () => {
         runStorefrontProductSearch({ ...tableQuery, filters: { attributes: [inCentimetres] } }, pipeline.context),
       );
       expect(result).toMatchObject({ products: { total: { value: 1 } } });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps a Unit without a Catalog conversion distinct instead of guessing', () =>
@@ -2292,7 +2293,7 @@ describe('storefront reads on the discovery pipeline', () => {
         ),
       );
       expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('withholds counts, total and continuation while catching up even if no on-page Product was rejected', () =>
@@ -2312,7 +2313,7 @@ describe('storefront reads on the discovery pipeline', () => {
         runStorefrontProductSearch({ ...complete, metricFacets: 'evaluate' }, pipeline.context),
       );
       expect(asked.result).toStrictEqual(plain.result);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reads only live dictionary entries and refuses a publication that moved past the lane', () =>
@@ -2354,7 +2355,7 @@ describe('storefront reads on the discovery pipeline', () => {
         pipeline.provide(runStorefrontProductSearch({ ...tableQuery, facets: 'include' }, pipeline.context)),
       );
       expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('answers a listing that leaves facets out without any facets', () =>
@@ -2363,7 +2364,7 @@ describe('storefront reads on the discovery pipeline', () => {
       const { result } = yield* pipeline.provide(runStorefrontProductSearch(tableQuery, pipeline.context));
       expect(result).toMatchObject({ products: { total: { value: 2 } }, state: 'results' });
       expect(result).not.toHaveProperty('facets');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('answers a blank query with empty_query after the Guest admission only', () =>
@@ -2374,7 +2375,7 @@ describe('storefront reads on the discovery pipeline', () => {
       );
       expect(answer).toEqual({ evidence: { resultCount: 0 }, result: { state: 'empty_query' } });
       expect(pipeline.calls()).toEqual(['guest']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('answers Full Search with Products and explicitly disabled Categories and Content', () =>
@@ -2392,7 +2393,7 @@ describe('storefront reads on the discovery pipeline', () => {
       expect(Schema.is(storefrontSearchOperation.response)(result)).toBe(true);
       expect(pipeline.calls()).toEqual(pipelineCalls);
       expect(pipeline.releaseReads()).toEqual(['coverage']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('answers default Full Search with Products, Categories and Content from their owners', () =>
@@ -2425,7 +2426,7 @@ describe('storefront reads on the discovery pipeline', () => {
       expect(Schema.is(storefrontSearchOperation.response)(result)).toBe(true);
       expect(pipeline.calls()).toEqual(['coverage']);
       expect(pipeline.releaseReads()).toEqual(groupedReleaseReads);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reads both group pages with the effective word-prefix setting and checks them with the owners', () =>
@@ -2443,7 +2444,7 @@ describe('storefront reads on the discovery pipeline', () => {
       expect(pipeline.releaseReads()).toEqual(groupedReleaseReads);
       expect(result).toMatchObject({ content: { state: 'ready' } });
       expect(pipeline.calls()).toEqual(['coverage']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('answers default suggestions with every group in the configured order', () =>
@@ -2459,7 +2460,7 @@ describe('storefront reads on the discovery pipeline', () => {
       });
       expect(pipeline.calls()).toEqual(['coverage']);
       expect(pipeline.releaseReads()).toEqual(groupedReleaseReads);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails the listing as unavailable when Assortment coverage is stale', () =>
@@ -2467,7 +2468,7 @@ describe('storefront reads on the discovery pipeline', () => {
       const pipeline = yield* storefrontPipeline(listingKey, { coverage: 'STALE' });
       const failure = yield* Effect.flip(pipeline.provide(runStorefrontProductSearch(tableQuery, pipeline.context)));
       expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('offers a Guest exactly the allowed orders it may ask, never a price order (#1687 E5-F16)', () =>
@@ -2488,7 +2489,7 @@ describe('storefront reads on the discovery pipeline', () => {
         const { result } = yield* pipeline.provide(runStorefrontProductSearch(tableQuery, pipeline.context));
         expect(result).toMatchObject({ metricScope: 'PRODUCT_LEVEL', sorts, state: 'results' });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a sort the effective configuration does not allow as invalid input', () =>
@@ -2498,7 +2499,7 @@ describe('storefront reads on the discovery pipeline', () => {
         pipeline.provide(runStorefrontProductSearch({ ...tableQuery, sort: 'TITLE_ASC' }, pipeline.context)),
       );
       expect(failure).toBeInstanceOf(ReadInputValidationError);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('answers disabled suggestions when autocomplete is explicitly switched off', () =>
@@ -2506,7 +2507,7 @@ describe('storefront reads on the discovery pipeline', () => {
       const pipeline = yield* storefrontPipeline(suggestionsKey, { patch: { autocompleteEnabled: false } });
       const answer = yield* pipeline.provide(runStorefrontSearchSuggestions(tableQuery, pipeline.context));
       expect(answer).toEqual({ evidence: { resultCount: 0 }, result: { state: 'disabled' } });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   /*
@@ -2627,7 +2628,7 @@ describe('storefront reads on the discovery pipeline', () => {
           expect(pipeline.calls()).toEqual(exit.calls);
         }),
       { concurrency: 1, discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -2763,7 +2764,7 @@ describe('storefront reads and the confirmed address of their hits', () => {
           );
         }
         expect(result).toContain(`"url":"https://shop.example.test/product/${pipelineId('4')}"`);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect.each(linkedReads)(
@@ -2788,7 +2789,7 @@ describe('storefront reads and the confirmed address of their hits', () => {
         expect(result).not.toMatch(privateTiming);
         expect(result).toContain('"link":{"reason":"TEMPORARILY_UNAVAILABLE","state":"unavailable"}');
         expect(result).not.toContain('"state":"available"');
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect.each(linkedReads.filter(({ name }) => name === 'listing'))(
@@ -2802,7 +2803,7 @@ describe('storefront reads and the confirmed address of their hits', () => {
         );
         expect(application.asked).toHaveLength(0);
         expect(result).toContain('TEMPORARILY_UNAVAILABLE');
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect.each(linkedReads.filter(({ name }) => name !== 'listing'))(
@@ -2819,7 +2820,7 @@ describe('storefront reads and the confirmed address of their hits', () => {
         // Without the registration the Shell verified, the storefront's pages are unknown: the Content group answers
         // the not-ready outcome, never another storefront's pages or the Tenant's alone.
         expect(result).toBeInstanceOf(ReadHandlerUnavailable);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects Guest admission naming a different registration of the same storefront', () =>
@@ -2838,7 +2839,7 @@ describe('storefront reads and the confirmed address of their hits', () => {
         .pipe(Effect.flip);
       expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
       expect(pipeline.calls()).toContain('guest');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('asks nothing when the caller is not the relayed storefront, and runs the query as it is', () =>
@@ -2891,7 +2892,7 @@ describe('owner release after Registry confirmation', () => {
     Effect.gen(function* expired() {
       const pipeline = yield* storefrontPipeline(entrypointKey);
       yield* expectRefusal(run(pipeline), 'product');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('refuses category-only suggestions when their release expires during confirmation', () =>
     Effect.gen(function* optionalOnly() {
@@ -2899,13 +2900,13 @@ describe('owner release after Registry confirmation', () => {
         patch: { autocompleteLimits: { content: 0, products: 0 } },
       });
       yield* expectRefusal(linkedReads[2].run(pipeline), 'category');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('discards the entire Full Search result when Content is withdrawn during confirmation', () =>
     Effect.gen(function* withdrawnContent() {
       const pipeline = yield* storefrontPipeline(fullSearchKey);
       yield* expectRefusal(linkedReads[0].run(pipeline), 'product', pipeline.withdrawContent);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses a listing withdrawn during confirmation even when no time passes', () =>
@@ -2928,6 +2929,6 @@ describe('owner release after Registry confirmation', () => {
         );
       }).pipe(Effect.orDie);
       yield* expectRefusal(run(pipeline), 'product', remove);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

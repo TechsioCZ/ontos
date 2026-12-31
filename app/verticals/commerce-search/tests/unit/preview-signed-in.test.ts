@@ -54,6 +54,7 @@ import type { GuestPreviewServices, PreviewReads } from '../../src/query/preview
 import { decodeFullSearch } from '../../src/query/request.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import { mixedClassificationMetadata } from '../support/classification-layouts.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * A staff preview of a proposed revision under a real signed-in Retail shopper or business buyer. The customer
@@ -643,7 +644,7 @@ describe('signed-in real-customer configuration preview', () => {
       // The active configuration is cached for the live side; the proposal is read for the exact draft and again
       // when the proposed side rechecks its release.
       expect(test.configurationReads).toEqual([liveRevisionId, revisionId, revisionId]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps a Product the Retail disclosure excludes out of the proposal page', () =>
@@ -656,7 +657,7 @@ describe('signed-in real-customer configuration preview', () => {
         proposed: { productRefs: [] },
       });
       expect(test.requests).toHaveLength(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('accepts fresh owner proofs only for the exact staff-authorized profile or company', () =>
@@ -672,7 +673,7 @@ describe('signed-in real-customer configuration preview', () => {
         expect(yield* Effect.flip(refused.run())).toBeInstanceOf(ReadPermissionDenied);
         expect(refused.requests).toEqual([]);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('adding another company’s private products changes neither page nor count for buyer A', () =>
     Effect.gen(function* isolated() {
@@ -693,7 +694,7 @@ describe('signed-in real-customer configuration preview', () => {
         proposed: { productRefs: [privateB[1]], total: 1 },
       });
       expect(together.companyChecks.at(-1)).toMatchObject({ counterpartyId: companyBId, proof: proofB });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('previews as a real signed-in business buyer only on the admitted company lane', () =>
@@ -711,7 +712,7 @@ describe('signed-in real-customer configuration preview', () => {
       expect(test.companyChecks.every(({ proof }) => proof === companyProof)).toBe(true);
       expect(test.steps).not.toContain('disclosure');
       expect(test.steps).not.toContain('guest');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -734,7 +735,7 @@ describe('signed-in real-customer configuration preview', () => {
         const withRules = yield* fixture({ merchandisingRules: true });
         yield* withRules.run(liveProduct);
         expect(withRules.requests.every(({ include }) => 'adjustments' in include)).toBe(true);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses a denied or revoked real customer proof without a Guest answer or query plan', () =>
