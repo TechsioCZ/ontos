@@ -1,3 +1,8 @@
+import {
+  foldSearchText,
+  readSearchQuery,
+  technicalSearchText,
+} from "@app/merchandise-storefront-contracts/search-text";
 import { catalogNetMinor } from "@/lib/product-price";
 import type { PublishedTitle } from "./articles";
 import type { Channel } from "./channel";
@@ -15,11 +20,7 @@ import type {
   CatalogSearchMatch,
   CatalogSearchVariantOffer,
 } from "@/ontos/catalog-types";
-import {
-  foldStandards,
-  matchesProductVariantSearch,
-  normalizeCatalogSearchTerm,
-} from "@/lib/product-variant-search";
+import { matchesProductVariantSearch } from "@/lib/product-variant-search";
 import { Struct } from "effect";
 
 /** One header-search product suggestion returned by POST /api/ontos/search from live OntOS catalog records. */
@@ -81,9 +82,6 @@ export const placeholdersLast = <T extends { name: string }>(products: T[]): T[]
   ...products.filter((product) => isPlaceholderGroup(product.name)),
 ];
 
-/** A standard is found in a title however either one spells it. */
-const foldedTitle = (value: string) => foldStandards(normalizeCatalogSearchTerm(value));
-
 /** Same matching and ranking as Kai's header search: exact name, then prefix, then substring. */
 export const matchCategories = (
   categories: CatalogCategory[],
@@ -91,20 +89,20 @@ export const matchCategories = (
   query: string,
   limit = 4,
 ): RemoteCategorySuggestion[] => {
-  const normalizedQuery = foldedTitle(query);
-  if (!normalizedQuery) {
+  const { needle } = readSearchQuery(query);
+  if (needle === "") {
     return [];
   }
   const rank = (normalizedName: string) => {
-    if (normalizedName === normalizedQuery) {
+    if (normalizedName === needle) {
       return 0;
     }
-    return normalizedName.startsWith(normalizedQuery) ? 1 : 2;
+    return normalizedName.startsWith(needle) ? 1 : 2;
   };
   const matches: { category: CatalogCategory; normalizedName: string }[] = [];
   for (const category of categories) {
-    const normalizedName = foldedTitle(category.name);
-    if (normalizedName.includes(normalizedQuery)) {
+    const normalizedName = technicalSearchText(category.name);
+    if (normalizedName.includes(needle)) {
       matches.push({ category, normalizedName });
     }
   }
@@ -128,11 +126,11 @@ export const matchContent = (
   query: string,
   limit = 4,
 ): RemoteContentSuggestion[] => {
-  const normalizedQuery = foldedTitle(query);
-  if (!normalizedQuery) {
+  const { needle } = readSearchQuery(query);
+  if (needle === "") {
     return [];
   }
-  const holds = (text: string) => foldedTitle(text).includes(normalizedQuery);
+  const holds = (text: string) => technicalSearchText(text).includes(needle);
   const byTitle = titles.filter(({ title }) => holds(title));
   const byPerex = titles.filter(
     ({ perex, title }) => perex !== undefined && !holds(title) && holds(perex),
@@ -155,24 +153,22 @@ const parameterText = (parameters: CatalogParameter[]) =>
 
 /** Which variants of a full product record a search query points at (same rule as Kai's catalog search). */
 export const matchSearchVariants = (product: CatalogProduct, query: string): SearchVariantMatch => {
-  const normalizedQuery = normalizeCatalogSearchTerm(query);
+  const read = readSearchQuery(query);
   const { variants } = product.detail;
   const only = variants.length === 1 ? variants[0] : undefined;
-  if (!normalizedQuery) {
+  if (read.words.length === 0) {
     return { matching: [], only };
   }
-  const matchingVariants = variants.filter((variant) =>
-    matchesProductVariantSearch(variant, normalizedQuery),
-  );
+  const matchingVariants = variants.filter((variant) => matchesProductVariantSearch(variant, read));
   const exactSkuMatches = matchingVariants.filter(
-    (variant) => normalizeCatalogSearchTerm(variant.sku) === normalizedQuery,
+    (variant) => foldSearchText(variant.sku) === read.literal,
   );
   if (exactSkuMatches.length > 0) {
     return { matching: exactSkuMatches, only };
   }
-  const productMatches = normalizeCatalogSearchTerm(
+  const productMatches = technicalSearchText(
     `${product.name} ${product.sku} ${product.description} ${parameterText(product.detail.parameters)}`,
-  ).includes(normalizedQuery);
+  ).includes(read.needle);
   return { matching: productMatches ? [] : matchingVariants, only };
 };
 

@@ -24,6 +24,8 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { flow } from 'effect/Function';
 import { MAX_STOREFRONT_CART_LINES } from '@app/merchandise-storefront-contracts/order-quantity';
+import { foldSearchText, readSearchQuery } from '@app/merchandise-storefront-contracts/search-text';
+import type { SearchQuery } from '@app/merchandise-storefront-contracts/search-text';
 import { MOVEMENT_PAGE_LIMIT, PriceListTargetSchema, StoredOrderSchema } from '../../shared/apis/records.ts';
 import { notificationPayment, staffOrderOf } from './comgate-attempts.ts';
 import type {
@@ -112,8 +114,6 @@ import { productInMarketCurrency, searchVariantOffer } from './market-pricing.ts
 import {
   attributeStorefrontSearch,
   DEFAULT_STOREFRONT_PAGE_SIZE,
-  normalizeSearchText,
-  storefrontSearchWords,
   storefrontStatusOf,
   toStorefrontProduct,
 } from './storefront-catalog.ts';
@@ -135,7 +135,7 @@ const OPEN_ORDER_STATUSES: readonly OrderStatus[] = ['NEW', 'CONFIRMED', 'PACKIN
 
 const likeEscape = (value: string) => value.replaceAll(/[\\%_]/gu, (match) => `\\${match}`);
 const wordsOf = (text: string | undefined) =>
-  normalizeSearchText(text ?? '')
+  foldSearchText(text ?? '')
     .split(/\s+/u)
     .filter((word) => word !== '');
 const containsAll = (column: SQL | AnyPgColumn, words: readonly string[]) =>
@@ -303,7 +303,7 @@ const decodePageTaxRates = (scope: StoreScope, stored: (typeof catalogHeads.$inf
         Effect.mapError(storedRowsFailure),
       );
 
-/** `storefrontSearchWords` in PostgreSQL, over one document's search fields. */
+/** `technicalSearchText` in PostgreSQL, over one document's search fields. */
 const storefrontSearchTextSql = (doc: SQL, sku: SQL, extra: SQL) =>
   sql`"demo_merchandise"."storefront_search_text"(${doc}, ${sku}, ${extra})`;
 
@@ -1099,6 +1099,21 @@ const storefrontSearchFilter = (scope: StoreScope, words: readonly string[]) => 
     )))`;
 };
 
+const technicalTextSql = (folded: AnyPgColumn) => sql`"demo_merchandise"."storefront_technical_text"(${folded})`;
+
+/** `searchRankOf` in PostgreSQL. `offset 0` keeps the two folds to one each per matching product. */
+const searchRankSql = ({ needle, standards, words }: SearchQuery) => {
+  const part = `%${likeEscape(needle)}%`;
+  const named = standards.map((pattern) => sql`(keys.name || ' ' || keys.sku) ~ ${pattern}`);
+  return sql`(select case
+      when keys.name = ${needle} or keys.sku = ${needle} then 0
+      else case when ${and(...named) ?? sql`true`} then 0 else 3 end
+        + case when keys.name like ${part} or keys.sku like ${part} then 1
+          when ${and(...containsAll(sql`(keys.name || ' ' || keys.sku)`, words))} then 2 else 3 end
+      end
+    from (select ${technicalTextSql(products.nameKey)} as name, ${technicalTextSql(products.skuKey)} as sku offset 0) keys)`;
+};
+
 const SearchVariantRowSchema = Schema.Struct({
   attributes: Schema.String,
   description: Schema.String,
@@ -1113,8 +1128,8 @@ const SearchVariantRowSchema = Schema.Struct({
 });
 type SearchVariantRow = typeof SearchVariantRowSchema.Type;
 
-const searchPlanOf = (product: ProductRecord, rows: readonly SearchVariantRow[], needle: string) => {
-  const { attributed, productMatches } = attributeStorefrontSearch(product, rows, needle);
+const searchPlanOf = (product: ProductRecord, rows: readonly SearchVariantRow[], search: SearchQuery) => {
+  const { attributed, productMatches } = attributeStorefrontSearch(product, rows, search);
   let kind: SearchMatch['kind'] = 'unattributed';
   let selected: SearchVariantRow | undefined;
   if (attributed.length === 1) {
@@ -1218,10 +1233,10 @@ export const withinVariantBound = <Row>(rows: readonly Row[]) =>
 const currentSearchMatches = Effect.fn('MerchandiseQueries.currentSearchMatches')(function* currentSearchMatches(
   scope: StoreScope,
   page: ProductPage,
-  needle: string,
+  search: SearchQuery,
   pricing: Option.Option<StoredMarket>,
 ) {
-  if (needle === '') {
+  if (search.words.length === 0) {
     return new Map<string, SearchMatch>();
   }
   const matches = yield* Effect.forEach(
@@ -1230,7 +1245,7 @@ const currentSearchMatches = Effect.fn('MerchandiseQueries.currentSearchMatches'
       const rows = yield* decodeSearchRows(scope, Schema.Array(SearchVariantRowSchema), page, index).pipe(
         Effect.flatMap(withinVariantBound),
       );
-      const plan = searchPlanOf(product, rows, needle);
+      const plan = searchPlanOf(product, rows, search);
       const match = yield* searchMatchOf(scope, plan, pricing, page.rates, page.held);
       return [product.id, match] as const;
     }),
@@ -1336,8 +1351,8 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
   const catalog = catalogInCzk(input.query, pricing);
   const featuredIds = sql`${featuredProductIdsOf(scope)}::text[]`;
   const categoryId = catalog.categorySlug === undefined ? undefined : categoryIdBySlug(db, scope, catalog.categorySlug);
-  const needle = normalizeSearchText(catalog.q ?? '');
-  const words = storefrontSearchWords(needle);
+  const search = readSearchQuery(catalog.q ?? '');
+  const { words } = search;
   const baseFilters = [
     ...storefrontFilters(catalog, featuredIds, categoryId),
     mainSourceListingFilter(scope, catalog),
@@ -1345,18 +1360,7 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
     Option.getOrUndefined(offer),
   ];
   const filters = [...baseFilters, storefrontSearchFilter(scope, words)];
-  const nameSku = sql`${products.nameKey} || ' ' || ${products.skuKey}`;
-  const relevance =
-    words.length === 0
-      ? []
-      : [
-          sql`case
-            when ${products.nameKey} = ${needle} or ${products.skuKey} = ${needle} then 0
-            when ${products.nameKey} like ${`%${likeEscape(needle)}%`} or ${products.skuKey} like ${`%${likeEscape(needle)}%`} then 1
-            when ${and(...containsAll(nameSku, words))} then 2
-            else 3 end`,
-          desc(products.hasPhoto),
-        ];
+  const relevance = words.length === 0 ? [] : [searchRankSql(search), desc(products.hasPhoto)];
   const base = storefrontBaseOrder(catalog, featuredIds);
   const named = catalog.sort === 'name' || (catalog.sort === undefined && words.length > 0);
   const ranked = named ? [...relevance, asc(products.nameKey), asc(products.ordinal)] : base;
@@ -1380,7 +1384,7 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
       offset,
       orderBy,
       pageSize,
-      search: needle !== '',
+      search: words.length > 0,
       variantBudget: walk ? WALK_VARIANT_BUDGET : DETAIL_VARIANT_BUDGET,
     });
   const { slug } = catalog;
@@ -1391,7 +1395,7 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
   if (result.head === null) {
     return yield* new MerchandiseStoreFailure({ reason: CATALOG_NOT_INITIALIZED_REASON });
   }
-  const matches = yield* currentSearchMatches(scope, result, needle, pricing);
+  const matches = yield* currentSearchMatches(scope, result, search, pricing);
   const converted = result.products.map((record) => {
     const product = storefrontProductOf(
       variantIds === undefined || record.variantRecords === undefined

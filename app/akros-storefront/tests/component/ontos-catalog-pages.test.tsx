@@ -56,8 +56,11 @@ let request: ReturnType<typeof nextRequest>;
 const listingQueries: OwnerQuery[] = [];
 const browsers: Window[] = [];
 
+let listingOutage = false;
+
 beforeEach(async () => {
   listingQueries.length = 0;
+  listingOutage = false;
   answerListing = () => listingPage(100);
   network = await serveHttp(
     ownerDouble(async (owner) => {
@@ -86,6 +89,9 @@ beforeEach(async () => {
         listingQueries.push(query);
         return answerListing(query);
       })();
+      if (listingOutage && listingQueries.length > 0) {
+        return Response.json({ code: "unavailable" }, { status: 500 });
+      }
       return Response.json(
         body.audience === "merchandise" ? { ...result, market: catalogMarket } : result,
       );
@@ -184,5 +190,17 @@ describe("OntOS category pages", () => {
       "Nenalezeny žádné produkty. Upravte nebo vymažte filtry.",
     );
     expect(document.querySelector("main article")).toBeNull();
+  });
+  it("fails into the error view, never into „nothing found“, while the owner cannot search", async () => {
+    listingOutage = true;
+    await expect(
+      renderPage(() =>
+        CategoryPage({
+          params: Promise.resolve({ slug: "srouby" }),
+          searchParams: Promise.resolve({ q: "šroub nedostupný" }),
+        }),
+      ),
+    ).rejects.toThrow();
+    expect(listingQueries.map(({ q }) => q)).toContain("šroub nedostupný");
   });
 });

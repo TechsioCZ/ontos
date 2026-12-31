@@ -1,4 +1,5 @@
 import "server-only";
+import { SEARCH_QUERY_MAX_LENGTH } from "@app/merchandise-storefront-contracts/search-text";
 import { createOperation } from "@ontos/storefront-runtime";
 import { Option, Schema } from "effect";
 import { getBrandId } from "@/brand/market-policy";
@@ -8,7 +9,7 @@ import { requestChannel } from "@/ontos/channel";
 import { withCustomerPrices } from "@/ontos/customer-prices";
 import { guard, jsonValue, problem, requestDictionary } from "@/ontos/http";
 import { storefrontRuntime } from "@/ontos/runtime";
-import { SEARCH_QUERY_MAX_LENGTH, SEARCH_QUERY_MIN_LENGTH } from "@/ontos/search-query";
+import { SEARCH_QUERY_MIN_LENGTH } from "@/ontos/search-query";
 import {
   matchCategories,
   matchContent,

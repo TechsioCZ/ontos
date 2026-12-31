@@ -1,17 +1,18 @@
 import "server-only";
 import { StorefrontSuggestionSchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import type { StorefrontSuggestionVariant } from "@app/merchandise-storefront-contracts/storefront-records";
+import {
+  foldSearchText,
+  holdsWords,
+  readSearchQuery,
+  searchRankOf,
+  technicalSearchText,
+} from "@app/merchandise-storefront-contracts/search-text";
 import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import { Schema } from "effect";
 import { constVoid } from "effect/Function";
 import { getBrandId } from "@/brand/market-policy";
-import {
-  catalogSearchWords,
-  foldStandards,
-  normalizeCatalogSearchTerm,
-  technicalText,
-} from "@/lib/product-variant-search";
 import { publishedTitles } from "./articles";
 import type { PublishedTitle } from "./articles";
 import { createCatalog } from "./catalog-model";
@@ -107,19 +108,11 @@ const readRecords = async (
     { once: true, operation },
   );
 
-/** The owner folds „din 933“ in its stored texts, but no hyphen, no EN and nothing in the keys that rank the hits. */
-const withFoldedTexts = (entry: IndexedProduct): IndexedProduct => ({
+/** The owner stores its search texts folded; the keys that rank and order its products keep their spelling. */
+const withFoldedKeys = (entry: IndexedProduct): IndexedProduct => ({
   ...entry,
-  nameKey: technicalText(entry.nameKey),
-  skuKey: technicalText(entry.skuKey),
-  text: foldStandards(entry.text),
-  variants: entry.variants.map(([id, name, sku, text, ...offer]) => [
-    id,
-    name,
-    sku,
-    foldStandards(text),
-    ...offer,
-  ]),
+  nameKey: technicalSearchText(entry.nameKey),
+  skuKey: technicalSearchText(entry.skuKey),
 });
 
 /** One owner read with a time limit of its own: a slow page does not use up the time of the next one. */
@@ -176,7 +169,7 @@ const finishWalk = async (scope: SuggestionScope, walk: Walk): Promise<void> => 
   for (const entry of page.suggestions) {
     // Taken out first: a product read again stands where its newer page has it.
     held.delete(entry.product.id);
-    held.set(entry.product.id, withFoldedTexts(entry));
+    held.set(entry.product.id, withFoldedKeys(entry));
   }
   const after = page.productsNextOffset;
   if (after === undefined) {
@@ -646,8 +639,6 @@ export const fillSuggestionIndexes = async (): Promise<void> => {
 
 const skuOf = (variant: StorefrontSuggestionVariant) => variant[2];
 const textOf = (variant: StorefrontSuggestionVariant) => variant[3];
-const holdsAll = (text: string, words: readonly string[]) =>
-  words.every((word) => text.includes(word));
 
 /** `searchVariantOffer` of merchandise, from the compact row. */
 const offerOf = (variant: StorefrontSuggestionVariant, currency: string) => {
@@ -699,12 +690,10 @@ const searchMatchOf = (
 ) => {
   const remaining = words.filter((word) => !text.includes(word));
   const productMatches = remaining.length === 0;
-  const exact = variants.filter(
-    (variant) => normalizeCatalogSearchTerm(skuOf(variant)) === literal,
-  );
+  const exact = variants.filter((variant) => foldSearchText(skuOf(variant)) === literal);
   const partial = productMatches
     ? []
-    : variants.filter((variant) => holdsAll(textOf(variant), remaining));
+    : variants.filter((variant) => holdsWords(textOf(variant), remaining));
   const attributed = exact.length > 0 ? exact : partial;
   if (attributed.length > 1) {
     return { count: attributed.length, kind: "multiple" };
@@ -718,37 +707,11 @@ const searchMatchOf = (
   };
 };
 
-/** The standards a query names, each matching only its whole number: `din933` is neither `din9331` nor `din933z1`. */
-const standardsOf = (words: readonly string[]) =>
-  words.flatMap((word) => {
-    const [standard] = /^(?:din|iso|csn|en)\d[a-z0-9]*/u.exec(word) ?? [];
-    return standard === undefined ? [] : [new RegExp(`(?<![a-z0-9])${standard}(?![a-z0-9])`, "u")];
-  });
-
-/**
- * The relevance of `storefrontProducts` in merchandise: the name or SKU itself, a part of it, its words, other text.
- * Products named after the very standards of the query go before all others but the name or SKU itself.
- */
-const rankOf = (
-  { nameKey, skuKey }: IndexedProduct,
-  needle: string,
-  words: readonly string[],
-  standards: readonly RegExp[],
-): number => {
-  if (nameKey === needle || skuKey === needle) {
-    return 0;
-  }
-  const keys = `${nameKey} ${skuKey}`;
-  const base = standards.every((standard) => standard.test(keys)) ? 0 : 3;
-  if (nameKey.includes(needle) || skuKey.includes(needle)) {
-    return base + 1;
-  }
-  return base + (holdsAll(keys, words) ? 2 : 3);
-};
-
 const isHit = ({ text, variants }: IndexedProduct, words: readonly string[]) => {
   const remaining = words.filter((word) => !text.includes(word));
-  return remaining.length === 0 || variants.some((variant) => holdsAll(textOf(variant), remaining));
+  return (
+    remaining.length === 0 || variants.some((variant) => holdsWords(textOf(variant), remaining))
+  );
 };
 
 const searchCatalogue = (
@@ -758,15 +721,14 @@ const searchCatalogue = (
   pageSize: number,
   requested: number,
 ): ProductPage => {
-  const literal = normalizeCatalogSearchTerm(query);
-  const needle = technicalText(query);
-  const words = catalogSearchWords(query);
-  const standards = standardsOf(words);
+  const search = readSearchQuery(query);
+  const { literal, words } = search;
+  const rankOf = searchRankOf(search);
   const hits = words.length === 0 ? [] : products.filter((product) => isHit(product, words));
   const page = Math.min(requested, Math.max(1, Math.ceil(hits.length / pageSize)));
   const shown = hits
     .map((product) => ({
-      order: rankOf(product, needle, words, standards) * 2 + (product.hasPhoto ? 0 : 1),
+      order: rankOf(product.nameKey, product.skuKey) * 2 + (product.hasPhoto ? 0 : 1),
       product,
     }))
     .toSorted((left, right) => left.order - right.order)
