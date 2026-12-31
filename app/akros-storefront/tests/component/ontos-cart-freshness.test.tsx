@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, it, rstest } from "@rstest/core";
-import { CartProvider } from "@/features/cart/cart-provider";
+import { afterEach, describe, expect, it, rstest } from "@rstest/core";
+import { CartProvider, SessionCartProvider } from "@/features/cart/cart-provider";
 import type { CartState } from "@/features/cart/cart-state";
+import { FAILED_QUOTE, OPENING_QUOTE_HEADER } from "@/lib/opening-quote";
 import { CartQuoteProvider, CartRevalidation, useCartQuote } from "@/ontos/cart-revalidation";
 
 import { browserAt, serveHttp } from "../support/http";
@@ -95,6 +96,85 @@ it("keeps the account revision on a reordered quote, but persists a real stock c
     window.dispatchEvent(new Event("focus"));
   });
   await waitFor(() => expect(writes).toEqual([7]));
+});
+
+const paths = () =>
+  (network?.requests ?? []).map(({ method, url }) => `${method} ${new URL(url).pathname}`);
+const amount = () => screen.getByTestId<HTMLDataElement>("amount").value;
+
+describe("a cart page opened by a signed-in customer", () => {
+  const verdict = {
+    canCheckout: true,
+    cart,
+    issues: [],
+    priceChanged: false,
+    totals: { netMinor: 100, shippingMinor: null, totalMinor: 121, totalVatMinor: 21 },
+  };
+  const open = async (second: (() => Promise<object>) | null) => {
+    network = await serveHttp(async (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/ontos/account") {
+        return Response.json({ account: { id: "customer" }, state: "authenticated" });
+      }
+      if (path === "/api/ontos/cart") {
+        return Response.json(verdict);
+      }
+      expect(request.headers.get(OPENING_QUOTE_HEADER)).not.toBeNull();
+      const encoder = new TextEncoder();
+      return new Response(
+        new ReadableStream({
+          start: async (controller) => {
+            const snapshot = {
+              collection: { activeCartId: "default", carts: [{ cart, id: "default", name: "T" }] },
+              customerAccountId: "customer",
+              marketId: "50000000-0000-4000-8000-000000000001",
+              revision: 7,
+            };
+            controller.enqueue(encoder.encode(`${JSON.stringify(snapshot)}\n`));
+            if (second !== null) {
+              controller.enqueue(encoder.encode(`${JSON.stringify(await second())}\n`));
+            }
+            controller.close();
+          },
+        }),
+      );
+    });
+    browserAt(network.origin);
+    document.body.dataset.sfCartQuote = "";
+    render(
+      <SessionCartProvider hasPortalCookie storageScope="">
+        <CartQuoteProvider>
+          <CartRevalidation />
+          <Probe />
+        </CartQuoteProvider>
+      </SessionCartProvider>,
+    );
+  };
+
+  it("shows the cart first and its verified total from the same request, and asks anew on return", async () => {
+    const total = Promise.withResolvers<object>();
+    await open(async () => await total.promise);
+    await waitFor(() =>
+      expect(screen.getByText("Ověřuji aktuální cenu a dostupnost v OntOS…")).toBeTruthy(),
+    );
+    expect(amount()).toBe("unverified");
+    expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("false");
+    total.resolve(verdict);
+    await waitFor(() => expect(amount()).toBe("121"));
+    expect(paths().toSorted()).toEqual(["GET /api/ontos/account", "GET /api/ontos/carts"]);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(paths()).toContain("POST /api/ontos/cart"));
+  });
+
+  it("offers a retry when the verdict failed, never a total", async () => {
+    await open(async () => FAILED_QUOTE);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Zkusit znovu" })).toBeTruthy());
+    expect(amount()).toBe("unverified");
+    expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("false");
+    expect(paths()).not.toContain("POST /api/ontos/cart");
+  });
 });
 
 // STABLE answers a quote in 0.3–4.2 s. The old 9.75 s verification lifetime, refreshed every 7 s, blanked the shown

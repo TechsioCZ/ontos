@@ -3,6 +3,7 @@ import { createContext, useContext, useLayoutEffect, useState, useSyncExternalSt
 import type { ReactNode } from "react";
 import { Equal } from "effect";
 import { Button } from "@techsio/ui-kit/atoms/button";
+import { closeOpeningQuote, openingQuoteFor } from "@/features/cart/account-carts";
 import { useCart } from "@/features/cart/cart-provider";
 import {
   useCheckoutDeliveryId,
@@ -172,6 +173,29 @@ interface QuoteSubscription extends QuoteScope, QuoteSink {
   checkNow: boolean;
 }
 
+/** The verdict on this exact scope, null when it failed: the one the page's cart request already brings, else a check of its own. */
+const readQuote = async (scope: QuotedScope, signal: AbortSignal): Promise<Quote | null> => {
+  const opening = openingQuoteFor(scope.cart, scope);
+  if (opening !== null) {
+    const quote = await opening.answer;
+    if (!signal.aborted) {
+      closeOpeningQuote();
+    }
+    if (quote !== null) {
+      return quote === "failed" ? null : quote;
+    }
+  }
+  const response = await fetch("/api/ontos/cart", {
+    body: JSON.stringify(scope),
+    cache: "no-store",
+    headers: { "content-type": "application/json", ...marketRequestHeaders() },
+    method: "POST",
+    signal,
+  });
+  const body: unknown = await response.json();
+  return response.ok && isCartQuote(body) ? body : null;
+};
+
 /**
  * A single cart's request and browser listeners share one cancellation lifetime. The cart is verified when it (or the
  * chosen delivery and payment) changes, when the shopper enters a checkout step and when they return to the tab; the
@@ -230,25 +254,18 @@ const subscribeCartQuote = ({
     begin({ checking: true });
     // The route owns its deadline. Only a superseding quote or a detached scope aborts this read.
     try {
-      const response = await fetch("/api/ontos/cart", {
-        body: JSON.stringify({ cart, deliveryId, paymentMethodId }),
-        cache: "no-store",
-        headers: { "content-type": "application/json", ...marketRequestHeaders() },
-        method: "POST",
-        signal: controller.signal,
-      });
-      const body: unknown = await response.json();
+      const quote = await readQuote({ cart, deliveryId, paymentMethodId }, controller.signal);
       if (controller.signal.aborted) {
         return;
       }
-      if (response.ok && isCartQuote(body)) {
-        applyQuote({ cart, deliveryId, paymentMethodId }, body, {
+      if (quote === null) {
+        settle({ error: quoteFailure });
+      } else {
+        applyQuote({ cart, deliveryId, paymentMethodId }, quote, {
           dispatch,
           handOver,
           update: settle,
         });
-      } else {
-        settle({ error: quoteFailure });
       }
     } catch {
       if (!controller.signal.aborted) {
