@@ -11,6 +11,7 @@
  * scope as associated data), so whoever carries a receipt cannot read the owner verdicts and Pricing terms it holds.
  * A missing, expired, foreign, tampered or non-matching receipt opens to nothing.
  */
+import { trustedNow } from '@app/core-runtime';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -35,7 +36,7 @@ import { CartSelectionIdSchema, CartTenantIdSchema } from '@app/commerce-cart-co
 import { PricingMaterialChangeClassificationSchema } from '@app/pricing-contracts/domain/material-change';
 import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import { PricingProposedTermsSnapshotSchema } from '@app/pricing-contracts/domain/price-reconfirmation';
-import { Clock, Config, Duration, Effect, Option, Redacted, Result, Schema } from 'effect';
+import { DateTime, Config, Duration, Effect, Option, Redacted, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Base64, Base64Url, Hex } from 'effect/encoding';
 import { CheckoutChoiceEvidenceSchema } from './checkout-choices-owners.ts';
@@ -250,7 +251,7 @@ export const sealCartCandidateReceipt = Effect.fn('cartCandidateReceipt.seal')(f
     readonly operation: ReceiptBody['operation'];
   },
 ) {
-  const now = yield* Clock.currentTimeMillis;
+  const now = yield* trustedNow.pipe(Effect.map(DateTime.toEpochMillis));
   const random = yield* SecureRandom.SecureRandom;
   const [nonceBytes, iv] = yield* Effect.all([random.randomBytes(NONCE_BYTES), random.randomBytes(IV_BYTES)], {
     concurrency: 1,
@@ -323,7 +324,7 @@ export const openCartCandidateReceipt = Effect.fn('cartCandidateReceipt.open')(f
     return Option.none<CartCandidateAnswers>();
   }
   const body = yield* decodeBody(new TextDecoder().decode(text.value)).pipe(Effect.option);
-  const now = yield* Clock.currentTimeMillis;
+  const now = yield* trustedNow.pipe(Effect.map(DateTime.toEpochMillis));
   if (
     Option.isNone(body) ||
     body.value.digest !== presented.digest ||

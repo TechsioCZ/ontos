@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { CartPreWriteBase, CartScope } from '@app/commerce-cart-contracts/domain/cart-scope';
 import type { RepeatHistoricalLine, RepeatPurchaseIntent } from '@app/commerce-cart-contracts/domain/cart-repeat';
 import { isEvidencedRepeatChange } from '@app/commerce-cart-contracts/domain/cart-repeat';
-import { Effect, Result } from 'effect';
+import { Layer, Effect, Result } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { makeCartCustomerChange } from '../../src/services/cart-customer-change.service.ts';
 import type { HistoricalSelectionPort } from '../../src/services/cart-handoff-ports.ts';
@@ -22,6 +22,7 @@ import {
   unitId,
   variant,
 } from '../support/cart-l1b-harness.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1976 against a real PostgreSQL: the Cart-owner side of Repeat Order. Historical selection equivalence is a scripted
@@ -116,7 +117,7 @@ const openCount = (h: Harness) =>
     readonly n: number;
   }>`select count(*)::int as n from commerce_cart.carts where tenant_id = ${h.tenantId} and open_scope_key is not null`;
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'creates a Cart best-effort with one result per source line and answers a retry with the same Cart (#1976)',
     () =>

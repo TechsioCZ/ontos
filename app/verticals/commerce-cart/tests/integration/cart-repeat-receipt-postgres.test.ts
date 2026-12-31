@@ -6,7 +6,7 @@ import type {
   CartRepeatPayload,
 } from '@app/commerce-cart-contracts/domain/cart-repeat';
 import type { CartScope } from '@app/commerce-cart-contracts/domain/cart-scope';
-import { ConfigProvider, Effect, Redacted } from 'effect';
+import { Layer, ConfigProvider, Effect, Redacted } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { makeCartCustomerChange, liveCartOwnerPorts } from '../../src/services/cart-customer-change.service.ts';
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
@@ -28,6 +28,7 @@ import {
   unitId,
   variant,
 } from '../support/cart-l1b-harness.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1976 (ADR-0041, the product owner's decision on H3): Repeat Order decides on a sealed receipt of the Cart's own
@@ -185,7 +186,7 @@ const openCount = (h: Harness) =>
     readonly n: number;
   }>`select count(*)::int as n from commerce_cart.carts where tenant_id = ${h.tenantId} and open_scope_key is not null`;
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('creates the Cart on the receipt of the real verification, with the occurrence the owners named', () =>
     Effect.gen(function* repeatOnReceipt() {
       const h = yield* harness();

@@ -13,7 +13,7 @@ import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/sys
 import { getReadHandler, getReadServiceFactory } from '@app/core-runtime/testing/reads';
 import { VerifyPromotionProofRequestSchema } from '@app/promotion-contracts/verify-promotion-proof';
 import type { VerifyPromotionProofRequest } from '@app/promotion-contracts/verify-promotion-proof';
-import { Cause, DateTime, Effect, Exit, Option, Schema } from 'effect';
+import { Layer, Cause, DateTime, Effect, Exit, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { admitPurchaseCandidateRead } from '../../src/api/admit-purchase-candidate.read.ts';
@@ -30,6 +30,7 @@ import { confirmVoucherChoices } from '../../src/services/voucher-choice-confirm
 import { purchaseCandidateAdmissions } from '../../src/services/persistence-schema.service.ts';
 import { makePersistenceFixture, nativeServices } from '../support/persistence.fixture.ts';
 import { asStorefrontWorkload } from '../support/storefront-workload-scope.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * A signed-in customer's Voucher choice at Promotion (E29, #1957, ADR-0041) against a real PostgreSQL, as the request
@@ -304,7 +305,7 @@ const gateScenario = Effect.gen(function* gate() {
   );
 });
 
-it.layer(nativeServices, { excludeTestServices: true })(
+it.layer(Layer.merge(nativeServices, standInDatabaseClock), { excludeTestServices: true })(
   'a signed-in customer Voucher choice at Promotion on native PostgreSQL under the request role',
   (suite) => {
     suite.effect(

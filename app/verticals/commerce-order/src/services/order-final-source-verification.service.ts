@@ -9,7 +9,7 @@ import {
   PricingCommitmentConfirmationVerifiedSchema,
 } from '@app/pricing-contracts/domain/commitment-confirmation';
 import { FinalOrderTaxResponseSchema } from '@app/tax/api';
-import { CoreSearchResourceRefSchema } from '@app/core-runtime';
+import { CoreSearchResourceRefSchema, trustedNow } from '@app/core-runtime';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { Context, DateTime, Effect, Layer, Option, Schema, Predicate } from 'effect';
@@ -630,7 +630,7 @@ export const OrderFinalSourceVerificationLive = Layer.effect(
       preparedPricingBinding: Effect.fn('OrderFinalSources.preparedPricingBinding')(function* preparedPricingBinding({
         state,
       }: SourceInput) {
-        const now = yield* DateTime.now;
+        const now = yield* trustedNow.pipe(Effect.mapError(unavailable));
         const until = Math.min(
           DateTime.toEpochMillis(state.bundle.proposal.expiresAt),
           DateTime.toEpochMillis(DateTime.makeUnsafe(state.bundle.finalization.pricing.quotation.validity.validUntil)),

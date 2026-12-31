@@ -1,4 +1,5 @@
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import type {
   PrivacyMeasure,
   PrivacyOwnerCoveragePart,
@@ -7,7 +8,8 @@ import type {
   PrivacyOwnerScope,
 } from '@app/shared-contracts';
 import { and, eq, isNotNull, or } from 'drizzle-orm';
-import { DateTime, Effect } from 'effect';
+import type { DateTime } from 'effect';
+import { Effect } from 'effect';
 import {
   commitmentHistory,
   committedOrders,
@@ -171,7 +173,7 @@ export const orderPrivacyCoverage = Effect.fn('Order.privacyCoverage')(function*
     orderId !== undefined
       ? yield* inspectCopies(tx, orderId, tenantId, legalEntityId)
       : undefined;
-  const assessedAt = yield* DateTime.now;
+  const assessedAt = yield* trustedNow;
   const coverageParts = scope.requestedScopePartRefs.map((scopeRef): PrivacyOwnerCoveragePart => {
     const foundContentRefs = copies?.get(scopeRef) ?? [];
     const part = { evidenceRefs: foundContentRefs, foundContentRefs, observedAt: assessedAt, scopeRef };

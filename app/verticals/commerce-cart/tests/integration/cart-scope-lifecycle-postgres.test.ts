@@ -19,11 +19,12 @@ import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { AdminSql, l1bTestLive } from '../support/cart-l1b-harness.ts';
 import { defineRelations } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Effect, Result, Schema } from 'effect';
+import { Layer, Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { carts, cartRevisions, populationCartHeads } from '../../src/database/schema.ts';
 import { cartPopulationService } from '../../src/services/cart-population.service.ts';
 import type { CartEffectStep, CartHolderIdentity } from '../../src/services/cart-population.service.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1925, #1926, #1927, #1929 against a real PostgreSQL with the owner schema, RLS, constraint triggers and
@@ -348,7 +349,7 @@ const populationBytesScenario = Effect.gen(function* populationBytes() {
   expect(above).toMatchObject({ code: 'cart_population_unavailable' });
 });
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('lets exactly one racing first addition open the Cart; the loser gets a conflict and re-proposes', () =>
     Effect.gen(function* concurrentFirstAdditions() {
       const h = yield* harness();

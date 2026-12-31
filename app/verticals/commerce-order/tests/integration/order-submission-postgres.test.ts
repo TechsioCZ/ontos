@@ -17,6 +17,7 @@ import { moduleActor, verifiedScope } from '../support/verified-gateway-scope.ts
 import type { RecoveryEvidence } from '../../src/services/direct-order-persistence.ts';
 import { orderCommitmentReadServices } from '../../src/api/order-commitment-read-support.ts';
 import { inScope, OrderRecordsDatabase, orderRecordsLayer } from '../support/order-records-database.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const recover = (caller: OperationalScope, evidence: RecoveryEvidence) =>
   inScope(caller, (tx) =>
@@ -99,7 +100,7 @@ const closureRaceScenario = Effect.fnUntraced(function* closureRace(first: 'stop
   }
 });
 
-it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
+it.layer(Layer.merge(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), standInDatabaseClock), {
   excludeTestServices: true,
   timeout: 120_000,
 })((suite) => {

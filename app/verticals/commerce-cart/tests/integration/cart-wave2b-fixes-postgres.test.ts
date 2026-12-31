@@ -5,7 +5,7 @@ import { CartChangeRejected } from '@app/commerce-cart-contracts/domain/cart-eva
 import type { CartTransferPayload } from '@app/commerce-cart-contracts/domain/cart-transfer';
 import type { RepeatHistoricalLine, RepeatPurchaseIntent } from '@app/commerce-cart-contracts/domain/cart-repeat';
 import type { CartPreWriteBase } from '@app/commerce-cart-contracts/domain/cart-scope';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { makeCartCustomerChange } from '../../src/services/cart-customer-change.service.ts';
 import { unavailableHandoffPorts } from '../../src/services/cart-handoff-ports.ts';
@@ -27,6 +27,7 @@ import {
   unitId,
   variant,
 } from '../support/cart-l1b-harness.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 L1 wave 2b fix round against a real PostgreSQL: a Guest Quotation is no Retail authority, an expired Cart never
@@ -146,7 +147,7 @@ const unpriced = (disclosure: 'ACKNOWLEDGEMENT_ONLY' | 'CONTENT'): PortOverrides
 const verdictsOf = (failure: { readonly _tag: string }) =>
   Schema.is(CartChangeRejected)(failure) ? failure.verdicts : [];
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('does not carry a Guest Quotation into the Retail Cart as the price baseline (#1934)', () =>
     Effect.gen(function* quotationBaseline() {
       const h = yield* harness();

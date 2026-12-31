@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { makeCartCustomerChange } from '../../src/services/cart-customer-change.service.ts';
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
@@ -6,6 +6,7 @@ import { cartRepeatService } from '../../src/services/cart-repeat.service.ts';
 import { cartTransferService } from '../../src/services/cart-transfer.service.ts';
 import { l1bTestLive, principalA } from '../support/cart-l1b-harness.ts';
 import { authorized, foreignCart, portsWith, request, worldsOf } from '../support/cart-scope-worlds.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const worlds = worldsOf({
   customerChange: makeCartCustomerChange,
@@ -19,7 +20,7 @@ const worlds = worldsOf({
  * Cart Scope the asker states.
  */
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'hands no stored revision of a Cart of another Storefront to the Delivery or Order side (#1993, #1996)',
     () =>

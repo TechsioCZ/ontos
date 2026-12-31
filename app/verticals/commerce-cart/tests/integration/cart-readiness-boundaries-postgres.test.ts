@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
 import { cartRepeatService } from '../../src/services/cart-repeat.service.ts';
@@ -8,6 +8,7 @@ import type { WholeCandidatePricingAnswer } from '../../src/services/cart-owner-
 import { AdminSql, l1bHarness, l1bTestLive, noCart, principalA, variant } from '../support/cart-l1b-harness.ts';
 import { approvingPorts } from '../support/cart-owner-fixtures.ts';
 import type { PortOverrides } from '../support/cart-owner-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1958 H5 and #1956 H5 against a real PostgreSQL under the request role. The owners are scripted at the Cart's
@@ -82,7 +83,7 @@ const taxOnlyChangeScenario = Effect.gen(function* taxOnlyChange() {
   }
 });
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'keeps the valid pre-Tax Pricing terms of a held Cart when only the Tax changed: Tax blocks, the price is not asked to be reconfirmed (#1958 H5)',
     () => taxOnlyChangeScenario,

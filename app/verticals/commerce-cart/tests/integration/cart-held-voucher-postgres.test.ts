@@ -1,5 +1,5 @@
 import type { CartChoiceChangeSchema } from '@app/commerce-cart-contracts/domain/cart-choices';
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 import type { CartChange } from '../../src/services/cart-candidate.ts';
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
@@ -11,6 +11,7 @@ import { approvingPorts, guestSessionRef } from '../support/cart-owner-fixtures.
 import { scriptedPricing } from '../support/cart-pricing-terms.ts';
 import type { PortOverrides } from '../support/cart-owner-fixtures.ts';
 import type { CandidateRequest } from '../../src/services/cart-owner-ports.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1957 against a real PostgreSQL under the request role (the missing bullets of the registry): a held Voucher that
@@ -59,7 +60,7 @@ const harnessWithVoucher = () =>
     return { h, scope, set };
   });
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'keeps an invalid held Voucher as a visible choice that blocks Checkout, and judges the real candidate again after the customer removes it (#1957 H2)',
     () =>

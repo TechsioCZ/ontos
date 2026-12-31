@@ -14,6 +14,7 @@ import {
 import { sealCartCandidateReceipt } from '../../src/services/cart-candidate-receipt.ts';
 import type { CartCandidateAnswers } from '../../src/services/cart-candidate-receipt.ts';
 import { checkoutMaterial } from '../../src/services/checkout-authority.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E33 #2153, #2113: Core answers a saved Checkout reply without running the handler, so the Cart owner rule is the only
@@ -156,7 +157,7 @@ it.layer(receiptKeyLive)((suite) => {
       // a saved READ reply may hold the stored choices too: the read right alone never releases it
       expect(yield* replay(payloadOf({ kind: 'READ' }, readOnly))).toBe('denied');
       expect(yield* replay(payloadOf(reviewIntent, acknowledgement))).toBe('denied');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('releases the result of a submission only while the submit right still holds', () =>
@@ -167,7 +168,7 @@ it.layer(receiptKeyLive)((suite) => {
       expect(yield* replay(payloadOf({ kind: 'RECOVER', reviewId }, submit))).toBe('verified');
       expect(yield* replay(payloadOf({ kind: 'SUBMIT', reviewId }, prepare))).toBe('denied');
       expect(yield* replay(payloadOf({ kind: 'RECOVER', reviewId }, prepare))).toBe('denied');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('binds the replay to the very Cart and holder the step named, whether OPEN or CLOSED', () =>
@@ -199,7 +200,7 @@ it.layer(receiptKeyLive)((suite) => {
       expect(yield* replay(payload, { ...operational, principalId: '20000000-0000-4000-8000-0000000000b2' })).toBe(
         'denied',
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('answers unavailable, never a reply, when the fresh proof cannot be opened', () =>

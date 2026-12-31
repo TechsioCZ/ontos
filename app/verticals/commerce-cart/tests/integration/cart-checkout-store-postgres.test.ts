@@ -7,7 +7,7 @@ import type { CartScope } from '@app/commerce-cart-contracts/domain/cart-scope';
 import { CheckoutPayloadSchema, CheckoutReviewSchema } from '@app/commerce-cart-contracts/domain/checkout';
 import type { CheckoutReview } from '@app/commerce-cart-contracts/domain/checkout';
 import { eq } from 'drizzle-orm';
-import { DateTime, Deferred, Effect, Exit, Option, Ref, Schema } from 'effect';
+import { Layer, DateTime, Deferred, Effect, Exit, Option, Ref, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { cartCheckoutReviews, cartCheckoutSubmissions } from '../../src/database/schema.ts';
 import { holderIdentityOf } from '../../src/services/cart-lifecycle.service.ts';
@@ -28,6 +28,7 @@ import {
   variant,
 } from '../support/cart-l1b-harness.ts';
 import { readyAnswer } from '../support/cart-owner-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E33 #2107, #2151–#2155 on a real PostgreSQL: the Cart keeps the one current Checkout review of an OPEN Cart, and the
@@ -283,7 +284,7 @@ const guardsInDatabaseScenario = Effect.gen(function* guardsInDatabase() {
   expect(yield* submissionRows(h, added.cartRef.resourceId)).toHaveLength(1);
 });
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'freezes exactly 1.5 m in two independent occurrences for a Guest, a Retail Customer and a Counterparty Buyer, closes once and recovers the same submission and T (#2107, #2152, #2154)',
     () =>

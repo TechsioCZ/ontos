@@ -14,6 +14,7 @@ import {
   moduleActor,
   verifiedScope,
 } from '../support/verified-gateway-scope.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 // Each verifier admits one verified calling module, whatever the subject; the subject is checked by the
 // persistence read it guards. Raw matching fields never stand in for Shell-verified provenance.
@@ -43,7 +44,7 @@ for (const { admitted, denied, name, verify } of verifiers) {
     it.effect(`admits the verified ${admitted} module acting for the buyer`, () =>
       Effect.gen(function* admitVerifiedModule() {
         yield* verify(verifiedScope({}, { actor: moduleActor(admitted) }));
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
     it.effect(`admits ${admitted} acting for an impersonated buyer`, () =>
       Effect.gen(function* admitImpersonatedSubject() {
@@ -57,13 +58,13 @@ for (const { admitted, denied, name, verify } of verifiers) {
             { actor: moduleActor(admitted) },
           ),
         );
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
     it.effect(`denies another module (${denied}) acting for the buyer`, () =>
       Effect.gen(function* denyOtherModule() {
         const failure = yield* verify(verifiedScope({}, { actor: moduleActor(denied) })).pipe(Effect.flip);
         expect(failure.code).toBe('read_permission_denied');
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
     it.effect('denies a verified subject that names no calling module', () =>
       Effect.gen(function* denyNoActor() {
@@ -90,7 +91,7 @@ describe('Prepared Order identity at final approval', () => {
       yield* TestClock.adjust('16 seconds');
       expect(DateTime.isLessThan(yield* DateTime.now, issued.validUntil)).toBe(true);
       expect(DateTime.toEpochMillis(issued.validUntil) - DateTime.toEpochMillis(issued.observedAt)).toBe(30_000);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('caps the window at proposal expiry and refuses to issue again at that instant', () =>
     Effect.gen(function* expireAtProposalBoundary() {
@@ -99,7 +100,7 @@ describe('Prepared Order identity at final approval', () => {
       expect(DateTime.Order(issued.validUntil, expiresAt)).toBe(0);
       yield* TestClock.adjust('3 seconds');
       const refused = yield* preparedApprovalWindow(expiresAt).pipe(Effect.flip);
-      expect(refused.policyReasonCode).toBe('prepared_order_approval_expired');
-    }),
+      expect(refused).toMatchObject({ policyReasonCode: 'prepared_order_approval_expired' });
+    }).pipe(withStandInDatabaseClock),
   );
 });

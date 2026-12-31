@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
@@ -8,6 +8,7 @@ import { cartTransferService } from '../../src/services/cart-transfer.service.ts
 import { answered, approvingPorts, verdict } from '../support/cart-owner-fixtures.ts';
 import type { PortOverrides } from '../support/cart-owner-fixtures.ts';
 import { l1bHarness, l1bTestLive, noCart, principalA, variant } from '../support/cart-l1b-harness.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1971 (decision recorded here and in `cartCustomerChangeService.read`): a read asks every owner again, whether or
@@ -50,7 +51,7 @@ const counting = () => {
   return { asked, overrides };
 };
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'asks every owner again on each read, also when nothing changed, and never moves the revision (#1971)',
     () =>

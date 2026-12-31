@@ -2,7 +2,7 @@ import {
   makeTestDatabaseFromClient,
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { orderCustomerHistory } from '../../src/services/order-customer-history.ts';
@@ -10,8 +10,9 @@ import { directOrderInput, submissionFor } from '../support/direct-order.ts';
 import { orderRecordsLayer } from '../support/order-records-database.ts';
 
 import { freshScope, history, request } from '../support/direct-order-database.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
-it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
+it.layer(Layer.merge(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), standInDatabaseClock), {
   excludeTestServices: true,
   timeout: 120_000,
 })((suite) => {

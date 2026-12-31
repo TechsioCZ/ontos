@@ -21,6 +21,7 @@ import {
   pricingTransportFailure,
 } from '../support/order-preparation-work.ts';
 import { orderTenantId } from '../support/order-revalidation-work.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const revision = 'a'.repeat(64);
 const originatorInvocationId = '80000000-0000-4000-8000-0000000000a2';
@@ -99,7 +100,7 @@ describe('Order proof worker with an expired Quotation and no Confirmation', () 
           outcome: 'PRICING_QUOTATION_EXPIRED',
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('treats a lost completion response as settled only after observing the FAILED intent', () =>
     Effect.gen(function* recoverLostProofResponse() {
@@ -110,7 +111,7 @@ describe('Order proof worker with an expired Quotation and no Confirmation', () 
       );
       expect(transport.sentTo(recordOrderProofSetPath)).toHaveLength(1);
       expect(transport.sentTo(orderWorkPath)).toHaveLength(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('keeps the delivery retryable when Pricing cannot be read', () =>
     Effect.gen(function* transportFailure() {
@@ -140,7 +141,7 @@ describe('Order proof worker with an expired Quotation and no Confirmation', () 
       expect(failure.code).toBe('order_commitment_unavailable');
       expect(revalidate).toHaveBeenCalledOnce();
       expect(transport.sentTo(recordOrderProofSetPath)).toHaveLength(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('does not ask Pricing about expiry before the retained interval has ended', () =>
     Effect.gen(function* beforeRetainedEnd() {
@@ -154,6 +155,6 @@ describe('Order proof worker with an expired Quotation and no Confirmation', () 
       expect(read).not.toHaveBeenCalled();
       expect(revalidate).toHaveBeenCalledOnce();
       expect(transport.sentTo(recordOrderProofSetPath)).toHaveLength(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

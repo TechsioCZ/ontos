@@ -7,6 +7,7 @@
  * inside its validity. Anything else is a typed refusal in the Cart's own vocabulary, and nothing here is ever a pass
  * the owner did not state.
  */
+import { trustedNow } from '@app/core-runtime';
 import type { VerifyPurchaseEvidenceResponseSchema } from '@app/assortment-contracts/verify-purchase-evidence';
 import type { VerifyCartAvailabilityEvidenceResponse } from '@app/availability-contracts/verify-cart-availability-evidence';
 import type { VerifyCurrencyEvidenceResponse } from '@app/commerce-customer-context-contracts/verify-currency-evidence';
@@ -355,7 +356,11 @@ export const evidenceVerifiers = (
     if (refs === undefined || Option.isNone(claim)) {
       return unavailableAnswer;
     }
-    const binding = bindingAt(yield* DateTime.now);
+    const now = yield* trustedNow.pipe(Effect.option);
+    if (Option.isNone(now)) {
+      return unavailableAnswer;
+    }
+    const binding = bindingAt(now.value);
     const answers = yield* Effect.forEach(
       refs,
       ({ evidenceRef }) =>
@@ -374,7 +379,11 @@ export const evidenceVerifiers = (
     if (refs === undefined || Option.isNone(claim)) {
       return unavailableAnswer;
     }
-    const binding = bindingAt(yield* DateTime.now);
+    const now = yield* trustedNow.pipe(Effect.option);
+    if (Option.isNone(now)) {
+      return unavailableAnswer;
+    }
+    const binding = bindingAt(now.value);
     const answers = yield* Effect.forEach(
       refs,
       ({ evidenceRef }) =>
@@ -404,7 +413,11 @@ export const evidenceVerifiers = (
     if (ref === undefined || Option.isNone(claim)) {
       return unavailableAnswer;
     }
-    const binding = bindingAt(yield* DateTime.now);
+    const now = yield* trustedNow.pipe(Effect.option);
+    if (Option.isNone(now)) {
+      return unavailableAnswer;
+    }
+    const binding = bindingAt(now.value);
     const outcome = yield* calls.quantity({
       candidateDigest,
       evidenceRef: ref.evidenceRef,
@@ -418,7 +431,11 @@ export const evidenceVerifiers = (
     if (ref === undefined || Option.isNone(claim)) {
       return { status: 'UNAVAILABLE' } as const satisfies WholeAnswer;
     }
-    const binding = bindingAt(yield* DateTime.now);
+    const now = yield* trustedNow.pipe(Effect.option);
+    if (Option.isNone(now)) {
+      return { status: 'UNAVAILABLE' } as const satisfies WholeAnswer;
+    }
+    const binding = bindingAt(now.value);
     const outcome = yield* calls.currency({
       candidateDigest,
       evidenceRef: ref.evidenceRef,
@@ -434,7 +451,11 @@ export const evidenceVerifiers = (
     if (ref === undefined || Option.isNone(claim)) {
       return { status: 'UNAVAILABLE' } as const satisfies WholeAnswer;
     }
-    const binding = bindingAt(yield* DateTime.now);
+    const now = yield* trustedNow.pipe(Effect.option);
+    if (Option.isNone(now)) {
+      return { status: 'UNAVAILABLE' } as const satisfies WholeAnswer;
+    }
+    const binding = bindingAt(now.value);
     const outcome = yield* calls.paymentTerms({
       candidateDigest,
       evidenceRef: ref.evidenceRef,

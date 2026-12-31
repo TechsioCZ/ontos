@@ -1,4 +1,4 @@
-import { isPostgresUniqueViolation } from '@app/core-runtime';
+import { isPostgresUniqueViolation, trustedNow } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import type { OrderServiceApprovalEvidenceResponse } from '@app/commerce-customer-context/api/order-service-approval-evidence';
 import { PricingQuotationBindingSchema, PricingQuotationIssuedSchema } from '@app/pricing-contracts/domain/quotation';
@@ -797,7 +797,7 @@ export const makeOrderCommitmentPersistence = (
       if (state.order !== null || !isCommittableAttemptStatus(state.attempt.status)) {
         return yield* conflict();
       }
-      const now = yield* DateTime.now;
+      const now = yield* trustedNow.pipe(Effect.mapError(unavailable));
       if (!isProposalOpenAt(state.bundle.proposal.expiresAt, now)) {
         return yield* rejected('order_commitment_ineligible', 'The prepared proposal has expired');
       }
@@ -1028,7 +1028,7 @@ export const makeOrderCommitmentPersistence = (
       }
       return state;
     }
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.mapError(unavailable));
     const bundleRef = resourceRef(acceptanceBundleKind, scope.tenantId, `bundle:${operationId}`);
     const attemptRef = resourceRef(commitmentAttemptKind, scope.tenantId, `attempt:${operationId}`);
     const encodedFinalization = yield* Schema.encodeEffect(OrderFinalPurchaseEvidenceSchema)(finalization).pipe(
@@ -1123,7 +1123,7 @@ export const makeOrderCommitmentPersistence = (
       }
       // This variant creates no reservation/payment or external precommit effects. Holding the
       // Attempt lock and proving no durable Order therefore establishes definite no-effect failure.
-      const now = yield* DateTime.now;
+      const now = yield* trustedNow.pipe(Effect.mapError(unavailable));
       yield* updateAttempt(state, status, now, null);
       yield* appendHistory(
         input.binding,
@@ -1167,7 +1167,7 @@ export const makeOrderCommitmentPersistence = (
       return yield* conflict();
     }
     // Read the real server clock after obtaining the row lock, never transaction-start now().
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.mapError(unavailable));
     const { checkedAt, validUntil } = proof;
     const requestExpiry = evidence.request.expiresAt;
     if (
@@ -1282,7 +1282,7 @@ export const makeOrderCommitmentPersistence = (
       return state;
     }
     const ownerScope = yield* scoped();
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.mapError(unavailable));
     yield* transaction
       .update(consumptionObligations)
       .set({ completedAt: DateTime.toDateUtc(now) })
@@ -1328,7 +1328,7 @@ export const makeOrderCommitmentPersistence = (
     ) {
       return yield* conflict();
     }
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.mapError(unavailable));
     return yield* Schema.decodeUnknownEffect(VerifiedOrderBindingSchema)({
       binding: input.binding,
       commitmentCorrelationId: state.attempt.commitmentCorrelationId,
@@ -1469,7 +1469,7 @@ export const makeOrderCommitmentPersistence = (
         DateTime.toEpochMillis(DateTime.makeUnsafe(proof.pricingProof.confirmation.expiresAt)),
       ),
     );
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.mapError(unavailable));
     return {
       binding: data.binding,
       intentRef: intentRef(row),
@@ -1562,7 +1562,7 @@ export const makeOrderCommitmentPersistence = (
     ) {
       return yield* conflict();
     }
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.mapError(unavailable));
     // Proof work for an expired proposal or Quotation could only fail; it is never enqueued.
     if (
       !isProposalOpenAt(state.bundle.proposal.expiresAt, now) ||

@@ -6,6 +6,7 @@ import {
   readVerifiedGatewayActor,
   ReadHandlerUnavailable,
   ReadPermissionDenied,
+  trustedNow,
 } from '@app/core-runtime';
 import type { OperationalScope, ReadHandlerContext, ReadServiceFactory } from '@app/core-runtime';
 import { readFailure } from './order-commitment-read-support.ts';
@@ -110,7 +111,7 @@ export const committedOrderApprovalEvidenceRead = defineRead(
         reason: 'Committed Order evidence is unavailable',
       });
     }
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow;
     return {
       evidence: { resultCount: 1 },
       result: {

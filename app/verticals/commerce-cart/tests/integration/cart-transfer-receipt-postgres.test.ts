@@ -9,7 +9,7 @@ import { CartScopeSchema } from '@app/commerce-cart-contracts/domain/cart-scope'
 import type { CartScope } from '@app/commerce-cart-contracts/domain/cart-scope';
 import { cartTransferSideMaterialOf } from '@app/commerce-cart-contracts/domain/cart-transfer';
 import type { CartTransferPayload } from '@app/commerce-cart-contracts/domain/cart-transfer';
-import { ConfigProvider, Effect, Option, Redacted, Schema } from 'effect';
+import { Layer, ConfigProvider, Effect, Option, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { makeCartCustomerChange, liveCartOwnerPorts } from '../../src/services/cart-customer-change.service.ts';
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
@@ -30,6 +30,7 @@ import {
   principalB,
   variant,
 } from '../support/cart-l1b-harness.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1934 (AD-1, ADR-0041): the transfer decides on a sealed receipt of the Cart's own verification, through the
@@ -193,7 +194,7 @@ const transferWithReceipt = (h: Harness, actor: string, payload: CartTransferPay
     )
     .pipe(Effect.provideService(ConfigProvider.ConfigProvider, withKey));
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'moves the Guest Cart on the receipt of the real verification, with the occurrence the owners named',
     () =>

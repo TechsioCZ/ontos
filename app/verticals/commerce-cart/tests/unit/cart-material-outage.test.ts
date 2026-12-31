@@ -21,6 +21,7 @@ import { closeAndRecordFinalCartCandidate } from '../../src/services/final-cart-
 import { preapprovalCartObservationService } from '../../src/services/preapproval-cart-observation.service.ts';
 import { cartPopulationService } from '../../src/services/cart-population.service.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -186,7 +187,7 @@ it.effect('rolls back the Cart close and never inserts a candidate if its materi
     expect(stored.candidateHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(statements.some((sql) => sql.startsWith('insert into "commerce_cart"."final_cart_candidates"'))).toBe(true);
     expect(statements.at(-1)).toBe('COMMIT');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('returns the distinct unavailable contracts for Cart population and preapproval material', () =>
@@ -221,7 +222,7 @@ it.effect('returns the distinct unavailable contracts for Cart population and pr
       expect(errors.observation).toMatchObject({ code: 'read_handler_unavailable' });
       expect(errors.population).toMatchObject({ code: 'cart_population_unavailable' });
     }
-  }).pipe(Effect.scoped),
+  }).pipe(Effect.scoped, withStandInDatabaseClock),
 );
 
 it.effect('preserves independent equal delivery occurrences and rejects a different buyer or revision', () =>

@@ -8,7 +8,7 @@ import { CartScopeSchema } from '@app/commerce-cart-contracts/domain/cart-scope'
 import type { CartScope } from '@app/commerce-cart-contracts/domain/cart-scope';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { WebCrypto } from 'effect/crypto';
-import { Deferred, Effect, Fiber, Option, Schema } from 'effect';
+import { Layer, Deferred, Effect, Fiber, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { makeCartCustomerChange } from '../../src/services/cart-customer-change.service.ts';
 import { cartLifecycleService } from '../../src/services/cart-lifecycle.service.ts';
@@ -33,6 +33,7 @@ import type {
   CartPrivacyRetentionPorts,
   CartRecordMeasureExecutor,
 } from '../../src/services/cart-retention-sequence.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1977, #1978 against a real PostgreSQL: the inactivity boundary of the three holder classes, the clock that only a
@@ -211,7 +212,7 @@ const restoreAcrossDevicesScenario = Effect.gen(function* restoreAcrossDevices()
   });
 });
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'closes a Guest Cart exactly at 30 days and never takes it back; a Retail Cart waits for 90 (#1978)',
     () =>

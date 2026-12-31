@@ -17,7 +17,8 @@ import type {
   CheckoutTerms,
 } from '@app/commerce-cart-contracts/domain/checkout';
 import type { OperationalScope } from '@app/core-runtime';
-import { Clock, Effect, Match, Option, Predicate, Struct } from 'effect';
+import { trustedNow } from '@app/core-runtime';
+import { DateTime, Effect, Match, Option, Predicate, Struct } from 'effect';
 import { checkoutChoiceOwnersFromEvidence } from './checkout-choices-owners.ts';
 import type {
   CheckoutChoiceEvidence,
@@ -273,7 +274,16 @@ const judgeDelivery = Effect.fn('CheckoutChoices.delivery')(function* judgeDeliv
   request: CheckoutChoiceRequest,
   cart: OpenCartRead,
 ) {
-  const now = yield* Clock.currentTimeMillis;
+  const now = yield* trustedNow.pipe(
+    Effect.mapError((cause) =>
+      Object.defineProperty(
+        rejected('cart_population_unavailable', 'The Checkout choices have no trusted time'),
+        'cause',
+        { value: cause },
+      ),
+    ),
+    Effect.map(DateTime.toEpochMillis),
+  );
   const destinationMissing = request.choices.destination === undefined;
   const discovery = yield* owners.delivery.discover(request);
   return yield* Match.valueTags(discovery, {

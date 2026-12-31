@@ -11,6 +11,7 @@
  * destructive part stays blocked while that decision is unavailable and nothing in this service claims an erasure.
  */
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { CartDraftRejected, CartDraftSchema } from '@app/commerce-cart-contracts/domain/cart-draft';
 import type { CartDraft } from '@app/commerce-cart-contracts/domain/cart-draft';
 import {
@@ -165,7 +166,11 @@ export const cartLifecycleService = Effect.fn('cartLifecycle.make')(function* ma
     if (Option.isNone(open)) {
       return open;
     }
-    const decision = yield* inactivityOf(open.value, cartScope, yield* DateTime.now);
+    const decision = yield* inactivityOf(
+      open.value,
+      cartScope,
+      yield* trustedNow.pipe(Effect.mapError(storageUnavailable)),
+    );
     return decision.state === 'ACTIVE' ? open : Option.none<CartDraft>();
   });
 
@@ -263,7 +268,7 @@ export const cartLifecycleService = Effect.fn('cartLifecycle.make')(function* ma
       return { state: 'NO_OPEN_CART' } satisfies CartExpirySettlement;
     }
     const cart = open.value;
-    const decision = yield* inactivityOf(cart, cartScope, yield* DateTime.now);
+    const decision = yield* inactivityOf(cart, cartScope, yield* trustedNow.pipe(Effect.mapError(storageUnavailable)));
     if (decision.state === 'ACTIVE') {
       return { state: 'ACTIVE' } satisfies CartExpirySettlement;
     }
@@ -286,7 +291,7 @@ export const cartLifecycleService = Effect.fn('cartLifecycle.make')(function* ma
     if (legalEntityId === undefined) {
       return yield* storageUnavailable();
     }
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.mapError(storageUnavailable));
     const cutoffOf = (days: number) =>
       DateTime.toDate(DateTime.makeUnsafe(DateTime.toEpochMillis(now) - days * 86_400_000));
     const dueClasses = INACTIVITY_CLASSES.filter((inactivityClass) => isConfiguredPeriod(policy[inactivityClass]));
@@ -437,7 +442,7 @@ export const cartLifecycleService = Effect.fn('cartLifecycle.make')(function* ma
     const inactivity =
       cart.status === 'CLOSED'
         ? ('ACTIVE' as const)
-        : (yield* inactivityOf(cart, request.scope, yield* DateTime.now)).state;
+        : (yield* inactivityOf(cart, request.scope, yield* trustedNow.pipe(Effect.mapError(storageUnavailable)))).state;
     const restoration: CartRestoration = decideCartRestoration({
       access: request.access,
       core: request.core,

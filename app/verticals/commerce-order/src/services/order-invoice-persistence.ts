@@ -1,4 +1,5 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { OrderNumberSchema } from '@app/commerce-order-contracts/order-invoice';
 import { and, count, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { Array as Arr, BigDecimal, DateTime, Effect, Option, Order, Schema } from 'effect';
@@ -80,7 +81,7 @@ const writeInvoice = Effect.fn('OrderInvoices.write')(function* writeInvoice(
   ownerScope: OwnerScope,
   row: OrderInvoiceRow,
 ) {
-  const now = DateTime.toDateUtc(yield* DateTime.now);
+  const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
   const inserted = yield* transaction
     .insert(orderInvoices)
     .values({

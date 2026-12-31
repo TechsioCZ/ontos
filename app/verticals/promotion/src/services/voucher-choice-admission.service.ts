@@ -8,7 +8,7 @@
  * scope and never from a request; the context reference is kept only as a digest; a row is useless after 300 seconds.
  */
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { ReadHandlerUnavailable } from '@app/core-runtime';
+import { ReadHandlerUnavailable, trustedNow } from '@app/core-runtime';
 import type { VoucherChoices } from '@app/promotion-contracts/resources/voucher';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
@@ -92,7 +92,7 @@ export const purchaseCandidateAdmissionsFor = (transaction: ScopedTransactionExe
       if (legalEntityId === undefined || trustedStorefrontId === undefined) {
         return yield* admissionUnavailable();
       }
-      const now = yield* DateTime.now;
+      const now = yield* trustedNow;
       const expiresAt = DateTime.add(now, { seconds: PURCHASE_CANDIDATE_ADMISSION_SECONDS });
       const row = {
         admittedAt: DateTime.toDateUtc(now),
@@ -138,7 +138,7 @@ export const purchaseCandidateAdmissionsFor = (transaction: ScopedTransactionExe
       if (legalEntityId === undefined || trustedStorefrontId === undefined) {
         return false;
       }
-      const now = DateTime.toDateUtc(yield* DateTime.now);
+      const now = DateTime.toDateUtc(yield* trustedNow);
       const rows = yield* transaction
         .select({ principalId: purchaseCandidateAdmissions.principalId })
         .from(purchaseCandidateAdmissions)
@@ -175,7 +175,7 @@ export const voucherChoiceConfirmationsFor = (transaction: ScopedTransactionExec
       if (legalEntityId === undefined || trustedStorefrontId === undefined) {
         return yield* confirmationUnavailable();
       }
-      const now = yield* DateTime.now;
+      const now = yield* trustedNow;
       const byWindow = DateTime.add(now, { seconds: PURCHASE_CANDIDATE_ADMISSION_SECONDS });
       const expiresAt = DateTime.isLessThan(contextValidTo, byWindow) ? contextValidTo : byWindow;
       if (!DateTime.isGreaterThan(expiresAt, now)) {
@@ -228,7 +228,7 @@ export const voucherChoiceConfirmationsFor = (transaction: ScopedTransactionExec
       if (legalEntityId === undefined) {
         return false;
       }
-      const now = DateTime.toDateUtc(yield* DateTime.now);
+      const now = DateTime.toDateUtc(yield* trustedNow);
       const rows = yield* transaction
         .select({ holderPrincipalId: voucherChoiceConfirmations.holderPrincipalId })
         .from(voucherChoiceConfirmations)

@@ -14,7 +14,7 @@ import {
 import type { OperationalScope } from '@app/core-runtime';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
-import { Effect, Option, Schema } from 'effect';
+import { Layer, Effect, Option, Schema } from 'effect';
 import { WebCrypto } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
@@ -36,6 +36,7 @@ import {
   variant,
 } from '../support/cart-l1b-harness.ts';
 import { readyAnswer } from '../support/cart-owner-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1929 (A5), the delta matrix of GOLD section D against the code at this HEAD, on a real PostgreSQL. The issue text
@@ -252,7 +253,7 @@ const finalCandidateKeptScenario = Effect.gen(function* finalCandidateKept() {
   ).toMatchObject({ code: expect.any(String) });
 });
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'A5 D1 KEPT: Cart Draft, revisions and ADD/RETAIN of a signed-in Principal Cart keep their v1 meaning',
     () =>

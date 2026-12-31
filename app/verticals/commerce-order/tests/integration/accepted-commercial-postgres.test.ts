@@ -20,8 +20,9 @@ import { finalizationIntents } from '../../src/db/schema.ts';
 import { acceptedPricing } from '../support/accepted-pricing.ts';
 import { orderCandidateQuotation } from '../support/pricing-candidate-evidence.ts';
 import { scopeOf, freshScope, request, history } from '../support/direct-order-database.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
-it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
+it.layer(Layer.merge(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), standInDatabaseClock), {
   excludeTestServices: true,
   timeout: 120_000,
 })((suite) => {

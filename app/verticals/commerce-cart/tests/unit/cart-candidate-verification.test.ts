@@ -19,6 +19,7 @@ import {
 import type { CandidateOwnerCalls } from '../../src/services/cart-candidate-verification.service.ts';
 import { contextRef } from '../support/cart-owner-fixtures.ts';
 import { ownerEvidenceOf, scriptedOwners } from '../support/cart-owner-wire.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const sle = '30000000-0000-4000-8000-000000000001';
@@ -186,7 +187,7 @@ it.effect('verifies Pricing and TAX independently but never accepts Tax in place
       merchandiseTax: 'NOT_ESTABLISHED',
       status: 'PRICED',
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.layer(NodeCrypto.layer)((suite) => {
@@ -213,7 +214,7 @@ it.layer(NodeCrypto.layer)((suite) => {
         scope,
       });
       expect(rightful.answer).toEqual({ disclosure: 'CONTENT', status: 'VERIFIED' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses a context bound to another candidate or already past its end', () =>
@@ -234,7 +235,7 @@ it.layer(NodeCrypto.layer)((suite) => {
         scope,
       });
       expect(ended.answer.status).toBe('NOT_AUTHORIZED');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('seals a context-only receipt for a removal that opens only for exactly that candidate', () =>
@@ -259,7 +260,7 @@ it.layer(NodeCrypto.layer)((suite) => {
         receipt: answer.candidateReceipt,
       });
       expect(Option.isSome(opened) && opened.value.catalog).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect(
@@ -333,7 +334,7 @@ it.layer(NodeCrypto.layer)((suite) => {
           state,
         });
         expect(refusedContext).toEqual({ owner: 'PURCHASING_CONTEXT', status: 'REJECTED' });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('asks one CART_VALIDATION question and accepts only one Catalog answer', () =>
@@ -358,7 +359,7 @@ it.layer(NodeCrypto.layer)((suite) => {
         ]);
         expect(answer).toEqual({ owner: 'CATALOG', status: items.length === 1 ? 'REJECTED' : 'UNVERIFIABLE' });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('seals no receipt for an addition while an owner without a verification Read gives no answer', () =>
@@ -371,7 +372,7 @@ it.layer(NodeCrypto.layer)((suite) => {
       });
       // Catalog is called and unavailable here, so it stops the candidate before any other owner is asked.
       expect(answer).toEqual({ owner: 'CATALOG', status: 'UNVERIFIABLE' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('answers the context owner, with no receipt, when the context is refused or cannot be verified', () =>
@@ -424,7 +425,7 @@ it.layer(NodeCrypto.layer)((suite) => {
         state,
       });
       expect(answer).toEqual({ status: 'CONFLICT' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect(
@@ -458,6 +459,6 @@ it.layer(NodeCrypto.layer)((suite) => {
             'checkoutAuthority' in grant ? grant.checkoutAuthority : undefined,
           );
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });

@@ -20,6 +20,7 @@ import { commitmentAttempts, committedOrders, consumptionObligations } from '../
 import { orderStaffIndexUnit } from '../../src/search/order.staff-index.ts';
 import { writeOrderStaffEntry } from '../../src/services/order-staff-index.service.ts';
 import { commerceOrderManifest } from '../../vertical.manifest.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -340,12 +341,11 @@ const orderStaffSearchScenario = Effect.gen(function* orderStaffSearch() {
   ]);
 });
 
-it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, staffWritersLive), { excludeTestServices: true })(
-  'Order staff search entries on native PostgreSQL',
-  (suite) => {
-    suite.effect(
-      'serves a committed Order in its commit, never a rolled-back one, and follows its completion',
-      () => orderStaffSearchScenario,
-    );
-  },
-);
+it.layer(Layer.merge(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, staffWritersLive), standInDatabaseClock), {
+  excludeTestServices: true,
+})('Order staff search entries on native PostgreSQL', (suite) => {
+  suite.effect(
+    'serves a committed Order in its commit, never a rolled-back one, and follows its completion',
+    () => orderStaffSearchScenario,
+  );
+});

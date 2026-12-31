@@ -60,6 +60,7 @@ import { directOrderInput, submissionFor } from '../support/direct-order.ts';
 import { actor, uuid } from '../support/direct-order-database.ts';
 import { makeOrderSnapshot } from '../support/order-composition.ts';
 import { moduleActor, verifiedScope } from '../support/verified-gateway-scope.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const registrations = commerceOrderStaffSearchDeployment;
 const moduleKey = 'commerce.order';
@@ -279,7 +280,7 @@ const orderFixture = Effect.fn('OrderTest.fixture')(function* orderFixture(scena
   };
 });
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('refuses a service subject even when given the same purchase cells', () =>
     Effect.gen(function* serviceSubject() {
       const { granted, preparePayload, principal } = yield* orderFixture('service');

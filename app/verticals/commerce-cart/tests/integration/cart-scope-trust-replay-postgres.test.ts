@@ -1,4 +1,4 @@
-import { DateTime, Effect } from 'effect';
+import { Layer, DateTime, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 import type { OwnerAuthorizationInput } from '@app/core-runtime';
 import {
@@ -12,6 +12,7 @@ import { cartTransferService } from '../../src/services/cart-transfer.service.ts
 import { contextRef, l1bTestLive, noCart, principalA, variant } from '../support/cart-l1b-harness.ts';
 import { baseOf, worldsOf } from '../support/cart-scope-worlds.ts';
 import type { Worlds } from '../support/cart-scope-worlds.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const worlds = worldsOf({
   customerChange: makeCartCustomerChange,
@@ -25,7 +26,7 @@ const worlds = worldsOf({
  * Storefront the change was made in.
  */
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'never replays the stored reply of a Cart of another Storefront to an operation proven for this one (#1973, #1972)',
     () =>

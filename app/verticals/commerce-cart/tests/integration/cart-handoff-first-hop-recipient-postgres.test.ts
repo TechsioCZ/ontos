@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 import type { CartOwnerPortSet } from '../../src/services/cart-owner-ports.ts';
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
@@ -17,6 +17,7 @@ import {
   principalB,
   variant,
 } from '../support/cart-l1b-harness.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 K3 (#1992, #1993, #1995) against a real PostgreSQL: the production Cart gives its handoff service no `ports`, so
@@ -52,7 +53,7 @@ const answering = (answers: readonly Verification[]): CartOwnerPortSet['purchasi
   };
 };
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'enters Checkout on the production default only when the recipient authority answers and the Cart is READY at the revision (#1995)',
     () =>

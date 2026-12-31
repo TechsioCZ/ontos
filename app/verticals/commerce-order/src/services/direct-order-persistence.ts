@@ -19,6 +19,7 @@ import {
   isPostgresUniqueViolation,
   isVerifiedGatewayPrincipalContext,
   readVerifiedGatewayActor,
+  trustedNow,
 } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
@@ -611,7 +612,7 @@ export const directOrderPersistence = (
       sourceRevisionId === closingRevisionId ||
       intent.closedCartRevision !== intent.cartRevision + 1 ||
       new Set(lines.map((line) => line.occurrenceId)).size !== lines.length ||
-      orderCommitmentTime > DateTime.formatIso(yield* DateTime.now)
+      orderCommitmentTime > DateTime.formatIso(yield* trustedNow.pipe(Effect.mapError(unavailable)))
     ) {
       return yield* conflict();
     }
@@ -735,7 +736,7 @@ export const directOrderPersistence = (
     }
     const buyerPrincipalId = bundle.purchase.buyer.principalId;
     const encoded = yield* Schema.encodeEffect(bundleJson)(bundle).pipe(Effect.mapError(unavailable));
-    const now = DateTime.toDateUtc(yield* DateTime.now);
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     yield* transaction
       .insert(bundles)
       .values({ ...owner, bundleHash, bundleId, buyerPrincipalId, snapshot: encoded })
@@ -833,7 +834,7 @@ export const directOrderPersistence = (
         !validDirectProofs(
           { binding, expectedRevision, proofs, purchaseValue: bundle.commercial.purchaseValue },
           bundle,
-          DateTime.formatIso(yield* DateTime.now),
+          DateTime.formatIso(yield* trustedNow.pipe(Effect.mapError(unavailable))),
         )
       ) {
         return yield* conflict();
@@ -893,7 +894,7 @@ export const directOrderPersistence = (
       return yield* conflict();
     }
     const allocation = yield* allocateTimedOrderNumber(transaction, owner).pipe(Effect.mapError(writeFailure));
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.mapError(unavailable));
     const committedAt = DateTime.formatIso(now);
     if (
       allocation === undefined ||
@@ -958,7 +959,12 @@ export const directOrderPersistence = (
       if (state.attempt.revision !== input.expectedRevision) {
         return yield* conflict();
       }
-      const revision = yield* transition(input, status, DateTime.toDateUtc(yield* DateTime.now), null);
+      const revision = yield* transition(
+        input,
+        status,
+        DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable))),
+        null,
+      );
       return outcomeOf({ ...state, attempt: { ...state.attempt, revision, status } });
     });
   const outcome = (binding: DirectBinding) =>

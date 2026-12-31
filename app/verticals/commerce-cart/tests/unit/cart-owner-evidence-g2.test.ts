@@ -11,6 +11,7 @@ import type { CandidateOwnerCalls } from '../../src/services/cart-candidate-veri
 import type { CandidateRequest } from '../../src/services/cart-owner-ports.ts';
 import { decideCartReadiness } from '../../src/services/cart-evaluation.ts';
 import { contextRef, packagedSetSelection, selectionOf, tenantId, unitRef } from '../support/cart-owner-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const digest = 'd'.repeat(64);
 const principalId = '20000000-0000-4000-8000-0000000000a1';
@@ -170,7 +171,7 @@ it.effect('sums 3 + 3 of one Selection to the demand 6 that Availability judged,
         reason: 'NOT_AVAILABLE',
       })),
     );
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('does not pool a Package Option or a Set with the plain Selection of the same Variant (#1954)', () =>
@@ -202,7 +203,7 @@ it.effect('does not pool a Package Option or a Set with the plain Selection of t
       owner: 'AVAILABILITY',
       reason: 'EVIDENCE_STALE',
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect(
@@ -246,7 +247,7 @@ it.effect(
         owner: 'AVAILABILITY',
         reason: 'CONTEXT_MISMATCH',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('judges the five rows of the demand table through the summed demand the Cart builds (#1954)', () =>
@@ -306,7 +307,7 @@ it.effect('judges the five rows of the demand table through the summed demand th
       ),
     ).toEqual([{ occurrenceId: first, outcome: 'REJECTED', owner: 'AVAILABILITY', reason: 'NOT_AVAILABLE' }]);
     expect(held.occurrences[0]?.requested.amount).toBe('4');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect(

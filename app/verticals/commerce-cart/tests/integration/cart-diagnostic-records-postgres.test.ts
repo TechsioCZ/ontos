@@ -11,7 +11,7 @@ import type { CartDiagnosticRecord } from '@app/commerce-cart-contracts/domain/c
 import type { CartScope } from '@app/commerce-cart-contracts/domain/cart-scope';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
-import { DateTime, Effect, Exit, Schema } from 'effect';
+import { Layer, DateTime, Effect, Exit, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import type { CartDiagnosticsRequest } from '../../shared/apis/cart-diagnostics.ts';
 import { cartDiagnosticRecords } from '../../src/database/schema.ts';
@@ -22,6 +22,7 @@ import { cartRepeatService } from '../../src/services/cart-repeat.service.ts';
 import { cartTransferService } from '../../src/services/cart-transfer.service.ts';
 import { answered, approvingPorts, unavailableAnswer, verdict } from '../support/cart-owner-fixtures.ts';
 import { contextRef, l1bHarness, l1bTestLive, noCart, principalA, variant } from '../support/cart-l1b-harness.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1980 against a real PostgreSQL under the request role: the redacted diagnostics of Cart operations are stored in
@@ -96,7 +97,7 @@ const partialRecord = (h: Harness, index: number): CartDiagnosticRecord => ({
   tenantId: h.tenantId,
 });
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('stores one acceptance for one effect behind two correlation ids and a replay per request (#1980)', () =>
     Effect.gen(function* oneEffectTwoRequests() {
       const h = yield* harness();

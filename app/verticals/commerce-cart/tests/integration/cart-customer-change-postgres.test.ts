@@ -16,7 +16,7 @@ import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { AdminSql, l1bTestLive } from '../support/cart-l1b-harness.ts';
 import { defineRelations } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { DateTime, Effect, Result, Schema } from 'effect';
+import { Layer, DateTime, Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { carts, cartRevisions, populationCartHeads } from '../../src/database/schema.ts';
 import {
@@ -31,6 +31,7 @@ import { approvingPorts, answered, readyAnswer, unavailableAnswer } from '../sup
 import { scriptedPricing, termsRefOf } from '../support/cart-pricing-terms.ts';
 import type { PricingScript } from '../support/cart-pricing-terms.ts';
 import type { PortOverrides } from '../support/cart-owner-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1946, #1949, #1951, #1955, #1956, #1971, #1972, #1973 against a real PostgreSQL with the owner schema, RLS and
@@ -363,7 +364,7 @@ const choiceBoundPricing = (script: PricingScript): CartOwnerPortSet['pricing'] 
   };
 };
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'opens the Cart on the first admitted addition and holds requested and resulting quantity (#1946, #1949)',
     () =>

@@ -62,6 +62,7 @@ import { makeCartCustomerChange } from '../../src/services/cart-customer-change.
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
 import { cartRepeatService } from '../../src/services/cart-repeat.service.ts';
 import { cartTransferService } from '../../src/services/cart-transfer.service.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const deployment = ultramodernDeliveryUnit;
 
@@ -358,7 +359,9 @@ const sweepTwoEntitiesScenario = Effect.gen(function* sweepTwoEntities() {
  * schema. The Principal and its binding are written by the administrator; Core's enrollment Action, which writes the
  * same rows, is Core's to prove. Time is aged by rewriting the stored clock as the table owner.
  */
-it.layer(Layer.mergeAll(sweepLive, l1bTestLive, NodeServices.layer), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(sweepLive, l1bTestLive, NodeServices.layer), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     'closes the expired Carts of two Legal Entities of one Tenant, and touches no live Cart and no other Tenant',
     () => sweepTwoEntitiesScenario,

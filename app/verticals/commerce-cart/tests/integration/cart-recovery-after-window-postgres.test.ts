@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
@@ -10,6 +10,7 @@ import { cartTransferService } from '../../src/services/cart-transfer.service.ts
 import { unavailableAnswer } from '../support/cart-owner-fixtures.ts';
 import type { PortOverrides } from '../support/cart-owner-fixtures.ts';
 import { l1bHarness, l1bTestLive, noCart, principalA, principalB, variant } from '../support/cart-l1b-harness.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1973 on a real PostgreSQL: after the Action runtime's seven-day answer window has passed, Core answers a retry
@@ -31,7 +32,7 @@ const allUnavailable: PortOverrides = {
   quantityResolution: { resolve: unavailableAnswer },
 };
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('finds the original result of an invocation eight days after it, not today’s Cart (#1973)', () =>
     Effect.gen(function* recoveryAfterWindow() {
       const h = yield* l1bHarness(services);

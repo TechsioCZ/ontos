@@ -7,7 +7,7 @@ import type {
   InventoryQualifiedContextResponse,
 } from '@app/commerce-customer-context-contracts/inventory-qualified-context';
 import type { CallOutcome } from '@app/core-runtime/sdk';
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { commitmentEvidencePortOf, heldReadMaterialOf } from '../../src/services/cart-commitment-evidence-port.ts';
 import type { InventoryQualifiedContextCall } from '../../src/services/cart-commitment-evidence-port.ts';
@@ -18,6 +18,7 @@ import { makeCartCustomerChange } from '../../src/services/cart-customer-change.
 import { cartRepeatService } from '../../src/services/cart-repeat.service.ts';
 import { cartTransferService } from '../../src/services/cart-transfer.service.ts';
 import { contextRef, l1bHarness, l1bTestLive, noCart, principalA, variant } from '../support/cart-l1b-harness.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1996 (H5) against a real PostgreSQL: the Cart's commitment-evidence port is bound to Customer Context's published
@@ -260,7 +261,7 @@ const commitmentEvidenceScenario = Effect.fnUntraced(function* commitmentEvidenc
   expect(yield* h.counts).toEqual(cartsBefore);
 });
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   for (const holder of holders) {
     suite.effect(
       `releases the Order commitment context for ${holder.name} only on Current, scope-bound producer evidence and creates nothing (#1996)`,

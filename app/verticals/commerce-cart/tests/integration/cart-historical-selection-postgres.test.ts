@@ -7,7 +7,7 @@ import type {
   RepeatPurchaseIntent,
 } from '@app/commerce-cart-contracts/domain/cart-repeat';
 import type { CartScope } from '@app/commerce-cart-contracts/domain/cart-scope';
-import { ConfigProvider, Effect, Redacted } from 'effect';
+import { Layer, ConfigProvider, Effect, Redacted } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
 import { makeCartCustomerChange, liveCartOwnerPorts } from '../../src/services/cart-customer-change.service.ts';
@@ -20,6 +20,7 @@ import { cartTransferService } from '../../src/services/cart-transfer.service.ts
 import { ownerEvidenceOf, scriptedOwners } from '../support/cart-owner-wire.ts';
 import type { OwnerWorld } from '../support/cart-owner-wire.ts';
 import { contextRef, l1bHarness, l1bTestLive, principalA, unitId, variant } from '../support/cart-l1b-harness.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1976, #479, #1998: the Cart's historical Selection port is bound to Catalog's published equivalence Read as the
@@ -148,7 +149,7 @@ const repeatOnReceipt = (h: Harness, payload: CartRepeatPayload, invocation: str
     )
     .pipe(Effect.provideService(ConfigProvider.ConfigProvider, withKey));
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'resolves each line through the Catalog call, seals the answers, and the Action honours them without a port',
     () =>

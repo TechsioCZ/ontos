@@ -9,6 +9,7 @@ import { evidenceVerifiers } from '../../src/services/cart-owner-evidence-verifi
 import type { CandidateOwnerCalls } from '../../src/services/cart-candidate-verification.service.ts';
 import type { CandidateRequest } from '../../src/services/cart-owner-ports.ts';
 import { contextRef, selectionOf, tenantId, unitRef } from '../support/cart-owner-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E33 #2148: the Cart marks the Availability answer of a candidate as a checkout submission's only when every occurrence
@@ -141,7 +142,7 @@ it.effect('marks the answer when every occurrence is AVAILABLE for exactly the c
       Date.parse('2999-12-31T00:00:00.000Z'),
       Date.parse('2999-12-31T00:00:00.000Z'),
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('never marks Cart preparation evidence or an answer that states no use', () =>
@@ -159,7 +160,7 @@ it.effect('never marks Cart preparation evidence or an answer that states no use
         ],
       });
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('never marks a shortage, another summed demand, another scope or operation, or stale evidence', () =>
@@ -209,7 +210,7 @@ it.effect('never marks an outage, a missing reference, or an answer that covers 
     );
     expect(mixed).toMatchObject({ status: 'ANSWERED' });
     expect(mixed).not.toHaveProperty('checkoutSubmission');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('never marks the Assortment answer, whose PURCHASE decision is the same for every use', () =>
@@ -253,5 +254,5 @@ it.effect('never marks the Assortment answer, whose PURCHASE decision is the sam
         { occurrenceId: second, outcome: 'CURRENT', owner: 'ASSORTMENT' },
       ],
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

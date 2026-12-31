@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { CartTransferPayload } from '@app/commerce-cart-contracts/domain/cart-transfer';
 import { CartScopeSchema } from '@app/commerce-cart-contracts/domain/cart-scope';
-import { Effect, Result, Schema } from 'effect';
+import { Layer, Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { makeCartCustomerChange } from '../../src/services/cart-customer-change.service.ts';
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
@@ -19,6 +19,7 @@ import {
   principalA,
   variant,
 } from '../support/cart-l1b-harness.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1934 against a real PostgreSQL: the Guest-to-Retail transfer as one effect over both Carts' revisions, with the
@@ -60,7 +61,7 @@ const openCartCount = (h: Harness) =>
     readonly n: number;
   }>`select count(*)::int as n from commerce_cart.carts where tenant_id = ${h.tenantId} and open_scope_key is not null`;
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('moves a Guest Cart into a missing Retail Cart as one effect and closes the source (#1934)', () =>
     Effect.gen(function* noRetailCart() {
       const h = yield* harness();

@@ -1,6 +1,7 @@
 import { PreparedDirectPricingBindingResponseSchema } from '@app/commerce-order-contracts/prepared-order-pricing-binding';
 import type { PreparedOrderPricingBindingRequest } from '@app/commerce-order-contracts/prepared-order-pricing-binding';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { PricingQuotationBindingSchema } from '@app/pricing-contracts/domain/quotation';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Schema } from 'effect';
@@ -84,7 +85,7 @@ export const readPreparedDirectPricing = Effect.fn('Order.readPreparedDirectPric
     ) {
       return yield* missing();
     }
-    const observedAt = yield* DateTime.now;
+    const observedAt = yield* trustedNow.pipe(Effect.mapError(unavailable));
     const validUntil = yield* Schema.decodeEffect(Schema.DateTimeUtcFromString)(frozen.validUntil).pipe(
       Effect.mapError(unavailable),
     );

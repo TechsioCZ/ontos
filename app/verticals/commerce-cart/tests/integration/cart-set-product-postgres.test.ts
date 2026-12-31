@@ -1,6 +1,6 @@
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts';
 import { CartAdditionSchema } from '@app/commerce-cart-contracts/domain/cart-scope';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import type { CartChange } from '../../src/services/cart-candidate.ts';
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
@@ -11,6 +11,7 @@ import type { CandidateRequest } from '../../src/services/cart-owner-ports.ts';
 import { l1bHarness, l1bTestLive, noCart, principalA, productId } from '../support/cart-l1b-harness.ts';
 import { answered, verdict } from '../support/cart-owner-fixtures.ts';
 import type { PortOverrides } from '../support/cart-owner-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1953 against a real PostgreSQL under the request role: the Cart adopts the Assortment Set decision. A Set is one
@@ -80,7 +81,7 @@ const setHarness = () =>
     return { addSet, h, scope: h.principalScope(principalA) };
   });
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'adds a Set as one occurrence when Assortment states every required component allowed, and writes no line for a component (#1953 H5)',
     () =>

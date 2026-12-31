@@ -1,7 +1,7 @@
 import { l1bTestLive } from '../support/cart-l1b-harness.ts';
 import { randomUUID } from 'node:crypto';
 
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   CARD,
@@ -12,6 +12,7 @@ import {
   guestActor,
   reviewOf,
 } from '../support/checkout-acceptance.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E33 #2173 (H1 Guest Checkout) and the Guest rows of #2177, local owner acceptance against a real PostgreSQL.
@@ -23,7 +24,7 @@ import {
  * number, payment, reservation or acceptance exists here (#2081/#2202), and no Guest Party attribution (#341).
  */
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'a new Guest reaches exactly one submission of 1 309 CZK with T and the Cart closes once, also on a double click (#2173)',
     () =>

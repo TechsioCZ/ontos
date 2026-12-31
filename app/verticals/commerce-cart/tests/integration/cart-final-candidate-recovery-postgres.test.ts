@@ -7,7 +7,7 @@ import type { OperationalScope } from '@app/core-runtime';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { CART_RECORD_CONTENT_SCOPES } from '@app/commerce-cart-contracts/domain/cart-lifecycle';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { finalCartCandidateService } from '../../src/services/final-cart-candidate.service.ts';
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
@@ -25,6 +25,7 @@ import {
 } from '../support/cart-l1b-harness.ts';
 import { readyAnswer } from '../support/cart-owner-fixtures.ts';
 import type { CartPrivacyRetentionPorts } from '../../src/services/cart-retention-sequence.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1929, #1993, #2086, K6: the approved v1 Final Cart Candidate keeps its meaning and both its recovery reads with a
@@ -217,7 +218,7 @@ const recoversDecimalCandidateScenario = Effect.gen(function* recoversDecimalCan
   expect(yield* read(principalA, true, { candidateHash, candidateRef })).toEqual(byReference);
 });
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'recovers the frozen final Cart candidate with its exact decimal quantity by both reads, also after the retention evaluation of the closed Cart (#1929, #1993, #1978, K6)',
     () => recoversDecimalCandidateScenario,

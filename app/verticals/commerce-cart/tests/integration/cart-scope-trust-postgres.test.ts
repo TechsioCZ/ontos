@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import type { CartTransferPayload } from '@app/commerce-cart-contracts/domain/cart-transfer';
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { makeCartCustomerChange } from '../../src/services/cart-customer-change.service.ts';
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
@@ -29,6 +29,7 @@ import {
   worldsOf,
 } from '../support/cart-scope-worlds.ts';
 import type { Worlds } from '../support/cart-scope-worlds.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const worlds = worldsOf({
   customerChange: makeCartCustomerChange,
@@ -63,7 +64,7 @@ const marketOwner: PortOverrides = {
  * operation was proven for. See `cart-scope-worlds.ts` for the two Storefronts of one Tenant these tests work in.
  */
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'refuses every customer change and read that states another Storefront than the proven one, writing nothing (#1972)',
     () =>

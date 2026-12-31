@@ -15,6 +15,7 @@ import { directOrderInput, submissionFor } from '../support/direct-order.ts';
 import { freshScope, request, uuid } from '../support/direct-order-database.ts';
 import { inScope, OrderRecordsDatabase, orderRecordsLayer } from '../support/order-records-database.ts';
 import { moduleActor, verifiedScope } from '../support/verified-gateway-scope.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const prepareGuest = Effect.gen(function* prepareGuest() {
   const scope = yield* freshScope;
@@ -84,7 +85,7 @@ const closedGuestScenario = Effect.gen(function* closedGuest() {
   ]);
 });
 
-it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
+it.layer(Layer.merge(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), standInDatabaseClock), {
   excludeTestServices: true,
   timeout: 120_000,
 })((suite) => {

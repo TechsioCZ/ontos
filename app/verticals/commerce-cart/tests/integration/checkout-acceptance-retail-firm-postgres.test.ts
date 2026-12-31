@@ -1,5 +1,5 @@
 import { l1bTestLive } from '../support/cart-l1b-harness.ts';
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   checkoutWorld,
@@ -11,6 +11,7 @@ import {
 } from '../support/checkout-acceptance.ts';
 import type { CheckoutWorld, ChoiceOwnersPlan, PricePlan } from '../support/checkout-acceptance.ts';
 import type { CartScope } from '@app/commerce-cart-contracts/domain/cart-scope';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E33 #2174 (H2 Retail) and #2175 (H3 direct B2B), local owner acceptance against a real PostgreSQL.
@@ -63,7 +64,7 @@ const submit = (
     scope,
   });
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'a signed-in customer with two profiles submits once for the chosen profile; the other profile and another Principal reach nothing (#2174)',
     () =>

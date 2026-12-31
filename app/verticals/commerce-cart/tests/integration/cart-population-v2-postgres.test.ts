@@ -9,7 +9,7 @@ import type {
   OpenSelectionPopulationV2Response,
 } from '@app/commerce-cart-contracts/open-selection-population-v2';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
-import { Effect, Option, Schema } from 'effect';
+import { Layer, Effect, Option, Schema } from 'effect';
 import { WebCrypto } from 'effect/crypto';
 import { assert, expect, it } from 'effect-rstest';
 
@@ -28,6 +28,7 @@ import {
   principalA,
   variant,
 } from '../support/cart-l1b-harness.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1929 (A5) against a real PostgreSQL under the runtime role: the V2 population read is complete (Guest Carts
@@ -132,7 +133,7 @@ const seed = Effect.fn('CartPopulationV2Test.seed')(function* seedCarts(
 
 const entriesOf = (pages: readonly OpenSelectionPopulationV2Response[]) => pages.flatMap(({ entries }) => entries);
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'holds exactly 1,000 entries, Guest and Principal Carts mixed, without leaking a Guest secret (#1929)',
     () =>

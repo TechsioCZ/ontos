@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { CartChangeRejected } from '@app/commerce-cart-contracts/domain/cart-evaluation';
 import { CartDiagnosticRecordSchema, countDistinctEffects } from '@app/commerce-cart-contracts/domain/cart-diagnostics';
 import type { CartDiagnosticRecord } from '@app/commerce-cart-contracts/domain/cart-diagnostics';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
 import { makeCartCustomerChange } from '../../src/services/cart-customer-change.service.ts';
@@ -12,6 +12,7 @@ import { cartTransferService } from '../../src/services/cart-transfer.service.ts
 import { contextRef, l1bHarness, l1bTestLive, noCart, principalA, variant } from '../support/cart-l1b-harness.ts';
 import type { PortOverrides } from '../support/cart-owner-fixtures.ts';
 import { answered, verdict } from '../support/cart-owner-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1979 and #1980 (Cart part) against a real PostgreSQL: what a response may show of a Cart follows the right the
@@ -48,7 +49,7 @@ const withRight = (disclosureOf: 'ACKNOWLEDGEMENT_ONLY' | 'CONTENT'): PortOverri
   purchasingContext: { verify: () => Effect.succeed({ disclosure: disclosureOf, status: 'VERIFIED' }) },
 });
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('shows an owner verdict the occurrence it names only to a caller who may read the Cart (#1979)', () =>
     Effect.gen(function* disclosure() {
       const h = yield* harness();

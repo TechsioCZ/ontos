@@ -49,6 +49,7 @@ import {
   pricingTransportFailure,
 } from '../support/order-preparation-work.ts';
 import { orderTenantId, runOrderRevalidation } from '../support/order-revalidation-work.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const subscriptions = extractOutboxWorkerSubscriptions(outboxWorkers);
 // The invocation that enqueued every delivered event; asynchronous work acts for it (DESIGN D7).
@@ -273,7 +274,7 @@ const ownerTransport = (compositionRevision: string, pending: OwnerReply, observ
   return transport;
 };
 
-it.layer(drainLayer, { excludeTestServices: true, timeout: 120_000 })((suite) => {
+it.layer(Layer.merge(drainLayer, standInDatabaseClock), { excludeTestServices: true, timeout: 120_000 })((suite) => {
   const nativeTest = <E>(
     name: string,
     body: (

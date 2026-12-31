@@ -8,6 +8,7 @@
  * operation, or gives no usable answer, is `UNAVAILABLE`, which is never a positive. What is left is judged by the same
  * `evaluateCandidate` and `decideAdmission` the write uses, and sealed for exactly this candidate.
  */
+import { trustedNow } from '@app/core-runtime';
 import type { CheckoutChoices } from '@app/commerce-cart-contracts/domain/checkout';
 import { collectCheckoutEvidence } from './checkout-choice-verification.ts';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts';
@@ -206,7 +207,10 @@ export const verifyContextFor = Effect.fn('cartCandidateVerification.verifyConte
   }
   const verified = verifiedEvidence.value;
   const subject = verified.subjectAuthority;
-  const now = yield* DateTime.now;
+  const now = yield* trustedNow.pipe(Effect.option);
+  if (Option.isNone(now)) {
+    return contextOutcome({ status: 'UNAVAILABLE' });
+  }
   if (
     verified.candidateDigest !== input.candidateDigest ||
     verified.operation !== input.operation ||
@@ -217,7 +221,7 @@ export const verifyContextFor = Effect.fn('cartCandidateVerification.verifyConte
     return contextOutcome({ status: 'MISMATCH' });
   }
   const validTo = epochOf(verified.currentness.validTo);
-  if (validTo <= DateTime.toEpochMillis(now)) {
+  if (validTo <= DateTime.toEpochMillis(now.value)) {
     return contextOutcome({ status: 'NOT_AUTHORIZED' });
   }
   const readsContent =
@@ -462,7 +466,11 @@ export const verifyingOwnerPorts = (
       // Terms Pricing issued to another holder, candidate or operation are no terms of this one.
       return { reason: 'CONTEXT_MISMATCH', status: 'REJECTED' } as const satisfies WholeCandidatePricingAnswer;
     }
-    const verified = termsOf(response, asked, yield* DateTime.now);
+    const now = yield* trustedNow.pipe(Effect.option);
+    if (Option.isNone(now)) {
+      return unavailable;
+    }
+    const verified = termsOf(response, asked, now.value);
     if (verified === undefined) {
       return unavailable;
     }

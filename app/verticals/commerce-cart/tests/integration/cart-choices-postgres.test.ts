@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { CartChoiceChangeSchema } from '@app/commerce-cart-contracts/domain/cart-choices';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import type { CartChange } from '../../src/services/cart-candidate.ts';
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
@@ -11,6 +11,7 @@ import { makeCartCustomerChange } from '../../src/services/cart-customer-change.
 import { l1bHarness, l1bTestLive, noCart, principalA, variant } from '../support/cart-l1b-harness.ts';
 import { approvingPorts, readyAnswer } from '../support/cart-owner-fixtures.ts';
 import type { CandidateRequest } from '../../src/services/cart-owner-ports.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1957, #1960, #1972 against a real PostgreSQL: the explicit Voucher and Payment Term choices are stored in the Cart
@@ -44,7 +45,7 @@ const harnessWithTwoLines = () =>
     return { base, h, occurrences: view.occurrences.map(({ occurrenceId }) => occurrenceId), scope };
   });
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'stores a Voucher choice in the revision, hands it to the owners and judges the whole candidate again (#1957)',
     () =>

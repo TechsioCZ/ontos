@@ -13,6 +13,7 @@ import { CatalogSelectionSchema, CatalogResourceRefSchema } from '@app/catalog-s
 import { amountIsSame } from './cart-candidate.ts';
 import { readVerifiedGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import type { CartDraftRejected, CartHeldSelection } from '@app/commerce-cart-contracts/domain/cart-draft';
 import { CartChangeRejected } from '@app/commerce-cart-contracts/domain/cart-evaluation';
 import { CartHandoffOccurrenceSchema } from '@app/commerce-cart-contracts/domain/cart-handoff';
@@ -392,7 +393,7 @@ export const checkoutStore = (transaction: ScopedTransactionExecutor, scope: Ope
       return yield* failure('cart_revision_conflict', 'The submitted review differs from the review the customer saw');
     }
     // T is fixed once, by the server, at the real final submission; a retry reads it and never captures another.
-    const orderCommitmentTime = yield* DateTime.now;
+    const orderCommitmentTime = yield* trustedNow.pipe(Effect.mapError(unavailable));
     const population = yield* cartPopulationService(transaction, scope);
     const [closed] = yield* population
       .applyEffect(

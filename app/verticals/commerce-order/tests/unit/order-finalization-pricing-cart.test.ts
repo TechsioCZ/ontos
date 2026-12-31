@@ -38,6 +38,7 @@ import {
 } from '../support/order-owner-transport.ts';
 import type { OwnerReply } from '../support/order-owner-transport.ts';
 import { pricedOperationTime, pricedQuotation, pricedQuotationValidUntil } from '../support/pricing-owner-quotation.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /** The authenticated buyer Pricing evaluated as the principal of its purchasing context. */
 const pricedBuyerPrincipalId = '12121212-1212-4212-8212-121212121212';
@@ -283,7 +284,7 @@ describe('Order finalization Quotation issuance time', () => {
         expect(yield* transport.bodies(quotationVerificationPath, QuotationVerificationRequestSchema)).toEqual([
           { candidateHash: pricedCandidate.candidateHash, candidateRef: pricedCandidate.candidateRef, quotationRef },
         ]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
   it.effect('refuses issuance before Pricing operation time', () =>
     Effect.gen(function* rejectBeforeEvaluation() {
@@ -304,7 +305,7 @@ describe('Order finalization Quotation issuance time', () => {
       const quotation = pricedQuotation('other', { issuedAt: '2026-09-28T12:00:01.000Z', quotationRef });
       const failure = yield* refusal(answer(verifiedAnswer(quotation)));
       expect(failure.code).toBe('order_commitment_conflict');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -313,7 +314,7 @@ describe('Order finalization expired Quotation', () => {
     Effect.gen(function* acceptOwnerExpiry() {
       const expected = expiredAnswer();
       expect((yield* accepted(answer(expected))).verified).toEqual(expected);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('rejects an expiry naming another Quotation or observed outside the freshness window', () =>
     Effect.gen(function* rejectInconsistentExpiry() {
@@ -321,7 +322,7 @@ describe('Order finalization expired Quotation', () => {
         const failure = yield* refusal(answer(inconsistent));
         expect(failure.code).toBe('order_commitment_conflict');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('refuses an expiry observed before the Quotation interval ended', () =>
     Effect.gen(function* rejectExpiryBeforeEnd() {

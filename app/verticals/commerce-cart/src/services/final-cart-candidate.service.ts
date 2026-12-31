@@ -5,6 +5,7 @@ import {
   CoreSearchResourceRefSchema,
   isVerifiedGatewayPrincipalContext,
   readVerifiedGatewayActor,
+  trustedNow,
 } from '@app/core-runtime';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts';
 import {
@@ -287,7 +288,7 @@ export const finalCartCandidateService = (transaction: ScopedTransactionExecutor
     }
     // T is captured by this authorized owner once, before obtaining the bound owner facts.
     // It is immutable candidate meaning; the later database commit retains its own real time.
-    const orderCommitmentTime = yield* DateTime.now;
+    const orderCommitmentTime = yield* trustedNow.pipe(Effect.mapError(unavailable));
     const owners = yield* finalCartCandidateOwnersService(scope);
     const approved = yield* owners.loadApproved(
       payload.requestRef,

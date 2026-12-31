@@ -13,6 +13,7 @@ import {
   sealCartCandidateReceipt,
 } from '../../src/services/cart-candidate-receipt.ts';
 import type { CartCandidateAnswers, CartReceiptBinding } from '../../src/services/cart-candidate-receipt.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const binding: CartReceiptBinding = {
   sellingLegalEntityId: '30000000-0000-4000-8000-000000000001',
@@ -62,7 +63,7 @@ it.layer(NodeCrypto.layer)((suite) => {
       const { candidateReceipt } = yield* sealed;
       const opened = yield* openCartCandidateReceipt(key, binding, presentation(candidateReceipt));
       expect(Option.isSome(opened) && opened.value.disclosure).toBe('CONTENT');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses another candidate, context, operation, Tenant, company or Storefront, and another key', () =>
@@ -94,7 +95,7 @@ it.layer(NodeCrypto.layer)((suite) => {
         yield* openCartCandidateReceipt(otherKey, binding, presentation(candidateReceipt)),
       ];
       expect(refused.every(Option.isNone)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses a tampered body, a tampered authenticator and text that is no receipt', () =>
@@ -108,7 +109,7 @@ it.layer(NodeCrypto.layer)((suite) => {
         yield* openCartCandidateReceipt(key, binding, presentation('not a receipt')),
       ];
       expect(refused.every(Option.isNone)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -130,7 +131,7 @@ it.layer(NodeCrypto.layer)((suite) => {
         operation: 'PREPARE',
       });
       expect(early.expiresAt - (yield* Clock.currentTimeMillis)).toBe(5000);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -209,7 +210,7 @@ it.layer(NodeCrypto.layer)((suite) => {
       expect(
         Option.isNone(yield* openCartCandidateReceipt(key, binding, presentation(flip(candidateReceipt, 40)))),
       ).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -222,6 +223,6 @@ it.layer(NodeCrypto.layer)((suite) => {
       expect(Option.isSome(yield* openCartCandidateReceipt(key, binding, presentation(candidateReceipt)))).toBe(true);
       yield* TestClock.setTime(1_000_000_000 - 20_000);
       expect(Option.isNone(yield* openCartCandidateReceipt(key, binding, presentation(candidateReceipt)))).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

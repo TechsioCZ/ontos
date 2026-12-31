@@ -11,7 +11,7 @@ import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { AdminSql, l1bTestLive } from '../support/cart-l1b-harness.ts';
 import { defineRelations } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Clock, ConfigProvider, DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { Layer, Clock, ConfigProvider, DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { carts, cartRevisions, populationCartHeads } from '../../src/database/schema.ts';
 import type { CartChange } from '../../src/services/cart-candidate.ts';
@@ -36,6 +36,7 @@ import { TERMS_REF, ownerEvidenceOf, scriptedOwners } from '../support/cart-owne
 import type { OwnerModes, OwnerWorld, PricingNow } from '../support/cart-owner-wire.ts';
 import type { VerifyChangeCandidateRequest } from '@app/commerce-cart-contracts/domain/cart-candidate-verification';
 import { cartCandidateStateService } from '../../src/services/cart-candidate-state.service.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 AD-1 (ADR-0041) against a real PostgreSQL with the owner schema, RLS and the runtime role: the customer's write
@@ -579,7 +580,7 @@ const readWithPricing = Effect.fn('reconfirmationHarness.readWithPricing')(funct
 
 const readinessOf = (view: { readonly readiness?: CartReadiness; readonly state: string }) => view.readiness;
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'writes the first addition on a valid receipt with the occurrence identity the receipt was sealed for',
     () =>

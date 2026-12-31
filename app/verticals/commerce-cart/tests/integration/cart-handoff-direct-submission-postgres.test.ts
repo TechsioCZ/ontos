@@ -4,7 +4,7 @@ import type { CartScope } from '@app/commerce-cart-contracts/domain/cart-scope';
 import type { CheckoutPayload, CheckoutReview } from '@app/commerce-cart-contracts/domain/checkout';
 import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import { makeHandoff } from '../support/cart-owner-wire.ts';
-import { DateTime, Effect, Schema } from 'effect';
+import { Layer, DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { pricedTermsOf } from '../support/cart-owner-fixtures.ts';
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
@@ -23,6 +23,7 @@ import {
   principalB,
   variant,
 } from '../support/cart-l1b-harness.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E33 #2152, #2155 for E34 #2120 against a real PostgreSQL: the durable direct submission Checkout freezes through the
@@ -181,7 +182,7 @@ const holders = [
   { name: 'a Counterparty buyer', scopeOf: (h: Harness) => h.principalScope(principalA, 'COUNTERPARTY') },
 ] as const;
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   for (const holder of holders) {
     suite.effect(
       `hands the durable direct submission of ${holder.name} with its identity, both revisions and the original T, and no personal data (#2152, #2155, #1993)`,

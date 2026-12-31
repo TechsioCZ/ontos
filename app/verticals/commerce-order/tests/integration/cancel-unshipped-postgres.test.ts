@@ -1,5 +1,5 @@
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { Effect, Exit, Schema } from 'effect';
+import { Layer, Effect, Exit, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import {
@@ -18,6 +18,7 @@ import { acceptedPricing } from '../support/accepted-pricing.ts';
 import { directOrderInput, submissionFor } from '../support/direct-order.ts';
 import { inScope, orderRecordsLayer } from '../support/order-records-database.ts';
 import { moduleActor, verifiedScope } from '../support/verified-gateway-scope.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const uuid = SecureRandom.SecureRandom.pipe(Effect.flatMap((random) => random.uuidV4()));
 const actor = moduleActor('commerce-order');
@@ -242,7 +243,7 @@ const race = (refresh: boolean) =>
     ]);
   });
 
-it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
+it.layer(Layer.merge(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), standInDatabaseClock), {
   excludeTestServices: true,
   timeout: 120_000,
 })((suite) => {

@@ -13,6 +13,7 @@ import { availabilityDecisionOf, evidenceVerifiers } from '../../src/services/ca
 import type { CandidateOwnerCalls } from '../../src/services/cart-candidate-verification.service.ts';
 import type { CandidateRequest } from '../../src/services/cart-owner-ports.ts';
 import { contextRef, guestScope, selectionOf, tenantId, unitRef } from '../support/cart-owner-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const digest = 'd'.repeat(64);
 const principalId = '20000000-0000-4000-8000-0000000000a1';
@@ -172,7 +173,7 @@ it.effect('accepts an Assortment decision only for the exact Selection, candidat
     expect(verdictsOf(yield* verify(assortmentCurrent({ validUntil: '1960-01-01T00:00:00.000Z' })))).toEqual([
       { occurrenceId: first, outcome: 'UNVERIFIABLE', owner: 'ASSORTMENT', reason: 'EVIDENCE_STALE' },
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('is never a positive when the owner is down, stale, mismatching or was given no reference', () =>
@@ -197,7 +198,7 @@ it.effect('is never a positive when the owner is down, stale, mismatching or was
     expect(verdictsOf(yield* foreign.assortment(one))).toEqual([
       { occurrenceId: first, outcome: 'REJECTED', owner: 'ASSORTMENT', reason: 'CONTEXT_MISMATCH' },
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('takes Availability over the summed demand of the occurrences of one Selection, and nothing else', () =>
@@ -246,7 +247,7 @@ it.effect('takes Availability over the summed demand of the occurrences of one S
         reason: 'CONTEXT_MISMATCH',
       });
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('reads the Quantity outcome the owner states: a permission for the candidate quantity, or its refusal', () =>
@@ -312,7 +313,7 @@ it.effect('reads the Quantity outcome the owner states: a permission for the can
       { occurrenceId: first, outcome: 'UNVERIFIABLE', owner: 'QUANTITY_RESOLUTION', reason: 'OWNER_UNAVAILABLE' },
     ]);
     expect(yield* verifiersOf({}, {}).quantity(one)).toEqual({ status: 'UNAVAILABLE' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const decodeCurrency = Schema.decodeUnknownSync(VerifyCurrencyEvidenceResponseSchema);
@@ -388,7 +389,7 @@ it.effect('verifies the held currency and Payment Term as the owner resolved the
         request([occurrenceOf(first, 1, '2')]),
       ),
     ).toEqual({ status: 'UNAVAILABLE' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it('compares what an owner issued to with the holder of the claimed scope, Guest continuity included', () => {

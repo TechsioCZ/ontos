@@ -26,6 +26,7 @@ import { moduleActor, verifiedScope } from '../support/verified-gateway-scope.ts
 
 import { actor, freshScope, history, request, scopeOf, uuid } from '../support/direct-order-database.ts';
 import type { Scope } from '../support/direct-order-database.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const staff = (scope: Scope, id: string) => inScope(scope, (tx) => orderStaffRecordsOf(tx).byId(id));
 
@@ -123,7 +124,7 @@ const interleavingScenario = Effect.fnUntraced(function* interleaving(first: 'cl
   expect(yield* history(scope)).toHaveLength(first === 'commit' ? 1 : 0);
 });
 
-it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
+it.layer(Layer.merge(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), standInDatabaseClock), {
   excludeTestServices: true,
   timeout: 120_000,
 })((suite) => {

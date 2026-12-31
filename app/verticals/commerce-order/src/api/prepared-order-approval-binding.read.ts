@@ -6,6 +6,7 @@ import {
   readVerifiedGatewayActor,
   ReadPermissionDenied,
   ReadPolicyDenied,
+  trustedNow,
 } from '@app/core-runtime';
 import type { OperationalScope, ReadHandlerContext, ReadServiceFactory } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
@@ -47,7 +48,7 @@ export const preparedApprovalVerifier = Effect.fn('PreparedOrderApprovalBindingR
 /** The retained identity must cover Pricing and the buyer's commit, not just one HTTP exchange.
  * Customer Context admits at most 30 seconds; Order still checks every earlier proof expiry under lock. */
 export const preparedApprovalWindow = Effect.fnUntraced(function* preparedApprovalWindow(expiresAt: DateTime.Utc) {
-  const observedAt = yield* DateTime.now;
+  const observedAt = yield* trustedNow;
   const validUntil = observedAt.pipe(DateTime.add({ seconds: 30 }), DateTime.min(expiresAt));
   if (!DateTime.isGreaterThan(validUntil, observedAt)) {
     return yield* new ReadPolicyDenied({

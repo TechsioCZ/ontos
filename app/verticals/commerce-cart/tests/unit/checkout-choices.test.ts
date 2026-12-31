@@ -14,6 +14,7 @@ import {
   checkoutChoicesDigest,
 } from '../../src/services/checkout-choices-owners.ts';
 import type { CheckoutChoiceEvidence, CheckoutDeliveryOffer } from '../../src/services/checkout-choices-owners.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '30000000-0000-4000-8000-000000000001';
@@ -138,7 +139,7 @@ describe('verifyCheckoutChoices', () => {
         { field: 'delivery', reason: 'UNAVAILABLE' },
         { field: 'payment', reason: 'UNAVAILABLE' },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('accepts verified owner answers and takes the shipping price in the goods mode', () =>
@@ -162,7 +163,7 @@ describe('verifyCheckoutChoices', () => {
       });
       expect(result.evidence).toContain('delivery-offer:offer-home@r1');
       expect(result.evidence.join('|')).not.toContain('Main 1');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('carries the NET source amount separately from the GROSS price shown to the customer', () =>
@@ -197,7 +198,7 @@ describe('verifyCheckoutChoices', () => {
         shippingTax: '21.00',
         sourceAmount: '100.00',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('treats evidence of other choices as no answer at all', () =>
@@ -205,7 +206,7 @@ describe('verifyCheckoutChoices', () => {
       const result = yield* run(choicesOf({ destination: { ...address, city: 'Brno' } }), evidenceFor(choicesOf()));
       expect(result.problems).toContainEqual({ field: 'delivery', reason: 'UNAVAILABLE' });
       expect(result.shipping).toBeUndefined();
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('a contact change does not invalidate owner answers, a missing e-mail is required', () =>
@@ -215,7 +216,7 @@ describe('verifyCheckoutChoices', () => {
       expect(result.problems).toEqual([{ field: 'contact', reason: 'REQUIRED' }]);
       const invalid = yield* run(choicesOf({ contact: { email: 'not-an-email', name: 'Ada' } }), evidenceFor(choices));
       expect(invalid.problems).toEqual([{ field: 'contact', reason: 'INVALID' }]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('requires a phone only when the verified chosen service needs it', () =>
@@ -231,7 +232,7 @@ describe('verifyCheckoutChoices', () => {
         needsPhone,
       );
       expect(given.problems).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps an unknown or changed offer as chosen and reports it at the delivery field', () =>
@@ -243,7 +244,7 @@ describe('verifyCheckoutChoices', () => {
       const choices = choicesOf();
       const changed = yield* run(choices, evidenceFor(choices, { selection: { _tag: 'RECONFIRM' } }));
       expect(changed.problems).toEqual([{ field: 'delivery', reason: 'CHANGED' }]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('never converts a Delivery price of another mode than the goods', () =>
@@ -252,7 +253,7 @@ describe('verifyCheckoutChoices', () => {
       const result = yield* run(choices, evidenceFor(choices), openCart('NET'));
       expect(result.shipping).toBeUndefined();
       expect(result.evidence).toContain('delivery-basis:MISMATCH');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('needs no destination nor offer when Delivery proved none is required', () =>
@@ -273,7 +274,7 @@ describe('verifyCheckoutChoices', () => {
         displayMode: 'GROSS',
         sourceAmount: '0',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses another Payment Term than the one the Cart holds and an inapplicable method', () =>
@@ -281,7 +282,7 @@ describe('verifyCheckoutChoices', () => {
       const choices = choicesOf({ paymentMethodId: 'cod', paymentTermId: 'another-term' });
       const result = yield* run(choices, evidenceFor(choices));
       expect(result.problems).toEqual([{ field: 'payment', reason: 'INVALID' }]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a call about another Cart revision', () =>
@@ -348,7 +349,7 @@ it.effect('rejects ambiguous prices, divergent selection amounts and incomplete 
     const missing = yield* run(incomplete, evidenceFor(incomplete));
     expect(missing.problems).toContainEqual({ field: 'destination', reason: 'REQUIRED' });
     expect(missing.shipping).toBeUndefined();
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('does not present a GROSS payable without TAX proof of the selected charge, even for zero shipping', () =>
@@ -373,5 +374,5 @@ it.effect('does not present a GROSS payable without TAX proof of the selected ch
     );
     expect(result.problems).toEqual([{ field: 'terms', reason: 'UNAVAILABLE' }]);
     expect(result.shipping).toBeUndefined();
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

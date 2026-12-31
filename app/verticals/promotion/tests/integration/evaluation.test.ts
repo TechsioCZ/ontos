@@ -30,6 +30,7 @@ import type { PromotionExternalFactPort } from '../../src/services/evaluation.se
 import { PromotionProofFailure, verifyPromotionProof } from '../../src/services/proof.service.ts';
 import { createNativeManagementFixture } from '../support/management.fixture.ts';
 import { nativeServices, nextId } from '../support/persistence.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const reason = 'Native C18 evaluator acceptance; future external producers are owner-port doubles';
 type NativeFixture = Effect.Success<ReturnType<typeof createNativeManagementFixture>>['fixture'];
@@ -1067,21 +1068,25 @@ const originalGovernedDraftPreviewScenario = Effect.gen(function* originalGovern
 });
 
 describe('Promotion evaluator through native Core Actions and PostgreSQL', () => {
-  it.layer(Layer.mergeAll(UnrecordedStaffWritersLive, nativeServices), { excludeTestServices: true })((suite) => {
+  it.layer(Layer.merge(Layer.mergeAll(UnrecordedStaffWritersLive, nativeServices), standInDatabaseClock), {
+    excludeTestServices: true,
+  })((suite) => {
     suite.effect(
       'invalidates a proven empty set when an already ranked draft becomes a newly matching published offer',
       () => newlyMatchingPublicationScenario,
     );
   });
 
-  it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+  it.layer(Layer.merge(nativeServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
     suite.effect(
       'persists authentic proven monetary absence and distinguishes an unavailable authority without Read writes',
       () => nativeNoPromotionProofScenario,
     );
   });
 
-  it.layer(Layer.mergeAll(UnrecordedStaffWritersLive, nativeServices), { excludeTestServices: true })((suite) => {
+  it.layer(Layer.merge(Layer.mergeAll(UnrecordedStaffWritersLive, nativeServices), standInDatabaseClock), {
+    excludeTestServices: true,
+  })((suite) => {
     suite.effect(
       'joins stored monetary identities to separate Shipping proof, rejects NET fallback and invalidates policy changes',
       () => nativeStagedProofScenario,

@@ -8,7 +8,7 @@ import {
 import type { OperationalScope } from '@app/core-runtime';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { preapprovalCartObservationService } from '../../src/services/preapproval-cart-observation.service.ts';
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
@@ -25,6 +25,7 @@ import {
   variant,
 } from '../support/cart-l1b-harness.ts';
 import { readyAnswer } from '../support/cart-owner-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1929, #1993, #2086, K6: the approved v1 Preapproval Cart observation keeps its meaning with a decimal prospective
@@ -94,7 +95,7 @@ const observesDecimalQuantityScenario = Effect.gen(function* observesDecimalQuan
   expect(Schema.is(ReadPermissionDenied)(yield* observe(principalB, 2).pipe(Effect.flip))).toBe(true);
 });
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'observes the exact held decimal request and keeps one hash per revision (#1929, #1993, K6)',
     () => observesDecimalQuantityScenario,

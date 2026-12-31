@@ -8,7 +8,7 @@ import {
 import { findPostgresFailure } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import type { PgClient } from '@effect/sql-pg';
-import { Array as Arr, DateTime, Effect, Option, Order, Schema } from 'effect';
+import { Layer, Array as Arr, DateTime, Effect, Option, Order, Schema } from 'effect';
 import { OrderRecordsDatabase, inScope, orderRecordsLayer } from '../support/order-records-database.ts';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
@@ -35,6 +35,7 @@ import {
   gatewayTenantId,
   makeGatewayConsumptionState,
 } from '../support/order-approval-gateway-state.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = gatewayTenantId;
 const otherBuyer = '44444444-4444-4444-8444-444444444444';
@@ -126,7 +127,7 @@ const orderNumbersOf = (legalEntityId: string, request: AcceptedOrdersRequest) =
     readAcceptedOrders(transaction, scopeOf(legalEntityId), request),
   ).pipe(Effect.map((page) => page.orders.map(({ orderNumber }) => orderNumber)));
 
-it.layer(databaseLayer, { excludeTestServices: true, timeout: 120_000 })((suite) => {
+it.layer(Layer.merge(databaseLayer, standInDatabaseClock), { excludeTestServices: true, timeout: 120_000 })((suite) => {
   suite.effect('applies record grants before counting and paging mixed orders and isolates Symmy v1', () =>
     Effect.gen(function* mixed() {
       const { admin } = yield* OrderRecordsDatabase;

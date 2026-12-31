@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { CartDraftSchema } from '@app/commerce-cart-contracts/domain/cart-draft';
 import { candidateDigestOf } from '@app/commerce-cart-contracts/domain/cart-candidate-verification';
 import type { CartChangeCandidateMaterial } from '@app/commerce-cart-contracts/domain/cart-evaluation';
-import { ConfigProvider, Effect, Redacted, Schema } from 'effect';
+import { Layer, ConfigProvider, Effect, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { sealCartCandidateReceipt } from '../../src/services/cart-candidate-receipt.ts';
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
@@ -17,6 +17,7 @@ import { approvingPorts } from '../support/cart-owner-fixtures.ts';
 import type { PortOverrides } from '../support/cart-owner-fixtures.ts';
 import { scriptedPricing } from '../support/cart-pricing-terms.ts';
 import { contextRef, l1bHarness, l1bTestLive, noCart, principalA, variant } from '../support/cart-l1b-harness.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1992, #1993, #1995, #1996 against a real PostgreSQL: the handoffs of one exact revision to Delivery, Checkout, the
@@ -58,7 +59,7 @@ const cartWithTwoIdenticalOccurrences = (h: Harness, scope: ReturnType<Harness['
 
 const noCalls = (): CandidateRequest['occurrences'][] => [];
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'hands the exact revision to Delivery with independent occurrences and no commitment, and fails closed (#1992)',
     () =>

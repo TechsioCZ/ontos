@@ -9,6 +9,7 @@
  */
 import { readVerifiedGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import type { CartChoices } from '@app/commerce-cart-contracts/domain/cart-choices';
 import type { CartDraft, CartDraftRejected } from '@app/commerce-cart-contracts/domain/cart-draft';
 import {
@@ -594,7 +595,17 @@ export const makeCartCustomerChange = Effect.fn('cartCustomerChange.make')(
           accepted === undefined ? judged : { ...judged, previousTerms: accepted },
         );
         verdicts.push(...evaluation.verdicts);
-        const assessedAt = DateTime.formatIso(yield* DateTime.now);
+        const assessedAt = DateTime.formatIso(
+          yield* trustedNow.pipe(
+            Effect.mapError((cause) =>
+              Object.defineProperty(
+                changeFailure('cart_population_unavailable', 'The Cart has no trusted assessment time'),
+                'cause',
+                { value: cause },
+              ),
+            ),
+          ),
+        );
         reconfirmation = classifyReconfirmation(accepted, evaluation.terms, evaluation.materialChange, assessedAt);
         amounts = cartAmountsOf(evaluation);
         if (accepted === undefined && evaluation.terms !== undefined) {

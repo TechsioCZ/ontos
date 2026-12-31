@@ -39,6 +39,7 @@ import {
   tenantId,
 } from '../support/cart-owner-fixtures.ts';
 import { makeHandoff, TERMS_REF } from '../support/cart-owner-wire.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const discount = { amount: '12.1', amountBasis: 'GROSS', currencyCode: 'CZK' } as const;
 const applied = { discount, kind: 'APPLIED' } as const;
@@ -323,7 +324,7 @@ it.layer(NodeCrypto.layer)((suite) => {
           expect(result.evaluation.terms).not.toHaveProperty('contributions');
           expect(JSON.stringify(result.pricing)).not.toContain(voucherId);
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('sets or replaces only the proposed CART choice and clears it without losing other slots', () =>
@@ -357,7 +358,7 @@ it.layer(NodeCrypto.layer)((suite) => {
         owner: 'PRICING',
         status: 'UNVERIFIABLE',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('keeps a proved non-benefit distinct from an absent choice and permits the change', () =>
@@ -374,7 +375,7 @@ it.layer(NodeCrypto.layer)((suite) => {
         ).toEqual({ kind: 'ADMITTED' });
         expect(yield* verify({ promotion })).toMatchObject({ amounts: { voucher: { kind: 'NOT_APPLIED' } } });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses missing, ambiguous or misbound proof on changes and never shows the old benefit on reads', () =>
@@ -408,7 +409,7 @@ it.layer(NodeCrypto.layer)((suite) => {
         expect(read).toMatchObject({ pricing: { status: 'UNAVAILABLE' }, status: 'VERIFIED' });
         expect(read.status === 'VERIFIED' && read.amounts).toBeUndefined();
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('rejects a foreign candidate, operation or Guest and requires the resolved purchase currency', () =>
@@ -436,6 +437,6 @@ it.layer(NodeCrypto.layer)((suite) => {
           status: 'REJECTED',
         });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

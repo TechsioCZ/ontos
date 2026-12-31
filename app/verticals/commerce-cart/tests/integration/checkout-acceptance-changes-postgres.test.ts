@@ -1,5 +1,5 @@
 import { l1bTestLive } from '../support/cart-l1b-harness.ts';
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   HOME_DELIVERY,
@@ -13,6 +13,7 @@ import {
   reviewOf,
 } from '../support/checkout-acceptance.ts';
 import type { AuthorityPlan, ChoiceOwnersPlan, PricePlan } from '../support/checkout-acceptance.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E33 #2176 (H4 material changes, concurrency and failure), local owner acceptance against a real PostgreSQL.
@@ -27,7 +28,7 @@ import type { AuthorityPlan, ChoiceOwnersPlan, PricePlan } from '../support/chec
 
 const sendableReview = (choices = completeChoices) => ({ choices, kind: 'REVIEW' }) as const;
 
-it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(l1bTestLive, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     '1 210 + 99 becoming 1 199.99 + 109.01 CZK (same 1 309 total) needs one confirmation showing both changes; consent does not submit and is not asked twice (#2176, #2134)',
     () =>

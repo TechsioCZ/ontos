@@ -5,10 +5,11 @@ import {
   ReadHandlerNotFound,
   ReadHandlerUnavailable,
   ReadPermissionDenied,
+  trustedNow,
 } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
-import { DateTime, Effect, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 import { WebCrypto } from 'effect/crypto';
 import { CartDraftSchema } from '@app/commerce-cart-contracts/domain/cart-draft';
 import type { PreapprovalCartObservationRequest } from '@app/commerce-cart-contracts/preapproval-cart-observation';
@@ -106,7 +107,7 @@ export const preapprovalCartObservationService = (transaction: ScopedTransaction
         return {
           cart,
           materialHash: Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join(''),
-          observedAt: yield* DateTime.now,
+          observedAt: yield* trustedNow.pipe(Effect.mapError(unavailable)),
         };
       }),
     ),
