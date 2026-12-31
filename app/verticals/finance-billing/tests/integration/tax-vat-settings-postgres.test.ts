@@ -372,6 +372,14 @@ const serveTaxRoot = (snapshot: ActiveApplicationCompositionSnapshot) =>
   );
 
 const day = (isoDate: string) => Option.getOrThrow(Option.fromUndefinedOr(pragueDayStart(isoDate)));
+/**
+ * The Prague midnight of 1 January this many Prague calendar years after `now`. A test plans two or more ahead: the
+ * nearest 1 January may be moments away and pass while the test runs.
+ */
+const newYearAfter = (now: DateTime.Utc, years: number) => {
+  const year = now.pipe(DateTime.setZoneNamedUnsafe('Europe/Prague'), DateTime.getPart('year'));
+  return day(`${String(year + years)}-01-01`);
+};
 
 /** The scenario: a payer company with Tax's baseline rates, an accountant with Tax rights and a Finance clerk. */
 const setUp = Effect.fn('FinanceVatSettings.setUp')(function* setUp() {
@@ -530,12 +538,12 @@ it.layer(live, { excludeTestServices: true })((suite) => {
           const scenario = yield* setUp();
           const { asAccountant, asClerk, correlation, now, ruleHistory, standard, throughTax, write } = scenario;
 
-          // The page's plan for "23 % from 1. 1. 2027": end the 21 % rate there, then add 23 % open-ended.
+          // The page's plan for "23 % from a coming 1 January": end the 21 % rate there, then add 23 % open-ended.
           const before = classificationView(CZ_VAT_STANDARD, yield* ruleHistory(yield* asAccountant), now, false);
           if (before.state !== 'ready') {
             return yield* Effect.die('The standard rate exists');
           }
-          const from = day('2027-01-01');
+          const from = newYearAfter(now, 2);
           const plan = planRateChange(before, from, now);
           if (plan === 'alreadyPlanned' || plan === 'notInFuture') {
             return yield* Effect.die(`The plan is refused: ${plan}`);
@@ -585,7 +593,7 @@ it.layer(live, { excludeTestServices: true })((suite) => {
           const stale = yield* throughTax(
             executeEndTaxRuleRevisionWithAuthorization(
               {
-                endedEffectiveTo: day('2028-01-01'),
+                endedEffectiveTo: newYearAfter(now, 3),
                 expectedBasisFingerprint: before.basisFingerprint,
                 provenanceRef: 'ontos:finance-billing:vat-settings',
                 reason: 'Souběžná změna',
@@ -598,7 +606,7 @@ it.layer(live, { excludeTestServices: true })((suite) => {
           ).pipe(Effect.flip);
           expect(Predicate.isTagged(stale, 'EndTaxRuleRevisionActionConflictProblem')).toBe(true);
 
-          // The page lists 21 % as the current rate and 23 % from 1. 1. 2027 as planned.
+          // The page lists 21 % as the current rate and 23 % from that 1 January as planned.
           const after = classificationView(CZ_VAT_STANDARD, yield* ruleHistory(yield* asAccountant), now, false);
           if (after.state !== 'ready') {
             return yield* Effect.die('The standard rate exists');
@@ -704,7 +712,7 @@ it.layer(live, { excludeTestServices: true })((suite) => {
             endRevision: true,
           });
           // A change sent anyway is refused by Tax: a new rate, ending the current one, and the regime declaration.
-          const from = day('2027-01-01');
+          const from = newYearAfter(now, 2);
           const created = yield* scenario
             .throughTax(
               executeCreateTaxRuleRevisionWithAuthorization(
