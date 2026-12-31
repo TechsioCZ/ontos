@@ -9,6 +9,7 @@ import { TrustedPrincipalContextSchema } from '../../src/actions/principal-conte
 import {
   BULK_IMPORT_WAIT_MS,
   BULK_IMPORT_WORKLOADS,
+  NOTHING_TO_PREPARE,
   openBulkImportQueue,
 } from '../../src/actions/bulk-import-queue.ts';
 import { WorkloadKeySchema } from '../../src/authorization/access-declaration.ts';
@@ -84,13 +85,59 @@ it.effect('waiting for a connection, for the turn and for the row shares one lim
     );
     const turn = yield* turnOf(accessWorkload, scope);
     const write = yield* turn
-      .connect(database.transaction((transaction) => turn.lockTenant(transaction, Effect.succeed('locked'))))
+      .connect(database.transaction((transaction) => turn.lockTenant(transaction, NOTHING_TO_PREPARE, Effect.void)))
       .pipe(Effect.forkChild({ startImmediately: true }));
     yield* TestClock.adjust('4 seconds');
     yield* TestClock.adjust('5 seconds');
-    expect(yield* Fiber.join(write)).toBe('locked');
+    yield* Fiber.join(write);
     yield* Fiber.join(busy);
     expect(deadlines).toEqual(['11000', '6000']);
+  }),
+);
+
+/** One import that prepares; the deadlines it sets, and when it asked for the row. */
+const preparingImport = Effect.fn(function* preparingImport(preparation: Effect.Effect<string>) {
+  const steps: string[] = [];
+  const database = yield* makeTestDatabase((text, values) => {
+    if (text.includes("set_config('statement_timeout'")) {
+      steps.push(`deadline:${String(values[0])}`);
+    }
+    return Effect.succeed([]);
+  });
+  const turn = yield* openBulkImportQueue(openBulkImportPlaces())(accessWorkload, scope);
+  const run = yield* turn
+    .connect(
+      database.transaction((transaction) =>
+        turn.lockTenant(
+          transaction,
+          Option.some(preparation),
+          Effect.sync(() => {
+            steps.push('row');
+          }),
+        ),
+      ),
+    )
+    .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+  return { run, steps };
+});
+
+it.effect('what the preparation takes is gone from the wait for the row', () =>
+  Effect.gen(function* preparationCounts() {
+    const { run, steps } = yield* preparingImport(Effect.sleep('9 seconds').pipe(Effect.as('plan')));
+    yield* TestClock.adjust('9 seconds');
+    expect(yield* Fiber.join(run)).toEqual(Exit.succeed(Option.some('plan')));
+    expect(steps).toEqual(['deadline:15000', 'deadline:15000', 'deadline:6000', 'row']);
+  }),
+);
+
+it.effect('a preparation of any number of short steps ends at the limit and never asks for the row', () =>
+  Effect.gen(function* preparationEnds() {
+    const { run, steps } = yield* preparingImport(
+      Effect.sleep('1 second').pipe(Effect.repeat({ times: 100 }), Effect.as('plan')),
+    );
+    yield* TestClock.adjust(BULK_IMPORT_WAIT_MS);
+    expect(timedOut(yield* Fiber.join(run))).toBe(true);
+    expect(steps).not.toContain('row');
   }),
 );
 

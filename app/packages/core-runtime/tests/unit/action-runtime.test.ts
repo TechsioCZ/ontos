@@ -295,6 +295,7 @@ const BULK_IMPORT_STEPS: ReadonlyMap<string, string> = new Map([
   ['select pg_advisory_xact_lock(hashtextextended($1, 0))', 'import_queued'],
   ["select set_config('statement_timeout', $1, true)", 'deadline'],
   ['set local statement_timeout to default', 'deadline_restored'],
+  ['set local transaction_read_only to on', 'read_only'],
 ]);
 const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}) {
   const finalized: FinalizeActionPolicyDenialInput[] = [];
@@ -2217,7 +2218,9 @@ it.effect('an owner prepares in its turn, before the Tenant row, and confirms an
       'deadline:15000',
       `import_queued:core.bulk-import:${principal.tenantId}`,
       'deadline:15000',
+      'read_only',
       PREPARED,
+      'deadline:15000',
       'tenant_row_locked',
       'deadline_restored',
       'confirmed',
@@ -2243,16 +2246,24 @@ it.effect('facts that moved before the row make the owner prepare again; one att
   }),
 );
 
-it.effect('facts that keep moving end in the retryable refusal after three more attempts, with nothing written', () =>
+it.effect('facts that keep moving let the fourth attempt do the whole work under the row, and it finishes', () =>
   Effect.gen(function* boundedRestarts() {
-    const { exit, harness, steps } = yield* runPreparedImport(() => false);
-    expect(Result.isFailure(exit) && Schema.is(OperationContextUnavailable)(exit.failure)).toBe(true);
-    expect(steps.filter((step) => step === PREPARED)).toHaveLength(4);
-    expect(steps.filter((step) => step === 'rollback')).toHaveLength(4);
-    expect(steps).not.toContain('written');
-    expect(harness.flushed).toEqual([]);
+    const { exit, harness, steps, written } = yield* runPreparedImport(() => false);
+    expect(Result.getOrUndefined(exit)).toBe('unprepared');
+    expect(steps.filter((step) => step === PREPARED)).toHaveLength(3);
+    expect(steps.filter((step) => step === 'rollback')).toHaveLength(3);
+    expect(written.slice(0, written.indexOf('commit_started'))).toEqual([
+      'deadline:15000',
+      `import_queued:core.bulk-import:${principal.tenantId}`,
+      'deadline:15000',
+      'tenant_row_locked',
+      'deadline_restored',
+      'written',
+      'evidence_flushed',
+    ]);
+    expect(harness.flushed).toHaveLength(1);
+    expect(new Set(harness.requestHashes).size).toBe(1);
     expect(harness.rejections).toEqual([]);
-    expect(harness.invocationState().completedAt).toBeNull();
   }),
 );
 
@@ -2260,7 +2271,12 @@ it.effect('a module state lost after the preparation refuses under the row, befo
   Effect.gen(function* moduleStateLost() {
     const { exit, steps, written } = yield* runPreparedImport(() => true, { lockedModuleState: 'denied' });
     expect(Result.isFailure(exit) && Schema.is(ModuleStateDeniedError)(exit.failure)).toBe(true);
-    expect(written.slice(written.indexOf(PREPARED))).toEqual([PREPARED, 'tenant_row_locked', 'rollback']);
+    expect(written.slice(written.indexOf(PREPARED))).toEqual([
+      PREPARED,
+      'deadline:15000',
+      'tenant_row_locked',
+      'rollback',
+    ]);
     expect(steps.filter((step) => step === PREPARED)).toHaveLength(1);
   }),
 );

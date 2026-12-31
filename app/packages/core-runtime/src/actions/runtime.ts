@@ -1,8 +1,8 @@
 import { observeOperation } from './operation-telemetry.ts';
 import { lockRegisteredSourceExecutionFence } from '../access/workloads/source-execution-fence.ts';
-import { openBulkImportQueue } from './bulk-import-queue.ts';
+import { NOTHING_TO_PREPARE, openBulkImportQueue } from './bulk-import-queue.ts';
 import type { TenantWriteTurn } from './bulk-import-queue.ts';
-import { PREPARED_FACTS_RESTARTS, isPreparedFactsChanged } from './prepared-facts-changed.ts';
+import { PREPARED_FACTS_RESTARTS, isPreparedFactsChanged, readOnlySavepoint } from './prepared-facts-changed.ts';
 import { bindScopedWorkloadAdmission } from '../access/enforcement/workload-admission.ts';
 import {
   isGenuineCoreAction,
@@ -1410,6 +1410,8 @@ interface ActionAttemptState<Payload, Success, DomainError> {
   /** The durable invocation of this request, once Core has created or resolved it. */
   invocationId: string | undefined;
   original: ActionAttemptOriginal<Payload> | undefined;
+  /** This request prepared in vain as often as it may: it does the whole work under the Tenant lock now. */
+  plansUnderLock: boolean;
   /**
    * The replay decision for a staged saved reply: `true` answers it, `false` refuses the replay (its
    * own failure is the answer, never replaced by a post-attempt recovery or hook failure), and
@@ -1750,6 +1752,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       disposition: 'unstarted',
       invocationId: undefined,
       original: undefined,
+      plansUnderLock: false,
       replayAllowed: undefined,
       revision: undefined,
       savedReply: undefined,
@@ -3325,6 +3328,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                 yield* tenantWriteTurn
                   .lockTenant(
                     transaction,
+                    NOTHING_TO_PREPARE,
                     moduleStateGate.recheckWrite(
                       transaction,
                       scope.tenantId,
@@ -3684,19 +3688,24 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         scoped: ScopedTransactionExecutor,
       ) {
         const { beforeTenantLock } = serviceFactory;
-        const prepareOwner =
-          beforeTenantLock === undefined || proposeIntent
-            ? Effect.succeed(serviceFactory)
-            : beforeTenantLock(
-                Object.freeze({ scope: scoped.scope, select: scoped.select }),
-                scope,
-                admittedCompositionRevision,
+        const preparation =
+          beforeTenantLock === undefined || proposeIntent || attempt.plansUnderLock
+            ? Option.none()
+            : Option.some(
+                readOnlySavepoint(
+                  transaction,
+                  beforeTenantLock(
+                    Object.freeze({ scope: scoped.scope, select: scoped.select }),
+                    scope,
+                    admittedCompositionRevision,
+                  ),
+                ),
               );
         const actionEntrypoint = input.registration.descriptor.entrypoint;
         if (actionEntrypoint.scope !== 'tenant') {
-          const prepared = yield* prepareOwner;
+          const prepared = yield* Effect.transposeOption(preparation);
           notifyStage('module_state_rechecked');
-          return prepared;
+          return Option.getOrElse(prepared, () => serviceFactory);
         }
         const tenantEntrypoint = Object.freeze({
           ...actionEntrypoint,
@@ -3705,17 +3714,16 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         // Prepared in this write's turn: no other import commits between the preparation and the row.
         const prepared = yield* tenantWriteTurn.lockTenant(
           transaction,
-          Effect.tap(prepareOwner, () =>
-            moduleStateGate.recheckWrite(
-              transaction,
-              scope.tenantId,
-              tenantEntrypoint,
-              intrinsicDependencies.get(actionEntrypoint.moduleKey),
-            ),
+          preparation,
+          moduleStateGate.recheckWrite(
+            transaction,
+            scope.tenantId,
+            tenantEntrypoint,
+            intrinsicDependencies.get(actionEntrypoint.moduleKey),
           ),
         );
         notifyStage('module_state_rechecked');
-        return prepared;
+        return Option.getOrElse(prepared, () => serviceFactory);
       });
 
       /** O75: the mandate receipt commits with the owner success evidence, never after it. */
@@ -4331,7 +4339,8 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
           );
     /**
      * A concurrent write moved what the owner prepared before the Tenant lock: the transaction refused under the lock,
-     * wrote nothing and rolled back. The attempt starts over and prepares on the new facts, a bounded number of times.
+     * wrote nothing and rolled back. The attempt starts over and prepares on the new facts; the last one does the whole
+     * work under the lock, where no fact moves.
      */
     let preparationRestarts = 0;
     const executeAttemptOnPreparedFacts = () =>
@@ -4344,6 +4353,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               Schema.is(OperationContextUnavailable)(failure) &&
               isPreparedFactsChanged(failure);
             preparationRestarts += restarts ? 1 : 0;
+            attempt.plansUnderLock = preparationRestarts >= PREPARED_FACTS_RESTARTS;
             return restarts;
           },
         }),

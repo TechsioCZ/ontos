@@ -105,6 +105,8 @@ interface WriteServices {
 interface Placement {
   /** The import reads the Tenant's name before the row, runs this, and under the row expects the name unchanged. */
   readonly beforeRow?: Effect.Effect<void>;
+  /** The import also asks for a row lock while it prepares. */
+  readonly locksBeforeRow?: boolean;
   readonly owner?: 0 | 1;
   readonly prepares?: boolean;
   readonly process?: 0 | 1 | 2;
@@ -288,7 +290,7 @@ const fixture = Effect.gen(function* bulkImportFixture() {
   const writeAction = (
     writer: Writer,
     gate: { readonly reached: Deferred.Deferred<null>; readonly release: Deferred.Deferred<null> },
-    { beforeRow, prepares = false }: Placement,
+    { beforeRow, locksBeforeRow = false, prepares = false }: Placement,
   ) => {
     const descriptor = {
       accessEvidencePolicy: { captureMode: 'metadata_only', policyKey: `${writer.owner}.queue-write.v1` },
@@ -336,6 +338,9 @@ const fixture = Effect.gen(function* bulkImportFixture() {
             .pipe(Effect.orDie);
         const [prepared] = yield* nameIn(reader);
         preparedNames.push(prepared?.name ?? 'unread');
+        if (locksBeforeRow) {
+          yield* reader.select({ name: tenants.name }).from(tenants).for('no key update').pipe(Effect.orDie);
+        }
         yield* beforeRow;
         return Effect.fn(function* confirmName(transaction: ScopedTransactionExecutor) {
           const [current] = yield* nameIn(transaction);
@@ -437,8 +442,8 @@ const fixture = Effect.gen(function* bulkImportFixture() {
     machinePrincipalId,
     observer,
     partnerId,
-    prepareWrite,
     preparedNames,
+    prepareWrite,
     register,
     snapshots: () => snapshots,
     start,
@@ -924,6 +929,60 @@ it.layer(nativeServices, { excludeTestServices: true })('bulk import queue', (su
         .from(actionInvocations)
         .where(and(eq(actionInvocations.tenantId, tenantId), eq(actionInvocations.actionKey, actionKeyOf(IMPORT))));
       expect(invocations).toEqual([{ status: 'succeeded' }]);
+    }),
+  );
+
+  suite.effect('an import finishes though other writes move its facts every time it prepares', () =>
+    Effect.gen(function* factsKeepMoving() {
+      const { callers, observer, preparedNames, start, started, tenantId } = yield* fixture;
+      const beforeRow = Effect.suspend(() =>
+        observer
+          .update(tenants)
+          .set({ name: `Renamed ${preparedNames.length}` })
+          .where(eq(tenants.tenantId, tenantId))
+          .pipe(Effect.orDie, Effect.asVoid),
+      );
+      const write = yield* start(IMPORT, 'moving', callers.own, { beforeRow });
+      yield* write.release;
+      expect(Exit.isSuccess(yield* write.done)).toBe(true);
+      // Three preparations in vain, then the whole work under the row.
+      expect(preparedNames).toEqual(['Imports', 'Renamed 1', 'Renamed 2']);
+      expect(started).toEqual(['moving']);
+    }),
+  );
+
+  suite.effect(
+    'a slow preparation and a held row share the 15 seconds, and the import answers the retryable refusal',
+    () =>
+      Effect.gen(function* slowPreparation() {
+        const { callers, start, started } = yield* fixture;
+        const preparing = yield* Deferred.make<null>();
+        const prepared = yield* Deferred.make<null>();
+        const startedAt = yield* Clock.currentTimeMillis;
+        const slow = yield* start(IMPORT, 'slow', callers.own, {
+          beforeRow: Deferred.succeed(preparing, null).pipe(Effect.andThen(Deferred.await(prepared)), Effect.asVoid),
+        });
+        yield* Deferred.await(preparing);
+        const order = yield* start(ORDER, 'order');
+        yield* order.reached;
+        yield* Effect.sleep('9 seconds');
+        yield* Deferred.succeed(prepared, null);
+        expect(failsWith(yield* slow.done, 'ModuleStateCheckUnavailableError')).toBe(true);
+        expect((yield* Clock.currentTimeMillis) - startedAt).toBeLessThan(20_000);
+        yield* order.release;
+        expect(Exit.isSuccess(yield* order.done)).toBe(true);
+        expect(started).toEqual(['order']);
+      }),
+    60_000,
+  );
+
+  suite.effect('PostgreSQL refuses a preparation that locks a row, and nothing is written', () =>
+    Effect.gen(function* preparationLocks() {
+      const { callers, start, started } = yield* fixture;
+      const locking = yield* start(IMPORT, 'locking', callers.own, { beforeRow: Effect.void, locksBeforeRow: true });
+      yield* locking.release;
+      expect(Exit.isFailure(yield* locking.done)).toBe(true);
+      expect(started).toEqual([]);
     }),
   );
 

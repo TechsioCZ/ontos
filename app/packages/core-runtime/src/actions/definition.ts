@@ -406,9 +406,10 @@ export type ActionServiceFactory<Services, Requirements = never> = ((
 /**
  * What an owner works out in its own write transaction before that takes the Tenant lock every other write of the
  * Tenant waits for: reads, decoding, validation, plans. It writes nothing and locks nothing, and it decides nothing: a
- * refusal it finds is kept for the handler. The factory it returns replaces this one under the lock, after Core decided
+ * refusal it finds is kept for the handler. PostgreSQL holds it to that: it runs in a read-only savepoint. The factory it returns replaces this one under the lock, after Core decided
  * module state, access and permission there. That factory first confirms every fact the preparation relied on and fails
- * with `preparedFactsChanged` when one moved; Core then rolls back and starts the Action over, a bounded number of times.
+ * with `preparedFactsChanged` when one moved; Core then rolls back and starts the Action over. After a bounded number of
+ * times it asks for no preparation: the factory that carries this one then does the whole work under the lock.
  *
  * A bulk import prepares in its turn of the import queue, so no other import can move what it reads.
  */
