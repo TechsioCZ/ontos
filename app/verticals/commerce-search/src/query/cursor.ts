@@ -156,7 +156,6 @@ export const sealDiscoveryCursor = Effect.fnUntraced(
     ).pipe(Effect.catchTag('SchemaError', () => new CursorSealUnavailable()));
   },
   Effect.catchTags({
-    TimeoutError: () => new CursorSealUnavailable(),
     UnknownError: () => new CursorSealUnavailable(),
   }),
 );
@@ -221,7 +220,6 @@ export const authenticateDiscoveryCursor = Effect.fnUntraced(
   Effect.catchTags({
     EncodingError: () => new RestartRequired(),
     SchemaError: () => new RestartRequired(),
-    TimeoutError: () => new RestartRequired(),
     UnknownError: () => new RestartRequired(),
   }),
 );

@@ -7,6 +7,7 @@ import {
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import { ownModuleCredential, ownWorkloadCredential } from '@app/core-runtime/auth/owner-module-credential';
+import { localCrypto } from '@app/core-runtime/crypto/local-crypto';
 import { OutboxMessageCompany } from '@app/core-runtime/outbox/message-company';
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
 import {
@@ -20,8 +21,8 @@ import {
   readVerifiedGatewayOrganizationProcessingRead,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { SecureRandom } from 'effect/crypto';
-import type { Cause } from 'effect';
 import {
+  Cause,
   Clock,
   ConfigProvider,
   Context,
@@ -769,10 +770,13 @@ const subjectWireOf = (
 
 export const SEARCH_CURSOR_KEY_INFO = 'commerce.search.cursor.v1';
 
-const keyTimeout = '2 seconds';
 const sha256 = 'SHA-256';
 const raw = 'raw';
 const hkdf = 'HKDF';
+
+/** Deriving a key from the credential in memory waits for nothing outside this process. */
+const cursorKeyStepFailed = (cause: ConstructorParameters<typeof Cause.UnknownError>[0]) =>
+  new Cause.UnknownError(cause);
 
 /** Only purpose-bound, non-extractable keys leave this boundary. Keep the v1 HKDF layout across hosts. */
 export const deriveSearchCursorKeys = Effect.fnUntraced(function* deriveSearchCursorKeys(
@@ -780,25 +784,31 @@ export const deriveSearchCursorKeys = Effect.fnUntraced(function* deriveSearchCu
 ) {
   const subtle = yield* Effect.try(() => globalThis.crypto.subtle);
   const bytes = new TextEncoder().encode(Redacted.value(credential));
-  const material = yield* Effect.tryPromise(
-    subtle.importKey.bind(subtle, raw, bytes, hkdf, false, ['deriveBits']),
-  ).pipe(Effect.timeout(keyTimeout), Effect.ensuring(Effect.sync(() => bytes.fill(0))));
-  const bits = yield* Effect.tryPromise(
-    subtle.deriveBits.bind(
+  const material = yield* localCrypto({
+    catch: cursorKeyStepFailed,
+    try: subtle.importKey.bind(subtle, raw, bytes, hkdf, false, ['deriveBits']),
+  }).pipe(Effect.ensuring(Effect.sync(() => bytes.fill(0))));
+  const bits = yield* localCrypto({
+    catch: cursorKeyStepFailed,
+    try: subtle.deriveBits.bind(
       subtle,
       { hash: sha256, info: new TextEncoder().encode(SEARCH_CURSOR_KEY_INFO), name: hkdf, salt: new Uint8Array() },
       material,
       512,
     ),
-  ).pipe(Effect.timeout(keyTimeout));
+  });
   const [encryption, binding] = yield* Effect.all(
     [
-      Effect.tryPromise(
-        subtle.importKey.bind(subtle, raw, new Uint8Array(bits, 0, 32), 'AES-GCM', false, ['encrypt', 'decrypt']),
-      ).pipe(Effect.timeout(keyTimeout)),
-      Effect.tryPromise(
-        subtle.importKey.bind(subtle, raw, new Uint8Array(bits, 32), { hash: sha256, name: 'HMAC' }, false, ['sign']),
-      ).pipe(Effect.timeout(keyTimeout)),
+      localCrypto({
+        catch: cursorKeyStepFailed,
+        try: subtle.importKey.bind(subtle, raw, new Uint8Array(bits, 0, 32), 'AES-GCM', false, ['encrypt', 'decrypt']),
+      }),
+      localCrypto({
+        catch: cursorKeyStepFailed,
+        try: subtle.importKey.bind(subtle, raw, new Uint8Array(bits, 32), { hash: sha256, name: 'HMAC' }, false, [
+          'sign',
+        ]),
+      }),
     ],
     { concurrency: 2 },
   ).pipe(Effect.ensuring(Effect.sync(() => new Uint8Array(bits).fill(0))));
@@ -814,7 +824,7 @@ interface PreparedCursorKeys {
 }
 
 export interface GatewayCursorReader {
-  readonly read: Effect.Effect<Option.Option<GatewayCursorKeyring>, Cause.TimeoutError | Cause.UnknownError>;
+  readonly read: Effect.Effect<Option.Option<GatewayCursorKeyring>, Cause.UnknownError>;
 }
 
 export const GatewaySearchCursorKeys = Context.Service<GatewayCursorReader, GatewayCursorReader>()(
@@ -836,10 +846,10 @@ export const GatewaySearchCursorKeysLive = Layer.effect(
       }
       const subtle = yield* Effect.try(() => globalThis.crypto.subtle);
       const bytes = new TextEncoder().encode(Redacted.value(credential.value));
-      const digest = yield* Effect.tryPromise(subtle.digest.bind(subtle, sha256, bytes)).pipe(
-        Effect.timeout(keyTimeout),
-        Effect.ensuring(Effect.sync(() => bytes.fill(0))),
-      );
+      const digest = yield* localCrypto({
+        catch: cursorKeyStepFailed,
+        try: subtle.digest.bind(subtle, sha256, bytes),
+      }).pipe(Effect.ensuring(Effect.sync(() => bytes.fill(0))));
       const fingerprint = Base64Url.encode(new Uint8Array(digest));
       if (previous !== null && Redacted.value(previous.fingerprint) === fingerprint) {
         return previous;
@@ -849,7 +859,6 @@ export const GatewaySearchCursorKeysLive = Layer.effect(
     });
     const read = SynchronizedRef.modifyEffect(slot, (previous) =>
       refresh(previous).pipe(
-        Effect.timeout(keyTimeout),
         Effect.result,
         // A failed refresh evicts the old keyring before reporting the failure to the caller.
         Effect.map((outcome) => [outcome, Result.isSuccess(outcome) ? outcome.success : null] as const),

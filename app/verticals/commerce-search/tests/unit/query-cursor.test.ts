@@ -1,4 +1,5 @@
 import { claimHostedModuleCredentials } from '../../../../packages/core-runtime/src/auth/hosted-module-credential-store.ts';
+import { whileProcessIsBusy } from '@app/core-runtime/testing/busy-process';
 import { GatewaySearchCursorKeysLive } from '@app/shared-contracts/gateway-context-server';
 import { CoreSearchStructuredCursorSchema, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import { Layer, Context, DateTime, Effect, Option, Redacted, Result, Schema } from 'effect';
@@ -450,4 +451,26 @@ it.effect('returns a tag-only seal failure when WebCrypto cannot encrypt with th
     );
     yield* expectTagOnlyFailure(operation, Schema.is(CursorSealUnavailable));
   }).pipe(withKeyring),
+);
+
+const busy = (kind: 'decrypt' | 'deriveBits' | 'encrypt', count = 1) =>
+  whileProcessIsBusy({ count, kinds: [kind], millis: 2500 });
+
+it.live(
+  'seals, opens and refuses a cursor as always when the process is busy for longer than two seconds meanwhile',
+  () =>
+    Effect.gen(function* busyProcess() {
+      const keyring = yield* makeCursorKeyring({ activeKeyId: oldKey.id, credentials: [oldKey] }).pipe(
+        busy('deriveBits'),
+      );
+      yield* Effect.gen(function* sealAndOpen() {
+        const token = yield* seal().pipe(busy('encrypt'));
+        const foreign = { ...binding, laneId: 'lane-2' };
+        const [opened] = yield* Effect.all([openDiscoveryCursor({ binding, token }), expectRestart(token, foreign)], {
+          concurrency: 2,
+        }).pipe(busy('decrypt', 2));
+        expect(opened).toEqual(cursorInput);
+      }).pipe(Effect.provideService(CursorKeyring, keyring));
+    }),
+  { timeout: 30_000 },
 );

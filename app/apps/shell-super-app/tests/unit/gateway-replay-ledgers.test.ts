@@ -1,9 +1,13 @@
 import { makeEffectDrizzleAuthAdapter } from '@app/better-auth-effect-drizzle/server';
-import { GatewayAssertionRedemptionService, GatewayAssertionReplayError } from '@app/core-runtime';
+import {
+  GatewayAssertionRedemptionService,
+  GatewayAssertionRedemptionUnavailableError,
+  GatewayAssertionReplayError,
+} from '@app/core-runtime';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Context, Effect, Layer, Schema } from 'effect';
+import { Context, Effect, Fiber, Layer, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
@@ -36,18 +40,20 @@ const exchange = {
 };
 const redemption = { audience: 'shell-super-app', expiresAtEpochSeconds: 300, issuer: 'https://shell.test', jti };
 
-/** An executor whose database answers every statement with `rows`, and the statements it was sent. */
-const scripted = (rows: readonly object[]) => {
+/** An executor whose database gives `answer` to every statement, and the statements it was sent. */
+const answering = (answer: Effect.Effect<readonly object[]>) => {
   const statements: string[] = [];
   const connection = testSqlConnection((statement) => {
     statements.push(statement);
-    return Effect.succeed(rows);
+    return answer;
   });
   return Layer.build(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))).pipe(
     Effect.flatMap((client) => testCoreDatabase.pipe(Effect.provideContext(client))),
     Effect.map((executor) => ({ executor, statements })),
   );
 };
+
+const scripted = (rows: readonly object[]) => answering(Effect.succeed(rows));
 
 it.effect('claims an exchange in one statement that cleans nothing, and refuses a claim without a row', () =>
   Effect.gen(function* exchangeClaim() {
@@ -131,5 +137,19 @@ it.effect('keeps claims valid and single-use while the background cleanup fails'
     // The next minute tries again.
     yield* TestClock.adjust('60 seconds');
     expect(cleanups).toBe(4);
+  }),
+);
+
+it.effect('ends a redemption the database never answers as unavailable after its own five seconds', () =>
+  Effect.gen(function* silentDatabase() {
+    const silent = yield* answering(Effect.never);
+    const waiting = yield* makeShellGatewayAssertionRedemption(silent.executor)
+      .consume(redemption)
+      .pipe(Effect.flip, Effect.forkChild);
+    yield* TestClock.adjust('4999 millis');
+    expect(waiting.pollUnsafe()).toBeUndefined();
+    yield* TestClock.adjust('1 millis');
+    expect(Schema.is(GatewayAssertionRedemptionUnavailableError)(yield* Fiber.join(waiting))).toBe(true);
+    expect(silent.statements).toHaveLength(1);
   }),
 );

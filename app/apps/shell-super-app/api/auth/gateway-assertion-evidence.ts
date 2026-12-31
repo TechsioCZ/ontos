@@ -7,6 +7,7 @@ import type {
   RegisteredGatewayWorkload,
   RegisteredGatewayRouteScope,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { localCrypto } from '@app/core-runtime/crypto/local-crypto';
 import {
   EXTERNAL_GATEWAY_ASSERTION_VERSION,
   DELEGATED_GATEWAY_ASSERTION_VERSION,
@@ -104,7 +105,7 @@ export const verifyModuleSourceAssertion = Effect.fn('GatewayDelegation.verifySo
   function* verifySourceAssertion(input: ModuleSourceAssertionInput) {
     const verification = yield* GatewayDelegationVerification;
     const configuration = yield* verification.load;
-    const verified = yield* Effect.tryPromise({
+    const verified = yield* localCrypto({
       catch: (cause) =>
         new GatewayDelegationError({ cause, code: 'authentication_required', reason: 'subject_assertion_unverified' }),
       try: jwtVerify.bind(undefined, Redacted.value(input.assertion), configuration.keys, {
@@ -114,12 +115,7 @@ export const verifyModuleSourceAssertion = Effect.fn('GatewayDelegation.verifySo
         currentDate: input.currentDate,
         issuer: configuration.issuer,
       }),
-    }).pipe(
-      Effect.timeoutOrElse({
-        duration: '5 seconds',
-        orElse: () => Effect.fail(delegationUnavailable('subject_verification_timeout')()),
-      }),
-    );
+    });
     yield* decodeGatewayContextProtectedHeader(verified.protectedHeader).pipe(
       Effect.mapError(delegationForbidden('subject_assertion_malformed')),
     );

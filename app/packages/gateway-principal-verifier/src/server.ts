@@ -18,6 +18,7 @@ import { GatewayAssertionReplayError } from '@app/core-runtime/auth/gateway-asse
 import type { GatewayAssertionRedemption } from '@app/core-runtime/auth/gateway-assertion-redemption';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
+import { localCrypto } from '@app/core-runtime/crypto/local-crypto';
 import { AuthenticationNamespaceIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import {
   ActiveApplicationCompositionService,
@@ -54,7 +55,6 @@ import {
   ConfigProvider,
   Context,
   DateTime,
-  Duration,
   Effect,
   Layer,
   Option,
@@ -216,7 +216,6 @@ const gatewayVerificationEnvironment = Config.all({
   ONTOS_GATEWAY_ISSUER: Config.String('ONTOS_GATEWAY_ISSUER'),
   ONTOS_GATEWAY_PUBLIC_JWKS: Config.String('ONTOS_GATEWAY_PUBLIC_JWKS'),
 });
-const VERIFY_ASSERTION_TIMEOUT = Duration.seconds(2);
 
 interface VerificationConfiguration {
   readonly issuer: string;
@@ -256,17 +255,12 @@ const loadGatewayPrincipalVerificationConfiguration = Effect.fn('GatewayPrincipa
       // Validate through the resolver that verifies requests, retaining its imported keys.
       // A separate import discarded each key and forced another import on the first JWT.
       (key) =>
-        Effect.tryPromise({
-          // oxlint-disable-next-line effect-native/no-failure-discarding-error-callback -- Configuration failures are deliberately sanitized at the trust boundary; remove-when: the rule supports security-boundary sanitizers.
+        localCrypto({
           catch: configurationError,
           try: keySet.bind(undefined, { alg: key.alg, kid: key.kid }, undefined),
         }),
       { concurrency: 8 },
     ).pipe(
-      Effect.timeoutOrElse({
-        duration: VERIFY_ASSERTION_TIMEOUT,
-        orElse: () => Effect.fail(configurationError()),
-      }),
       Effect.map((): VerificationConfiguration =>
         mapping === undefined ? { issuer, keySet } : { issuer, keySet, legacyNamespaceMapping: mapping },
       ),
@@ -583,7 +577,8 @@ const makeAuthenticatedTokenVerifier = Effect.fn('GatewayPrincipalVerifier.makeA
         // oxlint-disable-next-line effect-native/no-failure-discarding-error-callback -- Header diagnostics are deliberately sanitized at the trust boundary; remove-when: the rule supports security-boundary sanitizers.
         Effect.mapError(() => invalidError()),
       );
-      const verified = yield* Effect.tryPromise({
+      // The keys are the deployment's own, already in this process: verifying waits for nothing outside it.
+      const verified = yield* localCrypto({
         catch: (cause) =>
           Option.match(decodeVerificationFailure(cause), {
             onNone: unavailableError,
@@ -595,12 +590,7 @@ const makeAuthenticatedTokenVerifier = Effect.fn('GatewayPrincipalVerifier.makeA
           currentDate: NO_VERIFIER_CLOCK,
           issuer: configuration.issuer,
         }),
-      }).pipe(
-        Effect.timeoutOrElse({
-          duration: VERIFY_ASSERTION_TIMEOUT,
-          orElse: () => Effect.fail(unavailableError()),
-        }),
-      );
+      });
       const claims = yield* decodeSupportedGatewayContextClaims(verified.payload).pipe(
         // oxlint-disable-next-line effect-native/no-failure-discarding-error-callback -- Claim diagnostics are deliberately sanitized at the trust boundary; remove-when: the rule supports security-boundary sanitizers.
         Effect.mapError(() => invalidError()),

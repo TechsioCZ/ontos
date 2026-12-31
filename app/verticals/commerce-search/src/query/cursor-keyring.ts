@@ -1,18 +1,14 @@
+import { localCrypto } from '@app/core-runtime/crypto/local-crypto';
 import { deriveSearchCursorKeys, GatewaySearchCursorKeys } from '@app/shared-contracts/gateway-context-server';
 import { Cause, Context, Effect, Layer, Redacted, Schema } from 'effect';
 
 export const CURSOR_ENCRYPTION_ALGORITHM = 'AES-GCM';
 export const CURSOR_BINDING_ALGORITHM = 'HMAC';
 export { SEARCH_CURSOR_KEY_INFO as CURSOR_KEY_DERIVATION_INFO } from '@app/shared-contracts/gateway-context-server';
-const CURSOR_CRYPTO_TIMEOUT = '2 seconds';
 
 export const cursorCrypto = <A>(prepare: () => () => Promise<A>) =>
   Effect.try(prepare).pipe(
-    Effect.flatMap((run) =>
-      Effect.tryPromise({ catch: (cause) => new Cause.UnknownError(cause), try: run }).pipe(
-        Effect.timeout(CURSOR_CRYPTO_TIMEOUT),
-      ),
-    ),
+    Effect.flatMap((run) => localCrypto({ catch: (cause) => new Cause.UnknownError(cause), try: run })),
   );
 
 const KeyIdSchema = Schema.String.check(Schema.isPattern(/^[a-z0-9-]{1,64}$/u)).pipe(Schema.brand('CursorKeyId'));
@@ -47,7 +43,7 @@ export interface CursorKeyringConfiguration {
 
 const deriveKey = Effect.fnUntraced(function* deriveKey(entry: CursorKeyringConfiguration['credentials'][number]) {
   const id = yield* Schema.decodeUnknownEffect(KeyIdSchema)(entry.id);
-  const keys = yield* deriveSearchCursorKeys(entry.credential).pipe(Effect.timeout(CURSOR_CRYPTO_TIMEOUT));
+  const keys = yield* deriveSearchCursorKeys(entry.credential);
   return { ...keys, id };
 });
 
@@ -72,7 +68,6 @@ export const makeCursorKeyring = Effect.fn('CursorKeyring.makeCursorKeyring')(
   },
   Effect.catchTags({
     SchemaError: () => new CursorKeyringUnavailable(),
-    TimeoutError: () => new CursorKeyringUnavailable(),
     UnknownError: () => new CursorKeyringUnavailable(),
   }),
 );
@@ -85,7 +80,6 @@ export const cursorKeyringLayer = (configuration: CursorKeyringConfiguration) =>
 export const moduleCursorKeyring = GatewaySearchCursorKeys.pipe(
   Effect.flatMap(({ read }) => read),
   Effect.catchTags({
-    TimeoutError: () => new CursorKeyringUnavailable(),
     UnknownError: () => new CursorKeyringUnavailable(),
   }),
 );

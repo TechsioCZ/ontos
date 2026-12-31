@@ -17,6 +17,7 @@ import {
   GatewayScopeGrantUnavailableError,
   makeActiveApplicationCompositionLayer,
 } from '@app/core-runtime';
+import { whileProcessIsBusy } from '@app/core-runtime/testing/busy-process';
 import { RegisteredGatewayWorkloadSchema } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { makeModuleContractFixture } from '../../../../packages/core-runtime/src/testing/module-contract.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
@@ -34,6 +35,10 @@ import {
   bindGatewayPrincipalVerifier,
   makeGatewayPrincipalVerifierLayer,
 } from '../../../../packages/gateway-principal-verifier/src/server.ts';
+import { verifyModuleSourceAssertion } from '../../api/auth/gateway-assertion-evidence.ts';
+import { GatewayDelegationError } from '../../api/auth/gateway-delegation-errors.ts';
+import { GatewayModuleBindingSchema } from '../../api/auth/gateway-delegation-policy.ts';
+import { makeGatewayDelegationVerificationLayer } from '../../api/auth/gateway-delegation-verification.ts';
 import { parseGatewayIssuerConfig } from '../../api/auth/gateway-issuer-config.ts';
 import type { GatewayIssuerConfigValue } from '../../api/auth/gateway-issuer-config.ts';
 import {
@@ -1864,4 +1869,49 @@ it.effect('issues and accepts on the database clock between two containers whose
       expect(yield* redeemOn(databaseMillis - 330_000, ended)).toBe(false);
     }
   }),
+);
+
+it.live(
+  'signs, and verifies what a module presents, when the process is busy for longer than five seconds meanwhile',
+  () =>
+    Effect.scoped(
+      Effect.gen(function* busyShell() {
+        const { configuration } = yield* makeConfiguration();
+        const issue = issueGatewayContextAssertion({
+          audience: 'property-registry',
+          compositionRevision,
+          principal: namespacedPrincipal,
+        });
+        const services = yield* issuerContext(dependencies(configuration));
+        const verification = yield* Layer.build(makeGatewayDelegationVerificationLayer(Effect.succeed(configuration)));
+        const { token } = yield* issue.pipe(Effect.provideContext(services));
+        const binding = yield* Schema.decodeEffect(GatewayModuleBindingSchema)({
+          compositionRevision,
+          providerKeyId: 'busy-shell-key',
+          sourceAppId: 'property-registry',
+          sourceBuildMarker: 'property-registry-build',
+        });
+        const present = (assertion: string) =>
+          verifyModuleSourceAssertion({
+            assertion: Redacted.make(assertion),
+            binding,
+            currentDate: DateTime.toDateUtc(DateTime.makeUnsafe(1_700_000_001_000)),
+            now: 1_700_000_001,
+            requestedCompositionRevision: compositionRevision,
+          }).pipe(Effect.provideContext(verification));
+        yield* present(token);
+        const [header, payload, signature = ''] = token.split('.');
+        const forged = `${header}.${payload}.${signature.startsWith('a') ? 'b' : 'a'}${signature.slice(1)}`;
+        const [signed, source, refused] = yield* Effect.all(
+          [issue.pipe(Effect.provideContext(services)), present(token), Effect.flip(present(forged))],
+          { concurrency: 3 },
+        ).pipe(whileProcessIsBusy({ count: 3, kinds: ['sign', 'verify'], millis: 5500 }));
+        expect(signed.token).toBe(token);
+        expect(source.principal).toEqual(namespacedPrincipal);
+        expect(Schema.is(GatewayDelegationError)(refused) ? refused.reason : undefined).toBe(
+          'subject_assertion_unverified',
+        );
+      }),
+    ),
+  { timeout: 30_000 },
 );

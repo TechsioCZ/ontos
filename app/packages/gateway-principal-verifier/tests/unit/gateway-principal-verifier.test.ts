@@ -51,6 +51,7 @@ import {
   bindGatewayPrincipalVerifier,
   makeReferenceGatewayCredentialSource,
 } from '../../src/server.ts';
+import { whileProcessIsBusy } from '@app/core-runtime/testing/busy-process';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 
 const GATEWAY_FIXTURE_BUILD_MARKER = 'gateway-test-release';
@@ -1788,4 +1789,76 @@ it.effect('judges no assertion with the clock of the process, whatever that cloc
       expect(consumed).toHaveLength(1);
     }
   }),
+);
+
+/** Longer than the limit a signature check had while a busy process was refused its own finished answers. */
+const BUSY_MILLIS = 2500;
+
+it.live(
+  'gives every assertion its own answer when the process is busy for longer than two seconds during the checks',
+  () =>
+    Effect.scoped(
+      Effect.gen(function* busyDuringVerification() {
+        const good = yield* makeFixture('party-registry');
+        const foreign = yield* makeFixture('party-registry');
+        const wrongAudience = yield* makeFixture('billing');
+        const repeatable = yield* makeFixture(
+          'party-registry',
+          DELEGATED_GATEWAY_ASSERTION_VERSION,
+          storefrontApplicationPrincipal,
+          { act: calledBy, repeatableReadUntil: 1_700_000_010 },
+        );
+        const redemptions: string[] = [];
+        const redeem = (
+          name: string,
+          fixture: typeof good,
+          answer: Effect.Effect<void, GatewayAssertionReplayError> = Effect.void,
+          token = fixture.token,
+        ) =>
+          claimsVerifier.verifyAndRedeem(Redacted.make(`Bearer ${token}`), {
+            environment: fixture.environment,
+            redemption: {
+              consume: () =>
+                Effect.suspend(() => {
+                  redemptions.push(name);
+                  return answer;
+                }),
+            },
+          });
+        const answers = yield* Effect.all(
+          {
+            expired: claimsVerifier
+              .verify(Redacted.make(`Bearer ${good.token}`), {
+                ...claimsOptions(good.environment),
+                databaseTimeSeconds: Effect.succeed(1_700_000_400),
+              })
+              .pipe(Effect.flip),
+            foreignSigner: redeem('foreign signer', good, Effect.void, foreign.token).pipe(Effect.flip),
+            forged: redeem('forged', good, Effect.void, tamper(good.token)).pipe(Effect.flip),
+            good: redeem('good', good),
+            repeatable: redeem('repeatable', repeatable),
+            replayed: redeem(
+              'replayed',
+              good,
+              Effect.fail(new GatewayAssertionReplayError({ reason: 'Already used' })),
+            ).pipe(Effect.flip),
+            wrongAudience: redeem('wrong audience', wrongAudience).pipe(Effect.flip),
+          },
+          { concurrency: 'unbounded' },
+        ).pipe(whileProcessIsBusy({ count: 7, kinds: ['verify'], millis: BUSY_MILLIS }));
+
+        expect(answers.good).toEqual(principal);
+        expect(isVerifiedGatewayPrincipalContext(answers.good)).toBe(true);
+        expect(Schema.is(ActionPrincipalExpiredErrorSchema)(answers.expired)).toBe(true);
+        expect(isInvalidError(answers.forged)).toBe(true);
+        expect(isInvalidError(answers.foreignSigner)).toBe(true);
+        expect(isInvalidError(answers.replayed)).toBe(true);
+        expect(isScopeError(answers.wrongAudience)).toBe(true);
+        // Nothing refused by its signature or audience reached the ledger, and an unredeemed read awaits its instant.
+        expect(redemptions.toSorted()).toEqual(['good', 'replayed']);
+        expect(yield* readGatewayReadLease(answers.repeatable)?.admitted ?? Effect.succeed(true)).toBe(false);
+        expect(yield* admitAt(answers.repeatable, 1_700_000_330)).toBe(false);
+      }),
+    ).pipe(withGatewayComposition),
+  { timeout: 30_000 },
 );

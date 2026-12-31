@@ -11,6 +11,7 @@ import type {
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { GatewayScopeGrantRegistrar } from '@app/core-runtime';
 import type { GatewayScopeGrantUnavailableError } from '@app/core-runtime';
+import { localCrypto } from '@app/core-runtime/crypto/local-crypto';
 import { moduleReleaseApiBaseUrl } from '@app/core-runtime/unit-service-fetch';
 
 import {
@@ -286,18 +287,6 @@ const storefrontConsumerAudienceForbidden = () =>
     reason: 'The retired storefront consumer audience cannot receive assertions',
     stage: 'audience',
   });
-
-const fromPromise = <Success, Failure>(
-  operation: () => PromiseLike<Success>,
-  onFailure: (failureCause: GatewayIssuerFailureCause) => Failure,
-  onTimeout: () => Failure,
-): Effect.Effect<Success, Failure> =>
-  Effect.tryPromise({ catch: onFailure, try: operation }).pipe(
-    Effect.timeoutOrElse({
-      duration: '5 seconds',
-      orElse: () => Effect.fail(onTimeout()),
-    }),
-  );
 
 const gatewayCrypto = SecureRandom.make((size) => globalThis.crypto.getRandomValues(new Uint8Array(size)));
 
@@ -698,11 +687,10 @@ const makeSigningKeys = Effect.fn('GatewayIssuer.makeSigningKeys')(function* sig
         if (cached?.fingerprint === fingerprint) {
           return cached.key;
         }
-        const key = yield* fromPromise(
-          importJWK.bind(undefined, privateJwk, 'EdDSA'),
-          (failureCause) => unavailable('signing', failureCause),
-          () => unavailable('signing', 'Private key import timed out'),
-        );
+        const key = yield* localCrypto({
+          catch: (failureCause) => unavailable('signing', failureCause),
+          try: importJWK.bind(undefined, privateJwk, 'EdDSA'),
+        });
         if (Predicate.isUint8Array(key)) {
           return yield* unavailable('signing', 'Private key import returned a symmetric key');
         }
@@ -844,11 +832,10 @@ const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssue
       .setExpirationTime(expiresAt)
       .setJti(jti);
 
-    const token = yield* fromPromise(
-      signer.sign.bind(signer, preparedSigningMaterial.key),
-      (failureCause) => unavailable('signing', failureCause),
-      () => unavailable('signing', 'Assertion signing timed out'),
-    );
+    const token = yield* localCrypto({
+      catch: (failureCause) => unavailable('signing', failureCause),
+      try: signer.sign.bind(signer, preparedSigningMaterial.key),
+    });
     // Every audience goes through the registrar; it registers only audiences enrolled for gateway scope grants.
     // A failed registration fails issuance, so no unregistered assertion leaves the issuer.
     const grantCompany =
