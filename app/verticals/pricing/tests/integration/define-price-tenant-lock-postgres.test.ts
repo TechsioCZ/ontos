@@ -216,12 +216,15 @@ const world = Effect.gen(function* priceWorld() {
       }).pipe(withTrustedClock(transaction)),
     );
   });
-  /** The Prices of new Variants, as items of a bulk call. */
-  const newPrices = Effect.fn('DefinePriceTenantLockPostgres.newPrices')(function* newPrices(count: number) {
+  /** The Prices of new Variants, as items of a bulk call; `owner` is the Tenant that has all of what they name. */
+  const newPrices = Effect.fn('DefinePriceTenantLockPostgres.newPrices')(function* newPrices(
+    count: number,
+    owner = tenantId,
+  ) {
     return yield* Effect.forEach(
       Array.from({ length: count }, (_, index) => index),
       Effect.fnUntraced(function* newPrice(index) {
-        const key = priceKey(ids, { productId: yield* nextId, variantId: yield* nextId });
+        const key = priceKey({ ...ids, tenantId: owner }, { productId: yield* nextId, variantId: yield* nextId });
         return {
           itemKey: BulkOwnerActionItemKeySchema.make(`price-${index}`),
           payload: yield* Schema.decodeUnknownEffect(DefinePricePayloadSchema)({
@@ -232,7 +235,7 @@ const world = Effect.gen(function* priceWorld() {
               moduleId: 'commerce.pricing',
               resourceId: yield* nextId,
               resourceType: 'commerce.pricing.price',
-              tenantId,
+              tenantId: owner,
             },
             reason: 'Import the ERP Price.',
             sourceAssertion: sourceAssertionFor(key, { effectiveAt: effectiveFrom, sourceAssertionId: yield* nextId }),
@@ -400,15 +403,13 @@ it.layer(Layer.merge(NodeCrypto.layer, ExternalPriceInputBoundaryFactoryLive), {
       Effect.scoped(
         Effect.gen(function* partialBulk() {
           const { defineBulk, newPrices, storedPrices } = yield* world;
-          const [first, second, third] = yield* newPrices(3);
+          const [first, last] = yield* newPrices(2);
+          const [foreign] = yield* newPrices(1, yield* nextId);
           assert.isDefined(first);
-          assert.isDefined(second);
-          assert.isDefined(third);
-          const foreign = {
-            ...second,
-            payload: { ...second.payload, priceRef: { ...second.payload.priceRef, tenantId: yield* nextId } },
-          };
-          const { answers } = yield* defineBulk([first, foreign, third]);
+          assert.isDefined(last);
+          assert.isDefined(foreign);
+          const itemKey = BulkOwnerActionItemKeySchema.make('price-of-another-tenant');
+          const { answers } = yield* defineBulk([first, { ...foreign, itemKey }, last]);
           expect(answers.map(({ outcome }) => outcome)).toEqual(['COMPLETED', 'REFUSED', 'COMPLETED']);
           expect(yield* storedPrices).toBe(2);
         }),
