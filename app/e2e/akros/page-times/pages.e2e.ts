@@ -35,6 +35,14 @@ const NEEDS_GOODS: readonly PageKind[] = ['cart', 'checkout'];
 const outputDir = path.join(import.meta.dirname, '..', '.e2e');
 const rounds = roundsOf(process.env.AKROS_PAGE_TIME_ROUNDS);
 
+/**
+ * How long one customer kind is measured. A shop so slow that this is not enough leaves pages unmeasured, which fails the
+ * page times. Running into the test's own limit instead would look like a broken shop.
+ */
+const MEASURE_MS = 360_000;
+const TEST_LIMIT_MS = 480_000;
+const isOver = (stopAt: number) => performance.now() >= stopAt;
+
 const open = (layout: Layout, origin: string) => launch(web(LAYOUTS[layout]), { app: { url: origin } });
 
 /** What a returning browser brings along. It stays in memory: the state holds the session of a real account. */
@@ -51,6 +59,7 @@ async function measure(
   pages: readonly PageKind[],
   visitor: Visitor,
   samples: Sample[],
+  stopAt: number,
 ): Promise<void> {
   const hosts = { desktop: await open('desktop', origin), mobile: await open('mobile', origin) };
   try {
@@ -58,6 +67,7 @@ async function measure(
       for (const [index, page] of pages.entries()) {
         const order: Layout[] = (round + index) % 2 === 0 ? ['desktop', 'mobile'] : ['mobile', 'desktop'];
         for (const layout of order) {
+          if (isOver(stopAt)) return;
           // A new session has an empty cache, also when it belongs to a customer who is signed in.
           const session = await hosts[layout].newSession(visitor.state ? { state: visitor.state } : {});
           try {
@@ -93,10 +103,11 @@ const split = (audience: Audience) => {
   };
 };
 
-async function measureGuest(samples: Sample[]): Promise<void> {
+async function measureGuest(samples: Sample[], stopAt: number): Promise<void> {
   const origin = shopUrl();
   const { plain, withGoods } = split('guest');
-  await measure('guest', origin, plain, {}, samples);
+  await measure('guest', origin, plain, {}, samples, stopAt);
+  if (isOver(stopAt)) return;
   const visitor: Visitor = {};
   const host = await open('desktop', origin);
   try {
@@ -111,7 +122,7 @@ async function measureGuest(samples: Sample[]): Promise<void> {
   } finally {
     await host.close();
   }
-  await measure('guest', origin, withGoods, visitor, samples);
+  await measure('guest', origin, withGoods, visitor, samples, stopAt);
 }
 
 /** Signs in once. The goods go into a draft of this run, which is removed again; the checkout is opened, never sent. */
@@ -120,6 +131,7 @@ async function measureSignedIn(
   origin: string,
   signIn: (shop: Shop) => Promise<void>,
   samples: Sample[],
+  stopAt: number,
 ): Promise<void> {
   const { plain, withGoods } = split(audience);
   const host = await open('desktop', origin);
@@ -127,19 +139,20 @@ async function measureSignedIn(
     const session = await host.newSession();
     const shop = new Shop(session);
     await signIn(shop);
-    await measure(audience, origin, plain, { state: await session.saveState() }, samples);
+    await measure(audience, origin, plain, { state: await session.saveState() }, samples, stopAt);
+    if (isOver(stopAt)) return;
     await withDraft(shop, session.browser, newIdentity().token, async () => {
       await addMinimumGoods(shop);
-      await measure(audience, origin, withGoods, { state: await session.saveState() }, samples);
+      await measure(audience, origin, withGoods, { state: await session.saveState() }, samples, stopAt);
     });
   } finally {
     await host.close();
   }
 }
 
-const RUNS: Record<Audience, (samples: Sample[]) => Promise<void>> = {
+const RUNS: Record<Audience, (samples: Sample[], stopAt: number) => Promise<void>> = {
   guest: measureGuest,
-  customer: (samples) =>
+  customer: (samples, stopAt) =>
     measureSignedIn(
       'customer',
       shopUrl(),
@@ -149,13 +162,15 @@ const RUNS: Record<Audience, (samples: Sample[]) => Promise<void>> = {
         await shop.waitForReturningAccount();
       },
       samples,
+      stopAt,
     ),
-  company: (samples) =>
+  company: (samples, stopAt) =>
     measureSignedIn(
       'company',
       b2bUrl(),
       (shop) => shop.signInCompany(b2bUrl(), required('AKROS_B2B_TEST_EMAIL'), required('AKROS_B2B_TEST_PASSWORD')),
       samples,
+      stopAt,
     ),
 };
 
@@ -173,12 +188,16 @@ for (const audience of Object.keys(AUDIENCES) as Audience[]) {
   const { label } = AUDIENCES[audience];
   const tags = audience === 'company' ? ['akros-next'] : [];
 
-  test(`${label}: every page shows what the customer came for`, { tags, timeout: 480_000 }, async ({ browser }) => {
-    await onlyOnce(browser);
-    const samples: Sample[] = [];
-    await RUNS[audience](samples);
-    expect(notShown(rowsOf(audience, samples)), 'pages whose content did not appear').toEqual([]);
-  });
+  test(
+    `${label}: every page shows what the customer came for`,
+    { tags, timeout: TEST_LIMIT_MS },
+    async ({ browser }) => {
+      await onlyOnce(browser);
+      const samples: Sample[] = [];
+      await RUNS[audience](samples, performance.now() + MEASURE_MS);
+      expect(notShown(rowsOf(audience, samples)), 'pages whose content did not appear').toEqual([]);
+    },
+  );
 
   // A separate test: a slow page must be seen, and must not look like a broken one.
   test(

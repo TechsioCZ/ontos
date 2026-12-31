@@ -17,13 +17,15 @@ interface Clock {
 }
 
 /**
- * Runs in every document before its own scripts and looks once per drawn frame. Content that is replaced by a
+ * Runs in every document before its own scripts and looks about as often as a screen draws. Content that is replaced by a
  * placeholder again starts the wait anew: a price that flashes and disappears is not a price the customer has.
  * It only tests whether text is present and never hands page text out, because account pages show personal data.
  */
 export function startPageClock(kind: PageKind): void {
   if (window.top !== window) return;
   const holdMs = 500;
+  // A timer, not animation frames: a headless browser without a display may draw none, and the page would look broken.
+  const lookEveryMs = 16;
   const clock: Clock = { shownAt: null, settled: false };
   (window as unknown as { akrosPageClock: Clock }).akrosPageClock = clock;
   performance.setResourceTimingBufferSize(5_000);
@@ -94,9 +96,9 @@ export function startPageClock(kind: PageKind): void {
       clock.settled = true;
       return;
     }
-    requestAnimationFrame(look);
+    setTimeout(look, lookEveryMs);
   };
-  requestAnimationFrame(look);
+  setTimeout(look, lookEveryMs);
 }
 
 /** Waits inside the page, so that asking for the result does not slow down what is measured. */

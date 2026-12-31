@@ -39,6 +39,16 @@ on:
         description: Expected CI-proven commit at the dispatch ref (empty = that ref's head)
         type: string
         default: ''
+      # The suite runs 10 minutes or more after the dispatch and cannot see an import. Only somebody who knows about that
+      # whole time may say yes or no; it is shown beside the page times and decides nothing.
+      import_running:
+        description: 'deliver only: does a Symmy import run while the regression suite measures? Leave unknown unless you know'
+        type: choice
+        default: unknown
+        options:
+          - unknown
+          - 'yes'
+          - 'no'
       # The upload warm-up shares one curl invocation, and so one connection, with the upload itself
       # (scripts/zerops/push-service.sh). Its rule was: a second upload attempt means this goes back off. Job
       # 134027998055 needed a second attempt with it on (25.58 s at 4.29 MB/s), so it is off; a dispatch can still try it.
@@ -736,9 +746,14 @@ jobs:
         working-directory: app/e2e/akros
         run: npm run install:browser:ci
 
+      # Below the job's own limit, so that a suite that takes too long fails here like any red test: the times taken
+      # so far are still uploaded, and continue-on-error keeps the delivery verified. Without the page times it took 5 to 12
+      # minutes (15 releases to 2026-12-31); they add at most 8 for guests and 8 for the customer.
       - name: Run the suite against STABLE
+        timeout-minutes: 27
         working-directory: app/e2e/akros
         env:
+          AKROS_IMPORT_RUNNING: ${{ inputs.import_running }}
           AKROS_URL: ${{ env.STAGE_STOREFRONT_URL }}
           AKROS_STAFF_URL: ${{ env.STAGE_SHELL_URL }}
           STAGE_DELIVERY_SCOPE: ${{ inputs.scope }}

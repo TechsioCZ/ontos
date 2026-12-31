@@ -43,8 +43,10 @@ ready to fill in. It covers guests, the B2C customer and (tag `akros-next`) the 
   meets a cold server.
 - **Two results.** `… every page shows what the customer came for` is functional. `… PAGE TIME …` (tag `page-time`) is
   only about time. Both fail the run, and the summary counts them apart. An unmeasured page never passes.
+- **Too slow to measure.** One kind of customer is measured for at most six minutes. Pages left over then are "not
+  measured", which fails the page times and never the functional result.
 - **Import running.** The shop does not tell, so whoever starts the suite sets `AKROS_IMPORT_RUNNING` to `yes` or `no`;
-  otherwise the table says `unknown`.
+  otherwise the table says `unknown`. A STABLE release takes it from its input `import_running`.
 - **Data.** Only times and counts are stored. Signed-in pages open in browsers outside the runner, so no screenshot or
   trace can show them. The checkout is opened, never sent; its goods are in a draft that is removed again.
 
