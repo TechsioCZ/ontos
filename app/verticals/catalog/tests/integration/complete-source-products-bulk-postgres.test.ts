@@ -31,6 +31,14 @@ const masked = (row: string, names: ReadonlyMap<string, string>) =>
     .replaceAll(/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/giu, (id) => names.get(id.toLowerCase()) ?? 'ID')
     .replaceAll(/\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})/gu, 'AT')
     .replaceAll(/[\da-f]{64}/gu, 'DIGEST');
+/**
+ * A row of the search source without its place in the Tenant's order of writes: one call writes several Products in one
+ * statement where single steps need one each. What changed, and for which Product, stays compared.
+ */
+const unplaced = (name: string, row: string) =>
+  name.startsWith('search_source_')
+    ? row.replaceAll(/(?<="(?:epoch|impact_seq|statement_id)": )\d+/gu, '"PLACE"')
+    : row;
 const withoutReads = (rows: readonly string[]) => rows.filter((row) => !row.startsWith('data_access_events'));
 const naming = (rows: readonly string[], label: string) => rows.filter((row) => row.includes(`-${label}`));
 
@@ -187,7 +195,11 @@ const completionFixture = Effect.fnUntraced(function* completionFixture() {
           .append(sql` order by 1, 2`),
         'objects',
       )
-      .pipe(Effect.map((rows) => rows.map(({ held: row, name }) => `${name} ${masked(row, names)}`).toSorted()));
+      .pipe(
+        Effect.map((rows) =>
+          rows.map(({ held: row, name }) => `${name} ${masked(unplaced(name, row), names)}`).toSorted(),
+        ),
+      );
   };
   /** The staff search entries of the calls so far. */
   const staffEntries = (targets: readonly Draft[]) =>
