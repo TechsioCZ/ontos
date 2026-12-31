@@ -21,6 +21,7 @@ import { serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
 import { StorefrontProviders } from "../support/storefront";
+import { suggestionRow } from "../support/suggestion-fixture";
 
 // Every place that shows or uses a catalogue price, while the customer's own prices cannot be read.
 const legalEntityId = "71000000-0000-4000-8000-000000000024";
@@ -75,7 +76,7 @@ const selected = (query: Schema.JsonObject) => {
   if (query.label !== undefined) {
     return query.label === "new" ? [fresh] : [sale];
   }
-  return [{ ...listed, ...(query.q !== undefined && { searchMatch: { kind: "product" } }) }];
+  return [listed];
 };
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
@@ -99,6 +100,7 @@ beforeEach(async () => {
       pageSize: 24,
       products,
       revision: 1,
+      suggestions: [suggestionRow({ id: "listed", name: listed.name, sku: listed.sku })],
       total: products.length,
     });
   });

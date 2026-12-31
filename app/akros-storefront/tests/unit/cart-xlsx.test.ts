@@ -96,17 +96,19 @@ describe("AKROS order list identity and pricing", () => {
         stockOnHand: 600,
         unit: "ks",
       };
-      // Both queries find the same variant. A search hit alone is not an exact SKU match.
+      // The search memory names an item by its SKU only (cart-import-route.test.ts).
       const { items, rows } = await resolveCartImport(
         file.rows,
         {},
         {
+          findCodes: async (codes) =>
+            new Map(
+              codes
+                .filter((code) => code === sku)
+                .map((code) => [code, { productId: product.id, sku, variantId: variant.id }]),
+            ),
           readCartProducts: async () =>
             projectProducts({ products: [{ ...product, variantRecords: [variant] }] }),
-          readProducts: async () =>
-            projectProducts({
-              products: [{ ...product, searchMatch: { kind: "single", variant } }],
-            }),
         },
       );
       expect(rows).toMatchObject([
