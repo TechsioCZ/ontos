@@ -7,7 +7,8 @@ import { expect, it } from 'effect-rstest';
 /**
  * A database routine that refuses a caller's instant ahead of its own clock refuses an honest caller too, as soon as
  * the caller's clock runs milliseconds ahead. The present is named by the database, or by Core's `trustedNow`, which is
- * never ahead of it. This test reads the current version of every migrated routine and finds each such comparison.
+ * never ahead of it. The same holds for an end the caller computed from its own clock: a routine that bounds how far
+ * ahead it may lie refuses it once that clock runs ahead by the margin. This test reads the current version of every migrated routine and finds each such comparison.
  */
 const appRoot = fileURLToPath(new URL('../..', import.meta.url));
 const OWNER_GROUPS = ['packages', 'verticals', 'apps'];
@@ -36,6 +37,7 @@ const REVIEWED = {
   'pricing.read_current_zero_floor_authorization_governance_proof_v1': 'Pricing',
   'pricing.read_exact_price_candidate_set_v1': 'Pricing',
   'pricing.set_tenant_currency_support_unjournaled_v1': 'Pricing',
+  'trust.register_gateway_scope_grant': "the issuer computes the end from this database's own clock",
 } as const;
 
 const CLOCK = String.raw`(?:pg_catalog\.)?(?:(?:clock_timestamp|statement_timestamp|transaction_timestamp|now)\s*\(\s*\)|current_timestamp)`;
@@ -53,7 +55,10 @@ const namesOf = (source: string, pattern: string) =>
 
 const word = (name: string) => String.raw`\b${name}\b`;
 
-/** The caller's instants, other than an end of validity, this routine refuses when they are ahead of its clock. */
+/**
+ * The caller's instants this routine refuses for lying too far ahead of its clock: any one ahead of the clock itself,
+ * other than an end of validity, and any one, an end of validity included, ahead of the clock by more than a margin.
+ */
 const refusedAheadOfClock = (head: string, body: string): readonly string[] => {
   const code = body.replaceAll(/--[^\n]*/gu, '');
   const assigned = (value: string) => [
@@ -67,12 +72,20 @@ const refusedAheadOfClock = (head: string, body: string): readonly string[] => {
     ...namesOf(parameters, String.raw`\b(\w+)\s+${INSTANT}`).map(word),
     ...assigned(DOCUMENT_INSTANT).map(word),
   ].join('|')})`;
-  return [
+  const beyondMargin = [
+    ...namesOf(code, String.raw`(${caller})\s*>=?\s*\(?\s*${clock}\s*\+`),
+    ...namesOf(
+      code,
+      String.raw`${clock}\s*\+\s*(?:interval\s*'[^']*'|make_interval\([^)]*\)|\w+)\s*\)?\s*<=?\s*(${caller})`,
+    ),
+  ];
+  const ahead = [
     ...namesOf(code, String.raw`(${caller})\s*>\s*${clock}(?!\s*[+-])`),
     ...namesOf(code, String.raw`${clock}\s*<\s*(${caller})`),
   ].filter(
     (instant) => !VALIDITY_END.test(/'(?<field>\w+)'\s*(?:,\s*''\s*)?\)/u.exec(instant)?.groups?.['field'] ?? instant),
   );
+  return [...beyondMargin, ...ahead];
 };
 
 interface RoutineStatement {
@@ -148,7 +161,7 @@ const migrationDirectories = Effect.gen(function* migrationDirectories() {
 });
 
 const routine = (body: string) =>
-  `CREATE OR REPLACE FUNCTION "shop"."ask"(p_at timestamptz, p_input jsonb) RETURNS void LANGUAGE plpgsql AS $$ ${body} $$;`;
+  `CREATE OR REPLACE FUNCTION "shop"."ask"(p_at timestamptz, p_expires_at timestamptz, p_input jsonb) RETURNS void LANGUAGE plpgsql AS $$ ${body} $$;`;
 
 it('finds a caller instant refused ahead of the database clock, in every spelling and only in the newest version', () => {
   for (const body of [
@@ -157,6 +170,11 @@ it('finds a caller instant refused ahead of the database clock, in every spellin
     'DECLARE v_now timestamptz := pg_catalog.now(); BEGIN IF p_at > v_now THEN RETURN; END IF; END',
     "BEGIN IF (p_input->'proof'->>'observedAt')::timestamptz > now() THEN RETURN; END IF; END",
     "DECLARE v_at timestamptz; BEGIN v_at := nullif(p_input->>'at', '')::timestamptz; IF v_at > now() THEN RETURN; END IF; END",
+    // An end of validity the caller took from its own clock, held to a margin of this one.
+    "BEGIN IF p_at > now() + interval '7 days' THEN RETURN; END IF; END",
+    "DECLARE v_now timestamptz := clock_timestamp(); BEGIN IF p_expires_at <= v_now OR p_expires_at > v_now + interval '330 seconds' THEN RETURN; END IF; END",
+    "BEGIN IF (p_input->>'validUntil')::timestamptz > (now() + make_interval(secs => 30)) THEN RETURN; END IF; END",
+    "BEGIN IF now() + interval '1 day' < p_expires_at THEN RETURN; END IF; END",
   ]) {
     expect(routinesRefusingAhead([routine(body)])).toEqual(['shop.ask']);
     expect(routinesRefusingAhead([routine(body), routine('BEGIN RETURN; END')])).toEqual([]);
@@ -164,10 +182,9 @@ it('finds a caller instant refused ahead of the database clock, in every spellin
   }
 });
 
-it('leaves expiry checks, bounded ends and comparisons between two database times alone', () => {
+it('leaves expiry checks and comparisons between two database times alone', () => {
   for (const body of [
     "BEGIN IF (p_input->>'validUntil')::timestamptz > now() THEN RETURN; END IF; END",
-    "BEGIN IF p_at > now() + interval '7 days' THEN RETURN; END IF; END",
     'BEGIN IF p_at <= now() THEN RETURN; END IF; END',
     'BEGIN PERFORM 1 FROM shop.lease WHERE lease_until > now(); END',
   ]) {
