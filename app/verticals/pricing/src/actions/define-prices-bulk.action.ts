@@ -214,7 +214,7 @@ export const handleDefinePricesBulk = Effect.fn('DefinePricesBulkAction.handle')
   context: ActionHandlerContext<typeof domainEvents, DefinePricesBulkServices>,
 ) {
   const trustedOperationAt = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
-  const define = ({ itemKey, payload }: Item) =>
+  const ended = yield* context.services.attemptEach(items, ({ itemKey, payload }) =>
     applyPriceDefinition(
       payload,
       {
@@ -226,8 +226,8 @@ export const handleDefinePricesBulk = Effect.fn('DefinePricesBulkAction.handle')
         trustedOperationAt,
       },
       context.services.servicesOf(itemKey),
-    ).pipe(Effect.flatMap(failOnDependencyOutage));
-  const ended = yield* context.services.attemptEach(items, define, isRejected);
+    ).pipe(Effect.flatMap(failOnDependencyOutage)),
+  );
   const answers = EffectArray.zipWith(items, ended, ({ itemKey }, end) => answerOf(itemKey, end));
   yield* Effect.forEach(
     answers.filter(({ outcome }) => outcome === 'UNAVAILABLE'),

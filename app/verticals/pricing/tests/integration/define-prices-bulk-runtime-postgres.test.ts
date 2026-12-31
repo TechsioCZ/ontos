@@ -142,7 +142,7 @@ it.layer(Layer.merge(NodeCrypto.layer, ExternalPriceInputBoundaryFactoryLive), {
           const request = [created, refused, failing, again];
           const key = yield* nextId;
           const before = yield* kept;
-          // A sequence survives rollback, so it counts attempts made in the discarded first pass and the replay.
+          // A sequence counts the accepted Price's write attempts on pricing.prices; per-Price savepoints write it once.
           const attempts = `pricing.test_price_attempts_${(yield* nextId).replaceAll('-', '')}`;
           yield* Effect.acquireRelease(admin.execute(sql.raw(`create sequence ${attempts}`), 'objects'), () =>
             admin.execute(sql.raw(`drop sequence ${attempts}`), 'objects').pipe(Effect.orDie),
@@ -171,7 +171,7 @@ it.layer(Layer.merge(NodeCrypto.layer, ExternalPriceInputBoundaryFactoryLive), {
             sql.raw(`select case when is_called then last_value::int else 0 end as count from ${attempts}`),
             'objects',
           );
-          expect(attempted?.count).toBe(2);
+          expect(attempted?.count).toBe(1);
           const announcements = admin.execute<{
             readonly correctTopic: boolean;
             readonly domainEvents: number;
@@ -194,7 +194,7 @@ it.layer(Layer.merge(NodeCrypto.layer, ExternalPriceInputBoundaryFactoryLive), {
               order by event.subject_resource_id`,
             'objects',
           );
-          // The replay leaves one announcement of the committed Price, never one of the discarded attempt.
+          // The committed Price is announced once, and the refused and unavailable Prices are never announced.
           const expectedAnnouncements = [
             {
               correctTopic: true,
