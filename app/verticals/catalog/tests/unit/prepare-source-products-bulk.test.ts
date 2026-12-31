@@ -46,6 +46,34 @@ const activation = {
   command: { expectedRevision: 1, productRef, reason, sourceProduct, targetLifecycle: 'ACTIVE' },
   step: 'ACTIVATE',
 };
+const variantRef = {
+  ...productRef,
+  resourceId: '44444444-4444-4444-8444-444444444444',
+  resourceType: 'commerce.catalog.variant',
+};
+const unit = {
+  command: {
+    divisible: false,
+    evidenceRefs: ['fixture:erp'],
+    expectedSources: {
+      product: { resourceRef: productRef, revision: 2 },
+      variant: { resourceRef: variantRef, revision: 2 },
+    },
+    reason,
+    sourceProduct,
+    target: {
+      targetId: variantRef.resourceId,
+      targetType: 'commerce.catalog.variant',
+      tenantId,
+      unit: {
+        ...productRef,
+        resourceId: '55555555-5555-4555-8555-555555555555',
+        resourceType: 'commerce.catalog.product-unit',
+      },
+    },
+  },
+  step: 'UNIT',
+};
 const accepts = Schema.is(SourceProductReadinessStepSchema);
 const reads = (step: Schema.Json) =>
   Schema.decodeUnknownEffect(SourceProductReadinessStepSchema, { onExcessProperty: 'error' })(step).pipe(
@@ -56,6 +84,9 @@ it.effect('takes only what readiness of a source Product needs', () =>
   Effect.gen(function* takesReadiness() {
     expect(yield* reads(axes)).toBe(true);
     expect(yield* reads(activation)).toBe(true);
+    expect(yield* reads(unit)).toBe(true);
+    // It names the Product among its expected sources alone.
+    expect(yield* reads({ ...unit, command: { ...unit.command, productRef } })).toBe(false);
     const { sourceProduct: _source, ...unsourced } = activation.command;
     for (const step of [
       { ...activation, command: unsourced },

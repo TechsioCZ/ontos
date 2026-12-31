@@ -44,7 +44,7 @@ const variantRefOf = ({ productRef, variantId }: BulkTarget) => ({
   resourceId: variantId,
   resourceType: 'commerce.catalog.variant',
 });
-const activation = () => ({ expectedRevision: 1, targetLifecycle: 'ACTIVE' });
+const activation = ({ productRef }: BulkTarget) => ({ expectedRevision: 1, productRef, targetLifecycle: 'ACTIVE' });
 
 const bulkFixture = Effect.fnUntraced(function* bulkFixture() {
   const workload = yield* importWorkload();
@@ -327,7 +327,6 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
               payload: {
                 command: {
                   ...commandOf(target),
-                  productRef: target.productRef,
                   reason: evidence.reason,
                   sourceProduct: target.creation,
                 },
@@ -348,24 +347,27 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
             }),
           ),
         );
-        const axes = yield* prepare('AXES', () => ({
+        const axes = yield* prepare('AXES', ({ productRef }) => ({
           axes: [],
           classification: { ...evidence, kind: 'AXIS_INITIALIZATION' },
           expectedAxisRevision: 0,
+          productRef,
         }));
         expect(outcomes(axes)).toEqual(every);
         const confirmed = yield* prepare('CONFIRM', (target) => ({
           evidenceRefs: evidence.evidenceRefs,
           expectedAxisRevision: 1,
           expectedVariantRevision: 1,
+          productRef: target.productRef,
           variantRef: variantRefOf(target),
         }));
         expect(outcomes(confirmed)).toEqual(every);
-        const named = yield* prepare('NAME', () => ({
+        const named = yield* prepare('NAME', ({ productRef }) => ({
           evidenceRefs: evidence.evidenceRefs,
           expectedRevision: 0,
           facts: { name: 'Vrut' },
           locale: 'cs-CZ',
+          productRef,
         }));
         expect(outcomes(named)).toEqual(every);
         const activated = yield* prepare('ACTIVATE', activation);
@@ -393,7 +395,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
           target: { targetId: target.variantId, targetType: 'commerce.catalog.variant', tenantId, unit: unitRef },
         }));
         expect(outcomes(measured)).toEqual(every);
-        const untyped = yield* prepare('UNTYPED', ({ variantId }) => ({
+        const untyped = yield* prepare('UNTYPED', ({ productRef, variantId }) => ({
           decisionState: 'CONFIRMED',
           evidenceRefs: evidence.evidenceRefs,
           expectedAxisRevision: 1,
@@ -401,6 +403,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
           expectedProductRevision: 2,
           expectedValueRevisionTokens: [],
           expectedVariantRevisionTokens: [`${variantId}:2`],
+          productRef,
           structuredAttributesRequired: false,
           variantAxesRequired: false,
         }));
