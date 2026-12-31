@@ -45,14 +45,14 @@ import { symmyIntegrationBackendRegistration } from '../../../verticals/symmy-in
 
 /**
  * Symmy's worker host as the release after this one composes it: it starts bulk price calls. This release only ends
- * them, so the one thing substituted is that its price adapter opens such calls as well. The call itself, its delegated
- * context, its pins and its transport are this release's own; the command of a Price for an existing list is sent as
- * admitted.
+ * them, so the one thing substituted is that its price adapter opens such calls as well; every other owner operation
+ * stays as this release composes it. The call itself, its delegated context, its pins and its transport are this
+ * release's own; the command of a Price for an existing list is sent as admitted.
  */
 const startsPriceCalls = (adapter: SymmyEffectAdapter): SymmyEffectAdapter => {
   const { bulkRecovery, operation } = adapter;
   const bulk = symmyBulkOwnerOperationOf(operation.entrypointKey);
-  return bulkRecovery === undefined || bulk === undefined
+  return bulkRecovery === undefined || bulk?.singleActionKey !== 'commerce.pricing.define-price'
     ? adapter
     : {
         ...adapter,
