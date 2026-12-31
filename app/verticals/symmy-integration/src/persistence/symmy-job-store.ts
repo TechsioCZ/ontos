@@ -1,6 +1,12 @@
 import type { RecordSymmyCopiesPayload, SymmySentCopy } from '../../shared/actions/record-symmy-copies.ts';
 import type { SymmyCopyRecoveryResponseSchema } from '../../shared/apis/symmy-copy-recovery.ts';
-import { readDueShopCopies, readDueStock, readShopPriceCounts, recordShopCopies } from './symmy-shop-copies.ts';
+import {
+  readClock,
+  readDueShopCopies,
+  readDueStock,
+  readShopPriceCounts,
+  recordShopCopies,
+} from './symmy-shop-copies.ts';
 import {
   currentCustomerSourceMatches,
   SymmyAdmissionRefusalSchema,
@@ -2459,7 +2465,7 @@ interface SymmyJobStore {
   >;
   /** Records what copies into the shop left; see `RecordSymmyCopiesPayloadSchema`. */
   readonly recordCopies: (
-    copies: RecordSymmyCopiesPayload['copies'],
+    payload: RecordSymmyCopiesPayload,
   ) => Effect.Effect<readonly SymmySentCopy[], SymmyJobStoreError>;
   /** What the shop does not hold yet of the scope's company. */
   readonly recover: () => Effect.Effect<typeof SymmyCopyRecoveryResponseSchema.Encoded, SymmyJobStoreError>;
@@ -3168,11 +3174,9 @@ export const symmyJobStoreFactory = (
     ) {
       return yield* readVariantSalesTerms(transaction, yield* copyScope(transaction, scope), variantIds);
     }),
-    recordCopies: Effect.fn('SymmyJobStore.recordCopies')(function* recordCopies(
-      copies: RecordSymmyCopiesPayload['copies'],
-    ) {
+    recordCopies: Effect.fn('SymmyJobStore.recordCopies')(function* recordCopies(payload: RecordSymmyCopiesPayload) {
       const company = yield* copyScope(transaction, scope);
-      return yield* recordShopCopies(transaction, company, copies).pipe(Effect.mapError(unavailable));
+      return yield* recordShopCopies(transaction, company, payload).pipe(Effect.mapError(unavailable));
     }),
     recover: Effect.fn('SymmyJobStore.recover')(function* recover() {
       const company = yield* copyScope(transaction, scope);
@@ -3180,10 +3184,11 @@ export const symmyJobStoreFactory = (
         const { confirmed, unanswered } = yield* readDueStock(transaction, company, (call) =>
           readScopedOriginalActionInvocation(transaction, call).pipe(Effect.mapError(unavailable)),
         );
-        const { due, prices } = yield* Effect.all(
+        const { due, prices, readAt } = yield* Effect.all(
           {
             due: readDueShopCopies(transaction, company, confirmed),
             prices: readShopPriceCounts(transaction, company),
+            readAt: readClock(transaction),
           },
           { concurrency: 1 },
         );
@@ -3193,7 +3198,6 @@ export const symmyJobStoreFactory = (
               ? due
               : [
                   {
-                    attempt: null,
                     catalogProductId: null,
                     codes: [],
                     copyIds: unanswered,
@@ -3202,6 +3206,7 @@ export const symmyJobStoreFactory = (
                   ...due,
                 ],
           prices,
+          readAt,
         };
       }).pipe(Effect.mapError(unavailable));
     }),

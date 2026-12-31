@@ -58,6 +58,8 @@ export const SymmyCopyRecoveryResponseSchema = Schema.Struct({
     /** Of the differing: Pricing never held a price under the company's price key, so its configuration is to check. */
     unpriced: CountSchema,
   }),
+  /** When this was read, on the database's clock: what a run reads of the owners after it is newer than that. */
+  readAt: Schema.DateTimeUtcFromString,
 });
 export type SymmyCopyRecoveryResponse = typeof SymmyCopyRecoveryResponseSchema.Type;
 

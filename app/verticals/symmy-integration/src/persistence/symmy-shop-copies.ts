@@ -258,6 +258,15 @@ export const readDueShopCopies = (
     ) page`);
 };
 
+/** When the due records are read. Cut to the millisecond, so it is never later than what is read after it. */
+export const readClock = Effect.fn('SymmyShopCopies.clock')(function* clock(transaction: ScopedTransactionExecutor) {
+  const [row] = yield* transaction.select({
+    readAt: sql<string>`present.read_at`,
+  }).from(sql`(select to_char(date_trunc('milliseconds', clock_timestamp()) at time zone 'utc',
+    'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as read_at) present`);
+  return row === undefined ? yield* Effect.die('the database named no time') : row.readAt;
+});
+
 /** A change that is due; a scheduled price is not before its start. */
 const dueChange = sql`${symmyShopCopies.state} = 'due' and ${isChange} and ${symmyShopCopies.retryAt} <= clock_timestamp()`;
 /** How many variant prices the records stand for. */
@@ -346,17 +355,21 @@ const recordKept = Effect.fn('SymmyShopCopies.recordKept')(function* recordKept(
   state: 'differs' | 'failed',
 ) {
   const { catalogProductId, codes, copyIds, reason, variants = 0 } = copy;
-  const earlier = and(eq(symmyShopCopies.state, state), naming([copy]), isNull(symmyShopCopies.jobId));
-  const replaced = yield* transaction
-    .delete(symmyShopCopies)
-    .where(
-      and(inScope(scope), copyIds.length === 0 ? earlier : or(inArray(symmyShopCopies.copyId, [...copyIds]), earlier)),
-    )
-    .returning({ createdAt: symmyShopCopies.createdAt, tries: symmyShopCopies.tries });
-  if (catalogProductId === undefined && copyIds.length > 0 && replaced.length === 0) {
-    // What it was read from was erased or asked for anew meanwhile: the codes must not come back, and that record stands.
+  const replacedBy = (condition: SQL | undefined) =>
+    transaction
+      .delete(symmyShopCopies)
+      .where(and(inScope(scope), condition))
+      .returning({ createdAt: symmyShopCopies.createdAt, tries: symmyShopCopies.tries });
+  const answered = copyIds.length === 0 ? [] : yield* replacedBy(inArray(symmyShopCopies.copyId, [...copyIds]));
+  if (copyIds.length > 0 && answered.length === 0) {
+    // Nothing it was read from is left: another run settled it, or it was erased or asked for anew. What stands now is
+    // newer than this report, and an erased code must not come back with it.
     return;
   }
+  const replaced = [
+    ...answered,
+    ...(yield* replacedBy(and(eq(symmyShopCopies.state, state), naming([copy]), isNull(symmyShopCopies.jobId)))),
+  ];
   const tries = Math.max(0, ...replaced.map((row) => row.tries)) + 1;
   const [oldest] = replaced.map((row) => row.createdAt).toSorted((left, right) => left.getTime() - right.getTime());
   // Each reason has its own row, so none hides another.
@@ -465,17 +478,28 @@ const recordListed = Effect.fn('SymmyShopCopies.recordListed')(function* recordL
   if (standing.length === 0) {
     yield* transaction.insert(symmyShopCopies).values({ ...scope, retryAt: again });
   }
+  // No run is a day old: nothing it could still send is held off by these.
+  yield* transaction
+    .delete(symmyShopCopies)
+    .where(
+      and(
+        inScope(scope),
+        eq(symmyShopCopies.state, 'answered'),
+        lte(symmyShopCopies.createdAt, sql`clock_timestamp() - ${EVERY_PRODUCT_AGAIN}`),
+      ),
+    );
 });
 
 /**
  * Keeps each write before it is sent and answers the one to send: the standing one while it says the same, else the new
  * one in its place. The database decides it by the product, so two runs, or two records of a product under different
- * names, never send two requests of the same content. A run that ends without a word leaves the write standing.
+ * names, never send two requests of the same content. A run that ends without a word leaves the write standing. A run
+ * that read the owners before the last write was kept knows no better than that write: it gets none for the product.
  */
 const recordSent = Effect.fn('SymmyShopCopies.recordSent')(function* recordSent(
   transaction: ScopedTransactionExecutor,
   scope: ShopCopyScope,
-  copies: readonly Copy[],
+  { copies, readAt }: RecordSymmyCopiesPayload,
 ) {
   const wanted = new Map(
     copies.flatMap(({ attempt, catalogProductId, outcome }) =>
@@ -510,14 +534,16 @@ const recordSent = Effect.fn('SymmyShopCopies.recordSent')(function* recordSent(
         attemptObservedAt: sql`case when ${same} then ${symmyShopCopies.attemptObservedAt} else excluded.attempt_observed_at end`,
         copyId: sql`gen_random_uuid()`,
         createdAt: sql`clock_timestamp()`,
+        state: 'sent',
       },
+      setWhere: sql`${same} or ${symmyShopCopies.createdAt} <= ${DateTime.formatIso(readAt)}::timestamptz`,
       target: [
         symmyShopCopies.tenantId,
         symmyShopCopies.legalEntityId,
         symmyShopCopies.principalId,
         symmyShopCopies.catalogProductId,
       ],
-      targetWhere: sql`state = 'sent'`,
+      targetWhere: sql`state in ('sent', 'answered')`,
     })
     .returning({
       catalogProductId: symmyShopCopies.catalogProductId,
@@ -535,27 +561,52 @@ const recordSent = Effect.fn('SymmyShopCopies.recordSent')(function* recordSent(
   );
 });
 
+/** What the run says of a product it sent nothing of. */
+const isUnsent = ({ catalogProductId, outcome, sentIds }: Copy) =>
+  catalogProductId !== undefined && sentIds === undefined && (outcome === 'DIFFERS' || outcome === 'FAILED');
+
 /**
- * The records that still count: those that tell of no write, or only of writes that stand. Of any other product another
- * run has sent a write since, and that run says what is left of it. The writes stay locked until the record is made.
+ * The records that still count: those that tell only of writes that stand, and of a product the run sent nothing of only
+ * when nobody sent it since the run read the owners. Of any other product another run has sent a write since, and that
+ * run says what is left of it. The writes stay locked until the record is made.
  */
 const stillStanding = Effect.fn('SymmyShopCopies.stillStanding')(function* stillStanding(
   transaction: ScopedTransactionExecutor,
   scope: ShopCopyScope,
-  copies: readonly Copy[],
+  { copies, readAt }: RecordSymmyCopiesPayload,
 ) {
   const sentIds = copies.flatMap((copy) => copy.sentIds ?? []);
-  if (sentIds.length === 0) {
+  const unsent = copies.flatMap((copy) => (isUnsent(copy) ? (copy.catalogProductId ?? []) : []));
+  if (sentIds.length === 0 && unsent.length === 0) {
     return copies;
   }
   const rows = yield* transaction
-    .select({ sentId: symmyShopCopies.copyId })
+    .select({
+      catalogProductId: symmyShopCopies.catalogProductId,
+      newer: sql<boolean>`${symmyShopCopies.createdAt} > ${DateTime.formatIso(readAt)}::timestamptz`,
+      sentId: symmyShopCopies.copyId,
+      state: symmyShopCopies.state,
+    })
     .from(symmyShopCopies)
-    .where(and(inScope(scope), eq(symmyShopCopies.state, 'sent'), inArray(symmyShopCopies.copyId, sentIds)))
+    .where(
+      and(
+        inScope(scope),
+        inArray(symmyShopCopies.state, ['sent', 'answered']),
+        or(
+          sentIds.length === 0 ? sql`false` : inArray(symmyShopCopies.copyId, sentIds),
+          unsent.length === 0 ? sql`false` : inArray(symmyShopCopies.catalogProductId, unsent),
+        ),
+      ),
+    )
     .orderBy(symmyShopCopies.catalogProductId)
     .for('update');
-  const standing = new Set(rows.map(({ sentId }) => sentId));
-  return copies.filter((copy) => (copy.sentIds ?? []).every((sentId) => standing.has(sentId)));
+  const standing = new Set(rows.flatMap(({ sentId, state }) => (state === 'sent' ? [sentId] : [])));
+  const sentSince = new Set(rows.flatMap(({ catalogProductId, newer }) => (newer ? [catalogProductId] : [])));
+  return copies.filter((copy) =>
+    isUnsent(copy)
+      ? !sentSince.has(copy.catalogProductId ?? null)
+      : (copy.sentIds ?? []).every((sentId) => standing.has(sentId)),
+  );
 });
 
 /**
@@ -565,9 +616,9 @@ const stillStanding = Effect.fn('SymmyShopCopies.stillStanding')(function* still
 export const recordShopCopies = Effect.fn('SymmyShopCopies.record')(function* record(
   transaction: ScopedTransactionExecutor,
   scope: ShopCopyScope,
-  given: readonly Copy[],
+  payload: RecordSymmyCopiesPayload,
 ) {
-  const copies = yield* stillStanding(transaction, scope, given);
+  const copies = yield* stillStanding(transaction, scope, payload);
   const copied = copies.filter(({ outcome }) => outcome === 'COPIED' || outcome === 'LISTED');
   const copyIds = copied.flatMap((copy) => copy.copyIds);
   if (copyIds.length > 0) {
@@ -615,7 +666,7 @@ export const recordShopCopies = Effect.fn('SymmyShopCopies.record')(function* re
   if (due.length > 0) {
     yield* recordDue(transaction, scope, due);
   }
-  const changes = given.flatMap(({ nextPriceChange }) => nextPriceChange ?? []);
+  const changes = payload.copies.flatMap(({ nextPriceChange }) => nextPriceChange ?? []);
   if (changes.length > 0) {
     yield* recordPriceChanges(transaction, scope, changes);
   }
@@ -625,8 +676,9 @@ export const recordShopCopies = Effect.fn('SymmyShopCopies.record')(function* re
   const ended = copies.flatMap(({ endsWrite, sentIds }) => (endsWrite === true ? (sentIds ?? []) : []));
   if (ended.length > 0) {
     yield* transaction
-      .delete(symmyShopCopies)
+      .update(symmyShopCopies)
+      .set({ attemptDigest: null, attemptId: null, attemptObservedAt: null, state: 'answered' })
       .where(and(inScope(scope), eq(symmyShopCopies.state, 'sent'), inArray(symmyShopCopies.copyId, ended)));
   }
-  return yield* recordSent(transaction, scope, copies);
+  return yield* recordSent(transaction, scope, { copies, readAt: payload.readAt });
 });

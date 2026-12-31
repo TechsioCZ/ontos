@@ -1021,6 +1021,8 @@ interface Credentials {
 
 /** What the Symmy integration last answered about the products of a company the shop does not hold yet. */
 interface Ledger {
+  /** What the last answer says of its own time, on the database's clock. */
+  asOf: (typeof RecordSymmyCopiesPayloadSchema.Type)['readAt'];
   /** When an owner last committed something of the company (epoch ms): the record of it can still be on its way. */
   changedAt: number;
   /** When products no change is known of may be checked again (epoch ms). */
@@ -1181,11 +1183,13 @@ interface ProductName {
 interface ProductCopy extends ProductName {
   /** The differing variants by reason. */
   readonly differences?: NonNullable<CopyRecord['differences']>;
+  /** The shop is done with the write; without it the same one is sent again. */
+  readonly endsWrite?: true;
   /** When a price of the product changes next by itself: the product is due again then. */
   readonly nextPriceChangeAt?: NonNullable<CatalogPageBaseState['nextChangeAt']>;
   readonly outcome: 'COPIED' | 'DIFFERS' | 'FAILED';
   readonly reason?: string;
-  /** The write of the product the shop answered; none while it may still take the one it was sent. */
+  /** The write the run sent of the product, whatever came back: the report counts only while that write stands. */
   readonly sentIds?: NonNullable<CopyRecord['sentIds']>;
   /** The codes whose stock the shop took. */
   readonly stockCodes?: readonly string[];
@@ -1310,7 +1314,7 @@ const BUSY_WRITE_MS = 2000;
  * their product and not for the run. It selects its routes as a run of its own: the request whose admission it uses can
  * still be admitting other units. Every call, and so every write, is proved with the route its owner holds then: a
  * retired route or import stops the run's writes. A run that only `checks` products no change is known of writes one at
- * a time and ends at the first sign of a `busy` owner: `unreached` holds the products it read and did not come to.
+ * a time and ends at the first sign of a `busy` owner: `unreached` holds the products it read and did not come to, or that another run has sent since.
  */
 const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<RecordFailure>(
   admission: SymmyIngressAdmission,
@@ -1402,10 +1406,13 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
       }
       const kept = writes.get(resourceId);
       if (kept === undefined) {
-        return yield* Effect.die(`the write of ${item.source_record_id} was not kept`);
+        // Another run sent the product after this one read it: what is due stays due, and the owners are read again.
+        unreached.push(named);
+        return null;
       }
       const { attempt, sentId } = kept;
-      const answered = sentId === undefined ? product : { ...product, sentIds: [sentId] as const };
+      const reported = sentId === undefined ? product : { ...product, sentIds: [sentId] as const };
+      const answered = sentId === undefined ? product : { ...reported, endsWrite: true as const };
       let ended = false;
       const askedAt = yield* Clock.currentTimeMillis;
       const result = yield* upsert(
@@ -1438,7 +1445,7 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
         return { ...answered, ...refusal, variants };
       }
       if (result.outcome === 'WAITS' || result.outcome === 'FAILED') {
-        return { ...(ended ? answered : product), outcome: 'FAILED', reason: 'NOT_WRITTEN', variants };
+        return { ...(ended ? answered : reported), outcome: 'FAILED', reason: 'NOT_WRITTEN', variants };
       }
       const written = { ...answered, stockCodes: stockCodesOf(item, new Set(result.stockTaken)) };
       return incomplete.has(resourceId)
@@ -1606,10 +1613,12 @@ const recordCopies = Effect.fn('SymmyMerchandiseCopy.recordCopies')(function* re
     recordCalls(copies),
     Effect.fnUntraced(function* recordPage(page) {
       const { credential, options, requestId } = yield* ledgerCall(admission, company);
-      const { sent } = yield* executeRecordSymmyCopiesWithAuthorization({ copies: page }, credential, requestId, {
-        ...options,
-        idempotencyKey: requestId,
-      });
+      const { sent } = yield* executeRecordSymmyCopiesWithAuthorization(
+        { copies: page, readAt: company.ledger.asOf },
+        credential,
+        requestId,
+        { ...options, idempotencyKey: requestId },
+      );
       return sent;
     }),
     { concurrency: 1 },
@@ -1706,6 +1715,7 @@ const readDue = Effect.fn('SymmyMerchandiseCopy.readDue')(function* readDue(comp
     return NOTHING_DUE;
   }
   const { prices } = exit.value;
+  ledger.asOf = exit.value.readAt;
   const due = exit.value.due.flatMap((entry) =>
     entry.kind === 'UNFINISHED' ? [] : [{ ...entry, codes: withDigests(entry.codes) }],
   );
@@ -1775,8 +1785,7 @@ const recordsOf = (
   }
   const known = copies.flatMap((copied): CopyRecord[] => {
     const { nextPriceChangeAt, productId, stockCodes: _stock, ...left } = copied;
-    const named = { ...left, catalogProductId: ProductUuidSchema.make(productId) };
-    const copy = left.sentIds === undefined ? named : { ...named, endsWrite: true as const };
+    const copy = { ...left, catalogProductId: ProductUuidSchema.make(productId) };
     const copyIds = answered.get(copied) ?? [];
     const stockIds = stock.get(copied);
     if (stockIds !== undefined && copyIds.length === 0) {
@@ -2124,6 +2133,7 @@ const companyOf = Effect.fn('SymmyMerchandiseCopy.company')(function* companyOfR
     failures: 0,
     key,
     ledger: {
+      asOf: DateTime.makeUnsafe(0),
       changedAt: 0,
       checkAt: 0,
       counted: '',

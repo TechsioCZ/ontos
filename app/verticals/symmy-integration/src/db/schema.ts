@@ -671,8 +671,11 @@ export const symmyShopCopies = symmyIntegrationSchema.table.withRLS(
     retryAt: timestamp('retry_at', { withTimezone: true })
       .default(sql`clock_timestamp()`)
       .notNull(),
-    /** `sent` is no copy that is due: it only keeps the request of a product while the shop has not answered it. */
-    state: text('state', { enum: ['due', 'failed', 'differs', 'sent'] })
+    /**
+     * `sent` is no copy that is due: it only keeps the request of a product while the shop has not answered it.
+     * `answered` is what stays of it: a run that read the owners before `created_at` knows less than that request said.
+     */
+    state: text('state', { enum: ['due', 'failed', 'differs', 'sent', 'answered'] })
       .default('due')
       .notNull(),
     tenantId: uuid('tenant_id').notNull(),
@@ -691,7 +694,7 @@ export const symmyShopCopies = symmyIntegrationSchema.table.withRLS(
       .where(sql`${table.catalogProductId} is not null`),
     uniqueIndex('symmy_shop_copies_sent_uq')
       .on(table.tenantId, table.legalEntityId, table.principalId, table.catalogProductId)
-      .where(sql`${table.state} = 'sent'`),
+      .where(sql`${table.state} in ('sent', 'answered')`),
     index('symmy_shop_copies_job_ix').on(table.tenantId, table.jobId),
     uniqueIndex('symmy_shop_copies_effect_uq')
       .on(table.tenantId, table.effectId)
@@ -704,7 +707,7 @@ export const symmyShopCopies = symmyIntegrationSchema.table.withRLS(
       foreignColumns: [symmyImportJobs.tenantId, symmyImportJobs.jobId],
       name: 'symmy_shop_copies_job_fk',
     }).onDelete('cascade'),
-    check('symmy_shop_copies_state_ck', sql`${table.state} in ('due', 'failed', 'differs', 'sent')`),
+    check('symmy_shop_copies_state_ck', sql`${table.state} in ('due', 'failed', 'differs', 'sent', 'answered')`),
     check('symmy_shop_copies_source_ck', sql`(${table.jobId} is null) = (${table.itemId} is null)`),
     check('symmy_shop_copies_product_ck', sql`${table.catalogProductId} is null or ${table.jobId} is null`),
     check(
@@ -712,7 +715,7 @@ export const symmyShopCopies = symmyIntegrationSchema.table.withRLS(
       sql`(${table.state} = 'sent') = (${table.attemptId} is not null)
         and (${table.state} = 'sent') = (${table.attemptDigest} is not null)
         and (${table.state} = 'sent') = (${table.attemptObservedAt} is not null)
-        and (${table.state} <> 'sent' or (${table.catalogProductId} is not null and ${table.codes} is null))`,
+        and (${table.state} not in ('sent', 'answered') or (${table.catalogProductId} is not null and ${table.codes} is null))`,
     ),
     check(
       'symmy_shop_copies_stock_ck',

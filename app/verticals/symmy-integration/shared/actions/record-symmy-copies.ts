@@ -47,7 +47,7 @@ export const RecordSymmyCopiesPayloadSchema = Schema.Struct({
       /** Every source code that names the product; none for a due product the company's source does not hold. */
       codes: Schema.Array(CopyCodeSchema).check(Schema.isMaxLength(2000)),
       copyIds: Schema.Array(SymmyShopCopyIdSchema).check(Schema.isMaxLength(5000)),
-      /** With `sentIds`: the shop answered the product's write in full, so it is not repeated. */
+      /** The shop is done with the writes of `sentIds`. Without it they still wait and are sent again as they are. */
       endsWrite: Schema.optionalKey(Schema.Literal(true)),
       /**
        * A price of the product that Pricing has scheduled to start or end: the product is due again at that instant,
@@ -62,7 +62,8 @@ export const RecordSymmyCopiesPayloadSchema = Schema.Struct({
        * KEPT: stock the shop was not shown to take. Its records stay as they are and are due again after a pause that
        * grows as that of a FAILED product. With a product it says all a failed copy left of one only its stock asked for.
        * SENT: a write of the product is about to be sent; it settles nothing. While the shop has not answered the standing
-       * write and the product says the same, that one is to be sent again; else this one takes its place.
+       * write and the product says the same, that one is to be sent again; else this one takes its place, unless another
+       * run kept a write of the product after `readAt`: then none is answered, and the owners are to be read again.
        * LISTED: every product of the company is recorded, so the next copy of every product is due a day later.
        * UNFINISHED: the import still works on the products of these records; they are looked at again after a pause, or
        * as soon as their last step settles.
@@ -70,7 +71,7 @@ export const RecordSymmyCopiesPayloadSchema = Schema.Struct({
       outcome: Schema.Literals(['COPIED', 'DIFFERS', 'DUE', 'FAILED', 'KEPT', 'LISTED', 'SENT', 'UNFINISHED']),
       reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
       /**
-       * The writes whose answers the record tells of. When one of them no longer stands, another run has sent the product
+       * The writes the record tells of, whether the shop answered them or not. When one of them no longer stands, another run has sent the product
        * since: nothing of the record is taken but the next price change, and what was due stays due.
        */
       sentIds: SymmyShopCopyIdSchema.pipe(Schema.NonEmptyArray, Schema.optionalKey),
@@ -78,12 +79,14 @@ export const RecordSymmyCopiesPayloadSchema = Schema.Struct({
       variants: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     }),
   ).check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  /** The `readAt` of the due records the run began with: it read the owners after that. */
+  readAt: Schema.DateTimeUtcFromString,
 });
 export type RecordSymmyCopiesPayload = typeof RecordSymmyCopiesPayloadSchema.Type;
 
 export const RecordSymmyCopiesResultSchema = Schema.Struct({
   recorded: Schema.Int,
-  /** The write to send of each SENT product. */
+  /** The write to send of each SENT product; none of a product another run has sent since this one read it. */
   sent: Schema.Array(SymmySentCopySchema),
 });
 

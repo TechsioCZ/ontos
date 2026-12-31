@@ -93,7 +93,8 @@ $$;
 REVOKE ALL ON FUNCTION symmy_integration.requeue_erased_job_copies() FROM PUBLIC, ontos_runtime;
 --> statement-breakpoint
 CREATE TRIGGER symmy_erased_job_copies AFTER UPDATE OF fixture_id ON symmy_integration.import_jobs
-FOR EACH ROW WHEN (OLD.fixture_id IS DISTINCT FROM NEW.fixture_id AND NEW.fixture_id = 'ERASED')
+FOR EACH ROW WHEN (OLD.fixture_id IS DISTINCT FROM NEW.fixture_id AND NEW.fixture_id = 'ERASED'
+  AND NEW.route_key = 'productsBatch' AND NEW.legal_entity_id IS NOT NULL)
 EXECUTE FUNCTION symmy_integration.requeue_erased_job_copies();
 --> statement-breakpoint
 -- What Pricing itself changed, without an import. A row is due once the price is Current: a scheduled price waits in its

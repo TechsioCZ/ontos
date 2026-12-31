@@ -3170,7 +3170,7 @@
         }
       ],
       "isUnique": true,
-      "where": "\"state\" = 'sent'",
+      "where": "\"state\" in ('sent', 'answered')",
       "with": "",
       "method": "btree",
       "concurrently": false,
@@ -4086,7 +4086,7 @@
       "table": "route_retention_policies"
     },
     {
-      "value": "\"state\" in ('due', 'failed', 'differs', 'sent')",
+      "value": "\"state\" in ('due', 'failed', 'differs', 'sent', 'answered')",
       "name": "symmy_shop_copies_state_ck",
       "entityType": "checks",
       "schema": "symmy_integration",
@@ -4107,7 +4107,7 @@
       "table": "shop_copies"
     },
     {
-      "value": "(\"state\" = 'sent') = (\"attempt_id\" is not null)\n        and (\"state\" = 'sent') = (\"attempt_digest\" is not null)\n        and (\"state\" = 'sent') = (\"attempt_observed_at\" is not null)\n        and (\"state\" <> 'sent' or (\"catalog_product_id\" is not null and \"codes\" is null))",
+      "value": "(\"state\" = 'sent') = (\"attempt_id\" is not null)\n        and (\"state\" = 'sent') = (\"attempt_digest\" is not null)\n        and (\"state\" = 'sent') = (\"attempt_observed_at\" is not null)\n        and (\"state\" not in ('sent', 'answered') or (\"catalog_product_id\" is not null and \"codes\" is null))",
       "name": "symmy_shop_copies_attempt_ck",
       "entityType": "checks",
       "schema": "symmy_integration",

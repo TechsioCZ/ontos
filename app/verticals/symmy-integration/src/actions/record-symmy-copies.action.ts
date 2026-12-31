@@ -22,7 +22,7 @@ const rejected = (code: RecordSymmyCopiesRejected['code'], cause?: unknown) =>
   );
 
 const handleRecordSymmyCopies = Effect.fn('SymmyCopies.record')(function* record(
-  { copies }: RecordSymmyCopiesPayload,
+  payload: RecordSymmyCopiesPayload,
   context: ActionHandlerContext<typeof domainEvents, SymmyJobOperationServices>,
 ) {
   if (context.scope.authMethod !== 'api_key') {
@@ -35,9 +35,9 @@ const handleRecordSymmyCopies = Effect.fn('SymmyCopies.record')(function* record
     return yield* rejected('symmy_copies_denied');
   }
   const sent = yield* context.services
-    .recordCopies(copies)
+    .recordCopies(payload)
     .pipe(Effect.mapError((cause) => rejected('symmy_copies_unavailable', cause)));
-  return { recorded: copies.length, sent };
+  return { recorded: payload.copies.length, sent };
 });
 
 export const recordSymmyCopiesAction = defineAction(

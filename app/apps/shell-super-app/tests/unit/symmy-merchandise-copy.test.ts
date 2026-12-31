@@ -898,6 +898,9 @@ const ledgerOf = () => {
   let rows: readonly LedgerRow[] = [];
   /** The one standing write of each product; a new `sentId` each time it is kept. */
   const sent = new Map<string, SymmySentCopy>();
+  /** When the last write of each product was kept, counted in calls: answered or not. */
+  const keptAt = new Map<string, number>();
+  let calls = 0;
   let ids = 0;
   /** When a copy of every product is due, in the integration's own record; null: the company never had one. */
   let everyAt: number | null = Number.MAX_SAFE_INTEGER;
@@ -970,6 +973,7 @@ const ledgerOf = () => {
       sentId: SymmyShopCopyIdSchema.make(uuidOf(9, ids)),
     };
     sent.set(catalogProductId, write);
+    keptAt.set(catalogProductId, calls);
     return write;
   };
   const stands = ({ sentIds }: LedgerCopy) =>
@@ -978,6 +982,9 @@ const ledgerOf = () => {
   const leave = (copy: LedgerCopy) => {
     const { codes, copyIds, differences, outcome, reason, variants = 0 } = copy;
     const state = outcome === 'FAILED' ? 'failed' : 'differs';
+    if (outcome !== 'COPIED' && copyIds.length > 0 && !rows.some((row) => copyIds.some((id) => id === row.copyId))) {
+      return;
+    }
     const replaced = rows.filter(
       (row) => copyIds.some((id) => id === row.copyId) || (row.state === state && names(row, copy)),
     );
@@ -1043,6 +1050,8 @@ const ledgerOf = () => {
     /** Staff changed the price in Pricing: its message names the Catalog product and no source code. */
     priced: (catalogProductId: string, listed = false) => add({ catalogProductId, codes: [], listed }),
     read: () => {
+      calls += 1;
+      const readAt = DateTime.formatIso(DateTime.makeUnsafe(calls));
       // As the integration reads them: the oldest records first, a bounded number of them.
       const ready = rows
         .filter(({ retryAt, state }) => state !== 'differs' && retryAt <= now)
@@ -1083,9 +1092,19 @@ const ledgerOf = () => {
           unfinished: 0,
           unpriced: differingFor(UNPRICED_REASON),
         },
+        readAt,
       };
     },
-    record: ({ copies }: typeof RecordSymmyCopiesPayloadSchema.Type) => {
+    record: ({ copies, readAt }: typeof RecordSymmyCopiesPayloadSchema.Type) => {
+      calls += 1;
+      /** Whether another run sent the product after this one read the owners. */
+      const isOutrun = ({ attempt, catalogProductId = '' }: LedgerCopy) =>
+        (keptAt.get(catalogProductId) ?? 0) > DateTime.toEpochMillis(readAt) &&
+        (attempt === undefined || sent.get(catalogProductId)?.attempt.digest !== attempt.digest);
+      const counts = (copy: LedgerCopy) => {
+        const isUnsent = copy.sentIds === undefined && ['DIFFERS', 'FAILED', 'SENT'].includes(copy.outcome);
+        return isUnsent ? !isOutrun(copy) : stands(copy);
+      };
       const writes: SymmySentCopy[] = [];
       for (const copy of copies) {
         if (copy.nextPriceChange !== undefined) {
@@ -1093,7 +1112,7 @@ const ledgerOf = () => {
           add({ catalogProductId, codes: [], retryAt: DateTime.toEpochMillis(moment) });
         }
         // Another run has sent the product since: nothing is settled, and what was due stays due.
-        if (stands(copy)) {
+        if (counts(copy)) {
           writes.push(...(copy.outcome === 'SENT' ? [send(copy)] : []));
           note(copy);
           if (copy.endsWrite === true && copy.catalogProductId !== undefined) {
@@ -1103,6 +1122,7 @@ const ledgerOf = () => {
       }
       return { recorded: copies.length, sent: writes };
     },
+    records: () => rows.map(({ copyId }) => copyId),
     /** Why products differ or failed. */
     reasons: () => rows.flatMap(({ reason }) => reason ?? []).toSorted(),
     /** When the products are due for a price that changes by itself. */
@@ -2546,6 +2566,88 @@ it.effect(
   },
   LONG_TEST_MS,
 );
+
+for (const newer of ['waits for approval', 'reached the shop'] as const) {
+  it.effect(
+    `sends nothing read before another Shell sent the product, whose write ${newer}`,
+    () => {
+      const products = ownedProducts(1);
+      const [only] = products;
+      assert.isOk(only);
+      const owners = ownersOf(products);
+      const late = Latch.makeUnsafe();
+      let asked = 0;
+      // The first Shell asks the integration what is due, reads the owners, and is held before it keeps its write.
+      owners.hooks.asked = (audience) => {
+        asked += audience === 'symmy-integration' ? 1 : 0;
+        return audience === 'symmy-integration' && asked === 2 ? late.await : Effect.void;
+      };
+      owners.ledger.due('P-0000');
+      const secondShell = shellProcess(owners, () =>
+        recoverSymmyCopies(owners.admission).pipe(Effect.andThen(seconds(3))),
+      );
+      return shellProcess(owners, () =>
+        Effect.gen(function* heldReservation() {
+          yield* recoverSymmyCopies(owners.admission);
+          yield* until(() => asked === 2);
+          only.price = '11';
+          owners.hooks.parks = () => newer === 'waits for approval';
+          yield* secondShell;
+          expect(owners.keys).toHaveLength(1);
+          yield* late.open;
+          yield* settle;
+          expect(owners.keys).toHaveLength(1);
+          // The owners are read again: a write that waits is repeated as it is, and the old price never goes out.
+          yield* seconds(60);
+          expect(new Set(owners.keys).size).toBe(1);
+          expect(owners.writes.map(({ price }) => price)).toEqual(newer === 'reached the shop' ? [1100] : []);
+        }),
+      );
+    },
+    LONG_TEST_MS,
+  );
+}
+
+for (const newer of ['copied the product', 'failed to copy it'] as const) {
+  it.effect(
+    `leaves what another Shell recorded when it ${newer} before a write was kept for approval`,
+    () => {
+      const products = ownedProducts(1);
+      const [only] = products;
+      assert.isOk(only);
+      const owners = ownersOf(products);
+      const late = Latch.makeUnsafe();
+      let writes = 0;
+      owners.hooks.asked = (audience) => {
+        writes += audience === 'merchandise' ? 1 : 0;
+        return audience === 'merchandise' && writes === 1 ? late.await : Effect.void;
+      };
+      owners.ledger.due('P-0000');
+      const secondShell = shellProcess(owners, () =>
+        recoverSymmyCopies(owners.admission).pipe(Effect.andThen(seconds(3))),
+      );
+      return shellProcess(owners, () =>
+        Effect.gen(function* lateProposal() {
+          yield* recoverSymmyCopies(owners.admission);
+          yield* until(() => writes === 1);
+          only.price = '11';
+          owners.hooks.refusesWrite = () => newer === 'failed to copy it';
+          yield* secondShell;
+          const left = owners.ledger.records();
+          expect(left).toHaveLength(newer === 'failed to copy it' ? 1 : 0);
+          owners.hooks.refusesWrite = () => false;
+          owners.hooks.parks = () => true;
+          yield* late.open;
+          yield* until(() => owners.parked.size === 1);
+          yield* settle;
+          expect(owners.parked.size).toBe(1);
+          expect(owners.ledger.records()).toEqual(left);
+        }),
+      );
+    },
+    LONG_TEST_MS,
+  );
+}
 
 it.effect(
   'keeps the stock of a product the shop does not hold due across a restart, until its first price brings it',

@@ -70,13 +70,15 @@ END; $$;
 -- What an erased import named is forgotten here too, and nothing it left to copy is lost. Records that only it names go, and
 -- one copy of every product takes their place. A request for that copy that stands already can be listing the products just
 -- now, past those: it gets a new id, which that list does not settle, so another one follows. A record that names its
--- Catalog product, or that has a code of another source, keeps that name alone.
-CREATE FUNCTION symmy_integration.forget_shop_copies(p_tenant uuid, p_principal uuid, p_source uuid, p_codes text[])
+-- Catalog product, or that has a code of another source, keeps that name alone, under a new id: a run that read it before
+-- cannot bring the code back. Only the company of the import is touched; stock that names none is every company's.
+CREATE FUNCTION symmy_integration.forget_shop_copies(p_tenant uuid, p_company uuid, p_principal uuid, p_source uuid, p_codes text[])
 RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, symmy_integration, pg_temp AS $$
 BEGIN
   WITH unnamed AS (
     DELETE FROM symmy_integration.shop_copies c
     WHERE c.tenant_id = p_tenant AND c.principal_id = p_principal
+      AND (p_company IS NULL OR c.legal_entity_id = p_company)
       AND (c.job_id = p_source OR c.admission_id = p_source
         OR (c.job_id IS NULL AND c.asked_at IS NULL AND c.catalog_product_id IS NULL AND c.codes <@ p_codes))
     RETURNING c.legal_entity_id
@@ -94,18 +96,19 @@ BEGIN
   WHERE NOT EXISTS (SELECT 1 FROM renewed r WHERE r.legal_entity_id = a.legal_entity_id);
   -- Stock another import asked for keeps its code until that import is erased.
   UPDATE symmy_integration.shop_copies c
-  SET codes = nullif(ARRAY(SELECT code FROM unnest(c.codes) code WHERE code <> ALL (p_codes)), '{}')
-  WHERE c.tenant_id = p_tenant AND c.principal_id = p_principal AND c.asked_at IS NULL AND c.codes && p_codes;
+  SET copy_id = gen_random_uuid(), codes = nullif(ARRAY(SELECT code FROM unnest(c.codes) code WHERE code <> ALL (p_codes)), '{}')
+  WHERE c.tenant_id = p_tenant AND c.principal_id = p_principal
+    AND (p_company IS NULL OR c.legal_entity_id = p_company) AND c.asked_at IS NULL AND c.codes && p_codes;
 END
 $$;
 --> statement-breakpoint
-REVOKE ALL ON FUNCTION symmy_integration.forget_shop_copies(uuid,uuid,uuid,text[]) FROM PUBLIC, ontos_runtime;
+REVOKE ALL ON FUNCTION symmy_integration.forget_shop_copies(uuid,uuid,uuid,uuid,text[]) FROM PUBLIC, ontos_runtime;
 --> statement-breakpoint
 CREATE OR REPLACE FUNCTION symmy_integration.requeue_erased_job_copies() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, symmy_integration, pg_temp AS $$
 BEGIN
   -- The codes as a copy reads them from the steps: a source value, or the whole record id when that is a digest.
-  PERFORM symmy_integration.forget_shop_copies(NEW.tenant_id, NEW.principal_id, NEW.job_id, ARRAY(
+  PERFORM symmy_integration.forget_shop_copies(NEW.tenant_id, NEW.legal_entity_id, NEW.principal_id, NEW.job_id, ARRAY(
     SELECT coalesce(substring(named.id FROM '^(?:product|variant):[^:]+:(.+)$'), named.id) FROM (
       SELECT jsonb_path_query(OLD.execution_plan, '$.**.sourceRecordId') #>> '{}' AS id
       UNION SELECT jsonb_path_query(OLD.execution_plan, '$.**.initialVariantRecordId') #>> '{}'
@@ -119,7 +122,7 @@ $$;
 CREATE FUNCTION symmy_integration.requeue_erased_stock_copies() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, symmy_integration, pg_temp AS $$
 BEGIN
-  PERFORM symmy_integration.forget_shop_copies(NEW.tenant_id, NEW.principal_id, NEW.admission_id, ARRAY(
+  PERFORM symmy_integration.forget_shop_copies(NEW.tenant_id, NEW.legal_entity_id, NEW.principal_id, NEW.admission_id, ARRAY(
     SELECT item #>> '{effects,0,intent,payload,items,0,itemExternalKey,externalValue}'
     FROM jsonb_array_elements(OLD.execution_plan -> 'items') item
     WHERE item #>> '{effects,0,intent,payload,items,0,itemExternalKey,externalValue}' IS NOT NULL

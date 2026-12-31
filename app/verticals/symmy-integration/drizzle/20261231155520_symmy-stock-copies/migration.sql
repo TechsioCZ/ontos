@@ -12,13 +12,13 @@ CREATE UNIQUE INDEX "symmy_shop_copies_stock_uq" ON "symmy_integration"."shop_co
 ALTER TABLE "symmy_integration"."shop_copies" ADD CONSTRAINT "symmy_shop_copies_stock_ck" CHECK (("admission_id" is null) = ("asked_at" is null)
         and ("asked_effect_id" is null) = ("asked_at" is null)
         and ("asked_at" is null or ("codes" is not null and "job_id" is null)));--> statement-breakpoint
-ALTER TABLE "symmy_integration"."shop_copies" DROP CONSTRAINT "symmy_shop_copies_state_ck", ADD CONSTRAINT "symmy_shop_copies_state_ck" CHECK ("state" in ('due', 'failed', 'differs', 'sent'));--> statement-breakpoint
+ALTER TABLE "symmy_integration"."shop_copies" DROP CONSTRAINT "symmy_shop_copies_state_ck", ADD CONSTRAINT "symmy_shop_copies_state_ck" CHECK ("state" in ('due', 'failed', 'differs', 'sent', 'answered'));--> statement-breakpoint
 ALTER TABLE "symmy_integration"."shop_copies" ADD CONSTRAINT "symmy_shop_copies_attempt_ck" CHECK (("state" = 'sent') = ("attempt_id" is not null)
         and ("state" = 'sent') = ("attempt_digest" is not null)
         and ("state" = 'sent') = ("attempt_observed_at" is not null)
-        and ("state" <> 'sent' or ("catalog_product_id" is not null and "codes" is null)));--> statement-breakpoint
--- A product has one standing write: two runs that send it meet in this row.
-CREATE UNIQUE INDEX "symmy_shop_copies_sent_uq" ON "symmy_integration"."shop_copies" ("tenant_id","legal_entity_id","principal_id","catalog_product_id") WHERE "state" = 'sent';--> statement-breakpoint
+        and ("state" not in ('sent', 'answered') or ("catalog_product_id" is not null and "codes" is null)));--> statement-breakpoint
+-- A product has one last write: two runs that send it meet in this row, also when the shop has answered it.
+CREATE UNIQUE INDEX "symmy_shop_copies_sent_uq" ON "symmy_integration"."shop_copies" ("tenant_id","legal_entity_id","principal_id","catalog_product_id") WHERE "state" in ('sent', 'answered');--> statement-breakpoint
 CREATE FUNCTION symmy_integration.queue_stock_copy() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, symmy_integration, pg_temp AS $$
 BEGIN
