@@ -349,6 +349,7 @@ const processClaim = Effect.fnUntraced(function* processClaim<Registration exten
   state: OutboxCycleProgress,
   claim: OutboxClaim,
   claimedAtMs: number,
+  restore: typeof Effect.interruptible,
 ) {
   const claimedState = { ...state, claimed: state.claimed + 1 };
   const registration = execution.registrationsByKey.get(claim.workerKey);
@@ -402,9 +403,9 @@ const processClaim = Effect.fnUntraced(function* processClaim<Registration exten
       attributes: claimAnnotations(claim),
     }),
   );
-  const handlerExit =
+  const handlerExit = yield* restore(
     maxClaimDurationMs === undefined
-      ? yield* Effect.exit(handling).pipe(
+      ? Effect.exit(handling).pipe(
           // Expiry permits takeover; only the database can confirm revocation or a new owner.
           Effect.raceFirst(
             Effect.sleep('2 seconds').pipe(
@@ -414,7 +415,7 @@ const processClaim = Effect.fnUntraced(function* processClaim<Registration exten
             ),
           ),
         )
-      : yield* withRenewedClaim(handling, {
+      : withRenewedClaim(handling, {
           annotations: claimAnnotations(claim, 'claim_renewal_unconfirmed'),
           claimedAtMs,
           leaseDurationMs,
@@ -427,7 +428,8 @@ const processClaim = Effect.fnUntraced(function* processClaim<Registration exten
               reason,
             }),
           ),
-        );
+        ),
+  );
   if (handlerExit === null) {
     yield* Effect.annotateLogs(
       Effect.logWarning('Outbox claim reached its duration bound; check repeated continuations for stalled work'),
@@ -516,7 +518,10 @@ const processNextOutboxDelivery = Effect.fn('makeOutboxRuntime.processNextDelive
     }
     const claim = claimOption.value;
     const delivery = yield* observeJob(
-      processClaim(repository, execution, state, claim, claimedAtMs).pipe(
+      // Interrupt only the handler. Once it returns, persist its outcome before a stop can refund it.
+      Effect.uninterruptibleMask((restore) =>
+        processClaim(repository, execution, state, claim, claimedAtMs, restore),
+      ).pipe(
         Effect.onInterrupt(() =>
           Effect.gen(function* returnInterruptedClaim() {
             const descriptor = execution.registrationsByKey.get(claim.workerKey)?.descriptor;

@@ -382,7 +382,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
   ];
 };
 
-const verifyIntegrationTriggers = Effect.fn('SymmySchema.verifyIntegrationTriggers')(function* verifyHook(
+const verifySettlementTrigger = Effect.fn('SymmySchema.verifySettlementTrigger')(function* verifyHook(
   client: PgClient.PgClient,
 ) {
   const [stamp] = yield* client<{ readonly installed: boolean }>`
@@ -393,6 +393,11 @@ const verifyIntegrationTriggers = Effect.fn('SymmySchema.verifyIntegrationTrigge
   if (stamp?.installed !== true) {
     yield* new SymmySchemaVerificationError({ reason: 'Symmy settlement trigger is missing' });
   }
+});
+
+const verifyDemoMembershipTrigger = Effect.fn('SymmySchema.verifyDemoMembershipTrigger')(function* verifyHook(
+  client: PgClient.PgClient,
+) {
   const [hook] = yield* client<{ readonly demo_membership_trigger_safe: boolean }>`
     select exists(
       select 1
@@ -424,7 +429,7 @@ const verifyIntegrationTriggers = Effect.fn('SymmySchema.verifyIntegrationTrigge
   }
 });
 
-export { verifyIntegrationTriggers };
+export { verifyDemoMembershipTrigger };
 
 const verification = Effect.gen(function* verifySymmySchema() {
   const client = yield* PgClient.PgClient;
@@ -514,7 +519,8 @@ const verification = Effect.gen(function* verifySymmySchema() {
         'Symmy migration journal, route gate, change token or record triggers, or runtime schema privileges mismatch',
     });
   }
-  yield* verifyIntegrationTriggers(client);
+  yield* verifySettlementTrigger(client);
+  yield* verifyDemoMembershipTrigger(client);
   // The reservation, scoped dispatch pin and its non-removable authorities must all be enforced.
   const [ledgerTriggers] = yield* client<{ enabled: boolean }>`
     select (select count(*) from pg_catalog.pg_trigger t where t.tgenabled = 'O' and (
