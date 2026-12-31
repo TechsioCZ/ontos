@@ -5,7 +5,7 @@ import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writ
 import type { ActionRuntimeService, ReadRuntimeService } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { count, eq } from 'drizzle-orm';
-import { Layer, DateTime, Effect, Predicate, Result } from 'effect';
+import { Layer, DateTime, Effect, Fiber, Predicate, Result } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { expect, it } from 'effect-rstest';
@@ -31,6 +31,11 @@ import {
   makeTestDatabaseFromClient,
   testDatabaseClients,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
+import {
+  PAUSED_IMPORT_MODULE,
+  awaitSessionBlockedBy,
+  startPausedImport,
+} from '../../../../packages/core-runtime/tests/support/paused-import.ts';
 import { paymentUnavailableOwnerPortsLive } from '../support/unavailable-owner-ports.fixture.ts';
 import type { AcceptPaymentObservationPayloadSchema } from '../../shared/actions/accept-payment-observation.ts';
 import type { ConfigurePaymentMethodEnablementPayloadSchema } from '../../shared/actions/configure-payment-method-enablement.ts';
@@ -339,7 +344,7 @@ const invocations = (scenario: StateScenario) => {
       accountRef: 'gopay-account-1',
       environment: 'production',
       sourceKind: 'PAYMENT_GATEWAY',
-      sourceSystem: 'gopay',
+      sourceSystem: 'GOPAY',
     },
     sourceOccurrenceId: `callback-${randomUUID()}`,
     sourceRevision: 1,
@@ -637,6 +642,59 @@ it.layer(Layer.merge(NodeCrypto.layer, productionPorts), { excludeTestServices: 
   suite.effect(
     '#1153 Historical information does not authorize suspended-module writes: history is returned, callback, refund and recovery are denied',
     () => suspendedPaymentScenario,
+  );
+
+  suite.effect(
+    'a provider callback passes an import that prepares, and waits only for one that holds the company',
+    () =>
+      Effect.gen(function* callbackBesideImports() {
+        const scenario = yield* stateScenario('active');
+        const { collect, database, evidence, payment, scope } = scenario;
+        yield* database.coreAdmin
+          .insert(tenantModuleStates)
+          .values({ moduleKey: PAUSED_IMPORT_MODULE, state: 'active', tenantId: scope.tenantId });
+        const importAt = (pausedAt: 'preparation' | 'tenant row') =>
+          startPausedImport({ ...scope, executor: database.database, pausedAt });
+        const source = {
+          accountRef: 'gopay-account-1',
+          environment: 'production',
+          sourceKind: 'PAYMENT_GATEWAY',
+          sourceSystem: 'GOPAY',
+        } as const;
+        yield* evidence.configureSource({
+          factFamily: 'GATEWAY_OUTCOME',
+          method: 'ONLINE_GATEWAY',
+          reason: 'The gateway owns its outcomes',
+          refundRoute: false,
+          source,
+          status: 'ACTIVE',
+          submitterPrincipalIds: [scope.principalId],
+        });
+        // A provider sends its callback again until it is answered.
+        const callback = evidence.accept({
+          amount: { amountMinor: 100_000, currency: 'CZK' },
+          economicEffectKey: `gopay:payment:${collect.operationId}`,
+          factFamily: 'GATEWAY_OUTCOME',
+          factKind: 'COLLECTION_CONFIRMED',
+          operationId: collect.operationId,
+          paymentId: payment.paymentId,
+          source,
+          sourceOccurrenceId: `callback-${randomUUID()}`,
+          sourceRevision: 0,
+        });
+
+        const preparing = yield* importAt('preparation');
+        expect(yield* callback).toMatchObject({ acceptanceOutcome: 'ACCEPTED_OBSERVATION' });
+        expect(yield* preparing.paused).toBe(true);
+        yield* preparing.finish;
+
+        const holding = yield* importAt('tenant row');
+        const waiting = yield* callback.pipe(Effect.forkScoped);
+        expect(yield* awaitSessionBlockedBy(database.coreAdmin, holding.backendPid)).toBe(true);
+        yield* holding.finish;
+        yield* Fiber.join(waiting);
+        expect((yield* tenantFootprint(scenario)).observations).toEqual([{ rows: 1 }]);
+      }),
   );
 
   suite.effect('#1153 quarantine denies every Payment entrypoint, including the historical projection', () =>
