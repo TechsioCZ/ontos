@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import type { checkoutCalls } from './delivery-checkout.read.ts';
 import { cartDeliveryBasisOperation } from '@app/commerce-cart-contracts/cart-delivery-basis';
 import type { CartDeliveryBasisResponse } from '@app/commerce-cart-contracts/cart-delivery-basis';
@@ -6,7 +7,7 @@ import { deliveryDestinationResolutionOperation } from '@app/commerce-customer-c
 import { callAnswer } from '@app/core-runtime/sdk';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
-import { Clock, DateTime, Effect, Option, Predicate, Schema } from 'effect';
+import { DateTime, Effect, Option, Predicate, Schema } from 'effect';
 import { DeliveryMethodRefSchema } from '../../shared/resources/delivery-method.ts';
 import { PickupSnapshotSchema } from '../../shared/domain/pickup.ts';
 import type { CheckoutRequest } from '../../shared/domain/checkout.ts';
@@ -128,6 +129,14 @@ const resolveActor = Effect.fn('Delivery.resolveActor')(function* resolveActor(
     kind: 'GUEST',
   } as const;
 });
+/** The instant other owners' proofs are held to: every owner stamps them on the one database clock. */
+const ownerNow = trustedNow.pipe(
+  Effect.mapBoth({
+    onFailure: (cause) => new DeliveryEvidenceUnavailable({ cause, reason: 'UNAVAILABLE' }),
+    onSuccess: DateTime.toEpochMillis,
+  }),
+);
+
 const resolveContext = Effect.fn('Delivery.resolveContext')(function* resolveContext(
   input: CheckoutRequest,
   { call, scope }: Owners,
@@ -146,7 +155,7 @@ const resolveContext = Effect.fn('Delivery.resolveContext')(function* resolveCon
     return yield* rejected('MISMATCH');
   }
   const actor = yield* resolveActor(owner, scope);
-  const now = yield* Clock.currentTimeMillis;
+  const now = yield* ownerNow;
   if (
     currentness.validTo === null ||
     instant(currentness.validFrom) > now ||
@@ -511,7 +520,7 @@ const destinationOf = Effect.fn('Delivery.destinationOf')(function* destinationO
     }
     return yield* rejected(resolution.kind === 'INCONSISTENT_CONFIGURATION' ? 'CONFLICT' : 'RESTRICTED');
   }
-  const now = yield* Clock.currentTimeMillis;
+  const now = yield* ownerNow;
   if (
     !Schema.toEquivalence(deliveryDestinationResolutionOperation.request)(request, {
       ...request,
@@ -547,7 +556,7 @@ export const checkoutFacts = Effect.fn('Delivery.checkoutFacts')(function* check
   const owner = yield* resolveContext(input, owners);
   const cart = yield* exactCart(input, owner, owners);
   const purchase = yield* purchaseOf(input, owner, cart);
-  const invalid = validatePurchase(purchase, yield* Clock.currentTimeMillis);
+  const invalid = validatePurchase(purchase, yield* ownerNow);
   if (invalid !== undefined) {
     return yield* rejected(invalid);
   }

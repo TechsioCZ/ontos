@@ -1,6 +1,6 @@
 import type { AdmitPurchaseCandidateRequest } from '@app/availability-contracts/admit-purchase-candidate';
 import { COMMERCE_PORTAL_AUTHENTICATION_NAMESPACE_ID } from '@app/commerce-customer-context-contracts/portal-session';
-import { ReadPermissionDenied, readVerifiedGatewayActor } from '@app/core-runtime';
+import { ReadPermissionDenied, readVerifiedGatewayActor, trustedNow } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { DateTime, Effect } from 'effect';
@@ -44,7 +44,7 @@ export const admitPurchaseCandidate = Effect.fn('AvailabilityPurchaseAdmission.a
   { scope, transaction }: AvailabilityCartEvidenceTransaction,
 ) {
   const admitted = yield* requirePortalCustomerAdmission(scope);
-  const now = yield* DateTime.now;
+  const now = yield* trustedNow.pipe(Effect.orDie);
   const validUntil = DateTime.add(now, { seconds: PURCHASE_ADMISSION_SECONDS });
   yield* upsertPurchaseAdmission(
     transaction,
@@ -82,6 +82,6 @@ export const isPurchaseAdmitted = Effect.fn('AvailabilityPurchaseAdmission.check
       principalId: admitted.principalId,
       storefrontId: trustedStorefrontId,
     },
-    yield* DateTime.now,
+    yield* trustedNow.pipe(Effect.orDie),
   );
 });

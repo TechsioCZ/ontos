@@ -22,6 +22,7 @@ import {
 } from '@app/catalog-selection-contracts/discovery-classifications-contract';
 import type { DiscoveryClassificationObservation } from '@app/catalog-selection-contracts/discovery-classifications-contract';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { Context, DateTime, Effect, Match, Option, Schema } from 'effect';
 
 import {
@@ -939,7 +940,7 @@ const resolveCoverageBuild = Effect.fn('GuestCoverageEvaluator.resolve')(functio
   const env: Environment = {
     audience,
     isCatalogBasis: (stamp) => isGuestBuildCatalogBasis(scope, stamp),
-    operationAt: yield* DateTime.now,
+    operationAt: yield* trustedNow.pipe(Effect.mapError(asOwnerUnavailable)),
     owners,
     store: (work) =>
       transact((transaction) =>

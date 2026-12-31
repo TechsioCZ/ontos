@@ -1,4 +1,4 @@
-import { readVerifiedGatewayActor } from '@app/core-runtime';
+import { readVerifiedGatewayActor, trustedNow } from '@app/core-runtime';
 import type { OperationalScope, ReadServiceFactory, ScopedTransactionExecutor } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import type { TransactionAborted } from '@app/core-runtime/sdk';
@@ -221,7 +221,11 @@ export const issuePurchaseEligibility = Effect.fn('AssortmentPurchaseEvidence.is
       return { reason: 'CONTEXT_MISMATCH', status: 'REJECTED' };
     }
   }
-  const operationTime = yield* DateTime.now;
+  const clock = yield* trustedNow.pipe(Effect.option);
+  if (Option.isNone(clock)) {
+    return UNAVAILABLE;
+  }
+  const operationTime = clock.value;
   const prepared = yield* prepareDecision(input, ports, { evidence }, operationTime).pipe(Effect.option);
   if (Option.isNone(prepared)) {
     return INDETERMINATE;
@@ -438,7 +442,11 @@ export const verifyPurchaseEvidence = Effect.fn('AssortmentPurchaseEvidence.veri
   if (mismatch !== undefined) {
     return mismatch;
   }
-  const operationTime = yield* DateTime.now;
+  const clock = yield* trustedNow.pipe(Effect.option);
+  if (Option.isNone(clock)) {
+    return UNAVAILABLE;
+  }
+  const operationTime = clock.value;
   if (DateTime.isGreaterThanOrEqualTo(operationTime, binding.validUntil)) {
     return { status: 'STALE' };
   }

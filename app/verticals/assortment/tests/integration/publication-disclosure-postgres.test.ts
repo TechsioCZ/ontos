@@ -25,6 +25,7 @@ import {
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const databases = Effect.gen(function* publicationDatabases() {
   const connections = yield* loadDatabaseIdentityConnections({
@@ -120,7 +121,7 @@ it.live('discloses a Product only where the public rules of every stated seller 
         'NOT_DISCLOSED',
       ]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('answers public B2B from the SHARED rules of the B2B Channel alone, never from a Counterparty’s rights', () =>
@@ -138,7 +139,7 @@ it.live('answers public B2B from the SHARED rules of the B2B Channel alone, neve
       yield* fixture.bind({ counterpartyId: randomUUID(), effect: 'DENY', selector: { productId } });
       expect(yield* productsOf(fixture, [productId])).toEqual(['DISCLOSED']);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('proves category rules from the Catalog classification and publishes only an admitted category', () =>
@@ -172,7 +173,7 @@ it.live('proves category rules from the Catalog classification and publishes onl
       const unproven = ownerWorld({ classificationProven: false, products: new Map([[productId, [open]]]) });
       expect(yield* productsOf(fixture, [productId], {}, unproven)).toEqual(['INDETERMINATE']);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('signals a rule written or started since the position it gave', () =>
@@ -201,7 +202,7 @@ it.live('signals a rule written or started since the position it gave', () =>
       expect(yield* productsOf(fixture, [productId])).toEqual(['DISCLOSED']);
       expect((yield* changes(second.position)).changed).toBe(false);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('answers what anyone may buy from the SHARED PURCHASE rules alone, never from visibility', () =>
@@ -228,7 +229,7 @@ it.live('answers what anyone may buy from the SHARED PURCHASE rules alone, never
       // A rule of the purchase purpose publishes nothing and hides nothing.
       expect(yield* productsOf(fixture, [productId, blocked])).toEqual(['DISCLOSED', 'DISCLOSED']);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('lets a Variant or Package Option rule decide its own target and leaves every other answer standing', () =>
@@ -252,7 +253,7 @@ it.live('lets a Variant or Package Option rule decide its own target and leaves 
       expect([yield* purchase(sold), yield* purchase(withdrawn)]).toEqual(['ELIGIBLE', 'NOT_ELIGIBLE']);
       expect(yield* productsOf(fixture, [productId])).toEqual(['DISCLOSED']);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('states nothing for a Tenant whose rules have no generation yet', () =>
@@ -262,5 +263,5 @@ it.live('states nothing for a Tenant whose rules have no generation yet', () =>
       expect((yield* ask(fixture, { kind: 'changes' })).kind).toBe('indeterminate');
       expect(yield* productsOf(fixture, [randomUUID()])).toEqual(['indeterminate']);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

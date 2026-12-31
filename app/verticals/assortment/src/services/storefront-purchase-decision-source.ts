@@ -10,6 +10,7 @@ import type {
   selectionStockMeaningOperation,
 } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import type { ReadHandlerUnavailable, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { callAnswer } from '@app/core-runtime/sdk';
 import type { DeclaredCall } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
@@ -200,7 +201,7 @@ const statedMeaning = Effect.fn('StorefrontPurchase.statedMeaning')(function* st
   if (statement.outcome !== 'STATED') {
     return Option.none<Stated>();
   }
-  if (!liveAt(statement, yield* DateTime.now)) {
+  if (!liveAt(statement, yield* trustedNow.pipe(Effect.mapError(unverifiable)))) {
     return yield* unavailable('Catalog did not provide a current Selection meaning');
   }
   return Option.some(statement);
@@ -395,7 +396,7 @@ const publishItem = Effect.fn('StorefrontPurchase.publishItem')(function* publis
     ],
     { concurrency: 1 },
   ).pipe(Effect.mapError(unverifiable));
-  const now = yield* DateTime.now;
+  const now = yield* trustedNow.pipe(Effect.mapError(unverifiable));
   return holds && liveAt(stated, now) && liveAt(final, now) ? goesOn({ item, record }) : HAS_CHANGED;
 });
 
@@ -415,7 +416,7 @@ const evaluateOnce = Effect.fn('StorefrontPurchase.evaluateOnce')(function* eval
 ) {
   const each = takeStep(answers);
   const storefront = yield* anonymousStorefront(context.scope);
-  const operationTime = yield* DateTime.now;
+  const operationTime = yield* trustedNow.pipe(Effect.mapError(unverifiable));
   // Registry, Market and Catalog are asked at once: no question needs another owner's answer. Their answers are judged
   // in one fixed order, so what Catalog says counts only for a storefront and Market that are served; and each is asked
   // again after the decisions.

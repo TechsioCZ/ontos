@@ -55,6 +55,7 @@ import {
   scope,
   seller,
 } from '../support/availability-cart-preparation.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1954 against a real PostgreSQL: Availability's candidate-bound Cart evidence for a Guest, a Retail Customer and a
@@ -409,7 +410,7 @@ const mustRefuse = <A, E, R>(label: string, effect: Effect.Effect<A, E, R>) =>
     }),
   );
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   for (const name of ['Guest', 'Retail', 'Counterparty'] as const) {
     suite.effect(`binds the five acceptance rows through the issue and verify Reads for a ${name} (#1954)`, () =>
       Effect.gen(function* acceptanceRows() {

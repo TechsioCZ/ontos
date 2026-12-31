@@ -11,6 +11,7 @@ import { AvailabilitySubjectSchema } from '../../shared/domain/availability-subj
 import { availabilityPublicEvidenceOwners } from '../../src/services/availability-public-evidence-owners.service.ts';
 import type { AvailabilityEvidenceExecution } from '../../src/services/availability-public-evidence-owners.service.ts';
 import { subject as guest, tenantId, unitRef } from '../support/availability-decision.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * The production Catalog and Assortment owners of current availability (#874, #1722): Catalog states the meaning of a
@@ -136,7 +137,7 @@ describe('Catalog and Assortment owners of current availability', () => {
       expect(yield* owners.assortment.attest({ scope, subject, useBoundary })).toMatchObject({
         materialEvidence: { owner: 'ASSORTMENT', sourceRevisionRefs: [id] },
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('asks both owners about that exact pack and content revision', () =>
@@ -192,7 +193,7 @@ describe('Catalog and Assortment owners of current availability', () => {
           owner: 'CATALOG',
         });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses what nobody may buy and states nothing where no owner can', () =>
@@ -233,6 +234,6 @@ describe('Catalog and Assortment owners of current availability', () => {
       expect(
         yield* identified.assortment.attest({ scope, subject: retail, useBoundary }).pipe(Effect.flip),
       ).toMatchObject({ owner: 'ASSORTMENT' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

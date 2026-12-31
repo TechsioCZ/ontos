@@ -64,6 +64,7 @@ import type {
   CoveragePageRow,
   CoverageSealRow,
 } from '../../src/services/guest-coverage-set.repository.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '018f8b4e-35a2-7b51-8d56-91a4f37d6a11';
 const legalEntityId = '018f8b4e-35a2-7b51-8d56-91a4f37d6a12';
@@ -538,7 +539,7 @@ it.effect('rejects a page whose classification, slice basis or policy epoch move
       'transaction',
     ]);
     expect(store.pages).toHaveLength(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('ignores a Customer Context shaped request: strict decoding refuses it before any owner call', () =>
@@ -573,7 +574,7 @@ it.effect('ignores a Customer Context shaped request: strict decoding refuses it
     expect(yield* run(stagedRoot)).toMatchObject({ includedProductRefs: [product(a)], outcome: 'STAGED' });
     expect(store.pages).toMatchObject([{ sliceBasisKey: movedSliceKey }]);
     expect(store.members).toMatchObject([{ productRef: a, sliceBasisKey: movedSliceKey }]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects unavailable or mismatched classification evidence without staging', () =>
@@ -590,7 +591,7 @@ it.effect('rejects unavailable or mismatched classification evidence without sta
     expect(store.pages).toHaveLength(0);
     expect(yield* run(sealRequest(1, a))).toEqual(refusal('SEAL', 'COVER_INCOMPLETE'));
     expect(store.seals.size).toBe(0);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('stages and seals an attested empty terminal root without observing or verifying Products', () =>
@@ -605,7 +606,7 @@ it.effect('stages and seals an attested empty terminal root without observing or
       outcome: 'SEALED',
       seal: { classificationBasis: classificationRevision },
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('stages an all-INACTIVE first page with no positives and a fresh classification stamp', () =>
@@ -618,7 +619,7 @@ it.effect('stages an all-INACTIVE first page with no positives and a fresh class
     expect(store.members).toHaveLength(0);
     expect(calls.filter((call) => call === 'fence')).toHaveLength(2);
     expect(calls).not.toContain('verify');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects an empty part if its fence changes or becomes unavailable during policy work', () =>
@@ -630,7 +631,7 @@ it.effect('rejects an empty part if its fence changes or becomes unavailable dur
     script.fences = [fenceObserved, { _tag: 'UNAVAILABLE' }];
     expect(yield* run(emptyRoot)).toEqual(classificationUnavailable);
     expect(store.pages).toHaveLength(0);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('maps Catalog COVER before anything else and seals only an attested empty suffix', () =>
@@ -678,7 +679,7 @@ it.effect('maps Catalog COVER before anything else and seals only an attested em
     ]);
     expect(yield* run(sealRequest(2))).toMatchObject({ outcome: 'SEALED', step: 'SEAL' });
     expect(store.seals.size).toBe(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('stages proofs only for observed ACTIVE Products of a mixed page', () =>
@@ -694,7 +695,7 @@ it.effect('stages proofs only for observed ACTIVE Products of a mixed page', () 
       step: 'PAGE',
     });
     expect(store.members.map(({ productRef }) => productRef).toSorted()).toEqual([a, c]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('patches against the stored seal stamp and the complete Catalog impact set', () =>
@@ -737,7 +738,7 @@ it.effect('patches against the stored seal stamp and the complete Catalog impact
       { discard: true },
     );
     expect(store.pages).toHaveLength(pagesBefore);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects an empty PATCH that would renew a seal under a different classification stamp', () =>
@@ -761,7 +762,7 @@ it.effect('rejects an empty PATCH that would renew a seal under a different clas
     expect(calls).not.toContain('verify');
     expect(store.pages).toHaveLength(1);
     expect(store.seals.size).toBe(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const terminalRoot = page(0, { kind: 'root', terminal: true, throughProductId: a }, [a]);
@@ -812,7 +813,7 @@ it.effect('checks stored seal identity, slice and Catalog stamp before reading o
     store.lookup.fail = true;
     expect(yield* Effect.flip(run(status))).toMatchObject({ cause: { cause: 'Seal lookup failed' } });
     expectLookupOnly();
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('persists the same exclusive limit on the PAGE receipt, positive and seal', () =>
@@ -845,7 +846,7 @@ it.effect('persists the same exclusive limit on the PAGE receipt, positive and s
         expect(store.seals.get(buildId)).toMatchObject({ validUntil: end });
       }),
     { discard: true },
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.effect('does not stage when the exclusive slice boundary equals the operation instant', () =>
@@ -856,7 +857,7 @@ it.effect('does not stage when the exclusive slice boundary equals the operation
     expect(yield* run(terminalRoot)).toEqual(basisChanged);
     expect(store.pages).toHaveLength(0);
     expect(store.members).toHaveLength(0);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('refuses a malformed or foreign-tenant Catalog stamp without any owner call', () =>
@@ -874,7 +875,7 @@ it.effect('refuses a malformed or foreign-tenant Catalog stamp without any owner
       { discard: true },
     );
     expect(calls).toEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const storeANarrowedDeny = [policyRow(100, a), policyRow(200, a, { storefront: storeA })];
@@ -943,7 +944,7 @@ it.effect('keeps the slug in the slice and the owner application UUID in BEGIN, 
         }),
       ),
     );
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('never continues or reports coverage of one application under another behind the same slug', () =>
@@ -971,7 +972,7 @@ it.effect('never continues or reports coverage of one application under another 
     expect(yield* run(patchPart(patchId, 0, true, [a, b], previous))).toEqual(refusal('PATCH', 'BASIS_CHANGED'));
     expect(store.builds.has(patchId)).toBe(false);
     expect(store.seals.size).toBe(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const verifiedScope = trustVerifiedGatewayPrincipalContext(
@@ -1288,7 +1289,7 @@ it.effect('uses the delegated owner adapter to require a terminal cover and comp
     );
     expect(mismatched.acquired).toHaveLength(1);
     expect(mismatched.executed).toHaveLength(0);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const strictOwnerTransport = Effect.fnUntraced(function* strictOwnerTransport(owner: 'Customer Context' | 'Catalog') {
@@ -1381,15 +1382,15 @@ it.effect('never begins a build on Customer Context material without a valid own
       expect(accepted.value).toMatchObject({ outcome: 'STARTED' });
     }
     expect(store.builds.get(buildId)).toMatchObject({ storefrontApplicationId: storeB });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects a raw Customer Context tuple with an unknown key before writing a build', () =>
-  strictOwnerTransport('Customer Context'),
+  strictOwnerTransport('Customer Context').pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects a raw Catalog verdict with an unknown key before writing a PAGE', () =>
-  strictOwnerTransport('Catalog'),
+  strictOwnerTransport('Catalog').pipe(withStandInDatabaseClock),
 );
 
 it.effect('observes the Catalog build fence with a fresh assertion and accepts only fence answers', () =>

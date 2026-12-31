@@ -9,7 +9,7 @@ import type {
 import { assortmentProductClassificationBatchV1Operation } from '@app/catalog/api/assortment-product-classification-batch-v1';
 import type { AssortmentClassificationBatchObservationV1 } from '@app/catalog/api/assortment-product-classification-batch-v1';
 import { resolveCommerceMarketOperation } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
-import { ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime';
+import { ReadHandlerUnavailable, ReadPermissionDenied, trustedNow } from '@app/core-runtime';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { callAnswer } from '@app/core-runtime/sdk';
 import type { DeclaredCall } from '@app/core-runtime/sdk';
@@ -702,7 +702,7 @@ const evaluateOnce = Effect.fn('StorefrontVisibility.evaluateOnce')(function* ev
   storefront: Storefront,
   { marketId, productIds, purpose }: StorefrontVisibilityQuestion,
 ) {
-  const operationTime = yield* DateTime.now;
+  const operationTime = yield* trustedNow;
   const established = yield* establishOwners(context, storefront, operationTime, marketId);
   if (Result.isFailure(established)) {
     return Option.some(established.failure);
@@ -843,7 +843,7 @@ const publicVisibilityOnce = Effect.fnUntraced(function* evaluate(
   { marketId, productId, purchase }: PublicStorefrontVisibilityQuestion,
 ) {
   const storefront = yield* anonymousStorefront(context.scope);
-  const observedAt = yield* DateTime.now;
+  const observedAt = yield* trustedNow;
   const application = yield* currentApplication(context, storefront, observedAt, 'B2B');
   if (application.outcome !== 'CURRENT' || application.publicPublicationChannels?.includes('B2B') !== true) {
     return yield* refused('The storefront application does not state its B2B Channel as public');

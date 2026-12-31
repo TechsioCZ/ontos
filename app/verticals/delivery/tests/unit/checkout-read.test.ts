@@ -6,6 +6,7 @@ import { DeliveryCheckoutResponseSchema } from '../../shared/apis/delivery-check
 import { assessDeliveryCheckout, readPickupDirectory } from '../../src/api/delivery-services.ts';
 import { DeliveryEvidenceUnavailable } from '../../src/domain/delivery-evidence.ts';
 import { binding, home, scope, simulatedOwners } from '../support/checkout.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const request = { ...binding, _tag: 'DISCOVER' } as const;
 const context = {
@@ -42,7 +43,7 @@ it.effect('serves the public checkout contract only through scoped owner evidenc
     expect(
       yield* Effect.flip(readPickupDirectory({ area: 'city', methodRef: 'home', storefrontRef: 'other' }, context)),
     ).toMatchObject({ code: 'read_handler_unavailable' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect('rejects configuration races and expires offers while an owner lookup is pending', () =>
   Effect.gen(function* currentRead() {
@@ -70,7 +71,7 @@ it.effect('rejects configuration races and expires offers while an owner lookup 
     expect(yield* Effect.flip(assessDeliveryCheckout(request, { ...context, services: racing }))).toMatchObject({
       code: 'read_handler_unavailable',
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('discards an offer when the exact Cart changes during the lookup', () =>
@@ -92,7 +93,7 @@ it.effect('discards an offer when the exact Cart changes during the lookup', () 
       services: { ...context.services, sources: changing },
     });
     expect(Predicate.isTagged(answer.result, 'BLOCKED') && answer.result.reason).toBe('STALE');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('isolates late service changes and failures in discovery and blocks the exact stale choice', () =>
@@ -140,5 +141,5 @@ it.effect('isolates late service changes and failures in discovery and blocks th
       const exact = yield* assessDeliveryCheckout({ ...request, _tag: 'SELECT', selection }, read);
       expect(Predicate.isTagged(exact.result, 'BLOCKED') && exact.result.reason).toBe(status);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

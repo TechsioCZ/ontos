@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import type {
   PurchasePurposeContextEvidenceSchema,
   PurchasePurposeScope,
@@ -83,7 +84,8 @@ export const storedCartContextOwner = (
         : { _tag: 'NOT_CURRENT' as const, reason: 'PURCHASING_CONTEXT_CHANGED' },
     ),
   resolve: () =>
-    DateTime.now.pipe(
+    trustedNow.pipe(
+      Effect.orDie,
       Effect.flatMap((now) => rebasedAt(snapshot, DateTime.formatIso(now))),
       Effect.flatMap((context) =>
         sameCommerceScope(context, stored)

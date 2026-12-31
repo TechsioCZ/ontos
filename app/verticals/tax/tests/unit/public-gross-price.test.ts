@@ -5,6 +5,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { readPublicGrossPrice } from '../../src/api/public-gross-price.read.ts';
 import { resolvePublicGrossPrice } from '../../src/services/public-gross-price.service.ts';
 import type { PublicGrossPriceSources } from '../../src/services/public-gross-price.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const uuid = (prefix: string) => `${prefix}-0000-4000-8000-000000000000`;
 const now = DateTime.makeUnsafe('2026-12-13T10:00:00.000Z');
@@ -290,5 +291,5 @@ it.effect('keeps mixed Tax decisions, refusals and evidence in the question orde
         ),
       },
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

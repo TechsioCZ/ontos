@@ -9,6 +9,7 @@ import { expect, it } from 'effect-rstest';
 import { publicationDisclosureCalls, runPublicationDisclosure } from '../../src/api/publication-disclosure.read.ts';
 import type { PublicationDisclosureContext } from '../../src/api/publication-disclosure.read.ts';
 import { publicationSystemScope, publicationWorkloadScope } from '../support/publication-disclosure.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'c1000000-0000-4000-8000-000000000000';
 const changes: PublicationDisclosureRequest = { kind: 'changes' };
@@ -69,6 +70,6 @@ it.layer(NodeCrypto.layer)((suite) => {
       ]) {
         expect(yield* admitted(refused)).toBe('ReadPermissionDenied');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

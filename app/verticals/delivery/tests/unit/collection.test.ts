@@ -22,6 +22,7 @@ import {
   paymentEvidence,
   verifyCollection,
 } from '../../src/domain/collection.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const cod = {
   accountRef: 'account',
@@ -334,7 +335,7 @@ it.effect('reads only authorized current variants and keeps the untagged verific
     expect((yield* Effect.flip(readCollectionCapability(options, context(location, false)))).code).toBe(
       'read_handler_unavailable',
     );
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect('tracks merchant variants as a set in the method terms', () =>
   Effect.gen(function* terms() {
@@ -412,5 +413,5 @@ it.effect('denies proven prepaid-only carrier collection without accepting a loc
       (yield* Effect.flip(readCollectionCapability({ ...request, pickupCapabilityRef: 'card-ref' }, carrierContext)))
         .code,
     ).toBe('read_handler_unavailable');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

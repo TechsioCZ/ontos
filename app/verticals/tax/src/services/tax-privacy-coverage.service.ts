@@ -1,4 +1,5 @@
 import type { OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Match, Option } from 'effect';
@@ -187,7 +188,7 @@ export const taxPrivacyCoverageForScope = (
       rows = yield* enumerate(tableNames, Option.none());
       examinedTables = tableNames;
     }
-    const observedAt = DateTime.formatIso(yield* DateTime.now);
+    const observedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
     const foundContentRefs = rows.map(({ contentKind, id }) => taxPrivacyContentRef(contentKind, id)).toSorted(byText);
     const evidence = taxMeaningFingerprint({
       // Only tables actually enumerated for this lookup kind; a part no lookup applies to examined nothing.
@@ -231,7 +232,7 @@ export const taxPrivacyCoverageForScope = (
       const scopeEncoded = { ...request.scope, tenantId: String(request.scope.tenantId) };
       return Option.some({
         coverage: assessTaxPrivacyOwnerCoverage({
-          assessedAt: DateTime.formatIso(yield* DateTime.now),
+          assessedAt: DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
           evidenceRefs: observations.flatMap(({ evidenceRefs }) => evidenceRefs),
           observations,
           scope: scopeEncoded,

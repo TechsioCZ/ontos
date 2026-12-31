@@ -25,6 +25,7 @@ import {
   GuestCoverageSnapshotUnavailable,
   readGuestCoverageVerificationSnapshot,
 } from '../../src/services/guest-coverage-verification-snapshot.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const scope = {
   legalEntityId: '018f8b4e-35a2-7b51-8d56-91a4f37d6a12',
@@ -228,7 +229,7 @@ it.effect('verifies an empty page and clips the answer to fresh admission materi
       validFrom: DateTime.makeUnsafe(start),
       validUntil: DateTime.makeUnsafe(materialEnd),
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('serves an old seal after a policy write, dropping only the Products the live policy no longer admits', () =>
@@ -270,7 +271,7 @@ it.effect('serves an old seal after a policy write, dropping only the Products t
     expect(yield* verifyGuestCoverage(page, scope, decidedAs('policy-3', [productRef.resourceId]))).toEqual({
       status: 'STALE',
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('requires a current classification fence even for an empty page', () =>
@@ -279,7 +280,7 @@ it.effect('requires a current classification fence even for an empty page', () =
     expect(yield* verifyGuestCoverage(request, scope, owners(stamps.policyEpoch, context, 'class-2'))).toEqual({
       status: 'STALE',
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('returns UNVERIFIABLE for changed or absent Customer Context material', () =>
@@ -302,7 +303,7 @@ it.effect('returns UNVERIFIABLE for changed or absent Customer Context material'
     );
     expect(different).toEqual({ status: 'UNVERIFIABLE' });
     expect(absent).toEqual({ status: 'UNVERIFIABLE' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 for (const status of ['CURRENT', 'CATCHING_UP'] as const) {
@@ -344,7 +345,7 @@ for (const status of ['CURRENT', 'CATCHING_UP'] as const) {
           }).snapshot,
         }),
       ).toEqual({ status: 'UNVERIFIABLE' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 }
 
@@ -391,7 +392,7 @@ it.effect('certifies a page or an empty page only for the storefront application
       ['CURRENT', 'UNVERIFIABLE', 'UNVERIFIABLE', 'UNVERIFIABLE'],
       ['CURRENT', 'UNVERIFIABLE', 'UNVERIFIABLE', 'UNVERIFIABLE'],
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('verifies a matching member through one nonlocking owner routine statement and no SQL of its own', () =>
@@ -419,7 +420,7 @@ it.effect('verifies a matching member through one nonlocking owner routine state
         values: [{ digest: sealWire.digest, productRefs: [member.productRef], setId: sealWire.setId }],
       },
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('preserves the seal and build for a zero-member request and reports a missing seal separately', () =>
@@ -432,7 +433,7 @@ it.effect('preserves the seal and build for a zero-member request and reports a 
       seal: { digest: sealWire.digest, setId: sealWire.setId },
     });
     expect((yield* readGuestCoverageVerificationSnapshot(missing.tx, request.seal, [])).joined).toBeUndefined();
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('treats a missing fence or a malformed owner answer as unavailable, never as zero', () =>
@@ -467,7 +468,7 @@ it.effect('answers STALE when Catalog says the sealed search basis moved', () =>
     yield* atObservation;
     const stale = owners(stamps.policyEpoch, context, stamps.classificationBasis, build, 'STALE');
     expect(yield* verifyGuestCoverage(request, scope, stale)).toEqual({ status: 'STALE' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const memberOf = (id: string) => ({ ...member, coverageRef: guestCoverageProofId(buildId, id), productRef: id });
@@ -520,7 +521,7 @@ it.effect('serves an old seal while a fresh Product-local change catches up, dro
         classificationFence: shared.classificationFence,
       }),
     ).toEqual({ status: 'STALE' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('serves an old seal while a shared Category change catches up, dropping the Products under it', () =>
@@ -562,7 +563,7 @@ it.effect('serves an old seal while a shared Category change catches up, droppin
         classificationFence: () => Effect.succeed({ classificationBasis: 'class-2', searchBasis: 'STALE' } as const),
       }),
     ).toEqual({ status: 'STALE' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('fails on unavailable admission but returns UNVERIFIABLE for denial without further reads', () =>

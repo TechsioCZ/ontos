@@ -45,6 +45,7 @@ import { cannotVerify } from '../../src/services/purchase-decision-source.ts';
 import type { ForeignOwnerReaders } from '../../src/services/purchase-owner-snapshot.ts';
 import { guestVisibilityFixture, identityConnectionString } from '../support/guest-visibility-fixture.ts';
 import type { GuestVisibilityDatabases, GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * PURCHASE evidence issued and verified as the Assortment REQUEST login (E29 #1952, #1953): the decisions and the
@@ -269,7 +270,7 @@ it.live(
           });
         }
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
 );
 
 it.live('keeps a PURCHASE evidence of one Tenant invisible to another Tenant under row level security', () =>
@@ -299,7 +300,7 @@ it.live('keeps a PURCHASE evidence of one Tenant invisible to another Tenant und
         ),
       ).toEqual({ reason: 'CANDIDATE', status: 'MISMATCH' });
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('decides a Package Option and a Configuration the same way, and keeps the rule of its Variant', () =>
@@ -346,7 +347,7 @@ it.live('decides a Package Option and a Configuration the same way, and keeps th
         ).toMatchObject({ outcome: 'ELIGIBLE', selection: { variantRef: selection.variantRef }, status: 'CURRENT' });
       }
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 const adminOf = (databases: GuestVisibilityDatabases) =>
@@ -450,5 +451,5 @@ it.live('decides a signed-in customer only after that customer admitted the cand
       });
       expect(yield* rowCount(databases, 'assortment_purchase_admissions', fixture.tenantId)).toBe(admissions);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

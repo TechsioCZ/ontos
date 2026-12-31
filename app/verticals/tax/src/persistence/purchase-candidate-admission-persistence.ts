@@ -1,5 +1,5 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { ReadHandlerUnavailable } from '@app/core-runtime';
+import { ReadHandlerUnavailable, trustedNow } from '@app/core-runtime';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { and, eq, gt, lte } from 'drizzle-orm';
@@ -53,7 +53,7 @@ export const taxPurchaseCandidateAdmissionsFor = (transaction: ScopedTransaction
       if (legalEntityId === undefined || trustedStorefrontId === undefined) {
         return yield* unavailable();
       }
-      const now = yield* DateTime.now;
+      const now = yield* trustedNow.pipe(Effect.mapError(unavailable));
       const expiresAt = DateTime.add(now, { seconds: PURCHASE_CANDIDATE_ADMISSION_SECONDS });
       const row = {
         admittedAt: DateTime.toDateUtc(now),
@@ -100,7 +100,7 @@ export const taxPurchaseCandidateAdmissionsFor = (transaction: ScopedTransaction
       if (legalEntityId === undefined || trustedStorefrontId === undefined) {
         return false;
       }
-      const now = DateTime.toDateUtc(yield* DateTime.now);
+      const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable)));
       const rows = yield* transaction
         .select({ principalId: taxPurchaseCandidateAdmissions.principalId })
         .from(taxPurchaseCandidateAdmissions)

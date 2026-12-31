@@ -29,6 +29,7 @@ import { getReadCalls, getReadRun } from '../../../../packages/core-runtime/src/
 import { canonicalAssortmentOwnerIdPattern } from '../../shared/domain/canonical-references.ts';
 import { discoveryDisclosureRead } from '../../src/api/discovery-disclosure.read.ts';
 import { assortmentMeaningFingerprint } from '../../src/services/policy-administration.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const id = (n: number) => `018f8b4e-35a2-7b51-8d56-${String(n).padStart(12, '0')}`;
 const tenantId = id(1);
@@ -519,7 +520,7 @@ it.effect('partitions SHARED winners and persisted Retail subject denials for th
         decode({ ...encoded, inclusions: encoded.inclusions.map((item) => ({ ...item, productRef: privateProduct })) }),
       ),
     ).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects missing, overlapping, duplicate, foreign or over-budget signed Product decisions on the wire', () =>
@@ -552,7 +553,7 @@ it.effect('rejects missing, overlapping, duplicate, foreign or over-budget signe
     ]) {
       expect(Option.isNone(decode(invalid))).toBe(true);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('checks the exact requested partition, not just the number of decisions', () =>
@@ -572,7 +573,7 @@ it.effect('checks the exact requested partition, not just the number of decision
       false,
     );
     expect(partitionsSignedInDiscoveryRequest(other, response)).toBe(false);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('renews the admission even for an empty signed batch with no exclusions', () =>
@@ -582,7 +583,7 @@ it.effect('renews the admission even for an empty signed batch with no exclusion
     expect(result).toMatchObject({ excludedProductRefs: [], inclusions: [] });
     expect(calls).toEqual(['signedIn', 'signedIn']);
     expect(persisted).toEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('keeps an expressly anonymous request anonymous and never reads identified policy for it', () =>
@@ -601,7 +602,7 @@ it.effect('keeps an expressly anonymous request anonymous and never reads identi
         Schema.decodeUnknownOption(DiscoveryDisclosureResponseSchema)({ ...encoded, excludedProductRefs: [] }),
       ),
     ).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect.each([
@@ -617,7 +618,7 @@ it.effect.each([
     const { persisted, read } = runRead(fixture);
     expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(read))).toBe(true);
     expect(persisted).toEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect(
@@ -632,7 +633,7 @@ it.effect(
       expect(persistedAtCall).toEqual([0, 2]);
       // The decision, and the policy generation read again after the renewed admission.
       expect(transactions).toEqual([1, 2]);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('observes and renews Catalog classifications required only by a Retail Boundary', () =>
@@ -644,7 +645,7 @@ it.effect('observes and renews Catalog classifications required only by a Retail
     expect(transactions).toEqual([1, 2, 4]);
     expect(result.inclusions.map(({ productRef }) => productRef)).toStrictEqual([visible]);
     expect(result).toHaveProperty('excludedProductRefs', []);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('applies the exact closed Boundary before any SHARED allowance', () =>
@@ -659,7 +660,7 @@ it.effect('applies the exact closed Boundary before any SHARED allowance', () =>
     expect(
       statements.filter((sql) => sql.includes('assortment_applicability_bindings') && !sql.includes('!~')),
     ).toHaveLength(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect.each([
@@ -672,7 +673,7 @@ it.effect.each([
     const { calls, read } = runRead({ scope });
     expect(Schema.is(ReadPermissionDenied)(yield* Effect.flip(read))).toBe(true);
     expect(calls).toEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('does not downgrade revoked admission after the exact policy evaluation', () =>
@@ -680,7 +681,7 @@ it.effect('does not downgrade revoked admission after the exact policy evaluatio
     const { calls, read } = runRead({ second: { outcome: 'DENIED' } });
     expect(Schema.is(ReadPermissionDenied)(yield* Effect.flip(read))).toBe(true);
     expect(calls).toEqual(['signedIn', 'signedIn']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const changed = (fields: Partial<typeof admission>) => ({ ...admitted, context: { ...admission, ...fields } });
@@ -697,7 +698,7 @@ it.effect('uses the policy transaction time between the first and renewed Retail
       context: { trustedContext: { operationTime: transitionIso } },
       excludedProductRefs: [denied],
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('binds signed-in disclosure to both written and scheduled policy changes', () =>
@@ -708,7 +709,7 @@ it.effect('binds signed-in disclosure to both written and scheduled policy chang
     const decode = Schema.decodeUnknownOption(DiscoveryDisclosureResponseSchema);
     expect(Option.isNone(decode({ ...encoded, policyGeneration: '' }))).toBe(true);
     expect(Option.isNone(decode({ ...encoded, policyBoundary: instant }))).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect.each([
   ['owner outage', { first: { outcome: 'UNAVAILABLE', retryable: true } }],
@@ -751,7 +752,7 @@ it.effect.each([
   Effect.gen(function* check() {
     const { read } = runRead(fixture);
     expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(read))).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect.each([
@@ -798,7 +799,7 @@ it.effect('locks the fence before the first policy read and reads each populatio
     expect(statements.map(policyRead)).toEqual(
       retailPolicyReads.filter((step) => step !== 'boundaries' && step !== 'window'),
     );
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('locks the fence again in the transaction that decides with observed classifications', () =>
@@ -817,7 +818,7 @@ it.effect('locks the fence again in the transaction that decides with observed c
       'persist',
       'lock_decision_set_fence',
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect.each([
@@ -838,7 +839,7 @@ it.effect.each([
     );
     expect(batch.persisted).toHaveLength(productRefs.length);
     expect(batch.persisted).toStrictEqual(alone.flat());
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 for (const productRefs of [[visible], [product(17), denied, visible, product(15), product(16)]] as const) {
@@ -856,7 +857,7 @@ for (const productRefs of [[visible], [product(17), denied, visible, product(15)
       expect(calls).toEqual(['signedIn', 'signedIn']);
       expect(persisted).toHaveLength(productRefs.length);
       expect(statements.map(policyRead)).toEqual(retailPolicyReads);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 }
 
@@ -871,5 +872,5 @@ it.effect('bounds policy reads for a full Retail batch while proving each inclus
     expect(statements.filter((sql) => sql.startsWith('insert into'))).toHaveLength(1);
     // One read of each population answers the classification question and every Product, regardless of batch size.
     expect(statements.map(policyRead)).toEqual(retailPolicyReads);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

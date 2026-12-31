@@ -2,7 +2,7 @@ import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../../../../packages/core-
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Effect, Schema } from 'effect';
+import { Layer, DateTime, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -16,6 +16,7 @@ import { PublicGrossPriceQuestionSchema } from '@app/tax-contracts/public-gross-
 import { publicGrossPriceSources } from '../../src/api/public-gross-price.read.ts';
 import { resolvePublicGrossPrice } from '../../src/services/public-gross-price.service.ts';
 import { scheduleNonPayer, seedStandardVat } from '../support/public-gross-price.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nextUuid = SecureRandom.SecureRandom.use((random) => random.uuidV4());
 const NOW = '2026-12-13T10:00:00.000Z';
@@ -125,9 +126,12 @@ const publicGrossPrice = Effect.scoped(
   }),
 );
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })('Tax public gross price', (suite) => {
-  suite.effect(
-    "adds the governed rate of the seller's regime and states nothing for a category without a rule",
-    () => publicGrossPrice,
-  );
-});
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })(
+  'Tax public gross price',
+  (suite) => {
+    suite.effect(
+      "adds the governed rate of the seller's regime and states nothing for a category without a rule",
+      () => publicGrossPrice,
+    );
+  },
+);

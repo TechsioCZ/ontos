@@ -50,6 +50,7 @@ import type {
   CoveragePageRow,
   CoverageSealRow,
 } from '../../src/services/guest-coverage-set.repository.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '018f8b4e-35a2-7b51-8d56-91a4f37d6a11';
 const legalEntityId = '018f8b4e-35a2-7b51-8d56-91a4f37d6a12';
@@ -535,5 +536,5 @@ it.effect('stages a page through the read, yet nothing is usable before SEAL', (
     expect(status.result.outcome).not.toBe('CURRENT');
     expect(status).toEqual({ evidence: { resultCount: 0 }, result: { outcome: 'UNVERIFIABLE', step: 'STATUS' } });
     expect(transactions.opened.length).toBeGreaterThan(0);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

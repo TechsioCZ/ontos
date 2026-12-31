@@ -47,6 +47,7 @@ import type { AssortmentCommitmentConfirmationEvaluationPort } from '../../src/s
 import { assortmentCommitmentConfirmationRepositoryForScope } from '../../src/services/assortment-commitment-confirmation.repository.ts';
 import { assortmentDecisionEvidenceRepositoryForScope } from '../../src/services/decision-evidence.repository.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -712,5 +713,5 @@ it.live('persists immutable confirmations with replay, RLS isolation, and append
       );
       expect(immutableRows).toEqual(visibleRows);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

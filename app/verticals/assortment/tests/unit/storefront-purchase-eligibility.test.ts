@@ -23,6 +23,7 @@ import type {
   StorefrontOwnerFixture,
   VisibilityContextOptions,
 } from '../support/storefront-visibility-owners.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const id = (n: number) => `018f8b4e-35a2-7b51-8d56-${String(n).padStart(12, '0')}` as const;
 const tenantId = id(1);
@@ -278,7 +279,7 @@ it.live('asks its three owners at once, decides, asks all three again at once, t
     expect(steps.slice(5, 8).toSorted()).toEqual(OWNERS);
     expect(steps.slice(8)).toEqual(PUBLISH);
     expect(outcomesOf(records)).toEqual(['ELIGIBLE']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const ownerChanges = [
@@ -314,7 +315,7 @@ it.live.each(ownerChanges)('decides again when the %s fact changed after it was 
     });
     expect(yield* always.read).toEqual(UNAVAILABLE);
     expect(outcomesOf(always.records)).toEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live.each([
@@ -334,7 +335,7 @@ it.live.each([
     });
     expect(yield* Effect.result(read)).toMatchObject(answer);
     expect(outcomesOf(records)).toEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('answers a DENY committed while the owners are asked again', () =>
@@ -349,7 +350,7 @@ it.live('answers a DENY committed while the owners are asked again', () =>
     });
     expect(yield* read).toMatchObject({ outcome: 'INELIGIBLE' });
     expect(outcomesOf(records)).toEqual(['INELIGIBLE']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('holds a Category rule to a classification read after the policy and verified after the decision', () =>
@@ -374,7 +375,7 @@ it.live('holds a Category rule to a classification read after the policy and ver
     });
     expect(yield* moving.read).toEqual(UNAVAILABLE);
     expect(outcomesOf(moving.records)).toEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 // The owners now answer in any order, so each pair of simultaneous refusals must still be judged Registry first, then
@@ -390,7 +391,7 @@ it.live.each([
     expect(yield* refusalOf(read)).toBe(refusal);
     expect(steps.toSorted()).toEqual(OWNERS);
     expect(outcomesOf(records)).toEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('leaves undecided what no owner decides, without a second round', () =>
@@ -412,7 +413,7 @@ it.live('leaves undecided what no owner decides, without a second round', () =>
     const packaged = scenario({ question: requestOf(itemOf(1, true)) });
     expect(yield* packaged.read).toEqual(UNDECIDED);
     expect(packaged.steps.toSorted()).toEqual(['application', 'market']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 /* Several Selections in one request. */
@@ -471,7 +472,7 @@ it.live('asks each owner twice and reads the policy twice for a whole set, in tw
     expect(ownerCallsOf(steps)).toBe(6);
     // Both times about every Variant: what was stated before the decisions never stands for what is stated after them.
     expect(meanings).toEqual([[4, 1, 3, 2].map(variantOf), [4, 1, 3, 2].map(variantOf)]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('decides every item of a mixed set exactly as it decides that item alone', () =>
@@ -505,7 +506,7 @@ it.live('decides every item of a mixed set exactly as it decides that item alone
     expect(answered.map(untimed)).toEqual(alone.map(({ answer }) => untimed(answer)));
     // The same evidence too: its material identity covers the request, the candidates and every proof.
     expect(recordsByVariant(together.records)).toEqual(alone.flatMap(({ records }) => recordsByVariant(records)));
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('decides again only the item whose fact changed, and keeps the answers of the others', () =>
@@ -549,7 +550,7 @@ it.live('decides again only the item whose fact changed, and keeps the answers o
       expect(yield* closing.answers).toMatchObject([{ outcome: 'ELIGIBLE' }, UNAVAILABLE, { outcome: 'ELIGIBLE' }]);
       expect(closing.records.map(recordedVariant)).toEqual([1, 3]);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('classifies the Products of a set once, and lets none of them decide for another', () =>
@@ -584,7 +585,7 @@ it.live('classifies the Products of a set once, and lets none of them decide for
     expect(classified).toEqual([[1, 2, 3, 4].map(productOf), [productOf(1)]]);
     expect(count(steps)).toMatchObject({ 'classification-observe': 1, 'classification-verify': 1, meaning: 2 });
     expect(records.map(recordedVariant)).toEqual([1, 1]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('refuses the whole request, with no answer, when a fact all items share cannot be established', () =>
@@ -602,7 +603,7 @@ it.live('refuses the whole request, with no answer, when a fact all items share 
       world: { unavailable: 'application' },
     });
     expect(yield* refusalOf(undecidable.answers)).toBe('UNAVAILABLE');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('answers nothing from a publishing transaction that did not commit', () =>
@@ -612,7 +613,7 @@ it.live('answers nothing from a publishing transaction that did not commit', () 
       question: setOf(1, 2),
     });
     expect(yield* answers.pipe(Effect.sandbox, Effect.flip)).toMatchObject({ reasons: [{ _tag: 'Die' }] });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('records in one order whatever the order asked, so two requests never wait for each other', () =>
@@ -627,7 +628,7 @@ it.live('records in one order whatever the order asked, so two requests never wa
       );
       expect(records.map(recordedVariant)).toEqual([1, 2, 3]);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('publishes nothing once the request is interrupted while the owners are asked again', () =>
@@ -645,7 +646,7 @@ it.live('publishes nothing once the request is interrupted while the owners are 
     yield* Fiber.interrupt(running);
     expect(records).toEqual([]);
     expect(count(steps)).toMatchObject({ read_guest_purchase_candidates: 1 });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live.each(['REFUSED', 'INCOMPLETE'] as const)(
@@ -677,7 +678,7 @@ it.live.each(['REFUSED', 'INCOMPLETE'] as const)(
         ...alone([1, 3]),
       ]);
       expect(count(steps)).toMatchObject({ application: 2, market: 2 });
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.live.each([
@@ -702,5 +703,5 @@ it.live.each([
       });
       expect(yield* answers).toEqual(variants.map(() => UNAVAILABLE));
       expect(ownerCallsOf(steps)).toBe(calls);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );

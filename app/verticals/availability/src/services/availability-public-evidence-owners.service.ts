@@ -1,6 +1,7 @@
 import { CatalogPublicationSelectionSchema } from '@app/catalog-selection-contracts/catalog-publication-source';
 import type { CatalogPublicationSelectionMeaning } from '@app/catalog-selection-contracts/catalog-publication-source';
 import type { OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { CatalogStockDemandSchema } from '@app/inventory/api/catalog-to-stock-binding-resolution';
 import { DateTime, Effect, Schema } from 'effect';
@@ -145,7 +146,7 @@ const assortmentOwner = ({ assortment, scope, storefrontApplication }: Availabil
       return yield* availabilityEvidenceUnverifiable('ASSORTMENT', 'No trusted Storefront');
     }
     const request = yield* Schema.decodeUnknownEffect(CurrentStorefrontApplicationRequestSchema)({
-      effectiveAt: instant(yield* DateTime.now),
+      effectiveAt: instant(yield* trustedNow.pipe(Effect.orDie)),
       requestedChannel,
       storefrontAppId,
       tenantId: scope.tenantId,

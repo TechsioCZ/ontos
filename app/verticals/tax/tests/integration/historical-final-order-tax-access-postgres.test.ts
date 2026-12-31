@@ -62,6 +62,7 @@ import { taxRegistration } from '../../vertical.registration.ts';
 import { publishedTaxComposition } from '../support/published-tax-composition.ts';
 import { purchaseBindingInput } from '../unit/tax-domain-fixtures.ts';
 import { evaluationRequestInput } from '../unit/tax-evaluation-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const T = '2026-06-01T10:00:00.000Z';
 const MODULE = 'commerce.tax';
@@ -521,115 +522,119 @@ const fixture = Effect.fn('TaxHistoricalAccess.fixture')(function* fixtureEffect
   };
 });
 
-it.layer(services, { excludeTestServices: true })('historical final Order Tax access', (suite) => {
-  suite.effect(
-    'E29: real Core runtime preserves frozen final reads across inactive suspended and archived states',
-    () =>
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })(
+  'historical final Order Tax access',
+  (suite) => {
+    suite.effect(
+      'E29: real Core runtime preserves frozen final reads across inactive suspended and archived states',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* historicalLifecycle() {
+            const test = yield* fixture();
+            const active = yield* test.readFinal();
+            expect(active.handoff).toEqual(test.final.handoff);
+            yield* test.evaluate();
+            for (const state of ['read_only', 'deprecated']) {
+              yield* test.setState(state);
+              expect(yield* test.readFinal()).toEqual(active);
+            }
+            for (const state of ['inactive', 'suspended', 'archived']) {
+              yield* test.setState(state);
+              expect(yield* test.readFinal()).toEqual(active);
+              expect(Schema.is(ModuleStateDeniedError)(yield* test.evaluate().pipe(Effect.flip))).toBe(true);
+              expect(Schema.is(ModuleStateDeniedError)(yield* test.write().pipe(Effect.flip))).toBe(true);
+            }
+            yield* test.setState('quarantined');
+            expect(Schema.is(ModuleStateDeniedError)(yield* test.readFinal().pipe(Effect.flip))).toBe(true);
+            yield* Effect.scoped(
+              Effect.gen(function* missingModuleState() {
+                yield* Effect.acquireRelease(
+                  test.query('DELETE FROM core.tenant_module_states WHERE tenant_id=$1 AND module_key=$2', [
+                    test.tenantId,
+                    MODULE,
+                  ]),
+                  () =>
+                    test
+                      .query(
+                        "INSERT INTO core.tenant_module_states (tenant_id,module_key,state) VALUES ($1,$2,'quarantined')",
+                        [test.tenantId, MODULE],
+                      )
+                      .pipe(Effect.orDie),
+                );
+                expect(Schema.is(ModuleStateDeniedError)(yield* test.readFinal().pipe(Effect.flip))).toBe(true);
+              }),
+            );
+          }),
+        ),
+    );
+
+    suite.effect(
+      'E30: a revoked Selling Legal Entity capability and the PostgreSQL scope prevent unauthorized historical final recovery',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* historicalAuthorization() {
+            const test = yield* fixture();
+            const active = yield* test.readFinal();
+            yield* test.setState('inactive');
+            // v2 decides the read's own capability in the selected Selling Legal Entity's scope (O7);
+            // revoking the holder's assignment there denies the historical final before any owner lookup.
+            test.accessGate.revoke(test.sellerId);
+            expect(Schema.is(ReadPermissionDenied)(yield* test.readFinal().pipe(Effect.flip))).toBe(true);
+            test.accessGate.restore(test.sellerId);
+            expect(yield* test.readFinal()).toEqual(active);
+            for (const principal of test.principals.slice(1)) {
+              expect(Schema.is(ReadHandlerNotFound)(yield* test.readFinal(principal).pipe(Effect.flip))).toBe(true);
+            }
+            const rows = yield* test.query(
+              'SELECT count(*)::int AS count FROM tax.tax_order_tax_finalizations WHERE tenant_id=$1 AND legal_entity_id=$2 AND submission_ref=$3',
+              [test.tenantId, test.sellerId, test.payload.submissionRef],
+            );
+            expect(rows.rows).toEqual([{ count: 1 }]);
+          }),
+        ),
+    );
+
+    suite.effect('E31: invalid Composition denies the registered historical final before owner lookup', () =>
       Effect.scoped(
-        Effect.gen(function* historicalLifecycle() {
+        Effect.gen(function* historicalCompositionAuthority() {
           const test = yield* fixture();
           const active = yield* test.readFinal();
-          expect(active.handoff).toEqual(test.final.handoff);
-          yield* test.evaluate();
-          for (const state of ['read_only', 'deprecated']) {
-            yield* test.setState(state);
-            expect(yield* test.readFinal()).toEqual(active);
-          }
-          for (const state of ['inactive', 'suspended', 'archived']) {
-            yield* test.setState(state);
-            expect(yield* test.readFinal()).toEqual(active);
-            expect(Schema.is(ModuleStateDeniedError)(yield* test.evaluate().pipe(Effect.flip))).toBe(true);
-            expect(Schema.is(ModuleStateDeniedError)(yield* test.write().pipe(Effect.flip))).toBe(true);
-          }
-          yield* test.setState('quarantined');
-          expect(Schema.is(ModuleStateDeniedError)(yield* test.readFinal().pipe(Effect.flip))).toBe(true);
+          const saved = yield* test.query(
+            'SELECT phase FROM core.application_composition_authority WHERE revision=$1',
+            [test.compositionRevision],
+          );
+          const [authority] = yield* Schema.decodeUnknownEffect(
+            Schema.NonEmptyArray(Schema.Struct({ phase: Schema.String })),
+          )(saved.rows);
           yield* Effect.scoped(
-            Effect.gen(function* missingModuleState() {
+            Effect.gen(function* drainingComposition() {
               yield* Effect.acquireRelease(
-                test.query('DELETE FROM core.tenant_module_states WHERE tenant_id=$1 AND module_key=$2', [
-                  test.tenantId,
-                  MODULE,
+                test.query("UPDATE core.application_composition_authority SET phase='draining' WHERE revision=$1", [
+                  test.compositionRevision,
                 ]),
+                // A draining revision returns to active only through a recorded drain abandonment.
                 () =>
-                  test
-                    .query(
-                      "INSERT INTO core.tenant_module_states (tenant_id,module_key,state) VALUES ($1,$2,'quarantined')",
-                      [test.tenantId, MODULE],
-                    )
-                    .pipe(Effect.orDie),
+                  (authority.phase === 'active'
+                    ? test.query(
+                        "INSERT INTO core.application_composition_drain_abandonments (revision,initiated_by,operator_name,reason,lease_valid_until) VALUES ($1,'operator','historical-tax-test','Restore the fixture authority after the draining case',clock_timestamp())",
+                        [test.compositionRevision],
+                      )
+                    : test.query('UPDATE core.application_composition_authority SET phase=$1 WHERE revision=$2', [
+                        authority.phase,
+                        test.compositionRevision,
+                      ])
+                  ).pipe(Effect.orDie),
               );
-              expect(Schema.is(ModuleStateDeniedError)(yield* test.readFinal().pipe(Effect.flip))).toBe(true);
+              const failure = yield* test.readFinal().pipe(Effect.flip);
+              expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
+              expect(failure).toMatchObject({
+                reason: 'The approved Application Composition no longer admits this Read',
+              });
             }),
           );
-        }),
-      ),
-  );
-
-  suite.effect(
-    'E30: a revoked Selling Legal Entity capability and the PostgreSQL scope prevent unauthorized historical final recovery',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* historicalAuthorization() {
-          const test = yield* fixture();
-          const active = yield* test.readFinal();
-          yield* test.setState('inactive');
-          // v2 decides the read's own capability in the selected Selling Legal Entity's scope (O7);
-          // revoking the holder's assignment there denies the historical final before any owner lookup.
-          test.accessGate.revoke(test.sellerId);
-          expect(Schema.is(ReadPermissionDenied)(yield* test.readFinal().pipe(Effect.flip))).toBe(true);
-          test.accessGate.restore(test.sellerId);
           expect(yield* test.readFinal()).toEqual(active);
-          for (const principal of test.principals.slice(1)) {
-            expect(Schema.is(ReadHandlerNotFound)(yield* test.readFinal(principal).pipe(Effect.flip))).toBe(true);
-          }
-          const rows = yield* test.query(
-            'SELECT count(*)::int AS count FROM tax.tax_order_tax_finalizations WHERE tenant_id=$1 AND legal_entity_id=$2 AND submission_ref=$3',
-            [test.tenantId, test.sellerId, test.payload.submissionRef],
-          );
-          expect(rows.rows).toEqual([{ count: 1 }]);
         }),
       ),
-  );
-
-  suite.effect('E31: invalid Composition denies the registered historical final before owner lookup', () =>
-    Effect.scoped(
-      Effect.gen(function* historicalCompositionAuthority() {
-        const test = yield* fixture();
-        const active = yield* test.readFinal();
-        const saved = yield* test.query('SELECT phase FROM core.application_composition_authority WHERE revision=$1', [
-          test.compositionRevision,
-        ]);
-        const [authority] = yield* Schema.decodeUnknownEffect(
-          Schema.NonEmptyArray(Schema.Struct({ phase: Schema.String })),
-        )(saved.rows);
-        yield* Effect.scoped(
-          Effect.gen(function* drainingComposition() {
-            yield* Effect.acquireRelease(
-              test.query("UPDATE core.application_composition_authority SET phase='draining' WHERE revision=$1", [
-                test.compositionRevision,
-              ]),
-              // A draining revision returns to active only through a recorded drain abandonment.
-              () =>
-                (authority.phase === 'active'
-                  ? test.query(
-                      "INSERT INTO core.application_composition_drain_abandonments (revision,initiated_by,operator_name,reason,lease_valid_until) VALUES ($1,'operator','historical-tax-test','Restore the fixture authority after the draining case',clock_timestamp())",
-                      [test.compositionRevision],
-                    )
-                  : test.query('UPDATE core.application_composition_authority SET phase=$1 WHERE revision=$2', [
-                      authority.phase,
-                      test.compositionRevision,
-                    ])
-                ).pipe(Effect.orDie),
-            );
-            const failure = yield* test.readFinal().pipe(Effect.flip);
-            expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
-            expect(failure).toMatchObject({
-              reason: 'The approved Application Composition no longer admits this Read',
-            });
-          }),
-        );
-        expect(yield* test.readFinal()).toEqual(active);
-      }),
-    ),
-  );
-});
+    );
+  },
+);

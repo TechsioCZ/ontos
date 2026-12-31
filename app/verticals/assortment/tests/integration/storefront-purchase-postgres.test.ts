@@ -24,6 +24,7 @@ import { guestVisibilityFixture, identityConnectionString } from '../support/gue
 import type { GuestVisibilityDatabases, GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
 import { ownerWorld, purchaseContext } from '../support/storefront-visibility-owners.ts';
 import type { OwnerWorld, VisibilityContextOptions } from '../support/storefront-visibility-owners.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /** The administrative login and the Assortment request login, with the clients its gateway scope grants need. */
 const connections = Effect.gen(function* storefrontPurchaseDatabases() {
@@ -169,7 +170,7 @@ it.live('makes nothing purchasable until an owner publishes a PURCHASE rule, and
       expect(yield* askOne(fixture, current, question)).toEqual(UNDECIDED);
       expect((yield* evidenceRows(databases, fixture)).map(({ outcome }) => outcome)).toContain('INELIGIBLE');
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('decides only a plain Variant that Catalog states Current, over facts that stay Current', () =>
@@ -277,7 +278,7 @@ it.live('decides only a plain Variant that Catalog states Current, over facts th
       };
       expect(yield* askOne(fixture, late, question)).toMatchObject({ outcome: 'INELIGIBLE' });
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('decides each Selection of a set as it is decided alone, and records it once, whoever records it first', () =>
@@ -327,5 +328,5 @@ it.live('decides each Selection of a set as it is decided alone, and records it 
       );
       expect(yield* evidenceRows(databases, fixture)).toHaveLength(2);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

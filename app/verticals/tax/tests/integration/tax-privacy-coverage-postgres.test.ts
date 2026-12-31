@@ -1,6 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { Layer, DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -37,6 +37,7 @@ import { sellerVatRegimeDeclarationsForScope } from '../../src/services/seller-v
 import { purchaseBindingInput } from '../unit/tax-domain-fixtures.ts';
 import { evaluationRequestInput } from '../unit/tax-evaluation-fixtures.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -248,91 +249,94 @@ const finalizeOrderForSellerA = (runtime: CoreTestDatabase, { scopeA, sellerA, t
     );
   });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })('tax privacy coverage', (suite) => {
-  suite.effect('#956 F19 a seller with no TAX content is complete NO_DATA over every TAX responsibility', () =>
-    Effect.scoped(
-      Effect.gen(function* emptySellerCoverage() {
-        const { fixture, runtime } = yield* acquireSeededDatabase;
-        const { scopeB, sellerB } = fixture;
-        const result = Option.getOrThrow(yield* coverageOf(runtime, scopeB, [seller(sellerB)]));
-        expect(result.coverage.coverageStatus).toBe('COMPLETE');
-        expect(result.coverage.contentStatus).toBe('NO_DATA');
-        expect(result.coverage.coverageParts.map(({ scopeRef }) => scopeRef)).toEqual(taxPrivacyOwnerScopeRefs);
-        expect(result.ownerDeclaration.acceptedTaxTermsCopyHolders.length).toBeGreaterThan(0);
-      }),
-    ),
-  );
-
-  suite.effect(
-    '#956 F13-F16 a sole-trader seller finds exact TAX content per responsibility, not copied profiles',
-    () =>
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })(
+  'tax privacy coverage',
+  (suite) => {
+    suite.effect('#956 F19 a seller with no TAX content is complete NO_DATA over every TAX responsibility', () =>
       Effect.scoped(
-        Effect.gen(function* sellerCoverage() {
+        Effect.gen(function* emptySellerCoverage() {
           const { fixture, runtime } = yield* acquireSeededDatabase;
-          const { scopeA, sellerA } = fixture;
-          const result = yield* coverageOf(runtime, scopeA, [seller(sellerA)]);
-          expect(Option.getOrThrow(result).coverage.contentStatus).toBe('FOUND');
-          expect(foundIn(result, 'SELLER_VAT_REGIME_DECLARATION_HISTORY')).toEqual(['seller-vat-regime-declaration']);
-          expect(foundIn(result, 'ACCEPTED_TAX_TERMS_COPIES')).toEqual([]);
-          expect(foundIn(result, 'ACTOR_PRINCIPAL_ATTRIBUTION')).toEqual([]);
-          // Minimization (#907 D2 default, ADR-0027): no Launch Order Tax finalization was recorded for this seller.
-          expect(foundIn(result, 'ORDER_TAX_FINALIZATION_DECISION_EVIDENCE')).toEqual([]);
+          const { scopeB, sellerB } = fixture;
+          const result = Option.getOrThrow(yield* coverageOf(runtime, scopeB, [seller(sellerB)]));
+          expect(result.coverage.coverageStatus).toBe('COMPLETE');
+          expect(result.coverage.contentStatus).toBe('NO_DATA');
+          expect(result.coverage.coverageParts.map(({ scopeRef }) => scopeRef)).toEqual(taxPrivacyOwnerScopeRefs);
+          expect(result.ownerDeclaration.acceptedTaxTermsCopyHolders.length).toBeGreaterThan(0);
         }),
       ),
-  );
+    );
 
-  suite.effect('#956 F19-F25 a staff principal finds only attributing TAX rows and never seller-local NO_DATA', () =>
-    Effect.scoped(
-      Effect.gen(function* principalCoverage() {
-        const { fixture, runtime } = yield* acquireSeededDatabase;
-        const { otherPrincipalId, principalId, scopeA, scopeB, sellerA } = fixture;
-        const attributed = yield* coverageOf(runtime, scopeA, [principal(principalId)]);
-        const attribution = Option.getOrThrow(attributed).coverage.coverageParts.find(
-          ({ scopeRef }) => scopeRef === taxPrivacyOwnerScopeRef('ACTOR_PRINCIPAL_ATTRIBUTION'),
-        );
-        expect(attribution?.coverageStatus).toBe('PARTIAL');
-        expect(attribution?.evidenceRefs.every((ref) => ref.includes(`/${sellerA}/`))).toBe(true);
-        expect(foundIn(attributed, 'ACTOR_PRINCIPAL_ATTRIBUTION').toSorted(byText)).toEqual([
-          'seller-vat-regime-declaration',
-        ]);
-        expect(foundIn(attributed, 'SELLER_VAT_REGIME_DECLARATION_HISTORY')).toEqual([]);
-        // The same principal under seller B: rows under seller A are invisible, so coverage stays unresolved.
-        const otherSeller = Option.getOrThrow(yield* coverageOf(runtime, scopeB, [principal(principalId)]));
-        expect(otherSeller.coverage.coverageStatus).toBe('PARTIAL');
-        expect(otherSeller.coverage.contentStatus).toBe('UNKNOWN');
-        const other = Option.getOrThrow(yield* coverageOf(runtime, scopeA, [principal(otherPrincipalId)]));
-        expect(other.coverage.contentStatus).toBe('UNKNOWN');
-      }),
-    ),
-  );
+    suite.effect(
+      '#956 F13-F16 a sole-trader seller finds exact TAX content per responsibility, not copied profiles',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* sellerCoverage() {
+            const { fixture, runtime } = yield* acquireSeededDatabase;
+            const { scopeA, sellerA } = fixture;
+            const result = yield* coverageOf(runtime, scopeA, [seller(sellerA)]);
+            expect(Option.getOrThrow(result).coverage.contentStatus).toBe('FOUND');
+            expect(foundIn(result, 'SELLER_VAT_REGIME_DECLARATION_HISTORY')).toEqual(['seller-vat-regime-declaration']);
+            expect(foundIn(result, 'ACCEPTED_TAX_TERMS_COPIES')).toEqual([]);
+            expect(foundIn(result, 'ACTOR_PRINCIPAL_ATTRIBUTION')).toEqual([]);
+            // Minimization (#907 D2 default, ADR-0027): no Launch Order Tax finalization was recorded for this seller.
+            expect(foundIn(result, 'ORDER_TAX_FINALIZATION_DECISION_EVIDENCE')).toEqual([]);
+          }),
+        ),
+    );
 
-  suite.effect('#956 F27 #950 F24-F28 coverage never reaches another seller or Tenant', () =>
-    Effect.scoped(
-      Effect.gen(function* foreignCoverage() {
-        const { fixture, runtime } = yield* acquireSeededDatabase;
-        const { otherTenantId, principalId, scopeA, scopeB, sellerA } = fixture;
-        expect(Option.isNone(yield* coverageOf(runtime, scopeB, [seller(sellerA)]))).toBe(true);
-        expect(Option.isNone(yield* coverageOf(runtime, scopeA, [seller(sellerA)], otherTenantId))).toBe(true);
-        const otherTenant = yield* scopeFor(principalId, otherTenantId, sellerA);
-        const isolated = Option.getOrThrow(yield* coverageOf(runtime, otherTenant, [seller(sellerA)]));
-        expect(isolated.coverage.contentStatus).toBe('NO_DATA');
-      }),
-    ),
-  );
+    suite.effect('#956 F19-F25 a staff principal finds only attributing TAX rows and never seller-local NO_DATA', () =>
+      Effect.scoped(
+        Effect.gen(function* principalCoverage() {
+          const { fixture, runtime } = yield* acquireSeededDatabase;
+          const { otherPrincipalId, principalId, scopeA, scopeB, sellerA } = fixture;
+          const attributed = yield* coverageOf(runtime, scopeA, [principal(principalId)]);
+          const attribution = Option.getOrThrow(attributed).coverage.coverageParts.find(
+            ({ scopeRef }) => scopeRef === taxPrivacyOwnerScopeRef('ACTOR_PRINCIPAL_ATTRIBUTION'),
+          );
+          expect(attribution?.coverageStatus).toBe('PARTIAL');
+          expect(attribution?.evidenceRefs.every((ref) => ref.includes(`/${sellerA}/`))).toBe(true);
+          expect(foundIn(attributed, 'ACTOR_PRINCIPAL_ATTRIBUTION').toSorted(byText)).toEqual([
+            'seller-vat-regime-declaration',
+          ]);
+          expect(foundIn(attributed, 'SELLER_VAT_REGIME_DECLARATION_HISTORY')).toEqual([]);
+          // The same principal under seller B: rows under seller A are invisible, so coverage stays unresolved.
+          const otherSeller = Option.getOrThrow(yield* coverageOf(runtime, scopeB, [principal(principalId)]));
+          expect(otherSeller.coverage.coverageStatus).toBe('PARTIAL');
+          expect(otherSeller.coverage.contentStatus).toBe('UNKNOWN');
+          const other = Option.getOrThrow(yield* coverageOf(runtime, scopeA, [principal(otherPrincipalId)]));
+          expect(other.coverage.contentStatus).toBe('UNKNOWN');
+        }),
+      ),
+    );
 
-  suite.effect('#956 F13-F16 a seller with a finalized Order Tax finds its own finalization evidence', () =>
-    Effect.scoped(
-      Effect.gen(function* finalizedSellerCoverage() {
-        const { fixture, runtime } = yield* acquireSeededDatabase;
-        const { scopeA, sellerA } = fixture;
-        const outcome = yield* finalizeOrderForSellerA(runtime, fixture);
-        if ('kind' in outcome) {
-          throw new Error(`Expected a finalization result, got ${outcome.kind}`);
-        }
-        const result = yield* coverageOf(runtime, scopeA, [seller(sellerA)]);
-        expect(Option.getOrThrow(result).coverage.contentStatus).toBe('FOUND');
-        expect(foundIn(result, 'ORDER_TAX_FINALIZATION_DECISION_EVIDENCE')).toEqual(['order-tax-finalization']);
-      }),
-    ),
-  );
-});
+    suite.effect('#956 F27 #950 F24-F28 coverage never reaches another seller or Tenant', () =>
+      Effect.scoped(
+        Effect.gen(function* foreignCoverage() {
+          const { fixture, runtime } = yield* acquireSeededDatabase;
+          const { otherTenantId, principalId, scopeA, scopeB, sellerA } = fixture;
+          expect(Option.isNone(yield* coverageOf(runtime, scopeB, [seller(sellerA)]))).toBe(true);
+          expect(Option.isNone(yield* coverageOf(runtime, scopeA, [seller(sellerA)], otherTenantId))).toBe(true);
+          const otherTenant = yield* scopeFor(principalId, otherTenantId, sellerA);
+          const isolated = Option.getOrThrow(yield* coverageOf(runtime, otherTenant, [seller(sellerA)]));
+          expect(isolated.coverage.contentStatus).toBe('NO_DATA');
+        }),
+      ),
+    );
+
+    suite.effect('#956 F13-F16 a seller with a finalized Order Tax finds its own finalization evidence', () =>
+      Effect.scoped(
+        Effect.gen(function* finalizedSellerCoverage() {
+          const { fixture, runtime } = yield* acquireSeededDatabase;
+          const { scopeA, sellerA } = fixture;
+          const outcome = yield* finalizeOrderForSellerA(runtime, fixture);
+          if ('kind' in outcome) {
+            throw new Error(`Expected a finalization result, got ${outcome.kind}`);
+          }
+          const result = yield* coverageOf(runtime, scopeA, [seller(sellerA)]);
+          expect(Option.getOrThrow(result).coverage.contentStatus).toBe('FOUND');
+          expect(foundIn(result, 'ORDER_TAX_FINALIZATION_DECISION_EVIDENCE')).toEqual(['order-tax-finalization']);
+        }),
+      ),
+    );
+  },
+);

@@ -1,5 +1,6 @@
+import { trustedNow } from '@app/core-runtime';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
-import { Clock, Effect } from 'effect';
+import { DateTime, Effect } from 'effect';
 import type { DeliverySources, ServiceRequest, ServiceFacts } from '../domain/delivery-evidence.ts';
 import { DeliveryEvidenceUnavailable } from '../domain/delivery-evidence.ts';
 import { chargePurchase } from '../domain/offer.ts';
@@ -56,7 +57,10 @@ const fixedService = Effect.fn('Delivery.fixedService')(function* fixedService(
   if (decision === undefined) {
     return yield* missing();
   }
-  const now = yield* Clock.currentTimeMillis;
+  const now = yield* trustedNow.pipe(
+    Effect.mapError((cause) => new DeliveryEvidenceUnavailable({ cause, reason: 'UNAVAILABLE' })),
+    Effect.map(DateTime.toEpochMillis),
+  );
   if (decision.observedAt.getTime() > now || decision.validUntil.getTime() <= now) {
     return yield* new DeliveryEvidenceUnavailable({ reason: 'STALE' });
   }

@@ -28,6 +28,7 @@ import {
 } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
 import { getReadCalls, getReadRun } from '../../../../packages/core-runtime/src/reads/definition.ts';
 import { verifyGuestDiscoveryCoverageRead } from '../../src/api/verify-guest-discovery-coverage.read.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const storefrontApplicationId = '018f8b4e-35a2-7b51-8d56-91a4f37d6a15';
 const scope = {
@@ -325,7 +326,7 @@ it.effect.each([
       expect(answer.result.status).toBe(status);
       // E2 admission, then Catalog, then the Assortment snapshot: zero members is a legal question.
       expect(steps).toStrictEqual(['admission', 'classification', 'snapshot']);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 const restamped = (changes: Partial<typeof catalogBasis>) => catalogSearchBasisStamp({ ...catalogBasis, ...changes });
@@ -366,7 +367,7 @@ it.effect.each([
     );
     expect(answer.result.status).toBe('UNVERIFIABLE');
     expect(steps).toStrictEqual(['admission', 'classification', 'snapshot']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect.each([

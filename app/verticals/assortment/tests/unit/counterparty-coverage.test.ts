@@ -63,6 +63,7 @@ import type {
 import type { CounterpartyVerificationOwnerReads } from '../../src/services/counterparty-coverage-verification.ts';
 import { readCompanyVerificationSnapshot } from '../../src/services/guest-coverage-verification-snapshot.ts';
 import { assortmentMeaningFingerprint } from '../../src/services/policy-administration.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const id = (sequence: number) => `018f8b4e-35a2-7b51-8d56-${String(sequence).padStart(12, '0')}`;
 const tenantId = id(1);
@@ -546,7 +547,7 @@ it.effect("seals a company's own Product into that company's set only, and no Cu
     expect(store.builds.get(id(201))).toMatchObject({ channel: 'B2B', counterpartyId: companyA });
     expect(store.builds.get(id(202))).toMatchObject({ channel: 'B2B', counterpartyId: companyB });
     expect(a.seal.policyEpoch).toBe(policyEpoch);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect("drops a Product the company's own Closed Boundary does not admit", () =>
@@ -559,7 +560,7 @@ it.effect("drops a Product the company's own Closed Boundary does not admit", ()
     yield* sealCompany(id(202), companyB, [[p1, p2, p3]]);
     expect(sealedIds(store, id(201))).toEqual([p1]);
     expect(sealedIds(store, id(202))).toEqual([p1, p3]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('pages more than 30 Products and seals every one exactly once', () =>
@@ -599,7 +600,7 @@ it.effect('pages more than 30 Products and seals every one exactly once', () =>
       step: 'PAGE',
     };
     expect(Exit.isFailure(Schema.decodeUnknownExit(pageSchema)(oversized))).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('never lets the Guest entrypoint continue, read or reuse a company set', () =>
@@ -656,7 +657,7 @@ it.effect('never lets the Guest entrypoint continue, read or reuse a company set
       outcome: 'UNVERIFIABLE',
       step: 'STATUS',
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('reports STALE once any Assortment policy change follows the seal', () =>
@@ -673,7 +674,7 @@ it.effect('reports STALE once any Assortment policy change follows the seal', ()
         }),
       ),
     ).toEqual({ outcome: 'STALE', step: 'STATUS' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 // Verification for a buyer: the admission, Catalog and the owner snapshot routine are scripted, the decision is real.
@@ -896,7 +897,7 @@ it.effect('verifies a company set CURRENT for its own admitted buyer, and fails 
         verifier(store, { generation: '13' }),
       ),
     ).toEqual({ status: 'STALE' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('proves a whole company withdrawal even on an empty page, refusing additions and a racing epoch', () =>
@@ -931,7 +932,7 @@ it.effect('proves a whole company withdrawal even on an empty page, refusing add
     ]) {
       expect(yield* run({ ...live, bindings: [...live.bindings, extra] })).toEqual({ status: 'STALE' });
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('never verifies a company set for another company, a revoked buyer, another tenant or a Guest', () =>
@@ -1007,7 +1008,7 @@ it.effect('never verifies a company set for another company, a revoked buyer, an
     expect(
       yield* verifyCounterpartyCoverage(verifyRequest(a.seal, companyA, [p1]), actor, verifier(store, retail)),
     ).toEqual(unverifiable);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 // The policy window: a scheduled start or end, or a Rule retirement, changes the decision without moving the fence.
@@ -1049,7 +1050,7 @@ it.effect("ends a company set at the seller's first later Binding end, and fails
       yield* verifyCounterpartyCoverage(verifyRequest(seal, companyA, [p1, p2]), actor, verifier(store, admitted)),
     ).toEqual({ status: 'STALE' });
     expect(yield* run(status)).toEqual({ outcome: 'STALE', step: 'STATUS' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('ends a company set at the first later Rule retirement when it comes before any Binding end', () =>
@@ -1064,7 +1065,7 @@ it.effect('ends a company set at the first later Rule retirement when it comes b
     });
     const { seal } = yield* sealCompany(id(201), companyA, [[p1, p2]]);
     expect(DateTime.formatIso(seal.validUntil)).toBe(retired);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('refuses a company page when a Counterparty Binding or Boundary of the seller cannot be compared', () =>
@@ -1077,5 +1078,5 @@ it.effect('refuses a company page when a Counterparty Binding or Boundary of the
         { outcome: 'REJECTED', reason: 'POLICY_UNAVAILABLE', step: 'PAGE' },
       );
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

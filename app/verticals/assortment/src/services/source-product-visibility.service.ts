@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, asc, eq, inArray, isNull, like } from 'drizzle-orm';
 import { DateTime, Effect, Schema } from 'effect';
 
@@ -197,7 +198,7 @@ export const sourceProductVisibilityPersistenceForScope = (
         .orderBy(asc(applicabilityBindings.effectiveFrom), asc(applicabilityBindings.applicabilityBindingId)),
     );
 
-    const effectiveAt = yield* DateTime.now;
+    const effectiveAt = yield* trustedNow.pipe(Effect.mapError(unavailable));
     const createdRules: SourceVisibilityRuleCreation[] = [];
     const createdBindings: SourceVisibilityBindingCreation[] = [];
     const endedBindingIds: string[] = [];

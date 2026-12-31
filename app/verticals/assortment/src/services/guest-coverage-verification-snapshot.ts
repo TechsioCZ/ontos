@@ -1,8 +1,8 @@
 import type { GuestCoverageVerifyRequest } from '@app/assortment-contracts/guest-discovery-coverage';
-import { defineScopedRoutine } from '@app/core-runtime';
+import { defineScopedRoutine, trustedNow } from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 
 import { guestCoverageMembers, guestCoverageSeals } from '../database/schema.ts';
 
@@ -97,7 +97,7 @@ export const readGuestCoverageVerificationSnapshot = Effect.fn('GuestCoverageVer
   if (Option.isNone(payload.generation)) {
     return yield* new GuestCoverageSnapshotUnavailable({});
   }
-  const operationTime = yield* DateTime.now;
+  const operationTime = yield* trustedNow;
   return {
     joined: Option.getOrUndefined(payload.sealed),
     operationTime,

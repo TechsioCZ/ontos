@@ -40,6 +40,7 @@ import {
   assortmentPolicyPersistenceForScope,
   ruleRevisionRef,
 } from '../../src/services/policy-administration.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = randomUUID();
 const legalEntityId = randomUUID();
@@ -580,5 +581,5 @@ const flowThrough = () =>
   );
 
 it.live('issues a candidate-bound PURCHASE evidence and verifies it for another workload, over real PostgreSQL', () =>
-  flowThrough(),
+  flowThrough().pipe(withStandInDatabaseClock),
 );

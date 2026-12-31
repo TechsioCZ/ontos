@@ -26,6 +26,7 @@ import type {
   AssortmentCommitmentConfirmationEvaluationPort,
   AssortmentCommitmentConfirmationRepository,
 } from '../../src/services/assortment-commitment-confirmation.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '018f8b4e-35a2-7b51-8d56-91a4f37d6a11';
 const ref = (moduleId: string, resourceType: string, resourceId: string, nextTenantId = tenantId) =>
@@ -321,7 +322,7 @@ it.layer(NodeCrypto.layer)((suite) => {
       const renewedAtRenewal = yield* validateAssortmentCommitmentConfirmation(renewed, payload, renewed.issuedAt);
       expect(renewedAtFirst.confirmationRef.resourceId).toBe(first.confirmationRef.resourceId);
       expect(renewedAtRenewal.confirmationRef.resourceId).toBe(renewed.confirmationRef.resourceId);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('rejects a valid ALLOW candidate that is present but not maximal', () =>
@@ -415,6 +416,6 @@ it.layer(NodeCrypto.layer)((suite) => {
       );
       expect(Exit.isFailure(refused)).toBe(true);
       expect(persisted).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

@@ -4,13 +4,14 @@ import {
   ReadPermissionDenied,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import type { OperationalScope, ReadLoadContext, ReadServiceFactory } from '@app/core-runtime';
 import {
   readVerifiedGatewayActor,
   readVerifiedGatewayWorkload,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { DateTime, Effect } from 'effect';
+import { Effect } from 'effect';
 import { PublicGrossPriceRequestSchema, PublicGrossPriceResponseSchema } from '@app/tax-contracts/public-gross-price';
 import type { PublicGrossPriceRequest } from '@app/tax-contracts/public-gross-price';
 import { resolvePublicGrossPrice } from '../services/public-gross-price.service.ts';
@@ -71,7 +72,7 @@ export const readPublicGrossPrice = Effect.fn('PublicGrossPriceRead.handle')(fun
       reason: 'The public gross price admits no other caller',
     });
   }
-  const now = yield* DateTime.now;
+  const now = yield* trustedNow;
   const items = yield* Effect.forEach(
     input.items,
     (question) =>

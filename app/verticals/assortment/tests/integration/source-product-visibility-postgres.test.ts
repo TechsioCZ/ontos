@@ -34,6 +34,7 @@ import {
   stableRuleRef,
 } from '../../src/services/policy-administration.service.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const enrollment = defineDatabaseIdentityEnrollment([]);
 
@@ -162,7 +163,7 @@ it.live('writes the source rules of a Product once, changes only what differs an
       // Assortment reads of the current rules see the latest statement beside the manual rule.
       expect(yield* rulesOf(fixture, productId)).toEqual(['B2B:ALLOW', 'B2C:DENY', 'B2C:DENY']);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('gives each company its own bindings and continues on a new rule after the source rule was retired', () =>
@@ -195,7 +196,7 @@ it.live('gives each company its own bindings and continues on a new rule after t
       expect(shown.createdRules[0]?.stableCode).toMatch(/\.allow\.2$/u);
       return yield* Effect.void;
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('lets a company add only the first revision of a source rule, never meaning on another rule', () =>
@@ -245,7 +246,7 @@ it.live('lets a company add only the first revision of a source rule, never mean
       }
       return yield* Effect.void;
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('replaces a binding left on a retired rule when the source states the same again', () =>
@@ -271,5 +272,5 @@ it.live('replaces a binding left on a retired rule when the source states the sa
       expect([repeated.createdBindings, repeated.endedBindingIds]).toEqual([[], []]);
       return yield* Effect.void;
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

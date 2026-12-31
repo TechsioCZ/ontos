@@ -21,6 +21,7 @@ import {
 } from '../../shared/domain/decision-contracts.ts';
 import { runDecideGuestDiscoveryNow } from '../../src/api/decide-guest-discovery-now.read.ts';
 import { evaluateGuestBuildBatch } from '../../src/services/discovery-build-decisions.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * Search's lean live decision for a page of a resealing lane decides each Product exactly as Assortment's coverage
@@ -274,7 +275,7 @@ it.effect('decides the page exactly as the coverage evaluator would seal it unde
     // The Product whose Binding just ended is dropped; the one just published is admitted before any reseal.
     expect(eligibleNow).toStrictEqual([kept.resourceId, published.resourceId]);
     expect(sealedNow.policyEpoch).toBe(liveEpoch);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect.each([
@@ -286,5 +287,5 @@ it.effect.each([
     yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(at)));
     const { result } = yield* decide(storedBuild);
     expect(result).toStrictEqual({ status: 'UNVERIFIABLE' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

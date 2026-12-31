@@ -1,6 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
-import { Array as Arr, Data, DateTime, Deferred, Effect, Exit, Fiber, Match, Option, Schema } from 'effect';
+import { Layer, Array as Arr, Data, DateTime, Deferred, Effect, Exit, Fiber, Match, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -63,6 +63,7 @@ import {
   shippingCharge,
 } from '../unit/tax-evaluation-fixtures.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -1219,7 +1220,7 @@ const publicFinalizeScenario = Effect.scoped(
   }),
 );
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     '#944 F8-F13 #941 F2-F9 a final Order Tax is fixed at T, stored once and recovered unchanged',
     () => finalizationAcceptance,

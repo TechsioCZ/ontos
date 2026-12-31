@@ -7,7 +7,7 @@ import {
 import type { PublicationAvailabilityRequest } from '@app/availability-contracts/publication-availability';
 import { catalogPublicationSourceOperation } from '@app/catalog-selection-contracts/catalog-publication-source';
 import { resolveCommerceMarketOperation } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
-import { ReadPermissionDenied, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { ReadPermissionDenied, defineRead, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import {
   readVerifiedGatewayActor,
@@ -132,7 +132,7 @@ export const admitsStorefront = Effect.fnUntraced(function* admitsStorefront<Fai
     return false;
   }
   const request = yield* Schema.decodeUnknownEffect(currentStorefrontApplicationOperation.request)({
-    effectiveAt: DateTime.formatIso(yield* DateTime.now),
+    effectiveAt: DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
     requestedChannel: input.channel,
     storefrontAppId: input.storefrontAppId,
     tenantId: scope.tenantId,

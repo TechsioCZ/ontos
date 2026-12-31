@@ -33,6 +33,7 @@ import { taxEvaluationFromReads } from '../../src/services/tax-evaluation.servic
 import type { TaxEvaluationReads } from '../../src/services/tax-evaluation.service.ts';
 import { STANDARD_CODE } from './tax-evaluation-fixtures.ts';
 import { purchaseBindingInput } from './tax-domain-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const candidateDigest = 'a'.repeat(64);
 const termsRef = `pricing:terms:${'b'.repeat(64)}`;
@@ -444,7 +445,7 @@ describe('TAX states the GROSS basis before discount (PO decision H4, #1957, #89
       // 300 seconds from TAX's own clock, bound into the reference and recorded.
       expect(DateTime.toEpochMillis(basis.validUntil) - DateTime.toEpochMillis(basis.observedAt)).toBe(300_000);
       expect(rows.get(basis.evidenceRef)).toMatchObject({ candidateDigest });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('states a Retail customer GROSS for the verified holder, after the customer own admission', () =>
@@ -467,7 +468,7 @@ describe('TAX states the GROSS basis before discount (PO decision H4, #1957, #89
         verified: retailVerifiedSubject,
       });
       expect(refused).toMatchObject({ reason: 'ACTOR_MISMATCH', status: 'REJECTED' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('states a B2B buyer GROSS only when TAX holds a declared non-payer, and never relabels NET', () =>
@@ -497,7 +498,7 @@ describe('TAX states the GROSS basis before discount (PO decision H4, #1957, #89
       });
       // No declaration is a missing fact, never a guess either way.
       expect(yield* asBuyer({})).toMatchObject({ fact: 'BUYER_VAT_STATUS', status: 'MISSING_FACT' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('states the final prices of a seller who is no VAT payer as a basis TAX decided has no Tax', () =>
@@ -512,7 +513,7 @@ describe('TAX states the GROSS basis before discount (PO decision H4, #1957, #89
         fact: 'SELLER_VAT_REGIME',
         status: 'MISSING_FACT',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('states an outage of Pricing or of its own record as unavailable, never as a zero or a basis', () =>
@@ -558,7 +559,7 @@ describe('TAX states the GROSS basis before discount (PO decision H4, #1957, #89
         lines: [{ amount: '0.01', netAmount: '0.01', taxAmount: '0' }],
         status: 'GROSS_BASIS',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('names different lines by a different reference', () =>
@@ -571,7 +572,7 @@ describe('TAX states the GROSS basis before discount (PO decision H4, #1957, #89
       expect(
         first.status === 'GROSS_BASIS' && second.status === 'GROSS_BASIS' && first.evidenceRef !== second.evidenceRef,
       ).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -614,7 +615,7 @@ describe('TAX verifies the GROSS basis it stated for the caller that holds only 
         status: 'CURRENT',
       });
       expect(yield* askWith(evidence, answer)).toStrictEqual(verified);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses another holder, another candidate, another validity and an unknown reference alike', () =>
@@ -630,7 +631,7 @@ describe('TAX verifies the GROSS basis it stated for the caller that holds only 
         yield* askWith(evidence, { evidenceRef: `tax:gross-basis:${'0'.repeat(64)}`, validUntil: answer.validUntil }),
       ).toStrictEqual(notIssued);
       expect(grossBasisHolderHash(guestSubject)).not.toBe(grossBasisHolderHash(retailVerifiedSubject));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses an expired statement and states an outage of its record as unavailable', () =>
@@ -640,6 +641,6 @@ describe('TAX verifies the GROSS basis it stated for the caller that holds only 
       expect(yield* askWith(evidence, answer)).toStrictEqual({ reason: 'EXPIRED', status: 'NOT_CURRENT' });
       const broken = memoryEvidence({ failFind: true });
       expect(yield* askWith(broken.evidence, answer)).toStrictEqual({ retryable: true, status: 'UNAVAILABLE' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

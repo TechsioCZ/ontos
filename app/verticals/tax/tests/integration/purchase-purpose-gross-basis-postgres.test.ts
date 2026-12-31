@@ -11,7 +11,7 @@ import type { PurchasePurposeGrossBasisResponse } from '@app/tax-contracts/domai
 import { TaxGrossBasisStatedSchema } from '@app/tax-contracts/domain/purchase-purpose-gross-basis-contracts';
 import { PurchasePurposeTaxInputSchema } from '@app/tax-contracts/domain/purchase-purpose-tax-contracts';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { Layer, DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -42,6 +42,7 @@ import {
   termsRef,
 } from '../support/purchase-purpose-binding.ts';
 import type { Kind } from '../support/purchase-purpose-binding.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * The prospective merchandise Tax of a purchase candidate (#1958, #892, E29) on real PostgreSQL: TAX's own evaluation
@@ -351,9 +352,12 @@ const grossOnPostgres = Effect.gen(function* gross() {
   expect(Option.isNone(gone)).toBe(true);
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })('Tax GROSS basis before discount on PostgreSQL', (suite) => {
-  suite.effect(
-    'states the GROSS basis from the persisted rule rows, records it under row level security and verifies only what it stated',
-    () => Effect.scoped(grossOnPostgres),
-  );
-});
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })(
+  'Tax GROSS basis before discount on PostgreSQL',
+  (suite) => {
+    suite.effect(
+      'states the GROSS basis from the persisted rule rows, records it under row level security and verifies only what it stated',
+      () => Effect.scoped(grossOnPostgres),
+    );
+  },
+);

@@ -31,6 +31,7 @@ import type {
   SellerVatRegimeDeclarations,
   SellerVatRegimeImportOutcome,
 } from '../../src/services/seller-vat-regime-declaration.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const principalId = '20000000-0000-4000-8000-000000000001';
@@ -146,7 +147,7 @@ it.effect(
           resultingRevisionId: 'correcting-revision',
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 const evidence = (prepared: { readonly audit: readonly unknown[] }) =>
@@ -217,7 +218,7 @@ it.effect(
         resultingRevisionId: 'next-revision',
       });
       expect(yield* evidence(ended)).toEqual({ expectedBasisFingerprint, reason, resultingEndFactId: 'end-fact-1' });
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 const declarePayload = Schema.decodeEffect(DeclareSellerVatRegimePayloadSchema)({
@@ -282,7 +283,7 @@ it.effect(
           resourceType: 'commerce.tax.seller-vat-regime-declaration',
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('#907 Unit 10 a stale CAS basis fails the Action as a typed governance error', () =>
@@ -295,7 +296,7 @@ it.effect('#907 Unit 10 a stale CAS basis fails the Action as a typed governance
       ),
     ).toBe(true);
     expect(prepared.audit).toEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('#955 G Core idempotency reuse of a declaration is the only conflict audited as nothing', () =>
@@ -307,7 +308,7 @@ it.effect('#955 G Core idempotency reuse of a declaration is the only conflict a
     expect(Schema.is(TaxGovernanceConflict)(failure)).toBe(true);
     expect(Schema.is(TaxGovernanceConflict)(failure) ? failure.conflict : undefined).toBe('IDEMPOTENCY_REUSED');
     expect(prepared.audit).toEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const importPayload = Schema.decodeEffect(ImportSellerVatRegimeDeclarationsPayloadSchema)({
@@ -391,7 +392,7 @@ it.effect(
           resourceType: 'commerce.tax.seller-vat-regime-declaration',
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('907-Q08 #960 a rejected import is a typed result audited as unchanged, never a thrown error', () =>
@@ -412,7 +413,7 @@ it.effect('907-Q08 #960 a rejected import is a typed result audited as unchanged
     expect(yield* decodeAudit(prepared.audit)).toEqual([
       expect.objectContaining({ action: 'IMPORT_SELLER_VAT_REGIME_DECLARATIONS', changed: false }),
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('a selected machine workload needs verified worker provenance before Tax persistence', () =>

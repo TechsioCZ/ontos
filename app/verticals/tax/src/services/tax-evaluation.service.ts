@@ -1,4 +1,5 @@
 import type { OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Match, Option } from 'effect';
 
 import type { ApplicableTaxRuleSetResponse } from '../../shared/apis/applicable-tax-rule-set.ts';
@@ -166,7 +167,7 @@ export const taxEvaluationFromReads = (
       return Option.none();
     }
     // Trusted server operation time; the caller never supplies Tax Evaluation Time (#941 F1, F3).
-    const taxEvaluationTime = TaxEvaluationTimeSchema.make(yield* DateTime.now);
+    const taxEvaluationTime = TaxEvaluationTimeSchema.make(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     // A future Tax-Relevant Time has no complete authoritative rule state yet (#942 F22).
     const rejections: readonly TaxEvaluationRequestRejectionReason[] = [
       ...taxEvaluationRequestRejections(request),

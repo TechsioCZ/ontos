@@ -1,7 +1,7 @@
 import type { TransactionAborted } from '@app/core-runtime/sdk';
-import { ReadHandlerUnavailable } from '@app/core-runtime';
+import { ReadHandlerUnavailable, trustedNow } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor, ReadHandlerContext } from '@app/core-runtime';
-import { Clock, Effect, Predicate, Schema } from 'effect';
+import { DateTime, Clock, Effect, Predicate, Schema } from 'effect';
 import type { CollectionCapabilityRequest } from '../../shared/apis/collection-capability.ts';
 import type { PickupDirectoryRequest } from '../../shared/apis/pickup-directory.ts';
 import type { CheckoutRequest, CheckoutResponse } from '../../shared/domain/checkout.ts';
@@ -57,7 +57,7 @@ const recheck = Effect.fn('Delivery.recheck')(function* recheck(context: Deliver
   if (!sameConfiguration(before, configuration)) {
     return yield* unavailable();
   }
-  return yield* Clock.currentTimeMillis;
+  return yield* trustedNow.pipe(Effect.map(DateTime.toEpochMillis));
 });
 const currentResult = (result: CheckoutResponse, now: number): CheckoutResponse => {
   const expired = { _tag: 'BLOCKED', reason: 'EXPIRED' } as const;
@@ -119,7 +119,13 @@ export const assessDeliveryCheckout = Effect.fn('Delivery.checkout')(function* a
   context: DeliveryContext,
 ) {
   const { configuration, sources } = yield* load(context);
-  const result = yield* checkoutDelivery(context.scope, input, configuration, sources, yield* Clock.currentTimeMillis);
+  const result = yield* checkoutDelivery(
+    context.scope,
+    input,
+    configuration,
+    sources,
+    yield* trustedNow.pipe(Effect.map(DateTime.toEpochMillis)),
+  );
   const now = yield* recheck(context, configuration);
   return { evidence: { resultCount: 1 }, result: currentResult(result, now) };
 });

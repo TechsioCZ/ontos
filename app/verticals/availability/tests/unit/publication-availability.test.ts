@@ -26,6 +26,7 @@ import type { PublicationAvailabilityExecution } from '../../src/services/public
 import { inventoryReadsOf } from '../support/availability-inventory-reads.ts';
 import type { InventoryItemReads } from '../support/availability-inventory-reads.ts';
 import { configuration, position, subject, tenantId, unitRef } from '../support/availability-decision.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * Whether anyone may get one public offer now (#1722, #1731, #1745): the Market, Catalog, Assortment and Inventory
@@ -306,7 +307,7 @@ describe('Publication availability', () => {
       const refused = yield* answerOf(execution({ purchase: purchase('NOT_ELIGIBLE') }));
       expect(refused).toMatchObject({ outcome: 'NOT_OFFERED', reason: 'NOT_ELIGIBLE' });
       expect(refused.validUntil).toEqual(DateTime.makeUnsafe(boundary));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('states nothing about stock when an owner states nothing', () =>
@@ -330,7 +331,7 @@ describe('Publication availability', () => {
         expect(answer).toMatchObject({ outcome: 'INDETERMINATE', reason });
         expect(answer.validUntil).toBeUndefined();
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('answers from the stock Inventory shares into the publication context, and no longer than owners say', () =>
@@ -361,7 +362,7 @@ describe('Publication availability', () => {
       expect(contexts).toEqual([
         expect.objectContaining({ channel: 'B2C', status: 'CURRENT_OWNER_VERIFIED', tenantId }),
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('asks no owner for a person or a key: only the builder names a Storefront Application', () =>
@@ -411,7 +412,7 @@ describe('Publication availability', () => {
         registryAsked: 0,
       });
       expect(yield* admission(edge)).toEqual({ admitted: true, registryAsked: 1 });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('asks every owner about a pack as that exact pack and content, never as its pieces', () =>
@@ -462,7 +463,7 @@ describe('Publication availability', () => {
         outcome: 'INDETERMINATE',
         reason: 'SELECTION_MEANING_NOT_STATED',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('asks about a quantity above zero only', () => {

@@ -5,6 +5,7 @@ import { CatalogRevisionNumberSchema } from '@app/catalog-selection-contracts/ca
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
 import type { OntosOperationRequirementSchema } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { callAnswer } from '@app/core-runtime/sdk';
 import type { DeclaredCall } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
@@ -275,7 +276,7 @@ export const catalogForeignOwnerReaders = (context: CatalogPurchaseContext): For
           return yield* Effect.fail(cannotVerify());
         }
         const pinned = yield* none(catalogRevision(selection.setCompositionRevision));
-        const effectiveAt = yield* DateTime.now;
+        const effectiveAt = yield* trustedNow;
         const request = yield* Schema.decodeUnknownEffect(Schema.toType(assortmentSetCompositionV1Operation.request))({
           request: {
             compositionRef: pinned.resourceRef,

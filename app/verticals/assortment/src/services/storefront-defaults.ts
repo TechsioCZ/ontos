@@ -1,4 +1,4 @@
-import { ReadHandlerUnavailable } from '@app/core-runtime';
+import { ReadHandlerUnavailable, trustedNow } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, eq, isNotNull, isNull, or } from 'drizzle-orm';
 import { DateTime, Effect } from 'effect';
@@ -117,6 +117,6 @@ export const storefrontDefaultsForScope = (transaction: ScopedTransactionExecuto
             { value: cause },
           ),
         ),
-        Effect.flatMap((rows) => DateTime.now.pipe(Effect.map((at) => storefrontDefaultPolicy(input, rows, at)))),
+        Effect.flatMap((rows) => trustedNow.pipe(Effect.map((at) => storefrontDefaultPolicy(input, rows, at)))),
       ),
   });

@@ -14,6 +14,7 @@ import type {
   PurchasePurposePricingVerifiedSubject,
 } from '@app/pricing-contracts/domain/purchase-purpose-pricing';
 import type { ReadHandlerUnavailable } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import {
   TaxGrossBasisStatedSchema,
   TAX_GROSS_BASIS_VALIDITY_SECONDS,
@@ -208,7 +209,11 @@ export const grossPurchasePurposeBasis = Effect.fn('PurchasePurposeGrossBasis.is
   if (Option.isNone(lines)) {
     return { ...digested, fact: 'REQUIRED_INPUT', status: 'MISSING_FACT' };
   }
-  const issuedAt = yield* DateTime.now;
+  const clock = yield* trustedNow.pipe(Effect.option);
+  if (Option.isNone(clock)) {
+    return { ...digested, retryable: true, source: 'TAX_STATE', status: 'UNAVAILABLE' };
+  }
+  const issuedAt = clock.value;
   const validUntil = DateTime.add(issuedAt, { seconds: TAX_GROSS_BASIS_VALIDITY_SECONDS });
   const evidenceRef = evidenceRefOf({
     candidateDigest: answer.candidateDigest,
@@ -273,8 +278,11 @@ export const verifyGrossPurchasePurposeBasis = Effect.fn('PurchasePurposeGrossBa
   ) {
     return { reason: 'NOT_ISSUED_FOR_THIS', status: 'NOT_CURRENT' };
   }
-  const now = yield* DateTime.now;
-  return DateTime.isLessThan(now, found.value.validUntil)
+  const clock = yield* trustedNow.pipe(Effect.option);
+  if (Option.isNone(clock)) {
+    return { retryable: true, status: 'UNAVAILABLE' };
+  }
+  return DateTime.isLessThan(clock.value, found.value.validUntil)
     ? { ...stated.value, status: 'CURRENT' }
     : { reason: 'EXPIRED', status: 'NOT_CURRENT' };
 });

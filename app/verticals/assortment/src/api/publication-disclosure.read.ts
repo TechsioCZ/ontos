@@ -8,7 +8,7 @@ import type {
   PublicationDisclosureResponse,
 } from '@app/assortment-contracts/publication-disclosure';
 import { assortmentProductClassificationBatchV1Operation } from '@app/catalog/api/assortment-product-classification-batch-v1';
-import { ReadPermissionDenied, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { ReadPermissionDenied, defineRead, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import {
   readVerifiedGatewayActor,
@@ -94,7 +94,7 @@ export const runPublicationDisclosure = Effect.fn('PublicationDisclosureRead.run
       reason: 'Assortment publication disclosure admits no other workload',
     });
   }
-  const observedAt = yield* DateTime.now;
+  const observedAt = yield* trustedNow;
   const sellers = input.kind === 'changes' ? [] : [...new Set(input.scopes.map((scope) => scope.sellingLegalEntityId))];
   const state = yield* context.transaction((services) =>
     services.readRules(sellers, observedAt, publicationRulePurpose(input)),

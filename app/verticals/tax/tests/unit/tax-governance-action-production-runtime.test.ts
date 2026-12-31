@@ -37,6 +37,7 @@ import { publishedTaxComposition } from '../support/published-tax-composition.ts
 
 import { makeDatabaseIdentityEnrollmentLive } from '../../../../packages/core-runtime/src/db/database-identities.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -164,7 +165,7 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
       // The governed opener's fence statement also reports the connected role.
       return [{ isolation, role: 'ontos_runtime' }];
     }
-    if (text.includes('transaction_timestamp')) {
+    if (/(?:transaction|clock)_timestamp\(\) as operation_at/u.test(text)) {
       return [{ operation_at: DateTime.toDateUtc(DateTime.makeUnsafe(Date.parse('2027-01-02T00:00:00.000Z'))) }];
     }
     const accessRows = access.readFence({ params: values, scope: installed, sql: statement });
@@ -315,7 +316,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('TAX production r
       expect(otherSeller.askedLegalEntities()).toEqual([sellerB]);
       expect(otherSeller.accessDecisions.map(({ outcome }) => outcome)).toEqual(['DENIED']);
       expect(otherSeller.remoteChecks()).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   suite.effect('projects the original Tax operation contracts and receiving deployment without build output', () =>
     Effect.gen(function* originalPublishedContracts() {
@@ -356,7 +357,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('TAX production r
         expect(fixture.permissionDenials).toEqual([]);
         expect(fixture.transactionDepth()).toBe(0);
         expect(fixture.remoteChecks()).toBe(fault === 'engine-unavailable' ? 1 : 0);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 });

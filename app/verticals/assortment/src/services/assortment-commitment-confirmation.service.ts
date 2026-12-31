@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { DateTime, Duration, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
@@ -353,7 +354,18 @@ export const makeAssortmentCommitmentConfirmationService = (
 ): AssortmentCommitmentConfirmationIssuer => ({
   issue: Effect.fn('AssortmentCommitmentConfirmationService.issueWithClock')(
     function* issueWithClock(payload, metadata) {
-      const now = yield* DateTime.now;
+      const now = yield* trustedNow.pipe(
+        Effect.mapError((cause) =>
+          Object.defineProperty(
+            new AssortmentCommitmentConfirmationUnavailable({
+              code: 'assortment_confirmation_unavailable',
+              reason: 'The confirmation time could not be established',
+            }),
+            'cause',
+            { configurable: true, value: cause },
+          ),
+        ),
+      );
       return yield* issue(payload, scope, now, evaluation, repository, metadata);
     },
   ),

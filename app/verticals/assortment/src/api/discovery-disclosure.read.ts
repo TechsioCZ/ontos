@@ -23,6 +23,7 @@ import {
   isVerifiedGatewayPrincipalContext,
   readVerifiedGatewayActor,
   readVerifiedGatewayCompositionRevision,
+  trustedNow,
 } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor, ReadHandlerUnavailable } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
@@ -217,7 +218,7 @@ const admitDiscovery = Effect.fn('AssortmentDiscoveryDisclosureRead.admit')(func
   if (admitted.channel === 'B2B') {
     return yield* discoveryDisclosureUnavailable();
   }
-  const now = yield* DateTime.now;
+  const now = yield* trustedNow;
   if (
     DateTime.Order(now, admitted.evaluatedAt) < 0 ||
     (admitted.nextApplicabilityBoundary !== undefined &&
@@ -445,7 +446,7 @@ const runDiscoveryDisclosure = Effect.fn('AssortmentDiscoveryDisclosureRead.run'
   if (currentGeneration !== policyGeneration || !sameAdmission(admitted, current)) {
     return yield* discoveryDisclosureUnavailable();
   }
-  const now = yield* DateTime.now;
+  const now = yield* trustedNow;
   if (
     DateTime.Order(now, current.evaluatedAt) < 0 ||
     [admitted.nextApplicabilityBoundary, current.nextApplicabilityBoundary, policyBoundary].some(

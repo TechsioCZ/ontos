@@ -13,6 +13,7 @@
  * purchase is bound to a Retail customer, a Counterparty or a Guest, each checked against the subject Pricing verified
  * (#2392); every input TAX used is stated with its origin (#2393).
  */
+import { trustedNow } from '@app/core-runtime';
 import type { IsPurchaseCandidateAdmitted } from '../persistence/purchase-candidate-admission-persistence.ts';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import type {
@@ -21,7 +22,8 @@ import type {
   PurchasePurposePricingVerifiedSubject,
 } from '@app/pricing-contracts/domain/purchase-purpose-pricing';
 import type { PricingDecisionSubject } from '@app/pricing-contracts/current-pricing-decision';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import type { DateTime } from 'effect';
+import { Effect, Match, Option, Schema } from 'effect';
 
 import { catalogTaxCategoryKeyOf } from '../integrations/catalog-tax-category-owner.ts';
 import type { PricingTermsVerifierUnavailable } from '../integrations/pricing-terms-verifier.ts';
@@ -938,7 +940,14 @@ export const evaluateVerified = Effect.fn('PurchasePurposeTax.evaluateVerified')
     return { answer: placeRefusal.value, kind: 'ANSWER' };
   }
   // TAX's own clock is the Tax-Relevant Time of the preview: a caller cannot pick a past rate.
-  const now = yield* DateTime.now;
+  const clock = yield* trustedNow.pipe(Effect.option);
+  if (Option.isNone(clock)) {
+    return {
+      answer: { ...digested, retryable: true, source: 'TAX_STATE', status: 'UNAVAILABLE' },
+      kind: 'ANSWER',
+    };
+  }
+  const now = clock.value;
   const evaluationRequest = evaluationRequestOf(request, pricing.current, ports.owners, now);
   if (Option.isNone(evaluationRequest)) {
     return { answer: { ...digested, fact: 'REQUIRED_INPUT', status: 'MISSING_FACT' }, kind: 'ANSWER' };

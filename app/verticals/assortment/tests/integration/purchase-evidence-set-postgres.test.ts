@@ -44,6 +44,7 @@ import {
   assortmentPolicyPersistenceForScope,
   ruleRevisionRef,
 } from '../../src/services/policy-administration.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = randomUUID();
 const legalEntityId = randomUUID();
@@ -354,7 +355,7 @@ it.live('issues and verifies a Set only from every required component, over real
         ),
       ).toEqual({ status: 'STALE' });
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 const refusedSetVariant = ref('commerce.catalog', 'commerce.catalog.variant', randomUUID());
@@ -425,5 +426,5 @@ it.live('decides a Set INELIGIBLE from one refused component whatever the undeci
       );
       expect(verified).toMatchObject({ outcome: 'INELIGIBLE', selection: refusedSet, status: 'CURRENT' });
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

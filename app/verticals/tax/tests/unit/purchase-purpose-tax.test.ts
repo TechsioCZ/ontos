@@ -31,6 +31,7 @@ import { taxEvaluationFromReads } from '../../src/services/tax-evaluation.servic
 import type { TaxEvaluationReads } from '../../src/services/tax-evaluation.service.ts';
 import { REDUCED_CODE, STANDARD_CODE } from './tax-evaluation-fixtures.ts';
 import { purchaseBindingInput } from './tax-domain-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const candidateDigest = 'a'.repeat(64);
 const termsRef = `pricing:terms:${'b'.repeat(64)}`;
@@ -442,7 +443,7 @@ describe('TAX decides for a signed-in customer only for the customer own admissi
       expect(asked).toStrictEqual([
         { candidateDigest, contextRef: pricingView().contextRef, principalId: principalOfProfile },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses a customer without an admission, and one admitted for another customer, before any Tax', () =>
@@ -478,7 +479,7 @@ describe('TAX decides for a signed-in customer only for the customer own admissi
         yield* decideAs(guestViewSubject, currentPricing('1000'), { admissionAsked: asked, admitted: () => false }),
       ).toMatchObject({ status: 'TAXED' });
       expect(asked).toStrictEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -511,7 +512,7 @@ describe('TAX purchase-purpose merchandise Tax (#1958, #892)', () => {
           verifiedZero: false,
         });
         expect(answer.status === 'TAXED' ? answer.evidenceRef : '').toMatch(/^tax:merchandise:[0-9a-f]{64}$/u);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('takes no amount from the caller: another published line means another Tax', () =>
@@ -534,7 +535,7 @@ describe('TAX purchase-purpose merchandise Tax (#1958, #892)', () => {
       expect(first.status === 'TAXED' && second.status === 'TAXED' && first.evidenceRef !== second.evidenceRef).toBe(
         true,
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('never decides without Pricing: stale, not priced, refused and unreachable are four non-Tax answers', () =>
@@ -632,7 +633,7 @@ describe('TAX purchase-purpose merchandise Tax (#1958, #892)', () => {
         fact: 'SELLER_VAT_REGIME',
         status: 'MISSING_FACT',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -677,7 +678,7 @@ describe('TAX purchase-purpose merchandise Tax (#1958, #892)', () => {
         const net = yield* ask({ [counterpartyResourceId]: { revision: 1, state: 'DECLARED', status: 'VAT_PAYER' } });
         const gross = yield* ask({ [counterpartyResourceId]: { revision: 2, state: 'DECLARED', status: 'NON_PAYER' } });
         expect(net.status === 'TAXED' && gross.status === 'TAXED' && net.evidenceRef !== gross.evidenceRef).toBe(true);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('stops issuing and verifying B2B terms at handover until the buyer has an effective ERP status', () =>
@@ -748,7 +749,7 @@ describe('TAX purchase-purpose merchandise Tax (#1958, #892)', () => {
         reason: 'NOT_DELIVERED_BY_SOURCE',
         state: 'MISSING',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -774,7 +775,7 @@ describe('TAX purchase-purpose merchandise Tax (#1958, #892)', () => {
             buyers: declared,
           }),
         ).toMatchObject({ displayMode: 'NO_TAX_ADDED', status: 'TAXED' });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses a buyer kind the caller claims and the verified subject is not', () =>
@@ -851,7 +852,7 @@ describe('TAX purchase-purpose merchandise Tax (#1958, #892)', () => {
             portsFor('VAT_PAYER', Effect.succeed(retail), { trusted: guestWorkload }),
           ),
         ).toMatchObject({ status: 'CURRENT', subject: retailVerifiedSubject });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses a request outside the trusted Tenant, company or Storefront before asking Pricing', () =>
@@ -932,7 +933,7 @@ describe('TAX purchase-purpose merchandise Tax (#1958, #892)', () => {
             },
           ],
         ]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('states no Tax for terms in a currency TAX does not decide', () =>
@@ -978,7 +979,7 @@ describe('TAX purchase-purpose merchandise Tax (#1958, #892)', () => {
       expect(isVerifiedZero(true, yield* taxOf(yield* decide('0', '21', 'NON_PAYER')))).toBe(false);
       // A 0 % rate is no zero-rate treatment at launch: it is never decided as a Tax amount of zero.
       expect(yield* decide('1000', '0')).toMatchObject({ fact: 'REQUIRED_INPUT', status: 'MISSING_FACT' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('verifies its own earlier answer: CURRENT for the same Tax, STALE with the reference now decided', () =>
@@ -1005,7 +1006,7 @@ describe('TAX purchase-purpose merchandise Tax (#1958, #892)', () => {
         currentEvidenceRef: expect.stringMatching(/^tax:merchandise:/u),
         status: 'STALE',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   describe('the facts TAX takes from its owners and decides itself (E29, #892)', () => {
@@ -1056,7 +1057,7 @@ describe('TAX purchase-purpose merchandise Tax (#1958, #892)', () => {
         );
         expect(answer.status).toBe('TAXED');
         expect([...new Set(seenCodes)]).toStrictEqual([REDUCED_CODE]);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     it.effect(
@@ -1087,7 +1088,7 @@ describe('TAX purchase-purpose merchandise Tax (#1958, #892)', () => {
               verifiedForReadiness: true,
             });
           }
-        }),
+        }).pipe(withStandInDatabaseClock),
     );
 
     it.effect(
@@ -1110,7 +1111,7 @@ describe('TAX purchase-purpose merchandise Tax (#1958, #892)', () => {
             status: 'UNSUPPORTED',
           });
           expect(yield* decideFor('VAT_PAYER')).toMatchObject({ status: 'TAXED' });
-        }),
+        }).pipe(withStandInDatabaseClock),
     );
 
     it.effect('uses its own clock as the Tax-Relevant Time and stamps OWNER_VERIFIED only on its own evaluation', () =>
@@ -1129,7 +1130,7 @@ describe('TAX purchase-purpose merchandise Tax (#1958, #892)', () => {
           },
         );
         expect(seen).toStrictEqual([{ origin: 'OWNER_VERIFIED', time: '2026-10-13T12:00:00.000Z' }]);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     it.effect('binds the Package Option to the priced line, asks Catalog for the pack, and refuses a mismatch', () =>
@@ -1167,7 +1168,7 @@ describe('TAX purchase-purpose merchandise Tax (#1958, #892)', () => {
             },
           }),
         ).toMatchObject(notBound);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     it.effect('fails a Set and a Configuration closed with the precise missing fact, never the Variant category', () =>
@@ -1188,7 +1189,7 @@ describe('TAX purchase-purpose merchandise Tax (#1958, #892)', () => {
             pricedSelection: { configuration: { definition: { revision: 1 } } },
           }),
         ).toMatchObject({ fact: 'CATALOG_TAX_CLASSIFICATION', status: 'MISSING_FACT' });
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   });
 });
@@ -1335,7 +1336,7 @@ describe('TAX takes every published line once and waits for nothing only Checkou
         portsFor('VAT_PAYER', Effect.succeed(yield* pricingOfLines([lineOf('o1', '1000'), lineOf('o2', '300')]))),
       );
       expect(stale).toMatchObject({ currentEvidenceRef: expect.stringMatching(/^tax:merchandise:/u), status: 'STALE' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('takes a discount, a fee and a rounding once, from the published line value and never from its parts', () =>
@@ -1386,7 +1387,7 @@ describe('TAX takes every published line once and waits for nothing only Checkou
           { purchaseDemandOccurrenceIds: ['o1'], taxAmount: { amount: '168.00' }, treatment: { ratePercent: '21' } },
         ],
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('never taxes or verifies as current a late answer for older Pricing terms', () =>
@@ -1404,7 +1405,7 @@ describe('TAX takes every published line once and waits for nothing only Checkou
       );
       expect(verified).toMatchObject({ reason: 'STALE', status: 'PRICING_NOT_CURRENT' });
       expect(verified).not.toHaveProperty('tax');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('decides merchandise Tax with no Shipping component and no Delivery Destination or Invoice Recipient', () =>
@@ -1427,7 +1428,7 @@ describe('TAX takes every published line once and waits for nothing only Checkou
           breakdown.map(({ contributionFamily }) => contributionFamily),
         ),
       ).toStrictEqual(['BASE_PRICE']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('names the blocking reason of an earlier source and never waits for a Checkout-only fact', () =>
@@ -1452,7 +1453,7 @@ describe('TAX takes every published line once and waits for nothing only Checkou
       }
       const decided = yield* decideLines([lineOf('o1', '1000')]);
       expect(decided.answer.status).toBe('TAXED');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -1490,7 +1491,7 @@ describe('TAX binds the Tax of a first Guest to that Guest purchase, with no pro
         tax: { purchaseTaxTotal: { amount: '210.00' } },
         verifiedForReadiness: true,
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses a session reference stated as a Retail customer, and any made-up or foreign Guest reference', () =>
@@ -1533,7 +1534,7 @@ describe('TAX binds the Tax of a first Guest to that Guest purchase, with no pro
         purchase: { ...own.purchase, purchasingSubject: { _tag: 'RETAIL_CUSTOMER', purchasingSubjectRef: 'retail-2' } },
       }).pipe(Effect.orDie);
       expect(yield* ask(other)).toStrictEqual(notBound);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('never lets two Guests with the same lines and price share or verify each other Tax', () =>
@@ -1562,7 +1563,7 @@ describe('TAX binds the Tax of a first Guest to that Guest purchase, with no pro
           portsFor('VAT_PAYER', Effect.succeed(otherVerified)),
         ),
       ).toMatchObject({ currentEvidenceRef: second.evidenceRef, status: 'STALE' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -1623,7 +1624,7 @@ describe('TAX states the origin of every input it used, and adds the selected sh
         taxRelevantTime: DateTime.makeUnsafe('2026-10-13T12:00:00.000Z'),
       });
       expect(taxed.verifiedForReadiness).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('adds the paid shipping of a first Guest and states it as not verified by its owner', () =>
@@ -1649,7 +1650,7 @@ describe('TAX states the origin of every input it used, and adds the selected sh
       // The merchandise alone and the merchandise with shipping are two different decisions.
       const goods = yield* taxedOrDie((yield* decideWith({})).answer);
       expect(goods.evidenceRef).not.toBe(taxed.evidenceRef);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps a free shipping as a stated zero with its source, never as missing shipping', () =>
@@ -1661,7 +1662,7 @@ describe('TAX states the origin of every input it used, and adds the selected sh
         zeroAmount: true,
       });
       expect(taxed.verifiedForReadiness).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps the whole charged shipping of a seller who is no VAT payer, with no Tax split out of it', () =>
@@ -1669,7 +1670,7 @@ describe('TAX states the origin of every input it used, and adds the selected sh
       const taxed = yield* taxedOrDie((yield* decideWith(shippingOf('99'), 'NON_PAYER')).answer);
       expect(taxed).toMatchObject({ displayMode: 'NO_TAX_ADDED', tax: { _tag: 'SELLER_NOT_VAT_PAYER' } });
       expect(taxed.provenance?.shipping).toMatchObject({ amountBasis: 'GROSS', zeroAmount: false });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses shipping that is not the source the purchase names, or that names an occurrence of no line', () =>
@@ -1683,6 +1684,6 @@ describe('TAX states the origin of every input it used, and adds the selected sh
       expect(
         (yield* decideWith({ shipping: { ...shipping, affectedOccurrenceIds: ['o9'] }, shippingSourceRef })).answer,
       ).toStrictEqual(notBound);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

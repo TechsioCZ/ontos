@@ -21,6 +21,7 @@ import type { TaxOutcome } from '../../src/domain/tax-outcome.ts';
 import { taxEvaluationFromReads } from '../../src/services/tax-evaluation.service.ts';
 import type { TaxEvaluationReads } from '../../src/services/tax-evaluation.service.ts';
 import { STANDARD_CODE, catalogEntry, evaluationRequestInput, pricingLine } from './tax-evaluation-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 type RequestInput = ReturnType<typeof evaluationRequestInput>;
 type PublicTaxEvaluationWireInput = Readonly<{
@@ -191,7 +192,7 @@ describe('TAX #907 public receiving-contract regressions', () => {
       Reflect.deleteProperty(wire, 'eligibility');
       const response = yield* readPublic(wire, observedReads().reads);
       expectNonSuccess(response, 'TAX_STATE_INDETERMINATE');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('the public and governed-read decoders accept a purchase without rate-classification entries', () => {
@@ -211,7 +212,7 @@ describe('TAX #907 public receiving-contract regressions', () => {
       expect(Schema.is(CustomerSafeTaxAmountSchema)(response.customerSafe)).toBe(true);
       expect(outcome.result.purchaseTaxTotal).toEqual({ amount: '210.00', currency: 'CZK' });
       expect(response.evidence.foreignEvidenceOrigin).toBe('CALLER_SUPPLIED_UNVERIFIED');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('does not present a determined Tax from caller-supplied facts as verified merchandise Tax (#1958)', () =>
@@ -239,7 +240,7 @@ describe('TAX #907 public receiving-contract regressions', () => {
           reasons: ['FUTURE_TAX_RELEVANT_TIME'],
         }),
       ).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   for (const regime of ['REVERSE_CHARGE', 'OSS', 'EXPORT', 'INTRA_EU_SPECIAL_REGIME', 'FOREIGN_VAT_REGIME'] as const) {
@@ -252,7 +253,7 @@ describe('TAX #907 public receiving-contract regressions', () => {
           expectNonSuccess(response, 'TAX_CASE_UNSUPPORTED');
           expect(response).toMatchObject({ outcome: { unsupportedRequirement: regime } });
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 
@@ -270,7 +271,7 @@ describe('TAX #907 public receiving-contract regressions', () => {
         );
         expectNonSuccess(response, 'TAX_CASE_UNSUPPORTED');
         expect(response).toMatchObject({ outcome: { unsupportedRequirement } });
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 
@@ -298,7 +299,7 @@ describe('TAX #907 public receiving-contract regressions', () => {
         for (const sellerRegime of ['VAT_PAYER', 'NON_PAYER'] as const) {
           expectNonSuccess(yield* readPublic({ ...wire, eligibility }, observedReads(sellerRegime).reads), outcome);
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 
@@ -310,7 +311,7 @@ describe('TAX #907 public receiving-contract regressions', () => {
         yield* readPublic({ ...wire, eligibility }, observedReads('NON_PAYER').reads),
         'TAX_STATE_INDETERMINATE',
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -329,7 +330,7 @@ describe('TAX #907 public receiving-contract regressions', () => {
             expect(response).toMatchObject({ outcome: { unsupportedRequirement: requirement } });
           }
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('a non-payer purchase needs no catalog key or fabricated classification and makes no Tax Rule reads', () =>
@@ -352,7 +353,7 @@ describe('TAX #907 public receiving-contract regressions', () => {
           expect(unit).not.toHaveProperty('governingTaxRuleRevisionRef');
         }
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('a missing TAX-owned seller declaration never produces zero', () =>
@@ -360,14 +361,14 @@ describe('TAX #907 public receiving-contract regressions', () => {
       const { reads, ruleCalls } = observedReads('NOT_DECLARED');
       expectNonSuccess(yield* readPublic(supportedWire({ catalog: [] }), reads), 'TAX_STATE_INDETERMINATE');
       expect(ruleCalls).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('a caller seller-regime flag cannot make a TAX-owned payer succeed without classification', () =>
     Effect.gen(function* untrustedSellerFlag() {
       const wire = { ...supportedWire({ catalog: [] }), isSupported: true, sellerVatRegime: 'NON_PAYER' };
       expectNonSuccess(yield* readPublic(wire, observedReads('VAT_PAYER').reads), 'TAX_STATE_INDETERMINATE');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -406,7 +407,7 @@ describe('TAX #907 public receiving-contract regressions', () => {
           const response = yield* readPublic({ ...wire, eligibility }, observedReads('NON_PAYER').reads);
           expect(rejectedResponse(response).reasons).toEqual(['STRUCTURAL_BINDING_INVALID']);
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it('eligibility purpose, declared source, authority contract and complete meaning remain structural requirements', () => {
@@ -460,7 +461,7 @@ describe('TAX #907 public receiving-contract regressions', () => {
             'STRUCTURAL_BINDING_INVALID',
           ]);
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('non-payer zero still requires unambiguous published commercial values in purchase currency', () =>
@@ -482,7 +483,7 @@ describe('TAX #907 public receiving-contract regressions', () => {
         });
         expectNonSuccess(yield* readPublic(wire, observedReads('NON_PAYER').reads), outcome);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('omitting classification preserves mandatory positive quantities, unit identity and exact selection', () => {
@@ -523,7 +524,7 @@ describe('TAX #907 public receiving-contract regressions', () => {
           'TAX_STATE_INDETERMINATE',
         );
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('a complete empty payer rule set remains TAX_RULE_MISSING without a zero fallback', () =>
@@ -544,7 +545,7 @@ describe('TAX #907 public receiving-contract regressions', () => {
         },
       };
       expectNonSuccess(yield* readPublic(supportedWire(), noRules), 'TAX_RULE_MISSING');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('eligibility and evaluation are deterministic under reordered purchase, Catalog and Pricing inputs', () =>
@@ -576,7 +577,7 @@ describe('TAX #907 public receiving-contract regressions', () => {
         expect(afterOutcome.decision.decisionId).toEqual(beforeOutcome.decision.decisionId);
         expect(after.customerSafe).toEqual(before.customerSafe);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('missing eligibility never masks independently established unsupported currency, place or Set scope', () =>
@@ -629,7 +630,7 @@ describe('TAX #907 public receiving-contract regressions', () => {
           expect(response).toMatchObject({ outcome: { unsupportedRequirement: requirement } });
         }
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('trusted tenant and seller visibility rejects foreign purchases before TAX state reads', () =>

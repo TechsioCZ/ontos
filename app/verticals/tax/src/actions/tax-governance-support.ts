@@ -1,4 +1,5 @@
 import type { OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { DateTime, Effect } from 'effect';
 
 import {
@@ -6,6 +7,7 @@ import {
   TaxGovernanceNotFound,
   TaxGovernanceStaleBasis,
 } from '../../shared/domain/tax-governance-errors.ts';
+import { unavailable } from '../services/tax-governance-persistence.ts';
 import type {
   GovernanceConflict,
   GovernanceNotFound,
@@ -15,14 +17,14 @@ import type {
 
 /**
  * Trusted Core attribution; the Selling Legal Entity comes only from the Operational Scope (#950 F24-F28) and the
- * operation time only from the server clock, never from the client.
+ * operation time only from Core's trusted clock, never from the client.
  */
 export const governedInvocation = Effect.fn('TaxGovernance.governedInvocation')(
   function* governedInvocationEffect(context: {
     readonly actionInvocationId: string;
     readonly scope: OperationalScope;
   }) {
-    const operationTime = yield* DateTime.nowAsDate;
+    const operationTime = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     return {
       actionInvocationId: context.actionInvocationId,
       actorPrincipalId: context.scope.principalId,

@@ -71,6 +71,7 @@ import {
   AssortmentPurchaseDecisionSets,
   makeAssortmentPurchaseDecisionSource,
 } from '../../src/services/purchase-decision-source.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '018f8b4e-35a2-7b51-8d56-91a4f37d6a11';
 const sellerId = '10000000-0000-4000-8000-000000000001';
@@ -418,7 +419,7 @@ it.effect('confirms a recorded single-product decision from a new Current owner 
     expect(confirmation.candidate).toEqual(exact);
     expect(confirmation.attemptRef).toEqual(attemptRef);
     expect(owners.issued).toHaveLength(1);
-  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes))),
+  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes)), withStandInDatabaseClock),
 );
 
 it.effect('the registered Action refuses a stored ELIGIBLE decision without current owner authority', () =>
@@ -476,7 +477,7 @@ it.effect('the registered Action refuses a stored ELIGIBLE decision without curr
       cause: { code: 'DEPENDENCY_FAILURE', safeReasonCode: 'DEPENDENCY_UNAVAILABLE' },
       reason: 'A Current Assortment PURCHASE proof cannot be established',
     });
-  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes))),
+  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes)), withStandInDatabaseClock),
 );
 
 it.effect('refuses a known denial apart from an owner that cannot answer, and records nothing', () =>
@@ -520,7 +521,7 @@ it.effect('refuses a known denial apart from an owner that cannot answer, and re
     const denied = yield* Effect.exit(owners.issuer().issue(payload, metadata('invocation-denied')));
     expect(failureTag(denied)).toBe('AssortmentCommitmentConfirmationInvalid');
     expect(owners.issued).toHaveLength(0);
-  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes))),
+  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes)), withStandInDatabaseClock),
 );
 
 it.effect('confirms only a Candidate of the recorded decision that is still maximal ALLOW now', () =>
@@ -549,7 +550,7 @@ it.effect('confirms only a Candidate of the recorded decision that is still maxi
     );
     expect(failureTag(substituted)).toBe('AssortmentCommitmentConfirmationInvalid');
     expect(owners.issued).toHaveLength(0);
-  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes))),
+  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes)), withStandInDatabaseClock),
 );
 
 it.effect('refuses foreign, unknown or mismatched Decision Evidence before deciding anything', () =>
@@ -615,7 +616,7 @@ it.effect('refuses foreign, unknown or mismatched Decision Evidence before decid
     );
     expect(failureTag(foreignScope)).toBe('AssortmentCommitmentConfirmationScopeMismatch');
     expect(owners.issued).toHaveLength(0);
-  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes))),
+  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes)), withStandInDatabaseClock),
 );
 
 it.effect('confirms a Set and each required component only with its own evidence and pinned composition', () =>
@@ -662,7 +663,7 @@ it.effect('confirms a Set and each required component only with its own evidence
     );
     expect(failureTag(repinned)).toBe('AssortmentCommitmentConfirmationUnavailable');
     expect(owners.issued).toHaveLength(3);
-  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes))),
+  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes)), withStandInDatabaseClock),
 );
 
 it.effect('blocks a Set whose required component is denied, for the Set and for that component', () =>
@@ -694,7 +695,7 @@ it.effect('blocks a Set whose required component is denied, for the Set and for 
     );
     expect(failureTag(componentDenied)).toBe('AssortmentCommitmentConfirmationInvalid');
     expect(owners.issued).toHaveLength(0);
-  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes))),
+  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes)), withStandInDatabaseClock),
 );
 
 it.effect('keeps an issued proof through a later rule change until expiry; renewal is a new owner decision', () =>
@@ -723,7 +724,7 @@ it.effect('keeps an issued proof through a later rule change until expiry; renew
     const expired = yield* Effect.exit(owners.verifier.verify(first, payload, first.expiresAt));
     expect(failureTag(expired)).toBe('AssortmentCommitmentConfirmationExpired');
     expect(owners.issued).toHaveLength(2);
-  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes))),
+  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes)), withStandInDatabaseClock),
 );
 
 it.effect('verifies only a Confirmation the issuer recorded, unchanged, in its own scope', () =>
@@ -769,5 +770,5 @@ it.effect('verifies only a Confirmation the issuer recorded, unchanged, in its o
     expect(failureTag(yield* Effect.exit(owners.verifier.verify(issued, otherAttempt, use)))).toBe(
       'AssortmentCommitmentConfirmationScopeMismatch',
     );
-  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes))),
+  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes)), withStandInDatabaseClock),
 );

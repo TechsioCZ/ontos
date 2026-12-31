@@ -11,6 +11,7 @@ import type {
   ResolveCommerceMarketResponse,
 } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import type { OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { callAnswer } from '@app/core-runtime/sdk';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { CatalogStockDemandSchema } from '@app/inventory/api/catalog-to-stock-binding-resolution';
@@ -303,7 +304,7 @@ export const publicationAvailabilityService = Effect.fn('publicationAvailability
     request: PublicationAvailabilityRequest,
     execution: PublicationAvailabilityExecution,
   ): Effect.fn.Return<PublicationAvailabilityResponse> {
-    const observedAt = yield* DateTime.now;
+    const observedAt = yield* trustedNow.pipe(Effect.orDie);
     const {
       boundaries = [],
       outcome,

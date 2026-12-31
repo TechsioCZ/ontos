@@ -67,6 +67,7 @@ import { verifyGuestCoverage } from '../../src/services/guest-coverage-verificat
 import { readGuestCoverageVerificationSnapshot } from '../../src/services/guest-coverage-verification-snapshot.ts';
 import { guestVisibilityFixture, identityConnectionString } from '../support/guest-visibility-fixture.ts';
 import type { GuestVisibilityDatabases, GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const audience = 'assortment';
 const searchWorkload = 'commerce.search.discovery-projection';
@@ -542,7 +543,7 @@ const underSealedScope = (
 const refusalState = <A, E, R>(attempt: Effect.Effect<A, E, R>) =>
   Effect.flip(attempt).pipe(Effect.map((failure) => Option.map(findPostgresFailure(failure), ({ code }) => code)));
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('stages and verifies seller-scoped Guest coverage with one indexed join for 30 Products', () =>
     Effect.scoped(
       Effect.gen(function* coveragePostgres() {

@@ -87,6 +87,7 @@ import {
 } from '../../src/integrations/customer-context-purchase-owner-readers.ts';
 import { computeEffectiveCustomerGroupMembershipSetProof } from '../../../commerce-customer-context/src/api/effective-customer-group-membership-set-v1.read.ts';
 import { issuePurchaseEligibilityCalls } from '../../src/api/issue-purchase-eligibility.read.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * Assortment's PURCHASE decision through the REAL Catalog Reads (selection assessment, Set composition, classification)
@@ -765,5 +766,5 @@ it.live('decides PURCHASE for a Variant, Package Option and Set from the real Ca
       expect(yield* issue(variantSelection(variantId), '9'.repeat(64))).toEqual({ status: 'INDETERMINATE' });
       outage.memberships = false;
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

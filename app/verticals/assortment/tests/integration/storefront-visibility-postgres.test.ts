@@ -35,6 +35,7 @@ import type {
   OwnerWorld,
   VisibilityContextOptions,
 } from '../support/storefront-visibility-owners.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /** The administrative login and the Assortment request login, with the clients its gateway scope grants need. */
 const connections = Effect.gen(function* storefrontVisibilityDatabases() {
@@ -167,7 +168,7 @@ it.live('discloses only finally revalidated ELIGIBLE Products and records detail
         { outcome: 'INELIGIBLE', product: storefrontDenied, sets: 'commerce.assortment.ordinary-candidates' },
       ]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('applies CATEGORY rules only to a classification Catalog can prove', () =>
@@ -215,7 +216,7 @@ it.live('applies CATEGORY rules only to a classification Catalog can prove', () 
         },
       ]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 /** Everything the ledger holds for one Tenant, as stored. */
@@ -278,7 +279,7 @@ it.live('records each distinct set of decision facts once, however often it is r
       ]);
       expect((yield* ledger(databases, fixture)).slice(0, 3)).toEqual(third);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('never blocks a policy writer, however long or often anonymous requests read the policy', () =>
@@ -341,7 +342,7 @@ it.live('never blocks a policy writer, however long or often anonymous requests 
       yield* Fiber.interruptAll(looping);
       expect(yield* detail(fixture, worldOf(ownerWorld()), id)).toEqual({ outcome: 'NOT_DISCLOSABLE' });
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 // Each change lands after the attempt observed that owner and before the attempt revalidates it.
@@ -419,7 +420,7 @@ it.live('revalidates its three owner facts at once', () =>
       const together = answeringRevalidationTogether(yield* Deferred.make<true>());
       expect(yield* listing(fixture, together, [id])).toMatchObject({ disclosableProductIds: [id] });
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('discards an attempt whose proofs changed and publishes nothing it cannot revalidate', () =>
@@ -465,7 +466,7 @@ it.live('discards an attempt whose proofs changed and publishes nothing it canno
       expect(yield* refusalOf(detail(churning, churn, id))).toBe('UNAVAILABLE');
       expect(yield* evidenceRows(databases, churning)).toEqual([]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('answers the public B2B Channel from SHARED rules alone and states who may buy there', () =>
@@ -518,7 +519,7 @@ it.live('answers the public B2B Channel from SHARED rules alone and states who m
       expect(yield* refusalOf(ask({ productId: shown }, ownerWorld({ applicationChannels: ['B2B'] })))).toBe('DENIED');
       expect(yield* evidenceRows(databases, fixture)).toEqual([]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('refuses every request whose requester, owners or configuration cannot be verified', () =>
@@ -561,5 +562,5 @@ it.live('refuses every request whose requester, owners or configuration cannot b
       expect(yield* refusalOf(listing(fixture, worldOf(ownerWorld()), [id]))).toBe('UNAVAILABLE');
       expect(yield* evidenceRows(databases, fixture)).toEqual([]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

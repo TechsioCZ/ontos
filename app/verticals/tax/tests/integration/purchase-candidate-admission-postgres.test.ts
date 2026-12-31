@@ -16,6 +16,7 @@ import {
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { admitPurchaseCandidateRead } from '../../src/api/admit-purchase-candidate.read.ts';
 import { taxPurchaseCandidateAdmissionsFor } from '../../src/persistence/purchase-candidate-admission-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * The signed-in customer's own admission at TAX (E29 Q2, ADR-0041) against a real PostgreSQL, as the request
@@ -173,7 +174,7 @@ it.live(
           principalId: customerA,
         }),
       ).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.live('answers nothing for no admission and for an admission of another Storefront or company', () =>
@@ -190,7 +191,7 @@ it.live('answers nothing for no admission and for an admission of another Storef
     // Another company: row level security hides the row from another Legal Entity of the same Tenant.
     const otherCompany = workload({ legalEntityId: otherLegalEntityId });
     expect(yield* isAdmitted(otherCompany, { ...own, principalId: customerA })).toBe(false);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('keeps one row per customer, candidate and context and refuses an admission after its expiry', () =>
@@ -218,7 +219,7 @@ it.live('keeps one row per customer, candidate and context and refuses an admiss
       `select count(*)::text as count from tax.purchase_candidate_admissions where tenant_id = '${tenantId}' and principal_id = '${customerB}'`,
     );
     expect(Number(rows[0]?.count)).toBe(0);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('refuses the workload, a staff session and another actor, and records nothing', () =>
@@ -229,7 +230,7 @@ it.live('refuses the workload, a staff session and another actor, and records no
     expect(yield* refused(admit(staffSession(), own))).toBe(true);
     expect(yield* refused(admit(customerSession(customerA, { appId: 'commerce-cart' }), own))).toBe(true);
     expect(yield* rowCount).toBe(before);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('stores the context only as its digest and the scope from the operation, never the payload', () =>
@@ -247,5 +248,5 @@ it.live('stores the context only as its digest and the scope from the operation,
       storefront_id: storefront,
     });
     expect(Object.values(rows[0] ?? {}).some((value) => value.includes(CONTEXT_REF))).toBe(false);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

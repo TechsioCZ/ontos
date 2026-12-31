@@ -9,7 +9,7 @@ import type {
 import { PurchasePurposePricingVerificationResponseSchema } from '@app/pricing-contracts/domain/purchase-purpose-pricing';
 import { PurchasePurposeTaxInputSchema } from '@app/tax-contracts/domain/purchase-purpose-tax-contracts';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Effect, Schema } from 'effect';
+import { Layer, DateTime, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -40,6 +40,7 @@ import {
   termsRef,
 } from '../support/purchase-purpose-binding.ts';
 import type { Kind } from '../support/purchase-purpose-binding.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * The prospective merchandise Tax of a purchase candidate (#1958, #892, E29) on real PostgreSQL: TAX's own evaluation
@@ -406,7 +407,7 @@ const decideOnPostgres = Effect.gen(function* decide() {
   });
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })(
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })(
   'Tax purchase-purpose merchandise Tax on PostgreSQL',
   (suite) => {
     suite.effect(
