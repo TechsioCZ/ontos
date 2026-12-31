@@ -130,7 +130,10 @@ export const prepareApplyCommandServices = Effect.fn('Merchandise.prepareApplyCo
     });
     const factory: ActionServiceFactory<Services, Requirements> = Object.assign(
       (...input: Parameters<ActionServiceFactory<Services, Requirements>>) => services(undefined, ...input),
-      { beforeTenantLock },
+      // Nobody else's write pays for a preparation: an order goes straight to the lock.
+      Predicate.isTagged(command, 'ImportNativeRows') || Predicate.isTagged(command, 'UpsertSourceProduct')
+        ? { beforeTenantLock }
+        : {},
     );
     return factory;
   },
