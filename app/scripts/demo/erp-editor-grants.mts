@@ -30,6 +30,9 @@
  * - on SALES STABLE only, AKROS's built-in Retail customer portal role gains the reviewed reads its shop needs
  *   (`RETAIL_CUSTOMER_ADDED_CAPABILITIES`): Core keeps that role as it was first compiled, so what its declaration
  *   gained since is missing. Cells are only added, and every customer who holds the role follows the revision.
+ * - on SALES STABLE only, AKROS's company role "Správce e-shopu" gains the reviewed B2B page and critical access
+ *   actions (`AKROS_SHOP_OPERATOR_ADDED_CAPABILITIES`): the role was saved before those capabilities existed, and
+ *   shall serve the B2B requests screen without an operator editing the role by hand. Existing cells stay.
  *
  * A second run writes nothing. An operator it cannot grant fails the run (exit 1). The canonical demo runs this
  * after its catalog is published; other deployments report the result at boot. Any other operator must already
@@ -305,6 +308,18 @@ export const RETAIL_CUSTOMER_ADDED_CAPABILITIES: readonly string[] = [
   'commerce.customer-context.customer-change-commit.read',
   // Asked by Privacy for the customer's own consents.
   'commerce.customer-context.retail-consent-binding.read',
+];
+
+/** The AKROS company role of the shop operator, saved by hand before the B2B screen existed. */
+export const AKROS_SHOP_OPERATOR_ROLE_NAME = 'Správce e-shopu';
+
+/** The reviewed B2B page and critical access actions that the AKROS shop operator role gains on STABLE. */
+export const AKROS_SHOP_OPERATOR_ADDED_CAPABILITIES: readonly string[] = [
+  // The Prodej → B2B žádosti page and its navigation entry.
+  'party.registry.b2b-requests-page.open',
+  // The approve flow creates the invitation, and the company access panel revokes access.
+  'commerce.customer-context.counterparty-access-invitation.create',
+  'commerce.customer-context.counterparty-commerce-access.revoke',
 ];
 
 export class ErpEditorGrantsFailure extends Schema.TaggedError<ErpEditorGrantsFailure>()('ErpEditorGrantsFailure', {
@@ -1087,21 +1102,21 @@ export const STABLE_ZEROPS_PROJECT_ID = 't1ljmn3DRDafgi8AuPvhdQ';
  * True only in the STABLE release's access step, which exports the project it verified. The deployment environment
  * cannot tell: DEV declares `stage` too. DEV, production and a run that names no project keep the role as it is.
  */
-const extendsRetailCustomerRole = Config.String('ZEROPS_PROJECT_ID').pipe(
+const isStableAccessStep = Config.String('ZEROPS_PROJECT_ID').pipe(
   Config.withDefault(''),
   Effect.map((projectId) => projectId === STABLE_ZEROPS_PROJECT_ID),
   Effect.mapError(() => failure('the Zerops project could not be read')),
 );
 
 /**
- * On STABLE only (`extendsRetailCustomerRole`), adds `RETAIL_CUSTOMER_ADDED_CAPABILITIES` to the tenant's built-in
+ * On STABLE only (`isStableAccessStep`), adds `RETAIL_CUSTOMER_ADDED_CAPABILITIES` to the tenant's built-in
  * Retail customer role, and nothing else: every cell it holds stays, no other role is read for writing, and a role
  * under that id that is not the tenant-wide one compiled from the declaration is refused. A tenant without the role
  * gets it whole from Core with its first customer.
  */
 export const extendRetailCustomerRole = Effect.fn('ErpEditorGrants.extendRetailCustomerRole')(
   function* extendRetailCustomerRole(tenantId: string, readerPrincipalId: string, catalog: CatalogSnapshot) {
-    if (!(yield* extendsRetailCustomerRole)) {
+    if (!(yield* isStableAccessStep)) {
       return yield* Console.log(`${LOG} tenant ${tenantId}: not the STABLE release; the Retail customer role is kept`);
     }
     const { scope } = yield* tenantOwner(tenantId, readerPrincipalId);
@@ -1133,6 +1148,53 @@ export const extendRetailCustomerRole = Effect.fn('ErpEditorGrants.extendRetailC
       [...role.revision.cells, ...missing],
       label,
       'ontos.retail-customer-role.revision',
+    );
+  },
+);
+
+/**
+ * On STABLE only (`isStableAccessStep`), adds `AKROS_SHOP_OPERATOR_ADDED_CAPABILITIES` to AKROS's company role
+ * "Správce e-shopu" and nothing else: every cell the role holds stays, a company role of that exact name is
+ * required, and an ambiguous pair of roles is refused. A company without the role gets no edit.
+ */
+export const extendAkrosShopOperatorRole = Effect.fn('ErpEditorGrants.extendAkrosShopOperatorRole')(
+  function* extendAkrosShopOperatorRole(tenantId: string, readerPrincipalId: string, catalog: CatalogSnapshot) {
+    if (!(yield* isStableAccessStep)) {
+      return yield* Console.log(
+        `${LOG} tenant ${tenantId}: not the STABLE release; the AKROS shop operator role is kept`,
+      );
+    }
+    const { scope } = yield* tenantOwner(tenantId, readerPrincipalId);
+    const store = yield* AccessChangesStore;
+    const label = `tenant ${tenantId} company ${AKROS_LEGAL_ENTITY_ID}: role "${AKROS_SHOP_OPERATOR_ROLE_NAME}"`;
+    const { roles } = yield* store
+      .loadTenantChanges(scope)
+      .pipe(Effect.mapError(() => failure(`${label} could not be read`)));
+    const matches = roles.filter(
+      ({ role }) => role.legalEntityId === AKROS_LEGAL_ENTITY_ID && role.name === AKROS_SHOP_OPERATOR_ROLE_NAME,
+    );
+    if (matches.length > 1) {
+      return yield* failure(`${label}: more than one role has this exact name and company`);
+    }
+    const [role] = matches;
+    if (role === undefined) {
+      return yield* Console.log(`${LOG} ${label} does not exist yet; nothing to add`);
+    }
+    const held = new Set(role.revision.cells.map(({ capabilityKey }) => String(capabilityKey)));
+    const missing = yield* erpEditorCells(
+      catalog,
+      AKROS_SHOP_OPERATOR_ADDED_CAPABILITIES.filter((key) => !held.has(key)),
+    );
+    if (missing.length === 0) {
+      return yield* Console.log(`${LOG} ${label} unchanged, ${String(held.size)} capabilities`);
+    }
+    return yield* reviseRole(
+      scope,
+      catalog,
+      role,
+      [...role.revision.cells, ...missing],
+      `${label} (${role.role.id})`,
+      'ontos.akros-shop-operator-role.revision',
     );
   },
 );
@@ -1196,6 +1258,13 @@ export const grantErpEditors = Effect.gen(function* grantErpEditors() {
           Effect.tapError(({ message }) => Console.error(`${LOG} FAILED ${message}`)),
           Effect.exit,
         );
+  const shopOperatorOutcome =
+    akrosOperator === undefined
+      ? Exit.void
+      : yield* extendAkrosShopOperatorRole(AKROS_TENANT_ID, akrosOperator.principalId, catalog).pipe(
+          Effect.tapError(({ message }) => Console.error(`${LOG} FAILED ${message}`)),
+          Effect.exit,
+        );
   const failed = outcomes.filter(Exit.isFailure).length;
   const failedRegisters = registerOutcomes.filter(Exit.isFailure).length;
   if (failed > 0 || failedRegisters > 0) {
@@ -1205,6 +1274,9 @@ export const grantErpEditors = Effect.gen(function* grantErpEditors() {
   }
   if (Exit.isFailure(retailOutcome)) {
     return yield* failure('the Retail customer role was not extended');
+  }
+  if (Exit.isFailure(shopOperatorOutcome)) {
+    return yield* failure('the AKROS shop operator role was not extended');
   }
   return yield* Console.log(`${LOG} done`);
 });
