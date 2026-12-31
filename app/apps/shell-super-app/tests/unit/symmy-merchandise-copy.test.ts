@@ -892,6 +892,12 @@ interface LedgerRow {
   readonly unfinished: boolean;
   readonly variants: number;
 }
+/** One of each in turn, then what is left of the longer. */
+const byTurns = <Left, Right>(left: readonly Left[], right: readonly Right[]): readonly (Left | Right)[] =>
+  Array.from({ length: Math.max(left.length, right.length) }, (_, index) => [
+    ...left.slice(index, index + 1),
+    ...right.slice(index, index + 1),
+  ]).flat();
 /** The integration's records of what the shop does not hold: they outlive every Shell process of a test. */
 const ledgerOf = () => {
   let now = 0;
@@ -1021,7 +1027,8 @@ const ledgerOf = () => {
       sent.delete(catalogProductId);
     } else if (outcome !== 'COPIED' && sent.has(catalogProductId)) {
       const tries = (sentRetry.get(catalogProductId)?.tries ?? 0) + 1;
-      sentRetry.set(catalogProductId, { at: now + 5 * 60_000 + 5000 * 2 ** Math.min(tries, 10), tries });
+      const pause = outcome === 'DIFFERS' ? 24 * 60 * 60_000 : 5 * 60_000 + 5000 * 2 ** Math.min(tries, 10);
+      sentRetry.set(catalogProductId, { at: now + pause, tries });
     }
   };
   /** The products only a write asks for that the shop has not answered. */
@@ -1116,8 +1123,10 @@ const ledgerOf = () => {
             : [{ catalogProductId: null, codes: [], copyIds: open, kind: 'UNFINISHED' as const }]),
           ...due.filter(({ kind }) => kind === 'CHANGED' || kind === 'STOCK'),
           ...every,
-          ...alone,
-          ...due.filter(({ kind }) => kind === 'UNCHANGED'),
+          ...byTurns(
+            alone,
+            due.filter(({ kind }) => kind === 'UNCHANGED'),
+          ),
         ].slice(0, 100),
         prices: {
           differing: count('differs'),

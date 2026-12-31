@@ -47,8 +47,11 @@ const codeIn = (recordId: SQL) =>
 const HALF_OF_CHANGES = 250;
 /** The most jobs whose plans one read opens, and the most changed products it answers. */
 const DUE_PRODUCTS = 100;
-/** The most products without a known change one read answers: more than one run checks. */
-const DUE_CHECKS = 50;
+/**
+ * The most products without a known change one read answers, of those only checked and of those only a write asks for
+ * each: more than one run checks. Neither takes the other's place, however many there are of it.
+ */
+const HALF_OF_CHECKS = 25;
 
 /** A copy of every product is due again this long after the last one listed them. */
 const EVERY_PRODUCT_AGAIN = sql`interval '1 day'`;
@@ -71,7 +74,7 @@ const isEveryProduct = sql`(job_id is null and catalog_product_id is null and co
 
 /**
  * A write nothing else asks for: a run ended after it was kept, or another one settled what it was kept for. It comes
- * after what changed, since a record that knows only a code can still ask for the product, and first of what is checked.
+ * after what changed, since a record that knows only a code can still ask for the product, by turns with what is checked.
  */
 const isLeftAlone = (scope: ShopCopyScope) => sql`not exists (
   select from symmy_integration.shop_copies other
@@ -198,7 +201,9 @@ export const readDueShopCopies = (
         union
         (select * from due where changed order by retry_at, copy_id limit ${HALF_OF_CHANGES})
         union
-        (select * from due where not changed order by every_product desc, sent desc, retry_at, copy_id limit ${DUE_CHECKS})
+        (select * from due where not changed and not sent order by every_product desc, retry_at, copy_id limit ${HALF_OF_CHECKS})
+        union
+        (select * from due where sent order by retry_at, copy_id limit ${HALF_OF_CHECKS})
       ), planned as (
         select j.job_id, (item->>'itemId')::uuid as item_id, split_part(item->>'itemKey', '-', 2)::integer as position
         from (
@@ -231,21 +236,21 @@ export const readDueShopCopies = (
         group by p.job_id, p.position
         having count(r.copy_id) > 0
       ), found as (
-        select copy_ids, codes, null::uuid as catalog_product_id, retry_at, 'CHANGED' as kind
+        select copy_ids, codes, null::uuid as catalog_product_id, retry_at, 'CHANGED' as kind, false as sent
         from products where not unfinished and codes <> '{}'
         union all
-        select array_agg(ready_id), '{}'::text[], null, min(retry_at), 'UNFINISHED'
+        select array_agg(ready_id), '{}'::text[], null, min(retry_at), 'UNFINISHED', false
         from products cross join lateral unnest(ready_ids) ready_id where unfinished having count(*) > 0
         union all
         select coalesce(array_agg(copy_id) filter (where not sent), '{}'), coalesce(max(codes), '{}'), catalog_product_id, min(retry_at),
-          case when bool_or(changed) then 'CHANGED' else 'UNCHANGED' end
+          case when bool_or(changed) then 'CHANGED' else 'UNCHANGED' end, bool_and(sent)
         from ready where catalog_product_id is not null group by catalog_product_id
         union all
         select array_agg(copy_id), codes, null, min(retry_at), case when bool_and(stock) then 'STOCK'
-          when bool_or(changed) then 'CHANGED' else 'UNCHANGED' end
+          when bool_or(changed) then 'CHANGED' else 'UNCHANGED' end, false
         from ready where codes is not null and catalog_product_id is null group by codes
         union all
-        select coalesce(array_agg(copy_id), '{}'), '{}'::text[], null, clock_timestamp(), 'EVERY_PRODUCT'
+        select coalesce(array_agg(copy_id), '{}'), '{}'::text[], null, clock_timestamp(), 'EVERY_PRODUCT', false
         from (
           select copy_id from ready where every_product
           union all select unnest(copy_ids) from products where not unfinished and codes = '{}'
@@ -258,8 +263,8 @@ export const readDueShopCopies = (
       )
       select * from (
         select found.*, least(
-          row_number() over (partition by kind order by retry_at desc, copy_ids),
-          row_number() over (partition by kind order by retry_at, copy_ids)
+          row_number() over (partition by kind, sent order by retry_at desc, copy_ids),
+          row_number() over (partition by kind, sent order by retry_at, copy_ids)
         ) as turn
         from found
       ) answered
@@ -693,6 +698,24 @@ const laterEachTime = {
   tries: sql`${symmyShopCopies.tries} + 1`,
 };
 
+/** Puts off when the standing writes of the products ask for them by themselves. */
+const putOffWrites = (
+  transaction: ScopedTransactionExecutor,
+  scope: ShopCopyScope,
+  productIds: readonly string[],
+  retryAt: SQL,
+) =>
+  transaction
+    .update(symmyShopCopies)
+    .set({ ...laterEachTime, retryAt })
+    .where(
+      and(
+        inScope(scope),
+        eq(symmyShopCopies.state, 'sent'),
+        inArray(symmyShopCopies.catalogProductId, [...productIds]),
+      ),
+    );
+
 /**
  * Records what a run left of each product. A copied product loses only the records the run read before it asked the
  * owners, and its earlier refusals; what was accepted since keeps its own record. Answers the writes to send.
@@ -748,20 +771,23 @@ export const recordShopCopies = Effect.fn('SymmyShopCopies.record')(function* re
   if (copies.some(({ outcome }) => outcome === 'LISTED')) {
     yield* recordListed(transaction, scope);
   }
-  // A write that still waits, or that the product cannot repeat now, comes up by itself only after the records of its
+  // A write that still waits comes up by itself only after the records of its
   // product and its stock had their turn: those answer for both.
-  const waiting = copies.flatMap(({ catalogProductId, endsWrite, outcome }) =>
-    endsWrite !== true && catalogProductId !== undefined && ['DIFFERS', 'FAILED', 'KEPT'].includes(outcome)
-      ? [catalogProductId]
-      : [],
+  // One the product cannot repeat waits a day: what would let it is a change, and that makes the product due.
+  const waiting = copies.filter(
+    ({ endsWrite, outcome }) => endsWrite !== true && ['DIFFERS', 'FAILED', 'KEPT'].includes(outcome),
   );
-  if (waiting.length > 0) {
-    yield* transaction
-      .update(symmyShopCopies)
-      .set({ ...laterEachTime, retryAt: sql`${laterEachTime.retryAt} + ${UNANSWERED_FOR}` })
-      .where(
-        and(inScope(scope), eq(symmyShopCopies.state, 'sent'), inArray(symmyShopCopies.catalogProductId, waiting)),
-      );
+  const again = waiting.flatMap(({ catalogProductId, outcome }) =>
+    outcome === 'DIFFERS' ? [] : (catalogProductId ?? []),
+  );
+  if (again.length > 0) {
+    yield* putOffWrites(transaction, scope, again, sql`${laterEachTime.retryAt} + ${UNANSWERED_FOR}`);
+  }
+  const unusable = waiting.flatMap(({ catalogProductId, outcome }) =>
+    outcome === 'DIFFERS' ? (catalogProductId ?? []) : [],
+  );
+  if (unusable.length > 0) {
+    yield* putOffWrites(transaction, scope, unusable, sql`clock_timestamp() + ${EVERY_PRODUCT_AGAIN}`);
   }
   const ended = copies.flatMap(({ endsWrite, sentIds }) => (endsWrite === true ? (sentIds ?? []) : []));
   if (ended.length > 0) {

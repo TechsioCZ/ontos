@@ -249,6 +249,8 @@ const blockedSessions = (holder: Pick<Database, 'execute'>, count: number) =>
       Effect.timeout('30 seconds'),
       TestClock.withLive,
     );
+const copiedOf = (due: Due): RecordSymmyCopiesPayload['copies'] =>
+  due.map(({ codes, copyIds }) => ({ codes, copyIds, outcome: 'COPIED' }));
 const onlySent = ([write]: readonly SymmySentCopy[]) => {
   assert.isDefined(write);
   return write;
@@ -823,7 +825,7 @@ it.layer(NodeServices.layer)((suite) => {
         const dueAgain = admin
           .update(symmyShopCopies)
           .set({ retryAt: sql`now() - interval '1 second'` })
-          .where(eq(symmyShopCopies.tenantId, tenantId));
+          .where(and(eq(symmyShopCopies.tenantId, tenantId), inArray(symmyShopCopies.state, ['due', 'failed'])));
 
         // The digest is the code; the other integration sees nothing of it and settles nothing of it.
         const [changed] = productsDue(yield* read(first));
@@ -867,13 +869,25 @@ it.layer(NodeServices.layer)((suite) => {
         } as const;
         const priceChange = { _tag: 'PRODUCT', currentAt, prices: 1, productRef, tenantId } as const;
         expect(yield* announce({ ...priceChange, sellingLegalEntityId: legalEntityId }, first)).toBe(2);
-        yield* admin
-          .update(symmyShopCopies)
-          .set({ retryAt: sql`now() - interval '1 second'` })
-          .where(and(eq(symmyShopCopies.tenantId, tenantId), eq(symmyShopCopies.state, 'due')));
+        // The product failed and waits already, so the check adds nothing: that record and the price change are what is due.
+        const standing = yield* admin
+          .select({ copyId: symmyShopCopies.copyId, state: symmyShopCopies.state })
+          .from(symmyShopCopies)
+          .where(
+            and(
+              eq(symmyShopCopies.tenantId, tenantId),
+              eq(symmyShopCopies.principalId, first.principalId),
+              inArray(symmyShopCopies.state, ['due', 'failed']),
+            ),
+          );
+        expect(standing.map(({ state }) => state).toSorted()).toEqual(['due', 'failed']);
+        const dueIds = standing.map(({ copyId }) => copyId).toSorted();
+        yield* dueAgain;
         const [waiting, ...more] = productsDue(yield* read(first));
         expect(more).toEqual([]);
+        assert.isDefined(waiting);
         expect(waiting).toMatchObject({ catalogProductId, kind: 'CHANGED' });
+        expect(waiting.copyIds.toSorted()).toEqual(dueIds);
         const [foreign] = productsDue(yield* read(second));
         expect(foreign).toMatchObject({ catalogProductId, kind: 'CHANGED' });
         yield* record(second, { codes: [], copyIds: foreign?.copyIds ?? [], outcome: 'COPIED' });
@@ -884,15 +898,19 @@ it.layer(NodeServices.layer)((suite) => {
         expect(older.attempt).toEqual(attempt);
         const newer = yield* send(first, 'request-5', 'b'.repeat(64));
         expect(newer.attempt.id).toBe('request-5');
-        const answer = { catalogProductId, codes: [], copyIds: waiting?.copyIds ?? [], endsWrite: true as const };
+        const answer = { catalogProductId, codes: [], copyIds: waiting.copyIds, endsWrite: true as const };
         yield* record(first, { ...answer, outcome: 'COPIED', sentIds: [older.sentId] });
         yield* dueAgain;
-        expect(productsDue(yield* read(first))).toMatchObject([{ catalogProductId, copyIds: waiting?.copyIds }]);
+        const [unsettled, ...besides] = productsDue(yield* read(first));
+        expect(besides).toEqual([]);
+        expect(unsettled).toMatchObject({ catalogProductId, kind: 'CHANGED' });
+        expect(unsettled?.copyIds.toSorted()).toEqual(dueIds);
         const repeated = yield* send(first, 'request-6', 'b'.repeat(64));
         expect(repeated.attempt.id).toBe('request-5');
         // The same content sent again is a write of its own too: only the last one that was kept is answered.
         yield* record(first, { ...answer, outcome: 'COPIED', sentIds: [newer.sentId] });
-        expect(productsDue(yield* read(first))).toHaveLength(1);
+        const [untouched] = productsDue(yield* read(first));
+        expect(untouched?.copyIds.toSorted()).toEqual(dueIds);
         // A late word of a write still waiting changes nothing either: not what a newer run failed with, nor its success.
         const waits = { catalogProductId, codes: [], copyIds: [], outcome: 'FAILED' as const, sentIds: [older.sentId] };
         const records = admin
@@ -1056,6 +1074,50 @@ it.layer(NodeServices.layer)((suite) => {
         .from(symmyShopCopies)
         .where(eq(symmyShopCopies.tenantId, tenantId));
       expect(states).toEqual([{ state: 'answered' }]);
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+
+  suite.effect('gives what is only checked and what only a write asks for a turn each, however many wait of one', () =>
+    Effect.gen(function* verifyTurns() {
+      const { admin, run, scope, tenantId } = yield* makeFixture([planItem('product-0')]);
+      const caller = { ...scope, legalEntityId: crypto.randomUUID() };
+      // 1,300 writes nobody can repeat now, half of them due longer than any check and half of them shorter, and 100
+      // checks. No write ever goes: whatever a turn does with one, it is due again before the next turn.
+      const insert = (from: number, to: number, columns: ReturnType<typeof sql>, age: ReturnType<typeof sql>) =>
+        admin.execute(sql`insert into symmy_integration.shop_copies
+            (tenant_id, legal_entity_id, principal_id, catalog_product_id, retry_at,
+              state, check_only, attempt_id, attempt_digest, attempt_observed_at)
+          select ${tenantId}::uuid, ${caller.legalEntityId}::uuid, ${scope.principalId}::uuid,
+            ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, now() - ${age} - n * interval '1 second',
+            ${columns}
+          from generate_series(${from}::integer, ${to}::integer) n`);
+      const write = sql`'sent', false, 'request-' || n, repeat('a', 64), '{}'::jsonb`;
+      yield* insert(1, 650, write, sql`interval '5 hours'`);
+      yield* insert(651, 1300, write, sql`interval '0 hours'`);
+      yield* insert(1301, 1400, sql`'due', true, null, null, null::jsonb`, sql`interval '2 hours'`);
+      const turn = Effect.gen(function* checkTurn() {
+        const { due } = yield* run((store) => store.recover(), caller).pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)),
+        );
+        const checks = due.filter(({ kind }) => kind === 'UNCHANGED');
+        expect(checks.length).toBeLessThanOrEqual(50);
+        // As many as one run of the Shell checks.
+        const taken = checks.slice(0, 20);
+        const checked = taken.filter(({ copyIds }) => copyIds.length > 0);
+        if (checked.length > 0) {
+          yield* run((store) => recordNow(store, copiedOf(checked)), caller);
+        }
+        return { checked: checked.length, repeated: taken.length - checked.length };
+      });
+      const turns = yield* Effect.replicateEffect(turn, 9);
+      expect(turns.every(({ checked, repeated }) => checked >= 9 && repeated >= 9)).toBe(true);
+      // The oldest checks go first, and the newest beside them: all are done, and then the writes have every turn.
+      expect(yield* Effect.replicateEffect(turn, 2)).toContainEqual({ checked: 0, repeated: 20 });
+      const left = yield* admin
+        .select({ state: symmyShopCopies.state })
+        .from(symmyShopCopies)
+        .where(and(eq(symmyShopCopies.tenantId, tenantId), eq(symmyShopCopies.state, 'due')));
+      expect(left).toEqual([]);
     }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
   );
 
