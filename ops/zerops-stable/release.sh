@@ -14,7 +14,7 @@
 #    waits for the verdict; a red run gets one rerun of its failed jobs (hangs and stalled downloads), then a red
 #    verdict stops.
 # 4. It enables the stage workflow, dispatches it for the proven SHA, waits for the run, prints its failed jobs and
-#    steps and its run view (jobs, annotations), and always disables the workflow again, also on failure or ^C.
+#    steps and its run view (jobs, annotations), and restores a disabled workflow only when idle.
 # 5. After a green release it prints the active version of the four STABLE services (needs a Zerops token: ZEROPS_TOKEN
 #    or the file ZEROPS_PAT_FILE, default ~/.config/ontos-zerops/pat).
 #
@@ -134,7 +134,7 @@ integrate() {
         ;;
     esac
 
-    [ -n "$branch" ] || stop "$sha is $position against $trunk ($head), and no candidate branch was named for rebase"
+    [ -n "$requested_branch" ] || stop "$sha is $position against $trunk ($head), and no candidate branch was named for rebase"
     current="$(git symbolic-ref --quiet --short HEAD || true)"
     [ "$current" = "$branch" ] ||
       stop "cannot rebase $branch automatically: check out $branch in a clean worktree"
@@ -175,7 +175,7 @@ prove() {
     run=''
   fi
   if [ -z "$run" ]; then
-    [ -n "$branch" ] || stop "no candidate proof of $sha, and only a candidate branch can be proven: push one there"
+    [ -n "$requested_branch" ] || stop "no candidate proof of $sha, and only a candidate branch can be proven: push one there"
     since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printed="$(gh workflow run "$gates" -R "$repo" --ref "$branch" \
       -f force-ci-full=true -f keep=true -f base-ref="$trunk" 2>&1)" || stop "candidate CI dispatch failed: $printed"
@@ -201,6 +201,17 @@ prove() {
   say "proven by run $run"
 }
 
+# A SHA dispatch uses the proof's branch, not the trunk. Keep SHA-only integration read-only.
+requested_branch="$branch"
+if [ -z "$branch" ]; then
+  branch="$(gh api "repos/$repo/actions/runs/$(newest_proof)" --jq .head_branch)"
+  [[ "$branch" == candidate/* ]] || stop "no candidate ref for $sha"
+fi
+policies="$(gh api --paginate "repos/$repo/environments/stage-edge/deployment-branch-policies?per_page=100")" ||
+  stop "cannot read stage-edge branch policies for $branch"
+jq -es --arg branch "$branch" 'any(.[].branch_policies[]; .type == "branch" and .name == $branch)' <<<"$policies" >/dev/null ||
+  stop "$branch is not explicitly allowed to deploy to stage-edge; check deployment branch policies"
+
 if [ -z "$review" ]; then integrate; fi
 if $resume && require_full; then
   say "resuming with full proof of $sha"
@@ -219,23 +230,54 @@ case "$position" in
   *) stop "$sha is $position against $trunk ($head) after proof; refusing release" ;;
 esac
 
-# stage-edge authorizes candidate/*, not demo/sales-crm, even when both refs point at the same commit.
-if [ -z "$branch" ]; then
-  branch="$(gh api "repos/$repo/actions/runs/$(newest_proof)" --jq .head_branch)"
-  [[ "$branch" == candidate/* ]] || stop "no candidate ref for $sha"
-fi
 [ "$(gh api "repos/$repo/branches/$branch" --jq .commit.sha)" = "$sha" ] || stop "$branch no longer points at $sha"
 
 # 4. The release.
-enabled=''
+# Inspect all pages: a permanent jobless queue is not evidence that the lane is busy.
+active_delivery() {
+  local rows id stale jobs
+  rows="$(gh api --paginate "repos/$repo/actions/workflows/$stage/runs?per_page=100" |
+    jq -r '.workflow_runs[] | select(.status != "completed") |
+      [.id, ((.status == "queued" or .status == "pending") and
+        (.created_at | fromdateiso8601) < (now - 900))] | @tsv')" || return 1
+  while read -r id stale; do
+    [ -n "$id" ] || continue
+    if [ "$stale" = true ]; then
+      jobs="$(gh api "repos/$repo/actions/runs/$id/jobs?per_page=1" --jq .total_count)" || return 1
+      [ "$jobs" != 0 ] || continue
+    fi
+    echo "https://github.com/$repo/actions/runs/$id"
+    return 0
+  done <<<"$rows"
+}
+require_idle() {
+  local active
+  active="$(active_delivery)" || stop "cannot verify stage delivery queue"
+  [ -z "$active" ] || stop "another stage delivery is active: $active"
+}
 disable() {
-  if [ -n "$enabled" ]; then
-    if gh workflow disable "$stage" -R "$repo"; then say "stage workflow disabled"; else say "WARNING: could not disable $stage"; fi
+  local active
+  if ! active="$(active_delivery)"; then
+    say "WARNING: cannot verify stage queue; leaving workflow enabled"
+  elif [ -n "$active" ]; then
+    say "leaving workflow enabled for $active"
+  elif gh workflow disable "$stage" -R "$repo"; then
+    say "stage workflow disabled"
+  else
+    say "WARNING: could not disable $stage"
   fi
 }
-trap disable EXIT
-enabled=1
-gh workflow enable "$stage" -R "$repo"
+require_idle
+state="$(gh api "repos/$repo/actions/workflows/$stage" --jq .state)"
+case "$state" in
+  disabled_manually)
+    gh workflow enable "$stage" -R "$repo"
+    trap disable EXIT
+    require_idle
+    ;;
+  active) ;;
+  *) stop "cannot dispatch $stage in state $state" ;;
+esac
 since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 dispatch=(-f sha="$sha")
 if [ -n "$review" ]; then dispatch+=(-f "reviewed_transition=$review"); fi
@@ -246,7 +288,10 @@ verdict="$(wait_run "$release")"
 gh run view "$release" -R "$repo" || true
 if [ "$verdict" != completed/success ]; then
   failures "$release"
-  stop "stage run $release is $verdict"
+  case "$verdict" in
+    completed/cancelled) stop "stage run $release was cancelled or replaced by a newer delivery" ;;
+    *) stop "stage run $release was refused or failed ($verdict); check stage-edge and run annotations" ;;
+  esac
 fi
 [ "$(gh api "repos/$repo/actions/runs/$release" --jq .head_sha)" = "$sha" ] || stop "stage run $release is not on $sha"
 [ "$(gh api "repos/$repo/actions/runs/$release/jobs" --jq '[.jobs[] | select(.conclusion == "success")] | length')" -gt 0 ] ||
