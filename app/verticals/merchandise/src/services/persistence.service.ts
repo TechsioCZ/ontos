@@ -223,6 +223,7 @@ import { loadQuoteSnapshot } from './quote-snapshot.ts';
 import {
   EMPTY_CATALOG_HEAD,
   encodeChange,
+  encodeNextChange,
   loadHead,
   loadHeadVersion,
   loadWorkingSet,
@@ -6720,7 +6721,7 @@ const evolveSourceProducts = Effect.fn('Merchandise.evolveSourceProducts')(funct
           : {
               change,
               changed: true,
-              written: { encoded: yield* encodeChange(store, working, change.state, rates, held) },
+              written: { encoded: yield* encodeNextChange(store, working, progress, change.state, rates, held) },
             };
       }).pipe(Effect.result);
       if (Result.isFailure(applied)) {

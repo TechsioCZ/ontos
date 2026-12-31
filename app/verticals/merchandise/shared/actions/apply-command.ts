@@ -714,9 +714,16 @@ export const ApplyUpsertSourceProductsCommandSchema = Schema.TaggedStruct('Upser
     ),
     Schema.makeFilter(
       (products) =>
-        (new Set(products.map(({ catalogProductId }) => catalogProductId)).size === products.length &&
+        (new Set(products.map((product) => product.sourceContinuation?.rootProductId ?? product.catalogProductId))
+          .size === products.length &&
           new Set(products.map(({ sourceRecordId }) => sourceRecordId)).size === products.length) ||
-        'A group names each product once',
+        'A group writes each shop product once',
+    ),
+    // The saved answer names every product by it, a failed one too; a reply PostgreSQL cannot keep is lost for a retry.
+    Schema.makeFilter(
+      (products) =>
+        products.every(({ sourceRecordId }) => sourceRecordId.isWellFormed() && !sourceRecordId.includes('\0')) ||
+        'A source record id must be text the database stores',
     ),
   ),
 });

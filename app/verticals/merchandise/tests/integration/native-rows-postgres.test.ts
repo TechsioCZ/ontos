@@ -474,6 +474,23 @@ it.layer(services, { excludeTestServices: true })('native catalog rows on Postgr
       expect(new Set((yield* stored).products.map(({ sku }) => sku))).toEqual(
         new Set(['A', 'B-NEW', 'C-V', 'B-V', 'E']),
       );
+
+      // The older C takes what the newer D gives up, on the plan and on a catalog moved under it: SKUs are unique row
+      // by row, so D is written first although C was stored first.
+      const again = '2026-11-22T10:00:00Z';
+      expect(
+        yield* group([erpProductOf('D', 'D-NEW', again), erpProductOf('C', 'B-V', again)], Effect.void),
+      ).toMatchObject({ planned: true, result: { sourceUpserts: [{ outcome: 'UPDATED' }, { outcome: 'UPDATED' }] } });
+      const last = '2026-11-23T10:00:00Z';
+      expect(
+        yield* group(
+          [erpProductOf('D', 'D-LAST', last), erpProductOf('C', 'D-NEW', last)],
+          importRows([create('F')], 8),
+        ),
+      ).toMatchObject({ planned: false, result: { sourceUpserts: [{ outcome: 'UPDATED' }, { outcome: 'UPDATED' }] } });
+      expect(new Set((yield* stored).products.map(({ sku }) => sku))).toEqual(
+        new Set(['A', 'B-NEW', 'D-NEW', 'D-LAST', 'E', 'F']),
+      );
     }).pipe(Effect.scoped),
   );
 });
