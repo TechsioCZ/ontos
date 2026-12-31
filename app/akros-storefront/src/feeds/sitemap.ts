@@ -25,4 +25,4 @@ const sharedSitemap = createSharedReader<SitemapPage[]>();
 
 /** The sitemap pages, shared by the process for SITEMAP_TTL_MS. */
 export const readSitemap = async (): Promise<SitemapPage[]> =>
-  await sharedSitemap("sitemap", SITEMAP_TTL_MS, readPages, { stale: true });
+  await sharedSitemap("sitemap", SITEMAP_TTL_MS, readPages, { ownTurns: true, stale: true });
