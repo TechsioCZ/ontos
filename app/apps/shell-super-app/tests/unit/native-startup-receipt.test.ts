@@ -4,6 +4,7 @@ import { expect, it } from 'effect-rstest';
 import { NativeStartupReceiptSchema, withNativeStartupReceipt } from '../support/native-startup-receipt.ts';
 
 const privateText = 'password=fake-password token=fake-token https://fake-user:fake-secret@example.invalid/private';
+const withheld = '[assignment] [assignment] [url]';
 const memoryFilesystem = (files: Map<string, string>) =>
   FileSystem.makeNoop({
     makeDirectory: () => Effect.void,
@@ -25,7 +26,7 @@ const onlyReceipt = (files: Map<string, string>) =>
     expect(path).toMatch(/\/\.cache\/native-owner-startup\/startup-diagnostic-[\da-f-]{36}\.json$/u);
     expect(encoded).not.toContain('fake-');
     expect(encoded).not.toContain('https://');
-    expect(encoded.length).toBeLessThan(256);
+    expect(encoded.length).toBeLessThan(512);
     return yield* Schema.decodeEffect(Schema.fromJsonString(NativeStartupReceiptSchema))(encoded);
   });
 
@@ -123,10 +124,25 @@ it.layer(Path.layer)((suite) => {
 
     suite.effect(`${launch}: syntax and module errors retain no raw error detail`, () =>
       Effect.gen(function* recognizedNativeSignatures() {
-        for (const [line, classification] of [
-          [`SyntaxError: Cannot use 'import.meta' outside a module ${privateText}`, 'IMPORT_META_SYNTAX'],
-          [`Error [ERR_MODULE_NOT_FOUND]: Cannot find package ${privateText}`, 'MODULE_NOT_FOUND'],
-          [`Error: Cannot find module ${privateText}`, 'MODULE_NOT_FOUND'],
+        for (const [line, classification, reported] of [
+          [
+            `SyntaxError: Cannot use 'import.meta' outside a module ${privateText}`,
+            'IMPORT_META_SYNTAX',
+            { errorLine: `SyntaxError: Cannot use 'import.meta' outside a module ${withheld}` },
+          ],
+          [
+            `Error [ERR_MODULE_NOT_FOUND]: Cannot find package ${privateText}`,
+            'MODULE_NOT_FOUND',
+            {
+              errorCode: 'ERR_MODULE_NOT_FOUND',
+              errorLine: `Error [ERR_MODULE_NOT_FOUND]: Cannot find package ${withheld}`,
+            },
+          ],
+          [
+            `Error: Cannot find module ${privateText}`,
+            'MODULE_NOT_FOUND',
+            { errorLine: `Error: Cannot find module ${withheld}` },
+          ],
         ] as const) {
           const files = new Map<string, string>();
           const failure = new Error(privateText);
@@ -139,11 +155,42 @@ it.layer(Path.layer)((suite) => {
           expect(result).toBe(failure);
           expect(yield* onlyReceipt(files)).toEqual({
             ...identity,
+            ...reported,
             classification,
             exitStatus: 1,
             phase: 'ready_address',
           });
         }
+      }),
+    );
+
+    suite.effect(`${launch}: an early exit names its first error without any configured value`, () =>
+      Effect.gen(function* namedEarlyExit() {
+        const files = new Map<string, string>();
+        const observed = yield* withNativeStartupReceipt(identity, (startup) => {
+          startup.configured({
+            DATABASE_URL: 'postgresql://user:fake-database@db.invalid/x',
+            SECRET: 'fake-configured',
+          });
+          startup.phase('contract');
+          startup.line('Starting production server...');
+          startup.line(
+            '\u001B[31merror  \u001B[39m Error: listen EADDRINUSE: address already in use :::39417 fake-configured fake-database',
+          );
+          startup.line('Error: a later error');
+          startup.exited(1);
+          return Effect.fail(startup.reported());
+        }).pipe(Effect.provideService(FileSystem.FileSystem, memoryFilesystem(files)), Effect.flip);
+        const errorLine = 'Error: listen EADDRINUSE: address already in use :::39417 [value] [value]';
+        expect(observed).toBe(`exit=1; ${errorLine}`);
+        expect(yield* onlyReceipt(files)).toEqual({
+          ...identity,
+          classification: 'UNKNOWN',
+          errorCode: 'EADDRINUSE',
+          errorLine,
+          exitStatus: 1,
+          phase: 'contract',
+        });
       }),
     );
 

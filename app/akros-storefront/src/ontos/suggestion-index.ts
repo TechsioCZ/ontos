@@ -196,14 +196,14 @@ const REREAD_MS = 4 * 60_000;
 /** Checks of the owner's revision, one row, start at least this far apart. */
 const CHECK_GAP_MS = 2000;
 /**
- * Whole reads for a moved revision: the first one after a quiet spell at once, the next one this much later. While
+ * Whole reads for a moved revision: the first one after a quiet spell at once, the next one this long after it ended. While
  * changes go on (an import) every gap is twice the last one, up to the longest: about 30 reads an hour.
  */
 const CHANGE_GAP_MS = 15_000;
 const LONGEST_GAP_MS = 120_000;
 /**
- * Market offers and VAT rates change what is sold without moving the revision, but so do saved carts, which change
- * nothing here. An announcement at an unmoved revision is therefore read too, only less often.
+ * Market offers and VAT rates change what is sold without moving the revision. An announcement at an unmoved revision
+ * is therefore read too, only less often: some name a write that changes nothing here.
  */
 const UNMOVED_GAP_MS = LONGEST_GAP_MS;
 interface Pace {
@@ -211,11 +211,11 @@ interface Pace {
   checkedAt: number;
   /** A change is known and not read yet: when it may be, or be tried again. */
   dueAt?: number;
-  /** The least time from the last whole read for a change to the next one. */
+  /** The least time from the end of the last whole read for a change to the next one. */
   gap: number;
   /** The change in `dueAt` moved the revision: checking it again before then tells nothing new. */
   moved: boolean;
-  /** When the last whole read for a change started, also one that failed. */
+  /** When the last whole read for a change ended, or started if it has not ended or failed. */
   readForChangeAt: number;
 }
 
@@ -345,9 +345,16 @@ const readWhole = async (
   const categories = projectCategories(await decodeRecord(tree), scope.locale);
   delete reading.walk;
   delete pace.dueAt;
+  if (
+    mixed ||
+    (held !== undefined && held.revision !== first.revision) ||
+    namedChangeAt(MERCHANDISE_OWNERS) > (held?.readAt ?? readAt)
+  ) {
+    // The pause starts now: a slow walk is not followed at once by the next, whatever was announced during it.
+    pace.readForChangeAt = Date.now();
+  }
   if (mixed) {
     // Everything written during the walk is read by one more, not at once by several.
-    pace.readForChangeAt = Math.max(pace.readForChangeAt, readAt);
     pace.dueAt = pace.readForChangeAt + pace.gap;
     pace.moved = true;
   }

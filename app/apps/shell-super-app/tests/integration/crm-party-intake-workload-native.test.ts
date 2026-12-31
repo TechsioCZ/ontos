@@ -104,8 +104,8 @@ import {
 import { SHELL_DATABASE_IDENTITY_ENROLLMENT } from '../../api/database-identity-enrollment.ts';
 import { ApiKeyIssueResponseSchema, AuthenticatedSessionSchema } from '../../shared/browser-api.ts';
 import { startNativeHttpServer } from '../support/native-http-server.ts';
+import { allocateLoopbackPort } from '../support/loopback-port.ts';
 import {
-  allocateLoopbackPort,
   PackagedOwnerStartupError,
   startHostedOwnerWithHandover,
   startPackagedApplication,

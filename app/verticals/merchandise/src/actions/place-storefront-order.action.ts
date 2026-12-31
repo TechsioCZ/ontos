@@ -6,6 +6,7 @@ import { ApplyCommandResultSchema, MerchandiseErrorSchema } from '../../shared/a
 import { PlaceStorefrontOrderPayloadSchema } from '../../shared/actions/place-storefront-order.ts';
 import { withCommandGuard } from '../../shared/actions/command-guard.ts';
 import { handleApplyCommand, prepareApplyCommandServices, domainEvents } from './command-execution.ts';
+import { Predicate } from 'effect';
 import { persistenceService } from '../services/persistence.service.ts';
 
 export { prepareApplyCommandServices } from './command-execution.ts';
@@ -34,6 +35,10 @@ export const placeStorefrontOrderAction = defineAction(
       workloads: ['demo.storefront-client'],
     },
     actionKey: 'demo.merchandise.place-storefront-order',
+    // A quote stores nothing, and a saved cart is shown to its own customer alone.
+    announcesLiveChange: ({ command }) =>
+      !Predicate.isTagged(command, 'SaveCustomerCarts') &&
+      !(Predicate.isTagged(command, 'PlaceStorefrontOrder') && command.dryRun === true),
     auditProfile: 'standard',
     domainErrorSchema: MerchandiseErrorSchema,
     domainEvents,

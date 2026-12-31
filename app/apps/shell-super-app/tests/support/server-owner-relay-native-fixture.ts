@@ -12,7 +12,6 @@ import type { GatewayTrustedPrincipalContext } from '@app/shared-contracts';
 import { PAYMENT_GATEWAY_RELAY_PATH_PREFIX } from '@app/payment/payment-gateway-relay';
 import { SYMMY_REST_PREFIX } from '@app/shared-contracts/symmy/route-catalog';
 import { jwtVerify } from 'jose';
-import { NodeSocketServer } from '@effect/platform-node';
 import {
   Config,
   Deferred,
@@ -99,6 +98,7 @@ const BUILD_IDENTITY_FILE = 'ultramodern-build.json';
 const ReadyOriginSchema = Schema.String.check(Schema.isPattern(/^http:\/\/(?:127\.0\.0\.1|\[::1\]):[1-9]\d*$/u));
 
 const PACKAGED_STARTUP_PHASE = 'Packaged native startup phase';
+const COMPILED_SHELL_EXITED = 'Compiled Shell process exited before readiness';
 const STARTUP_RECEIPT_DRAIN_TIMEOUT = '250 millis';
 const startupFailureCodes = [
   'AuthConfigError',
@@ -485,6 +485,7 @@ const launchPackagedApplication = Effect.fn('ServerOwnerRelayNative.startPackage
       return yield* startHostedCaller(input, input.appId, apiPrefix, compiled.deliveryUnit);
     }
     const environment = yield* makePackagedEnvironment(input);
+    startup.configured(environment);
     startup.phase('spawn');
     const child = yield* ChildProcess.make('node', ['.output/index.js'], {
       cwd: directory,
@@ -719,18 +720,6 @@ export const issueFixtureStorefrontGatewayAuthorization = Effect.fn(
   };
 });
 
-export const allocateLoopbackPort = Effect.fn('ServerOwnerRelayNative.allocateLoopbackPort')(
-  function* allocateLoopbackPort() {
-    return yield* Effect.scoped(
-      Effect.gen(function* reserveLoopbackPort() {
-        const server = yield* NodeSocketServer.make({ host: 'localhost', port: 0 });
-        const address = yield* Schema.decodeUnknownEffect(Schema.Struct({ port: Schema.Number }))(server.address);
-        return address.port;
-      }),
-    );
-  },
-);
-
 /**
  * Serve the actual local Node compiler output without claiming a promotable release envelope. The Payment
  * relay mount is always compiled in; the internal Symmy mount is required unless `internalSymmyIngress` is false.
@@ -770,6 +759,7 @@ const launchCompiledSymmyShell = Effect.fn('ServerOwnerRelayNative.startCompiled
       });
     }
     const environment = yield* makePackagedEnvironment(input);
+    startup.configured(environment);
     startup.phase('spawn');
     const child = yield* ChildProcess.make('mise', ['exec', '--', 'pnpm', 'serve'], {
       cwd: directory,
@@ -814,9 +804,7 @@ const launchCompiledSymmyShell = Effect.fn('ServerOwnerRelayNative.startCompiled
       ready,
       child.exitCode.pipe(
         Effect.tap((status) => Effect.sync(() => startup.exited(status))),
-        Effect.flatMap(() =>
-          Effect.fail(new PackagedOwnerStartupError({ reason: 'Compiled Shell process exited before readiness' })),
-        ),
+        Effect.flatMap(() => Effect.fail(new PackagedOwnerStartupError({ reason: COMPILED_SHELL_EXITED }))),
       ),
     ).pipe(
       Effect.tapCause(() =>
@@ -824,6 +812,12 @@ const launchCompiledSymmyShell = Effect.fn('ServerOwnerRelayNative.startCompiled
           Effect.timeoutOption(STARTUP_RECEIPT_DRAIN_TIMEOUT),
           Effect.ignoreCause,
         ),
+      ),
+      // The reason is read after the drain: a child's last lines can arrive after its exit.
+      Effect.mapError((failure) =>
+        Schema.is(PackagedOwnerStartupError)(failure) && failure.reason === COMPILED_SHELL_EXITED
+          ? new PackagedOwnerStartupError({ reason: `${failure.reason} (${startup.reported()})` })
+          : failure,
       ),
     );
     const served = yield* Schema.decodeUnknownEffect(OntosShellRuntimeContractSchema)(body);

@@ -110,8 +110,8 @@ import { moduleCredentialReleaseOf } from '../../apps/shell-super-app/api/auth/m
 import { provisionModuleCredentials } from '../../apps/shell-super-app/api/auth/module-credential-provisioning.service.ts';
 import { SHELL_DATABASE_IDENTITY_ENROLLMENT } from '../../apps/shell-super-app/api/database-identity-enrollment.ts';
 import { startNativeHttpServer } from '../../apps/shell-super-app/tests/support/native-http-server.ts';
+import { allocateLoopbackPort } from '../../apps/shell-super-app/tests/support/loopback-port.ts';
 import {
-  allocateLoopbackPort,
   PackagedOwnerStartupError,
   startHostedOwnerWithHandover,
   startPackagedApplication,

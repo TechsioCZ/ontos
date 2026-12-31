@@ -154,8 +154,8 @@ const FRESH_FOR = '20 seconds';
 /**
  * Apps whose shown data is also written without a live change: Symmy's job worker, Inventory's reservation and stock
  * workers, Customer Context's portal accounts and invitation workers, a Market retirement settled after its Action,
- * and the Shell's own accounts and agents. A view of their data keeps the timed reload. Actions always announce their
- * change, and so does an Outbox Worker declared with `announcesLiveChange`.
+ * and the Shell's own accounts and agents. A view of their data keeps the timed reload. Actions announce their
+ * change (except a payload its Action declares to change nothing shown), and so does an Outbox Worker declared with `announcesLiveChange`.
  */
 const APPS_WITH_SILENT_WRITES: ReadonlySet<string> = new Set([
   'commerce-customer-context',

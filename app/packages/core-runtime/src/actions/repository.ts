@@ -1,5 +1,5 @@
 import { readVerifiedGatewayRecovery } from '../auth/system-principal-context-provenance.ts';
-import { and, eq, gte, inArray, isNull } from 'drizzle-orm';
+import { and, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { Cause, Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -134,6 +134,8 @@ export interface FlushActionSuccessInput {
   readonly actionInvocationId: string;
   readonly actionKey: string;
   readonly allowedPolicies: readonly ActionPolicyEvidence[];
+  /** The Action's own answer for this payload; see `ActionDescriptor.announcesLiveChange`. */
+  readonly announcesLiveChange: boolean;
   readonly auditProfile: ActionAuditProfile;
   /**
    * Saved by the same UPDATE that marks the invocation succeeded, so it commits with it or not at all.
@@ -1032,15 +1034,17 @@ export const makeActionRepository = (crypto: SecureRandom.SecureRandom['Service'
         .returning({
           actionInvocationId: actionInvocations.actionInvocationId,
           // Delivered by PostgreSQL only if this transaction commits; open browser sessions then revalidate.
-          notified: liveChangeNotification({
-            legalEntityId: input.principal.legalEntityId ?? null,
-            moduleKeys: [
-              input.owningModuleKey,
-              ...(input.transport.targetModuleKey === undefined ? [] : [input.transport.targetModuleKey]),
-              ...input.evidence.domainEvents.flatMap((event) => [event.producerModuleKey, event.subjectModuleKey]),
-            ],
-            tenantId: input.principal.tenantId,
-          }),
+          notified: input.announcesLiveChange
+            ? liveChangeNotification({
+                legalEntityId: input.principal.legalEntityId ?? null,
+                moduleKeys: [
+                  input.owningModuleKey,
+                  ...(input.transport.targetModuleKey === undefined ? [] : [input.transport.targetModuleKey]),
+                  ...input.evidence.domainEvents.flatMap((event) => [event.producerModuleKey, event.subjectModuleKey]),
+                ],
+                tenantId: input.principal.tenantId,
+              })
+            : sql`null`,
         })
         .pipe(Effect.mapError((cause) => transactionFailure(failureReason, cause)));
 
