@@ -67,6 +67,7 @@ import {
   materializeSymmyCatalogPricingInventorySourceOccurrence,
   prepareSymmyCatalogPricingInventoryRequestHash,
 } from '../../src/services/symmy-catalog-pricing-inventory-adapters.ts';
+import { readinessAnswer } from '../support/catalog-inventory-answers.fixture.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const effectId = '10000000-0000-4000-8000-000000000002';
@@ -6540,6 +6541,40 @@ it.layer(NodeCrypto.layer)('Catalog and Inventory commands found in one call', (
       expect(Result.isFailure(yield* Effect.result(wrong.send([itemAt(retirement, 1)])))).toBe(true);
       expect(wrong.sent).toEqual([]);
       expect(wrong.pinned).toEqual([]);
+    }),
+  );
+
+  suite.effect('leaves a call open whose answer is to another readiness step, one without a receipt too', () =>
+    Effect.gen(function* swappedSteps() {
+      const otherSteps = commands.flatMap(({ intent, single, step }) =>
+        step === 'UNTYPED' || step === 'AXES' ? [{ selected: resolvedAt(single, intent), step }] : [],
+      );
+      const swapped = [
+        {
+          selected: resolvedAt('commerce.catalog.set-product-unit-target-divisibility', {
+            _tag: 'CatalogReadinessUnit',
+            payload: {
+              ...evidence,
+              divisible: false,
+              expectedSources: sources,
+              sourceProduct,
+              target: { targetId: variantId, targetType: 'commerce.catalog.variant', tenantId, unit: unitRef },
+            },
+          }),
+          step: 'UNIT' as const,
+        },
+        ...otherSteps,
+      ];
+      expect(swapped.map(({ step }) => step).toSorted()).toEqual(['AXES', 'UNIT', 'UNTYPED']);
+      for (const { selected, step } of swapped) {
+        for (const answered of ['AXES', 'UNIT', 'UNTYPED'] as const) {
+          const run = yield* recoverCalls(selected, [readinessAnswer(answered, true), { outcome: 'UNAVAILABLE' }]);
+          const reply = yield* Effect.result(run.send([itemAt(selected, 1), itemAt(selected, 2)]));
+          // A failure, never a refusal: the call stays pinned.
+          expect(Result.isSuccess(reply), `${answered} to ${step}`).toBe(answered === step);
+          expect(run.sent).toHaveLength(1);
+        }
+      }
     }),
   );
 

@@ -128,7 +128,12 @@ it.effect('keeps the revision a later readiness step names, which every confirma
     expect(
       yield* Schema.decodeUnknownEffect(PrepareSourceProductsBulkResultSchema)(unproven).pipe(Effect.isSuccess),
     ).toBe(false);
-    const answers = items.map(readinessStepAnswer);
+    const steps = ['AXES', 'CONFIRM', 'NAME', 'AXES', 'AXES', 'AXES', 'AXES'] as const;
+    const answers = items.flatMap((item, index) =>
+      Option.toArray(readinessStepAnswer(item, steps[index] ?? 'ACTIVATE')),
+    );
+    const [axes] = items;
+    expect(axes === undefined ? null : Option.isNone(readinessStepAnswer(axes, 'CONFIRM'))).toBe(true);
     expect(settled(answers)).toEqual([
       'accepted_change',
       'accepted_change',

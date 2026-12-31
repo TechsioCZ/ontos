@@ -13,6 +13,8 @@ import {
 import {
   createdAnswer,
   createdBy,
+  createdVariants,
+  createdWith,
   creationRefused,
   readinessAnswer,
   readinessRefused,
@@ -35,6 +37,8 @@ const TEXT = 'commerce.catalog.set-product-localized-facts';
 const AXES = 'commerce.catalog.govern-variant-axes';
 const CONFIRM = 'commerce.catalog.confirm-variant-combination';
 const ACTIVATE = 'commerce.catalog.update-product';
+const UNIT = 'commerce.catalog.set-product-unit-target-divisibility';
+const UNTYPED = 'commerce.catalog.decide-product-type-unnecessary';
 const STOCK = 'commerce.inventory.provision-source-stock-item';
 
 /** An effect a worker sent in the call and died holding; its claim has run out. */
@@ -125,11 +129,21 @@ describe('a released job whose Catalog and Inventory calls committed without a r
     }
   });
 
+  it('leaves a creation whose Product does not hold the created Variant exactly once to a person', () => {
+    for (const original of [bulkOwnerActionItemInvocationId(callId, id(1)), id(77)]) {
+      for (const [name, variants] of Object.entries(createdVariants)) {
+        expect(endOf(CREATE, createdWith(original, variants)), name).toBeNull();
+      }
+    }
+  });
+
   it('reads what a readiness step changed from the result of exactly that step', () => {
     for (const [actionKey, step, another] of [
       [AXES, 'AXES', 'CONFIRM'],
       [CONFIRM, 'CONFIRM', 'ACTIVATE'],
       [ACTIVATE, 'ACTIVATE', 'AXES'],
+      [UNIT, 'UNIT', 'UNTYPED'],
+      [UNTYPED, 'UNTYPED', 'UNIT'],
     ] as const) {
       expect(endOf(actionKey, readinessAnswer(step, true))).toEqual(wrote('accepted_change'));
       expect(endOf(actionKey, readinessAnswer(step, false))).toEqual(wrote('accepted_no_change'));
@@ -175,6 +189,23 @@ describe('a released job whose Catalog and Inventory calls committed without a r
     });
     expect(Object.fromEntries(calls.refused)).toEqual({ [id(3)]: 'conflict' });
     expect(calls.rejectedInvocationIds).toEqual([callId]);
+  });
+
+  it('takes no effect a call answers twice, a rolled back answer included', () => {
+    const done = readinessAnswer('AXES', true);
+    const undone = { outcome: 'UNAVAILABLE' };
+    const row = (answer: Answer) => invocation(AXES, answer, answer === undone ? { status: 'rolled_back' } : {});
+    expect(Option.isSome(releasedJobOwnerCalls([effect(AXES)], [row(undone)]))).toBe(true);
+    for (const answers of [
+      [undone, done],
+      [done, undone],
+      [undone, undone],
+      [undone, readinessRefused],
+      [done, done],
+    ]) {
+      const calls = releasedJobOwnerCalls([effect(AXES)], answers.map(row));
+      expect(Option.isNone(calls), JSON.stringify(answers.map(({ outcome }) => outcome))).toBe(true);
+    }
   });
 
   it('takes neither an answer nor a refusal of a call that is not exactly the pinned one', () => {
