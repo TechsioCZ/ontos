@@ -674,7 +674,7 @@ export type {
   CommittedActionDomainRejection,
   TrustedPrincipalContext,
 } from './actions/context.ts';
-export { TrustedClock, trustedNow } from './operations/transaction-time.ts';
+export { TrustedClock, trustedNow, withTrustedClock } from './operations/transaction-time.ts';
 export {
   isTrustedSystemPrincipalContext,
   isVerifiedGatewayPrincipalContext,

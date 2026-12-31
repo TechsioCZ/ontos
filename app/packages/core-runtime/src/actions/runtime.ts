@@ -206,7 +206,7 @@ import {
   OperationContextInvalid,
   OperationContextUnavailable,
 } from '../operations/errors.ts';
-import { withTrustedClock } from '../operations/transaction-time.ts';
+import { trustedNow, withTrustedClock } from '../operations/transaction-time.ts';
 import type { ActionPolicy, ActionPolicyEvaluatorInput, ActionPreparationPolicyEvaluator } from './policy.ts';
 import { PolicyDenied } from './policy.ts';
 import type {
@@ -2888,7 +2888,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
           if (authorizeReplay === undefined) {
             return true;
           }
-          const operationAt = yield* DateTime.now;
+          const operationAt = yield* trustedNow;
           const question = {
             capabilityKey: declaredCarrier.accessDeclaration?.key ?? input.registration.descriptor.actionKey,
             operationKey: input.registration.descriptor.actionKey,
@@ -3457,7 +3457,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                   transaction: preparationTransaction,
                 }),
               ),
-            ).pipe(withTrustedClock(database.executor)),
+            ),
           ),
         );
         preparationOpen = false;
@@ -4488,7 +4488,8 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
             ...request,
             onReplay: (replay) => markReplay.pipe(Effect.andThen(() => onReplay?.(replay) ?? Effect.void)),
             registration,
-          }).pipe(withoutModuleOperationExecution, withoutAdmissionReads),
+            // Owner checks before the owner transaction ask the same clock; an open transaction names its own.
+          }).pipe(withoutModuleOperationExecution, withoutAdmissionReads, withTrustedClock(database.executor)),
       );
     });
 

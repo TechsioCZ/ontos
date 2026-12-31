@@ -183,7 +183,7 @@ it.layer(NodeCrypto.layer)('the { load } form through the read runtime', (suite)
         });
       });
       const databaseTime = '2026-11-18T12:00:00.000Z';
-      for (const applicationAhead of [-20, 20, 5000]) {
+      for (const applicationAhead of [-300_000, -5000, -20, 20, 5000, 300_000]) {
         expect(yield* nowWith(applicationAhead)).toEqual([databaseTime, databaseTime, databaseTime]);
       }
       expect(yield* Effect.flip(trustedNow)).toBeInstanceOf(OperationContextUnavailable);

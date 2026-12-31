@@ -10,6 +10,7 @@ import { scopedRoutineInvokerFromTransaction } from '../db/scoped-routine.ts';
 import type { ScopedRoutineInvoker } from '../db/scoped-routine.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../db/types.ts';
 import { lockApplicationCompositionAuthority } from '../modules/application-composition-authority.ts';
+import { withTrustedClock } from '../operations/transaction-time.ts';
 import { outboxWorkerCompletionPublisherFor, persistOutboxWorkerCompletion } from './completion-publication.ts';
 import type { OutboxWorkerCompletionPublisher } from './completion-publication.ts';
 import type { OutboxWorkerHandlerContext } from './definition.ts';
@@ -165,7 +166,10 @@ const makePostgresOutboxWorkerTenantScopeBackend = (database: {
             return yield* unavailable();
           }
           const owned = ownerScope(transaction, context);
-          return yield* observe(owned.scope).pipe(Effect.ensuring(Effect.sync(owned.close)));
+          return yield* observe(owned.scope).pipe(
+            withTrustedClock(transaction),
+            Effect.ensuring(Effect.sync(owned.close)),
+          );
         }),
       )
       .pipe(Effect.mapError((failure) => (Schema.is(SqlError)(failure) ? unavailable(failure) : failure))),

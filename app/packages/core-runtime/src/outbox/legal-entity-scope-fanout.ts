@@ -7,6 +7,7 @@ import { scopedRoutineInvokerFromTransaction } from '../db/scoped-routine.ts';
 import type { ScopedRoutineInvoker } from '../db/scoped-routine.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../db/types.ts';
 import { lockApplicationCompositionAuthority } from '../modules/application-composition-authority.ts';
+import { withTrustedClock } from '../operations/transaction-time.ts';
 import type { OutboxWorkerHandlerContext } from './definition.ts';
 import { isVerifiedOutboxWorkerHandlerContext } from './definition.ts';
 import { OutboxWorkerLegalEntityScopeError } from './legal-entity-scope-error.ts';
@@ -216,7 +217,10 @@ export const makePostgresOutboxWorkerLegalEntityScopeBackend = (database: {
           return yield* unavailable();
         }
         const owned = ownerScope(scopedTransaction, context, context.tenantId, legalEntityId);
-        return yield* observe(owned.scope).pipe(Effect.ensuring(Effect.sync(owned.close)));
+        return yield* observe(owned.scope).pipe(
+          withTrustedClock(scopedTransaction),
+          Effect.ensuring(Effect.sync(owned.close)),
+        );
       }),
     );
     return transaction.pipe(

@@ -6,13 +6,15 @@ import {
   makeApplicationCompositionSnapshotFixture,
   makeModuleContractFixture,
 } from '../../src/testing/module-contract.ts';
-import { Effect, Exit, Schema, Predicate } from 'effect';
+import { DateTime, Effect, Exit, Schema, Predicate } from 'effect';
+import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { defineAction } from '../../src/actions/definition.ts';
 import { defineGlobalPolicy, denyPolicy } from '../../src/actions/policy.ts';
 import { ACTION_RUNTIME_STAGES } from '../../src/actions/runtime.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
+import { trustedNow } from '../../src/operations/transaction-time.ts';
 import {
   bindActionTestServices,
   bindActionTestServiceTransform,
@@ -246,6 +248,35 @@ it.effect('executes real preparation for registrations without an explicit test 
     expect(preparations).toBe(1);
     expect(harness.snapshot().committed.length).toBe(1);
   }),
+);
+
+it.effect.each([-300_000, -5000, -20, 20, 5000, 300_000])(
+  'gives preparation and handler the database clock with the application clock %i ms off it',
+  (offset) =>
+    Effect.gen(function* applicationClockOff() {
+      // The composition lease of the fixture starts at the epoch.
+      const stored = DateTime.makeUnsafe(600_000);
+      const named: string[] = [];
+      const nameNow = trustedNow.pipe(
+        Effect.orDie,
+        Effect.tap((at) => Effect.sync(() => named.push(DateTime.formatIso(at)))),
+      );
+      const registration = defineAction(
+        lifecycleAction.descriptor,
+        (payload) => nameNow.pipe(Effect.as({ total: payload.amount })),
+        () => Effect.succeed({}),
+        { prepareServices: () => nameNow.pipe(Effect.as(() => Effect.succeed({}))) },
+      );
+      const harness = yield* makeActionTestHarness({
+        actionPermission: 'allowed',
+        ownerRegistration: fixtureOwner(registration),
+        tenantPermission: 'allowed',
+        transactionTime: () => DateTime.toDateUtc(stored),
+      });
+      yield* TestClock.setTime(DateTime.toEpochMillis(stored) + offset);
+      expect(yield* harness.runtime.runAction({ ...request, registration })).toEqual({ total: 2 });
+      expect(named).toEqual([DateTime.formatIso(stored), DateTime.formatIso(stored)]);
+    }),
 );
 
 it.effect(

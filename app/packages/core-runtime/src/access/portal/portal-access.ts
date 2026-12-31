@@ -21,6 +21,7 @@ import {
 } from '../../db/schema.ts';
 import type { ScopedTransactionExecutor } from '../../db/scoped-transaction.ts';
 import type { OperationalScope } from '../../operations/context.ts';
+import { trustedNow } from '../../operations/transaction-time.ts';
 import { widestSelectorOf } from '../bootstrap/full-access-role.ts';
 import { stableUuid } from '../catalog/stable-id.ts';
 import { compileRoleTemplateCells } from '../compiler/cells.ts';
@@ -856,7 +857,14 @@ export const accessPortalWritesForTransaction = (
         `Tenant ${tenantId} has no access scope for its context and company ${input.legalEntityId}`,
       );
     }
-    const at = yield* DateTime.nowAsDate;
+    // Every access decision reads this grant on the database clock, so it starts and ends there.
+    const at = DateTime.toDateUtc(
+      yield* trustedNow.pipe(
+        Effect.mapError((cause) =>
+          accessPortalRefusal('access_portal_unavailable', 'The time of the portal access could not be read', cause),
+        ),
+      ),
+    );
     if (input.validUntil !== undefined && input.validUntil <= at) {
       return yield* accessPortalRefusal(
         'access_portal_grant_expired',
@@ -967,7 +975,14 @@ export const accessPortalWritesForTransaction = (
       ],
       { concurrency: 1 },
     );
-    const at = yield* DateTime.nowAsDate;
+    // Every access decision reads this grant on the database clock, so it starts and ends there.
+    const at = DateTime.toDateUtc(
+      yield* trustedNow.pipe(
+        Effect.mapError((cause) =>
+          accessPortalRefusal('access_portal_unavailable', 'The time of the portal access could not be read', cause),
+        ),
+      ),
+    );
     const executorKind = yield* executorKindOf(transaction, scope, tenantId);
     const record = provenanceRecorder(transaction, scope, input, { at, executorKind });
     const membership = { assignmentIds, at, principalId: input.principalId, record, tenantId };

@@ -42,6 +42,7 @@ import { installOperationalScope } from '../../src/db/scoped-transaction.ts';
 import type { CoreDatabaseExecutor } from '../../src/db/types.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
+import { withTrustedClock } from '../../src/operations/transaction-time.ts';
 import { insertTenantStatement } from '../support/access-scenarios/database.ts';
 import { acquireScenarioDatabase, projectionScenarioLayer } from '../support/access-scenarios/template.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
@@ -246,6 +247,7 @@ const inOwnerTransaction = <Value>(
         installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(
           Effect.orDie,
           Effect.flatMap((scoped) => write(accessPortalWritesForTransaction(scoped, scope))),
+          withTrustedClock(transaction),
         ),
       )
       .pipe(Effect.catchTag('SqlError', Effect.die)),

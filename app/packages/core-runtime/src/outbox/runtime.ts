@@ -25,6 +25,8 @@ import {
 import { observeJob } from '../observability/runtime-jobs.ts';
 import type { PersistenceFailure } from '../database/persistence-failure.ts';
 import type { OutboxClaimLostError } from './errors.ts';
+import { CoreDatabase } from '../db/client.ts';
+import { withTrustedClock } from '../operations/transaction-time.ts';
 import { withRenewedClaim } from './claim-renewal.ts';
 import { OUTBOX_DEFERRED_ATTEMPT_MESSAGE } from './outbox-worker-deferred.ts';
 import { OutboxRepository } from './repository.ts';
@@ -557,7 +559,12 @@ export const OutboxRuntimeLive = Layer.effect(
   OutboxRuntime,
   Effect.gen(function* makeOutboxRuntimeService() {
     const repository = yield* OutboxRepository;
-    return makeOutboxRuntime(repository);
+    const { executor } = yield* CoreDatabase;
+    const runtime = makeOutboxRuntime(repository);
+    // A Worker handler is an owner step as well, so its owner code asks the same database clock.
+    const runCycle: OutboxRuntimeService['runCycle'] = (input) =>
+      runtime.runCycle(input).pipe(withTrustedClock(executor));
+    return Object.freeze({ matchMessages: runtime.matchMessages, runCycle });
   }),
 );
 

@@ -6,6 +6,7 @@ import type { DatabaseIdentityEnrollment } from '../../db/database-identities.ts
 import { installOperationalScope } from '../../db/scoped-transaction.ts';
 import type { CoreTransaction } from '../../db/types.ts';
 import type { OperationalScope } from '../../operations/context.ts';
+import { withTrustedClock } from '../../operations/transaction-time.ts';
 import { accessPortalRefusal, accessPortalWritesForTransaction } from './portal-access.ts';
 import type {
   AccessPortalError,
@@ -54,6 +55,7 @@ const writeUnderScope = (
       accessPortalRefusal('access_portal_unavailable', 'The request scope could not be installed', cause),
     ),
     Effect.flatMap((scoped) => accessPortalWritesForTransaction(scoped, scope)[operation](input)),
+    withTrustedClock(transaction),
   );
 
 export const AccessPortalAdmissionsLive: Layer.Layer<
