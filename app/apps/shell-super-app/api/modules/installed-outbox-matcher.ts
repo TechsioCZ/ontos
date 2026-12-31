@@ -78,4 +78,4 @@ const installedOutboxMatcherLoop = repeatWithIdleBackoff(
 );
 
 export const InstalledOutboxMatcherLive: Layer.Layer<never, never, OutboxRuntime | ShellInstalledModuleCatalog> =
-  installedOutboxMatcherLoop.pipe(forkBackgroundWork, Layer.effectDiscard);
+  installedOutboxMatcherLoop.pipe(forkBackgroundWork('shell-super-app'), Layer.effectDiscard);

@@ -559,7 +559,9 @@ export const CommerceEnrollmentSweptContinuationLive: Layer.Layer<
   Effect.gen(function* makeCommerceEnrollmentSweptContinuation() {
     const continuation = yield* CommerceEnrollmentContinuation;
     const sweeper = yield* commerceEnrollmentContinuationSweeperFor({ continuation });
-    yield* forkBackgroundWork(runCommerceEnrollmentContinuationSweepLoop(sweeper.sweep, sweeper.wake, LEASE_WINDOW_MS));
+    yield* forkBackgroundWork('commerce-customer-context')(
+      runCommerceEnrollmentContinuationSweepLoop(sweeper.sweep, sweeper.wake, LEASE_WINDOW_MS),
+    );
     return sweeper.continuation;
   }),
 );

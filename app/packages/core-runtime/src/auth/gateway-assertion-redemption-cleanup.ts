@@ -34,7 +34,7 @@ export const startGatewayAssertionRedemptionCleanup = Effect.fn('GatewayAssertio
       observeRuntimeJob('gateway-assertion-cleanup', owner, 50),
     );
     // Delay the first cleanup too. Layer acquisition and the first request do no pruning.
-    yield* forkBackgroundWork(
+    yield* forkBackgroundWork(owner)(
       tick.pipe(Effect.repeat(Schedule.spaced(Duration.minutes(1))), Effect.delay(Duration.minutes(1))),
     );
   },

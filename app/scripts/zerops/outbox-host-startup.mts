@@ -4,6 +4,7 @@ import { Effect } from 'effect';
 import { startEmailDispatchTrigger } from '../email-dispatch-trigger.mts';
 import { startProcessDatabasePools } from './process-database-pools.mts';
 import { startProcessCompositionSourceReads } from './process-composition-source-reads.mts';
+import { installOutboxCallRouting } from './unit-call-routing.mts';
 import { startAccessFenceSweep } from './access-fence-sweep.mts';
 
 export const startZeropsOutboxHost = () =>
@@ -11,7 +12,7 @@ export const startZeropsOutboxHost = () =>
     // Before any worker runs. The workers run inside this host's own bundle (worker.mjs), which carries one store
     // copy; it is claimed for the callers here and gets their keys from the host's handover.
     Effect.andThen(
-      startProcessObservability('outbox'),
+      Effect.andThen(startProcessObservability('outbox'), installOutboxCallRouting),
       receiveModuleCredentialHandover(MODULE_CREDENTIAL_CALLERS).pipe(
         Effect.flatMap((holders) => holdOwnStoreCopy(holders, MODULE_CREDENTIAL_CALLERS)),
       ),

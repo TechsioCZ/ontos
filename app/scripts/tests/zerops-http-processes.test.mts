@@ -1,9 +1,25 @@
-import { Option } from 'effect';
+import { NodeServices } from '@effect/platform-node';
+import { ConfigProvider, Effect, FileSystem, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { BULK_IMPORT_WORKLOADS } from '../../packages/core-runtime/src/actions/bulk-import-queue.ts';
+import { runsBackgroundWork } from '../../packages/core-runtime/src/runtime/background-work.ts';
+import { assortmentRegisteredWorkloadCalls } from '../../verticals/assortment/src/registered-workload-calls.ts';
+import { availabilityRegisteredWorkloadCalls } from '../../verticals/availability/src/registered-workload-calls.ts';
+import { catalogRegisteredWorkloadCalls } from '../../verticals/catalog/src/registered-workload-calls.ts';
+import { commerceCustomerContextRegisteredWorkloadCalls } from '../../verticals/commerce-customer-context/src/registered-workload-calls.ts';
+import { communicationsRegisteredWorkloadCalls } from '../../verticals/communications/src/registered-workload-calls.ts';
+import { partyRegistryRegisteredWorkloadCalls } from '../../verticals/party-registry/src/registered-workload-calls.ts';
+import { paymentRegisteredWorkloadCalls } from '../../verticals/payment/src/registered-workload-calls.ts';
+import { pricingRegisteredWorkloadCalls } from '../../verticals/pricing/src/registered-workload-calls.ts';
+import { privacyRegisteredWorkloadCalls } from '../../verticals/privacy/src/registered-workload-calls.ts';
+import { symmyIntegrationRegisteredWorkloadCalls } from '../../verticals/symmy-integration/src/registered-workload-calls.ts';
+import { readHostedUnits, workspaceRoot } from '../zerops/hosted-units.mts';
+import type { HostedUnit } from '../zerops/hosted-units.mts';
 import {
   httpProcessesFor,
   unitProcessPlan,
+  backgroundWorkEnvironment,
   balanceProcesses,
   listenedPorts,
   ownerPortsOf,
@@ -11,7 +27,23 @@ import {
   parseCgroupCpuMax,
   sharedPoolCap,
 } from '../zerops/http-processes.mts';
-import { loopbackPortOf, routingUnitCalls, unitCallRoute } from '../zerops/unit-call-routing.mts';
+import { loopbackPortOf, outboxCallRoute, routingUnitCalls, unitCallRoute } from '../zerops/unit-call-routing.mts';
+
+/** The module keys the staff search indexes of a unit declare. */
+const staffIndexModulesOf = Effect.fnUntraced(function* staffIndexModules(directory: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const root = `${workspaceRoot}/${directory}/src`;
+  const names = yield* fs.readDirectory(root, { recursive: true });
+  const sources = yield* Effect.forEach(
+    names.filter((name) => name.endsWith('.staff-index.ts')),
+    (name) => fs.readFileString(`${root}/${name}`),
+    { concurrency: 1 },
+  );
+  return [...new Set(sources.flatMap((source) => /\bmoduleId: '(?<key>[^']+)'/u.exec(source)?.[1] ?? []))];
+});
+
+/** A person's read, as a dispatcher takes it. */
+const READ = { path: '/reads/x' };
 
 it('reads a cgroup v2 CPU quota as whole cores and treats `max` and malformed values as no quota', () => {
   expect(parseCgroupCpuMax('400000 100000\n')).toEqual(Option.some(4));
@@ -52,7 +84,7 @@ it('loads each owner once and routes every cross-process call to its only privat
         shellProcesses: counts.shell,
       });
       for (const { port } of units) {
-        expect(route(port, '/reads/x')).toBe(processPort(port, 0));
+        expect(route(port, READ)).toBe(processPort(port, 0));
       }
     }
   }
@@ -113,29 +145,126 @@ it('sends a customer read to the shop copy and import work to the import copy of
   const shell = unitCallRoute({ ...layout, ownPorts: new Set(), ownProcess: null });
   const search = unitCallRoute({ ...layout, ownPorts: new Set([4300]), ownProcess: 0 });
   const [pricing, merchandise, party, catalog] = ['pricing', 'merchandise', PARTY_REGISTRY, 'catalog'].map(portOf);
-  const prices = '/pricing-api/reads/catalog-page-prices';
+  const prices = { path: '/pricing-api/reads/catalog-page-prices' };
   for (const route of [shell, search, shop]) {
     expect(route?.(pricing ?? 0, prices)).toBe(processPort(pricing ?? 0, 1));
-    expect(route?.(catalog ?? 0, '/catalog-api/reads/catalog-source-products')).toBe(processPort(catalog ?? 0, 0));
+    expect(route?.(catalog ?? 0, { path: '/catalog-api/reads/catalog-source-products' })).toBe(
+      processPort(catalog ?? 0, 0),
+    );
   }
   // The import's own calls stay in its process.
   expect(imports?.(pricing ?? 0, prices)).toBe(processPort(pricing ?? 0, 0));
-  expect(shell(merchandise ?? 0, '/merchandise-api/reads/records')).toBe(processPort(merchandise ?? 0, 1));
-  expect(shell(merchandise ?? 0, '/merchandise-api/merchandise/actions/place-storefront-order')).toBe(
+  expect(shell(merchandise ?? 0, { path: '/merchandise-api/reads/records' })).toBe(processPort(merchandise ?? 0, 1));
+  expect(shell(merchandise ?? 0, { path: '/merchandise-api/merchandise/actions/place-storefront-order' })).toBe(
     processPort(merchandise ?? 0, 1),
   );
-  expect(shell(merchandise ?? 0, '/merchandise-api/merchandise/actions/import-source-catalog')).toBe(
+  expect(shell(merchandise ?? 0, { path: '/merchandise-api/merchandise/actions/import-source-catalog' })).toBe(
     processPort(merchandise ?? 0, 0),
   );
-  expect(shell(party ?? 0, '/party-registry-api/reads/source-party-search')).toBe(processPort(party ?? 0, 0));
+  expect(shell(party ?? 0, { path: '/party-registry-api/reads/source-party-search' })).toBe(processPort(party ?? 0, 0));
 });
 
-it('leaves the shared port of a copied owner to the import, for callers such as the Outbox Worker', () => {
+/** The background loops process `replica` of the owners runs for one unit, by the names its loops give their owner. */
+const loopsRunning = Effect.fnUntraced(function* loopsOf(unit: HostedUnit, replica: number, ownerProcesses: number) {
+  const provider = ConfigProvider.fromUnknown(backgroundWorkEnvironment('owners', replica, ownerProcesses));
+  // A staff search build names its owner by the module key its index declares, every other loop by the app id.
+  const names = [unit.id, ...(yield* staffIndexModulesOf(unit.directory))];
+  const here = yield* Effect.forEach(names, runsBackgroundWork, { concurrency: 1 }).pipe(
+    Effect.provideService(ConfigProvider.ConfigProvider, provider),
+  );
+  return names.flatMap((name, index) => (here[index] === true ? [`${unit.id}: ${name}`] : []));
+});
+
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('runs the background loops of every hosted owner in exactly one process', () =>
+    Effect.gen(function* loopsOnce() {
+      const units = yield* readHostedUnits;
+      for (const cores of [1, 4]) {
+        const counts = httpProcessesFor(cores);
+        const served = unitProcessPlan(units, counts).flatMap(({ replica, role, units: entries }) =>
+          role === 'owners' ? entries.map((unit) => ({ replica, unit })) : [],
+        );
+        const running = yield* Effect.forEach(
+          served,
+          ({ replica, unit }) => loopsRunning(unit, replica, counts.owners),
+          { concurrency: 1 },
+        );
+        const loops = running.flat();
+        expect(loops.filter((loop, index) => loops.indexOf(loop) !== index)).toEqual([]);
+        expect(new Set(loops.map((loop) => loop.split(':')[0]))).toEqual(new Set(served.map(({ unit }) => unit.id)));
+      }
+    }),
+  );
+});
+
+const tokenOf = (workloadKey: string) =>
+  `Bearer e30.${Buffer.from(JSON.stringify({ workload: { workloadKey } })).toString('base64url')}.c2ln`;
+
+it('sends only the listed import workloads of the Outbox Worker to the import copy', () => {
+  const pricing = portOf('pricing');
+  const route = outboxCallRoute(ownerPortsOf(importAndShop, 2).copiedPorts);
+  const path = '/x-api/x/actions/any';
+  for (const workload of BULK_IMPORT_WORKLOADS) {
+    expect(route(pricing, { headers: { authorization: tokenOf(workload) }, path })).toBe(processPort(pricing, 0));
+  }
+  // An owner that runs once keeps its shared port, for an import too.
+  const sourceWrite = tokenOf('commerce.pricing.source-write');
+  expect(route(portOf('catalog'), { headers: { authorization: sourceWrite }, path })).toBe(portOf('catalog'));
+  // Every shape in which a dispatcher takes headers.
+  for (const headers of [['accept', '*/*', 'Authorization', sourceWrite], new Map([['authorization', sourceWrite]])]) {
+    expect(route(pricing, { headers, path })).toBe(processPort(pricing, 0));
+  }
+  expect(route(pricing, { path })).toBe(pricing);
+  for (const authorization of ['', 'Bearer not-a-token', 'Bearer a.b.c', tokenOf('commerce.pricing.source-read')]) {
+    expect(route(pricing, { headers: { authorization }, path })).toBe(pricing);
+  }
+});
+
+it('keeps every other job of the Outbox Worker beside the shop', () => {
+  const { copiedPorts } = ownerPortsOf(importAndShop, 2);
+  const route = outboxCallRoute(copiedPorts);
+  const destinations = [
+    assortmentRegisteredWorkloadCalls,
+    availabilityRegisteredWorkloadCalls,
+    catalogRegisteredWorkloadCalls,
+    commerceCustomerContextRegisteredWorkloadCalls,
+    communicationsRegisteredWorkloadCalls,
+    partyRegistryRegisteredWorkloadCalls,
+    paymentRegisteredWorkloadCalls,
+    pricingRegisteredWorkloadCalls,
+    privacyRegisteredWorkloadCalls,
+    symmyIntegrationRegisteredWorkloadCalls,
+  ]
+    .flat()
+    .flatMap(({ audience, jobKey, workloadKey }) => {
+      const port = portOf(audience);
+      const call = { headers: { authorization: tokenOf(workloadKey) }, path: '/x' };
+      return copiedPorts.has(port) ? [{ copy: route(port, call) === port ? 'shop' : 'import', jobKey }] : [];
+    });
+  const jobsAt = (copy: string) =>
+    [
+      ...new Set(destinations.flatMap((destination) => (destination.copy === copy ? [destination.jobKey] : []))),
+    ].toSorted();
+  expect(jobsAt('import')).toEqual(['integration.symmy.execute-symmy-job']);
+  expect(jobsAt('shop')).toEqual([
+    'commerce.channel-publication.revision-builder',
+    'commerce.search.run-search-projection-work',
+    'communications.core.message-handoff',
+    // Its reads, which are no listed import work.
+    'integration.symmy.execute-symmy-job',
+  ]);
+  // Payment, invoices, order e-mails and the Portal's sign-in e-mails call no copied owner as a workload, or none at all.
+  for (const path of ['/merchandise-api/reads/order-email', '/commerce-customer-context-api/reads/portal-access']) {
+    expect(route(portOf('merchandise'), { path })).toBe(portOf('merchandise'));
+  }
+});
+
+it('leaves the shared port of a copied owner to the shop, for every caller that knows no copies', () => {
   const owners = ownerPortsOf(importAndShop, 2);
   const pricing = portOf('pricing');
   const registry = portOf(REGISTRY);
-  expect(listenedPorts(owners, pricing, 0)).toEqual([pricing, processPort(pricing, 0)]);
-  expect(listenedPorts(owners, pricing, 1)).toEqual([processPort(pricing, 1)]);
+  expect(listenedPorts(owners, pricing, 0)).toEqual([processPort(pricing, 0)]);
+  expect(listenedPorts(owners, pricing, 1)).toEqual([pricing, processPort(pricing, 1)]);
   expect(listenedPorts(owners, registry, 1)).toEqual([registry, processPort(registry, 0)]);
   // Another set's further processes share the port.
   expect(listenedPorts(owners, 4300, 1)).toEqual([4300, processPort(4300, 1)]);
@@ -193,17 +322,16 @@ it('keeps an owner process calls to its units in itself and spreads calls to ano
     'https://x.test',
     'http://127.0.0.1:5432',
   ]);
-  const read = '/reads/x';
   const shell = unitCallRoute({ ...layout, ownPorts: new Set(), ownProcess: null });
-  expect([shell(4102, read), shell(4200, read), shell(3020, read)]).toEqual([24_102, 24_200, 13_020]);
+  expect([shell(4102, READ), shell(4200, READ), shell(3020, READ)]).toEqual([24_102, 24_200, 13_020]);
   // The storefront search set: its calls to its own units stay in it, the calls to it are spread in turn.
-  expect([shell(4300, read), shell(4300, read), shell(4300, read), shell(4300, read)]).toEqual([
+  expect([shell(4300, READ), shell(4300, READ), shell(4300, READ), shell(4300, READ)]).toEqual([
     14_300, 24_300, 34_300, 14_300,
   ]);
   const search = unitCallRoute({ ...layout, ownPorts: new Set([4300]), ownProcess: 2 });
-  expect([search(4300, read), search(4102, read)]).toEqual([34_300, 24_102]);
+  expect([search(4300, READ), search(4102, READ)]).toEqual([34_300, 24_102]);
   const owner = unitCallRoute({ ...layout, ownProcess: 0 });
-  expect([owner(4102, read), owner(4300, read), owner(4300, read)]).toEqual([14_102, 14_300, 24_300]);
+  expect([owner(4102, READ), owner(4300, READ), owner(4300, READ)]).toEqual([14_102, 14_300, 24_300]);
   expect(loopbackPortOf('http://localhost:4102')).toBeUndefined();
 });
 
@@ -220,7 +348,7 @@ it('moves routed unit ports into a scheduler lane block without shifting unrelat
     shellProcesses: 1,
   };
   const route = unitCallRoute(layout);
-  expect([4102, 4200, 4300, 3020, 5432].map((port) => route(port, '/reads/x'))).toEqual([
+  expect([4102, 4200, 4300, 3020, 5432].map((port) => route(port, READ))).toEqual([
     16_102, 16_200, 16_300, 15_020, 5432,
   ]);
 });

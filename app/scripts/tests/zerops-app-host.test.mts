@@ -1,8 +1,25 @@
 import type { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 
-import { Clock, ConfigProvider, Deferred, Duration, Effect, Fiber, Option, Predicate, Ref, Schema } from 'effect';
-import { HttpClient, HttpClientResponse, HttpServerRequest } from 'effect/http';
+import { NodeHttpServer } from '@effect/platform-node';
+import {
+  Clock,
+  ConfigProvider,
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Option,
+  Predicate,
+  Ref,
+  Schema,
+  Scope,
+} from 'effect';
+import { HttpClient, HttpClientResponse, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
+import { NetAddress } from 'effect/net';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { parseDocument } from 'yaml';
@@ -25,12 +42,13 @@ import {
   reconcileFixtures,
   serveWithFixtures,
   waitForReplicas,
+  whileEveryProcessRuns,
 } from '../zerops/app-host.mts';
 import { AppHostBootRefused, BOOT_REFUSAL_RECHECK, untilBootAccepted } from '../zerops/boot-refusal.mts';
 import { demoFixturesEnabled, n1StorefrontOrigin } from '../zerops/deployment-profile.mts';
 import { hostedUnits } from '../zerops/hosted-units.mts';
 import { makeHostRefusalLog } from '../zerops/host-refusal-log.mts';
-import { balanceProcesses, httpProcessesFor, unitProcessPlan } from '../zerops/http-processes.mts';
+import { PROCESS_PORT_STRIDE, balanceProcesses, httpProcessesFor, unitProcessPlan } from '../zerops/http-processes.mts';
 import { makeSupersedeDrain } from '../zerops/supersede-drain.mts';
 import type { ReleaseIntent, Topology } from '../zerops/hosted-units.mts';
 import { asciiSource, ownerEntrySource } from '../zerops/owner-entry.mts';
@@ -208,6 +226,52 @@ it.effect('public readiness identifies only the serving checkout, never an unava
     const unavailable = yield* serve(revision);
     expect(unavailable.status).toBe(503);
     expect(unavailable.headers[header]).toBeUndefined();
+  }),
+);
+
+it.effect(
+  'ends the host, no longer ready, when either copy of an owner ends, and leaves its work to no other copy',
+  () =>
+    Effect.gen(function* copyEnds() {
+      for (const ending of [0, 1]) {
+        const ready = yield* Ref.make(true);
+        const crash = yield* Deferred.make<never, AppHostError>();
+        const exits = [0, 1].map((copy) => (copy === ending ? Deferred.await(crash) : Effect.never));
+        const host = yield* whileEveryProcessRuns(exits, ready, Effect.never).pipe(Effect.flip, Effect.forkChild);
+        yield* Effect.yieldNow;
+        expect(yield* Ref.get(ready)).toBe(true);
+        yield* Deferred.fail(crash, new AppHostError({ reason: 'an owner process ended' }));
+        expect(yield* Fiber.join(host)).toMatchObject({ reason: 'an owner process ended' });
+        expect(yield* Ref.get(ready)).toBe(false);
+      }
+    }),
+);
+
+it.live("asks the shop's copy for a person and refuses when it is gone: no other copy stands in", () =>
+  Effect.gen(function* goneCopy() {
+    const scope = yield* Scope.make();
+    const context = yield* Layer.buildWithScope(NodeHttpServer.layerTest, scope);
+    const server = Context.get(context, HttpServer.HttpServer);
+    yield* server.serve(Effect.succeed(HttpServerResponse.text('shop'))).pipe(Scope.provide(scope));
+    const listening = NetAddress.isUnixPathAddress(server.address) ? 0 : server.address.port;
+    // The unit whose second copy listens there.
+    const unitPort = listening - 2 * PROCESS_PORT_STRIDE;
+    const ask = hostApplication(
+      new Map([['pricing', unitPort]]),
+      yield* Ref.make(true),
+      Effect.succeed(Option.some('approved')),
+      makeHostRefusalLog(),
+      makeSupersedeDrain(),
+      {
+        copiedPorts: new Set([unitPort]),
+        search: balanceProcesses(1),
+        searchPorts: new Set(),
+        shell: balanceProcesses(1),
+      },
+    ).pipe(requestAt('/_m/pricing/pricing-api/reads/catalog-page-prices'));
+    expect((yield* ask).status).toBe(200);
+    yield* Scope.close(scope, Exit.void);
+    expect((yield* ask).status).toBe(502);
   }),
 );
 

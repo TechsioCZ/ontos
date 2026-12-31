@@ -22,6 +22,7 @@ import { withKeepAlive } from './http-keep-alive.mts';
 import {
   SEARCH_UNIT_IDS,
   httpProcessesFor,
+  backgroundWorkEnvironment,
   balanceProcesses,
   ownerCopyFor,
   ownerPortsOf,
@@ -631,6 +632,16 @@ export interface CredentialHolder<Requirements = never> {
   readonly exit: Effect.Effect<never, AppHostError, Requirements>;
   readonly handOver: (message: Uint8Array) => Effect.Effect<void>;
 }
+
+/**
+ * Runs `serving` for as long as every process does. Each process serves units, or a copy of them, that no other one
+ * stands in for: when one ends, the host is no longer ready and ends too, and Zerops starts the container again.
+ */
+export const whileEveryProcessRuns = <Failure, ServingFailure, Requirements, ServingRequirements>(
+  exits: readonly Effect.Effect<never, Failure, Requirements>[],
+  ready: Ref.Ref<boolean>,
+  serving: Effect.Effect<never, ServingFailure, ServingRequirements>,
+) => Effect.raceFirst(Effect.raceAllFirst(exits).pipe(Effect.tapError(() => Ref.set(ready, false))), serving);
 
 export const makeCredentialHolder = Effect.fn('AppHost.makeCredentialHolder')(function* makeCredentialHolder<
   Requirements,
@@ -2240,7 +2251,7 @@ export const hostApplication = <Failure, Requirements>(
     const searched = processes.searchPorts.has(unitPort) ? processes.search : undefined;
     const set = unitPort === SHELL_PORT ? processes.shell : searched;
     const serveHere = Effect.acquireUseRelease(
-      Effect.sync(() => set?.pick() ?? ownerCopyFor(processes.copiedPorts.has(unitPort), upstreamPath)),
+      Effect.sync(() => set?.pick() ?? ownerCopyFor(processes.copiedPorts.has(unitPort), false)),
       (replica) => relayTo(processPort(unitPort, replica)),
       (replica) => Effect.sync(() => set?.release(replica)),
     );
@@ -2636,9 +2647,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   const searchProcesses = plan.filter(({ role }) => role === 'search').length;
   const containerPoolCap = yield* Config.option(Config.Int('ONTOS_DATABASE_POOL_MAX_CONNECTIONS'));
   const replicaEnvironment = (role: UnitProcess['role'], replica: number): ChildEnvironment => ({
-    // Both owner processes run it: each has units the other lacks. The loops of the units in both take turns on their
-    // rows (an expiry sweep, a leased sweep), as those of two containers do during a release.
-    ONTOS_BACKGROUND_WORK: role === 'owners' || replica === 0 ? 'true' : 'false',
+    ...backgroundWorkEnvironment(role, replica, httpProcesses.owners),
     // How many processes share each port of this one; the two owner processes share none.
     ONTOS_HTTP_PROCESSES: String(role === 'owners' ? 1 : httpProcesses[role]),
     ONTOS_OWNER_PROCESSES: String(httpProcesses.owners),
@@ -3171,6 +3180,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
             ...Object.fromEntries(
               Object.entries(ownerSecrets[SHELL_ID] ?? {}).filter(([key]) => key === 'ONTOS_EMAIL_DISPATCH_SECRET'),
             ),
+            ONTOS_COPIED_OWNER_PORTS: [...ownerPorts.copiedPorts].join(','),
             OUTBOX_WORKER_HEALTH_PORT: String(OUTBOX_HEALTH_PORT),
             PORT: String(OUTBOX_HEALTH_PORT),
           },
@@ -3206,7 +3216,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     });
     return yield* Effect.raceFirst(outbox, renew);
   });
-  return yield* Effect.raceFirst(Effect.raceAllFirst(exits), takesAuthority ? startup : observeOnly);
+  return yield* whileEveryProcessRuns(exits, ready, takesAuthority ? startup : observeOnly);
 });
 
 /**

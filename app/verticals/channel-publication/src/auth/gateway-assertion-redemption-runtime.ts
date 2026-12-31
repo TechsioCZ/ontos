@@ -143,7 +143,7 @@ export const GatewayAssertionRedemptionLive = Layer.effect(
   GatewayAssertionRedemptionService,
   Effect.gen(function* makeGatewayAssertionRedemptionService() {
     const { client } = yield* GatewayAssertionRedemptionDatabase;
-    yield* forkBackgroundWork(sweepContinuously(client));
+    yield* forkBackgroundWork(AUDIENCE)(sweepContinuously(client));
     return makeGatewayAssertionRedemption(client);
   }),
 );

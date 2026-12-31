@@ -126,7 +126,7 @@ export const staffFirstBuildSweep = <Failure, Requirements>(
         onSuccess: () => Effect.void,
       }),
       Effect.repeat(Schedule.spaced(CORE_SEARCH_STAFF_FIRST_BUILD_INTERVAL)),
-      forkBackgroundWork,
+      forkBackgroundWork(moduleKey),
     ),
   );
 
