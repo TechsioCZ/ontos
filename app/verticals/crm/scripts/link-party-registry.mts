@@ -115,14 +115,16 @@ export const addressContactPoint = (address: string | undefined) => {
 };
 
 /** The registry customer this client already is: same IČO, or (no IČO) the same exact name. */
-export const matchingCustomer = (client: CrmClient, customers: readonly Customer[]) =>
-  customers.find(
+export const matchingCustomer = (client: CrmClient, customers: readonly Customer[]) => {
+  const matches = customers.filter(
     (customer) =>
       customer.status === 'ACTIVE' &&
       (client.regNo === undefined
         ? Option.isSome(customer.displayName) && fold(customer.displayName.value) === fold(client.name)
         : Option.getOrNull(customer.companyId) === client.regNo),
   );
+  return matches.length > 1 ? 'ambiguous' : matches[0];
+};
 
 /**
  * The Party candidate name fields for one CRM client. Party Registry derives `displayName` from
@@ -315,42 +317,43 @@ const main = (apply: boolean) =>
     const now = DateTime.formatIso(yield* DateTime.now);
     const summary = { created: 0, linked: 0, reused: 0, review: 0 };
     for (const crmClient of pending) {
-      const existing = matchingCustomer(
-        crmClient,
-        customers.filter((customer) => !linked.has(customer.counterpartyId)),
-      );
-      const checksumNote = validIco(crmClient.regNo) ? '' : ', neplatný kontrolní součet';
-      const identifierLabel = crmClient.regNo === undefined ? '' : ` (IČO ${crmClient.regNo}${checksumNote})`;
-      const decisionLabel =
-        existing === undefined
-          ? 'založit v registru'
-          : `existující zákazník ${Option.getOrElse(existing.displayName, () => '')}`;
-      yield* Console.log(`- ${crmClient.name}${identifierLabel}: ${decisionLabel}`);
-      if (apply) {
-        let link: typeof PartyLink.Type;
-        if (existing === undefined) {
-          const created = yield* createCustomer(client, crmClient, now);
-          if (created.needsReview) {
-            summary.review += 1;
-            yield* Console.log('  ! shoda s jinou Party čeká na rozhodnutí v Zákaznících; nepropojeno');
-            continue;
+      const existing = matchingCustomer(crmClient, customers);
+      if (existing === 'ambiguous' || (existing !== undefined && linked.has(existing.counterpartyId))) {
+        summary.review += 1;
+      } else {
+        const checksumNote = validIco(crmClient.regNo) ? '' : ', neplatný kontrolní součet';
+        const identifierLabel = crmClient.regNo === undefined ? '' : ` (IČO ${crmClient.regNo}${checksumNote})`;
+        const decisionLabel =
+          existing === undefined
+            ? 'založit v registru'
+            : `existující zákazník ${Option.getOrElse(existing.displayName, () => '')}`;
+        yield* Console.log(`- ${crmClient.name}${identifierLabel}: ${decisionLabel}`);
+        if (apply) {
+          let link: typeof PartyLink.Type;
+          if (existing === undefined) {
+            const created = yield* createCustomer(client, crmClient, now);
+            if (created.needsReview) {
+              summary.review += 1;
+              yield* Console.log('  ! shoda s jinou Party čeká na rozhodnutí v Zákaznících; nepropojeno');
+              continue;
+            }
+            summary.created += 1;
+            link = yield* Schema.decodeUnknownEffect(PartyLink)(created.link);
+          } else {
+            summary.reused += 1;
+            link = { counterpartyId: existing.counterpartyId, partyId: existing.partyId };
           }
-          summary.created += 1;
-          link = yield* Schema.decodeUnknownEffect(PartyLink)(created.link);
-        } else {
-          summary.reused += 1;
-          link = { counterpartyId: existing.counterpartyId, partyId: existing.partyId };
+          const result = yield* client.apply(
+            crmAudience,
+            applyCrmCommand,
+            { _tag: 'LinkClientParty', clientId: crmClient.id, partyRef: link },
+            revision,
+            [partyAudience],
+          );
+          ({ revision } = result);
+          linked.add(link.counterpartyId);
+          summary.linked += 1;
         }
-        const result = yield* client.apply(
-          crmAudience,
-          applyCrmCommand,
-          { _tag: 'LinkClientParty', clientId: crmClient.id, partyRef: link },
-          revision,
-          [partyAudience],
-        );
-        ({ revision } = result);
-        linked.add(link.counterpartyId);
-        summary.linked += 1;
       }
     }
     yield* Console.log(

@@ -127,7 +127,7 @@ import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { BULK_OWNER_ACTION_ITEM_LIMIT } from '@app/party-registry/domain/bulk-owner-action';
 import type { GatewayDelegationSubject } from '@app/shared-contracts/gateway-context-server';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
+import { SymmyCustomerDenialCodeSchema, SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
 import { Config, Context, Effect, Layer, Match, Option, Predicate, Redacted, Result, Schema, Struct } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
@@ -338,12 +338,22 @@ const operations = [
 type Operation = (typeof operations)[number];
 type IntentScope = Pick<SymmyEffectAdapterInput, 'effect' | 'legalEntityId'>;
 type Status = SymmyOwnerStatus;
-const outcome = (input: Pick<SymmyEffectAdapterInput, 'effect'>, status: Status) =>
-  Schema.decodeUnknownEffect(SymmyEffectOutcomeSchema)({
-    effectId: input.effect.ref.effectId,
-    owner: input.effect.ref.operation.moduleId,
-    status,
-  }).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+const denialCode = (owner: string, code: string | undefined) => {
+  if (Schema.is(SymmyCustomerDenialCodeSchema)(code)) {
+    return code;
+  }
+  if (owner === tax) {
+    return 'vat_declaration_rejected';
+  }
+  return owner === party ? 'party_command_denied' : 'customer_context_denied';
+};
+const outcome = (input: Pick<SymmyEffectAdapterInput, 'effect'>, status: Status, code?: string) => {
+  const owner = input.effect.ref.operation.moduleId;
+  const result = { effectId: input.effect.ref.effectId, owner, status };
+  return Schema.decodeUnknownEffect(SymmyEffectOutcomeSchema)(
+    status === 'denied' ? { ...result, reasonCode: denialCode(owner, code) } : result,
+  ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+};
 
 const sourceMatches = (
   input: IntentScope,
@@ -609,6 +619,13 @@ export const symmyPartyCommerceIntentMatchesEffect = (input: IntentScope, intent
 const invocationErrorSchema = Schema.Struct({
   invocationId: ResolvePartyCommandCommitPayloadSchema.members[0].fields.invocationId,
 });
+const vatSourceDenied = Schema.is(
+  Schema.Struct({
+    code: Schema.Literal('tax_buyer_vat_import_access_denied'),
+    reasons: Schema.Tuple([Schema.Literal('SOURCE_NOT_AUTHORITATIVE')]),
+    status: Schema.Literal(403),
+  }),
+);
 const ownerFailureSchema = Schema.Struct({
   code: Schema.optionalKey(Schema.String),
   status: Schema.optionalKey(Schema.Number),
@@ -648,13 +665,13 @@ const ownerFailure = Effect.fn('SymmyPartyCommerceAdapters.ownerFailure')(functi
     return yield* symmyJobWorkerUnavailable(cause);
   }
   if (Schema.is(PartyCommandUnprocessableProblemSchema)(cause)) {
-    return yield* outcome(input, 'denied');
+    return yield* outcome(input, 'denied', cause.code);
   }
   const failure = Schema.decodeUnknownOption(ownerFailureSchema)(cause);
   if (Option.isSome(failure)) {
     const { code, status } = failure.value;
     if (status === 401 || status === 403) {
-      return yield* outcome(input, 'denied');
+      return yield* outcome(input, 'denied', vatSourceDenied(cause) ? 'vat_source_not_authoritative' : code);
     }
     if (status === 404) {
       return yield* outcome(input, 'unresolved');
@@ -3115,7 +3132,7 @@ const bulkAnswerOf = Effect.fn('SymmyPartyCommerceAdapters.bulkAnswer')(function
   return {
     completed: answer.completed,
     effectId,
-    outcome: yield* outcome({ effect }, answer.settledAs),
+    outcome: yield* outcome({ effect }, answer.settledAs, answer.refusalCode),
     receipt,
     status: 'settled',
   };

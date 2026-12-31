@@ -181,18 +181,19 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                 .from(parties)
                 .where(eq(parties.tenantId, tenantId));
               recording = true;
-              const refusedCreate = yield* create(collisionCandidate).pipe(Effect.flip);
+
               const refusedMatch = yield* match(collisionCandidate).pipe(Effect.flip);
+              const separate = yield* create(collisionCandidate);
               recording = false;
-              expect(refusedCreate).toMatchObject({ reason: 'organization_business_review_required' });
+              assert.isOk(separate.outcome === 'CREATED');
               expect(refusedMatch).toMatchObject({ reason: 'organization_business_review_required' });
-              expect(refusedCreate).not.toHaveProperty('partyRef');
+              expect(separate.partyRef).not.toEqual(person.partyRef);
               expect(refusedMatch).not.toHaveProperty('candidateParties');
               const afterCollision = yield* transaction
                 .select({ partyId: parties.partyId })
                 .from(parties)
                 .where(eq(parties.tenantId, tenantId));
-              expect(afterCollision).toEqual(beforeCollision);
+              expect(afterCollision).toHaveLength(beforeCollision.length + 1);
               const candidate = yield* organization('Unmatched source corporation', 'org-record', 'org-create');
               recording = true;
               const created = yield* create(candidate);
@@ -267,12 +268,10 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                 'malformed-weak',
               );
               recording = true;
-              expect(yield* create(malformed).pipe(Effect.flip)).toMatchObject({
-                reason: 'organization_business_review_required',
-              });
               expect(yield* match(malformed).pipe(Effect.flip)).toMatchObject({
                 reason: 'organization_business_review_required',
               });
+              expect((yield* create(malformed)).outcome).toBe('CREATED');
               recording = false;
               for (const currentType of ['UNRESOLVED', 'PERSON'] as const) {
                 const displayName = `Internal ${currentType} legacy display`;
@@ -287,12 +286,10 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                 });
                 const control = yield* organization(displayName, `display-${currentType}`, `display-${currentType}`);
                 recording = true;
-                expect(yield* create(control).pipe(Effect.flip)).toMatchObject({
-                  reason: 'organization_business_review_required',
-                });
                 expect(yield* match(control).pipe(Effect.flip)).toMatchObject({
                   reason: 'organization_business_review_required',
                 });
+                expect((yield* create(control)).outcome).toBe('CREATED');
                 recording = false;
               }
               const businessOnly = yield* organization(
@@ -307,12 +304,10 @@ it.layer(services, { excludeTestServices: true })((suite) => {
               expect(businessOnlyResult.candidateParties).toEqual([]);
               const weak = yield* organization('Internal corporation name', 'different-org-record', 'weak-occurrence');
               recording = true;
-              expect(yield* create(weak).pipe(Effect.flip)).toMatchObject({
-                reason: 'organization_business_review_required',
-              });
               expect(yield* match(weak).pipe(Effect.flip)).toMatchObject({
                 reason: 'organization_business_review_required',
               });
+              expect((yield* create(weak)).outcome).toBe('CREATED');
               expect(
                 yield* create(candidate, { ...scope, principalId: otherPrincipalId }).pipe(Effect.flip),
               ).toMatchObject({ reason: 'client_source_effect_identity_conflict' });
@@ -368,7 +363,7 @@ it.layer(services, { excludeTestServices: true })((suite) => {
               recording = false;
               const outputs = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
                 created,
-                refusedCreate,
+                separate,
                 refusedMatch,
                 businessOnlyResult,
                 replay,

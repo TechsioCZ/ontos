@@ -1010,7 +1010,11 @@ it.layer(NodeCrypto.layer)((suite) => {
             recordInvocationId: recordInto(invocations),
             recordOwnerReceipt: recordInto(receipts),
           });
-          expect(result).toMatchObject({ owner: 'party.registry', status: 'denied' });
+          expect(result).toMatchObject({
+            owner: 'party.registry',
+            reasonCode: code.startsWith('party_relationship') ? 'party_command_denied' : code,
+            status: 'denied',
+          });
           expect(peer.addContact.sent).toHaveLength(1);
           expect(peer.addContact.sent[0]?.headers.get('idempotency-key')).toBe(effectId);
           expect(peer.gateway).toHaveLength(1);
@@ -1432,7 +1436,7 @@ it.layer(NodeCrypto.layer)((suite) => {
         const adapter = yield* createAdapter;
         const pinned = yield* withOriginalRequest({ ...input(), legalEntityId: sellingLegalEntityId });
         expect(yield* adapter.recover(pinned)).toEqual({
-          outcome: { effectId, owner: 'party.registry', status: 'denied' },
+          outcome: { effectId, owner: 'party.registry', reasonCode: 'party_command_denied', status: 'denied' },
           status: 'settled',
         });
         expect(peer.factReads).toBe(1);
@@ -5422,6 +5426,7 @@ it.layer(NodeCrypto.layer)((suite) => {
           });
           for (const refusal of [
             { code: 'tax_buyer_vat_import_access_denied', reasons: [] },
+            { code: 'tax_buyer_vat_import_access_denied', reasons: ['SOURCE_NOT_AUTHORITATIVE'] },
             { code: 'action_permission_denied', reasons: ['SOURCE_NOT_AUTHORITATIVE', 'private-owner-text'] },
           ]) {
             reset();
@@ -5438,6 +5443,7 @@ it.layer(NodeCrypto.layer)((suite) => {
             expect(yield* adapter.execute(vatInput(vatBuyer, false))).toEqual({
               effectId,
               owner: 'commerce.tax',
+              reasonCode: refusal.reasons.length === 1 ? 'vat_source_not_authoritative' : refusal.code,
               status: 'denied',
             });
             expect(peer.buyerVat.sent).toHaveLength(1);

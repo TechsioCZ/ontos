@@ -20,12 +20,13 @@ const [ownerAddressLabel] = AddSavedAddressPayloadSchema.fields.label.schema.mem
 const addressLabel = ownerAddressLabel.check(storable);
 const SymmyCustomerIdSchema = boundedText.pipe(Schema.brand('SymmyCustomerId'));
 
-/** ICO and CZ_DIC are checked by the Party Registry owner schema itself, so the rules cannot drift. */
+/** The plan reports unusable ICO values as hints. DIČ remains subject to Party validation. */
 const SymmyOfficialIdentifierSchema = Schema.Struct({
   type: Schema.Literals(['ICO', 'CZ_DIC']),
-  value: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  value: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(100), storable),
 }).check(
   Schema.makeFilter(({ type, value }) =>
+    type === 'ICO' ||
     Result.isSuccess(Schema.decodeUnknownResult(OfficialIdentifierInputSchema)({ identifierType: type, value }))
       ? undefined
       : `invalid ${type} value`,

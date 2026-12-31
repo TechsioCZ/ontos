@@ -471,7 +471,7 @@ const findPriorCandidateCase = Effect.fn('PartyMatchingPersistenceService.findPr
     fingerprint: string,
   ) {
     const [prior] = yield* transaction
-      .select()
+      .select({ candidateCaseId: duplicateCandidateCases.candidateCaseId })
       .from(duplicateCandidateCases)
       .where(
         and(
@@ -538,7 +538,10 @@ const createOrReuseCase = Effect.fn('PartyMatchingPersistenceService.createOrReu
   const [candidateCase] = yield* transaction
     .insert(duplicateCandidateCases)
     .values(values)
-    .returning()
+    .returning({
+      candidateCaseId: duplicateCandidateCases.candidateCaseId,
+      selectedPartyId: duplicateCandidateCases.selectedPartyId,
+    })
     .pipe(Effect.mapError(unavailable));
   if (candidateCase === undefined) {
     return yield* unavailable();
@@ -1486,6 +1489,7 @@ const insertOrganizationSourceParty = Effect.fn('PartyMatchingPersistenceService
     transaction: Parameters<CreateOrMatchPartyOperation>[0],
     input: Parameters<CreateOrMatchPartyOperation>[1],
     businessName: string,
+    possibleDuplicates: readonly string[],
   ) {
     const evaluation = yield* requirePartySubjectEvidence(input.candidate).pipe(
       Effect.flatMap(Schema.encodeEffect(PartyEvidenceEvaluationSchema)),
@@ -1537,6 +1541,15 @@ const insertOrganizationSourceParty = Effect.fn('PartyMatchingPersistenceService
       },
       input.vies,
     );
+    if (possibleDuplicates.length > 0) {
+      // A fresh Party makes this evaluation unique. Keep review separate from the confirmed source receipt.
+      yield* createOrReuseCase(transaction, {
+        candidate: input.candidate,
+        partyIds: [party.partyId, ...possibleDuplicates],
+        tenantId: input.tenantId,
+        skipOpenLookup: true,
+      });
+    }
     return party.partyId;
   },
 );
@@ -1639,8 +1652,13 @@ const createOrganizationSourceParty = Effect.fn('PartyMatchingPersistenceService
     // The company DIČ the source states becomes a current Party identifier, on a new Party or on the one it matched.
     const acceptedIds = new Set<string>();
     if (partyId === undefined) {
-      yield* requireNoNativeCollision(transaction, input.tenantId, candidate);
-      partyId = yield* insertOrganizationSourceParty(transaction, input, candidate.businessName);
+      const possibleDuplicates = yield* findWeakCandidatePartyIds(
+        transaction,
+        input.tenantId,
+        input.candidate,
+        yield* DateTime.nowAsDate,
+      );
+      partyId = yield* insertOrganizationSourceParty(transaction, input, candidate.businessName, possibleDuplicates);
     } else {
       if (
         correlation === undefined ||

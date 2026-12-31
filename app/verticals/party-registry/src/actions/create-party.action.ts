@@ -1,4 +1,4 @@
-import { prepareVies } from '../services/vies-observations.ts';
+import { candidateViesIdentifiers, prepareVies } from '../services/vies-observations.ts';
 import type { ViesObservations } from '../services/vies-observations.ts';
 import {
   withPartyClientSourceActionPayload,
@@ -204,6 +204,6 @@ export const createPartyAction = defineAction(
   createPartyServices,
   {
     prepareServices: (payload) =>
-      prepareVies(payload.candidate.officialIdentifiers).pipe(Effect.map(createPartyServicesWithVies)),
+      prepareVies(candidateViesIdentifiers(payload.candidate)).pipe(Effect.map(createPartyServicesWithVies)),
   },
 );

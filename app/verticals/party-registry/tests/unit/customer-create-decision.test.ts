@@ -45,6 +45,12 @@ it('reuses the active customer that already carries the IČO', () => {
   expect(Option.getOrNull(found)?.companyId).toBe('27082440');
 });
 
+it('does not choose between active customers sharing an IČO', () => {
+  expect(Option.isNone(existingCustomerWithCompanyId([customer('27082440'), customer('27082440')], '27082440'))).toBe(
+    true,
+  );
+});
+
 it('creates anew for a fresh IČO, a missing IČO, or only an archived duplicate', () => {
   expect(Option.isNone(existingCustomerWithCompanyId([customer('27082440')], '45317054'))).toBe(true);
   expect(Option.isNone(existingCustomerWithCompanyId([customer('27082440')], ''))).toBe(true);
