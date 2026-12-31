@@ -435,6 +435,18 @@ describe("the verdict on a cart whose products were read before", () => {
     expect(await unitPrices()).toEqual([95, 90]);
   });
 
+  it("is asked for again when only the VAT rate changed", async () => {
+    catalog = { products: [{ ...product({}), vatRate: 12 }], revision: 3 };
+    await quoteInRequest(cart(1, 121));
+    expect(actionSent).toHaveLength(2);
+  });
+
+  it("is asked for again when only a shipping price changed, which the products do not name", async () => {
+    catalog = { ...catalog, revision: 4 };
+    await quoteInRequest(cart(1, 121));
+    expect(actionSent).toHaveLength(2);
+  });
+
   it("waits for the customer's price on a line that had one", async () => {
     const held = cart(1, 121);
     await quoteInRequest({

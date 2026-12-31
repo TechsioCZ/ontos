@@ -449,7 +449,8 @@ export const knownCartProducts = async (lines: CartSelection, options: Operation
       known.push(product);
     }
     const [first] = known;
-    if (first === undefined) {
+    // Of several revisions, none is the one the fresh read will name.
+    if (first === undefined || known.some(({ page }) => page.revision !== first.page.revision)) {
       return null;
     }
     const { currency } = marketOfferOf(first.page, entry.marketId);
