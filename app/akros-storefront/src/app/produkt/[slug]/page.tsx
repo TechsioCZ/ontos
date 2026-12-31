@@ -44,6 +44,7 @@ import {
   readProducts,
   getRecommendations,
   priceProductSelection,
+  startRecommendations,
 } from "@/ontos/catalog-server";
 import { purchaseProductOf, purchaseVariantOf } from "@/ontos/catalog-projection";
 import { renderOperation } from "@/ontos/render-operation";
@@ -311,6 +312,9 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps, offer
     ...(table.detailVariant ? [table.detailVariant] : []),
   ];
   const pending = !offers && portalCookie(requestHeaders.get("cookie")) !== "";
+  if (pending) {
+    void startRecommendations(product);
+  }
   // The document owns simple stock; the table owns variant locations, alongside its prices.
   const units = purchase.hasMultipleVariants ? shownVariants : [purchase.purchaseItem];
   const needsStock = purchase.hasMultipleVariants ? !pending : !offers;
