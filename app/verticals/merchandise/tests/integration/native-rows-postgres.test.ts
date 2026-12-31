@@ -11,7 +11,7 @@ import { makeCoreSearchStaffWriters } from '@app/core-runtime/search/structured/
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { asc, sql } from 'drizzle-orm';
-import { DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { assert, expect, it } from 'effect-rstest';
@@ -129,9 +129,17 @@ const importFixture = Effect.gen(function* importFixture() {
   const runImport = Effect.fn('NativeRowsTest.runImport')(function* runImport<Failure, Requirements>(
     command: typeof MerchandiseCommandPayloadSchema.Encoded.command,
     expectedRevision: number,
-    /** Commits between the plan and the company lock. */
+    /** Commits between the plan and the company lock, as another request does: on a connection of its own. */
     meanwhile: Effect.Effect<unknown, Failure, Requirements>,
   ) {
+    const planning = yield* Deferred.make<null>();
+    const committed = yield* Deferred.make<unknown, Failure>();
+    // Forked before this import opens its transaction: a write started inside it would be part of it, and undone with it.
+    yield* Deferred.await(planning).pipe(
+      Effect.andThen(meanwhile),
+      Deferred.into(committed),
+      Effect.forkScoped({ startImmediately: true }),
+    );
     const invocationId = yield* nextId;
     const payload = yield* Schema.decodeEffect(MerchandiseCommandPayloadSchema)({ command, expectedRevision });
     const tax = yield* prepareCommandTax(payload.command, company).pipe(
@@ -141,7 +149,8 @@ const importFixture = Effect.gen(function* importFixture() {
       Effect.gen(function* invocation() {
         const prepared = { actionInvocationId: invocationId, payload, tax };
         const planned = yield* planSourceImport({ select: transaction.select }, company, prepared);
-        yield* meanwhile;
+        yield* Deferred.succeed(planning, null);
+        yield* Deferred.await(committed);
         // A plan whose head moved is dropped, and the whole import runs in the transaction that found it out.
         const plan =
           Option.isSome(planned) && (yield* lockUnchangedHead(transaction, store, planned.value.rowVersion))
@@ -156,7 +165,7 @@ const importFixture = Effect.gen(function* importFixture() {
         return { planned: plan !== undefined, result };
       }),
     );
-  });
+  }, Effect.scoped);
   const importRows = Effect.fn('NativeRowsTest.importRows')(function* importRows(
     rows: readonly [Row, ...Row[]],
     expectedRevision: number,
@@ -180,7 +189,7 @@ const importFixture = Effect.gen(function* importFixture() {
           .orderBy(asc(products.ordinal)),
         revision: head?.revision ?? 0,
         variants: yield* transaction
-          .select({ name: productVariants.name, sku: productVariants.sku })
+          .select({ name: productVariants.name, productId: productVariants.productId, sku: productVariants.sku })
           .from(productVariants)
           .where(whereScope(productVariants, store)),
       };
@@ -344,12 +353,70 @@ it.layer(services, { excludeTestServices: true })('native catalog rows on Postgr
       });
       const after = yield* stored;
       expect(after.products.map(({ name }) => name)).toEqual(['Šroub A', 'Nový šroub']);
-      expect(new Set(after.variants.map(({ sku }) => sku))).toEqual(new Set(['A-6', 'A-8', 'ERP-V1']));
+      // An ERP product of one variant is that variant: the SKU it sells under is the product's own.
+      expect(after.products.map(({ sku }) => sku)).toEqual(['A', 'ERP-V1']);
+      expect(new Set(after.variants.map(({ sku }) => sku))).toEqual(new Set(['A-6', 'A-8']));
       expect(yield* upsert('Nový šroub', '2026-11-21T10:00:00Z')).toMatchObject({
         planned: true,
         result: { revision: 3, sourceUpsert: { outcome: 'UNCHANGED' } },
       });
       expect(yield* stored).toEqual(after);
+    }).pipe(Effect.scoped),
+  );
+
+  suite.effect('rewrites every variant of a changed ERP product on its plan, and no other product', () =>
+    Effect.gen(function* erpVariants() {
+      const { importRows, runImport, stored } = yield* importFixture;
+      yield* importRows([create('A')], 0);
+      const upsert = (secondName: string, sourceUpdatedAt: string) =>
+        runImport(
+          {
+            _tag: 'UpsertSourceProduct',
+            catalogProductId: 'catalog-2',
+            erpCode: 'ERP-2',
+            lifecycle: 'ACTIVE',
+            name: 'Matice',
+            sourceRecordId: 'product:erpId:ERP-2',
+            sourceUpdatedAt,
+            variants: [
+              { catalogVariantId: 'variant-1', name: 'M6', priceNetMinor: 10_000, sku: 'ERP-V1', stockOnHand: 7 },
+              { catalogVariantId: 'variant-2', name: secondName, priceNetMinor: 20_000, sku: 'ERP-V2', stockOnHand: 3 },
+            ],
+          },
+          1,
+          Effect.void,
+        );
+      const variantsOf = ({ products: rows, variants }: Effect.Success<typeof stored>, productSku: string) => {
+        const product = rows.find(({ sku }) => sku === productSku);
+        return new Map(
+          variants.flatMap(({ name, productId, sku }) => (productId === product?.id ? [[sku, name]] : [])),
+        );
+      };
+      expect(yield* upsert('M8', '2026-11-20T10:00:00Z')).toMatchObject({
+        planned: true,
+        result: { sourceUpsert: { outcome: 'CREATED' } },
+      });
+      const created = yield* stored;
+      expect(created.products.map(({ sku }) => sku)).toEqual(['A', 'ERP-2']);
+      expect(variantsOf(created, 'ERP-2')).toEqual(
+        new Map([
+          ['ERP-V1', 'M6'],
+          ['ERP-V2', 'M8'],
+        ]),
+      );
+      expect(yield* upsert('M8 nerez', '2026-11-21T10:00:00Z')).toMatchObject({
+        planned: true,
+        result: { sourceUpsert: { outcome: 'UPDATED' } },
+      });
+      const changed = yield* stored;
+      expect(variantsOf(changed, 'ERP-2')).toEqual(
+        new Map([
+          ['ERP-V1', 'M6'],
+          ['ERP-V2', 'M8 nerez'],
+        ]),
+      );
+      expect(variantsOf(changed, 'A')).toEqual(variantsOf(created, 'A'));
+      expect(changed.variants).toHaveLength(4);
     }).pipe(Effect.scoped),
   );
 });

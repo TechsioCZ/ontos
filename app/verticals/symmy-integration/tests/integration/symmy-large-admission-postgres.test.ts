@@ -277,9 +277,10 @@ const admitPrepared = Effect.fn('LargeAdmission.admitPrepared')(function* admitP
   if (!(yield* confirmSymmyJobAdmission(locked, prepared))) {
     return Option.none();
   }
+  const confirming = sent.splice(0);
   const store = yield* symmyJobStoreFactory(locked, scope);
   const receipt = yield* store.admit(request, undefined, undefined, prepared);
-  return Option.some({ reads: sent.filter((name) => name === 'select').length, receipt });
+  return Option.some({ confirming, reads: sent.filter((name) => name === 'select').length, receipt });
 });
 
 it.layer(NodeServices.layer)((suite) => {
@@ -356,8 +357,10 @@ it.layer(NodeServices.layer)((suite) => {
       const jobs = admin.select().from(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId));
       expect(yield* jobs).toEqual([]);
 
-      const { reads, receipt } = Option.getOrThrow(yield* attempt(Effect.void));
+      const { confirming, reads, receipt } = Option.getOrThrow(yield* attempt(Effect.void));
       expect(receipt).toMatchObject({ executionReady: true, inserted: true });
+      // The route is held as it was read, and one count says that no other admission committed since.
+      expect(confirming).toEqual(['lock_symmy_enrollment_snapshot', 'select']);
       // The saved key, and the request key with its lock: no route and no plan is read under the lock.
       expect(reads).toBe(3);
       expect(yield* jobs).toMatchObject([{ jobId: receipt.jobId, mappingVersion: 'mapping-2' }]);
