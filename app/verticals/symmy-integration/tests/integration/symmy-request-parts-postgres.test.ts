@@ -6,10 +6,11 @@ import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Effect, Option, Redacted, Schema } from 'effect';
+import { Duration, Effect, Option, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
+import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
@@ -243,8 +244,8 @@ it.layer(NodeServices.layer)((suite) => {
           })),
         );
         const startedAt = Option.getOrThrow(Option.fromNullishOr(settled[0]?.at)).getTime() + 60_000;
-        const read = (as: OperationalScope, after?: SymmyCopyRecoveryRequest['after']) =>
-          run((store) => store.recover(after === undefined ? { startedAt } : { after, startedAt }), as);
+        const read = (as: OperationalScope, after?: SymmyCopyRecoveryRequest['after'], since = startedAt) =>
+          run((store) => store.recover(after === undefined ? { startedAt: since } : { after, startedAt: since }), as);
         const first = yield* read(caller);
         expect(first).toHaveLength(200);
         const { items: page } = yield* Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)({ items: first });
@@ -255,6 +256,10 @@ it.layer(NodeServices.layer)((suite) => {
           expect.objectContaining({ codes: ['stock-1'], id: stockId, route: 'inventoryStockBatch' }),
         );
         expect(all.filter((row) => Schema.is(Schema.Struct({ settledAt: Schema.Null }))(row))).toHaveLength(1);
+        // The Shell started before any of it: what settled, and the stock that was admitted, after its start and before
+        // this read is neither open nor watched by anyone, so the pages name it as well.
+        const earlier = startedAt - 10 * 60_000;
+        expect([...(yield* read(caller, undefined, earlier)), ...(yield* read(caller, last, earlier))]).toEqual(all);
         for (const foreign of [
           { ...other, legalEntityId },
           { ...caller, legalEntityId: crypto.randomUUID() },
@@ -263,6 +268,107 @@ it.layer(NodeServices.layer)((suite) => {
           expect(yield* read(foreign)).toEqual([]);
         }
       }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+
+  suite.effect(
+    'pages through a queue of open jobs in order, past jobs that name no product, with nothing twice or left out',
+    () =>
+      Effect.gen(function* verifyRecoveryPages() {
+        const items = Array.from({ length: 30 }, (_, index) => {
+          const item = planItem(index % 2 === 0 ? `product-${index / 2}` : `product-${(index - 1) / 2}-price-0`);
+          return { ...item, source: { ...item.source, sourceRecordId: `product:erpId:P-${Math.floor(index / 2)}` } };
+        });
+        const { admin, admit, run, scope, tenantId } = yield* makeFixture(items);
+        const caller = { ...scope, legalEntityId: crypto.randomUUID() };
+        const jobIds = yield* Effect.forEach(
+          Array.from({ length: 40 }).keys(),
+          (index) => admit(`queued-${index}`, 0, 1).pipe(Effect.map(({ jobId }) => jobId)),
+          { concurrency: 1 },
+        );
+        yield* admin
+          .update(symmyImportJobs)
+          .set({ legalEntityId: caller.legalEntityId })
+          .where(eq(symmyImportJobs.tenantId, tenantId));
+        const ordered = jobIds.toSorted();
+        // More jobs in a row than a page needs, all open and none naming a product, in the middle of the queue.
+        const nameless = ordered.slice(10, 26);
+        yield* admin
+          .update(symmyJobEffects)
+          .set({ effect: sql`'{}'::jsonb` })
+          .where(inArray(symmyJobEffects.jobId, nameless));
+        const named = ordered.filter((jobId) => !nameless.includes(jobId));
+        const read = (after?: SymmyCopyRecoveryRequest['after']) =>
+          run((store) => store.recover(after === undefined ? { startedAt: 0 } : { after, startedAt: 0 }), caller).pipe(
+            Effect.flatMap((rows) => Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)({ items: rows })),
+            Effect.map((page) => page.items),
+          );
+        const pages = [yield* read()];
+        while (pages.at(-1)?.length === 200) {
+          pages.push(yield* read(pages.at(-1)?.at(-1)));
+        }
+        // 24 jobs of 15 products: a full page although the queue holds nameless jobs in between, then the rest.
+        expect(pages.map((page) => page.length)).toEqual([200, 160]);
+        expect(pages.flat().map(({ id, index }) => `${id}:${index}`)).toEqual(
+          named.flatMap((jobId) => Array.from({ length: 15 }, (_, index) => `${jobId}:${index}`)),
+        );
+        expect(pages.flat().every(({ codes, settledAt }) => codes.length === 1 && Option.isNone(settledAt))).toBe(true);
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+
+  suite.effect(
+    'reads a page of a queue of 1,000 open jobs in a fraction of the 10 seconds the Shell waits for it',
+    () =>
+      Effect.gen(function* verifyBusyQueue() {
+        // 22 products of four items each, as the jobs of the partner are: 88,000 open effects in all.
+        const items = Array.from({ length: 88 }, (_, index) => {
+          const product = Math.floor(index / 4);
+          const item = planItem(index % 4 === 0 ? `product-${product}` : `product-${product}-part-${index % 4}`);
+          return { ...item, source: { ...item.source, sourceRecordId: `product:erpId:P-${product}` } };
+        });
+        const { admin, admit, run, scope } = yield* makeFixture(items);
+        const { jobId } = yield* admit('queued', 0, 1);
+        const caller = { ...scope, legalEntityId: crypto.randomUUID() };
+        yield* admin
+          .update(symmyImportJobs)
+          .set({ legalEntityId: caller.legalEntityId })
+          .where(eq(symmyImportJobs.jobId, jobId));
+        // Copies of the admitted job. Its plan and rows were checked when it was admitted; only their number matters.
+        yield* admin.transaction((transaction) =>
+          Effect.gen(function* fillQueue() {
+            yield* transaction.execute(sql`set local session_replication_role = replica`);
+            yield* transaction.execute(sql`with copies as (
+                insert into symmy_integration.import_jobs
+                select copy.* from symmy_integration.import_jobs j cross join generate_series(2, 1000) n
+                cross join lateral jsonb_populate_record(j, jsonb_build_object('job_id', gen_random_uuid(),
+                  'idempotency_digest', md5(n::text) || md5('x' || n::text))) copy
+                where j.job_id = ${jobId} returning job_id)
+              insert into symmy_integration.job_effects
+              select copy.* from copies cross join symmy_integration.job_effects e
+              cross join lateral jsonb_populate_record(e, jsonb_build_object('job_id', copies.job_id,
+                'effect_id', gen_random_uuid())) copy
+              where e.job_id = ${jobId}`);
+          }),
+        );
+        yield* admin.execute(sql`analyze symmy_integration.import_jobs, symmy_integration.job_effects`);
+        const readTimed = (after?: SymmyCopyRecoveryRequest['after']) =>
+          run((store) => store.recover(after === undefined ? { startedAt: 0 } : { after, startedAt: 0 }), caller).pipe(
+            Effect.timed,
+            TestClock.withLive,
+          );
+        const [firstMs, first] = yield* readTimed();
+        const middle = { id: '80000000-0000-4000-8000-000000000000', index: 0, route: 'productsBatch' as const };
+        const [middleMs, later] = yield* readTimed(middle);
+        expect([first.length, later.length]).toEqual([200, 200]);
+        const { items: laterItems } = yield* Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)({
+          items: later,
+        });
+        expect(laterItems.every(({ id }) => id >= middle.id)).toBe(true);
+        yield* Effect.logInfo('Recovery pages of 1,000 open jobs', { firstMs, middleMs });
+        expect(Duration.toMillis(firstMs)).toBeLessThan(2000);
+        expect(Duration.toMillis(middleMs)).toBeLessThan(2000);
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    // Filling and analysing 88,000 effects takes longer than Rstest's 5 s default; each page keeps its own 2 s limit.
+    { timeout: 120_000 },
   );
 
   suite.effect(

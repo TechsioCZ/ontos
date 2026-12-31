@@ -1423,8 +1423,9 @@ export const scheduleSymmyMerchandiseCopy = (admission: SymmyIngressAdmission): 
  * seconds that grows with the number of jobs, however many commits arrive.
  *
  * A job that stands still (an owner out of reach, a price that waits for its start) has the products that did
- * change copied as they are, and is asked again after a growing pause. A job whose status stays unreadable holds
- * nothing back either: its products are copied each time it is asked in vain.
+ * change copied as they are, and is asked again after a growing pause. A job whose status cannot be read is asked again
+ * the same way and its products wait: the status says nothing about them, and a process that is being replaced, whose
+ * every read is refused, leaves them to the recovery of the next one.
  */
 const STATUS_READS_AT_ONCE = 4;
 /** The most job statuses one look at a company's jobs reads. */
@@ -1442,9 +1443,6 @@ const STILL_MS = 15_000;
 const WATCH_MS = Duration.toMillis(Duration.hours(26));
 /** The longest pause before a job that stands still, and one whose status cannot be read, is asked again. */
 const LONGEST_REST = Duration.toMillis(Duration.minutes(1));
-const LONGEST_UNREADABLE_REST = Duration.toMillis(Duration.hours(1));
-/** A status that cannot be read this many times in a row no longer holds the job's products back. */
-const UNREADABLE_READS = 3;
 const checkPause = (jobs: number) => Math.min(5000, 1000 * Math.max(1, Math.ceil(jobs / STATUS_READS_AT_ONCE)));
 
 type JobStatus = Effect.Success<ReturnType<typeof executeSymmyJobStatusWithAuthorization>>;
@@ -1475,9 +1473,9 @@ const readJobStatus = Effect.fn('SymmyMerchandiseCopy.jobStatus')(function* jobS
 });
 
 /** The job is asked again after a pause of 2 s, doubled each time in a row. */
-const restJob = (job: WatchedJob, now: number, longest = LONGEST_REST) => {
+const restJob = (job: WatchedJob, now: number) => {
   job.rests += 1;
-  job.checkAt = now + Math.min(longest, 2000 * 2 ** (job.rests - 1));
+  job.checkAt = now + Math.min(LONGEST_REST, 2000 * 2 ** (job.rests - 1));
 };
 
 /** Notes how far a status read found the job; whether it stands still. */
@@ -1540,17 +1538,10 @@ const checkJob = Effect.fn('SymmyMerchandiseCopy.checkJob')(function* checkWatch
   const now = yield* Clock.currentTimeMillis;
   if (Exit.isFailure(exit)) {
     job.credentials = company.credentials;
-    restJob(job, now, LONGEST_UNREADABLE_REST);
-    const copied = job.rests >= UNREADABLE_READS;
-    if (copied) {
-      queueProducts(
-        company,
-        job.products.map(({ codes }) => codes),
-      );
-    }
+    restJob(job, now);
     yield* Console.error(
       `${LOG} job ${job.jobId} status unreadable, asked again; its ${String(job.products.length)} products ` +
-        `${copied ? 'are copied as they are' : 'wait'}: ${describe(exit.cause)}`,
+        `wait: ${describe(exit.cause)}`,
     );
     return 'resting' as const;
   }
@@ -1681,7 +1672,10 @@ const readRecoveryPage = Effect.fn('SymmyMerchandiseCopy.recoveryPage')(function
   );
 });
 
-/** A page can end in the middle of a job. Merge rather than replacing an import already being watched. */
+/**
+ * What settled is copied at once; a product whose job is still at work is only watched, and copied when it settles.
+ * A page can end in the middle of a job. Merge rather than replacing an import already being watched.
+ */
 const recoverPages = Effect.fn('SymmyMerchandiseCopy.recoverPages')(function* recoverPages(
   company: Company,
   credentials: Credentials,
@@ -1698,8 +1692,11 @@ const recoverPages = Effect.fn('SymmyMerchandiseCopy.recoverPages')(function* re
         Effect.retry({ schedule: Schedule.exponential('1 second'), times: 7 }),
       );
       const until = (yield* Clock.currentTimeMillis) + WATCH_MS;
+      const settled: (readonly string[])[] = [];
       for (const { codes, id, index, route, settledAt } of items) {
-        if (route === 'productsBatch' && Option.isNone(settledAt)) {
+        if (route !== 'productsBatch' || Option.isSome(settledAt)) {
+          settled.push(codes);
+        } else {
           const existing = company.jobs.get(id);
           const product = { codes, copied: 0, index };
           if (existing === undefined) {
@@ -1718,10 +1715,7 @@ const recoverPages = Effect.fn('SymmyMerchandiseCopy.recoverPages')(function* re
           }
         }
       }
-      queueProducts(
-        company,
-        items.map(({ codes }) => codes),
-      );
+      queueProducts(company, settled);
       yield* startTargeted;
       yield* wakeJobs(company);
       return items.length === 200 ? items.at(-1) : undefined;
