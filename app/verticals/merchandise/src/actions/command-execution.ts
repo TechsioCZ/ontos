@@ -48,6 +48,10 @@ export const handleApplyCommand = Effect.fn('Merchandise.handleApplyCommand')(fu
           productIds: [...before.productIds, ...after.productIds],
         },
   );
+  // A repeated ERP copy: open Back Office pages have nothing to load again.
+  if (context.services.importWritesNothing && context.changedNothingShown !== undefined) {
+    yield* context.changedNothingShown;
+  }
   return result;
 });
 

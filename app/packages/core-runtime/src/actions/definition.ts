@@ -349,7 +349,8 @@ export interface ActionDescriptor<
   readonly actionKey: string;
   /**
    * Whether this exact payload changes data somebody else may be shown. A committed Action announces a live change
-   * (`liveChangeNotification`) unless this answers false, e.g. for a quote that stores nothing.
+   * (`liveChangeNotification`) unless this answers false, e.g. for a quote that stores nothing, or its handler found
+   * that it changed nothing (`ActionHandlerContext.changedNothingShown`).
    */
   readonly announcesLiveChange?: (payload: PayloadSchema['Type']) => boolean;
   readonly auditEvidenceSchema?: Schema.ConstraintDecoder<unknown>;

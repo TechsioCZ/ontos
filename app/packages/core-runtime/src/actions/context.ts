@@ -118,6 +118,11 @@ export interface ActionHandlerContext<
   Services = Readonly<Record<string, never>>,
 > extends ActionCollectorMethods<DomainEvents> {
   readonly actionInvocationId: string;
+  /**
+   * Run by a handler that found, under its locks, that this invocation leaves all shown data as it was: the commit then
+   * sends no live change. Every other commit is announced. Absent outside the Action runtime.
+   */
+  readonly changedNothingShown?: Effect.Effect<void>;
   /** The exact approved release rechecked by this owner's transaction before handler entry. */
   readonly compositionRevision: string;
   /** Absent where the runtime binds no gate; an owner that needs the gate fails closed. */

@@ -3,6 +3,7 @@
 import { TrustedPrincipalContextSchema, defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { DateTime, Effect, Option, Predicate, Result, Schema } from 'effect';
 import { loadModule, parseSync } from 'libpg-query';
 import { expect, it } from 'effect-rstest';
@@ -19,6 +20,7 @@ import {
   productRowsOf,
 } from '../../src/services/merchandise-store.ts';
 import { stockLevelsOf } from '../../src/services/stock-levels.ts';
+import { handleApplyCommand } from '../../src/actions/command-execution.ts';
 import {
   evolveMerchandiseState,
   persistenceService,
@@ -26,7 +28,9 @@ import {
   workingSetRequestOf,
 } from '../../src/services/persistence.service.ts';
 import type { SourceImportPlan } from '../../src/services/persistence.service.ts';
-import { TEST_FETCHED_TAX, TEST_RATES, TEST_TAX } from '../support/tax-fixtures.ts';
+import { CompanyTaxRatesSchema } from '../../src/services/tax-rates.ts';
+import type { CompanyTaxRates } from '../../src/services/tax-rates.ts';
+import { TEST_COMPANY_TAX_RATES, TEST_FETCHED_TAX, TEST_RATES, TEST_TAX } from '../support/tax-fixtures.ts';
 
 const scope = {
   legalEntityId: '00000000-0000-4000-8000-000000000001',
@@ -201,14 +205,24 @@ const stepOf = (text: string) => {
   return `${text.split(' ')[0]?.toLowerCase() ?? ''} ${table}`;
 };
 const writes = (steps: readonly string[]) => steps.filter((step) => !step.startsWith('select '));
+const unused = () => Effect.die('A source import records nothing of its own');
 /** A source import of the company that stores `stored`, with or without the plan its Action makes before the lock. */
 const runImport = Effect.fn('WriteStatementsTest.runImport')(function* runImport(
   stored: Product | undefined,
   input: typeof MerchandiseCommandSchema.Encoded,
-  options: { readonly expectedRevision?: number; readonly planned: boolean; readonly rowVersionUnderLock?: string },
+  options: {
+    readonly expectedRevision?: number;
+    readonly planned: boolean;
+    readonly rowVersionUnderLock?: string;
+    /** The VAT rates the head row stores; none by default, so the import stores Tax's answer. */
+    readonly taxRates?: CompanyTaxRates;
+  },
 ) {
   yield* Effect.promise(() => loadModule());
   const statements: string[] = [];
+  const taxRates =
+    options.taxRates === undefined ? null : yield* Schema.encodeEffect(CompanyTaxRatesSchema)(options.taxRates);
+  let changedNothingShown = false;
   let rowVersion = '100';
   const productRow =
     stored === undefined
@@ -229,7 +243,7 @@ const runImport = Effect.fn('WriteStatementsTest.runImport')(function* runImport
       // The confirmation reads the row version alone.
       return text.startsWith('select "demo_merchandise"."catalog_heads".xmin')
         ? [[rowVersion]]
-        : [[null, null, [], 7, {}, null, ...(text.includes('xmin') ? [rowVersion] : [])]];
+        : [[null, null, [], 7, {}, taxRates, ...(text.includes('xmin') ? [rowVersion] : [])]];
     }
     if (text.includes('from "demo_merchandise"."products"') && text.includes('"document"')) {
       return text.includes('jsonb_each') ? [] : productRow;
@@ -276,8 +290,20 @@ const runImport = Effect.fn('WriteStatementsTest.runImport')(function* runImport
         prepared: plan === undefined || !confirmed ? prepared : { ...prepared, plan },
         scope: operation,
       });
-      const outcome = yield* persistence.apply(payload.command, payload.expectedRevision, 'import').pipe(Effect.result);
-      return { before, confirmed, outcome, under: statements.map(stepOf) };
+      const outcome = yield* handleApplyCommand(payload, {
+        actionInvocationId: 'import',
+        addDomainEvent: unused,
+        addOutboxMessage: unused,
+        changedNothingShown: Effect.sync(() => {
+          changedNothingShown = true;
+        }),
+        compositionRevision: 'write-statements',
+        recordAuditEvidence: unused,
+        recordDataAccess: unused,
+        scope: operation,
+        services: { ...persistence, writeStaffEntries: () => Effect.void },
+      }).pipe(Effect.provideService(CoreSearchStaffWriters, { forTransaction: unused }), Effect.result);
+      return { before, changedNothingShown, confirmed, outcome, under: statements.map(stepOf) };
     }),
   );
 });
@@ -326,5 +352,37 @@ it.live('a refusal found before the lock is answered after the catalog it was fo
       code: 'merchandise_revision_conflict',
     });
     expect(under).toEqual(['select catalog_heads']);
+  }),
+);
+
+it.live('only a planned import that writes nothing leaves open pages as they are', () =>
+  Effect.gen(function* repeatedCopy() {
+    const [variant] = source.variants;
+    const { stockOnHand: _stock, ...unstocked } = variant;
+    const copy = { ...source, variants: [unstocked] };
+    const [stored] = (yield* apply(empty, copy, 'first')).state.products;
+    // Tax's stored answer is newer than the one the import prepared: nothing to store.
+    const taxRates = { ...TEST_COMPANY_TAX_RATES, syncedAt: DateTime.makeUnsafe('2026-01-01T00:00:00Z') };
+    const repeated = yield* runImport(stored, copy, { planned: true, taxRates });
+    expect(Result.isSuccess(repeated.outcome) && repeated.outcome.success).toMatchObject({
+      revision: 7,
+      sourceUpsert: { outcome: 'UNCHANGED' },
+    });
+    expect(repeated.changedNothingShown).toBe(true);
+    expect(writes(repeated.under)).toEqual([]);
+
+    const repriced = { ...copy, variants: [{ ...unstocked, priceNetMinor: 20_000 }] };
+    for (const announced of [
+      yield* runImport(stored, repriced, { planned: true, taxRates }),
+      // Other rates, or the same ones confirmed again, are stored with an unchanged product.
+      yield* runImport(stored, copy, { planned: true }),
+      yield* runImport(stored, copy, { planned: true, taxRates: TEST_COMPANY_TAX_RATES }),
+      // Without its plan an import may have written before it found the product unchanged.
+      yield* runImport(stored, copy, { planned: false, taxRates }),
+      yield* runImport(stored, copy, { planned: true, rowVersionUnderLock: '101', taxRates }),
+    ]) {
+      expect(Result.isSuccess(announced.outcome)).toBe(true);
+      expect(announced.changedNothingShown).toBe(false);
+    }
   }),
 );

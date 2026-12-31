@@ -3959,10 +3959,14 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               input.registration.descriptor.auditEvidenceSchema,
               admittedCompositionRevision,
             );
+            let announcesLiveChange = actionAnnouncesLiveChange(input.registration, payload);
             const baseContext = {
               actionInvocationId: lockedInvocation.actionInvocationId,
               addDomainEvent: collector.addDomainEvent,
               addOutboxMessage: collector.addOutboxMessage,
+              changedNothingShown: Effect.sync(() => {
+                announcesLiveChange = false;
+              }),
               compositionRevision: admittedCompositionRevision,
               recordAuditEvidence: collector.recordAuditEvidence,
               recordDataAccess: collector.recordDataAccess,
@@ -4090,7 +4094,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                 actionInvocationId: invocation.actionInvocationId,
                 actionKey: input.registration.descriptor.actionKey,
                 allowedPolicies,
-                announcesLiveChange: actionAnnouncesLiveChange(input.registration, payload),
+                announcesLiveChange,
                 auditProfile: input.registration.descriptor.auditProfile,
                 committedReply,
                 evidence: collector.snapshot(),
