@@ -48,6 +48,7 @@ import {
 import { SecureRandom } from 'effect/crypto';
 import { ChildProcess } from 'effect/process';
 import { Reactivity } from 'effect/reactivity';
+import type { SqlError } from 'effect/sql/SqlError';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 import {
   makeSymmyJobNotificationService,
@@ -768,6 +769,58 @@ const nativeExecutionScenario = Effect.gen(function* nativeExecution() {
         `;
   expect(exhausted).toMatchObject({ attempt: 2, state: 'exhausted' });
   expect((yield* isolated.composition.observe()).pendingDurableWork).toEqual([]);
+
+  // Another write has the company while an admission prepares: an order, then an admission of a release that takes no
+  // turn in the import queue. The admission stands beside the order and is received again after the other admission.
+  const admitBeside = Effect.fn('SymmyExecutionNative.admitBeside')(function* admitBeside(
+    key: string,
+    write: Effect.Effect<unknown, SqlError>,
+  ) {
+    const holding = yield* Deferred.make<null>();
+    const commit = yield* Deferred.make<null>();
+    const other = yield* admin
+      .withTransaction(
+        Effect.gen(function* holdCompany() {
+          yield* admin`select tenant_id from core.tenants where tenant_id = ${fixture.tenantId} for no key update`;
+          yield* Deferred.succeed(holding, null);
+          yield* Deferred.await(commit);
+          yield* write;
+          const [row] = yield* admin<{ readonly at: Date }>`select clock_timestamp() as at`;
+          return row?.at;
+        }),
+      )
+      .pipe(Effect.forkScoped);
+    yield* Deferred.await(holding);
+    const admitting = yield* admit(key).pipe(Effect.forkScoped);
+    let waiting = 0;
+    for (let attempt = 0; attempt < 2000 && waiting === 0; attempt += 1) {
+      const [row] = yield* admin<{ readonly waiting: number }>`select count(*)::integer as waiting
+        from pg_stat_activity where datname = current_database() and cardinality(pg_blocking_pids(pid)) > 0`;
+      waiting = row?.waiting ?? 0;
+    }
+    expect(waiting).toBe(1);
+    yield* Deferred.succeed(commit, null);
+    const committedAt = yield* Fiber.join(other);
+    const { jobId } = yield* Fiber.join(admitting);
+    // The start of the transaction that admitted the job.
+    const [job] = yield* admin<{ readonly at: Date }>`select admitted_at as at
+      from symmy_integration.import_jobs where job_id = ${jobId}`;
+    assert.isDefined(committedAt);
+    assert.isDefined(job);
+    return job.at.getTime() >= committedAt.getTime();
+  });
+  expect(yield* admitBeside('beside-an-order', Effect.void)).toBe(false);
+  const olderDigest = 'c'.repeat(64);
+  expect(
+    yield* admitBeside(
+      'beside-an-older-release',
+      admin`insert into symmy_integration.import_jobs
+        (fixture_id, idempotency_digest, intent_digest, mapping_version, phase, principal_id, route_id, route_key,
+          route_revision, tenant_id)
+        select fixture_id, ${olderDigest}, ${olderDigest}, mapping_version, phase, principal_id, route_id, route_key,
+          route_revision, tenant_id from symmy_integration.import_jobs where job_id = ${withCallback.jobId}`,
+    ),
+  ).toBe(true);
 });
 
 it.layer(services, { excludeTestServices: true })((suite) => {

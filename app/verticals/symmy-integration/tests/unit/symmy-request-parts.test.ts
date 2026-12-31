@@ -119,6 +119,7 @@ const statementKinds = [
   ['poll', '"request_digest", "request_part", "request_parts"'],
   ['facts', 'jsonb_build_object('],
   ['accepted', '"intent_digest", "refusal", "request_body_digest"'],
+  ['admissions', `now() - interval '5 minutes'`],
   ['named-job', 'select "job_id" from "symmy_integration"."import_jobs"'],
   ['request-key', 'from "symmy_integration"."import_jobs"'],
   ['route', 'from "symmy_integration"."job_routes"'],
@@ -280,6 +281,7 @@ const makeTable = ({ holder, jobs = [], route = routeRow }: TableState = {}) => 
           requestDigest: row.request_digest,
           requestParts: row.request_parts,
         })),
+      admissions: () => [{ admissions: table.length }],
       effects: () => [],
       facts: () =>
         selected()
@@ -569,6 +571,7 @@ it.layer(staffWritersBoundary)('an admission prepared before the Tenant lock', (
   const request = { fixtureId: 'fixture' as const, idempotencyKey: 'unit-key', routeKey: 'customersBatch' as const };
   const admit = (services: SymmyAdmissionOperationServices) =>
     services.admit(request, undefined, undefined, services.prepared);
+  const factsChanged = { reason: 'What the Action prepared changed before it held the Tenant lock' };
 
   suite.effect('pins the plan before the lock and only confirms its route and writes under it', () =>
     Effect.gen(function* plansBeforeTheLock() {
@@ -588,8 +591,8 @@ it.layer(staffWritersBoundary)('an admission prepared before the Tenant lock', (
       const jobs = makeTable({ route: plannedRouteRow });
       const { before, outcome, under } = yield* jobs.runPrepared(request, admit);
       expect(Result.getOrUndefined(outcome)).toMatchObject({ executionReady: true, inserted: true });
-      expect(before).toEqual(['named-job', 'route', 'pin']);
-      expect(under).toEqual(['route-lock', 'accepted', 'route', 'request-key', 'insert', 'effects']);
+      expect(before).toEqual(['named-job', 'route', 'admissions', 'pin']);
+      expect(under).toEqual(['route-lock', 'admissions', 'accepted', 'route', 'request-key', 'insert', 'effects']);
     }),
   );
 
@@ -597,9 +600,7 @@ it.layer(staffWritersBoundary)('an admission prepared before the Tenant lock', (
     Effect.gen(function* routeChanged() {
       const jobs = makeTable({ route: plannedRouteRow });
       const { outcome, under } = yield* jobs.runPrepared(request, admit, jobs.changeRoute);
-      expect(Result.isFailure(outcome) && outcome.failure).toMatchObject({
-        reason: 'What the Action prepared changed before it held the Tenant lock',
-      });
+      expect(Result.isFailure(outcome) && outcome.failure).toMatchObject(factsChanged);
       expect(under).toEqual(['route-lock']);
       expect(Result.isSuccess((yield* jobs.runPrepared(request, admit)).outcome)).toBe(true);
       expect(jobs.table).toHaveLength(1);
@@ -614,8 +615,27 @@ it.layer(staffWritersBoundary)('an admission prepared before the Tenant lock', (
       const { outcome } = yield* jobs.runPrepared(request, admit, () => {
         jobs.table.push(...first.table);
       });
-      expect(Result.getOrUndefined(outcome)).toMatchObject({ inserted: false, jobId: first.table[0]?.job_id });
+      expect(Result.isFailure(outcome) && outcome.failure).toMatchObject(factsChanged);
+      expect(Result.getOrUndefined((yield* jobs.runPrepared(request, admit)).outcome)).toMatchObject({
+        inserted: false,
+        jobId: first.table[0]?.job_id,
+      });
       expect(jobs.count('insert')).toBe(0);
+    }),
+  );
+
+  // A container of a release without the import queue takes the row between this preparation and this lock.
+  suite.effect('starts over when another job was admitted in between, so that it is received after that one', () =>
+    Effect.gen(function* admittedBetween() {
+      const jobs = makeTable({ route: plannedRouteRow });
+      const { outcome, under } = yield* jobs.runPrepared(request, admit, () => {
+        jobs.table.push(partOf(7, 8, ['planned']));
+      });
+      expect(Result.isFailure(outcome) && outcome.failure).toMatchObject(factsChanged);
+      expect(under).toEqual(['route-lock', 'admissions']);
+      expect(Result.getOrUndefined((yield* jobs.runPrepared(request, admit)).outcome)).toMatchObject({
+        inserted: true,
+      });
     }),
   );
 
@@ -659,7 +679,7 @@ it.layer(staffWritersBoundary)('an admission prepared before the Tenant lock', (
         code: 'route_denied',
         refusal: 'request_outside_route',
       });
-      expect(under).toEqual(['route-lock']);
+      expect(under).toEqual(['route-lock', 'admissions']);
     }),
   );
 

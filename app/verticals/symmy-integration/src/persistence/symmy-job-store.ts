@@ -21,7 +21,7 @@ import {
   requireScopedSourceExecutionFenceOpen,
 } from '@app/core-runtime/access/enforcement';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
-import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, count, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { SQLWrapper } from 'drizzle-orm';
 import { Array as EffectArray, DateTime, Duration, Effect, Match, Option, Result, Schema } from 'effect';
 import { Base64Url, Hex } from 'effect/encoding';
@@ -2071,17 +2071,43 @@ const admissionContract = (input: SymmyJobAdmissionRequest) =>
   input.groupCustomers === undefined ? (input.fixtureId ?? SYMMY_PUBLIC_ROWS_CONTRACT) : SYMMY_ERP_MEMBERSHIP_CONTRACT;
 
 /**
- * An admission worked out before the Tenant lock. It is good only while its route is still the row it read; everything
- * else the plan is made of is the request itself. A refusal to plan is part of it and is answered under the lock.
+ * An admission worked out before the Tenant lock. It is good only while its route is still the row it read and no other
+ * admission committed since; everything else the plan is made of is the request itself. A refusal to plan is part of it
+ * and is answered under the lock.
  *
- * The time a plan is received at orders the assertions of two admissions, so it must follow their commits. It does: a
- * job is admitted by a bulk import workload alone, which prepares in its turn of the company's import queue and keeps
- * the turn until it commits.
+ * The time a plan is received at orders the assertions of two admissions, so it must follow their commits. The import
+ * queue keeps other admissions out of this turn, but a container of a release without that queue goes to the row.
  */
 export interface PreparedSymmyJobAdmission extends AdmissionRoute {
+  /** How many admissions the company committed of late (`countRecentAdmissions`), before this plan was received. */
+  readonly admissions: number;
   readonly identity: Effect.Success<ReturnType<typeof admissionIdentity>>;
   readonly planned: Result.Result<PlannedJob, SymmyJobStoreError>;
 }
+
+/**
+ * The company's committed admissions of the last five minutes before this transaction began, far longer than a request
+ * may live. Within one transaction the count therefore moves exactly when another admission commits.
+ */
+const countRecentAdmissions = Effect.fn('SymmyJobStore.countRecentAdmissions')(function* countRecentAdmissions(
+  reader: SymmyJobReader,
+  route: Pick<typeof symmyJobRoutes.$inferSelect, 'legalEntityId' | 'tenantId'>,
+) {
+  const [row] = yield* reader
+    .select({ admissions: count() })
+    .from(symmyImportJobs)
+    .where(
+      and(
+        eq(symmyImportJobs.tenantId, route.tenantId),
+        route.legalEntityId === null
+          ? isNull(symmyImportJobs.legalEntityId)
+          : eq(symmyImportJobs.legalEntityId, route.legalEntityId),
+        gt(symmyImportJobs.admittedAt, sql`now() - interval '5 minutes'`),
+      ),
+    )
+    .pipe(Effect.mapError(unavailable));
+  return row === undefined ? yield* unavailable() : row.admissions;
+});
 
 /**
  * Prepares an admission that will plan a new job; absent when there is nothing to plan ahead: the key already names a
@@ -2111,7 +2137,9 @@ export const prepareSymmyJobAdmission = Effect.fn('SymmyJobStore.prepareAdmissio
     return read.failure.code === 'unavailable' ? yield* read.failure : Option.none<PreparedSymmyJobAdmission>();
   }
   const route = read.success;
-  const template = yield* decodeRouteTemplate(route);
+  const [template, admissions] = yield* Effect.all([decodeRouteTemplate(route), countRecentAdmissions(reader, route)], {
+    concurrency: 1,
+  });
   const planned = yield* Effect.result(
     permitsNewAdmission(route, scope, admissionContract(input))
       ? planNewJob({ reader, scope }, route, input, template)
@@ -2120,14 +2148,21 @@ export const prepareSymmyJobAdmission = Effect.fn('SymmyJobStore.prepareAdmissio
   // A statement that failed ended this transaction: nothing can be confirmed in it any more.
   return Result.isFailure(planned) && planned.failure.code === 'unavailable'
     ? yield* planned.failure
-    : Option.some<PreparedSymmyJobAdmission>({ identity, planned, route, template });
+    : Option.some<PreparedSymmyJobAdmission>({ admissions, identity, planned, route, template });
 });
 
-/** Holds the prepared route until commit; false when it changed since, and with it perhaps the plan. */
-export const confirmSymmyJobAdmission = (
+/**
+ * Holds the prepared route until commit; false when it changed since, and with it perhaps the plan, or when another
+ * admission committed since, whose assertions this plan must be received after.
+ */
+export const confirmSymmyJobAdmission = Effect.fn('SymmyJobStore.confirmAdmission')(function* confirmAdmission(
   transaction: ScopedTransactionExecutor,
-  { route }: PreparedSymmyJobAdmission,
-) => lockUnchangedRoute(transaction, route);
+  { admissions, route }: PreparedSymmyJobAdmission,
+) {
+  return (
+    (yield* lockUnchangedRoute(transaction, route)) && (yield* countRecentAdmissions(transaction, route)) === admissions
+  );
+});
 
 /**
  * Writes the planned effects of a newly admitted job, each as the stored plan pins it: one statement whatever the size of

@@ -62,7 +62,7 @@ const admissionUnavailable = (cause: unknown) =>
     { enumerable: false, value: cause },
   );
 
-/** Plans the job before the Tenant lock; under it the services only confirm that its route is still the row it read. */
+/** Plans the job before the Tenant lock; under it the services only confirm what the plan relied on. */
 export const prepareSymmyJobAdmissionServices = (
   payload: SymmyJobAdmissionRequest,
 ): Effect.Effect<ActionServiceFactory<SymmyAdmissionOperationServices, AdmissionRequirements>> => {
