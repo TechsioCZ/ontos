@@ -341,7 +341,7 @@ packageExtensionsChecksum: sha256-f4Kr5Acv4dm1qyHYKapVV3u0EBaVn/8M20P60tQ6+g0=
 
 patchedDependencies:
   '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.5': f1382711490a048ac663388adfd4901dcdfe80dc8efc9c4f793ccc31f26bab63
-  '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.5': e247a69827fc7bcf1e06980e4be4c26ecd6d65f4d5ff1757b0159f44edddba89
+  '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.5': 19496c365b3fc2da8ff7b308958fe02c6e12b7e4a82aea976f79b4719b0be91f
   '@bleedingdev/modern-js-ultramodern-create@3.17.0-ultramodern.5': 7fca71af3b62dc507069b4bbcfb3fae912f0c268b5312c2eed7b49a27ba925a6
   '@rstest/core': 93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527
   drizzle-orm@1.0.0-rc.5-ab785fc: ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379
@@ -527,7 +527,7 @@ importers:
         version: '@bleedingdev/modern-js-bff-effect@3.17.0-ultramodern.5(@effect/opentelemetry@4.2.2(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.2.2))(@types/react@19.3.4)(core-js@3.52.0)(effect@4.2.2)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.2.0(react@19.3.1))(react-router@8.5.5(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
       '@modern-js/code-tools':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.5(patch_hash=e247a69827fc7bcf1e06980e4be4c26ecd6d65f4d5ff1757b0159f44edddba89)'
+        version: '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.5(patch_hash=19496c365b3fc2da8ff7b308958fe02c6e12b7e4a82aea976f79b4719b0be91f)'
       '@modern-js/codesmith':
         specifier: 2.6.9
         version: 2.6.9(supports-color@10.2.2)
@@ -18614,7 +18614,7 @@ snapshots:
       - uglify-js
       - webpack-cli
 
-  '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.5(patch_hash=e247a69827fc7bcf1e06980e4be4c26ecd6d65f4d5ff1757b0159f44edddba89)':
+  '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.5(patch_hash=19496c365b3fc2da8ff7b308958fe02c6e12b7e4a82aea976f79b4719b0be91f)':
     dependencies:
       '@babel/parser': 8.1.9
       '@babel/traverse': 8.1.8

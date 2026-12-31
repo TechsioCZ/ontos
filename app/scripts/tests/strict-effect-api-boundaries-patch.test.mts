@@ -224,3 +224,82 @@ it.live(
     expect(runBoundaryCli(root).status).toBe(1);
   }),
 );
+
+/**
+ * How many source files the analysis of one API entry may read. Each served endpoint is a file of its own, so the largest
+ * owner outgrew the published 256. The patch raises the capacity only: every file read is judged by the same rules, and
+ * an entry that needs more files than the capacity is still refused.
+ */
+const API_SOURCE_CAPACITY = 512;
+const PUBLISHED_API_SOURCE_CAPACITY = 256;
+/** The entry itself and the API contract it serves. */
+const FILES_BESIDE_ENDPOINTS = 2;
+
+interface ApiSource {
+  readonly id: string;
+  readonly resolveImport: (specifier: string) => ApiSource | undefined;
+  readonly source: string;
+}
+
+const TopologyAnalyzerSchema = Schema.Struct({
+  strictEffectRuntimeTopologyViolation:
+    callable<(source: string, resolveImport: ApiSource['resolveImport']) => string | undefined>(),
+});
+
+/**
+ * An API entry that composes `endpoints` files, each serving its own group; `unproven` names one whose handlers the
+ * analysis cannot see.
+ */
+const apiEntryOf = (endpoints: number, unproven?: number) => {
+  const indexes = Array.from({ length: endpoints }, (_, index) => index);
+  const files = new Map<string, string>([
+    [
+      '../shared/api.ts',
+      "import { HttpApi } from '@modern-js/bff-effect/effect-edge';\nexport const fixtureApi = HttpApi.make('FixtureApi');\n",
+    ],
+    ...indexes.map((index): readonly [string, string] => [
+      `./endpoint-${index}-server.ts`,
+      `import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
+import { fixtureApi } from '../shared/api.ts';
+export const endpoint${index}Live = HttpApiBuilder.group(fixtureApi, 'endpoint${index}', (handlers) =>
+  ${index === unproven ? 'serveElsewhere(handlers)' : "handlers.handle('execute', () => execute())"},
+);
+`,
+    ]),
+  ]);
+  const resolveImport = (specifier: string): ApiSource | undefined => {
+    const source = files.get(specifier);
+    return source === undefined ? undefined : { id: specifier, resolveImport, source };
+  };
+  const source = `import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
+import { Layer } from '@modern-js/bff-effect/effect-edge';
+import { fixtureApi } from '../shared/api.ts';
+${indexes.map((index) => `import { endpoint${index}Live } from './endpoint-${index}-server.ts';`).join('\n')}
+const handlers = Layer.mergeAll(${indexes.map((index) => `endpoint${index}Live`).join(', ')});
+export default assembleEffectBffRuntime({ api: fixtureApi, handlers });
+`;
+  return { resolveImport, source };
+};
+
+for (const [format, extension] of formats) {
+  it.live(
+    `code-tools ${format}: an API entry is analysed whole up to ${API_SOURCE_CAPACITY} files and refused beyond`,
+    Effect.fn(function* apiSourceCapacity() {
+      const entry = path.join(packageRoot, 'dist', format, `strict-effect-runtime.${extension}`);
+      const loaded: unknown = yield* Effect.promise(() => import(pathToFileURL(entry).href));
+      const { strictEffectRuntimeTopologyViolation } =
+        yield* Schema.decodeUnknownEffect(TopologyAnalyzerSchema)(loaded);
+      const violationOf = ({ resolveImport, source }: ReturnType<typeof apiEntryOf>) =>
+        strictEffectRuntimeTopologyViolation(source, resolveImport);
+      const refused: unknown = expect.stringContaining('Generated API entries must export');
+      const largest = API_SOURCE_CAPACITY - FILES_BESIDE_ENDPOINTS;
+      expect(violationOf(apiEntryOf(PUBLISHED_API_SOURCE_CAPACITY + 1))).toBeUndefined();
+      expect(violationOf(apiEntryOf(largest))).toBeUndefined();
+      // A file past the published capacity is judged as any other, the last one the capacity admits included.
+      for (const unproven of [PUBLISHED_API_SOURCE_CAPACITY, largest - 1]) {
+        expect(violationOf(apiEntryOf(largest, unproven))).toEqual(refused);
+      }
+      expect(violationOf(apiEntryOf(largest + 1))).toEqual(refused);
+    }),
+  );
+}

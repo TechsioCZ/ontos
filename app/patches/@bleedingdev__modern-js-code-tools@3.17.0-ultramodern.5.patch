@@ -102,6 +102,15 @@ index a42ff3373402aea863a370e7d282e7287524cc87..b8f0b246fc188c6c2f4447cd32bc58a3
 diff --git a/dist/cjs/strict-effect-runtime.cjs b/dist/cjs/strict-effect-runtime.cjs
 --- a/dist/cjs/strict-effect-runtime.cjs
 +++ b/dist/cjs/strict-effect-runtime.cjs
+@@ -49,7 +49,7 @@
+ const nodeRuntime = '@modern-js/bff-effect/effect';
+ const assembly = '@modern-js/bff-effect/assembly';
+ const strict_effect_runtime_failure = 'Generated API entries must export defineEffectBff(...) or the native Effect BFF assembly helper with an explicitly composed handler Layer and an unshadowed executable root; entries must implement handlers through HttpApiBuilder.group.';
+-const MAX_API_SOURCE_MODULES = 256;
++const MAX_API_SOURCE_MODULES = 512;
+ const httpRouteMethods = new Set([
+     '*',
+     'GET',
 @@ -310,7 +310,7 @@
          };
          const pipe = (node, check, requestProvisioning = false)=>types_namespaceObject.isMemberExpression(node.callee) && !node.callee.computed && types_namespaceObject.isIdentifier(node.callee.property, {
@@ -302,6 +311,15 @@ index 742a1a4298fc261c7cde91b3e3fd2dcd85b07c0a..783be43312d90b5445680d19a4ec89fc
 diff --git a/dist/esm/strict-effect-runtime.js b/dist/esm/strict-effect-runtime.js
 --- a/dist/esm/strict-effect-runtime.js
 +++ b/dist/esm/strict-effect-runtime.js
+@@ -6,7 +6,7 @@
+ const nodeRuntime = '@modern-js/bff-effect/effect';
+ const assembly = '@modern-js/bff-effect/assembly';
+ const strict_effect_runtime_failure = 'Generated API entries must export defineEffectBff(...) or the native Effect BFF assembly helper with an explicitly composed handler Layer and an unshadowed executable root; entries must implement handlers through HttpApiBuilder.group.';
+-const MAX_API_SOURCE_MODULES = 256;
++const MAX_API_SOURCE_MODULES = 512;
+ const httpRouteMethods = new Set([
+     '*',
+     'GET',
 @@ -267,7 +267,7 @@
          };
          const pipe = (node, check, requestProvisioning = false)=>__rspack_external__babel_types_6e8337dd.isMemberExpression(node.callee) && !node.callee.computed && __rspack_external__babel_types_6e8337dd.isIdentifier(node.callee.property, {
@@ -502,6 +520,15 @@ index 2e71ffc0079b1d212633ab2bde003fc7baad5a3f..c99d610751dde8ad8624176f0caf3d46
 diff --git a/dist/esm-node/strict-effect-runtime.js b/dist/esm-node/strict-effect-runtime.js
 --- a/dist/esm-node/strict-effect-runtime.js
 +++ b/dist/esm-node/strict-effect-runtime.js
+@@ -7,7 +7,7 @@
+ const nodeRuntime = '@modern-js/bff-effect/effect';
+ const assembly = '@modern-js/bff-effect/assembly';
+ const strict_effect_runtime_failure = 'Generated API entries must export defineEffectBff(...) or the native Effect BFF assembly helper with an explicitly composed handler Layer and an unshadowed executable root; entries must implement handlers through HttpApiBuilder.group.';
+-const MAX_API_SOURCE_MODULES = 256;
++const MAX_API_SOURCE_MODULES = 512;
+ const httpRouteMethods = new Set([
+     '*',
+     'GET',
 @@ -268,7 +268,7 @@
          };
          const pipe = (node, check, requestProvisioning = false)=>__rspack_external__babel_types_6e8337dd.isMemberExpression(node.callee) && !node.callee.computed && __rspack_external__babel_types_6e8337dd.isIdentifier(node.callee.property, {
