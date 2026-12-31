@@ -26,7 +26,7 @@ const run = Effect.gen(function* publisher() {
     Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
   )(yield* fs.readFileString(`${dir}/backends`));
   if (!(yield* fs.exists(`${dir}/snapshot`))) {
-    const { contracts, snapshot } = yield* productComposition(backends);
+    const { contracts, snapshot } = yield* productComposition(backends, backends['tax'] === undefined ? [] : ['tax']);
     yield* fs.writeFileString(
       `${dir}/contracts`,
       yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Array(OntosModuleDeploymentContractSchema)))(contracts),

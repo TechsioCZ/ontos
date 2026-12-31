@@ -1,3 +1,12 @@
+import { runCustomerBootstrap } from './symmy-c14-customer-native-authority.mts';
+import {
+  SYMMY_DEMO_CUSTOMER_TENANT,
+  SYMMY_DEMO_CUSTOMER_COMPANY,
+  SYMMY_DEMO_GROUPS_ROUTE,
+  SYMMY_DEMO_GROUPS_SOURCE_ROUTE,
+  SYMMY_DEMO_CUSTOMERS_ROUTE,
+} from '../../demo/symmy-demo-customer-authority.mts';
+import { SymmyCustomersResponseSchema } from '../../../apps/shell-super-app/api/symmy/customers-public-contract.ts';
 import { createRequire } from 'node:module';
 import { OntosModuleDeploymentContractSchema } from '@app/core-runtime/modules/manifest';
 // Run only in the pinned installation. Seed the same access grants and route as the AKROS product benchmark.
@@ -143,7 +152,7 @@ const checkOutcomes = Effect.fn('ReleaseRehearsal.checkOutcomes')(function* chec
   tenantId: string,
   jobs: readonly string[],
   dead: string | undefined,
-  refusals: ReadonlyMap<string, number>,
+  productCount: number,
 ) {
   const settled = admin<{ job: string; status: string; successes: number; unsettled: number }>`
     select m.payload_json->>'jobId' as job,d.status,
@@ -176,16 +185,72 @@ const checkOutcomes = Effect.fn('ReleaseRehearsal.checkOutcomes')(function* chec
       `Unexpected terminal outcomes: ${yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))(evidence.filter((row) => problems.some((id) => id === row.job)))}`,
     );
   }
-  if (refusals.size !== 2 || [...refusals.values()].some((ms) => ms > 0)) {
-    return yield* unavailable('Read or Symmy request refused during publication');
-  }
+
   const [products] = yield* admin<{
     n: number;
   }>`select count(*)::int as n from catalog.products where tenant_id=${tenantId}`;
-  if (products?.n !== jobs.length - Number(dead !== undefined)) {
+  if (products?.n !== productCount - Number(dead !== undefined)) {
     return yield* unavailable('Missing or duplicated product writes');
   }
   return yield* Effect.void;
+});
+const customerSources = ['party-registry', 'commerce-customer-context', 'privacy'] as const;
+const customerPrefixes = {
+  'commerce-customer-context': '/commerce-customer-context-api',
+  'party-registry': '/party-registry-api',
+  privacy: '/privacy-api',
+  tax: '/tax-api',
+} as const;
+const symmyIssuer = 'symmy-akros';
+const sourceNamespace = 'akros-erp';
+const customerId = 'REHEARSAL-ORG';
+const setupCustomers = Effect.fn('ReleaseRehearsal.customerBootstrap')(function* setupCustomers(
+  admin: PgClient.PgClient,
+  integrationId: string,
+  workerId: string,
+  connections: { admin: string; runtime: string },
+) {
+  const tenantId = SYMMY_DEMO_CUSTOMER_TENANT;
+  const legalEntityId = SYMMY_DEMO_CUSTOMER_COMPANY;
+  const ownerId = randomUUID();
+  yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name) values(${ownerId},${tenantId},'human','active','Customer owner')`;
+  yield* admin`insert into core.access_memberships(membership_id,tenant_id,scope_id,principal_id,recorded_by,kind,status,valid_from) select ${randomUUID()},tenant_id,scope_id,${ownerId},${ownerId},'owner','active',clock_timestamp() from core.access_scopes where tenant_id=${tenantId} and tenant_context_id=${tenantId}`;
+  for (const workload of [
+    'commerce.customer-context.source-read',
+    'commerce.customer-context.source-write',
+    'pricing.price-group-catalog.source-read',
+  ]) {
+    yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status) values(${randomUUID()},${randomUUID()},${tenantId},${workerId},${workload},'active')`;
+  }
+  const source = {
+    entityKind: 'CUSTOMER_GROUP',
+    issuerId: symmyIssuer,
+    sourceNamespace,
+    sourceRecordId: 'groups',
+  };
+  const operation = {
+    entrypointKey: 'commerce.customer-context.apply-customer-group-definition-source',
+    moduleId: 'commerce.customer-context',
+    schemaVersion: '1',
+  };
+  const plan = {
+    items: [{ effects: [{ effectKey: 'original', operation }], itemKey: 'source-template', source }],
+    sourceMappingVersion: 'v1',
+    sourceRouteId: SYMMY_DEMO_GROUPS_SOURCE_ROUTE,
+    sourceRouteRevision: 'v1',
+  };
+  yield* admin`insert into symmy_integration.job_routes(tenant_id,legal_entity_id,principal_id,route_id,route_key,route_revision,mapping_version,fixture_ids,fixture_plan,active) values(${tenantId},${legalEntityId},${integrationId},${SYMMY_DEMO_GROUPS_ROUTE},'customerGroupsBatch','v1','v1',array['source-template'],${admin.json(plan)},true)`;
+  const bootstrap = yield* runCustomerBootstrap(connections);
+  const party = yield* Config.schema(Schema.URLFromString, 'PARTY_REGISTRY_DATABASE_URL');
+  const partyWorker = yield* Config.schema(Schema.URLFromString, 'PARTY_REGISTRY_WORKER_DATABASE_URL');
+  party.pathname = new URL(connections.runtime).pathname;
+  partyWorker.pathname = party.pathname;
+  return {
+    ...bootstrap.environment,
+    PARTY_REGISTRY_DATABASE_URL: party.href,
+    PARTY_REGISTRY_WORKER_DATABASE_URL: partyWorker.href,
+    ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage',
+  };
 });
 const run = Effect.gen(function* installed() {
   const scenario = yield* Config.String('REHEARSAL_SCENARIO');
@@ -196,9 +261,12 @@ const run = Effect.gen(function* installed() {
   const next = yield* Config.String('REHEARSAL_NEW');
   const revision = yield* Config.String('REHEARSAL_REVISION');
   const dir = yield* fs.makeTempDirectoryScoped({ directory: root, prefix: 'step-' });
-  const ports = yield* nativePorts([catalogApp, symmyApp]);
+  const customer = scenario === 'customer';
+  const sources = customer ? [catalogApp, ...customerSources] : [catalogApp];
+  const appIds = customer ? [...sources, symmyApp, 'tax'] : [...sources, symmyApp];
+  const ports = yield* nativePorts(appIds);
   const backends = Object.fromEntries([...ports].map(([appId, port]) => [appId, `http://127.0.0.1:${port}/`]));
-  const { contracts, snapshot } = yield* productComposition(backends);
+  const { contracts, snapshot } = yield* productComposition(backends, customer ? ['tax'] : []);
   const isolated = yield* makeIsolatedNativeDatabaseFixture({
     compositionSnapshot: snapshot,
     databaseIdentities: APP_DATABASE_IDENTITY_ENROLLMENT,
@@ -209,7 +277,7 @@ const run = Effect.gen(function* installed() {
   yield* isolated.restoreCoreMigrationJournal();
   const admin = yield* PgClient.make({ url: Redacted.make(isolated.connections.admin.connectionString) });
   const shell = yield* makeApiKeyGatewayNativeFixture({
-    additionalRelaySources: [{ sourceAppId: catalogApp }],
+    additionalRelaySources: sources.map((sourceAppId) => ({ sourceAppId })),
     ownedDatabase: isolated,
     productionGate: true,
     relaySource: { sourceAppId: symmyApp },
@@ -217,8 +285,8 @@ const run = Effect.gen(function* installed() {
   });
 
   const seed = Effect.fn('SymmyProductImport.seed')(function* seedTenant() {
-    const tenantId = randomUUID();
-    const legalEntityId = randomUUID();
+    const tenantId = customer ? SYMMY_DEMO_CUSTOMER_TENANT : randomUUID();
+    const legalEntityId = customer ? SYMMY_DEMO_CUSTOMER_COMPANY : randomUUID();
     const tenantSlug = ['akros-product-bench', tenantId].join('-');
     yield* admin`insert into core.tenants(tenant_id,name,slug,status,default_locale)
       values(${tenantId},'AKROS product import benchmark',${tenantSlug},'active','cs')`;
@@ -284,7 +352,7 @@ const run = Effect.gen(function* installed() {
     const routeId = randomUUID();
     const routeSettings = yield* Schema.decodeUnknownEffect(SymmyRouteSettingsSchema)({
       retentionDays: 30,
-      source: { issuerId: 'symmy-akros', sourceNamespace: 'akros-erp' },
+      source: { issuerId: symmyIssuer, sourceNamespace },
     });
     const routeConfiguration = symmyManagedRouteConfiguration(
       { legalEntityId, principalId: integration.principalId, tenantId },
@@ -308,9 +376,16 @@ const run = Effect.gen(function* installed() {
         tenantId,
       },
     ]);
-    return { catalogKey, key, legalEntityId, symmyKey: symmyKey.secret, tenantId };
+    const customerEnvironment = customer
+      ? yield* setupCustomers(admin, integration.principalId, system.principalId, {
+          admin: isolated.connections.admin.connectionString,
+          runtime: isolated.connections.runtime.connectionString,
+        })
+      : {};
+    return { catalogKey, customerEnvironment, key, legalEntityId, symmyKey: symmyKey.secret, tenantId };
   });
 
+  const seeded = yield* seed();
   const startActors = Effect.fn('SymmyProductImport.startActors')(function* startActors(input: {
     readonly bindings: typeof ports;
     readonly catalogKey: Redacted.Redacted;
@@ -320,6 +395,7 @@ const run = Effect.gen(function* installed() {
     readonly symmyKey: Redacted.Redacted;
   }) {
     const environment = {
+      ...seeded.customerEnvironment,
       APP_ENV_PATH: '/dev/null',
       DATABASE_ADMIN_URL: isolated.connections.admin.connectionString,
       DATABASE_URL: isolated.connections.runtime.connectionString,
@@ -355,10 +431,40 @@ const run = Effect.gen(function* installed() {
       port: symmyPort,
       prefix: symmyPrefix,
     });
+    if (customer) {
+      for (const id of [...customerSources, 'tax'] as const) {
+        const contract = input.releases.find(({ deployment }) => deployment.appId === id);
+        const port = input.bindings.get(id);
+        if (contract === undefined || port === undefined) {
+          return yield* unavailable(`Missing ${id}`);
+        }
+        const taxSources = JSON.stringify([
+          {
+            handovers: [
+              {
+                issuerId: symmyIssuer,
+                routeId: SYMMY_DEMO_CUSTOMERS_ROUTE,
+                since: '2026-11-23T00:00:00.000Z',
+                source: 'ERP_VIA_SYMMY',
+                sourceNamespace,
+              },
+            ],
+            tenantId: seeded.tenantId,
+          },
+        ]);
+        yield* input.runtime.startProductOwner({
+          artifacts: yield* input.runtime.buildProductOwner(contract),
+          contract,
+          environment: id === 'tax' ? { ...environment, ONTOS_TAX_BUYER_VAT_STATUS_SOURCES: taxSources } : environment,
+          moduleKey: id === 'tax' ? undefined : (yield* input.gateway.provisionModuleSource(id)).secret,
+          port,
+          prefix: customerPrefixes[id],
+        });
+      }
+    }
     const worker = yield* input.runtime.buildProductWorker(symmyContract);
     return { catalogReceiver, environment, runtime: input.runtime, symmyReceiver, worker };
   });
-  const seeded = yield* seed();
   const actors = yield* startActors({
     ...seeded,
     bindings: ports,
@@ -387,7 +493,7 @@ const run = Effect.gen(function* installed() {
     return (yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(SymmyFixtureAdmissionSchema)))).jobId;
   });
   const reserve = Effect.fn('ReleaseRehearsal.reserve')(function* reserve(step: string) {
-    const bindings = yield* nativePorts([catalogApp, symmyApp]);
+    const bindings = yield* nativePorts(appIds);
     const addresses = Object.fromEntries([...bindings].map(([appId, port]) => [appId, `http://127.0.0.1:${port}/`]));
     yield* fs.writeFileString(
       `${step}/backends`,
@@ -413,7 +519,7 @@ const run = Effect.gen(function* installed() {
       Schema.fromJsonString(Schema.Array(OntosModuleDeploymentContractSchema)),
     )(yield* fs.readFileString(`${step}/contracts`));
     const gateway = yield* fixture.makeApiKeyGatewayNativeFixture({
-      additionalRelaySources: [{ sourceAppId: catalogApp }],
+      additionalRelaySources: sources.map((sourceAppId) => ({ sourceAppId })),
       ownedDatabase: isolated,
       productionGate: true,
       relaySource: { sourceAppId: symmyApp },
@@ -472,24 +578,46 @@ const run = Effect.gen(function* installed() {
         ],
       }),
   );
-  if (new Set(jobs).size !== jobs.length) {
-    return yield* unavailable('Distinct admissions returned the same job');
-  }
-  const [first, later, uncertain, probe] = jobs;
-  const dead = scenario === 'rollback' ? undefined : first;
-  if (!first || !later || !uncertain || !probe) {
-    return yield* unavailable('Queue not admitted');
-  }
-  const db = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
-  const repo = makeOutboxRepository(db.executor, yield* SecureRandom.SecureRandom);
-  yield* repo.matchUnmatched(snapshot.composition.revision, DateTime.toDateUtc(yield* DateTime.now));
-  const marked =
-    yield* admin`update core.outbox_deliveries d set status=case when m.payload_json->>'jobId'=${dead ?? ''} then 'dead' else 'pending' end,attempts_count=1,available_at=clock_timestamp()+interval '30 seconds' from core.outbox_messages m where d.outbox_message_id=m.outbox_message_id and d.worker_key=${workerKey} and m.payload_json->>'jobId' in (${first},${later}) returning d.outbox_delivery_id`;
-  const effects =
-    yield* admin`update symmy_integration.job_effects set state='indeterminate',version=version+1,outcome=jsonb_build_object('effectId',effect_id,'owner',effect#>>'{ref,operation,moduleId}','status','unavailable') where job_id=${uncertain} and state='planned' returning effect_id`;
-  if (marked.length !== 2 || effects.length === 0) {
-    return yield* unavailable('Missing dead, scheduled or indeterminate fixture');
-  }
+  const customerJob = yield* Effect.gen(function* admitCustomer() {
+    if (!customer) {
+      return yield* Effect.void;
+    }
+    const response = yield* client.post(`${shell.baseUrl}/api/symmy/v1/customers/batch`, {
+      body: yield* HttpBody.json({
+        customers: [{ businessName: 'Rehearsal Company', customerId, kind: 'ORGANIZATION' }],
+      }),
+      headers: { ...headers, 'idempotency-key': `customer-${tenantId}` },
+    });
+    if (response.status !== 202) {
+      return yield* unavailable(`Customer admission: ${response.status}`);
+    }
+    return (yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(SymmyFixtureAdmissionSchema)))).jobId;
+  });
+  const queue = yield* Effect.gen(function* prepareQueue() {
+    if (new Set(jobs).size !== jobs.length) {
+      return yield* unavailable('Distinct admissions returned the same job');
+    }
+    const [first, later, uncertain, probe] = jobs;
+    const dead = scenario === 'rollback' ? undefined : first;
+    if (!first || !later || !uncertain || !probe) {
+      return yield* unavailable('Queue not admitted');
+    }
+    const db = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
+    const repo = makeOutboxRepository(db.executor, yield* SecureRandom.SecureRandom);
+    yield* repo.matchUnmatched(snapshot.composition.revision, DateTime.toDateUtc(yield* DateTime.now));
+    const marked =
+      yield* admin`update core.outbox_deliveries d set status=case when m.payload_json->>'jobId'=${dead ?? ''} then 'dead' else 'pending' end,attempts_count=1,available_at=clock_timestamp()+interval '30 seconds' from core.outbox_messages m where d.outbox_message_id=m.outbox_message_id and d.worker_key=${workerKey} and m.payload_json->>'jobId' in (${first},${later}) returning d.outbox_delivery_id`;
+    if (customerJob !== undefined) {
+      yield* admin`update core.outbox_deliveries d set available_at=clock_timestamp()+interval '30 seconds' from core.outbox_messages m where d.outbox_message_id=m.outbox_message_id and m.payload_json->>'jobId'=${customerJob}`;
+    }
+    const effects =
+      yield* admin`update symmy_integration.job_effects set state='indeterminate',version=version+1,outcome=jsonb_build_object('effectId',effect_id,'owner',effect#>>'{ref,operation,moduleId}','status','unavailable') where job_id=${uncertain} and state='planned' returning effect_id`;
+    if (marked.length !== 2 || effects.length === 0) {
+      return yield* unavailable('Missing dead, scheduled or indeterminate fixture');
+    }
+    return { db, dead, probe };
+  });
+  const { db, dead, probe } = queue;
   const url = () => `${serving.baseUrl}/api/symmy/v1/jobs/${probe}`;
   const denied = yield* client.get(url());
   if (![401, 403].includes(denied.status)) {
@@ -703,6 +831,22 @@ const run = Effect.gen(function* installed() {
     yield* Fiber.interrupt(reads);
     yield* Fiber.interrupt(polls);
   }
-  return yield* checkOutcomes(admin, tenantId, jobs, dead, refusals);
+  return yield* Effect.gen(function* verifyRelease() {
+    yield* checkOutcomes(admin, tenantId, customerJob === undefined ? jobs : [...jobs, customerJob], dead, jobs.length);
+    if (customerJob !== undefined) {
+      const response = yield* client.get(`${serving.baseUrl}/api/symmy/v1/admin/customers?limit=50`, { headers });
+      const readback = yield* response.json.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(SymmyCustomersResponseSchema)),
+      );
+      if (readback.customers.filter((row) => row.sourceRecordId === customerId).length !== 1) {
+        return yield* unavailable('Missing or duplicated customer');
+      }
+    }
+    yield* Effect.logInfo({ mode, scenario, terminalOutcomes: 'verified' });
+    if (refusals.size !== 2 || [...refusals.values()].some((ms) => ms > 0)) {
+      return yield* unavailable('Read or Symmy request refused during publication');
+    }
+    return yield* Effect.void;
+  });
 });
 NodeRuntime.runMain(run.pipe(Effect.scoped, Effect.provide(nativeHttpScenario)));

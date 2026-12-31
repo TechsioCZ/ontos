@@ -8,6 +8,7 @@ it.layer(nativeHttpScenario, { excludeTestServices: true })((suite) => {
   for (const scenario of [
     'planned',
     'worker-crash',
+    'customer',
     'closed',
     'draining',
     'promoted',
