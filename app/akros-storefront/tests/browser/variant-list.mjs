@@ -139,7 +139,9 @@ try {
       assert.equal(await rows.count(), Math.min(variantPageSize, total - offset));
       await checkVariantMatchCount(page, total, total);
       const pageIds = decodeIds(
-        await links.evaluateAll((items) => items.map((item) => item.dataset.variantDetailLink)),
+        await links.evaluateAll((items) =>
+          items.map(({ dataset: { variantDetailLink } }) => variantDetailLink),
+        ),
       );
       allIds.push(...pageIds);
       if (pageNumber < pageCount) {

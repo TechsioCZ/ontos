@@ -114,12 +114,12 @@ test('the stage withdrawal copy address never leaks into stable unless its confi
   const withStageCopy = withCanonical((/** @type {any} */ { app }) => {
     app.run.envVariables.AKROS_WITHDRAWAL_COPY_TO = 'stage-copy@example.test';
   });
-  const without = setupsOf(materializeStableZerops(withStageCopy, example()).combined);
-  assert.equal(without.app.run.envVariables.AKROS_WITHDRAWAL_COPY_TO, undefined);
+  const { app: without } = setupsOf(materializeStableZerops(withStageCopy, example()).combined);
+  assert.equal(without.run.envVariables.AKROS_WITHDRAWAL_COPY_TO, undefined);
   const configured = example();
   configured.variables.app.AKROS_WITHDRAWAL_COPY_TO = 'archiv@firma.cz';
-  const withCopy = setupsOf(materializeStableZerops(withStageCopy, configured).combined);
-  assert.equal(withCopy.app.run.envVariables.AKROS_WITHDRAWAL_COPY_TO, configured.variables.app.AKROS_WITHDRAWAL_COPY_TO);
+  const { app: withCopy } = setupsOf(materializeStableZerops(withStageCopy, configured).combined);
+  assert.equal(withCopy.run.envVariables.AKROS_WITHDRAWAL_COPY_TO, configured.variables.app.AKROS_WITHDRAWAL_COPY_TO);
 });
 
 test('a stage value the config states explicitly is kept', () => {
