@@ -9,7 +9,7 @@ import type { ProductSubject } from '@app/content-contracts/subject';
 import { storeLinkedMediaImage } from '@app/core-runtime';
 import type { MediaImageUpload } from '@app/core-runtime/media/image-contract';
 import { articleImageTarget } from '../domain/article-images.ts';
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OperationalScope, PreparedLinkedMediaImage, ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, count, eq, inArray } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 
@@ -34,7 +34,13 @@ const returned = <Row>([row]: readonly Row[]) =>
  * entry through the staff writer composition binds to this same transaction (`CoreSearchStaffWriters`), so the entry
  * changes in the commit that changes the Content, or not at all.
  */
-const makeService = (transaction: ScopedTransactionExecutor, operationalScope: OperationalScope) => {
+const makeService = (
+  transaction: ScopedTransactionExecutor,
+  {
+    operationalScope,
+    prepared,
+  }: { readonly operationalScope: OperationalScope; readonly prepared: PreparedLinkedMediaImage | undefined },
+) => {
   const { tenantId } = transaction.scope;
   const indexContent = (state: ContentStaffState) => writeContentStaffEntry(transaction, state, operationalScope);
   const contentRow = (contentId: string) => and(eq(contents.tenantId, tenantId), eq(contents.id, contentId));
@@ -91,14 +97,17 @@ const makeService = (transaction: ScopedTransactionExecutor, operationalScope: O
       return { contentId: created.contentId, version: created.version };
     }),
     stageArticleImage: (variantId: string, actionInvocationId: string, upload: MediaImageUpload) =>
-      storeLinkedMediaImage(transaction, {
-        actionInvocationId,
-        ingestionSource: 'user',
-        mediaAssetId: actionInvocationId,
-        principalId: operationalScope.principalId,
-        target: articleImageTarget(variantId),
-        upload,
-      }).pipe(Effect.catchTag('MediaStoreUnavailable', () => Effect.fail(contentPersistenceUnavailable()))),
+      prepared === undefined
+        ? Effect.fail(contentPersistenceUnavailable())
+        : storeLinkedMediaImage(transaction, {
+            actionInvocationId,
+            ingestionSource: 'user',
+            mediaAssetId: actionInvocationId,
+            prepared,
+            principalId: operationalScope.principalId,
+            target: articleImageTarget(variantId),
+            upload,
+          }).pipe(Effect.catchTag('MediaStoreUnavailable', () => Effect.fail(contentPersistenceUnavailable()))),
     /**
      * The Content under a row lock held to commit, so a version compared here is the version replaced. Referencing the
      * held row never waits, as for variants.
@@ -261,5 +270,7 @@ const makeService = (transaction: ScopedTransactionExecutor, operationalScope: O
   };
 };
 
-export const contentAuthoringService = (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
-  Effect.succeed(makeService(transaction, scope));
+export const authoringForImage =
+  (prepared?: PreparedLinkedMediaImage) => (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
+    Effect.succeed(makeService(transaction, { operationalScope: scope, prepared }));
+export const contentAuthoringService = authoringForImage();

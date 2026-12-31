@@ -1,6 +1,8 @@
 import type { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 
+import { NodeServices } from '@effect/platform-node';
+import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { Clock, ConfigProvider, Deferred, Duration, Effect, Fiber, Option, Predicate, Ref, Schema } from 'effect';
 import { HttpClient, HttpClientResponse, HttpServerRequest } from 'effect/http';
 import { TestClock } from 'effect/testing';
@@ -29,6 +31,7 @@ import {
 import { AppHostBootRefused, BOOT_REFUSAL_RECHECK, untilBootAccepted } from '../zerops/boot-refusal.mts';
 import { demoFixturesEnabled, n1StorefrontOrigin } from '../zerops/deployment-profile.mts';
 import { hostedUnits } from '../zerops/hosted-units.mts';
+import { imageCredentialEnvironment } from '../zerops/image-credentials.mts';
 import { makeHostRefusalLog } from '../zerops/host-refusal-log.mts';
 import { balanceProcesses, httpProcessesFor, unitProcessPlan } from '../zerops/http-processes.mts';
 import { makeSupersedeDrain } from '../zerops/supersede-drain.mts';
@@ -568,6 +571,97 @@ describe('finiteProcessEnvironment', () => {
 });
 
 describe('processEnvironment', () => {
+  const outboxId = 'outbox-worker-host';
+  const imageSecrets = {
+    catalog: {
+      CORE_MEDIA_IMAGE_S3_ACCESS_KEY_ID: 'catalog-id',
+      CORE_MEDIA_IMAGE_S3_SECRET_ACCESS_KEY: 'catalog-key',
+    },
+    content: {
+      CORE_MEDIA_IMAGE_S3_ACCESS_KEY_ID: 'content-id',
+      CORE_MEDIA_IMAGE_S3_SECRET_ACCESS_KEY: 'content-key',
+    },
+    [SHELL_ID]: {
+      CORE_MEDIA_IMAGE_S3_ACCESS_KEY_ID: 'lifecycle-id',
+      CORE_MEDIA_IMAGE_S3_SECRET_ACCESS_KEY: 'lifecycle-key',
+      CORE_MEDIA_S3_SECRET_ACCESS_KEY: 'document-key',
+    },
+  };
+
+  it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+    suite.effect('limits the actual inherited child environment to the image credentials for that shard', () =>
+      Effect.gen(function* inherited() {
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const merged = processEnvironment(['catalog', 'content'], imageSecrets, {}).environment;
+        const shard = (...ids: string[]) => ({ ...merged, ...imageCredentialEnvironment(ids, imageSecrets) });
+        // Check presence only. No credential value is printed, passed in argv or returned to the parent.
+        const probe = `
+          const allowed = new Set(process.argv.slice(1));
+          if (Object.hasOwn(process.env, 'ONTOS_OWNER_SECRETS_JSON')) process.exitCode = 1;
+          for (const prefix of ['', 'CATALOG_', 'CONTENT_', 'MERCHANDISE_']) {
+            for (const key of ['ACCESS_KEY_ID', 'SECRET_ACCESS_KEY']) {
+              if (Object.hasOwn(process.env, 'CORE_MEDIA_IMAGE_S3_' + prefix + key) !== allowed.has(prefix)) process.exitCode = 1;
+            }
+          }`;
+        for (const [env, ...expected] of [
+          [shard('catalog', 'content'), 'CATALOG_', 'CONTENT_'],
+          [shard('content'), 'CONTENT_'],
+          [shard('crm')],
+          [shard(COMMERCE_SEARCH)],
+          [finiteProcessEnvironment({})],
+          [processEnvironment([outboxId, 'catalog', 'content'], imageSecrets, {}).environment],
+          [processEnvironment([SHELL_ID], imageSecrets, {}).environment, ''],
+        ] as const) {
+          expect(
+            yield* spawner.exitCode(
+              ChildProcess.make(process.execPath, ['-e', probe, ...expected], { env, extendEnv: true }),
+            ),
+          ).toBe(0);
+        }
+      }),
+    );
+  });
+
+  it('keeps lifecycle and owner image credentials out of unrelated processes, inherited values and the Outbox', () => {
+    const request = processEnvironment(['catalog', 'content'], imageSecrets, {
+      CORE_MEDIA_IMAGE_S3_CATALOG_SECRET_ACCESS_KEY: 'wrong',
+    });
+    expect(request.conflicts).toEqual([]);
+    expect(request.environment['CORE_MEDIA_IMAGE_S3_CATALOG_SECRET_ACCESS_KEY']).toBe('catalog-key');
+    expect(request.environment['CORE_MEDIA_IMAGE_S3_CONTENT_SECRET_ACCESS_KEY']).toBe('content-key');
+    expect(request.environment['CORE_MEDIA_IMAGE_S3_SECRET_ACCESS_KEY']).toBeUndefined();
+    expect(request.environment['CORE_MEDIA_S3_SECRET_ACCESS_KEY']).toBeUndefined();
+    const shell = processEnvironment([SHELL_ID], imageSecrets, {}).environment;
+    expect(shell['CORE_MEDIA_S3_SECRET_ACCESS_KEY']).toBe('document-key');
+    expect(shell['CORE_MEDIA_IMAGE_S3_SECRET_ACCESS_KEY']).toBe('lifecycle-key');
+    for (const ids of [[SHELL_ID], ['content'], [COMMERCE_SEARCH], [outboxId, 'catalog']]) {
+      const env = processEnvironment(ids, imageSecrets, {}).environment;
+      expect(Object.keys(env)).toContain('CORE_MEDIA_IMAGE_S3_CATALOG_SECRET_ACCESS_KEY');
+      expect(env['CORE_MEDIA_IMAGE_S3_CATALOG_SECRET_ACCESS_KEY']).toBeUndefined();
+    }
+    const sharedBucket = {
+      ...imageSecrets,
+      catalog: { ...imageSecrets.catalog, CORE_MEDIA_IMAGE_S3_BUCKET: 'same' },
+      [SHELL_ID]: { ...imageSecrets[SHELL_ID], CORE_MEDIA_S3_BUCKET: 'same' },
+    };
+    expect(
+      processEnvironment(['catalog'], sharedBucket, {}).environment['CORE_MEDIA_IMAGE_S3_CATALOG_ACCESS_KEY_ID'],
+    ).toBeUndefined();
+    for (const secret of [
+      imageSecrets[SHELL_ID].CORE_MEDIA_S3_SECRET_ACCESS_KEY,
+      imageSecrets[SHELL_ID].CORE_MEDIA_IMAGE_S3_SECRET_ACCESS_KEY,
+      imageSecrets.content.CORE_MEDIA_IMAGE_S3_SECRET_ACCESS_KEY,
+    ]) {
+      const reused = {
+        ...imageSecrets,
+        catalog: { ...imageSecrets.catalog, CORE_MEDIA_IMAGE_S3_SECRET_ACCESS_KEY: secret },
+      };
+      expect(
+        processEnvironment(['catalog'], reused, {}).environment['CORE_MEDIA_IMAGE_S3_CATALOG_ACCESS_KEY_ID'],
+      ).toBeUndefined();
+    }
+  });
+
   it('reserves telemetry settings for the host', () => {
     const { conflicts, environment } = processEnvironment(
       ['crm', 'party-registry'],
@@ -654,7 +748,7 @@ describe('processEnvironment', () => {
   it('passes only the host enrollment to the combined Party worker, not the request process', () => {
     const key = 'ONTOS_PARTY_REGISTER_ENRICHMENT';
     const secrets = { [PARTY_REGISTRY]: { [key]: 'other' } };
-    const outbox = ['outbox-worker-host', PARTY_REGISTRY];
+    const outbox = [outboxId, PARTY_REGISTRY];
     const enrolled = { [key]: 'approved' };
     expect(processEnvironment(outbox, secrets, {}).environment[key]).toBeUndefined();
     expect(processEnvironment(outbox, secrets, enrolled).environment[key]).toBe('approved');
@@ -665,7 +759,7 @@ describe('processEnvironment', () => {
     const secrets = {
       [COMMERCE_SEARCH]: { ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS: 'k', OTHER: 'v' },
     };
-    const outbox = processEnvironment(['outbox-worker-host', COMMERCE_SEARCH], secrets, {}).environment;
+    const outbox = processEnvironment([outboxId, COMMERCE_SEARCH], secrets, {}).environment;
     expect(outbox['ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS']).toBeUndefined();
     expect(outbox['OTHER']).toBe('v');
     expect(

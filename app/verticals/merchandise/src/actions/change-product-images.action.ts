@@ -9,6 +9,7 @@ import {
 } from '../../shared/actions/apply-command.ts';
 import { withCommandGuard } from '../../shared/actions/command-guard.ts';
 import { handleApplyCommand, prepareApplyCommandServices, domainEvents } from './command-execution.ts';
+import { productImageProposal } from '../services/product-media.ts';
 import { persistenceService } from '../services/persistence.service.ts';
 
 export { prepareApplyCommandServices } from './command-execution.ts';
@@ -47,5 +48,6 @@ export const changeProductImagesAction = defineAction(
   },
   withCommandGuard(handleApplyCommand),
   (transaction, scope) => persistenceService(transaction, { scope }),
-  { prepareServices: prepareApplyCommandServices },
+  // The human-only guard also precedes object staging; the separately authorized import does not use this guard.
+  { prepareServices: withCommandGuard(prepareApplyCommandServices), proposalImage: productImageProposal },
 );

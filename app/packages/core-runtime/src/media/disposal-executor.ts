@@ -1,20 +1,26 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { Effect, Schema, Stream } from 'effect';
+import { Effect, Option, Schema, Stream } from 'effect';
 import { Hex } from 'effect/encoding';
 
 import type { MediaAssetRef } from '../resources/media-asset.ts';
-import type { MediaDisposalStatus, RequestAssetDisposalResult } from './disposal-contract.ts';
+import { assetStorage, isImageProvider } from './asset-storage.ts';
+import { disposalStatusAfterStage } from './disposal-contract.ts';
+import type {
+  MediaDisposalStatus,
+  RecordAssetDisposalOutcomeResult,
+  RequestAssetDisposalResult,
+} from './disposal-contract.ts';
 import { decodeMediaDisposalFinding } from './disposal-proof.ts';
 import type { MediaDisposalFinding } from './disposal-proof.ts';
 import { ObjectStorage, ObjectStorageObjectExists } from './object-storage.ts';
-import type { EraseResult } from './object-storage.ts';
+import type { EraseResult, ObjectStorageService } from './object-storage.ts';
 import { logMediaRecovery, mediaRecoveryRef } from './recovery-log.ts';
-import { deriveMediaDisposalMarkerKey, deriveMediaStorageKey } from './storage-key.ts';
+import { deriveMediaDisposalMarkerKey, deriveMediaRenditionKey, deriveMediaStorageKey } from './storage-key.ts';
 import type { MediaDisposalMarkerKey, MediaStorageKey } from './storage-key.ts';
 
 /*
- * The effect of an accepted disposal (ADR-0042, #1558): the marker, the erase of the one content key and its read back.
+ * The effect of an accepted disposal (ADR-0042, #1558): the marker, the erase of all owned keys and their read back.
  * No Core transaction or lock is held while the provider is called. It is safe to repeat and to run twice at once: an
  * existing marker is the same marker, and a key with nothing under it is erased. This file is the only caller of the
  * port's `erase`.
@@ -41,8 +47,10 @@ const STATUS_OF_ERASE = {
   partial: 'partial',
 } as const satisfies Record<EraseResult['kind'], MediaDisposalStatus>;
 
-const eraseOfKey = Effect.fn('MediaDisposal.erase')(function* eraseOfKey(key: MediaStorageKey) {
-  const storage = yield* ObjectStorage;
+const eraseAt = Effect.fn('MediaDisposal.eraseAt')(function* eraseAt(
+  storage: Pick<ObjectStorageService, 'erase'>,
+  key: MediaStorageKey,
+) {
   return yield* storage.erase(key).pipe(
     Effect.map((result) => STATUS_OF_ERASE[result.kind]),
     // The port fails only when nothing was removed, for a technical reason.
@@ -53,6 +61,38 @@ const eraseOfKey = Effect.fn('MediaDisposal.erase')(function* eraseOfKey(key: Me
       ),
     ),
   );
+});
+
+const eraseOfKey = Effect.fn('MediaDisposal.erase')(function* eraseOfKey(key: MediaStorageKey) {
+  return yield* eraseAt(yield* ObjectStorage, key);
+});
+
+// The caller only knows the asset, not the rendition rows. Even a restored or unrecorded thumbnail must
+// be accounted for. A one-object asset still requires only one erase; holds covers versions and uploads.
+const eraseAsset = Effect.fn('MediaDisposal.eraseAsset')(function* eraseAsset(identity: {
+  readonly mediaAssetId: string;
+  readonly tenantId: string;
+}) {
+  const storage = yield* ObjectStorage;
+  const thumbnail = deriveMediaRenditionKey({ ...identity, rendition: 'thumbnail' });
+  const [full, held] = yield* Effect.all(
+    [eraseOfKey(deriveMediaStorageKey(identity)), storage.holds(thumbnail).pipe(Effect.option)],
+    { concurrency: 1 },
+  );
+  if (Option.isNone(held)) {
+    return 'indeterminate' as const;
+  }
+  if (!held.value) {
+    return full;
+  }
+  const small = yield* eraseOfKey(thumbnail);
+  if (small === full) {
+    return full;
+  }
+  if (small === 'indeterminate' || full === 'indeterminate') {
+    return 'indeterminate' as const;
+  }
+  return small === 'blocked' || full === 'blocked' ? ('blocked' as const) : ('partial' as const);
 });
 
 const hasMarker = Effect.fn('MediaDisposal.hasMarker')(function* hasMarker(key: MediaDisposalMarkerKey) {
@@ -93,6 +133,27 @@ const reported = (status: MediaDisposalStatus, storageKey: MediaStorageKey) =>
     ref: mediaRecoveryRef(storageKey),
   }).pipe(Effect.as(status));
 
+/** A PUT can complete after the disposal's read-back. Even an ambiguous PUT must recheck the marker.
+ * Erase only the touched rendition, only on the provider that now proves the matching disposal marker exists. */
+export const settleRenditionWrite = Effect.fn('MediaDisposal.settleRenditionWrite')(function* settleRenditionWrite(
+  storage: Pick<ObjectStorageService, 'erase' | 'stat'>,
+  identity: Parameters<typeof deriveMediaRenditionKey>[0],
+) {
+  const key = deriveMediaRenditionKey(identity);
+  const marker = yield* storage.stat(deriveMediaDisposalMarkerKey(identity)).pipe(
+    Effect.as('marked' as const),
+    Effect.catchTag('ObjectStorageObjectMissing', () => Effect.succeed('absent' as const)),
+    Effect.orElseSucceed(() => 'unknown' as const),
+  );
+  if (marker === 'absent') {
+    return true;
+  }
+  // Settling one late write proves nothing about outstanding writers on either rendition.
+  const status = marker === 'marked' ? yield* eraseAt(storage, key) : 'indeterminate';
+  yield* reported(disposalStatusAfterStage(status, true), key);
+  return false;
+});
+
 /**
  * For a byte writer that cannot read the row: whether an erasure of this asset was begun. The marker is written before
  * anything is erased, so a write that finds none is still ahead of every erasure.
@@ -116,10 +177,14 @@ export const eraseLateMediaWrite = Effect.fn('MediaDisposal.eraseLateWrite')(fun
 });
 
 export interface ExecuteMediaDisposalInput {
+  readonly imageStagePending?: boolean;
   readonly mediaAssetRef: MediaAssetRef;
   /** The provider identity the asset's row records. */
   readonly storageProvider: string;
 }
+
+const hasOutstandingStage = (input: ExecuteMediaDisposalInput) =>
+  input.imageStagePending ?? isImageProvider(input.storageProvider);
 
 /**
  * Writes the disposal marker and erases the content of one asset whose disposal the caller has seen accepted, and
@@ -129,7 +194,7 @@ export interface ExecuteMediaDisposalInput {
 export const executeMediaDisposal = Effect.fn('MediaDisposal.execute')(function* executeMediaDisposal(
   input: ExecuteMediaDisposalInput,
 ) {
-  const storage = yield* ObjectStorage;
+  const provider = yield* assetStorage(input.storageProvider);
   const identity = {
     mediaAssetId: input.mediaAssetRef.resourceId,
     tenantId: input.mediaAssetRef.tenantId,
@@ -142,11 +207,16 @@ export const executeMediaDisposal = Effect.fn('MediaDisposal.execute')(function*
     yield* reported(status, storageKey);
     return yield* decodeMediaDisposalFinding({ ...notReached, status, storageKey }).pipe(Effect.orDie);
   });
-  if (storage.providerId !== input.storageProvider) {
+  if (Option.isNone(provider)) {
     return yield* found('blocked', { storeNotReached: true });
   }
-  const marked = yield* writeMarker(deriveMediaDisposalMarkerKey(identity));
-  return yield* found(marked ? yield* eraseOfKey(storageKey) : 'technical_failed');
+  const { image, storage } = provider.value;
+  const erase = image ? eraseAsset(identity) : eraseOfKey(storageKey);
+  const status = yield* writeMarker(deriveMediaDisposalMarkerKey(identity)).pipe(
+    Effect.flatMap((marked) => (marked ? erase : Effect.succeed('technical_failed' as const))),
+    Effect.updateService(ObjectStorage, () => storage),
+  );
+  return yield* found(disposalStatusAfterStage(status, hasOutstandingStage(input)));
 });
 
 export interface DisposeMediaContentInput<RequestFailure, RecordFailure, RequestServices, RecordServices> {
@@ -157,7 +227,7 @@ export interface DisposeMediaContentInput<RequestFailure, RecordFailure, Request
    */
   readonly record: (
     finding: MediaDisposalFinding,
-  ) => Effect.Effect<RequestAssetDisposalResult & { readonly storageProvider: string }, RecordFailure, RecordServices>;
+  ) => Effect.Effect<RecordAssetDisposalOutcomeResult, RecordFailure, RecordServices>;
   /**
    * Runs `core.media.request-asset-disposal` under the caller and succeeds only with a decision made by this call: a
    * saved reply of an earlier call authorizes nothing.
@@ -185,7 +255,12 @@ export const disposeMediaContent = Effect.fn('MediaDisposal.dispose')(function* 
       tenantId: mediaAssetRef.tenantId,
     }),
   }).pipe(Effect.orDie);
-  const { storageProvider } = yield* input.record(nothingErasedYet);
-  const { status } = yield* input.record(yield* executeMediaDisposal({ mediaAssetRef, storageProvider }));
+  const admission = yield* input.record(nothingErasedYet);
+  const attempt = { ...admission, mediaAssetRef };
+  const recorded = yield* input.record(yield* executeMediaDisposal(attempt));
+  const status = disposalStatusAfterStage(
+    recorded.status,
+    hasOutstandingStage(attempt) || hasOutstandingStage(recorded),
+  );
   return { copies: 'not_covered', mediaAssetRef, status } as const satisfies RequestAssetDisposalResult;
 });

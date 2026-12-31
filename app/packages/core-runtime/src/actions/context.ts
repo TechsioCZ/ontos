@@ -3,8 +3,9 @@ import type { Effect } from 'effect';
 
 import type { AccessDecision } from '../access/decision/contract.ts';
 import type { GateInput } from '../access/enforcement/contract.ts';
+import type { PreparedLinkedMediaImage } from '../media/media-image-store.ts';
 import type { OperationalScope } from '../operations/context.ts';
-import type { ActionCollectorError, ActionTransactionError } from './errors.ts';
+import type { ActionCollectorError, ActionCoreError, ActionTransactionError } from './errors.ts';
 import type { OperationContextUnavailable } from '../operations/errors.ts';
 import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
 import type {
@@ -139,6 +140,11 @@ export type ActionOwnerTransaction = <Value, Failure, Requirements>(
 /** Invocation-local preparation runs after authorization and before the business transaction. */
 export interface ActionServicePreparationContext {
   readonly actionInvocationId: string;
+  /** Only the original mandate may adopt its verified proposal image. */
+  readonly approvedImage?: { readonly mediaAssetId: string; readonly prepared: PreparedLinkedMediaImage };
+  /** Before staging private image objects, require the current gate and owner overlay in a short
+   * guarded snapshot. Absent outside the runtime: an upload must fail closed. Never permits a link. */
+  readonly authorizeMediaStage?: Effect.Effect<void, ActionCoreError>;
   readonly compositionRevision: string;
   readonly scope: OperationalScope;
   readonly transaction: ActionOwnerTransaction;

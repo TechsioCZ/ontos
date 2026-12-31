@@ -1130,6 +1130,15 @@ export const mediaAssets = coreSchema.table(
     contentSha256: text('content_sha256'),
     sealedAt: timestamp('sealed_at', { withTimezone: true }),
     processingStatus: text('processing_status').notNull(),
+    /** The deterministic image destination is reserved before any PUT; no upload bytes or credentials. */
+    imageStageProvider: text('image_stage_provider'),
+    imageStageOwner: text('image_stage_owner'),
+    imageStageThumbnailSha256: text('image_stage_thumbnail_sha256'),
+    imageStageRepeated: boolean('image_stage_repeated').notNull().default(false),
+    /** A single ordinary writer may attest only its own completed creations. Legacy and repeated writes stay held. */
+    imageStageWriterId: uuid('image_stage_writer_id'),
+    imageStageInvocationId: uuid('image_stage_invocation_id'),
+    imageStageVerifiedAt: timestamp('image_stage_verified_at', { withTimezone: true }),
     /** Set by an accepted disposal request (ADR-0042): from then on no reader is given the content. */
     contentDisposalRequestedAt: timestamp('content_disposal_requested_at', { withTimezone: true }),
     createdAt: createdAt(),
@@ -1143,6 +1152,21 @@ export const mediaAssets = coreSchema.table(
       table.storageObjectVersionRef,
     ),
     index('core_media_assets_tenant_idx').on(table.tenantId),
+    index('core_media_assets_pending_image_idx')
+      .on(table.tenantId, table.mediaAssetId)
+      .where(sql`${table.imageStageProvider} is not null`),
+    check(
+      'core_media_assets_image_writer_ck',
+      sql`(${table.imageStageWriterId} is null and ${table.imageStageInvocationId} is null and ${table.imageStageVerifiedAt} is null) or
+          (${table.imageStageWriterId} is not null and ${table.imageStageInvocationId} is not null and
+           ${table.imageStageProvider} is not null and ${table.imageStageProvider} = ${table.storageProvider} and
+           ${table.imageStageOwner} <> 'migration' and not ${table.imageStageRepeated} and
+           ${table.sealedAt} is null and ${table.processingStatus} = 'uploaded' and ${table.ingestedByPrincipalId} is null)`,
+    ),
+    check(
+      'core_media_assets_image_stage_ck',
+      sql`(${table.imageStageProvider} is null and ${table.imageStageOwner} is null and ${table.imageStageThumbnailSha256} is null and not ${table.imageStageRepeated}) or (${table.imageStageProvider} is not null and ${table.imageStageOwner} is not null and (${table.imageStageOwner} = 'migration' or ${table.imageStageOwner} ~ '^[0-9a-f]{64}$') and ${table.imageStageProvider} ~ '^r2-image:[0-9a-f]{16}$' and ${table.contentSha256} is not null and ${table.contentSha256} ~ '^[0-9a-f]{64}$' and (${table.imageStageThumbnailSha256} is null or ${table.imageStageThumbnailSha256} ~ '^[0-9a-f]{64}$'))`,
+    ),
     foreignKey({
       columns: [table.tenantId, table.legalEntityId],
       foreignColumns: [legalEntities.tenantId, legalEntities.legalEntityId],
@@ -1167,9 +1191,8 @@ export const mediaAssets = coreSchema.table(
 const mediaAssetId = () => uuid('media_asset_id').notNull();
 
 /**
- * Stored bytes of one Media Asset, per rendition, for the `database` storage provider (the stage has no object
- * storage). `full` is the asset content itself; `thumbnail` is an optional smaller rendition of the same image.
- * Rows are immutable content: a changed image is a new Media Asset.
+ * `full` is the asset itself; `thumbnail` is an optional smaller rendition of the same image.
+ * Each row owns either inline content (documents and unmigrated images) or one verified object reference.
  */
 export const mediaAssetRenditions = coreSchema.table(
   'media_asset_renditions',
@@ -1182,7 +1205,9 @@ export const mediaAssetRenditions = coreSchema.table(
     width: integer('width'),
     height: integer('height'),
     contentSha256: text('content_sha256').notNull(),
-    bytes: bytea('bytes').notNull(),
+    bytes: bytea('bytes'),
+    storageProvider: text('storage_provider'),
+    storageKey: text('storage_key'),
     createdAt: createdAt(),
   },
   (table) => [
@@ -1197,6 +1222,12 @@ export const mediaAssetRenditions = coreSchema.table(
     }).onDelete('restrict'),
     check('core_media_asset_renditions_rendition_ck', sql`${table.rendition} in ('full', 'thumbnail')`),
     check('core_media_asset_renditions_size_ck', sql`${table.byteSize} > 0`),
+    check(
+      'core_media_asset_renditions_storage_ck',
+      sql`(${table.bytes} is not null and ${table.storageProvider} is null and ${table.storageKey} is null)
+        or (${table.bytes} is null and ${table.storageProvider} is not null and ${table.storageProvider} ~ '[^[:space:]]'
+          and ${table.storageKey} is not null and ${table.storageKey} ~ '[^[:space:]]')`,
+    ),
   ],
 );
 
@@ -3213,6 +3244,61 @@ export const accessProjectionTokens = accessTables.projectionTokens;
 export const ACCESS_TABLE_INVENTORY = accessTables.inventory;
 export const ACCESS_TABLES = accessTables.all;
 
+/** One reference per proposing invocation, not a count on an asset. Even a sealed image may have many holds.
+ * Commands own the immutable metadata. Only opaque binding fingerprints and fencing identities live here. */
+export const mediaProposalImages = coreSchema.table(
+  'media_proposal_images',
+  {
+    tenantId: tenantId(),
+    mediaAssetId: mediaAssetId(),
+    proposalInvocationId: uuid('proposal_invocation_id').notNull(),
+    bindingHash: text('binding_hash').notNull(),
+    /** Set only on verified freeze. A missing seal keeps a pre-upgrade or incomplete hold indefinitely. */
+    protectionHash: text('protection_hash'),
+    /** Only an unparked, confirmed-settled writer can supply a read-only retry. */
+    settledWriterHash: text('settled_writer_hash'),
+    writerId: uuid('writer_id').notNull(),
+    proposalId: uuid('proposal_id'),
+    executionInvocationId: uuid('execution_invocation_id'),
+    readerId: uuid('reader_id'),
+    releasedAt: timestamp('released_at', { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.proposalInvocationId], name: 'core_media_proposal_images_pk' }),
+    uniqueIndex('core_media_proposal_images_proposal_uk').on(t.tenantId, t.proposalId),
+    index('core_media_proposal_images_active_idx')
+      .on(t.tenantId, t.mediaAssetId)
+      .where(sql`${t.releasedAt} is null`),
+    foreignKey({
+      columns: [t.tenantId, t.mediaAssetId],
+      foreignColumns: [mediaAssets.tenantId, mediaAssets.mediaAssetId],
+      name: 'core_media_proposal_images_asset_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [t.tenantId, t.proposalInvocationId],
+      foreignColumns: [actionInvocations.tenantId, actionInvocations.actionInvocationId],
+      name: 'core_media_proposal_images_invocation_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [t.tenantId, t.proposalId],
+      foreignColumns: [accessFrozenCommands.tenantId, accessFrozenCommands.proposalId],
+      name: 'core_media_proposal_images_frozen_fk',
+    }).onDelete('restrict'),
+    check(
+      'core_media_proposal_images_protection_ck',
+      sql`${t.protectionHash} is null or (${t.proposalId} is not null and ${t.protectionHash} ~ '^[0-9a-f]{64}$')`,
+    ),
+    check('core_media_proposal_images_identity_ck', sql`${t.bindingHash} ~ '^[0-9a-f]{64}$'`),
+    check(
+      'core_media_proposal_images_lifecycle_ck',
+      sql`(${t.executionInvocationId} is null) = (${t.readerId} is null) and
+      (${t.readerId} is null or (${t.proposalId} is not null and ${t.releasedAt} is null)) and
+      ((${t.releasedAt} is not null and ${t.proposalId} is null) = (${t.settledWriterHash} is not null)) and
+      (${t.settledWriterHash} is null or ${t.settledWriterHash} ~ '^[0-9a-f]{64}$')`,
+    ),
+  ],
+);
+
 const REPRESENTATION_SOURCES_TABLE = 'search_representation_sources';
 const REPRESENTATIONS_TABLE = 'search_representations';
 const representationSourceKeyColumn = () => text('source_key').notNull();
@@ -3314,6 +3400,7 @@ export const CORE_TABLE_INVENTORY = [
   'outbox_delivery_resolutions',
   'media_assets',
   'media_asset_renditions',
+  'media_proposal_images',
   'media_asset_disposals',
   'media_links',
   'media_public_grants',
@@ -3373,6 +3460,7 @@ export const coreDatabaseSchema = {
   mediaAssetRenditions,
   mediaAssets,
   mediaAssetDisposals,
+  mediaProposalImages,
   mediaLinks,
   oauthConnectionGrants,
   mediaPublicGrants,
@@ -3465,6 +3553,7 @@ export const CORE_TABLES = [
   mediaAssets,
   mediaAssetRenditions,
   mediaAssetDisposals,
+  mediaProposalImages,
   mediaLinks,
   mediaPublicGrants,
   evidenceReferences,

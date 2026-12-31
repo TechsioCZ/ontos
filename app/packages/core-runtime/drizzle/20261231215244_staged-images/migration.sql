@@ -1,0 +1,6 @@
+ALTER TABLE "core"."media_assets" ADD COLUMN "image_stage_provider" text;--> statement-breakpoint
+ALTER TABLE "core"."media_assets" ADD COLUMN "image_stage_owner" text;--> statement-breakpoint
+ALTER TABLE "core"."media_assets" ADD COLUMN "image_stage_thumbnail_sha256" text;--> statement-breakpoint
+ALTER TABLE "core"."media_assets" ADD COLUMN "image_stage_repeated" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+CREATE INDEX "core_media_assets_pending_image_idx" ON "core"."media_assets" ("tenant_id","media_asset_id") WHERE "image_stage_provider" is not null;--> statement-breakpoint
+ALTER TABLE "core"."media_assets" ADD CONSTRAINT "core_media_assets_image_stage_ck" CHECK (("image_stage_provider" is null and "image_stage_owner" is null and "image_stage_thumbnail_sha256" is null and not "image_stage_repeated") or ("image_stage_provider" is not null and "image_stage_owner" is not null and ("image_stage_owner" = 'migration' or "image_stage_owner" ~ '^[0-9a-f]{64}$') and "image_stage_provider" ~ '^r2-image:[0-9a-f]{16}$' and "content_sha256" is not null and "content_sha256" ~ '^[0-9a-f]{64}$' and ("image_stage_thumbnail_sha256" is null or "image_stage_thumbnail_sha256" ~ '^[0-9a-f]{64}$')));

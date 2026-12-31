@@ -1525,16 +1525,23 @@ export type { MediaDocumentMimeType, MediaDocumentUpload } from './media/media-d
 export {
   readLinkedMediaDocument,
   linkedImageDimensions,
-  readLinkedMediaRendition,
+  finishLinkedMediaRendition,
+  inspectLinkedMediaImage,
+  prepareLinkedMediaImage,
+  selectLinkedMediaRendition,
   relinkMediaToResource,
   storeLinkedMediaDocument,
   storeLinkedMediaImage,
   unlinkMediaFromResource,
 } from './media/media-image-store.ts';
 export type {
+  ImageReceipt,
+  LinkedMediaSelection,
   MediaDocumentContent,
   MediaLinkTarget,
   MediaRenditionContent,
+  PreparedLinkedMediaImage,
+  SelectedLinkedMediaRendition,
   StoredMediaDocument,
   StoredMediaImage,
 } from './media/media-image-store.ts';

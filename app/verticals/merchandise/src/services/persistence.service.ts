@@ -323,12 +323,9 @@ import type {
   TranslatedLocale,
 } from '@app/merchandise-storefront-contracts/localized-names';
 import { orderCustomerReferenceEligible } from '../../shared/order-customer-reference.ts';
-import {
-  isMediaImageReference,
-  mediaImageReference,
-  photoLibraryAfter,
-} from '@app/merchandise-storefront-contracts/product-images';
+import { isMediaImageReference, photoLibraryAfter } from '@app/merchandise-storefront-contracts/product-images';
 import { galleryAfterChange, readProductImage } from './product-media.ts';
+import type { PreparedProductImage } from './product-media.ts';
 import { fileOrderErpDocument, readOrderErpDocument } from './order-erp-documents.ts';
 import type { OrderErpDocumentRequest } from './order-erp-documents.ts';
 import {
@@ -7106,6 +7103,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       /** Write rights resolved before the Action's SQL transaction opened; writes never check remotely from here. */
       readonly prepared?: {
         readonly actionInvocationId: string;
+        readonly image?: PreparedProductImage | undefined;
         readonly payload: MerchandiseCommandPayload & {
           readonly acceptedCurrencies?: readonly string[];
           readonly storefrontAppId?: typeof StorefrontAppIdSchema.Type;
@@ -7373,6 +7371,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         ? { entityIds: [], revision: head.revision }
         : { entityIds: [], revision: head.revision, storefrontOrder: change.storefrontOrder };
     });
+    const preparedImage = prepared?.image;
     const applyOnce = Effect.fn('Merchandise.applyOnce')(function* applyOnce(
       command: Exclude<MerchandiseCommand, AiCommand | SourceImport>,
       expectedRevision: number,
@@ -7436,16 +7435,18 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const actor = { principalId: scope.principalId, tenantId: scope.tenantId };
       if (Predicate.isTagged(command, 'ChangeProductImages')) {
         const product = yield* findProduct(working.state.products, command.id);
-        const images = yield* galleryAfterChange(transaction, {
+        const change = yield* galleryAfterChange(transaction, {
           actionInvocationId: resourceId,
           change: command.change,
+          prepared: preparedImage,
           principalId: scope.principalId,
           product,
         });
-        if (Predicate.isTagged(command.change, 'Stage')) {
+        if (Predicate.isTagged(change, 'Staged')) {
           // Stored for the draft only: the product, its public gallery and the catalog revision stay as they are.
-          return { entityIds: [], image: mediaImageReference(resourceId), revision: yield* revisionAfterSync(false) };
+          return { entityIds: [], image: change.image, revision: yield* revisionAfterSync(false) };
         }
+        const { images } = change;
         const gallery = yield* evolveMerchandiseState(
           working.state,
           { _tag: 'UpdateProduct', id: command.id, patch: { images } },

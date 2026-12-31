@@ -14,6 +14,7 @@ import { projectPublishedCatalog } from '../changes/publication.ts';
 import type { CatalogSnapshot } from '../model.ts';
 import { CapabilityKeySchema } from '../ids.ts';
 import type { ActionCommandV2 } from './action-command-v2.ts';
+import { rebindFrozenAction } from '../../actions/proposal-image-reference.ts';
 import { rebindRegisteredActionCommandV2 } from './action-command-v2.ts';
 import { ApprovalAuthorityUnavailableError, ApprovalRefusedError } from './errors.ts';
 import { publishedCapabilityOf } from './live-catalog.ts';
@@ -46,6 +47,7 @@ const unavailable = (cause?: unknown) =>
 export const resolveRegisteredActionSourceV2 = Effect.fn('ActionApproval.resolveRegisteredSourceV2')(
   function* resolveRegisteredActionSourceV2(input: {
     readonly command: ActionCommandV2;
+    readonly frozen?: boolean;
     readonly owners: readonly RegisteredActionOwnerV2[];
     readonly scope: OperationalScope;
   }) {
@@ -109,7 +111,7 @@ export const resolveRegisteredActionSourceV2 = Effect.fn('ActionApproval.resolve
         );
       }
     }
-    yield* rebindRegisteredActionCommandV2({
+    yield* (input.frozen === true ? rebindFrozenAction : rebindRegisteredActionCommandV2)({
       command: input.command,
       registration,
       scope: input.scope,

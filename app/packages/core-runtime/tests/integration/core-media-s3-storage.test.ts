@@ -559,7 +559,16 @@ for (const provider of s3Providers) {
           observeOutcomes(
             ctx,
             `members of the storage port, ${on}`,
-            ['erase', 'get', 'holds', 'maximumObjectBytes', 'providerId', 'put', 'stat'],
+            [
+              ...(base.conditionalCreate === 'supported' ? ['conditionalCreate'] : []),
+              'erase',
+              'get',
+              'holds',
+              'maximumObjectBytes',
+              'providerId',
+              'put',
+              'stat',
+            ].toSorted(),
             Object.keys(storage).toSorted(),
           );
         }),

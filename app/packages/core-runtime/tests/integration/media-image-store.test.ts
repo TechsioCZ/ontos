@@ -1,6 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { eq } from 'drizzle-orm';
-import { Effect, Option, Predicate } from 'effect';
+import { eq, sql } from 'drizzle-orm';
+import { Effect, Layer, Option, Predicate, Schema, Stream } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { Base64 } from 'effect/encoding';
@@ -21,12 +21,22 @@ import { installOperationalScope } from '../../src/db/scoped-transaction.ts';
 import type { ScopedTransactionExecutor } from '../../src/db/scoped-transaction.ts';
 import {
   readLinkedMediaDocument,
-  readLinkedMediaRendition,
+  finishLinkedMediaRendition,
+  inspectLinkedMediaImage,
+  prepareLinkedMediaImage,
+  selectLinkedMediaRendition,
   relinkMediaToResource,
   storeLinkedMediaDocument,
   storeLinkedMediaImage,
   unlinkMediaFromResource,
 } from '../../src/media/media-image-store.ts';
+import { insideDatabaseTransaction } from '../../src/db/transaction-io-guard.ts';
+import { makeMediaRestoreHold, MediaRestoreHold, parseRestoreHold } from '../../src/media/restore-hold.ts';
+import { ObjectStorage, ObjectStorageObjectExists } from '../../src/media/object-storage.ts';
+import { MediaStageAdmission } from '../../src/media/stage-admission.ts';
+import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
+import { makeInMemoryObjectStorage } from '../../src/testing/media-object-storage.ts';
+import { MediaStoreUnavailable, mediaStoreUnavailable } from '../../src/media/media-store-unavailable.ts';
 import { MediaUploadRejected } from '../../src/media/media-upload-rejected.ts';
 import { purgeFixtureRows } from '../support/fixture-cleanup.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
@@ -106,38 +116,116 @@ const mediaFixture = Effect.gen(function* mediaFixtureEffect() {
           tenantId,
         },
         FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
-      ).pipe(Effect.flatMap(run)),
+      ).pipe(Effect.flatMap(run), insideDatabaseTransaction('core.media.image-store-test')),
     );
-  return { actionInvocationId, inCompany, legalEntityId, otherLegalEntityId, principalId };
+  return { actionInvocationId, inCompany, legalEntityId, otherLegalEntityId, principalId, tenantId };
 });
 
 const product = { linkKind: 'gallery', moduleKey: 'merchandise', resourceId: 'product-1', resourceType: 'product' };
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })('Core Media image store', (suite) => {
+const imageUpload = { filename: 'photo.png', full: { contentBase64: Base64.encode(PNG), height: 1, width: 1 } };
+const imageScenario = Effect.gen(function* imageScenario() {
+  const fixture = yield* mediaFixture;
+  const { actionInvocationId, inCompany, legalEntityId, principalId, tenantId } = fixture;
+  const storage = yield* makeInMemoryObjectStorage({
+    attestsSha256: true,
+    providerId: 'r2-image:0123456789abcdef',
+    versionRefs: 'content',
+  });
+  const service = { ...storage.service, conditionalCreate: true as const };
+  // Only this direct primitive fixture supplies admission. Owner integration uses the registered ActionRuntime.
+  const admit = Effect.provideService(MediaStageAdmission, {
+    allows: () => Effect.succeed(true),
+    record: (write) =>
+      inCompany(legalEntityId, (tx) => write(tx, actionInvocationId)).pipe(Effect.mapError(mediaStoreUnavailable)),
+  });
+  const key = deriveMediaStorageKey({ mediaAssetId: actionInvocationId, tenantId });
+  const store = (mediaAssetId = actionInvocationId) =>
+    Effect.gen(function* uploadImage() {
+      const image = { mediaAssetId, target: product, upload: imageUpload };
+      const prepared = yield* prepareLinkedMediaImage({ ...image, legalEntityId, tenantId }).pipe(admit);
+      return yield* inCompany(legalEntityId, (transaction) =>
+        storeLinkedMediaImage(transaction, {
+          ...image,
+          actionInvocationId,
+          ingestionSource: 'user',
+          prepared,
+          principalId,
+        }),
+      );
+    });
+  const read = inCompany(legalEntityId, (transaction) =>
+    selectLinkedMediaRendition(transaction, { mediaAssetId: actionInvocationId, rendition: 'full', target: product }),
+  ).pipe(Effect.flatMap(finishLinkedMediaRendition));
+  const assets = inCompany(legalEntityId, (transaction) =>
+    transaction
+      .select({ sealed: mediaAssets.sealedAt, status: mediaAssets.processingStatus })
+      .from(mediaAssets)
+      .where(eq(mediaAssets.tenantId, tenantId)),
+  );
+  const renditionRows = inCompany(legalEntityId, (transaction) =>
+    transaction.select().from(mediaAssetRenditions).where(eq(mediaAssetRenditions.tenantId, tenantId)),
+  );
+  const links = inCompany(legalEntityId, (transaction) =>
+    transaction.select().from(mediaLinks).where(eq(mediaLinks.tenantId, tenantId)),
+  );
+  const pendingOnly = Effect.gen(function* pendingOnlyCheck() {
+    expect(yield* assets).toEqual([{ sealed: null, status: 'uploaded' }]);
+    expect(yield* renditionRows).toEqual([]);
+    expect(yield* links).toEqual([]);
+    expect(Option.isNone(yield* read)).toBe(true);
+  });
+  return { ...fixture, admit, assets, key, pendingOnly, read, service, storage, store };
+});
+
+const storePhoto = (
+  fixture: Effect.Success<typeof imageScenario>,
+  image: { readonly mediaAssetId: string; readonly target: typeof product; readonly upload: typeof imageUpload },
+) =>
+  Effect.gen(function* prepareAndStorePhoto() {
+    const existing = yield* fixture.inCompany(fixture.legalEntityId, (tx) => inspectLinkedMediaImage(tx, image));
+    const prepared = Option.isSome(existing)
+      ? existing.value
+      : yield* prepareLinkedMediaImage({
+          ...image,
+          legalEntityId: fixture.legalEntityId,
+          tenantId: fixture.tenantId,
+        });
+    return yield* fixture.inCompany(fixture.legalEntityId, (tx) =>
+      storeLinkedMediaImage(tx, {
+        ...image,
+        actionInvocationId: fixture.actionInvocationId,
+        ingestionSource: 'user',
+        prepared,
+        principalId: fixture.principalId,
+      }),
+    );
+  }).pipe(fixture.admit, Effect.provideService(ObjectStorage, fixture.service));
+
+const imageServices = Layer.merge(NodeCrypto.layer, Layer.succeed(MediaRestoreHold, makeMediaRestoreHold()));
+it.layer(imageServices, { excludeTestServices: true })('Core Media image store', (suite) => {
   suite.effect('stores, serves, unlinks and relinks an uploaded image only for its company and resource', () =>
     Effect.scoped(
       Effect.gen(function* mediaStoreIntegration() {
-        const fixture = yield* mediaFixture;
+        const fixture = yield* imageScenario;
+        const { service, storage } = fixture;
         const mediaAssetId = fixture.actionInvocationId;
-        const store = (target = product) =>
-          fixture.inCompany(fixture.legalEntityId, (transaction) =>
-            storeLinkedMediaImage(transaction, {
-              actionInvocationId: fixture.actionInvocationId,
-              ingestionSource: 'user',
-              mediaAssetId,
-              principalId: fixture.principalId,
-              target,
-              upload: {
-                filename: String.raw`C:\fotky\šroub.png`,
-                full: { contentBase64: Base64.encode(PNG), height: 1, width: 1 },
-                thumbnail: { contentBase64: Base64.encode(JPEG) },
-              },
-            }),
-          );
+        const image = {
+          mediaAssetId,
+          target: product,
+          upload: {
+            filename: String.raw`C:\fotky\šroub.png`,
+            full: imageUpload.full,
+            thumbnail: { contentBase64: Base64.encode(JPEG) },
+          },
+        };
+        const store = () => storePhoto(fixture, image);
         const read = (company: string, rendition: 'full' | 'thumbnail', target = product) =>
-          fixture.inCompany(company, (transaction) =>
-            readLinkedMediaRendition(transaction, { mediaAssetId, rendition, target }),
-          );
+          fixture
+            .inCompany(company, (transaction) =>
+              selectLinkedMediaRendition(transaction, { mediaAssetId, rendition, target }),
+            )
+            .pipe(Effect.flatMap(finishLinkedMediaRendition), Effect.provideService(ObjectStorage, service));
 
         const stored = yield* store();
         expect(stored).toEqual({
@@ -147,7 +235,10 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Core Media image stor
           mimeType: 'image/png',
         });
         // Storing the same asset again (a seed rerun) links nothing twice and rewrites nothing.
+        const puts = (yield* storage.calls).filter(({ operation }) => operation === 'put');
+        expect(puts).toHaveLength(2);
         yield* store();
+        expect((yield* storage.calls).filter(({ operation }) => operation === 'put')).toEqual(puts);
         const asset = yield* fixture.inCompany(fixture.legalEntityId, (transaction) =>
           transaction
             .select({
@@ -159,8 +250,27 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Core Media image stor
             .where(eq(mediaAssets.mediaAssetId, mediaAssetId)),
         );
         expect(asset).toEqual([
-          { displayFilename: 'šroub.png', storageKey: `media-asset/${mediaAssetId}`, storageProvider: 'database' },
+          { displayFilename: 'šroub.png', storageKey: fixture.key, storageProvider: service.providerId },
         ]);
+        const renditions = yield* fixture.inCompany(fixture.legalEntityId, (transaction) =>
+          transaction
+            .select({
+              bytes: mediaAssetRenditions.bytes,
+              provider: mediaAssetRenditions.storageProvider,
+              rendition: mediaAssetRenditions.rendition,
+              storageKey: mediaAssetRenditions.storageKey,
+            })
+            .from(mediaAssetRenditions)
+            .where(eq(mediaAssetRenditions.mediaAssetId, mediaAssetId))
+            .orderBy(mediaAssetRenditions.rendition),
+        );
+        const thumbKey = puts.find(({ key }) => key !== fixture.key)?.key;
+        expect(thumbKey).toBeDefined();
+        expect(renditions).toEqual([
+          { bytes: null, provider: service.providerId, rendition: 'full', storageKey: fixture.key },
+          { bytes: null, provider: service.providerId, rendition: 'thumbnail', storageKey: thumbKey },
+        ]);
+        expect(Option.getOrThrow(yield* storage.peek(fixture.key))).toEqual(PNG);
         const links = yield* fixture.inCompany(fixture.legalEntityId, (transaction) =>
           transaction
             .select({ id: mediaLinks.mediaLinkId })
@@ -175,6 +285,8 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Core Media image stor
         const thumbnail = Option.getOrThrow(yield* read(fixture.legalEntityId, 'thumbnail'));
         expect(thumbnail).toMatchObject({ contentSha256: yield* sha256(JPEG), mimeType: 'image/jpeg' });
 
+        expect(thumbnail.contentBase64).toBe(Base64.encode(JPEG));
+        const beforeDeniedReads = yield* storage.calls;
         // Delivery never serves an asset by identity alone: another company or resource sees nothing.
         expect(Option.isNone(yield* read(fixture.otherLegalEntityId, 'full'))).toBe(true);
         expect(Option.isNone(yield* read(fixture.legalEntityId, 'full', { ...product, resourceId: 'product-2' }))).toBe(
@@ -187,6 +299,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Core Media image stor
         expect(unlinked).toBe(1);
         expect(Option.isNone(yield* read(fixture.legalEntityId, 'full'))).toBe(true);
 
+        expect(yield* storage.calls).toEqual(beforeDeniedReads);
         const relinked = yield* fixture.inCompany(fixture.legalEntityId, (transaction) =>
           relinkMediaToResource(transaction, {
             actionInvocationId: fixture.actionInvocationId,
@@ -211,25 +324,171 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Core Media image stor
     ),
   );
 
+  suite.effect('a restore hold blocks uploads and downloads before any provider I/O', () =>
+    Effect.scoped(
+      Effect.gen(function* heldImages() {
+        const { read, service, storage, store, tenantId } = yield* imageScenario;
+        const held = makeMediaRestoreHold(
+          parseRestoreHold(yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))([{ tenantId }])),
+        );
+        const upload = store().pipe(Effect.provideService(ObjectStorage, service));
+        expect(yield* upload.pipe(Effect.provideService(MediaRestoreHold, held), Effect.flip)).toBeInstanceOf(
+          MediaStoreUnavailable,
+        );
+        expect(yield* storage.calls).toEqual([]);
+        yield* upload;
+        const before = yield* storage.calls;
+        expect(
+          yield* read.pipe(
+            Effect.provideService(ObjectStorage, service),
+            Effect.provideService(MediaRestoreHold, held),
+            Effect.flip,
+          ),
+        ).toBeInstanceOf(MediaStoreUnavailable);
+        expect(yield* storage.calls).toEqual(before);
+      }),
+    ),
+  );
+
+  suite.effect('requires create-only storage and verifies even a successful PUT before committing', () =>
+    Effect.scoped(
+      Effect.gen(function* failedWrites() {
+        const { pendingOnly, service, storage, store } = yield* imageScenario;
+        expect(yield* store().pipe(Effect.flip)).toBeInstanceOf(MediaStoreUnavailable);
+        expect(yield* store().pipe(Effect.provideService(ObjectStorage, storage.service), Effect.flip)).toBeInstanceOf(
+          MediaStoreUnavailable,
+        );
+        expect(yield* storage.calls).toEqual([]);
+        // A provider can report success and even the right length while returning different content.
+        const corrupt = {
+          ...service,
+          get: (key: Parameters<typeof service.get>[0]) =>
+            service.get(key).pipe(Effect.map(({ stat }) => ({ body: Stream.make(new Uint8Array(PNG.length)), stat }))),
+        };
+        expect(yield* store().pipe(Effect.provideService(ObjectStorage, corrupt), Effect.flip)).toBeInstanceOf(
+          MediaStoreUnavailable,
+        );
+        expect((yield* storage.calls).map(({ operation }) => operation)).toContain('get');
+        yield* pendingOnly;
+      }),
+    ),
+  );
+
+  suite.effect('accepts a create-only conflict only for identical bytes; reads also verify the object', () =>
+    Effect.scoped(
+      Effect.gen(function* uncertainWrite() {
+        const { assets, key, pendingOnly, read, service, storage, store } = yield* imageScenario;
+        // Model an object left by a previous attempt whose SQL transaction did not commit.
+        const seed = (bytes: Uint8Array) =>
+          storage.service.put({ body: Stream.make(bytes), contentType: 'image/png', key });
+        let attempts = 0;
+        const conflict = {
+          ...service,
+          put: () => {
+            attempts += 1;
+            return Effect.fail(new ObjectStorageObjectExists({ code: 'object_storage_object_exists', reason: '412' }));
+          },
+        };
+        const attempt = store().pipe(Effect.provideService(ObjectStorage, conflict));
+        const other = new Uint8Array(PNG);
+        other[PNG.length - 1] = 0;
+        yield* seed(other);
+        expect(yield* attempt.pipe(Effect.flip)).toBeInstanceOf(MediaStoreUnavailable);
+        yield* pendingOnly;
+        yield* seed(PNG);
+        yield* attempt;
+        expect(attempts).toBe(2);
+        expect(yield* assets).toHaveLength(1);
+        const served = read.pipe(Effect.provideService(ObjectStorage, service));
+        expect(Option.getOrThrow(yield* served).contentBase64).toBe(imageUpload.full.contentBase64);
+        yield* seed(other);
+        expect(yield* served.pipe(Effect.flip)).toBeInstanceOf(MediaStoreUnavailable);
+        expect(yield* read.pipe(Effect.flip)).toBeInstanceOf(MediaStoreUnavailable);
+      }),
+    ),
+  );
+
+  suite.effect('keeps equal images on distinct assets independently addressable', () =>
+    Effect.scoped(
+      Effect.gen(function* twoAssets() {
+        const { key, service, storage, store, tenantId } = yield* imageScenario;
+        const second = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+        yield* store().pipe(Effect.provideService(ObjectStorage, service));
+        yield* store(second).pipe(Effect.provideService(ObjectStorage, service));
+        const secondKey = deriveMediaStorageKey({ mediaAssetId: second, tenantId });
+        expect(secondKey).not.toBe(key);
+        expect(Option.getOrThrow(yield* storage.peek(key))).toEqual(PNG);
+        expect(Option.getOrThrow(yield* storage.peek(secondKey))).toEqual(PNG);
+      }),
+    ),
+  );
+
+  suite.effect('serves an unmigrated image through its active link without an object store', () =>
+    Effect.scoped(
+      Effect.gen(function* legacyRead() {
+        const { actionInvocationId, inCompany, legalEntityId, principalId, tenantId } = yield* mediaFixture;
+        const mediaAssetId = actionInvocationId;
+        const contentSha256 = yield* sha256(PNG);
+        yield* inCompany(legalEntityId, (transaction) =>
+          Effect.gen(function* beforeMigration() {
+            yield* transaction.insert(mediaAssets).values({
+              byteSize: BigInt(PNG.length),
+              contentSha256,
+              displayFilename: 'photo.png',
+              ingestionSource: 'user',
+              legalEntityId,
+              mediaAssetId,
+              mimeType: 'image/png',
+              processingStatus: 'ready',
+              sealedAt: sql`now()`,
+              storageKey: `media-asset/${mediaAssetId}`,
+              storageProvider: 'database',
+              tenantId,
+            });
+            yield* transaction.insert(mediaAssetRenditions).values({
+              bytes: sql`decode(${imageUpload.full.contentBase64}, 'base64')`,
+              byteSize: PNG.length,
+              contentSha256,
+              mediaAssetId,
+              mimeType: 'image/png',
+              rendition: 'full',
+              tenantId,
+            });
+            yield* relinkMediaToResource(transaction, {
+              actionInvocationId,
+              mediaAssetId,
+              principalId,
+              target: product,
+            });
+          }),
+        );
+        const result = yield* inCompany(legalEntityId, (transaction) =>
+          selectLinkedMediaRendition(transaction, { mediaAssetId, rendition: 'thumbnail', target: product }),
+        ).pipe(Effect.flatMap(finishLinkedMediaRendition));
+        expect(Option.getOrThrow(result)).toMatchObject({
+          contentBase64: imageUpload.full.contentBase64,
+          contentSha256,
+          rendition: 'full',
+        });
+      }),
+    ),
+  );
+
   suite.effect('refuses content that is not an accepted image whatever its filename says', () =>
     Effect.scoped(
       Effect.gen(function* mediaRejectionIntegration() {
-        const fixture = yield* mediaFixture;
-        const failure = yield* fixture
-          .inCompany(fixture.legalEntityId, (transaction) =>
-            storeLinkedMediaImage(transaction, {
-              actionInvocationId: fixture.actionInvocationId,
-              ingestionSource: 'user',
-              mediaAssetId: fixture.actionInvocationId,
-              principalId: fixture.principalId,
-              target: product,
-              upload: {
-                filename: 'faktura.png',
-                full: { contentBase64: Base64.encode(new TextEncoder().encode('%PDF-1.7 not an image')) },
-              },
-            }),
-          )
-          .pipe(Effect.flip);
+        const fixture = yield* imageScenario;
+        const failure = yield* prepareLinkedMediaImage({
+          legalEntityId: fixture.legalEntityId,
+          mediaAssetId: fixture.actionInvocationId,
+          target: product,
+          tenantId: fixture.tenantId,
+          upload: {
+            filename: 'faktura.png',
+            full: { contentBase64: Base64.encode(new TextEncoder().encode('%PDF-1.7 not an image')) },
+          },
+        }).pipe(fixture.admit, Effect.provideService(ObjectStorage, fixture.service), Effect.flip);
+        expect(yield* fixture.storage.calls).toEqual([]);
         expect(Predicate.isTagged(failure, 'MediaUploadRejected')).toBe(true);
         expect(failure).toBeInstanceOf(MediaUploadRejected);
         const assets = yield* fixture.inCompany(fixture.legalEntityId, (transaction) =>
@@ -290,7 +549,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Core Media image stor
         expect(
           Option.isNone(
             yield* fixture.inCompany(fixture.legalEntityId, (transaction) =>
-              readLinkedMediaRendition(transaction, {
+              selectLinkedMediaRendition(transaction, {
                 mediaAssetId: fixture.actionInvocationId,
                 rendition: 'full',
                 target: order,

@@ -1,11 +1,11 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
-import { actionInvocations, mediaAssetDisposals, mediaAssets } from '../db/schema.ts';
+import { actionInvocations, mediaAssetDisposals, mediaAssets, mediaProposalImages } from '../db/schema.ts';
 import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
 import { MEDIA_ERASED_DISPLAY_FILENAME, MediaDisposalStatusSchema } from './disposal-contract.ts';
 import type { MediaDisposalDecision, MediaDisposalStatus } from './disposal-contract.ts';
-import { mediaUnavailable } from './errors.ts';
+import { MediaDisposalBlocked, mediaUnavailable } from './errors.ts';
 import type { MediaAssetId } from './identity.ts';
 
 export interface RecordMediaDisposalRequestInput {
@@ -79,6 +79,26 @@ export const mediaDisposalRepositoryFromTransaction = (transaction: ScopedTransa
     recordRequest: Effect.fn('MediaDisposalRepository.recordRequest')(function* recordRequest(
       input: RecordMediaDisposalRequestInput,
     ) {
+      // This separate statement follows the asset FOR UPDATE lock. A concurrent reserve must either
+      // have committed its claim already or see the disposal gate before it can commit a claim.
+      const active = yield* transaction
+        .select({ asset: mediaProposalImages.mediaAssetId })
+        .from(mediaProposalImages)
+        .where(
+          and(
+            eq(mediaProposalImages.tenantId, tenantId),
+            eq(mediaProposalImages.mediaAssetId, input.mediaAssetId),
+            isNull(mediaProposalImages.releasedAt),
+          ),
+        )
+        .limit(1)
+        .pipe(Effect.mapError(persistenceUnavailable));
+      if (active.length !== 0) {
+        return yield* new MediaDisposalBlocked({
+          code: 'media_disposal_blocked',
+          reason: 'A proposal still holds this image',
+        });
+      }
       const now = yield* DateTime.nowAsDate;
       yield* transaction
         .update(mediaAssets)
@@ -117,6 +137,7 @@ export const mediaDisposalRepositoryFromTransaction = (transaction: ScopedTransa
           updatedAt: now,
         })
         .pipe(Effect.mapError(persistenceUnavailable));
+      return yield* Effect.void;
     }),
   };
 };

@@ -1,10 +1,23 @@
+import { inImageStore, prepareProjection, restoreApprovedImage } from './proposal-image-flow.ts';
+import { imageCommandFailure, rebindFrozenAction, selectProposalImage } from './proposal-image-reference.ts';
+import { withProposalImageAdmission, withApprovedImageAdmission } from './proposal-image-admission.ts';
+import {
+  reserveProposalImage,
+  verifyProposalImageHold,
+  endProposalImageRead,
+  endProposalImageWrite,
+} from '../media/proposal-image.ts';
 import { observeOperation } from './operation-telemetry.ts';
 import { lockRegisteredSourceExecutionFence } from '../access/workloads/source-execution-fence.ts';
 import { NOTHING_TO_PREPARE, openBulkImportQueue } from './bulk-import-queue.ts';
 import type { TenantWriteTurn } from './bulk-import-queue.ts';
+import { mediaStoreUnavailable, MediaStoreUnavailable } from '../media/media-store-unavailable.ts';
+import type { MediaStageWrite } from '../media/stage-admission.ts';
+import { MediaStageAdmission } from '../media/stage-admission.ts';
 import { isPreparedFactsChanged, readOnlySavepoint } from './prepared-facts-changed.ts';
 import { bindScopedWorkloadAdmission } from '../access/enforcement/workload-admission.ts';
 import {
+  isCurrentActionExecution,
   isGenuineCoreAction,
   loadModuleOperationAdmission,
   operationCatalogLoader,
@@ -47,11 +60,7 @@ import { changedByAccessWriter } from '../access/enforcement/currentness.ts';
 import { ActionMandateDispatcher } from '../access/approvals/action-mandate-dispatch-service.ts';
 import { actionExecutionDeadlineV2 } from '../access/approvals/action-lifecycle-v2.ts';
 import { resolveGovernedAmount } from '../access/approvals/governed-amount.ts';
-import {
-  decodeActionCommandV2,
-  resolveActionCommandV2,
-  rebindRegisteredActionCommandV2,
-} from '../access/approvals/action-command-v2.ts';
+import { decodeActionCommandV2, resolveActionCommandV2 } from '../access/approvals/action-command-v2.ts';
 import type { ActionCommandV2 } from '../access/approvals/action-command-v2.ts';
 import type {
   ActionMandateDispatch,
@@ -178,6 +187,7 @@ import {
   getActionResourcePermissionTargetResolver,
   getActionServiceFactory,
   getActionServicePreflight,
+  getRegisteredActionCommandReader,
   getActionPreparationPolicies,
 } from './definition.ts';
 import {
@@ -1245,11 +1255,18 @@ const decodeRegisteredMandateCommand = Effect.fn('ActionRuntime.decodeRegistered
     readonly scope: OperationalScope;
   }) {
     if (input.prepared === undefined) {
-      return Option.none<ActionCommandV2>();
+      return Option.none<{ readonly command: ActionCommandV2; readonly deferred: boolean }>();
     }
     const command = yield* decodeActionCommandV2(input.prepared.command.payload);
-    yield* rebindRegisteredActionCommandV2({ command, registration: input.registration, scope: input.scope });
-    return Option.some(command);
+    const reference = yield* rebindFrozenAction({ command, registration: input.registration, scope: input.scope });
+    if (
+      Option.isSome(reference) &&
+      (reference.value.commandDigest !== input.prepared.commandDigest ||
+        reference.value.proposalId !== input.prepared.proposalId)
+    ) {
+      return yield* permissionUnavailable();
+    }
+    return Option.some({ command, deferred: Option.isSome(reference) });
   },
 );
 
@@ -1854,11 +1871,31 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
     };
     /** Filled once the principal is validated; a refusal before that names no tenant and no company. */
     const refusalContext: RefusalContext = { scope: Option.none() };
+    let abortSettledImage: Effect.Effect<void, ActionPermissionCheckError> | undefined;
     const executeAttempt = Effect.fn('ActionRuntime.executeAttempt')(function* executeAttemptEffect() {
       // Resolving the scope and preparing the access answer are one admission of this attempt: both read the acting
       // principal's kind and registrations, so each is read once. Only these two run in it. The re-check inside the
       // owner transaction, a replay's decision and owner code never see these answers and read their own.
       const inAdmission = yield* openAdmissionReads;
+      const validateProposalIntent = Effect.fn('ActionRuntime.validateProposalIntent')(function* validateProposalIntent(
+        transport: ActionTransportMetadata,
+      ) {
+        if (transport.intent === 'propose') {
+          if (!acceptsParkedProposal) {
+            // O85: a parked proposal is a 202 body, so only a transport that declares that success
+            // union may ask for one; a result-only transport refuses instead of answering an untyped value.
+            return yield* new ActionPermissionDenied({
+              code: 'action_permission_denied',
+              reason: 'This Action endpoint does not accept proposal requests',
+            });
+          }
+          if (!usesAccessGate) {
+            // A proposal is the v2 gate's answer for a protected carrier; a legacy carrier has none.
+            return yield* permissionDeniedFailure();
+          }
+        }
+        return yield* Effect.void;
+      });
       const prepareTrustedInputAndContext = Effect.fn('ActionRuntime.prepareTrustedInputAndContext')(
         function* prepareTrustedInputAndContextEffect() {
           const receivedTransport = yield* validateTransport(input.transport);
@@ -1868,20 +1905,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
             mandateId === undefined
               ? receivedTransport
               : { ...receivedTransport, idempotencyKey: `mandate:${mandateId}` };
-          if (transport.intent === 'propose') {
-            if (!acceptsParkedProposal) {
-              // O85: a parked proposal is a 202 body, so only a transport that declares that success
-              // union may ask for one; a result-only transport refuses instead of answering an untyped value.
-              return yield* new ActionPermissionDenied({
-                code: 'action_permission_denied',
-                reason: 'This Action endpoint does not accept proposal requests',
-              });
-            }
-            if (!usesAccessGate) {
-              // A proposal is the v2 gate's answer for a protected carrier; a legacy carrier has none.
-              return yield* permissionDeniedFailure();
-            }
-          }
+          yield* validateProposalIntent(transport);
           const initialPayload =
             mandateId === undefined
               ? yield* decodeActionPayload(input.registration.descriptor.payloadSchema, input.payload)
@@ -1961,11 +1985,24 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               scope,
             }),
           );
+          if (mandateCommand?.deferred === true) {
+            if (transport.intent === 'propose' || mandatePrepared === undefined) {
+              return yield* permissionDeniedFailure();
+            }
+            return {
+              body: { command: mandateCommand.command, kind: 'held' as const },
+              deniedAuditEvidence: undefined,
+              mandatePrepared,
+              principal: operationPrincipal,
+              scope,
+              transport,
+            };
+          }
           const payload =
             mandateCommand === undefined
               ? (initialPayload ??
                 (yield* decodeActionPayload(input.registration.descriptor.payloadSchema, input.payload)))
-              : yield* decodeActionPayload(input.registration.descriptor.payloadSchema, mandateCommand.payload);
+              : yield* decodeActionPayload(input.registration.descriptor.payloadSchema, mandateCommand.command.payload);
           notifyStage('payload_decoded');
           notifyStage('trusted_context_validated');
           const deniedAuditEvidenceDeclaration = input.registration.descriptor.deniedAuditEvidence;
@@ -1973,7 +2010,14 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
             deniedAuditEvidenceDeclaration === undefined
               ? undefined
               : yield* resolveDeniedAuditEvidence(deniedAuditEvidenceDeclaration, payload, scope);
-          return { deniedAuditEvidence, mandatePrepared, payload, principal: operationPrincipal, scope, transport };
+          return {
+            body: { kind: 'decoded' as const, payload },
+            deniedAuditEvidence,
+            mandatePrepared,
+            principal: operationPrincipal,
+            scope,
+            transport,
+          };
         },
       );
 
@@ -2059,9 +2103,10 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       };
       /* oxlint-enable anti-slop/no-known-value-widening */
 
+      type CommandBody = Effect.Success<ReturnType<typeof prepareTrustedInputAndContext>>['body'];
       const prepareAuthorizationContext = Effect.fn('ActionRuntime.prepareAuthorizationContext')(
         function* prepareAuthorizationContextEffect(
-          payload: PayloadSchema['Type'],
+          body: CommandBody,
           principal: TrustedPrincipalContext,
           scope: OperationalScope,
           transport: ActionTransportMetadata,
@@ -2081,6 +2126,25 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
 
           yield* requireIdempotencyKey(input.registration.descriptor.idempotency, transport);
 
+          // The genuine frozen reader only permits scope-only owners with no payload-derived authority.
+          if (body.kind === 'held') {
+            return {
+              accessAmount: Option.none<AccessAmount>(),
+              accessOwnerFacts: Option.none<OwnerAccessFacts>(),
+              accessTarget: Option.none<AccessRecordTarget>(),
+              actionTarget: {},
+              earlyCompositionRevision,
+              frozenOwnerAuthorizationTargets: NO_OWNER_AUTHORIZATION_TARGETS,
+              governedTransport: buildGovernedTransport(transport, {}),
+              intrinsicDependencies,
+              legalEntityPermission: undefined,
+              ownerPermissionTargets: NO_OWNER_PERMISSION_TARGETS,
+              resourcePermissionTarget: Option.none<ActionResourcePermissionTarget>(),
+              targetSet: undefined,
+              tenantPermission: Option.none<ActionTenantPermission>(),
+            };
+          }
+          const { payload } = body;
           if (usesAccessGate) {
             const { accessDeclaration } = declaredCarrier;
             // The record target and the governed amount are owner callbacks; run them in declaration
@@ -2235,7 +2299,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       );
 
       const prepareInvocationInFence = Effect.fn('ActionRuntime.prepareInvocation')(function* prepareInvocationEffect(
-        payload: PayloadSchema['Type'],
+        body: CommandBody,
         principal: TrustedPrincipalContext,
         transport: ActionTransportMetadata,
         actionTarget: Pick<ActionTransportMetadata, 'targetModuleKey' | 'targetResourceId' | 'targetResourceType'>,
@@ -2243,7 +2307,10 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         scope: OperationalScope,
         invocationScope: ActionInvocationScopeExecutor,
       ) {
-        const normalizedPayload = yield* normalizeActionPayload(input.registration.descriptor.payloadSchema, payload);
+        const normalizedPayload =
+          body.kind === 'held'
+            ? body.command.payload
+            : yield* normalizeActionPayload(input.registration.descriptor.payloadSchema, body.payload);
         const privacyDispatch = readVerifiedGatewayPrivacyDispatch(scope);
         if (
           privacyDispatch !== undefined &&
@@ -2340,8 +2407,8 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       });
 
       const prepareInvocation = (
-        ...[payload, principal, transport, actionTarget, governedTransport, scope]: readonly [
-          payload: PayloadSchema['Type'],
+        ...[body, principal, transport, actionTarget, governedTransport, scope]: readonly [
+          body: CommandBody,
           principal: TrustedPrincipalContext,
           transport: ActionTransportMetadata,
           actionTarget: ActionTransportTarget,
@@ -2350,26 +2417,18 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         ]
       ) =>
         withRegisteredSourceExecutionFence(scope, (invocationScope) =>
-          prepareInvocationInFence(
-            payload,
-            principal,
-            transport,
-            actionTarget,
-            governedTransport,
-            scope,
-            invocationScope,
-          ),
+          prepareInvocationInFence(body, principal, transport, actionTarget, governedTransport, scope, invocationScope),
         );
 
       const prepareInputAndContext = Effect.fn('ActionRuntime.prepareInputAndContext')(
         function* prepareInputAndContextEffect() {
-          const { deniedAuditEvidence, mandatePrepared, payload, principal, scope, transport } =
+          const { body, deniedAuditEvidence, mandatePrepared, principal, scope, transport } =
             yield* prepareTrustedInputAndContext();
-          const authorizationContext = yield* prepareAuthorizationContext(payload, principal, scope, transport);
+          const authorizationContext = yield* prepareAuthorizationContext(body, principal, scope, transport);
           // The original command reader above re-derives every target and applicable field. No
           // scalar mandate target or first record is authority for a complete bulk invocation.
           const { invocation, normalizedPayload, parked, replay, requestHash } = yield* prepareInvocation(
-            payload,
+            body,
             principal,
             transport,
             authorizationContext.actionTarget,
@@ -2381,12 +2440,12 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
           }
           return {
             ...authorizationContext,
+            body,
             deniedAuditEvidence,
             invocation,
             kind: 'run' as const,
             mandatePrepared,
             normalizedPayload,
-            payload,
             principal,
             replay,
             requestHash,
@@ -2404,6 +2463,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         accessOwnerFacts,
         accessTarget,
         actionTarget,
+        body,
         deniedAuditEvidence,
         earlyCompositionRevision,
         frozenOwnerAuthorizationTargets,
@@ -2414,7 +2474,6 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         mandatePrepared,
         normalizedPayload,
         ownerPermissionTargets,
-        payload,
         principal,
         replay,
         requestHash,
@@ -2499,7 +2558,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         );
 
       const prepareAuthorizationPreflight = Effect.fn('ActionRuntime.prepareAuthorizationPreflight')(
-        function* prepareAuthorizationPreflightEffect() {
+        function* prepareAuthorizationPreflightEffect(payload: PayloadSchema['Type']) {
           const decision =
             authorizationPreflight === undefined
               ? ({ outcome: 'not_applicable' } as const)
@@ -2670,6 +2729,10 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         if (accessDecision === undefined || declaration === undefined) {
           return yield* permissionUnavailable();
         }
+        if (body.kind !== 'decoded') {
+          return yield* permissionUnavailable();
+        }
+        const { payload } = body;
         const targets = targetSet?.targets ?? [Option.getOrUndefined(accessTarget)];
         const outcomes = yield* Effect.forEach(
           targets,
@@ -2822,7 +2885,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         }
         const fieldDecisions = yield* authorizeFieldWrites(now);
         if (accessDecision?.prepare !== undefined) {
-          const extra = declaredCarrier.accessOwnerQuestion?.(payload);
+          const extra = body.kind === 'decoded' ? declaredCarrier.accessOwnerQuestion?.(body.payload) : undefined;
           if (extra !== undefined) {
             // Only prepare. The handler decides whether this operation requires the extra permission,
             // and consumes the exact carrier/target proof against the transaction's current authority.
@@ -2850,7 +2913,9 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
        * payload of the same Action still needs its grant.
        */
       const reducesOwnAuthority =
-        usesAccessGate && getActionReducesAuthorityResolver(input.registration)?.(payload) === true;
+        usesAccessGate &&
+        body.kind === 'decoded' &&
+        getActionReducesAuthorityResolver(input.registration)?.(body.payload) === true;
 
       /**
        * Whether this request's own scope may still run this Action, asked read-only for a replay: the
@@ -3075,12 +3140,241 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         return yield* decideReplay(invocation.actionInvocationId);
       }
 
+      /**
+       * A short, composition-admitted SQL snapshot transaction for the owner's staged service
+       * preparation (D14). It never returns transaction-bound services, and it refuses remote I/O and
+       * a second pooled connection exactly like the owner's own write transaction.
+       */
+      const snapshotAt =
+        (revision: string, turn: TenantWriteTurn) =>
+        <Value, Failure, Requirements>(
+          snapshot: (
+            scoped: ScopedTransactionExecutor,
+            transaction: CoreTransaction,
+            operationAt: DateTime.Utc,
+          ) => Effect.Effect<Value, Failure, Requirements>,
+          lockInvocation?: (transaction: CoreTransaction) => Effect.Effect<unknown, Failure, Requirements>,
+        ) => {
+          const settlement = trackTransactionSettlement();
+          const prepared = database.executor
+            .transaction((transaction) =>
+              Effect.gen(function* prepareOwnerSnapshot() {
+                // The owner's write transaction opener: fence, post-lock authority, then the scope install.
+                const { executor: scoped, operationAt } = yield* openOwnerTransaction(
+                  transaction,
+                  scope,
+                  options.databaseIdentities,
+                  {
+                    expectedRevision: revision,
+                    kind: 'write',
+                  },
+                ).pipe(
+                  Effect.mapError((cause) =>
+                    Schema.is(ApplicationCompositionAuthorityError)(cause)
+                      ? createActionTransactionErrorWithCause(
+                          {
+                            code: 'action_transaction_failed',
+                            reason: 'The approved Application Composition no longer admits this Action',
+                          },
+                          cause,
+                        )
+                      : cause,
+                  ),
+                );
+                const lockSource = lockRegisteredSourceExecutionFence(transaction, scope).pipe(
+                  Effect.mapError((cause) =>
+                    createActionTransactionErrorWithCause(
+                      {
+                        code: 'action_transaction_failed',
+                        reason: SOURCE_EXECUTION_REFUSAL_REASON,
+                      },
+                      cause,
+                    ),
+                  ),
+                );
+                if (lockInvocation !== undefined) {
+                  // Match the link transaction's lock order; a same-key winner skips staging entirely.
+                  yield* lockSource;
+                  yield* lockInvocation(transaction);
+                }
+                const { entrypoint } = input.registration.descriptor;
+                if (entrypoint.scope === 'tenant') {
+                  yield* turn
+                    .lockTenant(
+                      transaction,
+                      NOTHING_TO_PREPARE,
+                      moduleStateGate.recheckWrite(
+                        transaction,
+                        scope.tenantId,
+                        { ...entrypoint, scope: 'tenant' as const },
+                        intrinsicDependencies.get(entrypoint.moduleKey),
+                      ),
+                    )
+                    .pipe(
+                      Effect.mapError((cause) =>
+                        createActionTransactionErrorWithCause(
+                          {
+                            code: 'action_transaction_failed',
+                            reason: 'The Action owner is no longer writable during preparation',
+                          },
+                          cause,
+                        ),
+                      ),
+                    );
+                }
+                if (lockInvocation === undefined) {
+                  yield* lockSource;
+                }
+                return yield* snapshot(scoped, transaction, operationAt);
+              }).pipe(
+                insideDatabaseTransaction(input.registration.descriptor.actionKey),
+                withTrustedClock(transaction),
+                settlement.capture,
+              ),
+            )
+            .pipe(
+              settlement.recover,
+              Effect.mapError((cause) =>
+                isSqlError(cause)
+                  ? createActionTransactionErrorWithCause(
+                      {
+                        code: 'action_transaction_failed',
+                        reason: 'The Action preparation snapshot transaction did not complete',
+                      },
+                      cause,
+                    )
+                  : cause,
+              ),
+            );
+          return turn.connect(prepared).pipe(
+            Effect.catchIf(Schema.is(ModuleStateCheckUnavailableError), (cause) =>
+              Effect.fail(
+                createActionTransactionErrorWithCause(
+                  {
+                    code: 'action_transaction_failed',
+                    reason: 'The Action preparation did not get its turn in time',
+                  },
+                  cause,
+                ),
+              ),
+            ),
+          );
+        };
+      const authorizeOwner = Effect.fn('ActionRuntime.authorizeOwner')(function* authorizeOwnerEffect(
+        scopedTransaction: ScopedTransactionExecutor,
+        operationAt: DateTime.Utc,
+      ) {
+        const ownerTargets = targetSet?.targets ?? [Option.getOrUndefined(accessTarget)];
+        const ownerAuthorizationDecisions = yield* Effect.forEach(
+          ownerTargets,
+          (ownerTarget) =>
+            Effect.exit(
+              Effect.suspend(() =>
+                ownerAuthorizationOverlay.authorize(
+                  scopedTransaction,
+                  Object.freeze(
+                    withOptionalProperty(
+                      withOptionalProperty(
+                        {
+                          capabilityKey:
+                            declaredCarrier.accessDeclaration?.key ?? input.registration.descriptor.actionKey,
+                          operation: 'action' as const,
+                          operationAt,
+                          operationKey: input.registration.descriptor.actionKey,
+                          owningModuleKey: input.registration.descriptor.owningModuleKey,
+                          scope,
+                          targets: frozenOwnerAuthorizationTargets,
+                        },
+                        ownerTarget !== undefined,
+                        'target',
+                        ownerTarget,
+                        {},
+                      ),
+                      Option.isSome(accessOwnerFacts),
+                      'ownerFacts',
+                      Option.getOrUndefined(accessOwnerFacts),
+                      {},
+                    ),
+                  ),
+                ),
+              ),
+            ).pipe(
+              Effect.flatMap(
+                ownerAuthorizationFromExit({
+                  capabilityKey: declaredCarrier.accessDeclaration?.key ?? input.registration.descriptor.actionKey,
+                  operationKey: input.registration.descriptor.actionKey,
+                  owningModuleKey: input.registration.descriptor.owningModuleKey,
+                }),
+              ),
+            ),
+          { concurrency: 1 },
+        );
+        yield* ownerAuthorizationFailure(ownerAuthorizationDecisions);
+      });
+
+      const admittedImage = Effect.fn('ActionRuntime.admittedImage')(function* admittedImage(command: ActionCommandV2) {
+        // Metadata alone cannot fetch an object. Read only under the current mandate, approved human,
+        // invocation, module, owner and scope. No owner handler or RUN grant is used for readback.
+        const revision = yield* admitComposition();
+        yield* authorizeMandateExecution();
+        const { executionPreparation: preparation, mandateId } = authorizedMandate ?? {};
+        if (preparation === undefined || mandateId === undefined) {
+          return yield* permissionUnavailable();
+        }
+        const decision = yield* decideAccessThroughGate(yield* DateTime.nowAsDate);
+        if (decision.outcome !== 'ALLOWED') {
+          return yield* permissionUnavailable();
+        }
+        const turn = attempt.tenantWriteTurn ?? (yield* bulkImports(declaredCarrier.accessWorkload, scope));
+        attempt.tenantWriteTurn = turn;
+        const snapshot = snapshotAt(revision, turn);
+        const verified = yield* snapshot(
+          Effect.fn('ActionRuntime.openImageReader')(function* openImageReader(
+            scoped: ScopedTransactionExecutor,
+            transaction: CoreTransaction,
+            operationAt: DateTime.Utc,
+          ) {
+            const current = yield* decideAccessThroughGate(DateTime.toDateUtc(operationAt), transaction);
+            if (current.outcome !== 'ALLOWED') {
+              return yield* permissionUnavailable();
+            }
+            yield* authorizeOwner(scoped, operationAt);
+            return yield* withApprovedImageAdmission(
+              { executionInvocationId: invocation.actionInvocationId, mandateId, preparation, scope, transaction },
+              (grant) => verifyProposalImageHold(scoped, grant),
+            ).pipe(Effect.mapError(imageCommandFailure));
+          }),
+          (transaction) =>
+            repository
+              .lockInvocation(transaction, invocation.actionInvocationId)
+              .pipe(Effect.mapError(imageCommandFailure)),
+        );
+        // A verified read may still fail local command reconstruction or owner preflight. Arm
+        // cleanup immediately after the provider settles, never on a failed or uncertain GET.
+        return yield* restoreApprovedImage({ command, registration: input.registration, scope }, verified, () => {
+          abortSettledImage = snapshot((scoped) => endProposalImageRead(scoped, verified)).pipe(
+            Effect.mapError(imageCommandFailure),
+          );
+        }).pipe(Effect.mapError(imageCommandFailure));
+      });
+      const restored =
+        body.kind === 'held'
+          ? yield* inImageStore(admittedImage(body.command)).pipe(Effect.mapError(imageCommandFailure))
+          : undefined;
+      const payload =
+        body.kind === 'decoded'
+          ? body.payload
+          : yield* decodeActionPayload(input.registration.descriptor.payloadSchema, restored?.payload);
+      if (restored !== undefined) {
+        notifyStage('payload_decoded');
+        notifyStage('trusted_context_validated');
+      }
       const authorizePermissions = Effect.fn('ActionRuntime.authorizePermissions')(
         function* authorizePermissionsEffect() {
           // The trusted context already represents authentication. Authorization
           // uses only the immutable Action key and trusted principal identity.
           notifyStage('authentication_boundary');
-          const { denied: preflightDenied, permit: preflightPermit } = yield* prepareAuthorizationPreflight();
+          const { denied: preflightDenied, permit: preflightPermit } = yield* prepareAuthorizationPreflight(payload);
           if (usesAccessGate && reducesOwnAuthority) {
             // A payload that only takes the actor's own authority away is never blocked by a grant
             // (O35, O71): the request still authenticated into a resolved scope, its owner preflight
@@ -3285,7 +3579,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       const { admittedCompositionRevision, allowedPolicies } = yield* authorizeAndEvaluatePolicies().pipe(
         Effect.catchIf(Schema.is(ActionAlreadyCommitted), (committed) => decideReplay(committed.invocationId)),
       );
-      const proposalPreparation =
+      const initialProposal =
         proposeIntent && mandateDispatch?.prepareProposal !== undefined
           ? yield* mandateDispatch
               .prepareProposal({
@@ -3303,109 +3597,18 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       const tenantWriteTurn = attempt.tenantWriteTurn ?? (yield* bulkImports(declaredCarrier.accessWorkload, scope));
       attempt.tenantWriteTurn = tenantWriteTurn;
 
-      /**
-       * A short, composition-admitted SQL snapshot transaction for the owner's staged service
-       * preparation (D14). It never returns transaction-bound services, and it refuses remote I/O and
-       * a second pooled connection exactly like the owner's own write transaction.
-       */
-      const preparationTransaction: ActionOwnerTransaction = (snapshot) => {
-        const settlement = trackTransactionSettlement();
-        const prepared = database.executor
-          .transaction((transaction) =>
-            Effect.gen(function* prepareOwnerSnapshot() {
-              // The owner's write transaction opener: fence, post-lock authority, then the scope install.
-              const { executor: scoped } = yield* openOwnerTransaction(transaction, scope, options.databaseIdentities, {
-                expectedRevision: admittedCompositionRevision,
-                kind: 'write',
-              }).pipe(
-                Effect.mapError((cause) =>
-                  Schema.is(ApplicationCompositionAuthorityError)(cause)
-                    ? createActionTransactionErrorWithCause(
-                        {
-                          code: 'action_transaction_failed',
-                          reason: 'The approved Application Composition no longer admits this Action',
-                        },
-                        cause,
-                      )
-                    : cause,
-                ),
-              );
-              const { entrypoint } = input.registration.descriptor;
-              if (entrypoint.scope === 'tenant') {
-                yield* tenantWriteTurn
-                  .lockTenant(
-                    transaction,
-                    NOTHING_TO_PREPARE,
-                    moduleStateGate.recheckWrite(
-                      transaction,
-                      scope.tenantId,
-                      { ...entrypoint, scope: 'tenant' as const },
-                      intrinsicDependencies.get(entrypoint.moduleKey),
-                    ),
-                  )
-                  .pipe(
-                    Effect.mapError((cause) =>
-                      createActionTransactionErrorWithCause(
-                        {
-                          code: 'action_transaction_failed',
-                          reason: 'The Action owner is no longer writable during preparation',
-                        },
-                        cause,
-                      ),
-                    ),
-                  );
-              }
-              yield* lockRegisteredSourceExecutionFence(transaction, scope).pipe(
-                Effect.mapError((cause) =>
-                  createActionTransactionErrorWithCause(
-                    {
-                      code: 'action_transaction_failed',
-                      reason: SOURCE_EXECUTION_REFUSAL_REASON,
-                    },
-                    cause,
-                  ),
-                ),
-              );
-              return yield* snapshot(scoped);
-            }).pipe(
-              insideDatabaseTransaction(input.registration.descriptor.actionKey),
-              withTrustedClock(transaction),
-              settlement.capture,
-            ),
-          )
-          .pipe(
-            settlement.recover,
-            Effect.mapError((cause) =>
-              isSqlError(cause)
-                ? createActionTransactionErrorWithCause(
-                    {
-                      code: 'action_transaction_failed',
-                      reason: 'The Action preparation snapshot transaction did not complete',
-                    },
-                    cause,
-                  )
-                : cause,
-            ),
-          );
-        return tenantWriteTurn
-          .connect(prepared)
-          .pipe(
-            Effect.catchIf(Schema.is(ModuleStateCheckUnavailableError), (cause) =>
-              Effect.fail(
-                createActionTransactionErrorWithCause(
-                  { code: 'action_transaction_failed', reason: 'The Action preparation did not get its turn in time' },
-                  cause,
-                ),
-              ),
-            ),
-          );
-      };
+      const prepareSnapshot = snapshotAt(admittedCompositionRevision, tenantWriteTurn);
+      const preparationTransaction: ActionOwnerTransaction = (snapshot) =>
+        prepareSnapshot((scoped) => snapshot(scoped));
       /**
        * The owner's staged service preparation (D14) runs after authorization and before the business
        * transaction, so its remote grants and owner snapshots never hold the owner's write transaction
        * open. Its factory replaces ordinary acquisition, and a defect stays a handler execution error.
        */
-      const prepareActionServices = Effect.fn('ActionRuntime.prepareServices')(function* prepareActionServicesEffect() {
+      const prepareActionServices = Effect.fn('ActionRuntime.prepareServices')(function* prepareActionServicesEffect(
+        mediaAdmission: Effect.Effect<void, ActionCoreError>,
+        reserve: (write: MediaStageWrite) => Effect.Effect<void, ActionCoreError | MediaStoreUnavailable>,
+      ) {
         const prepareServices = resolveServicePreflight(input.registration);
         if (prepareServices === undefined) {
           if (preparationPolicies.length > 0) {
@@ -3420,6 +3623,38 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         const completedPolicies = new Set<ActionPolicy<typeof payload, string>>();
         const policyFailures: Cause.Cause<ActionCoreError | DomainErrorSchema['Type']>[] = [];
         let preparationOpen = true;
+        let admittedForImages = false;
+        const imageAdmission: typeof MediaStageAdmission.Service = {
+          allows: ({ legalEntityId, target, tenantId }) => {
+            const records = targetSet?.targets ?? Option.toArray(accessTarget);
+            if (
+              !preparationOpen ||
+              !admittedForImages ||
+              policyFailures.length !== 0 ||
+              tenantId !== scope.tenantId ||
+              legalEntityId !== scope.legalEntityId ||
+              target.moduleKey !== input.registration.descriptor.owningModuleKey ||
+              (records.length !== 0 &&
+                !records.some(
+                  ({ moduleKey, recordKey }) => moduleKey === target.moduleKey && recordKey === target.resourceId,
+                ))
+            ) {
+              return Effect.succeed(false);
+            }
+            return isCurrentActionExecution(input.registration, scope);
+          },
+          record: (write) =>
+            reserve(write).pipe(
+              Effect.mapError((failure) => {
+                if (Schema.is(MediaStoreUnavailable)(failure)) {
+                  return failure;
+                }
+                // A same-key replay or refused gate is an Action decision, not a storage error.
+                policyFailures.push(Cause.fail(failure));
+                return mediaStoreUnavailable(failure);
+              }),
+            ),
+        };
         const evaluatePolicy: ActionPreparationPolicyEvaluator<typeof payload, DomainErrorSchema['Type']> = Effect.fn(
           'ActionRuntime.evaluatePreparationPolicy',
         )(function* evaluatePreparationPolicy<Value, Requirements>(
@@ -3462,6 +3697,29 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                 payload,
                 Object.freeze({
                   actionInvocationId: invocation.actionInvocationId,
+                  ...withOptionalProperty({}, restored !== undefined, 'approvedImage', restored?.approvedImage, {}),
+                  authorizeMediaStage: Effect.suspend(() => {
+                    admittedForImages = false;
+                    if (
+                      !preparationOpen ||
+                      policyFailures.length !== 0 ||
+                      completedPolicies.size !== preparationPolicies.length
+                    ) {
+                      return Effect.fail(permissionUnavailable());
+                    }
+                    return mediaAdmission.pipe(
+                      Effect.tapCause((cause) =>
+                        Effect.sync(() => {
+                          policyFailures.push(cause);
+                        }),
+                      ),
+                      Effect.tap(() =>
+                        Effect.sync(() => {
+                          admittedForImages = true;
+                        }),
+                      ),
+                    );
+                  }),
                   compositionRevision: admittedCompositionRevision,
                   evaluatePolicy,
                   scope,
@@ -3475,7 +3733,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                   transaction: preparationTransaction,
                 }),
               ),
-            ),
+            ).pipe(Effect.updateService(MediaStageAdmission, () => imageAdmission)),
           ),
         );
         preparationOpen = false;
@@ -3511,15 +3769,6 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         });
         return preparationExit.value;
       });
-      // A proposal parks before any owner command runs, so it acquires no owner services (O85, O90).
-      // A preparation Policy denial that found the invocation committed by a concurrent same-key attempt is
-      // decided as a replay, as a static Policy denial is.
-      const serviceFactory = proposeIntent
-        ? resolveServiceFactory(input.registration)
-        : yield* prepareActionServices().pipe(
-            Effect.catchIf(Schema.is(ActionAlreadyCommitted), (committed) => decideReplay(committed.invocationId)),
-          );
-
       /** The same gate under the shared writer fence: the answer this transaction acts on (R5a-2). */
       const decideAccessInTransaction = Effect.fn('ActionRuntime.decideAccessInTransaction')(
         function* decideAccessInTransactionEffect(transaction: CoreTransaction, now: Date) {
@@ -3601,6 +3850,82 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         },
       );
 
+      const stageProposalImage = Effect.fn('ActionRuntime.stageProposalImage')(function* stageProposalImage() {
+        if (
+          initialProposal === undefined ||
+          mandateDispatch?.prepareProposal === undefined ||
+          getRegisteredActionCommandReader(input.registration)?.proposalImage === undefined
+        ) {
+          return Option.none();
+        }
+        const command = yield* resolveActionCommandV2({ payload, registration: input.registration, scope });
+        const source = {
+          command,
+          proposalInvocationId: invocation.actionInvocationId,
+          registration: input.registration,
+          scope,
+        };
+        const selected = yield* selectProposalImage(source).pipe(Effect.mapError(imageCommandFailure));
+        if (Option.isNone(selected)) {
+          return Option.none();
+        }
+        const preparation = initialProposal;
+        const projection = yield* inImageStore(
+          prepareSnapshot(
+            Effect.fn('ActionRuntime.reserveProposal')(function* reserveProposal(
+              scoped: ScopedTransactionExecutor,
+              transaction: CoreTransaction,
+              at: DateTime.Utc,
+            ) {
+              const decision = yield* decideAccessInTransaction(transaction, DateTime.toDateUtc(at));
+              if (decision.outcome !== 'NEEDS_APPROVAL') {
+                return yield* permissionUnavailable();
+              }
+              yield* authorizeOwner(scoped, at);
+              return yield* withProposalImageAdmission({ preparation, requestHash, scope, transaction }, (grant) =>
+                reserveProposalImage(scoped, grant),
+              ).pipe(Effect.mapError(imageCommandFailure));
+            }),
+            (transaction) =>
+              repository
+                .lockInvocation(transaction, invocation.actionInvocationId)
+                .pipe(Effect.mapError(imageCommandFailure)),
+          ).pipe(
+            Effect.flatMap((reserved) =>
+              prepareProjection(source, reserved, (prepared) => {
+                // Only verified writes are settled. On a known abort re-lock the same invocation
+                // before retiring its exact writer. Never retire an already parked proposal.
+                abortSettledImage = prepareSnapshot(
+                  (scoped) => endProposalImageWrite(scoped, prepared).pipe(Effect.mapError(imageCommandFailure)),
+                  (transaction) =>
+                    repository.lockInvocation(transaction, invocation.actionInvocationId).pipe(
+                      Effect.flatMap((locked) =>
+                        locked.actionInvocationId === invocation.actionInvocationId &&
+                        locked.requestHash === requestHash &&
+                        ((locked.status === 'received' && locked.completedAt === null) ||
+                          (locked.status === 'rejected' && locked.completedAt !== null))
+                          ? Effect.void
+                          : Effect.fail(permissionUnavailable()),
+                      ),
+                      Effect.mapError(imageCommandFailure),
+                    ),
+                ).pipe(Effect.mapError(imageCommandFailure));
+              }),
+            ),
+          ),
+        ).pipe(Effect.mapError(imageCommandFailure));
+        const parked = yield* mandateDispatch.prepareProposal({
+          ...projection,
+          actionInvocationId: invocation.actionInvocationId,
+          registration: input.registration,
+          scope,
+        });
+        return Option.some({ payload: projection.command.payload, preparation: parked });
+      });
+      const stagedProposal = yield* stageProposalImage().pipe(
+        Effect.catchTag('ActionPermissionDenied', rejectPermission),
+      );
+      const proposalPreparation = Option.isSome(stagedProposal) ? stagedProposal.value.preparation : initialProposal;
       /**
        * O75/O90: the propose branch of the owner transaction. The proposal, its frozen command and the
        * invocation's terminal `proposed` receipt commit with the gate's own in-transaction answer, so a
@@ -3625,7 +3950,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
             capabilityKey: CapabilityKeySchema.make(declarationKey),
             decision,
             now,
-            payload: normalizedPayload,
+            payload: Option.isSome(stagedProposal) ? stagedProposal.value.payload : normalizedPayload,
             ...withOptionalProperty({}, proposalPreparation !== undefined, 'preparation', proposalPreparation, {}),
             scope,
             ...withOptionalProperty(
@@ -3646,7 +3971,10 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
 
       /** The invocation lock, the recorded-state check, and a retried park's stored answer (O90.4). */
       const lockAndVerifyInvocation = Effect.fn('ActionRuntime.lockAndVerifyInvocation')(
-        function* lockAndVerifyInvocationEffect(transaction: CoreTransaction) {
+        function* lockAndVerifyInvocationEffect(
+          transaction: CoreTransaction,
+          phase: 'preparation' | 'write' = 'write',
+        ) {
           const lockedInvocation = yield* repository.lockInvocation(transaction, invocation.actionInvocationId).pipe(
             Effect.tapError((error) =>
               logInvocationPersistenceFailure(error, {
@@ -3656,7 +3984,9 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               }),
             ),
           );
-          notifyStage('invocation_locked');
+          if (phase === 'write') {
+            notifyStage('invocation_locked');
+          }
           if (lockedInvocation.requestHash !== requestHash) {
             return yield* requestHashConflict();
           }
@@ -3687,6 +4017,62 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
           return { lockedInvocation, parked: Option.none<ActionProposalAccepted>() };
         },
       );
+
+      // A private object may outlive a rollback. Decide authority before staging it, then repeat the
+      // same decisions in the transaction that actually links it. Never hold either lock over HTTP.
+      const authorizeMediaStage = <Failure>(
+        write: (
+          transaction: Pick<ScopedTransactionExecutor, 'insert' | 'scope'>,
+          invocationId: string,
+        ) => Effect.Effect<void, Failure>,
+      ) =>
+        Effect.suspend(() =>
+          prepareSnapshot(
+            Effect.fn('ActionRuntime.checkMediaStage')(function* checkMediaStageEffect(
+              scoped: ScopedTransactionExecutor,
+              transaction: CoreTransaction,
+              operationAt: DateTime.Utc,
+            ): Effect.fn.Return<void, ActionCoreError | Failure> {
+              const decision = yield* recheckAccessInTransaction(transaction, DateTime.toDateUtc(operationAt));
+              const admission = bindScopedWorkloadAdmission(
+                scoped,
+                { actionInvocationId: invocation.actionInvocationId, carrier: declaredCarrier, scope },
+                Option.getOrUndefined(decision),
+              );
+              yield* authorizeOwner(admission.transaction, operationAt).pipe(
+                Effect.andThen(() =>
+                  write(
+                    Object.freeze({ insert: admission.transaction.insert, scope: admission.transaction.scope }),
+                    invocation.actionInvocationId,
+                  ),
+                ),
+                Effect.ensuring(Effect.sync(admission.close)),
+              );
+            }),
+            (transaction) => lockAndVerifyInvocation(transaction, 'preparation'),
+          ),
+        ).pipe(
+          Effect.tapError((failure) =>
+            Effect.sync(() => {
+              // A changing access fence here rolled back before a single object request or owner write.
+              if (Schema.is(ActionPermissionCheckError)(failure) && isAccessFenceChanging(failure)) {
+                attempt.disposition = 'uncommitted';
+              }
+            }),
+          ),
+        );
+
+      // A proposal parks before any owner command runs, so it acquires no owner services (O85, O90).
+      // A preparation Policy denial that found the invocation committed by a concurrent same-key attempt is
+      // decided as a replay, as a static Policy denial is.
+      const serviceFactory = proposeIntent
+        ? resolveServiceFactory(input.registration)
+        : yield* prepareActionServices(
+            authorizeMediaStage(() => Effect.void).pipe(Effect.catchIf(isActionPermissionDenied, rejectPermission)),
+            (write) => authorizeMediaStage(write).pipe(Effect.catchIf(isActionPermissionDenied, rejectPermission)),
+          ).pipe(
+            Effect.catchIf(Schema.is(ActionAlreadyCommitted), (committed) => decideReplay(committed.invocationId)),
+          );
 
       /**
        * The services under the Tenant lock on what the owner prepared before it. When a concurrent write moved that, the
@@ -3879,52 +4265,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
             scopedTransaction = workloadAdmission.transaction;
             closeWorkloadAdmission = workloadAdmission.close;
             yield* claimMandateInTransaction(drizzleTransaction, operationDate);
-            const ownerTargets = targetSet?.targets ?? [Option.getOrUndefined(accessTarget)];
-            const ownerAuthorizationDecisions = yield* Effect.forEach(
-              ownerTargets,
-              (ownerTarget) =>
-                Effect.exit(
-                  Effect.suspend(() =>
-                    ownerAuthorizationOverlay.authorize(
-                      scopedTransaction,
-                      Object.freeze(
-                        withOptionalProperty(
-                          withOptionalProperty(
-                            {
-                              capabilityKey:
-                                declaredCarrier.accessDeclaration?.key ?? input.registration.descriptor.actionKey,
-                              operation: 'action' as const,
-                              operationAt,
-                              operationKey: input.registration.descriptor.actionKey,
-                              owningModuleKey: input.registration.descriptor.owningModuleKey,
-                              scope,
-                              targets: frozenOwnerAuthorizationTargets,
-                            },
-                            ownerTarget !== undefined,
-                            'target',
-                            ownerTarget,
-                            {},
-                          ),
-                          Option.isSome(accessOwnerFacts),
-                          'ownerFacts',
-                          Option.getOrUndefined(accessOwnerFacts),
-                          {},
-                        ),
-                      ),
-                    ),
-                  ),
-                ).pipe(
-                  Effect.flatMap(
-                    ownerAuthorizationFromExit({
-                      capabilityKey: declaredCarrier.accessDeclaration?.key ?? input.registration.descriptor.actionKey,
-                      operationKey: input.registration.descriptor.actionKey,
-                      owningModuleKey: input.registration.descriptor.owningModuleKey,
-                    }),
-                  ),
-                ),
-              { concurrency: 1 },
-            );
-            yield* ownerAuthorizationFailure(ownerAuthorizationDecisions);
+            yield* authorizeOwner(scopedTransaction, operationAt);
             const runningInvocation = yield* repository
               .transitionInvocationToRunning(scopedTransaction, invocation.actionInvocationId)
               .pipe(
@@ -4339,7 +4680,22 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
           revision: undefined,
           savedReply: undefined,
         });
-        return executeAttempt();
+        abortSettledImage = undefined;
+        return executeAttempt().pipe(
+          Effect.onExit((exit) => {
+            if (
+              Exit.isSuccess(exit) ||
+              abortSettledImage === undefined ||
+              attempt.commitObserved ||
+              failsWithAlreadyCommitted(exit) ||
+              exit.cause.reasons.some(Cause.isInterruptReason) ||
+              (attempt.disposition !== 'unstarted' && attempt.disposition !== 'uncommitted')
+            ) {
+              return Effect.void;
+            }
+            return abortSettledImage;
+          }),
+        );
       });
     const executeAttemptOnReadyAuthority = () =>
       authorityReadyWait === undefined

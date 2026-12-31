@@ -8,6 +8,7 @@ import {
   ImportSourceCatalogResultSchema,
 } from '../../shared/actions/import-source-catalog.ts';
 import { handleApplyCommand, prepareApplyCommandServices, domainEvents } from './command-execution.ts';
+import { sourceImageProposal } from '../services/product-media.ts';
 import { persistenceService } from '../services/persistence.service.ts';
 import { SYMMY_DEMO_CATALOG_IMPORT_WORKLOAD } from '../../shared/apis/demo-catalog-revision.ts';
 
@@ -50,7 +51,7 @@ export const importSourceCatalogAction = defineAction(
   },
   handleApplyCommand,
   (transaction, scope) => persistenceService(transaction, { scope }),
-  { prepareServices: prepareApplyCommandServices },
+  { prepareServices: prepareApplyCommandServices, proposalImage: sourceImageProposal },
 );
 
 // <generated-outbox-message-exports>

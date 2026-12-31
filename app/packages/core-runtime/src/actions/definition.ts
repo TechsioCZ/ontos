@@ -1,6 +1,7 @@
+import type { MediaImageUpload } from '../media/media-image-contract.ts';
+import type { MediaLinkTarget } from '../media/media-image-store.ts';
 import { isOwnerPermissionContract } from '../permissions/owner-permission-contract.ts';
-import { Array as EffectArray, Effect, Schema, Predicate } from 'effect';
-import type { Option } from 'effect';
+import { Array as EffectArray, Effect, Option, Schema, Predicate } from 'effect';
 import { declaredAccessCarrier } from '../authorization/access-declaration.ts';
 import { fieldWriteGroupSchemaIssue } from '../authorization/field-group-paths.ts';
 import type {
@@ -446,11 +447,37 @@ export type ActionServicePreflight<Payload, Services, DomainError, Requirements 
   },
 ) => Effect.Effect<ActionServiceFactory<Services, Requirements>, ActionCoreError | DomainError, Requirements>;
 
+interface ProposalImageSelection {
+  readonly mediaAssetId: string;
+  readonly target: MediaLinkTarget;
+  readonly upload: MediaImageUpload;
+}
+
+/** An owner names one encoded field, never an arbitrary scan or a second wire codec. */
+type FrozenImageValidator = (
+  payloadWithoutImage: Schema.Json,
+  proposalInvocationId: string,
+  scope: Pick<OperationalScope, 'tenantId' | 'legalEntityId'>,
+) => Omit<ProposalImageSelection, 'upload'> | undefined;
+interface ProposalImageDeclaration<Payload> {
+  readonly path: readonly [string, ...string[]];
+  readonly select: (payload: Payload, proposalInvocationId: string) => ProposalImageSelection | undefined;
+  readonly validateFrozen: FrozenImageValidator;
+}
+
+type ProposalImagePreflight<Payload, DomainError> = (
+  payload: Payload,
+  context: Pick<ActionServicePreparationContext, 'scope'>,
+) => Effect.Effect<void, ActionCoreError | DomainError>;
+
 export interface ActionServicePreparation<Payload, Result, Services, DomainError, Requirements = never> {
   readonly onDecodedSuccess?: ActionDecodedSuccessHook<Result, Services, DomainError, Requirements>;
   /** Exact descriptor Policy references evaluated through context.evaluatePolicy, never twice statically. */
   readonly preparationPolicies?: readonly ActionPolicy<Payload, string>[];
   readonly prepareServices: ActionServicePreflight<Payload, Services, DomainError, Requirements>;
+  readonly proposalImage?: ProposalImageDeclaration<Payload> & {
+    readonly preflight: ProposalImagePreflight<Payload, DomainError>;
+  };
 }
 
 /** Runs only for a decoded successful result inside the owning Action transaction. */
@@ -610,6 +637,23 @@ export interface RegisteredActionCommandReader {
   readonly descriptor: AnyActionRegistration['descriptor'] & {
     readonly accessGoverningRead?: ActionGoverningReadDeclaration;
   };
+  readonly proposalImage:
+    | undefined
+    | {
+        readonly path: readonly string[];
+        readonly preflight: (
+          encodedPayload: Schema.Json,
+          scope: OperationalScope,
+        ) => Effect.Effect<void, ActionPermissionCheckError>;
+        readonly select: (
+          encodedPayload: Schema.Json,
+          proposalInvocationId: string,
+        ) => Effect.Effect<
+          Option.Option<ProposalImageSelection>,
+          ActionPayloadValidationError | ActionPermissionCheckError
+        >;
+        readonly validateFrozen: FrozenImageValidator;
+      };
   readonly resolve: (
     encodedPayload: Schema.Json,
     scope: OperationalScope,
@@ -631,6 +675,82 @@ export const getRegisteredActionCommandReader = (
   registration: AnyActionRegistration,
 ): RegisteredActionCommandReader | undefined => ActionPrivateStorage.commandReaderOf(registration);
 
+const imageResolutionFailure = (cause: unknown) =>
+  preserveFailureCause(
+    new ActionPermissionCheckError({
+      code: 'action_permission_check_failed',
+      reason: 'The registered image could not be resolved',
+    }),
+    cause,
+  );
+
+const proposalImageReader = <PayloadSchema extends Schema.ConstraintDecoder<unknown>>(
+  schema: PayloadSchema,
+  image: ProposalImageDeclaration<PayloadSchema['Type']> & {
+    readonly preflight: ProposalImagePreflight<PayloadSchema['Type'], { readonly _tag: string }>;
+  },
+) => {
+  const { path, preflight, select, validateFrozen } = image;
+  if (
+    !Predicate.isFunction(select) ||
+    !Predicate.isFunction(validateFrozen) ||
+    !Predicate.isFunction(preflight) ||
+    !Schema.is(Schema.NonEmptyArray(Schema.NonEmptyString))(path)
+  ) {
+    return failActionDefinition('Proposal images require a registered field, selector and owner preflight');
+  }
+  return Object.freeze({
+    path: Object.freeze([...path]),
+    preflight: (encodedPayload: Schema.Json, scope: OperationalScope) =>
+      decodeActionPayload(schema, encodedPayload).pipe(
+        Effect.flatMap((payload) => preflight(payload, { scope })),
+        Effect.mapError(imageResolutionFailure),
+      ),
+    select: Effect.fn('ActionDefinition.selectProposalImage')(function* selectProposalImage(
+      encodedPayload: Schema.Json,
+      proposalInvocationId: string,
+    ) {
+      const payload = yield* decodeActionPayload(schema, encodedPayload);
+      return yield* Effect.try({
+        catch: imageResolutionFailure,
+        try: () => Option.fromUndefinedOr(select(payload, proposalInvocationId)),
+      });
+    }),
+    validateFrozen,
+  });
+};
+
+const validateImageScope = <
+  Payload extends Schema.ConstraintDecoder<unknown>,
+  Result extends Schema.ConstraintDecoder<unknown>,
+  DomainError extends Schema.ConstraintDecoder<{ readonly _tag: string }>,
+  Events extends DomainEventContractMap,
+  Owner extends string,
+>(
+  frozenDescriptor: DeclaredActionDescriptor<Payload, Result, DomainError, Events, Owner>,
+  hasHook: boolean,
+  enabled: boolean,
+) => {
+  if (!enabled) {
+    return;
+  }
+  if (
+    frozenDescriptor.accessAmount !== undefined ||
+    frozenDescriptor.accessTarget !== undefined ||
+    frozenDescriptor.accessTargets !== undefined ||
+    frozenDescriptor.accessOwnerQuestion !== undefined ||
+    frozenDescriptor.accessOwnerFacts !== undefined ||
+    frozenDescriptor.accessReducesAuthority !== undefined ||
+    frozenDescriptor.accessDeclaration?.amountInput !== undefined ||
+    (frozenDescriptor.accessFieldGroups?.length ?? 0) > 0 ||
+    frozenDescriptor.accessGoverningRead !== undefined ||
+    frozenDescriptor.deniedAuditEvidence !== undefined ||
+    frozenDescriptor.responseConstraintKey !== undefined ||
+    hasHook
+  ) {
+    failActionDefinition('Image proposals require a scope-only Action with payload-independent authorization');
+  }
+};
 const makeRegisteredActionCommandReader = <
   PayloadSchema extends Schema.ConstraintDecoder<unknown>,
   ResultSchema extends Schema.ConstraintDecoder<unknown>,
@@ -639,9 +759,13 @@ const makeRegisteredActionCommandReader = <
   Owner extends string,
 >(
   descriptor: DeclaredActionDescriptor<PayloadSchema, ResultSchema, DomainErrorSchema, DomainEvents, Owner>,
+  image?: ProposalImageDeclaration<PayloadSchema['Type']> & {
+    readonly preflight: ProposalImagePreflight<PayloadSchema['Type'], { readonly _tag: string }>;
+  },
 ): RegisteredActionCommandReader =>
   Object.freeze({
     descriptor,
+    proposalImage: image === undefined ? undefined : proposalImageReader(descriptor.payloadSchema, image),
     resolve: Effect.fn('ActionDefinition.resolveRegisteredCommand')(function* resolveRegisteredCommand(
       encodedPayload: Schema.Json,
       scope: OperationalScope,
@@ -1245,6 +1369,8 @@ export function defineAction<
   const onDecodedSuccess = isPreparation
     ? onDecodedSuccessOrPreparation.onDecodedSuccess
     : onDecodedSuccessOrPreparation;
+  const image = isPreparation ? onDecodedSuccessOrPreparation.proposalImage : undefined;
+  validateImageScope(frozenDescriptor, onPostAttempt !== undefined, image !== undefined);
   const prepareServices = isPreparation ? onDecodedSuccessOrPreparation.prepareServices : undefined;
   const preparationPolicies = validatePreparationPolicies(
     isPreparation ? onDecodedSuccessOrPreparation.preparationPolicies : undefined,
@@ -1258,7 +1384,7 @@ export function defineAction<
     return failActionDefinition('Action post-attempt hook must be a function');
   }
   return ActionPrivateStorage.createRegistration({
-    commandReader: makeRegisteredActionCommandReader(frozenDescriptor),
+    commandReader: makeRegisteredActionCommandReader(frozenDescriptor, image),
     publicFields: { [actionRegistration]: true as const, descriptor: frozenDescriptor },
     value: [
       handler,

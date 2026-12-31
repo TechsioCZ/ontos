@@ -1,3 +1,4 @@
+import { r2ImageHostLayer } from '@app/core-runtime/media/image-storage';
 import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
 import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { catalogDocumentDisclosureReadApiLive } from './catalog-document-disclosure-read-server.ts';
@@ -1095,6 +1096,7 @@ export const makeCatalogApiRuntime = (
     CatalogApiGroups,
     CatalogHandlerRequirements
   >['handlers'] = apiHandlersLive.pipe(
+    Layer.provide(r2ImageHostLayer('catalog').pipe(Layer.provide(nativeHttpClientLive))),
     Layer.provide(Layer.mergeAll(RequestSchemaProblemLive, nodeCryptoLayer)),
     Layer.provide(runtimeObservabilityLive),
     Layer.orDie,

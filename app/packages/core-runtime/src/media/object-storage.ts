@@ -142,6 +142,8 @@ export type EraseResult =
  * the real adapter implements this port in its own lane.
  */
 export interface ObjectStorageService {
+  /** Every put is create-only, including multipart completion. Absence is not a guarantee against replacement. */
+  readonly conditionalCreate?: true;
   /**
    * Removes everything stored under exactly this key and reads back to prove it. Never a bucket, a prefix or another
    * key. Safe to repeat: a key with nothing under it is `erased`. A write still in flight may commit after the read
@@ -180,6 +182,8 @@ export interface ObjectStorageService {
 export class ObjectStorage extends Context.Service<ObjectStorage, ObjectStorageService>()(
   '@app/core-runtime/media/object-storage/ObjectStorage',
 ) {}
+
+export { ImageObjectStorage } from './image-object-storage.ts';
 
 const notConfigured = () =>
   Effect.fail(

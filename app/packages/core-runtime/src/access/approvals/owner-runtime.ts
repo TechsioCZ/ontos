@@ -210,7 +210,7 @@ export const makeOwnerActionApprovalsLive = (
           return yield* refused();
         }
         const command = yield* decodeActionCommandV2(frozen.value.command.payload).pipe(Effect.mapError(refused));
-        const source = yield* resolveRegisteredActionSourceV2({ command, owners: [owner], scope }).pipe(
+        const source = yield* resolveRegisteredActionSourceV2({ command, frozen: true, owners: [owner], scope }).pipe(
           Effect.mapError(unavailable),
         );
         if (source.revision !== request.compositionRevision) {

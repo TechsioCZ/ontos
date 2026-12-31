@@ -183,6 +183,7 @@ import {
   TrustedPrincipalContextSchema,
 } from '@app/core-runtime/actions/principal-context';
 import { hasPublicMediaSignature, PUBLIC_MEDIA_MIME_TYPES } from '@app/core-runtime/media/public-use-contract';
+import { r2ImageLifecycleLayer } from '@app/core-runtime/media/image-storage';
 import { UploadAssetPayloadSchema } from '@app/core-runtime/media/upload-contract';
 import type { MediaAssetRef } from '@app/core-runtime/resources/media-asset';
 import {
@@ -6065,7 +6066,10 @@ const coreMediaModuleIngestHandlersLive = coreMediaModuleIngestGroupLive.pipe(
 /** The upload route with its composed dependency: the object store. The confirm Action runs under the caller. */
 const coreMediaUploadHandlersLive = coreMediaUploadGroupLive.pipe(Layer.provide(coreMediaObjectStorageLive));
 /** The disposal route with its composed dependency: the object store it erases from. Both Actions run as the caller. */
-const coreMediaDisposalHandlersLive = coreMediaDisposalGroupLive.pipe(Layer.provide(coreMediaObjectStorageLive));
+const coreMediaDisposalHandlersLive = coreMediaDisposalGroupLive.pipe(
+  Layer.provide(r2ImageLifecycleLayer.pipe(Layer.provide(Layer.mergeAll(FetchHttpClient.layer, ShellCryptoLive)))),
+  Layer.provide(coreMediaObjectStorageLive),
+);
 const publicMediaHandlersLive = publicMediaGroupLive.pipe(Layer.provide(coreMediaObjectStorageLive));
 
 // @ontos-codesmith-core-action-server-handlers:start

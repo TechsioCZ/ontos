@@ -1,5 +1,8 @@
 import { Context, DateTime, Effect, Option, Predicate, Result, Schema } from 'effect';
 
+import { checkProjection, protectProjection } from '../../actions/proposal-image-flow.ts';
+import type { IssuedProjection } from '../../actions/proposal-image-flow.ts';
+import { selectProposalImage } from '../../actions/proposal-image-reference.ts';
 import type { AnyActionRegistration } from '../../actions/definition.ts';
 import { ActionPermissionDenied, ActionPermissionCheckError } from '../../actions/errors.ts';
 import { recoverSqlTransactionError } from '../../actions/repository.ts';
@@ -34,7 +37,14 @@ import type { FrozenCommandStore } from './frozen-command.ts';
 import { verifyFrozenCommand } from './frozen-command.ts';
 import type { LiveApprovalServices } from './live-composition.ts';
 import { prepareActionAuthorityV2, prepareBoundActionAuthorityV2 } from './prepared-action-authority-v2.ts';
-import { PreparedActionStepV2 } from './prepared-action-step-v2.ts';
+import {
+  prepareProposalStep,
+  prepareExecutionStep,
+  proposalImageState,
+  approvedImageState,
+} from './prepared-action-step-v2.ts';
+import type { PreparedActionStepV2 } from './prepared-action-step-v2.ts';
+import { ActionInvocationRefSchema } from './execution.ts';
 import { actorPrincipal } from './proposal.ts';
 import { isProposalTerminal } from './lapse.ts';
 import { proposalIdForInvocation } from './proposal-invocation-id.ts';
@@ -57,6 +67,8 @@ interface PreparedProposalState {
   readonly actionInvocationId: string;
   readonly authority: FreshAuthority;
   readonly command: ActionCommandV2;
+  readonly image: IssuedProjection | undefined;
+  readonly recheckImage: (transaction: CoreTransaction) => Effect.Effect<void, ApprovalsError>;
   readonly requester: VerifiedHumanPrincipal;
   readonly scope: OperationalScope;
   readonly scopeHash: string;
@@ -66,6 +78,10 @@ interface PreparedExecutionState {
   readonly approver: BoundAuthority;
   readonly command: ActionCommandV2;
   readonly proposal: Proposal;
+  readonly recheckImage: (
+    transaction: CoreTransaction,
+    executionInvocationId: string,
+  ) => Effect.Effect<void, ApprovalsError>;
   readonly requester: BoundAuthority;
   readonly scope: OperationalScope;
   readonly scopeHash: string;
@@ -100,6 +116,7 @@ export interface ActionApprovalLifecycleV2 {
   readonly prepareProposal: (input: {
     readonly actionInvocationId: string;
     readonly command: ActionCommandV2;
+    readonly image?: IssuedProjection | undefined;
     readonly registration: AnyActionRegistration;
     readonly scope: OperationalScope;
   }) => Effect.Effect<PreparedActionProposalV2, ApprovalsError>;
@@ -159,7 +176,7 @@ const published = (command: ActionCommandV2, services: LiveApprovalServices) =>
     Effect.flatMap((release) => requirePublishedActionCommandV2({ command, release })),
   );
 export const actionProposalBindingV2 = (preparation: PreparedActionProposalV2) => {
-  const prepared = PreparedActionStepV2.read(preparation);
+  const prepared = proposalImageState(preparation);
   return prepared === undefined
     ? Effect.fail(unavailable('The original proposal preparation is unavailable'))
     : Effect.succeed({
@@ -171,7 +188,7 @@ export const actionProposalBindingV2 = (preparation: PreparedActionProposalV2) =
 export const actionExecutionDeadlineV2 = (
   preparation: PreparedActionExecutionV2,
 ): Effect.Effect<Date, ApprovalAuthorityUnavailableError> => {
-  const prepared = PreparedActionStepV2.read(preparation);
+  const prepared = approvedImageState(preparation);
   if (prepared === undefined || prepared.proposal.approval === undefined) {
     return Effect.fail(unavailable('The original mandate preparation is unavailable'));
   }
@@ -234,7 +251,7 @@ const constructActionApprovalLifecycleV2Effect = Effect.fn('ActionApproval.const
       return yield* Effect.fromResult(verifyHumanPrincipal({ principalId, principalKind: kind.value }));
     });
     const source = (command: ActionCommandV2, scope: OperationalScope) =>
-      resolveRegisteredActionSourceV2({ command, owners: ports.owners, scope });
+      resolveRegisteredActionSourceV2({ command, frozen: true, owners: ports.owners, scope });
     const load = Effect.fn('ActionApproval.loadV2')(function* load(input: {
       readonly proposalId: ExecuteCommand['proposalId'];
       readonly scope: OperationalScope;
@@ -330,10 +347,49 @@ const constructActionApprovalLifecycleV2Effect = Effect.fn('ActionApproval.const
       ).pipe(Effect.mapError(authorityFailure));
     });
 
+    // Reservation shares the exact fresh PROPOSE checks, never the park writer or an Action RUN grant.
+    const evaluateRequest = Effect.fn('ActionApproval.evaluateRequest')(function* evaluateRequest(
+      prepared: Pick<PreparedProposalState, 'command' | 'source' | 'authority'>,
+      input: {
+        readonly actionInvocationId: typeof ActionInvocationRefSchema.Type;
+        readonly scope: OperationalScope;
+        readonly transaction: CoreTransaction;
+      },
+    ) {
+      const services = yield* joined(input.transaction);
+      yield* lock({
+        command: prepared.command,
+        revision: prepared.source.revision,
+        scope: input.scope,
+        transaction: input.transaction,
+      });
+      const capability = yield* published(prepared.command, services);
+      const person = yield* human(input.scope, input.transaction);
+      const now = DateTime.toDateUtc(
+        yield* trustedTransactionTime(input.transaction).pipe(Effect.mapError(scopeTimeUnavailable)),
+      );
+      const proof = yield* prepared.authority.recheck(now, input.transaction).pipe(Effect.mapError(authorityFailure));
+      const proposal = yield* proposeActionV2({
+        capability,
+        command: prepared.command,
+        now,
+        proposalId: proposalIdForInvocation(TenantIdSchema.make(input.scope.tenantId), input.actionInvocationId),
+        requester: person,
+        requesterAuthority: proof,
+        scopeId: proof.scopeId,
+        tenantId: TenantIdSchema.make(input.scope.tenantId),
+      }).pipe(Effect.catchTag('ActionPermissionCheckError', forwardProofFailure));
+      return { proof, proposal, services };
+    });
     const prepareProposal: ActionApprovalLifecycleV2['prepareProposal'] = Effect.fn('ActionApproval.prepareProposalV2')(
       function* prepareProposal(input) {
         const command = yield* decodeActionCommandV2(input.command).pipe(Effect.mapError(authorityFailure));
-        const original = yield* source(command, input.scope);
+        const original = yield* resolveRegisteredActionSourceV2({
+          command,
+          frozen: input.image !== undefined,
+          owners: ports.owners,
+          scope: input.scope,
+        });
         if (original.registration !== input.registration) {
           return yield* refused('The proposing Action must be the original registered owner executable');
         }
@@ -352,20 +408,39 @@ const constructActionApprovalLifecycleV2Effect = Effect.fn('ActionApproval.const
           ],
           { concurrency: 1 },
         );
-        return new PreparedActionStepV2({
-          actionInvocationId: input.actionInvocationId,
+        const { actionInvocationId: invocation, image, scope } = input;
+        if (image !== undefined) {
+          yield* checkProjection({ command, registration: original.registration, scope }, image, invocation).pipe(
+            Effect.mapError((cause) => unavailable('Invalid prepared image', cause)),
+          );
+        }
+        const step: PreparedActionProposalV2 = prepareProposalStep({
+          actionInvocationId: invocation,
           authority,
           command,
+          image,
+          recheckImage: Effect.fn('ActionApproval.recheckProposalImage')(function* recheckProposalImage(
+            transaction: CoreTransaction,
+          ) {
+            const actionInvocationId = yield* Schema.decodeUnknownEffect(ActionInvocationRefSchema)(invocation).pipe(
+              Effect.mapError(scopeTimeUnavailable),
+            );
+            yield* evaluateRequest(
+              { authority, command, source: original },
+              { actionInvocationId, scope, transaction },
+            );
+          }),
           requester: person,
           scope: input.scope,
           scopeHash: computeCanonicalValueHash(input.scope),
           source: original,
         });
+        return step;
       },
     );
     const propose: ActionApprovalLifecycleV2['propose'] = Effect.fn('ActionApproval.proposeV2')(
       function* propose(input) {
-        const prepared = PreparedActionStepV2.read(input.preparation);
+        const prepared = proposalImageState(input.preparation);
         if (
           prepared === undefined ||
           prepared.scopeHash !== computeCanonicalValueHash(input.scope) ||
@@ -385,34 +460,29 @@ const constructActionApprovalLifecycleV2Effect = Effect.fn('ActionApproval.const
         ) {
           return yield* refused('Proposal preparation belongs to another full command, invocation context or person');
         }
-        const services = yield* joined(input.transaction);
-        yield* lock({
-          command: prepared.command,
-          revision: prepared.source.revision,
+        const { proof, proposal, services } = yield* evaluateRequest(prepared, {
+          actionInvocationId: input.command.actionInvocationId,
           scope: input.scope,
           transaction: input.transaction,
         });
-        const capability = yield* published(prepared.command, services);
-        const person = yield* human(input.scope, input.transaction);
-        const now = DateTime.toDateUtc(
-          yield* trustedTransactionTime(input.transaction).pipe(Effect.mapError(scopeTimeUnavailable)),
-        );
-        const proof = yield* prepared.authority.recheck(now, input.transaction).pipe(Effect.mapError(authorityFailure));
-        const proposal = yield* proposeActionV2({
-          capability,
-          command: prepared.command,
-          now,
-          proposalId: proposalIdForInvocation(input.command.tenantId, input.command.actionInvocationId),
-          requester: person,
-          requesterAuthority: proof,
-          scopeId: proof.scopeId,
-          tenantId: TenantIdSchema.make(input.scope.tenantId),
-        }).pipe(Effect.catchTag('ActionPermissionCheckError', forwardProofFailure));
         const create = services.records.recordsFor(input.scope).createWithFrozenCommand;
         if (create === undefined) {
           return yield* unavailable('The joined immutable full-command writer is unavailable');
         }
-        return yield* create({
+        if (
+          prepared.image === undefined &&
+          Option.isSome(
+            yield* selectProposalImage({
+              command: prepared.command,
+              proposalInvocationId: prepared.actionInvocationId,
+              registration: prepared.source.registration,
+              scope: input.scope,
+            }).pipe(Effect.mapError((cause) => unavailable('Invalid proposal payload', cause))),
+          )
+        ) {
+          return yield* refused('Upload proposals must be protected before parking');
+        }
+        const parked = yield* create({
           actionInvocationId: input.command.actionInvocationId,
           frozen: {
             actionKey: input.command.actionKey,
@@ -425,6 +495,15 @@ const constructActionApprovalLifecycleV2Effect = Effect.fn('ActionApproval.const
           proposal,
           transaction: input.transaction,
         });
+        if (prepared.image !== undefined) {
+          const scoped = yield* installOperationalScope(input.transaction, input.scope, ports.database.enrollment).pipe(
+            Effect.mapError(scopeTimeUnavailable),
+          );
+          yield* protectProjection(scoped, prepared.image, parked).pipe(
+            Effect.mapError((cause) => unavailable('The pending image could not be protected', cause)),
+          );
+        }
+        return parked;
       },
     );
     const evaluateApproval = Effect.fn('ActionApproval.evaluateApprovalV2')(function* evaluateApproval(
@@ -533,6 +612,53 @@ const constructActionApprovalLifecycleV2Effect = Effect.fn('ActionApproval.const
           MandateRefusedError: () => Effect.succeed(false),
         }),
       );
+    // Readback revalidates every bound witness and deadline, without executing the mandate CAS.
+    const evaluateExecution = Effect.fn('ActionApproval.evaluateExecution')(function* evaluateExecution(
+      prepared: Pick<PreparedExecutionState, 'command' | 'source' | 'approver' | 'requester' | 'proposal'>,
+      input: {
+        readonly actionInvocationId: typeof ActionInvocationRefSchema.Type;
+        readonly scope: OperationalScope;
+        readonly transaction: CoreTransaction;
+      },
+    ) {
+      const services = yield* joined(input.transaction);
+      yield* lock({
+        command: prepared.command,
+        revision: prepared.source.revision,
+        scope: input.scope,
+        transaction: input.transaction,
+      });
+      const records = services.records.recordsFor(input.scope);
+      const current = yield* records.load({
+        proposalId: prepared.proposal.id,
+        scopeId: prepared.proposal.scopeId,
+        tenantId: prepared.proposal.tenantId,
+      });
+      if (Option.isNone(current) || !sameProposal(current.value, prepared.proposal)) {
+        return yield* refused('The approved proposal changed before owner execution');
+      }
+      yield* published(prepared.command, services);
+      const person = yield* human(input.scope, input.transaction);
+      const now = DateTime.toDateUtc(
+        yield* trustedTransactionTime(input.transaction).pipe(Effect.mapError(scopeTimeUnavailable)),
+      );
+      const currentRequesterAuthority = yield* prepared.requester
+        .recheck(now, input.transaction)
+        .pipe(Effect.mapError(authorityFailure));
+      const currentApproverAuthority = yield* prepared.approver
+        .recheck(now, input.transaction)
+        .pipe(Effect.mapError(authorityFailure));
+      const executed = yield* executeActionV2({
+        actionInvocationId: input.actionInvocationId,
+        actor: person,
+        command: prepared.command,
+        currentApproverAuthority,
+        currentRequesterAuthority,
+        now,
+        proposal: current.value,
+      }).pipe(Effect.catchTag('ActionPermissionCheckError', forwardProofFailure));
+      return { executed, records };
+    });
     const prepareExecution: ActionApprovalLifecycleV2['prepareExecution'] = Effect.fn(
       'ActionApproval.prepareExecutionV2',
     )(function* prepareExecution(input) {
@@ -565,19 +691,33 @@ const constructActionApprovalLifecycleV2Effect = Effect.fn('ActionApproval.const
         ],
         { concurrency: 1 },
       );
-      return new PreparedActionStepV2({
+      const { scope } = input;
+      const step: PreparedActionExecutionV2 = prepareExecutionStep({
         approver,
         command: stored.command,
         proposal: stored.proposal,
+        recheckImage: Effect.fn('ActionApproval.recheckApprovedImage')(function* recheckApprovedImage(
+          transaction: CoreTransaction,
+          executionInvocationId: string,
+        ) {
+          const actionInvocationId = yield* Schema.decodeUnknownEffect(ActionInvocationRefSchema)(
+            executionInvocationId,
+          ).pipe(Effect.mapError(scopeTimeUnavailable));
+          yield* evaluateExecution(
+            { approver, command: stored.command, proposal: stored.proposal, requester: request, source: original },
+            { actionInvocationId, scope, transaction },
+          );
+        }),
         requester: request,
         scope: input.scope,
         scopeHash: computeCanonicalValueHash(input.scope),
         source: original,
       });
+      return step;
     });
     const execute: ActionApprovalLifecycleV2['execute'] = Effect.fn('ActionApproval.executeV2')(
       function* execute(input) {
-        const prepared = PreparedActionStepV2.read(input.preparation);
+        const prepared = approvedImageState(input.preparation);
         if (
           prepared === undefined ||
           prepared.scopeHash !== computeCanonicalValueHash(input.scope) ||
@@ -590,38 +730,11 @@ const constructActionApprovalLifecycleV2Effect = Effect.fn('ActionApproval.const
         ) {
           return yield* refused('The mandate preparation is not bound to this full command and trusted context');
         }
-        const services = yield* joined(input.transaction);
-        yield* lock({
-          command: prepared.command,
-          revision: prepared.source.revision,
+        const { executed, records } = yield* evaluateExecution(prepared, {
+          actionInvocationId: input.command.actionInvocationId,
           scope: input.scope,
           transaction: input.transaction,
         });
-        const records = services.records.recordsFor(input.scope);
-        const current = yield* records.load(input.command);
-        if (Option.isNone(current) || !sameProposal(current.value, prepared.proposal)) {
-          return yield* refused('The approved proposal changed before owner execution');
-        }
-        yield* published(prepared.command, services);
-        const person = yield* human(input.scope, input.transaction);
-        const now = DateTime.toDateUtc(
-          yield* trustedTransactionTime(input.transaction).pipe(Effect.mapError(scopeTimeUnavailable)),
-        );
-        const currentRequesterAuthority = yield* prepared.requester
-          .recheck(now, input.transaction)
-          .pipe(Effect.mapError(authorityFailure));
-        const currentApproverAuthority = yield* prepared.approver
-          .recheck(now, input.transaction)
-          .pipe(Effect.mapError(authorityFailure));
-        const executed = yield* executeActionV2({
-          actionInvocationId: input.command.actionInvocationId,
-          actor: person,
-          command: prepared.command,
-          currentApproverAuthority,
-          currentRequesterAuthority,
-          now,
-          proposal: current.value,
-        }).pipe(Effect.catchTag('ActionPermissionCheckError', forwardProofFailure));
         if (records.executeInTransaction === undefined) {
           return yield* unavailable('The native joined mandate CAS writer is unavailable');
         }

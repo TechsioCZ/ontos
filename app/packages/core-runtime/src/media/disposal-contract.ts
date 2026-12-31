@@ -14,7 +14,7 @@ export const MEDIA_ERASED_DISPLAY_FILENAME = 'erased';
 export const MediaDisposalStatusSchema = Schema.Literals([
   /** Accepted: the content is withheld, and no erasure outcome is recorded yet. */
   'requested',
-  /** A read back found nothing under the key. */
+  /** Read-back found nothing and there is no unresolved image stage. */
   'succeeded',
   'partial',
   /** Object Lock or a provider refusal. */
@@ -23,6 +23,10 @@ export const MediaDisposalStatusSchema = Schema.Literals([
   'indeterminate',
 ]);
 export type MediaDisposalStatus = typeof MediaDisposalStatusSchema.Type;
+
+/** An empty provider observation cannot prove a previously admitted PUT will not complete later. */
+export const disposalStatusAfterStage = <Status extends string | undefined>(status: Status, pending: boolean) =>
+  pending && status === 'succeeded' ? ('indeterminate' as const) : status;
 
 const reference = Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(500));
 
@@ -76,6 +80,8 @@ export type RecordAssetDisposalOutcomePayload = typeof RecordAssetDisposalOutcom
 /** Where the disposal stands, and the identity of the provider the row says holds the content. */
 export const RecordAssetDisposalOutcomeResultSchema = Schema.Struct({
   ...RequestAssetDisposalResultSchema.fields,
+  /** Locked admission evidence for the host, never a request parameter. Absence proves nothing for an image. */
+  imageStagePending: Schema.optionalKey(Schema.Boolean),
   storageProvider: Schema.String,
 });
 export type RecordAssetDisposalOutcomeResult = typeof RecordAssetDisposalOutcomeResultSchema.Type;

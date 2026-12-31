@@ -1,7 +1,7 @@
 import { Effect, Schema } from 'effect';
 
 import { MediaAssetRefSchema } from '../resources/media-asset.ts';
-import { MediaDisposalOutcomeSchema } from './disposal-contract.ts';
+import { disposalStatusAfterStage, MediaDisposalOutcomeSchema } from './disposal-contract.ts';
 import { mediaUnavailable } from './errors.ts';
 import type { MediaUnavailable } from './errors.ts';
 import { CORE_MEDIA_ASSET_RESOURCE_TYPE, CORE_MEDIA_MODULE_ID } from './identity.ts';
@@ -69,12 +69,13 @@ export const MediaAssetMetadataSchema = Schema.Struct({
 });
 export type MediaAssetMetadata = typeof MediaAssetMetadataSchema.Type;
 
-/** The persisted columns the public projection reads; the storage columns are deliberately not part of it. */
+/** The public projection checks stage presence but never returns storage details. */
 export interface MediaAssetMetadataSource {
   readonly byteSize: bigint;
   readonly contentDisposalRequestedAt: Date | null;
   readonly contentSha256: string | null;
   readonly displayFilename: string;
+  readonly imageStageProvider?: string | null;
   readonly ingestionSource: string;
   readonly mediaAssetId: string;
   readonly mimeType: string;
@@ -119,7 +120,8 @@ export const toMediaAssetMetadata = (
   };
   const content = verified ? { ...base, byteSize: Number(source.byteSize), contentSha256: source.contentSha256 } : base;
   const named = source.originalFilename === null ? content : { ...content, originalFilename: source.originalFilename };
-  const candidate = disposed ? { ...named, contentDisposal: { copies: 'not_covered', status: disposalStatus } } : named;
+  const status = disposalStatusAfterStage(disposalStatus, source.imageStageProvider !== null);
+  const candidate = disposed ? { ...named, contentDisposal: { copies: 'not_covered', status } } : named;
   return Schema.decodeUnknownEffect(MediaAssetMetadataSchema)(candidate).pipe(
     Effect.mapError((cause) => mediaUnavailable('Media asset metadata is not publishable', cause)),
   );

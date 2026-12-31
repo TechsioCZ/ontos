@@ -1,15 +1,35 @@
 import { loadModule, parseSync } from 'libpg-query';
 import type { Node } from 'libpg-query';
-import { randomUUID } from 'node:crypto';
-import { TrustedPrincipalContextSchema, defineDatabaseIdentityEnrollment } from '@app/core-runtime';
-import type { OperationalScope } from '@app/core-runtime';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  TrustedPrincipalContextSchema,
+  defineDatabaseIdentityEnrollment,
+  prepareLinkedMediaImage,
+} from '@app/core-runtime';
+import type { ActionServicePreparationContext, OperationalScope } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Context, Effect, Exit, Layer, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
+import { PRODUCT_IMAGE_LINK } from '@app/merchandise-storefront-contracts/product-images';
+import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
+import { decodeActionCommandV2 } from '../../../../packages/core-runtime/src/access/approvals/action-command-v2.ts';
+import {
+  readProposalImageReference,
+  rebindFrozenAction,
+} from '../../../../packages/core-runtime/src/actions/proposal-image-reference.ts';
+import { getRegisteredActionCommandReader } from '../../../../packages/core-runtime/src/actions/definition.ts';
+import { ObjectStorage } from '../../../../packages/core-runtime/src/media/object-storage.ts';
+import { imageStageOwner } from '../../../../packages/core-runtime/src/media/image-stage.ts';
+import { MediaStageAdmission } from '../../../../packages/core-runtime/src/media/stage-admission.ts';
+import { makeInMemoryObjectStorage } from '../../../../packages/core-runtime/src/testing/media-object-storage.ts';
+import { MediaRestoreHold } from '../../../../packages/core-runtime/src/media/restore-hold.ts';
+import { releasedMediaRestoreHold } from '../../../../packages/core-runtime/src/testing/media-restore-hold.ts';
+import { changeProductImagesAction } from '../../src/actions/change-product-images.action.ts';
+import { importSourceCatalogAction } from '../../src/actions/import-source-catalog.action.ts';
 import { MerchandiseCommandPayloadSchema } from '../../shared/actions/apply-command.ts';
 import { MerchandiseNotFound } from '../../shared/errors/merchandise-not-found.ts';
 import { MerchandiseRevisionConflict } from '../../shared/errors/merchandise-revision-conflict.ts';
@@ -17,7 +37,8 @@ import { PLAYGROUND_COMPANY, PLAYGROUND_TENANT } from '../../shared/domain/playg
 import { merchandiseRelations } from '../../src/database/schema.ts';
 import { assertMerchandiseSearchPublished } from '../../src/services/catalog-publication.ts';
 import { storefrontProducts } from '../../src/services/merchandise-queries.ts';
-import { EMPTY_CATALOG_HEAD, lockHeadForWrite } from '../../src/services/merchandise-store.ts';
+import { EMPTY_CATALOG_HEAD, lockHeadForWrite, loadProducts } from '../../src/services/merchandise-store.ts';
+import { galleryAfterChange, prepareProductImage } from '../../src/services/product-media.ts';
 import { persistenceService } from '../../src/services/persistence.service.ts';
 import { TEST_FETCHED_TAX } from '../support/tax-fixtures.ts';
 
@@ -59,9 +80,39 @@ interface StoredHead {
   readonly revision: number;
 }
 
+const galleryRows = (statement: Node, imageProduct = false) => {
+  if (!imageProduct || !readsTable(statement, 'products')) {
+    return [];
+  }
+  const at = '2026-10-19T08:00:00.000Z';
+  const document = {
+    active: true,
+    category: 'Hardware',
+    createdAt: at,
+    currentPriceMinor: 100,
+    id: 'product-1',
+    lowStockThreshold: 0,
+    name: 'Screw',
+    priceHistory: [],
+    sku: 'P1',
+    taxClassificationCode: 'cz.vat.standard',
+    unit: 'ks',
+    updatedAt: at,
+  };
+  return [{ document, grossPriceMinor: null, id: document.id, stockOnHand: 0 }];
+};
+
 /** `concurrentWinner` is a first write that commits between this transaction's locked read and its insert. */
-const harness = (options: { readonly concurrentWinner?: boolean; readonly initial?: StoredHead } = {}) =>
+const harness = (
+  options: {
+    readonly concurrentWinner?: boolean;
+    readonly imageProduct?: boolean;
+    readonly initial?: StoredHead;
+    readonly media?: Parameters<typeof testSqlConnection>[0];
+  } = {},
+) =>
   Effect.gen(function* makeHarness() {
+    const media = options.media ?? ((sql: string) => Effect.die(`Unexpected SQL: ${sql}`));
     let head = options.initial;
     yield* Effect.promise(() => loadModule());
     const statements: Node[] = [];
@@ -142,9 +193,9 @@ const harness = (options: { readonly concurrentWinner?: boolean; readonly initia
               return Effect.succeed([{ tiered: false, untiered: false }]);
             }
             if (['products', 'product_variants', 'price_tiers'].some((table) => readsTable(statement, table))) {
-              return Effect.succeed([]);
+              return Effect.succeed(galleryRows(statement, options.imageProduct));
             }
-            return Effect.die(`Unexpected SQL: ${sql}`);
+            return media(sql, params);
           }),
         ),
       ).pipe(Layer.provide(Reactivity.layer)),
@@ -371,5 +422,285 @@ for (const [authMethod, expectedRevision] of [
       expect(lockedReads(statements)).toHaveLength(1);
       expect(statements.some((stmt) => readsTable(stmt, 'products'))).toBe(true);
     }),
+  );
+}
+
+it.effect('a known stale gallery edit never reaches object preparation, even with a matching catalog head', () =>
+  Effect.gen(function* staleImage() {
+    const { db, statements } = yield* harness({ imageProduct: true, initial: { checkpoint: null, revision: 7 } });
+    const scope: OperationalScope = {
+      ...(yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
+        authBindingId: randomUUID(),
+        authContextRef: 'session:gallery-revision',
+        authMethod: 'session',
+        ...store,
+        principalId: randomUUID(),
+      })),
+      correlationId: 'gallery-revision',
+    };
+    for (const tag of ['Stage', 'Upload'] as const) {
+      const failure = yield* db
+        .transaction((tx) =>
+          Effect.gen(function* ownerSnapshot() {
+            const scoped = yield* installOperationalScope(tx, scope, defineDatabaseIdentityEnrollment([]));
+            return yield* prepareProductImage(
+              {
+                actionInvocationId: randomUUID(),
+                authorizeMediaStage: Effect.void,
+                compositionRevision: 'a'.repeat(64),
+                scope,
+                transaction: (read) => read(scoped),
+              },
+              { _tag: tag, image: { filename: 'proof.png', full: { contentBase64: 'iVBORw0KGgo=' } } },
+              {
+                expectedRevision: 7,
+                expectedUpdatedAt: DateTime.makeUnsafe('2026-10-18T08:00:00.000Z'),
+                productId: 'product-1',
+              },
+            );
+          }),
+        )
+        .pipe(Effect.flip);
+      expect(Schema.is(MerchandiseRevisionConflict)(failure)).toBe(true);
+    }
+    expect(statements.filter((stmt) => readsTable(stmt, 'products'))).toHaveLength(2);
+    expect(statements.some((stmt) => 'InsertStmt' in stmt || 'UpdateStmt' in stmt || 'DeleteStmt' in stmt)).toBe(false);
+  }),
+);
+
+const proposalPhoto = {
+  filename: 'proof.jpg',
+  full: { contentBase64: '/9j/AQ==' },
+  thumbnail: { contentBase64: '/9j/Ag==' },
+};
+const imageScope: OperationalScope = {
+  ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+    authBindingId: randomUUID(),
+    authContextRef: 'session:gallery-proposal',
+    authMethod: 'session',
+    ...store,
+    principalId: randomUUID(),
+  }),
+  correlationId: 'gallery-proposal',
+};
+
+it.effect('only the registered gallery and import uploads select a proposal asset and both renditions', () =>
+  Effect.gen(function* selectImage() {
+    const gallery = Option.getOrThrow(
+      Option.fromUndefinedOr(getRegisteredActionCommandReader(changeProductImagesAction)?.proposalImage),
+    );
+    const source = Option.getOrThrow(
+      Option.fromUndefinedOr(getRegisteredActionCommandReader(importSourceCatalogAction)?.proposalImage),
+    );
+    const proposalId = randomUUID();
+    const command = { _tag: 'ChangeProductImages', id: 'product-1' };
+    const expected = {
+      mediaAssetId: proposalId,
+      target: { ...PRODUCT_IMAGE_LINK, resourceId: command.id },
+      upload: proposalPhoto,
+    };
+    for (const reader of [gallery, source]) {
+      expect(reader.path).toEqual(['command', 'change', 'image']);
+    }
+    for (const tag of ['Stage', 'Upload']) {
+      const payload = { command: { ...command, change: { _tag: tag, image: proposalPhoto } }, expectedRevision: 7 };
+      yield* gallery.preflight(payload, imageScope);
+      expect(Option.getOrThrow(yield* gallery.select(payload, proposalId))).toEqual(expected);
+      const sourcePayload = { ...payload, sourceRequestDigest: 'a'.repeat(64) };
+      if (tag === 'Upload') {
+        yield* source.preflight(sourcePayload, imageScope);
+        expect(Option.getOrThrow(yield* source.select(sourcePayload, proposalId))).toEqual(expected);
+      } else {
+        expect(yield* Effect.isFailure(source.select(sourcePayload, proposalId))).toBe(true);
+      }
+    }
+    const set = { command: { ...command, change: { _tag: 'Set', images: [] } }, expectedRevision: 7 };
+    expect(Option.isNone(yield* gallery.select(set, proposalId))).toBe(true);
+  }),
+);
+
+for (const registration of [changeProductImagesAction, importSourceCatalogAction]) {
+  const { descriptor } = registration;
+  it.effect(`${descriptor.actionKey} validates the exact frozen gallery operation and original asset`, () =>
+    Effect.gen(function* frozenProduct() {
+      const proposalId = randomUUID();
+      const target = { ...PRODUCT_IMAGE_LINK, resourceId: 'product-1' };
+      const binding = {
+        ...store,
+        actionKey: descriptor.actionKey,
+        full: { byteSize: 4, mimeType: 'image/jpeg', sha256: 'a'.repeat(64) },
+        mediaAssetId: proposalId,
+        originalRequestHash: 'b'.repeat(64),
+        ownerTargetHash: imageStageOwner(target),
+        proposalInvocationId: proposalId,
+        provider: 'r2-image:0123456789abcdef',
+        requesterPrincipalId: imageScope.principalId,
+      };
+      const image = { binding, filename: 'proof.jpg', format: 'core.image-proposal/1', target };
+      const source = registration === importSourceCatalogAction;
+      const gallery = { _tag: 'ChangeProductImages', change: { _tag: 'Upload', image }, id: target.resourceId };
+      const outer = source ? { expectedRevision: 7, sourceRequestDigest: 'a'.repeat(64) } : { expectedRevision: 7 };
+      const command = yield* decodeActionCommandV2({
+        actionKey: descriptor.actionKey,
+        declaration: descriptor.accessDeclaration,
+        fieldGroups: [],
+        format: 'core.action/2',
+        legalEntityScope: descriptor.legalEntityScope,
+        owningModuleKey: descriptor.owningModuleKey,
+        payload: { ...outer, command: gallery },
+        schemaVersion: descriptor.schemaVersion,
+        scope: store,
+        targetBinding: 'scope',
+        targets: [],
+        targetSetHash: computeCanonicalValueHash({ ...store, targets: [] }),
+      });
+      const read = (payload: Schema.Json) =>
+        readProposalImageReference({ command: { ...command, payload }, registration, scope: imageScope });
+      expect((yield* read(command.payload)).binding.mediaAssetId).toBe(proposalId);
+      const reader = Option.getOrThrow(
+        Option.fromUndefinedOr(getRegisteredActionCommandReader(registration)?.proposalImage),
+      );
+      expect(yield* Effect.isFailure(reader.select(command.payload, proposalId))).toBe(true);
+      for (const invalid of [
+        { ...outer, command: { ...gallery, id: 'other-product' } },
+        { ...outer, command: { ...gallery, id: '' } },
+        { ...outer, command: { ...gallery, change: { _tag: 'Restore', image } } },
+        {
+          ...outer,
+          command: {
+            ...gallery,
+            change: { _tag: 'Upload', image: { ...image, binding: { ...binding, mediaAssetId: randomUUID() } } },
+          },
+        },
+        { ...outer, command: { ...gallery, change: { ...gallery.change, extra: true } } },
+        { ...outer, command: { ...gallery, expectedUpdatedAt: '2026-10-19T10:00:00+02:00' } },
+        { ...outer, command: gallery, expectedRevision: -1 },
+        { ...outer, command: gallery, sourceRequestDigest: 'invalid' },
+      ]) {
+        expect(yield* Effect.isFailure(read(invalid))).toBe(true);
+      }
+      if (!source) {
+        // Remove and Restore use the same path for a string, not an uploaded photo.
+        const existing = `media:${proposalId}`;
+        for (const change of [
+          { _tag: 'Remove', image: existing },
+          { _tag: 'Restore', image: existing, position: 0 },
+        ]) {
+          const payload = { command: { ...gallery, change }, expectedRevision: 7 };
+          const rebound = yield* rebindFrozenAction({
+            command: { ...command, payload },
+            registration,
+            scope: imageScope,
+          });
+          expect(Option.isNone(rebound)).toBe(true);
+        }
+      }
+      const stage = { ...outer, command: { ...gallery, change: { _tag: 'Stage', image } } };
+      const dated = { ...outer, command: { ...gallery, expectedUpdatedAt: '2026-10-19T08:00:00.000Z' } };
+      expect(yield* Effect.isSuccess(read(stage))).toBe(!source);
+      expect(yield* Effect.isSuccess(read(dated))).toBe(!source);
+      expect(yield* Effect.isSuccess(read({ command: gallery, expectedRevision: 7 }))).toBe(!source);
+    }),
+  );
+}
+
+const digest = (body: string) => createHash('sha256').update(body, 'base64').digest('hex');
+for (const tag of ['Stage', 'Upload'] as const) {
+  it.effect(
+    `${tag} rechecks the owner and links the proposal asset under the executing invocation, without re-upload`,
+    () =>
+      Effect.gen(function* approvedGallery() {
+        const proposalId = randomUUID();
+        const executionId = randomUUID();
+        const providerId = 'r2-image:0123456789abcdef';
+        const target = { ...PRODUCT_IMAGE_LINK, resourceId: 'product-1' };
+        const storage = yield* makeInMemoryObjectStorage({ providerId });
+        const prepared = yield* prepareLinkedMediaImage({
+          ...store,
+          mediaAssetId: proposalId,
+          target,
+          upload: proposalPhoto,
+        }).pipe(
+          Effect.provideService(MediaStageAdmission, { allows: () => Effect.succeed(true), record: () => Effect.void }),
+          Effect.provideService(ObjectStorage, { ...storage.service, conditionalCreate: true }),
+          Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold),
+        );
+        // A pending reservation, its adoption, renditions, absence of an old link, and the new link.
+        const pending = {
+          contentSha256: digest(proposalPhoto.full.contentBase64),
+          disposed: null,
+          imageStageOwner: imageStageOwner(target),
+          imageStageProvider: providerId,
+          imageStageThumbnailSha256: digest(proposalPhoto.thumbnail.contentBase64),
+          legalEntityId: store.legalEntityId,
+          processingStatus: 'uploaded',
+          sealedAt: null,
+        };
+        const rows = [[pending], [{ mediaAssetId: proposalId }], [], [], []];
+        const commands: { readonly params: readonly unknown[]; readonly sql: string }[] = [];
+        const { db } = yield* harness({
+          imageProduct: true,
+          initial: { checkpoint: null, revision: 7 },
+          media: (sql, params) => {
+            commands.push({ params, sql });
+            const result = rows.shift();
+            return result === undefined ? Effect.die('Unexpected media query') : Effect.succeed(result);
+          },
+        });
+        const edit = {
+          expectedRevision: 7,
+          expectedUpdatedAt: DateTime.makeUnsafe('2026-10-19T08:00:00.000Z'),
+          productId: target.resourceId,
+        };
+        let authorizations = 0;
+        const gallery = yield* db
+          .transaction((tx) =>
+            Effect.gen(function* gallerySnapshot() {
+              const scoped = yield* installOperationalScope(tx, imageScope, defineDatabaseIdentityEnrollment([]));
+              const mandate = {
+                actionInvocationId: executionId,
+                approvedImage: { mediaAssetId: proposalId, prepared },
+                authorizeMediaStage: Effect.sync(() => {
+                  authorizations += 1;
+                }),
+                compositionRevision: 'a'.repeat(64),
+                scope: imageScope,
+                transaction: (read) => read(scoped),
+              } satisfies ActionServicePreparationContext;
+              const change = { _tag: tag, image: proposalPhoto };
+              const stale = yield* prepareProductImage(mandate, change, {
+                ...edit,
+                expectedUpdatedAt: DateTime.makeUnsafe('2026-10-18T08:00:00.000Z'),
+              }).pipe(Effect.flip);
+              expect(Schema.is(MerchandiseRevisionConflict)(stale)).toBe(true);
+              const adopted = yield* prepareProductImage(mandate, change, edit);
+              const [row] = yield* loadProducts(scoped, store);
+              if (row === undefined) {
+                return yield* Effect.die('Missing fixture product');
+              }
+              return yield* galleryAfterChange(scoped, {
+                actionInvocationId: executionId,
+                change,
+                prepared: adopted,
+                principalId: imageScope.principalId,
+                product: row.product,
+              });
+            }),
+          )
+          .pipe(Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold));
+        expect(gallery).toEqual(
+          tag === 'Stage'
+            ? { _tag: 'Staged', image: `media:${proposalId}` }
+            : { _tag: 'Gallery', images: [`media:${proposalId}`] },
+        );
+        expect(authorizations).toBe(2);
+        expect((yield* storage.calls).filter((call) => call.operation === 'put')).toHaveLength(2);
+        const link = commands.at(-1);
+        expect(link?.sql).toContain('insert into "core"."media_links"');
+        expect(link?.params).toEqual(expect.arrayContaining([proposalId, executionId, target.resourceId]));
+        const bindings = commands.flatMap(({ params }) => params);
+        expect(bindings).not.toContain(proposalPhoto.full.contentBase64);
+        expect(bindings).not.toContain(proposalPhoto.thumbnail.contentBase64);
+      }),
   );
 }

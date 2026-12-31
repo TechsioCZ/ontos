@@ -55,7 +55,8 @@ import type { OperationalScope } from '../../operations/context.ts';
 import type { LegalEntityScope } from '../../operations/legal-entity-scope.ts';
 import type { AnyActionRegistration } from '../../actions/definition.ts';
 import { computeCanonicalValueHash } from '../../actions/canonical-value-hash.ts';
-import { decodeActionCommandV2, encodeActionCommandV2, rebindRegisteredActionCommandV2 } from './action-command-v2.ts';
+import { decodeActionCommandV2, encodeActionCommandV2 } from './action-command-v2.ts';
+import { rebindFrozenAction } from '../../actions/proposal-image-reference.ts';
 import type { ActionCommandV2 } from './action-command-v2.ts';
 import {
   actionProposalBindingV2,
@@ -126,6 +127,7 @@ export interface ActionMandateDispatch {
   readonly prepareProposal?: (input: {
     readonly actionInvocationId: string;
     readonly command: ActionCommandV2;
+    readonly image?: Parameters<ActionApprovalLifecycleV2['prepareProposal']>[0]['image'];
     readonly registration: AnyActionRegistration;
     readonly scope: OperationalScope;
   }) => Effect.Effect<PreparedActionProposalV2, ActionPermissionDeniedError | ActionPermissionCheckError>;
@@ -391,7 +393,14 @@ const constructDrizzleActionMandateDispatchEffect = Effect.fn('ActionMandateDisp
           ),
         ),
       );
-      return yield* rebindRegisteredActionCommandV2({ command, registration: input.registration, scope: input.scope });
+      const reference = yield* rebindFrozenAction({ command, registration: input.registration, scope: input.scope });
+      if (
+        Option.isSome(reference) &&
+        (reference.value.commandDigest !== record.commandDigest || reference.value.proposalId !== record.proposalId)
+      ) {
+        return yield* fenceUnavailable();
+      }
+      return yield* Effect.void;
     });
     const authorizeExecution: NonNullable<ActionMandateDispatch['authorizeExecution']> = Effect.fn(
       'ActionMandateDispatch.authorizeExecution',

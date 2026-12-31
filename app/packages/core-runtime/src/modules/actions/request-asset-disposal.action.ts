@@ -8,6 +8,7 @@ import { Hex } from 'effect/encoding';
 import type { ActionHandlerContext } from '../../actions/context.ts';
 import { defineAction } from '../../actions/definition.ts';
 import {
+  disposalStatusAfterStage,
   MediaDisposalStatusSchema,
   RequestAssetDisposalPayloadSchema,
   RequestAssetDisposalResultSchema,
@@ -112,7 +113,7 @@ const handleRequestAssetDisposal = Effect.fn('RequestAssetDisposalAction.handle'
         reason: 'The content of this asset is being disposed of under another decision',
       });
     }
-    return yield* answer(status);
+    return yield* answer(disposalStatusAfterStage(status, asset.imageStageProvider !== null));
   }
 
   yield* disposals.recordRequest({

@@ -3,9 +3,14 @@
 // @ontos-action-slug save-revision
 import { ContentDocumentSchema } from '@app/content-contracts/document';
 import type { ContentDocument } from '@app/content-contracts/document';
-import type { ActionHandlerContext } from '@app/core-runtime';
-import { commitActionThenReject, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import { Effect, Option, Schema } from 'effect';
+import type { ActionHandlerContext, ActionServicePreparationContext } from '@app/core-runtime';
+import {
+  commitActionThenReject,
+  defineAction,
+  defineTenantModuleEntrypoint,
+  prepareLinkedMediaImage,
+} from '@app/core-runtime';
+import { Effect, Option, Predicate, Schema } from 'effect';
 
 import {
   UploadArticleImagePayloadSchema,
@@ -22,7 +27,9 @@ import {
   StaleRevision,
 } from '../../shared/content-errors.ts';
 import { documentReferences, isLinkableKind, isPlaceableBlock, kindIssueCode } from '../domain/draft-rules.ts';
-import { contentAuthoringService } from '../services/content-authoring.service.ts';
+import { articleImageTarget } from '../domain/article-images.ts';
+import { contentPersistenceUnavailable } from '../database/persistence-failure.ts';
+import { authoringForImage, contentAuthoringService } from '../services/content-authoring.service.ts';
 import {
   MODULE_KEY,
   auditCount,
@@ -139,6 +146,43 @@ const handleSaveRevision = Effect.fn('SaveRevisionAction.handle')(function* save
   return { contentId, revisionId, sequence, variantId };
 });
 
+const prepareRevision = Effect.fn('SaveRevisionAction.prepare')(function* prepareRevision(
+  command: typeof Command.Type,
+  context: ActionServicePreparationContext,
+) {
+  if (!Schema.is(UploadArticleImagePayloadSchema)(command)) {
+    return contentAuthoringService;
+  }
+  if (context.authorizeMediaStage === undefined) {
+    return yield* contentPersistenceUnavailable();
+  }
+  yield* context.authorizeMediaStage;
+  // Check the admitted variant before object I/O, then lock it again when the receipt is linked.
+  const variant = yield* context.transaction((transaction) =>
+    contentAuthoringService(transaction, context.scope).pipe(
+      Effect.flatMap((services) => services.lockVariant(command.contentId, command.variantId)),
+    ),
+  );
+  if (Option.isNone(variant)) {
+    return yield* new ContentRecordNotFound({ code: 'content_record_not_found' });
+  }
+  if (!isLinkableKind(variant.value.kind)) {
+    return yield* new ImageRejected({});
+  }
+  const prepared = yield* prepareLinkedMediaImage({
+    legalEntityId: context.scope.legalEntityId,
+    mediaAssetId: context.actionInvocationId,
+    target: articleImageTarget(command.variantId),
+    tenantId: context.scope.tenantId,
+    upload: command.image,
+  }).pipe(
+    Effect.mapError((error) =>
+      Predicate.isTagged(error, 'MediaUploadRejected') ? new ImageRejected({}) : contentPersistenceUnavailable(),
+    ),
+  );
+  return authoringForImage(prepared);
+});
+
 export const saveRevisionAction = defineAction(
   {
     accessDeclaration: {
@@ -186,6 +230,7 @@ export const saveRevisionAction = defineAction(
   },
   handleSaveRevision,
   contentAuthoringService,
+  { prepareServices: prepareRevision },
 );
 
 // <generated-outbox-message-exports>

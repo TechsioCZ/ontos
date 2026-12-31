@@ -423,7 +423,7 @@ The hold is not corruption and not a verdict about any byte. It deletes nothing,
 
 **The hold is opt-in, and that is its limit** (decided by the implementing agent under owner delegation, 2026-12-10, #1792). Nothing detects a restore: a restored deployment on which `CORE_MEDIA_RESTORE_HOLD` was never set serves the restored bytes and metadata exactly as before. Protection holds only if the operator sets the key before the restored deployment serves anything (runbook step 1). A fail-closed default was rejected: it would withhold the media of every environment nobody restored until an operator configured it, and nothing inside the database or the object store can tell a restored one from the original. A boot-time marker kept outside both stays a possible later strengthening; it needs a place and a writer that no deployment provides today.
 
-**The verification pass (`pnpm media:verify-restored < manifest.jsonl`).** Read-only. For each row of the manifest it asks the object store for the object's stat and reads the whole object once, then compares size and SHA-256 with the sealed identity and the recorded pin. It calls only the object store port's `stat`, `get` and `holds`, and it holds no database and no integrity Action, so it neither removes nor re-pins nor records anything, and it never lifts a hold. A [disposed](#content-disposal) asset is judged by two records instead: the row's `content_disposal_requested_at` and the marker object in the store; either one makes it a disposed asset, and `erased` needs both. No byte of it is read; the provider is only asked whether it holds anything under the key: an object, an earlier version, a delete marker or an unfinished upload (two listings and a `HEAD`, which the erase credential already needs). It reads only the key the row's own `(tenantId, mediaAssetId)` derives. It uses the `CORE_MEDIA_S3_*` credentials like the Shell and needs no database access: the manifest is exported from the restored database by the operator. The report (standard output, JSON; log lines go to standard error) names tenant, asset id and a redacted object reference, never a key, digest or provider message. The exit code is `0` only when there was at least one row and every row is `verified` or `erased`.
+**The verification pass (`node scripts/verify-restored-media.mts < manifest.jsonl`).** Read-only. For each row of the manifest it asks the object store for the object's stat and reads the whole object once, then compares size and SHA-256 with the sealed identity and the recorded pin. It calls only the object store port's `stat`, `get` and `holds`, and it holds no database and no integrity Action, so it neither removes nor re-pins nor records anything, and it never lifts a hold. A [disposed](#content-disposal) asset is judged by two records instead: the row's `content_disposal_requested_at` and the marker object in the store; either one makes it a disposed asset, and `erased` needs both. No byte of it is read; the provider is only asked whether it holds anything under the key: an object, an earlier version, a delete marker or an unfinished upload (two listings and a `HEAD`, which the erase credential already needs). It reads only keys derived from the row's `(tenantId, mediaAssetId)`. A thumbnail, when present, belongs to that same asset and provider, has its own key, size and digest, and must also verify. A thumbnail cannot stand in for the full object. The operator exports the manifest; the verifier needs no database access. The report (standard output, JSON; log lines go to standard error) names tenant, asset id and a redacted object reference, never a key, digest or provider message. The exit code is `0` only when there was at least one row and every row is `verified` or `erased`.
 
 | `status`                  | Meaning                                                                                                                                                                                                                                         |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -458,16 +458,36 @@ from core.media_links where tenant_id = '<tenant uuid>' and deleted_at > '<backu
 2. **Export the manifest** per tenant with a read-only database role, one JSON object per line (this query is the manifest contract; `storage_key` is used to prove that the row names the key it derives and is never printed):
 
    ```sql
-   select json_build_object('tenantId', tenant_id, 'mediaAssetId', media_asset_id, 'processingStatus', processing_status,
-     'sealedAt', sealed_at, 'storageProvider', storage_provider, 'storageKey', storage_key,
-     'storageObjectVersionRef', storage_object_version_ref, 'byteSize', byte_size::text, 'contentSha256', content_sha256,
-     'contentDisposalRequestedAt', content_disposal_requested_at)
-   from core.media_assets where tenant_id = '<tenant uuid>' order by media_asset_id;
+   select jsonb_build_object(
+     'tenantId', a.tenant_id, 'mediaAssetId', a.media_asset_id, 'processingStatus', a.processing_status,
+     'sealedAt', a.sealed_at, 'storageProvider', a.storage_provider, 'storageKey', a.storage_key,
+     'storageObjectVersionRef', a.storage_object_version_ref, 'byteSize', a.byte_size::text,
+     'contentSha256', a.content_sha256, 'contentDisposalRequestedAt', a.content_disposal_requested_at)
+     || case when a.image_stage_provider is not null or a.storage_provider like 'r2-image:%'
+       then jsonb_build_object('imageStagePending', a.image_stage_provider is not null) else '{}'::jsonb end
+     || case when f.media_asset_id is null then '{}'::jsonb else jsonb_build_object(
+       'full', jsonb_build_object('tenantId', f.tenant_id, 'mediaAssetId', f.media_asset_id,
+         'hasBytes', f.bytes is not null, 'byteSize', f.byte_size::text, 'contentSha256', f.content_sha256,
+         'storageKey', f.storage_key, 'storageProvider', f.storage_provider)) end
+     || case when t.media_asset_id is null then '{}'::jsonb else jsonb_build_object(
+       'thumbnail', case when t.bytes is not null then null else jsonb_build_object(
+         'byteSize', t.byte_size::text, 'contentSha256', t.content_sha256,
+         'storageKey', t.storage_key, 'storageProvider', t.storage_provider) end) end
+   from core.media_assets a
+   left join core.media_asset_renditions f on f.tenant_id = a.tenant_id
+     and f.media_asset_id = a.media_asset_id and f.rendition = 'full'
+   left join core.media_asset_renditions t on t.tenant_id = a.tenant_id
+     and t.media_asset_id = a.media_asset_id and t.rendition = 'thumbnail'
+   where a.tenant_id = '<tenant uuid>'
+     and (a.storage_provider <> 'database' or a.image_stage_provider is not null
+       or f.storage_provider is not null or f.storage_key is not null
+       or t.storage_provider is not null or t.storage_key is not null)
+   order by a.media_asset_id;
    ```
 
-   run with `psql --no-align --tuples-only`, written to a file.
+   Run with `psql --no-align --tuples-only` and write the result to a private file. Keep both left joins: a missing `full` row must leave its R2 parent in the manifest. Each R2 image needs exactly one object-backed `full` matching its tenant, asset, provider, derived key, size and digest. A `thumbnail` is optional, never a substitute. The query exports no bytes. Duplicate assets, mixed inline/object rows and inconsistent references stop the pass before any object is read. Object-backed documents without rendition rows keep their original manifest shape. Do not remove failing rows. An R2 image must explicitly carry `imageStagePending: false`. Any unresolved image stage, including a transfer whose source is still inline, stops the pass. A marker and a negative provider probe cannot rule out a late PUT. Keep the hold in place and reconcile the outstanding write before exporting a new manifest. Never clear the stage based on a probe. Apart from these outstanding writes, this query covers **object-backed assets only**: inline documents and unmigrated images must be reconciled separately against the database backup before releasing a hold.
 
-3. **Run the pass** with the production `CORE_MEDIA_S3_*` configuration of the restored environment: `pnpm media:verify-restored < <file>`. Keep the report with the incident record.
+3. **Run the pass** from `app/`: `node scripts/verify-restored-media.mts < manifest.jsonl`. Supply the restored environment's document store (`CORE_MEDIA_S3_*`) and, for R2 images, the distinct image store (`CORE_MEDIA_IMAGE_S3_*`). Never point the two configurations at the same bucket or substitute document credentials for image credentials. A missing or mismatched image provider cannot verify an image. Keep the report with the incident record.
 4. **Execute the disposals again**, with the hold still set (the disposal route works for a held tenant), for every asset reported `erased_content_present`, `marker_without_disposal` or `disposal_without_marker`, and for every `erased` one whose `status` in the query below is not `succeeded` (the content is gone and the record does not say so). An `unavailable` asset proved nothing: repair the access to the store and run the pass again first. A person holding `core.media.asset.dispose` and `core.media.asset.disposal.record`, with no company selected or the asset's company (grant both again if the restore lost them), sends for each asset `POST /core/media/assets/<mediaAssetId>/disposal` with a new `Idempotency-Key` and the original decision:
 
    ```json

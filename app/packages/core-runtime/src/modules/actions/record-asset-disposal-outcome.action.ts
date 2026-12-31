@@ -13,7 +13,7 @@ import {
   RecordAssetDisposalOutcomeResultSchema,
 } from '../../media/disposal-contract.ts';
 import type { RecordAssetDisposalOutcomePayload } from '../../media/disposal-contract.ts';
-import { ProvenMediaDisposalFinding, isMediaDisposalFinding } from '../../media/disposal-proof.ts';
+import { ProvenMediaDisposalFinding, disposalRecording, isMediaDisposalFinding } from '../../media/disposal-proof.ts';
 import type { MediaDisposalFinding } from '../../media/disposal-proof.ts';
 import { mediaDisposalRepositoryFromTransaction } from '../../media/disposal-repository.ts';
 import { MediaAssetNotFound, MediaContentConflict, MediaUnavailable } from '../../media/errors.ts';
@@ -81,22 +81,26 @@ const handleRecordAssetDisposalOutcome = Effect.fn('RecordAssetDisposalOutcomeAc
       return yield* conflict('The finding does not describe the content of this asset');
     }
     const { decisionRef, decisionRevision, status: current } = yield* disposals.findAccepted(mediaAssetId);
-    const learnedNothing = finding.status === 'technical_failed' || finding.storeNotReached === true;
-    if (finding.status !== 'requested' && !(current === 'succeeded' && learnedNothing)) {
-      yield* disposals.recordOutcome(mediaAssetId, finding.status);
+    const imageStagePending = asset.imageStageProvider !== null;
+    const recording = disposalRecording(current, finding, imageStagePending);
+    if (recording.persist !== null) {
+      yield* disposals.recordOutcome(mediaAssetId, recording.persist);
     }
     yield* context.recordAuditEvidence({
       copies: 'not_covered',
       decisionRef,
       decisionRevision,
-      status: finding.status,
+      status: recording.evidence,
     });
-    return {
+    const result = {
       copies: 'not_covered',
       mediaAssetRef,
-      status: finding.status === 'requested' ? current : finding.status,
+      status: recording.status,
       storageProvider: asset.storageProvider,
     } as const;
+    return imageStagePending || asset.storageProvider.startsWith('r2-image:')
+      ? { ...result, imageStagePending }
+      : result;
   },
 );
 

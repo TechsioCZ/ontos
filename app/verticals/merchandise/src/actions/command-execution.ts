@@ -12,6 +12,7 @@ import type { MerchandiseCommandPayload } from '../../shared/actions/apply-comma
 import { AKROS_LEGAL_ENTITY_ID } from '../../shared/actions/command-guard.ts';
 import { billingVies } from '../services/billing-vies.ts';
 import { merchandiseStaffTarget } from '../services/merchandise-staff-index.service.ts';
+import { prepareProductImage } from '../services/product-media.ts';
 import { lockUnchangedHead } from '../services/merchandise-store.ts';
 import {
   isSourceImport,
@@ -88,6 +89,15 @@ export const prepareApplyCommandServices = Effect.fn('Merchandise.prepareApplyCo
         ? yield* billingVies(command.billingCompany.dic, context.scope)
         : undefined;
     const tax = yield* prepareCommandTax(payload.command, context.scope, context.transaction);
+    const image =
+      Predicate.isTagged(command, 'ChangeProductImages') &&
+      (Predicate.isTagged(command.change, 'Stage') || Predicate.isTagged(command.change, 'Upload'))
+        ? yield* prepareProductImage(context, command.change, {
+            expectedRevision: payload.expectedRevision,
+            expectedUpdatedAt: command.expectedUpdatedAt,
+            productId: command.id,
+          })
+        : undefined;
     const services = Effect.fn('Merchandise.revalidatePreparedGrants')(function* revalidatePreparedGrants(
       plan: SourceImportPlan | undefined,
       ...[transaction, scope, compositionRevision]: Parameters<ActionServiceFactory<Services, Requirements>>
@@ -117,7 +127,7 @@ export const prepareApplyCommandServices = Effect.fn('Merchandise.prepareApplyCo
       ) {
         return yield* preparedFactsChanged();
       }
-      const prepared = { actionInvocationId: context.actionInvocationId, payload, tax, vies };
+      const prepared = { actionInvocationId: context.actionInvocationId, image, payload, tax, vies };
       return yield* persistenceService(transaction, {
         prepared: plan === undefined ? prepared : { ...prepared, plan },
         scope,
@@ -143,6 +153,8 @@ export const prepareApplyCommandServices = Effect.fn('Merchandise.prepareApplyCo
 ) satisfies ActionServicePreflight<
   MerchandiseCommandPayload,
   Services,
-  MerchandisePermissionDenied | Effect.Error<ReturnType<typeof prepareMerchandiseCommand>>,
+  | MerchandisePermissionDenied
+  | Effect.Error<ReturnType<typeof prepareMerchandiseCommand>>
+  | Effect.Error<ReturnType<typeof prepareProductImage>>,
   Requirements
 >;

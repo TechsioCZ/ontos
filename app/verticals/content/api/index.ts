@@ -1,3 +1,4 @@
+import { r2ImageHostLayer } from '@app/core-runtime/media/image-storage';
 import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
 import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { contentBackendRegistration as governedOwnerRegistration } from '../vertical.runtime-declaration.ts';
@@ -252,7 +253,10 @@ const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).p
  * The production HTTP assembly. Production reads the process configuration; a native acceptance test passes its own
  * configuration provider, so it exercises exactly these production layers.
  */
-export const makeContentApiRuntime = (configuration?: ConfigProvider.ConfigProvider) =>
+export const makeContentApiRuntime = (
+  configuration?: ConfigProvider.ConfigProvider,
+  imageHttpClient = governedModuleCallHttpClientLive,
+) =>
   assembleEffectBffRuntime({
     api: contentApi,
     handlers: governedReadApiHandlersLive.pipe(
@@ -263,6 +267,7 @@ export const makeContentApiRuntime = (configuration?: ConfigProvider.ConfigProvi
           GovernedReadLayer.provide(Reactivity.layer),
         ),
       ),
+      GovernedReadLayer.provide(r2ImageHostLayer('content').pipe(GovernedReadLayer.provide(imageHttpClient))),
       GovernedReadLayer.provide(governedApplicationCompositionSourceLive),
       GovernedReadLayer.provide(
         GovernedReadLayer.mergeAll(GovernedDatabaseConfigLive, nodeCryptoLayer, databaseIdentitiesLive),

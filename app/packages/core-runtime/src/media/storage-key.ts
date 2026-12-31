@@ -47,3 +47,13 @@ export const deriveMediaDisposalMarkerKey = (key: {
   readonly tenantId: string;
 }): MediaDisposalMarkerKey =>
   MediaDisposalMarkerKeySchema.make(`${DISPOSAL_MARKER_PREFIX}${identityDigest(DISPOSAL_MARKER_DOMAIN, key)}`);
+
+/** Each rendition belongs to exactly one asset and is covered by that asset's disposal marker. */
+export const deriveMediaRenditionKey = (input: {
+  readonly mediaAssetId: string;
+  readonly rendition: 'full' | 'thumbnail';
+  readonly tenantId: string;
+}): MediaStorageKey =>
+  input.rendition === 'full'
+    ? deriveMediaStorageKey(input)
+    : MediaStorageKeySchema.make(`${STORAGE_KEY_PREFIX}${identityDigest('core.media.asset.thumbnail', input)}`);

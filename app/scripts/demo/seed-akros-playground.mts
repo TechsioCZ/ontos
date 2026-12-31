@@ -9,7 +9,7 @@
  * Tenant provisioning, credentials, grants and the storefront service switch belong to the parent operator.
  */
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
-import { Config, Console, Effect, FileSystem, Layer, Path, Schema } from 'effect';
+import { Config, Console, Effect, FileSystem, Layer, Path, Predicate, Schema } from 'effect';
 import type { Types } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { FetchHttpClient } from 'effect/http';
@@ -194,8 +194,13 @@ export const checkCopyBootstrap = (client: CopyClient, snapshot: CopySnapshot) =
 
 const writeCommand = (client: CopyClient, command: (typeof Payload.Type)['command']) =>
   Effect.gen(function* writeFrozenCommand() {
-    const { revision } = yield* readCopyRecords(client, { limit: 0, ordersLimit: 0, summary: true });
-    const payload = { command, expectedRevision: revision };
+    // Stage does not compare the catalog revision. Keep its exact checkpoint request stable until the
+    // variant is saved: a staged photo is not yet visible in the product or its photo library.
+    const expectedRevision =
+      Predicate.isTagged(command, 'ChangeProductImages') && Predicate.isTagged(command.change, 'Stage')
+        ? 0
+        : (yield* readCopyRecords(client, { limit: 0, ordersLimit: 0, summary: true })).revision;
+    const payload = { command, expectedRevision };
     if (Schema.is(ImagePayload)(payload)) {
       return yield* client.call(
         'merchandise',
@@ -445,9 +450,34 @@ const uploadCopyImage = (
     return result.image;
   });
 
+const variantUploads = (source: CopyProduct) =>
+  new Map(
+    (source.variants ?? []).flatMap(({ id, imageSrc }) =>
+      id !== undefined && imageSrc?.startsWith('media:') === true ? [[id, imageSrc] as const] : [],
+    ),
+  );
+
+/** Legacy checkpoints store only a hash and key, not the revision needed to replay an invisible Stage. */
+export const copyWriteCheckpoint = (fs: FileSystem.FileSystem, directory: string, snapshot: CopySnapshot) =>
+  Effect.gen(function* openCopyCheckpoint() {
+    const needsStage = snapshot.products.some((source) =>
+      [...variantUploads(source).values()].some((reference) => source.images?.includes(reference) !== true),
+    );
+    if (!needsStage) {
+      return seedWriteCheckpoint(fs, directory);
+    }
+    if (yield* fs.exists(`${directory}/writes`)) {
+      return yield* new AkrosPlaygroundCopyError({
+        reason:
+          'Pre-upgrade writes may include an unresolved variant image. Keep the plan and checkpoints; use verify only until the original writes are reconciled.',
+      });
+    }
+    return seedWriteCheckpoint(fs, `${directory}/stage-v2`);
+  });
+
 /**
  * Each variant shows the destination copy of its source upload: the gallery's copy, else its own one stored with
- * `Stage`. A rerun finds a photo an interrupted run stored and set by its bytes; one only staged is stored again.
+ * `Stage`. A rerun matches a saved photo by its bytes and recovers a staged-only photo by its write checkpoint.
  */
 const copyVariantPhotos = (
   client: CopyClient,
@@ -456,11 +486,7 @@ const copyVariantPhotos = (
   copies: Map<string, string>,
 ) =>
   Effect.gen(function* copyFrozenVariantPhotos() {
-    const uploads = new Map(
-      (source.variants ?? []).flatMap(({ id, imageSrc }) =>
-        id !== undefined && imageSrc?.startsWith('media:') === true ? [[id, imageSrc] as const] : [],
-      ),
-    );
+    const uploads = variantUploads(source);
     if (uploads.size === 0) {
       return yield* Effect.void;
     }
@@ -737,14 +763,15 @@ const main = (mode: 'plan' | 'bootstrap' | 'apply' | 'verify', file: string, fin
     if (plan.snapshot.origin !== origin) {
       return yield* new AkrosPlaygroundCopyError({ reason: 'The configured origin does not match the approved plan.' });
     }
+    const checkpoint =
+      mode === 'apply' ? yield* copyWriteCheckpoint(fs, `${file}.checkpoints`, plan.snapshot) : undefined;
     const password = yield* Config.Redacted('ONTOS_AKROS_DESTINATION_PASSWORD');
-    const checkpoint = seedWriteCheckpoint(fs, `${file}.checkpoints`);
     const client = yield* Effect.acquireRelease(
       connectSeedClient(
         { ...akrosCopyDestination, shellUrl: origin },
         akrosPlaygroundAccounts.admin,
         password,
-        mode === 'bootstrap' ? undefined : checkpoint,
+        checkpoint,
       ),
       (session) => session.signOut.pipe(Effect.ignore),
     );

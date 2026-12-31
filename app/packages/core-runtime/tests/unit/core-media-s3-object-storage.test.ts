@@ -267,7 +267,9 @@ it.layer(NodeCrypto.layer)('the S3 object storage adapter against a scripted pro
   suite.effect('writes create-only when the deployment states the provider supports it, and not otherwise', () =>
     Effect.gen(function* conditionalWrite() {
       const supported = storageOn(configWith(), () => ok());
-      yield* (yield* supported.storage).put({ body: Stream.make(new Uint8Array(3)), contentType: 'image/png', key });
+      const supportedStore = yield* supported.storage;
+      expect(supportedStore.conditionalCreate).toBe(true);
+      yield* supportedStore.put({ body: Stream.make(new Uint8Array(3)), contentType: 'image/png', key });
       expect(supported.requests[0]?.method).toBe('PUT');
       expect(supported.requests[0]?.headers['if-none-match']).toBe('*');
       expect(supported.requests[0]?.headers['content-type']).toBe('image/png');
@@ -276,7 +278,9 @@ it.layer(NodeCrypto.layer)('the S3 object storage adapter against a scripted pro
       );
 
       const unsupported = storageOn(configWith({ conditionalCreate: 'unsupported' }), () => ok());
-      yield* (yield* unsupported.storage).put({ body: Stream.make(new Uint8Array(3)), contentType: 'image/png', key });
+      const unsupportedStore = yield* unsupported.storage;
+      expect(unsupportedStore.conditionalCreate).toBeUndefined();
+      yield* unsupportedStore.put({ body: Stream.make(new Uint8Array(3)), contentType: 'image/png', key });
       expect(unsupported.requests[0]?.headers['if-none-match']).toBeUndefined();
     }),
   );
@@ -579,6 +583,7 @@ it.layer(NodeCrypto.layer)('the S3 object storage adapter against a scripted pro
       const { storage } = storageOn(configWith(), () => ok());
       const service = yield* storage;
       expect(Object.keys(service).toSorted()).toStrictEqual([
+        'conditionalCreate',
         'erase',
         'get',
         'holds',

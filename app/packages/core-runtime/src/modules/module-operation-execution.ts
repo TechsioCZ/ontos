@@ -200,6 +200,16 @@ const readActiveExecutionLease = Effect.fn('ModuleOperation.readActiveLease')(fu
   return lease;
 });
 
+/** A nested Read or Action must not borrow a caller's image preparation, even within the same tenant. */
+export const isCurrentActionExecution = (registration: AnyActionRegistration, scope: TrustedPrincipalContext) =>
+  readActiveExecutionLease().pipe(
+    Effect.map(
+      (lease) =>
+        lease.input.phase === 'execution' && lease.input.registration === registration && lease.matchesScope(scope),
+    ),
+    Effect.orElseSucceed(() => false),
+  );
+
 /** One Core operation a module may `call`: its public reference and the governed Core read that answers it. */
 export interface CoreOperationRegistration {
   /**

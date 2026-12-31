@@ -2,7 +2,7 @@
 import { EDITORIAL_KINDS, PublicationStateSchema } from '@app/content-contracts/content';
 import type { ContentScope } from '@app/content-contracts/scope';
 import type { SubjectKey } from '@app/content-contracts/subject';
-import { linkedImageDimensions, readLinkedMediaRendition } from '@app/core-runtime';
+import { linkedImageDimensions, selectLinkedMediaRendition } from '@app/core-runtime';
 import { isArticlePreview } from '@app/content-contracts/article-image';
 import type { ArticleImageRequest } from '@app/content-contracts/article-image';
 import { articleImageTarget, articleAssets } from '../domain/article-images.ts';
@@ -300,7 +300,7 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
           return Option.none();
         }
       }
-      return yield* readLinkedMediaRendition(transaction, {
+      return yield* selectLinkedMediaRendition(transaction, {
         mediaAssetId: assetId,
         rendition,
         target: articleImageTarget(variantId),

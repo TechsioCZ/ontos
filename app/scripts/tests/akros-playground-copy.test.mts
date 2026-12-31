@@ -1,4 +1,4 @@
-import { Effect, Exit, FileSystem, Match, Schema } from 'effect';
+import { Effect, Exit, FileSystem, Match, Predicate, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
@@ -33,8 +33,9 @@ import {
 import { ProductImageMediaRequestSchema } from '../../verticals/merchandise/shared/apis/media.ts';
 import { ProductRecordSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { photoLibraryAfter } from '@app/merchandise-storefront-contracts/product-images';
-import { checkCopyBootstrap, copyGallery } from '../demo/seed-akros-playground.mts';
+import { checkCopyBootstrap, copyGallery, copyWriteCheckpoint } from '../demo/seed-akros-playground.mts';
 import { bootstrapFrozenCatalog } from '../demo/akros-playground-bootstrap.mts';
+import { seedWriteCheckpoint } from '../demo/seed-checkpoint.mts';
 import { DemoSeedError } from '../demo/seed-client.mts';
 
 const at = '2026-11-02T10:00:00.000Z';
@@ -150,6 +151,20 @@ const variantUpload = 'media:source-variant';
 
 const variantPhoto = 'dmFyaWFudA==';
 
+const makeCheckpointFs = () => {
+  const files = new Map<string, string>();
+  const fs = FileSystem.makeNoop({
+    exists: (file) => Effect.succeed(files.has(file) || [...files.keys()].some((key) => key.startsWith(`${file}/`))),
+    makeDirectory: () => Effect.void,
+    readFileString: (file) => Effect.succeed(files.get(file) ?? ''),
+    writeFileString: (file, value) =>
+      Effect.sync(() => {
+        files.set(file, value);
+      }),
+  });
+  return { files, fs };
+};
+
 const variantPhotoCopyTestCase = Effect.gen(function* variantPhotoCopyTest() {
   const outside = 'https://www.akros.cz/data/product/hak.jpg';
   const source = yield* Schema.decodeUnknownEffect(CopySnapshotSchema)({
@@ -195,9 +210,17 @@ const variantPhotoCopyTestCase = Effect.gen(function* variantPhotoCopyTest() {
     stored.set(image, contentBase64);
     return { entityIds: [], image, revision: 42 };
   };
+  let revision = 42;
+  const { fs } = makeCheckpointFs();
+  let writeKey = yield* copyWriteCheckpoint(fs, checkpointDirectory, source);
+  const checkpoint = (audience: string, route: string, request: typeof ImageWrite.Type) =>
+    Schema.encodeEffect(Schema.fromJsonString(ImageWrite))(request).pipe(
+      Effect.flatMap((encoded) => writeKey(audience, route, encoded)),
+    );
+  const staged = new Map<string, ReturnType<typeof store>>();
   const client = {
     call: <P extends Schema.Top, R extends Schema.Top>(
-      _audience: string,
+      audience: string,
       path: string,
       _payloadSchema: P,
       payload: P['Type'],
@@ -206,13 +229,14 @@ const variantPhotoCopyTestCase = Effect.gen(function* variantPhotoCopyTest() {
       Effect.gen(function* fakeDestination() {
         if (path === '/reads/records') {
           const { view } = yield* Schema.decodeUnknownEffect(RecordsRequest)(payload);
-          return response(view?.productId === undefined ? [] : [held], 1);
+          return response(view?.productId === undefined ? [] : [held], 1, revision);
         }
         if (path === '/reads/media') {
           const { image } = yield* Schema.decodeUnknownEffect(MediaRead)(payload);
           return mediaBytes(stored.get(image) ?? '');
         }
         if (Schema.is(CatalogWrite)(payload)) {
+          expect(payload.expectedRevision).toBe(revision);
           writes.push('UpdateProduct');
           return Match.value(payload.command).pipe(
             Match.tag('UpdateProduct', ({ patch }) =>
@@ -221,7 +245,30 @@ const variantPhotoCopyTestCase = Effect.gen(function* variantPhotoCopyTest() {
             Match.orElse(() => ({ entityIds: [], revision: 0 })),
           );
         }
-        const { change } = (yield* Schema.decodeUnknownEffect(ImageWrite)(payload)).command;
+        const request = yield* Schema.decodeUnknownEffect(ImageWrite)(payload);
+        const { change } = request.command;
+        if (Predicate.isTagged(change, 'Stage')) {
+          // The seed checkpoint reuses the same idempotency key only for the same encoded request.
+          const key = yield* checkpoint(audience, path, request);
+          const saved = staged.get(key);
+          if (saved !== undefined) {
+            return saved;
+          }
+          const { command } = request;
+          const { image } = change;
+          const other = { contentBase64: 'ZGlmZmVyZW50' };
+          for (const changed of [
+            { ...command, id: 'product-2' },
+            { ...command, change: { ...change, image: { ...image, full: other } } },
+            { ...command, change: { ...change, image: { ...image, thumbnail: other } } },
+          ]) {
+            expect(yield* checkpoint(audience, path, { ...request, command: changed })).not.toBe(key);
+          }
+          writes.push(change._tag);
+          staged.set(key, store(change.image.full.contentBase64));
+          return yield* new DemoSeedError({ reason: 'Lost Stage reply' });
+        }
+        expect(request.expectedRevision).toBe(revision);
         writes.push(change._tag);
         return Match.value(change).pipe(
           Match.tag('Reorder', ({ images }) => save({ ...held, images, imageSrc: images[0] ?? '' })),
@@ -230,11 +277,14 @@ const variantPhotoCopyTestCase = Effect.gen(function* variantPhotoCopyTest() {
             save({ ...held, images: [...(held.images ?? []), result.image] });
             return result;
           }),
-          Match.tag('Stage', ({ image }) => store(image.full.contentBase64)),
           Match.orElse(() => ({ entityIds: [], revision: 0 })),
         );
       }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(resultSchema))),
   };
+  expect(yield* copyGallery(client, source).pipe(Effect.flip)).toMatchObject({ reason: 'Lost Stage reply' });
+  // An unrelated catalog edit between the lost reply and the retry.
+  revision += 1;
+  writeKey = yield* copyWriteCheckpoint(fs, checkpointDirectory, source);
   yield* copyGallery(client, source);
   const [galleryCopy, variantCopy] = [...stored.keys()];
   expect(writes).toEqual(['Upload', 'Reorder', 'Stage', 'UpdateProduct']);
@@ -461,7 +511,16 @@ it.layer(FetchHttpClient.layer)((suite) => {
   suite.effect('refuses unapproved fingerprints, edited data and wrong destinations', () =>
     Effect.gen(function* copyTest() {
       const plan = copyPlanFromSnapshot(yield* snapshot());
+      // The copy accepts only the pinned destination, even for an internally consistent plan.
+      const otherTenant = {
+        copyScope: plan.copyScope,
+        destination: { ...plan.destination, tenantId: akrosCopySource.tenantId },
+        snapshot: plan.snapshot,
+        version: plan.version,
+      };
+      const fingerprint = copyDigest(otherTenant);
       for (const [changed, approval] of [
+        [{ ...otherTenant, fingerprint }, fingerprint],
         [plan, '0'.repeat(64)],
         [{ ...plan, snapshot: { ...plan.snapshot, revision: 43 } }, plan.fingerprint],
         [{ ...plan, destination: akrosCopySource }, plan.fingerprint],
@@ -536,8 +595,59 @@ it.layer(FetchHttpClient.layer)((suite) => {
     }),
   );
 
+  suite.effect('blocks a pre-upgrade Stage checkpoint without changing the original key', () =>
+    Effect.gen(function* interruptedStage() {
+      const { files, fs } = makeCheckpointFs();
+      const photo = mediaBytes(variantPhoto);
+      const source = yield* Schema.decodeUnknownEffect(CopySnapshotSchema)({
+        ...snapshotInput(),
+        media: [{ full: photo, reference: variantUpload, thumbnail: photo }],
+        products: [{ ...product(), variants: [{ attributes: 'A', id: 'v-own', imageSrc: variantUpload, name: 'A' }] }],
+      });
+      const route = '/merchandise/actions/change-product-images';
+      const payload = yield* Schema.encodeEffect(Schema.fromJsonString(ImageWrite))({
+        command: {
+          _tag: 'ChangeProductImages',
+          change: {
+            _tag: 'Stage',
+            image: { filename: `${photo.contentSha256}.jpg`, full: { contentBase64: variantPhoto } },
+          },
+          id: 'product-0',
+        },
+        expectedRevision: 42,
+      });
+      const original = seedWriteCheckpoint(fs, checkpointDirectory);
+      const key = yield* original('merchandise', route, payload);
+      const before = [...files];
+      const failure = yield* copyWriteCheckpoint(fs, checkpointDirectory, source).pipe(Effect.flip);
+      expect(failure).toBeInstanceOf(AkrosPlaygroundCopyError);
+      expect([...files]).toEqual(before);
+      expect(yield* original('merchandise', route, payload)).toBe(key);
+    }),
+  );
+
+  suite.effect('keeps pre-upgrade exact keys when all variant uploads come from the gallery', () =>
+    Effect.gen(function* galleryOnly() {
+      const { fs } = makeCheckpointFs();
+      const source = yield* Schema.decodeUnknownEffect(CopySnapshotSchema)({
+        ...snapshotInput(),
+        products: [
+          {
+            ...product(),
+            images: [galleryUpload],
+            variants: [{ attributes: 'A', id: 'v-gallery', imageSrc: galleryUpload, name: 'A' }],
+          },
+        ],
+      });
+      const args = ['merchandise', '/merchandise/actions/manage-catalog', '{"expectedRevision":42}'] as const;
+      const key = yield* seedWriteCheckpoint(fs, checkpointDirectory)(...args);
+      const reopened = yield* copyWriteCheckpoint(fs, checkpointDirectory, source);
+      expect(yield* reopened(...args)).toBe(key);
+    }),
+  );
+
   suite.effect(
-    "copies each variant's uploaded photo by its bytes, and a rerun stores nothing again",
+    "replays a variant's lost Stage reply across catalog edits without storing its bytes twice",
     () => variantPhotoCopyTestCase,
   );
 

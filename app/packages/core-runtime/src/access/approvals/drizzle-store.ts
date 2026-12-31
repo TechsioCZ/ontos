@@ -19,6 +19,7 @@ import { CoreDatabase } from '../../db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../db/database-identities.ts';
 import type { DatabaseIdentityEnrollment } from '../../db/database-identities.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../../db/types.ts';
+import { isImageEnd, releaseIdleProposalImage } from '../../media/proposal-image-terminal.ts';
 import type { OperationalScope } from '../../operations/context.ts';
 import { ProposalIdSchema } from '../ids.ts';
 import type { AccessScopeId, ProposalId } from '../ids.ts';
@@ -664,9 +665,21 @@ const buildApprovalStore = ({
           eq(accessProposals.status, input.expectedStatus),
         ),
       )
-      .returning({ proposalId: accessProposals.proposalId });
+      .returning({ actionInvocationId: accessProposals.actionInvocationId });
     if (transitioned.length === 0) {
       return yield* storageConflict(`Proposal ${proposal.id} is not ${input.expectedStatus} in this scope any more`);
+    }
+    const invocation = transitioned[0]?.actionInvocationId;
+    if (isImageEnd(proposal.status) && invocation !== null && invocation !== undefined) {
+      yield* releaseIdleProposalImage(transaction, {
+        commandDigest: proposal.commandDigest,
+        expiresAt: proposal.expiresAt,
+        proposalId: proposal.id,
+        proposalInvocationId: invocation,
+        requesterPrincipalId: proposal.requester.principalId,
+        status: proposal.status,
+        tenantId: proposal.tenantId,
+      });
     }
     if (input.expectedStatus === 'pending' && proposal.status === 'approved') {
       yield* appendApprovalRecord(transaction, proposal);

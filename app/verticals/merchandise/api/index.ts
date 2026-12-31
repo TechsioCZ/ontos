@@ -1,3 +1,4 @@
+import { r2ImageHostLayer } from '@app/core-runtime/media/image-storage';
 import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
 import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
@@ -261,6 +262,9 @@ const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).p
 const governedResolvedApiHandlersLive = GovernedReadLayer.mergeAll(apiHandlersLive, governedReadApiHandlersLive).pipe(
   GovernedReadLayer.provide(governedApplicationCompositionSourceLive),
   GovernedReadLayer.provide(GovernedDatabaseConfigLive),
+  GovernedReadLayer.provide(
+    r2ImageHostLayer('merchandise').pipe(GovernedReadLayer.provide(governedCompositionHttpClientLive)),
+  ),
   GovernedReadLayer.provide(databaseIdentitiesLive),
   GovernedReadLayer.provide(nodeCryptoLayer),
   GovernedReadLayer.provide(runtimeObservabilityLive),

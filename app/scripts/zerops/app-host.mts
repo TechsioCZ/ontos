@@ -8,6 +8,7 @@ import {
   TenantIntentLoader,
   TenantIntentLoaderLive,
 } from '../../packages/core-runtime/src/access/intent/tenant-intent-loader.ts';
+import { imageCredentialEnvironment } from './image-credentials.mts';
 import { reportHostPressure } from './host-pressure.mts';
 import { startProcessObservability } from './process-observability.mts';
 import {
@@ -338,7 +339,7 @@ const OWNED_KEYS = {
   'commerce-customer-context': ['ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY'],
   [OUTBOX_HOST_ID]: ['PARTY_REGISTRY_WORKER_DATABASE_URL'],
   'party-registry': ['PARTY_REGISTRY_DATABASE_URL'],
-  [SHELL_ID]: ['SHELL_GATEWAY_ISSUER_DATABASE_URL'],
+  [SHELL_ID]: ['SHELL_GATEWAY_ISSUER_DATABASE_URL', 'CORE_MEDIA_S3_ACCESS_KEY_ID', 'CORE_MEDIA_S3_SECRET_ACCESS_KEY'],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 /** Never passed to an owner process: migration and authority credentials and the provider secret bundle. */
 const SUPERVISOR_ONLY_KEYS: readonly string[] = [
@@ -403,7 +404,9 @@ export const processEnvironment = (
   derived: ChildEnvironment,
 ) => {
   const served = new Set(processIds);
+  const imageCredentials = imageCredentialEnvironment(served.has(OUTBOX_HOST_ID) ? [] : processIds, ownerSecrets);
   const hidden = [
+    ...Object.keys(imageCredentials),
     ...SUPERVISOR_ONLY_KEYS,
     ...Object.entries(OWNED_KEYS).flatMap(([owner, keys]) => (served.has(owner) ? [] : keys)),
     ...(served.has(OUTBOX_HOST_ID) ? REQUEST_SERVICE_ONLY_KEYS : WORKER_ONLY_KEYS),
@@ -427,6 +430,7 @@ export const processEnvironment = (
     environment: {
       ...Object.fromEntries(hidden.map((key) => [key, undefined])),
       ...Object.fromEntries(own),
+      ...imageCredentials,
       // A host-derived setting an owner holds alone reaches only the processes that serve it.
       ...Object.fromEntries(Object.entries(derived).filter(([key]) => !removed.has(key))),
     } satisfies ChildEnvironment,
@@ -741,8 +745,11 @@ export const finiteProcessEnvironment = (
   container: Option.Option<string> = Option.none(),
 ): ChildEnvironment => ({
   ...environment,
+  // One-shot supervisor jobs are not image request, migration or lifecycle hosts.
+  ...imageCredentialEnvironment([], {}),
   NODE_COMPILE_CACHE: environment['NODE_COMPILE_CACHE'] ?? Option.getOrElse(container, () => BOOT_COMPILE_CACHE),
   ONTOS_DATABASE_POOL_SHARED: 'false',
+  ...Object.fromEntries([['ONTOS_OWNER_SECRETS_JSON', undefined]]),
 });
 
 /**
@@ -2678,6 +2685,10 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
           runtime,
           {
             ...ownersEnvironment.environment,
+            ...imageCredentialEnvironment(
+              entries.map(({ id }) => id),
+              ownerSecrets,
+            ),
             ...replicaEnvironment(replica, count, role === 'owners' ? ownerShards : count),
           },
           memoryBytes,

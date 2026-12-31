@@ -175,7 +175,7 @@ const positiveInteger = (name: ConfigKey, text: Option.Option<string>) =>
         : Effect.fail(failure(`${name} must be a positive integer`)),
   });
 
-const parseWith = Effect.fn('Config.parseS3ObjectStorageConfig')(function* parseWith(
+export const parseS3ObjectStorageProvider = Effect.fn('Config.parseS3ObjectStorageConfig')(function* parseWith(
   provider: ConfigProvider.ConfigProvider,
 ) {
   const raw = yield* Effect.all(
@@ -263,7 +263,7 @@ const parseWith = Effect.fn('Config.parseS3ObjectStorageConfig')(function* parse
 export const parseS3ObjectStorageConfig = (
   environment: S3ObjectStorageEnvironment,
 ): Effect.Effect<S3ObjectStorageConfigValue, ObjectStorageConfigError> =>
-  parseWith(ConfigProvider.fromUnknown(environment, { preserveEmptyStrings: true }));
+  parseS3ObjectStorageProvider(ConfigProvider.fromUnknown(environment, { preserveEmptyStrings: true }));
 
 /** Loads the settings from the process environment, falling back to the application's root environment file. */
 export const loadS3ObjectStorageConfig = (
@@ -274,7 +274,9 @@ export const loadS3ObjectStorageConfig = (
       ? ConfigProvider.fromEnv({ preserveEmptyStrings: true })
       : ConfigProvider.fromUnknown(options.environment, { preserveEmptyStrings: true });
   return loadDotEnvProvider(options.envPath ?? APP_ENV_PATH, failureWithCause).pipe(
-    Effect.flatMap((fileProvider) => environmentProvider.pipe(ConfigProvider.orElse(fileProvider), parseWith)),
+    Effect.flatMap((fileProvider) =>
+      environmentProvider.pipe(ConfigProvider.orElse(fileProvider), parseS3ObjectStorageProvider),
+    ),
   );
 };
 

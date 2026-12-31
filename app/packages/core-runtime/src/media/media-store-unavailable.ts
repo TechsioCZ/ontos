@@ -5,3 +5,10 @@ export class MediaStoreUnavailable extends Schema.TaggedError<MediaStoreUnavaila
   code: Schema.Literal('media_store_unavailable'),
   reason: Schema.String,
 }) {}
+
+export const mediaStoreUnavailable = (cause: unknown) =>
+  Object.defineProperty(
+    new MediaStoreUnavailable({ code: 'media_store_unavailable', reason: 'Media storage is temporarily unavailable' }),
+    'cause',
+    { configurable: false, enumerable: false, value: cause, writable: false },
+  );

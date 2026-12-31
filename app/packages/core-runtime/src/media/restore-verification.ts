@@ -1,9 +1,10 @@
 import { Effect, Match, Option, Schema } from 'effect';
 
+import { assetStorage } from './asset-storage.ts';
 import { MediaAssetIdSchema, MediaTenantIdSchema } from './identity.ts';
 import { ObjectStorage } from './object-storage.ts';
 import { mediaRecoveryRef } from './recovery-log.ts';
-import { deriveMediaDisposalMarkerKey, deriveMediaStorageKey } from './storage-key.ts';
+import { deriveMediaDisposalMarkerKey, deriveMediaRenditionKey, deriveMediaStorageKey } from './storage-key.ts';
 import type { MediaStorageKey } from './storage-key.ts';
 import { statMediaAssetForRestore, verifyReadyMediaAsset } from './verified-read.ts';
 import type { MediaVerifiableAsset } from './verified-read.ts';
@@ -32,8 +33,17 @@ import type { MediaVerifiableAsset } from './verified-read.ts';
 
 /** The row facts the pass needs, beside the identity of the row it was read from. */
 export interface RestoredMediaAssetRow extends MediaVerifiableAsset {
+  /** Explicitly false for an image with no outstanding PUT, never inferred from an empty bucket. */
+  readonly imageStagePending?: boolean;
   readonly mediaAssetId: string;
   readonly tenantId: string;
+  /** Sealed rendition facts, not a second disposal identity. */
+  readonly thumbnail?: {
+    readonly byteSize: bigint;
+    readonly contentSha256: string;
+    readonly storageKey: string;
+    readonly storageProvider: string;
+  };
 }
 
 const RestoredMediaStatusSchema = Schema.Literals([
@@ -137,6 +147,7 @@ const contentOf = (key: MediaStorageKey) =>
  */
 const disposalReportOf = Effect.fn('MediaRestoreVerification.disposal')(function* disposalReportOf(
   row: RestoredMediaAssetRow,
+  image: boolean,
 ) {
   const found = (status: RestoredMediaStatus, reason?: string) =>
     Option.some(reportOf(row, status, 'unchecked', reason));
@@ -151,11 +162,19 @@ const disposalReportOf = Effect.fn('MediaRestoreVerification.disposal')(function
       return found('unavailable', 'provider_failure');
     }
   }
-  const content = yield* contentOf(deriveMediaStorageKey(row));
-  if (content === 'present') {
+  const [content, thumbnail] = yield* Effect.all(
+    [
+      contentOf(deriveMediaStorageKey(row)),
+      image
+        ? contentOf(deriveMediaRenditionKey({ ...row, rendition: 'thumbnail' }))
+        : Effect.succeed('absent' as const),
+    ],
+    { concurrency: 1 },
+  );
+  if (content === 'present' || thumbnail === 'present') {
     return found('erased_content_present', recorded ? undefined : 'disposal_not_recorded');
   }
-  if (content === 'unknown') {
+  if (content === 'unknown' || thumbnail === 'unknown') {
     return found('unavailable', 'provider_failure');
   }
   if (!recorded) {
@@ -173,22 +192,9 @@ const disposalReportOf = Effect.fn('MediaRestoreVerification.disposal')(function
   return found(marker === 'present' ? 'erased' : 'disposal_without_marker');
 });
 
-/**
- * Verifies one restored row against the object store: a stat, then one full read. A disposed or marked asset is only
- * looked for, never read. It cannot fail: every outcome,
- * a provider failure included, is a report, and the report names no storage key, provider or digest.
- */
-export const verifyRestoredMediaAsset = Effect.fn('MediaRestoreVerification.verify')(function* verifyRestoredMediaAsset(
+const verifyContent = Effect.fn('MediaRestoreVerification.content')(function* verifyContent(
   row: RestoredMediaAssetRow,
 ) {
-  // The pass reads only the object the row's own identity derives: a manifest row naming another key reads nothing.
-  if (!isUuidPair(row) || deriveMediaStorageKey(row) !== row.storageKey) {
-    return reportOf(row, 'not_verifiable', 'unchecked', 'storage_key_not_derived');
-  }
-  const disposal = yield* disposalReportOf(row);
-  if (Option.isSome(disposal)) {
-    return disposal.value;
-  }
   const stat = yield* statMediaAssetForRestore(row);
   const pin = pinOf(row, stat);
   if (
@@ -211,6 +217,70 @@ export const verifyRestoredMediaAsset = Effect.fn('MediaRestoreVerification.veri
       }),
     }),
   );
+});
+
+const verifyAtProvider = Effect.fn('MediaRestoreVerification.atProvider')(function* verifyAtProvider(
+  row: RestoredMediaAssetRow,
+  image: boolean,
+  thumbnailKey: MediaStorageKey,
+) {
+  const disposal = yield* disposalReportOf(row, image);
+  if (Option.isSome(disposal)) {
+    return disposal.value;
+  }
+  const full = yield* verifyContent(row);
+  if (!image || full.status !== 'verified') {
+    return full;
+  }
+  if (row.thumbnail === undefined) {
+    // Never account for an asset with an unmanifested second object, even if the full content verified.
+    const thumbnail = yield* contentOf(thumbnailKey);
+    if (thumbnail === 'unknown') {
+      return reportOf(row, 'unavailable', full.pin, 'provider_failure');
+    }
+    return thumbnail === 'present' ? reportOf(row, 'not_verifiable', full.pin, 'thumbnail_not_in_manifest') : full;
+  }
+  const thumbnail = yield* verifyContent({ ...row, ...row.thumbnail, storageObjectVersionRef: null });
+  if (thumbnail.status !== 'verified') {
+    return thumbnail;
+  }
+  return thumbnail.atRestEncryption === 'provider_advertised'
+    ? full
+    : { ...full, atRestEncryption: 'unverified' as const };
+});
+
+/**
+ * Verifies one restored row against the object store: a stat, then one full read. A disposed or marked asset is only
+ * looked for, never read. It cannot fail: every outcome,
+ * a provider failure included, is a report, and the report names no storage key, provider or digest.
+ */
+export const verifyRestoredMediaAsset = Effect.fn('MediaRestoreVerification.verify')(function* verifyRestoredMediaAsset(
+  row: RestoredMediaAssetRow,
+) {
+  // The pass reads only the object the row's own identity derives: a manifest row naming another key reads nothing.
+  if (!isUuidPair(row) || deriveMediaStorageKey(row) !== row.storageKey) {
+    return reportOf(row, 'not_verifiable', 'unchecked', 'storage_key_not_derived');
+  }
+  const thumbnailKey = deriveMediaRenditionKey({ ...row, rendition: 'thumbnail' });
+  if (
+    row.thumbnail !== undefined &&
+    (row.thumbnail.storageKey !== thumbnailKey || row.thumbnail.storageProvider !== row.storageProvider)
+  ) {
+    return reportOf(row, 'not_verifiable', 'unchecked', 'thumbnail_identity_invalid');
+  }
+  // Mirror the manifest gate for direct Core callers too, including a still-inline migration source.
+  if (
+    row.imageStagePending === true ||
+    (row.storageProvider.startsWith('r2-image:') && row.imageStagePending !== false)
+  ) {
+    return reportOf(row, 'unavailable', 'unchecked', 'image_stage_unresolved');
+  }
+  const provider = yield* assetStorage(row.storageProvider);
+  if (Option.isNone(provider) || (!provider.value.image && row.thumbnail !== undefined)) {
+    return reportOf(row, 'unavailable', 'unchecked', 'provider_mismatch');
+  }
+  const { image, storage } = provider.value;
+  return yield* verifyAtProvider(row, image, thumbnailKey).pipe(Effect.updateService(ObjectStorage, () => storage));
 });
 
 export interface RestoredMediaSummary {

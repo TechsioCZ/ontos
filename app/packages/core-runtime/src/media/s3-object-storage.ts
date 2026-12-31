@@ -984,15 +984,16 @@ export const makeS3ObjectStorage = Effect.fn('S3ObjectStorage.make')(function* m
     put: (request) => put(wiring, request),
     stat: (key) => stat(wiring, key),
   };
-  return service;
+  return config.conditionalCreate === 'supported' ? { ...service, conditionalCreate: true as const } : service;
 });
+
+/** Build the same adapter from the configuration policy of the composing host. */
+export const s3ObjectStorageLayerFor = (configuration: ReturnType<typeof loadS3ObjectStorageConfig>) =>
+  Layer.effect(ObjectStorage, configuration.pipe(Effect.flatMap(makeS3ObjectStorage)));
 
 /**
  * The adapter as a layer, configured from `CORE_MEDIA_S3_*` (process environment, then the root environment file). It
  * fails to build when the configuration is missing or malformed, so an operator tool never runs against a guess; the
  * Shell composes its own tolerant variant that falls back to an unconfigured store.
  */
-export const s3ObjectStorageLayer = Layer.effect(
-  ObjectStorage,
-  loadS3ObjectStorageConfig().pipe(Effect.flatMap(makeS3ObjectStorage)),
-);
+export const s3ObjectStorageLayer = s3ObjectStorageLayerFor(loadS3ObjectStorageConfig());

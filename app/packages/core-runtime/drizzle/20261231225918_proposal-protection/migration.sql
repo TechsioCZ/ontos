@@ -1,0 +1,2 @@
+ALTER TABLE "core"."media_proposal_images" ADD COLUMN "protection_hash" text;--> statement-breakpoint
+ALTER TABLE "core"."media_proposal_images" ADD CONSTRAINT "core_media_proposal_images_protection_ck" CHECK ("protection_hash" is null or ("proposal_id" is not null and "protection_hash" ~ '^[0-9a-f]{64}$'));

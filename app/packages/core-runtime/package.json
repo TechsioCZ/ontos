@@ -74,6 +74,7 @@
     "./media/document-contract": "./src/media/media-document-contract.ts",
     "./media/edge": "./src/media/edge.ts",
     "./media/image-contract": "./src/media/media-image-contract.ts",
+    "./media/image-storage": "./src/media/r2-image-storage.ts",
     "./media/public-use-contract": "./src/media/public-use-contract.ts",
     "./media/disposal-contract": "./src/media/disposal-contract.ts",
     "./media/document-link-contract": "./src/media/document-link-contract.ts",

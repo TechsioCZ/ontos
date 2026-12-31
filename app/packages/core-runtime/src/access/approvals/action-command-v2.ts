@@ -312,6 +312,33 @@ export const rebindRegisteredActionCommandV2 = Effect.fn('ActionCommand.rebindRe
   },
 );
 
+/** A registered metadata-only command must still match its complete current scope and declaration. */
+export const rebindImageScopeV2 = Effect.fn('ActionCommand.rebindImageScopeV2')(function* rebindImageScopeV2(input: {
+  readonly command: ActionCommandV2;
+  readonly registration: AnyActionRegistration;
+  readonly scope: OperationalScope;
+}) {
+  const reader = getRegisteredActionCommandReader(input.registration);
+  if (!isActionRegistration(input.registration) || reader?.proposalImage === undefined) {
+    return yield* unavailable();
+  }
+  const current = yield* commandFromRegisteredFacts({
+    descriptor: reader.descriptor,
+    facts: {
+      amount: Option.none(),
+      applicableFieldGroups: [],
+      encodedPayload: input.command.payload,
+      target: Option.getOrUndefined(Option.none()),
+      targets: Option.getOrUndefined(Option.none()),
+    },
+    scope: input.scope,
+  });
+  if (computeCanonicalValueHash(current) !== computeCanonicalValueHash(input.command)) {
+    return yield* unavailable();
+  }
+  return yield* Effect.void;
+});
+
 /** Every record/question is independent. No witness or selector from one question admits another. */
 export const actionCommandQuestionsV2 = (command: ActionCommandV2): readonly ActionCommandQuestionV2[] => {
   const questions: ActionCommandQuestionV2[] = [];

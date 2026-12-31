@@ -3,11 +3,15 @@ import { DateTime, Effect, Option, Schema, Stream } from 'effect';
 import { Hex } from 'effect/encoding';
 import { expect, it } from 'effect-rstest';
 
-import { ObjectStorage, ObjectStorageNetworkError } from '../../src/media/object-storage.ts';
+import { ImageObjectStorage, ObjectStorage, ObjectStorageNetworkError } from '../../src/media/object-storage.ts';
 import type { ObjectStorageService } from '../../src/media/object-storage.ts';
 import { verifyRestoredMediaAsset, verifyRestoredMediaAssets } from '../../src/media/restore-verification.ts';
 import type { RestoredMediaAssetRow } from '../../src/media/restore-verification.ts';
-import { deriveMediaDisposalMarkerKey, deriveMediaStorageKey } from '../../src/media/storage-key.ts';
+import {
+  deriveMediaDisposalMarkerKey,
+  deriveMediaRenditionKey,
+  deriveMediaStorageKey,
+} from '../../src/media/storage-key.ts';
 import { makeInMemoryObjectStorage, withObjectStorageFaults } from '../../src/testing/media-object-storage.ts';
 import type { InMemoryObjectStorage } from '../../src/testing/media-object-storage.ts';
 
@@ -350,5 +354,73 @@ it.effect('summarises a whole tenant and says everyAssetAccountedFor only when e
     expect(mixed.summary.everyAssetAccountedFor).toBe(false);
     expect(mixed.summary.counts.integrity_failed).toBe(1);
     expect(Schema.is(Schema.Array(Schema.Unknown))(mixed.reports)).toBe(true);
+  }),
+);
+
+it.effect(
+  'verifies a manifest thumbnail, refuses missing, changed or unexplained bytes, and never reads disposed content',
+  () =>
+    Effect.gen(function* thumbnailRestore() {
+      const storage = yield* stored(content);
+      const documents = yield* makeInMemoryObjectStorage({ providerId: 'documents' });
+      const verifyImage = (images: InMemoryObjectStorage, row = rowOf()) =>
+        verify(documents, { ...row, imageStagePending: false, storageProvider: 'r2-image:0123456789abcdef' }).pipe(
+          Effect.provideService(ImageObjectStorage, { ...images.service, providerId: 'r2-image:0123456789abcdef' }),
+        );
+      const bytes = new TextEncoder().encode('smaller');
+      const thumbnail = {
+        byteSize: BigInt(bytes.length),
+        contentSha256: digestOf(bytes),
+        storageKey: deriveMediaRenditionKey({ mediaAssetId: assetId, rendition: 'thumbnail', tenantId }),
+        storageProvider: 'r2-image:0123456789abcdef',
+      };
+      expect((yield* verifyImage(storage, rowOf({ thumbnail }))).status).toBe('missing_object');
+      yield* storage.service.put({ body: Stream.make(bytes), contentType: 'image/jpeg', key: thumbnail.storageKey });
+      expect((yield* verifyImage(storage)).status).toBe('not_verifiable');
+      expect((yield* verifyImage(storage, rowOf({ thumbnail }))).status).toBe('verified');
+      expect(
+        (yield* verifyImage(storage, rowOf({ thumbnail: { ...thumbnail, contentSha256: digestOf(content) } }))).status,
+      ).toBe('integrity_failed');
+      expect((yield* verifyImage(storage, rowOf({ thumbnail: { ...thumbnail, storageKey: key } }))).status).toBe(
+        'not_verifiable',
+      );
+      const { storage: disposed } = yield* holding({ marker: true });
+      yield* disposed.service.put({ body: Stream.make(bytes), contentType: 'image/jpeg', key: thumbnail.storageKey });
+      expect((yield* verifyImage(disposed, disposedRow())).status).toBe('erased_content_present');
+      expect(yield* callsAfterSetup(disposed)).not.toContain('get');
+      expect((yield* verify(documents, rowOf({ storageProvider: thumbnail.storageProvider, thumbnail }))).status).toBe(
+        'unavailable',
+      );
+      expect(yield* documents.calls).toEqual([]);
+    }),
+);
+
+it.effect('pending or omitted image writer evidence blocks both verification and erasure before any probes', () =>
+  Effect.gen(function* unsettledRestore() {
+    const { storage } = yield* holding({ marker: true });
+    const docs = yield* makeInMemoryObjectStorage({ providerId: 'docs' });
+    const providerId = 'r2-image:0123456789abcdef';
+    const image = { ...disposedRow(), storageProvider: providerId };
+    const check = (row: RestoredMediaAssetRow) =>
+      verifyRestoredMediaAssets([row]).pipe(
+        Effect.provideService(ObjectStorage, docs.service),
+        Effect.provideService(ImageObjectStorage, { ...storage.service, providerId }),
+      );
+    const live = rowOf({ storageProvider: providerId });
+    for (const row of [
+      image,
+      { ...image, imageStagePending: true },
+      live,
+      { ...live, imageStagePending: true },
+      rowOf({ imageStagePending: true, storageProvider: 'database' }),
+    ]) {
+      const { reports, summary } = yield* check(row);
+      expect(reports).toMatchObject([{ reason: 'image_stage_unresolved', status: 'unavailable' }]);
+      expect(summary.everyAssetAccountedFor).toBe(false);
+    }
+    expect(yield* callsAfterSetup(storage)).toEqual([]);
+    expect((yield* check({ ...image, imageStagePending: false })).reports).toMatchObject([{ status: 'erased' }]);
+    expect(yield* callsAfterSetup(storage)).not.toContain('get');
+    expect(yield* docs.calls).toEqual([]);
   }),
 );

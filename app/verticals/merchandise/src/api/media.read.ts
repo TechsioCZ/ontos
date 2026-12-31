@@ -6,10 +6,11 @@ import {
   ReadHandlerNotFound,
   ReadHandlerUnavailable,
   ReadPermissionDenied,
+  finishLinkedMediaRendition,
   defineRead,
   defineTenantModuleEntrypoint,
 } from '@app/core-runtime';
-import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import type { OperationalScope, ReadServiceFactory, ReadLoadContext, ReadFinishContext } from '@app/core-runtime';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { recordsCarrier } from '../../shared/access-declarations.ts';
@@ -97,6 +98,45 @@ const served = (media: { readonly contentSha256: string; readonly mediaAssetId: 
   result,
 });
 
+type MediaAccess = Effect.Success<ReturnType<typeof prepareMediaRead>>;
+const loadMedia = Effect.fn('MerchandiseMedia.load')(function* loadMedia(
+  input: MediaRequest,
+  { prepared: { storefront }, services }: ReadLoadContext<Services, MediaAccess>,
+) {
+  if (isOrderDocumentRequest(input)) {
+    const document = yield* services
+      .orderErpDocument({ ...input.orderDocument, storefront })
+      .pipe(Effect.mapError(persistenceFailure));
+    if (Option.isNone(document)) {
+      return yield* notFound('Document not found');
+    }
+    return { document: document.value, kind: 'document' as const };
+  }
+  const selection = yield* services.productImage({ ...input, storefront }).pipe(Effect.mapError(persistenceFailure));
+  return { kind: 'image' as const, selection };
+});
+
+const finishMedia = Effect.fn('MerchandiseMedia.finish')(function* finishMedia(
+  _input: MediaRequest,
+  { loaded }: ReadFinishContext<MediaAccess, Effect.Success<ReturnType<typeof loadMedia>>>,
+) {
+  if (loaded.kind === 'document') {
+    const { document } = loaded;
+    return served(document, {
+      contentBase64: document.contentBase64,
+      contentSha256: document.contentSha256,
+      filename: document.filename,
+      mimeType: document.mimeType,
+    });
+  }
+  const image = yield* finishLinkedMediaRendition(loaded.selection).pipe(Effect.mapError(unavailable));
+  if (Option.isNone(image)) {
+    return yield* notFound('Image not found');
+  }
+  const { contentBase64, contentSha256, mimeType } = image.value;
+  return served(image.value, { contentBase64, contentSha256, mimeType });
+});
+
 export const mediaRead = defineRead(
   {
     accessActor: {
@@ -133,44 +173,8 @@ export const mediaRead = defineRead(
   },
   {
     prepare: (_input: MediaRequest, context) => prepareMediaRead(context.scope),
-    load: (input: MediaRequest, context) => {
-      const { storefront } = context.prepared;
-      if (isOrderDocumentRequest(input)) {
-        return context.services.orderErpDocument({ ...input.orderDocument, storefront }).pipe(
-          Effect.mapError(persistenceFailure),
-          Effect.flatMap(
-            Option.match({
-              onNone: () => Effect.fail(notFound('Document not found')),
-              onSome: (document) =>
-                Effect.succeed(
-                  served(document, {
-                    contentBase64: document.contentBase64,
-                    contentSha256: document.contentSha256,
-                    filename: document.filename,
-                    mimeType: document.mimeType,
-                  }),
-                ),
-            }),
-          ),
-        );
-      }
-      return context.services.productImage({ ...input, storefront }).pipe(
-        Effect.mapError(persistenceFailure),
-        Effect.flatMap(
-          Option.match({
-            onNone: () => Effect.fail(notFound('Image not found')),
-            onSome: (image) =>
-              Effect.succeed(
-                served(image, {
-                  contentBase64: image.contentBase64,
-                  contentSha256: image.contentSha256,
-                  mimeType: image.mimeType,
-                }),
-              ),
-          }),
-        ),
-      );
-    },
+    load: loadMedia,
+    finish: finishMedia,
   },
   makeMediaServices,
 );

@@ -1,14 +1,25 @@
-import { Effect, Option, Ref, Schema, Stream } from 'effect';
+import { DateTime, Effect, Option, Ref, Schema, Stream } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type { RequestAssetDisposalResult } from '../../src/media/disposal-contract.ts';
 import { disposalAttemptKey, disposeMediaContent, executeMediaDisposal } from '../../src/media/disposal-executor.ts';
+import { decodeMediaDisposalFinding, disposalRecording } from '../../src/media/disposal-proof.ts';
+import { toMediaAssetMetadata } from '../../src/media/public-contract.ts';
 import type { MediaDisposalFinding } from '../../src/media/disposal-proof.ts';
 import { MediaUnavailable, mediaUnavailable } from '../../src/media/errors.ts';
 import { TenantMediaAssetKeySchema, mediaAssetRefFor } from '../../src/media/identity.ts';
-import { ObjectStorage, ObjectStorageNetworkError, ObjectStorageObjectExists } from '../../src/media/object-storage.ts';
+import {
+  ImageObjectStorage,
+  ObjectStorage,
+  ObjectStorageNetworkError,
+  ObjectStorageObjectExists,
+} from '../../src/media/object-storage.ts';
 import type { EraseResult, ObjectStorageService } from '../../src/media/object-storage.ts';
-import { deriveMediaDisposalMarkerKey, deriveMediaStorageKey } from '../../src/media/storage-key.ts';
+import {
+  deriveMediaDisposalMarkerKey,
+  deriveMediaRenditionKey,
+  deriveMediaStorageKey,
+} from '../../src/media/storage-key.ts';
 import { makeInMemoryObjectStorage, withObjectStorageFaults } from '../../src/testing/media-object-storage.ts';
 import type { ObjectStorageFaultRule } from '../../src/testing/media-object-storage.ts';
 
@@ -23,6 +34,7 @@ const identity = Schema.decodeUnknownSync(TenantMediaAssetKeySchema)({
 });
 const mediaAssetRef = mediaAssetRefFor(identity);
 const storageKey = deriveMediaStorageKey(identity);
+const thumbnailKey = deriveMediaRenditionKey({ ...identity, rendition: 'thumbnail' });
 const markerKey = deriveMediaDisposalMarkerKey(identity);
 const content = new TextEncoder().encode('content that must be gone');
 const storageProvider = 'in-memory-test-double';
@@ -177,3 +189,88 @@ it('gives every attempt and every asset its own key', () => {
   expect(disposalAttemptKey(mediaAssetRef, 'attempt-two')).not.toBe(first);
   expect(first).toMatch(/^[0-9a-f]{64}$/u);
 });
+
+it.effect('does not claim erasure while a thumbnail remains or cannot be ruled out', () =>
+  Effect.gen(function* thumbnailProof() {
+    const { storage } = yield* stored();
+    const documents = yield* makeInMemoryObjectStorage({ providerId: 'documents' });
+    const imageDisposal = (images: ObjectStorageService) =>
+      executeMediaDisposal({
+        imageStagePending: false,
+        mediaAssetRef,
+        storageProvider: 'r2-image:0123456789abcdef',
+      }).pipe(
+        Effect.provideService(ObjectStorage, documents.service),
+        Effect.provideService(ImageObjectStorage, { ...images, providerId: 'r2-image:0123456789abcdef' }),
+      );
+    yield* documents.service.put({ body: Stream.make(content), contentType: 'application/pdf', key: storageKey });
+    yield* storage.service.put({ body: Stream.make(content), contentType: 'image/jpeg', key: thumbnailKey });
+    const unknown = yield* faultyOver(storage.service, [{ failure: networkError, operation: 'holds' }]);
+    expect((yield* imageDisposal(unknown)).status).toBe('indeterminate');
+    const blocked: ObjectStorageService = {
+      ...storage.service,
+      erase: (key) =>
+        key === thumbnailKey ? Effect.succeed<EraseResult>({ kind: 'blocked' }) : storage.service.erase(key),
+    };
+    expect((yield* imageDisposal(blocked)).status).toBe('blocked');
+    expect(Option.isSome(yield* storage.peek(thumbnailKey))).toBe(true);
+    expect((yield* imageDisposal(storage.service)).status).toBe('succeeded');
+    expect(Option.isNone(yield* storage.peek(thumbnailKey))).toBe(true);
+    expect(Option.isSome(yield* storage.peek(markerKey))).toBe(true);
+    expect(yield* documents.calls).toEqual([{ key: storageKey, operation: 'put' }]);
+    expect(Option.isSome(yield* documents.peek(storageKey))).toBe(true);
+  }),
+);
+
+it.effect(
+  'a provider-only success cannot become a persistent, audited, retried or public success while a stage is pending',
+  () =>
+    Effect.gen(function* uncertainProof() {
+      const success = yield* decodeMediaDisposalFinding({ status: 'succeeded', storageKey });
+      const admit = yield* decodeMediaDisposalFinding({ status: 'requested', storageKey });
+      const blocked = yield* decodeMediaDisposalFinding({ status: 'blocked', storageKey });
+      expect(disposalRecording('requested', success, true)).toEqual({
+        evidence: 'indeterminate',
+        persist: 'indeterminate',
+        status: 'indeterminate',
+      });
+      expect(disposalRecording('succeeded', admit, true)).toEqual({
+        evidence: 'requested',
+        persist: null,
+        status: 'indeterminate',
+      });
+      expect(disposalRecording('succeeded', blocked, true)).toEqual({
+        evidence: 'blocked',
+        persist: 'blocked',
+        status: 'blocked',
+      });
+      expect(disposalRecording('requested', success, false)).toEqual({
+        evidence: 'succeeded',
+        persist: 'succeeded',
+        status: 'succeeded',
+      });
+      const epoch = DateTime.toDateUtc(DateTime.makeUnsafe(0));
+      const row = {
+        ...identity,
+        byteSize: 1n,
+        contentDisposalRequestedAt: epoch,
+        contentSha256: '0'.repeat(64),
+        displayFilename: 'erased',
+        ingestionSource: 'system',
+        mimeType: 'image/jpeg',
+        originalFilename: null,
+        processingStatus: 'ready',
+        sealedAt: epoch,
+      };
+      const metadata = yield* toMediaAssetMetadata(
+        { ...row, imageStageProvider: 'r2-image:0123456789abcdef' },
+        'succeeded',
+      );
+      expect(metadata.contentDisposal).toEqual({ copies: 'not_covered', status: 'indeterminate' });
+      expect(metadata.contentVerified).toBe(false);
+      expect(metadata).not.toHaveProperty('imageStageProvider');
+      expect(
+        (yield* toMediaAssetMetadata({ ...row, imageStageProvider: null }, 'succeeded')).contentDisposal?.status,
+      ).toBe('succeeded');
+    }),
+);

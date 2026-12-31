@@ -5,15 +5,15 @@ import {
   isArticlePreview,
 } from '@app/content-contracts/article-image';
 import type { ArticleImageRequest } from '@app/content-contracts/article-image';
-import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import type { ReadHandlerContext } from '@app/core-runtime';
+import { defineRead, defineTenantModuleEntrypoint, finishLinkedMediaRendition } from '@app/core-runtime';
+import type { ReadFinishContext, ReadLoadContext } from '@app/core-runtime';
 import { Effect, Option } from 'effect';
 import {
   STOREFRONT_CLIENT_WORKLOAD,
   publishedContentQueryServiceForScope,
 } from '../services/published-content-query.service.ts';
 import type { PublishedContentQueries } from '../services/published-content-query.service.ts';
-import { answerableOrUnavailable, contentRecordNotFound } from './read-failures.ts';
+import { answerableOrUnavailable, contentReadUnavailable, contentRecordNotFound } from './read-failures.ts';
 
 const owner = 'commerce.content';
 const key = 'commerce.content.api.article-image';
@@ -26,9 +26,9 @@ const articleImageEntrypoint = defineTenantModuleEntrypoint({
   role: 'api',
 });
 
-const handle = Effect.fn('ArticleImage.read')(function* read(
+const load = Effect.fn('ArticleImage.load')(function* load(
   input: ArticleImageRequest,
-  { services }: ReadHandlerContext<PublishedContentQueries>,
+  { services }: ReadLoadContext<PublishedContentQueries>,
 ) {
   if (isArticlePreview(input)) {
     // A staged image is previewed by a person only, never by the storefront client or a publication build.
@@ -38,7 +38,13 @@ const handle = Effect.fn('ArticleImage.read')(function* read(
     }
   }
   // One statement decides that the publication places the image; the bytes of a stored image never change.
-  const found = yield* answerableOrUnavailable(services.articleImage(input));
+  return yield* answerableOrUnavailable(services.articleImage(input));
+});
+const finish = Effect.fn('ArticleImage.finish')(function* finish(
+  _input: ArticleImageRequest,
+  { loaded }: ReadFinishContext<undefined, Effect.Success<ReturnType<typeof load>>>,
+) {
+  const found = yield* finishLinkedMediaRendition(loaded).pipe(Effect.mapError(contentReadUnavailable));
   if (Option.isNone(found)) {
     return yield* contentRecordNotFound();
   }
@@ -82,6 +88,6 @@ export const articleImageRead = defineRead(
     resultSchema: ArticleImageResponseSchema,
     schemaVersion: '1',
   },
-  handle,
+  { load, finish },
   publishedContentQueryServiceForScope,
 );

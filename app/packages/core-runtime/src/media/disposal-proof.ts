@@ -1,6 +1,7 @@
 import { Context, Schema } from 'effect';
 
-import { MediaDisposalStatusSchema } from './disposal-contract.ts';
+import type { MediaDisposalStatus } from './disposal-contract.ts';
+import { disposalStatusAfterStage, MediaDisposalStatusSchema } from './disposal-contract.ts';
 import { MediaStorageKeySchema } from './storage-key.ts';
 
 /**
@@ -16,6 +17,18 @@ const MediaDisposalFindingSchema = Schema.Struct({
 export type MediaDisposalFinding = typeof MediaDisposalFindingSchema.Type;
 export const isMediaDisposalFinding = Schema.is(MediaDisposalFindingSchema);
 export const decodeMediaDisposalFinding = Schema.decodeUnknownEffect(MediaDisposalFindingSchema);
+
+/** Decide once under the disposed asset lock. Persistence, audit evidence and the Action result must agree. */
+export const disposalRecording = (current: MediaDisposalStatus, finding: MediaDisposalFinding, pending: boolean) => {
+  const evidence = disposalStatusAfterStage(finding.status, pending);
+  const prior = disposalStatusAfterStage(current, pending);
+  const learnedNothing = evidence === 'technical_failed' || finding.storeNotReached === true;
+  return {
+    evidence,
+    persist: evidence === 'requested' || (prior === 'succeeded' && learnedNothing) ? null : evidence,
+    status: evidence === 'requested' ? prior : evidence,
+  };
+};
 
 /**
  * The proof the outcome Action decides on, handed to it as a request-scoped service by the trusted host that ran the
