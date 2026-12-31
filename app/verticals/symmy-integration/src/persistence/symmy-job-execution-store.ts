@@ -173,6 +173,70 @@ const changeParameters = [
   { source: 'input', type: 'integer' },
 ] as const;
 const changed = Schema.Struct({ applied: Schema.Boolean });
+const CallClaimSchema = Schema.Struct({
+  active: Schema.Boolean,
+  effect_id: Schema.String,
+  mode: Schema.Literals(['execute', 'recover', 'settled', 'busy', 'blocked']),
+  saved: Schema.OptionFromNullOr(SymmyExecutionEffectStateSchema),
+});
+export type SymmyCallClaim = typeof CallClaimSchema.Type;
+const claimCall = defineScopedRoutine({
+  ...routineBase,
+  name: 'claim_symmy_owner_call',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid[]' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'integer' },
+  ],
+  resultSchema: CallClaimSchema,
+  routineKey: 'symmy-job.claim-owner-call',
+});
+const callParameters = [
+  { source: 'tenantId', type: 'uuid' },
+  { source: 'input', type: 'uuid' },
+  { source: 'input', type: 'uuid' },
+  { source: 'input', type: 'jsonb' },
+  { source: 'input', type: 'jsonb' },
+] as const;
+const pinCall = defineScopedRoutine({
+  ...routineBase,
+  name: 'pin_symmy_owner_call',
+  parameters: callParameters,
+  resultSchema: changed,
+  routineKey: 'symmy-job.pin-owner-call',
+});
+const answerCall = defineScopedRoutine({
+  ...routineBase,
+  name: 'answer_symmy_owner_call',
+  parameters: callParameters,
+  resultSchema: changed,
+  routineKey: 'symmy-job.answer-owner-call',
+});
+const callMember = { effectId: Schema.String, version: Schema.Int };
+const CallPinsSchema = Schema.Array(
+  Schema.Struct({ ...callMember, resolved: Schema.OptionFromNullOr(SymmyPinnedEffectSchema) }),
+);
+const CallAnswersSchema = Schema.Array(
+  Schema.Union([
+    Schema.Struct({ ...callMember, release: Schema.Literal(true) }),
+    Schema.Struct({
+      ...callMember,
+      invocationId: SymmyExecutionEffectStateSchema.fields.ownerInvocationId,
+      outcome: SymmyEffectOutcomeSchema,
+      receipt: Schema.OptionFromNullOr(SymmyOwnerReceiptSchema),
+      release: Schema.Literal(false),
+    }),
+  ]),
+);
+export type SymmyCallAnswer = (typeof CallAnswersSchema.Type)[number];
+interface CallProof {
+  readonly authContextRef: string;
+  readonly idempotencyKey: string;
+  readonly originalPrincipalId: string;
+  readonly requestHash: string;
+}
 const settleEffect = defineScopedRoutine({
   ...routineBase,
   name: 'settle_symmy_job_effect',
@@ -366,12 +430,6 @@ export const projectSymmyExecutionJob: (
 );
 
 /**
- * How many parts of a finished request one page of its results holds, and the most a callback carries the items of. A
- * tuning value of OntOS: a part is up to 128 plan items, some fifty kilobytes of results.
- */
-export const SYMMY_REQUEST_PAGE_PARTS = 16;
-
-/**
  * The one phase of a request OntOS cut into several jobs. It is still open while a part is missing or not yet
  * finished. Once every part ended the request reads as one job holding all their effects would: an unknown outcome
  * outranks a blocked part, and a blocked part any completion.
@@ -422,6 +480,12 @@ export interface SymmyOwnerRequest {
 }
 
 interface SymmyJobExecutionStore {
+  readonly answerCall: (
+    jobId: string,
+    claimToken: string,
+    proof: CallProof,
+    answers: readonly SymmyCallAnswer[],
+  ) => Effect.Effect<void, SymmyJobExecutionStoreError>;
   readonly canExecute: (
     jobId: string,
     effectId: string,
@@ -433,6 +497,11 @@ interface SymmyJobExecutionStore {
     effectId: string,
     claimToken: string,
   ) => Effect.Effect<SymmyEffectClaim, SymmyJobExecutionStoreError>;
+  readonly claimCall: (
+    jobId: string,
+    effectIds: readonly string[],
+    claimToken: string,
+  ) => Effect.Effect<ReadonlyMap<string, SymmyCallClaim>, SymmyJobExecutionStoreError>;
   readonly load: (jobId: string) => Effect.Effect<Option.Option<SymmyExecutionJob>, SymmyJobExecutionStoreError>;
   readonly markBlocked: (
     jobId: string,
@@ -447,6 +516,12 @@ interface SymmyJobExecutionStore {
     version: number,
     availability?: 'unavailable' | 'indeterminate',
   ) => Effect.Effect<boolean, SymmyJobExecutionStoreError>;
+  readonly pinCall: (
+    jobId: string,
+    claimToken: string,
+    identity: SymmyOwnerRequest & { readonly ownerCall: SymmyOwnerCall },
+    pins: typeof CallPinsSchema.Type,
+  ) => Effect.Effect<void, SymmyJobExecutionStoreError>;
   readonly readEffect: (
     jobId: string,
     effectId: string,
@@ -520,6 +595,18 @@ interface SymmyJobExecutionStore {
 }
 
 export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): SymmyJobExecutionStore => ({
+  answerCall: Effect.fn('SymmyJobExecution.answerCall')(function* answerOwnerCall(
+    jobId: string,
+    claimToken: string,
+    proof: CallProof,
+    answers: readonly SymmyCallAnswer[],
+  ) {
+    const encoded = yield* Schema.encodeEffect(CallAnswersSchema)(answers).pipe(Effect.mapError(unavailable));
+    const [row] = yield* transaction
+      .invoke(answerCall, [jobId, claimToken, proof, encoded])
+      .pipe(Effect.mapError(unavailable));
+    return yield* row?.applied === true ? Effect.void : unavailable();
+  }),
   canExecute: Effect.fn('SymmyJobExecution.canExecute')(function* canExecuteEffect(
     jobId: string,
     effectId: string,
@@ -539,6 +626,24 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
       return yield* unavailable();
     }
     return yield* Schema.decodeUnknownEffect(SymmyEffectClaimSchema)(row).pipe(Effect.mapError(unavailable));
+  }),
+  claimCall: Effect.fn('SymmyJobExecution.claimCall')(function* claimOwnerCall(
+    jobId: string,
+    effectIds: readonly string[],
+    claimToken: string,
+  ) {
+    const rows = yield* transaction
+      .invoke(claimCall, [jobId, effectIds, claimToken, CLAIM_PROTOCOL])
+      .pipe(Effect.mapError(unavailable));
+    const claims = new Map(rows.map((row) => [row.effect_id, row]));
+    if (
+      claims.size !== effectIds.length ||
+      rows.length !== effectIds.length ||
+      effectIds.some((id) => !claims.has(id))
+    ) {
+      return yield* unavailable();
+    }
+    return claims;
   }),
   load: Effect.fn('SymmyJobExecution.load')(function* load(jobId: string) {
     const [row] = yield* transaction.invoke(readExecution, [jobId]).pipe(Effect.mapError(unavailable));
@@ -576,6 +681,18 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
       ])
       .pipe(Effect.mapError(unavailable));
     return row?.applied ?? false;
+  }),
+  pinCall: Effect.fn('SymmyJobExecution.pinCall')(function* pinOwnerCall(
+    jobId: string,
+    claimToken: string,
+    identity: SymmyOwnerRequest & { readonly ownerCall: SymmyOwnerCall },
+    pins: typeof CallPinsSchema.Type,
+  ) {
+    const encoded = yield* Schema.encodeEffect(CallPinsSchema)(pins).pipe(Effect.mapError(unavailable));
+    const [row] = yield* transaction
+      .invoke(pinCall, [jobId, claimToken, identity, encoded])
+      .pipe(Effect.mapError(unavailable));
+    return yield* row?.applied === true ? Effect.void : unavailable();
   }),
   readEffect: Effect.fn('SymmyJobExecution.readEffect')(function* readEffectStateOf(jobId: string, effectId: string) {
     const [row] = yield* transaction.invoke(readEffectState, [jobId, effectId]).pipe(Effect.mapError(unavailable));

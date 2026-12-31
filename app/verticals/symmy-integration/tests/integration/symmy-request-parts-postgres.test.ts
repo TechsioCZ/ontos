@@ -13,6 +13,7 @@ import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
+import { symmyRequestPageParts } from '../../shared/domain/symmy-admission-units.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import {
   symmyImportJobs,
@@ -22,11 +23,7 @@ import {
   symmySyncAdmissions,
 } from '../../src/db/schema.ts';
 import type { SymmyJobCursor } from '../../shared/apis/symmy-job-status.ts';
-import {
-  SYMMY_REQUEST_PAGE_PARTS,
-  symmyJobExecutionStore,
-  symmyRequestPhase,
-} from '../../src/persistence/symmy-job-execution-store.ts';
+import { symmyJobExecutionStore, symmyRequestPhase } from '../../src/persistence/symmy-job-execution-store.ts';
 import { SymmyJobCursorRefused } from '../../src/persistence/symmy-job-cursor-refused.ts';
 import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
@@ -137,9 +134,11 @@ const makeFixture = Effect.fn('RequestPartsFixture.make')(function* makeFixture(
 const outcomeSql = (status: string) =>
   sql`jsonb_build_object('effectId', effect_id, 'owner', 'integration.symmy', 'status', ${status}::text)`;
 
+const pageParts = symmyRequestPageParts('productsBatch');
+
 const verifyPagesScenario = Effect.gen(function* verifyPages() {
   const { admin, admit, other, run, tenantId } = yield* makeFixture([planItem('customer-0'), planItem('customer-1')]);
-  const count = 2 * SYMMY_REQUEST_PAGE_PARTS + 3;
+  const count = 2 * pageParts + 3;
   const admitAll = (requestKey: string, caller?: OperationalScope) =>
     Effect.forEach(Array.from({ length: count }).keys(), (index) => admit(requestKey, index, count, caller), {
       concurrency: 1,
@@ -163,7 +162,7 @@ const verifyPagesScenario = Effect.gen(function* verifyPages() {
   for (let cursor = pages[0]?.nextCursor; cursor !== undefined; cursor = pages.at(-1)?.nextCursor) {
     pages.push(yield* poll(handle, cursor));
   }
-  expect(pages.map((page) => page?.items.length)).toEqual([32, 32, 6]);
+  expect(pages.map((page) => page?.items.length)).toEqual([8, 8, 6]);
   expect(new Set(pages.map((page) => page?.phase))).toEqual(new Set(['completed_all']));
   expect(pages.flatMap((page) => page?.items.map(({ itemId }) => itemId) ?? [])).toEqual(inOrder);
 
@@ -448,7 +447,7 @@ it.layer(NodeServices.layer)((suite) => {
   suite.effect('finds the status of a request above one page as its parts projected one by one have it', () =>
     Effect.gen(function* verifyStatus() {
       const { admin, admit, run, staffFacts, tenantId } = yield* makeFixture([planItem('customer-0', 2)]);
-      const count = SYMMY_REQUEST_PAGE_PARTS + 1;
+      const count = pageParts + 1;
       const parts = yield* Effect.forEach(
         Array.from({ length: count }).keys(),
         (index) => admit('request-status', index, count).pipe(Effect.map(({ jobId }) => jobId)),

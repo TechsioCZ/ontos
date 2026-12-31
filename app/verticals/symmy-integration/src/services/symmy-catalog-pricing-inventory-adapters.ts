@@ -103,6 +103,7 @@ import { executePriceDefinitionWithAuthorization } from '@app/pricing-contracts/
 import { executeRevisePriceWithAuthorization } from '@app/pricing-contracts/revise-price/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import type { GatewayDelegationSubject } from '@app/shared-contracts/gateway-context-server';
+import { bulkOwnerActionItemInvocationId } from '@app/shared-contracts/bulk-owner-action-items';
 import { Context, Effect, Exit, Layer, Match, Option, Predicate, Schema, Semaphore, Stream, Struct } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
@@ -1055,6 +1056,17 @@ const bindingOfCreate = (input: SymmyEffectAdapterInput, create: EffectDependenc
 };
 
 /**
+ * The id Catalog wrote a settled create of this job under: the invocation of a create sent alone, and the id its owner
+ * derives for the one item of a bulk call, whose invocation the other items share.
+ */
+const createInvocationOf = ({ effect, ownerCall, ownerInvocationId }: EffectDependency) => {
+  const invocationId = Option.getOrUndefined(ownerInvocationId ?? Option.none());
+  return invocationId === undefined || Option.isNone(ownerCall ?? Option.none())
+    ? invocationId
+    : bulkOwnerActionItemInvocationId(invocationId, effect.ref.effectId);
+};
+
+/**
  * The receipt of the Product create effect a dependent effect names: the parent must be this job's settled Product
  * create, declared in the dependent's own dependencies, and its receipt must belong to the route's tenant.
  */
@@ -1092,7 +1104,7 @@ const requireCreatedProductParent = Effect.fn('SymmyOwnerAdapters.requireCreated
     return yield* symmyJobWorkerInvalid();
   }
   // A create this job made is its own original: a receipt that names another invocation is not that create's.
-  const invocationId = Option.getOrUndefined(parent.ownerInvocationId ?? Option.none());
+  const invocationId = createInvocationOf(parent);
   if (
     parent.outcome.value.status === 'accepted_change' &&
     invocationId !== undefined &&
@@ -1330,8 +1342,16 @@ const readinessSourceProduct = Effect.fn('SymmyOwnerAdapters.readinessSourceProd
     return yield* symmyJobWorkerUnavailable();
   }
   // This job performed the original create: its admitted payload is already the exact creation witness.
-  if (invocationId === product.actionInvocationId) {
+  if (createInvocationOf(parent) === product.actionInvocationId) {
     return sourceProduct;
+  }
+  if (Option.isSome(parent.ownerCall ?? Option.none())) {
+    // Catalog answered this item from the original creation, and compares the witness with its own under the lock.
+    if (product.creation === undefined) {
+      return yield* symmyJobWorkerUnavailable();
+    }
+    const { description: _description, name: _name, ...identity } = sourceProduct;
+    return { ...identity, ...product.creation };
   }
   const executorPrincipalId = Option.getOrUndefined(parent.ownerExecutorPrincipalId ?? Option.none());
   const requestHash = Option.getOrUndefined(parent.ownerRequestHash ?? Option.none());

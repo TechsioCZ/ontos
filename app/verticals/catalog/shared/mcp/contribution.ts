@@ -230,6 +230,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'Move a product category',
       },
     },
+    'prepare-source-products-bulk': OntosMcpHidden,
     'promote-package-definition': {
       title: {
         cs: 'Povýšit definici balení',

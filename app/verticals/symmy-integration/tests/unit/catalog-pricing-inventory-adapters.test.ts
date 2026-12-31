@@ -16,6 +16,7 @@ import { PriceGroupResultLookupResponseSchema } from '@app/price-group-catalog/a
 import { DefinePriceResultSchema } from '@app/pricing/actions/define-price';
 import { PriceSourceResultLookupResponseSchema } from '@app/pricing/apis/price-source-result-lookup';
 import { GatewayDelegatedContextRequestSchema, GatewayRegisteredRecoverySubjectSchema } from '@app/shared-contracts';
+import { bulkOwnerActionItemInvocationId } from '@app/shared-contracts/bulk-owner-action-items';
 import { NodeCrypto } from '@effect/platform-node';
 import {
   Context,
@@ -45,6 +46,7 @@ import {
 } from '../../shared/domain/symmy-catalog-pricing-inventory-intents.ts';
 import {
   SymmyExecutionEffectStateSchema,
+  SymmyOwnerCallSchema,
   SymmyPinnedEffectSchema,
   SymmyPinnedJobPlanSchema,
 } from '../../shared/domain/symmy-job-execution.ts';
@@ -4640,6 +4642,95 @@ it.layer(NodeCrypto.layer)('Symmy Product readiness', (suite) => {
             );
           }),
         );
+      }
+    }),
+  );
+
+  suite.effect('continues a Product a bulk call created under the id Catalog gave its item', () =>
+    Effect.gen(function* continuesBulkCreate() {
+      const fixture = yield* draftReplayFixture();
+      const callInvocationId = fixture.currentCreateInvocationId;
+      const { effectId: createEffectId } = fixture.parent.effect.ref;
+      const ownerCall = yield* Schema.decodeUnknownEffect(SymmyOwnerCallSchema)({
+        effectIds: [createEffectId],
+        idempotencyKey: '10000000-0000-4000-8000-0000000000ca',
+      });
+      const receipt = {
+        _tag: 'ProductCreated',
+        initialVariantRef: variantRef,
+        productRef,
+        productRevision: 1,
+        variantRevision: 1,
+      };
+      const parentOf = Effect.fn('CpiAdapterFixture.bulkParent')(function* bulkParent(
+        status: 'accepted_change' | 'duplicate',
+        ownerReceipt: Schema.Json,
+      ) {
+        const outcome = { effectId: createEffectId, owner: 'commerce.catalog' };
+        const state = yield* Schema.decodeUnknownEffect(SymmyExecutionEffectStateSchema)({
+          effect: fixture.parent.effect,
+          outcome:
+            status === 'duplicate' ? { ...outcome, originalStatus: 'accepted_change', status } : { ...outcome, status },
+          ownerCall,
+          ownerInvocationId: callInvocationId,
+          ownerReceipt,
+          state: 'settled',
+          version: 1,
+        });
+        return { ...state, itemKey: fixture.parent.itemKey };
+      });
+      const run = Effect.fn('CpiAdapterFixture.runAfterBulkParent')(function* runAfter(
+        parent: Effect.Success<ReturnType<typeof parentOf>>,
+      ) {
+        const h = harness(false, fixture.original);
+        const exit = yield* h.provide(
+          Effect.gen(function* continueProduct() {
+            const adapter = yield* h.adapter;
+            return yield* Effect.exit(
+              adapter.execute({
+                ...h.input,
+                acceptedPlan: fixture.acceptedPlan,
+                dependencies: [parent],
+                readOriginalActionInvocation: readDraftInvocation(fixture, h.requests),
+              }),
+            );
+          }),
+        );
+        return { exit, h };
+      });
+      const itemInvocationId = bulkOwnerActionItemInvocationId(callInvocationId, createEffectId);
+
+      const created = yield* run(
+        yield* parentOf('accepted_change', { ...receipt, actionInvocationId: itemInvocationId }),
+      );
+      expect(Exit.isSuccess(created.exit)).toBe(true);
+      const [own] = created.h.resolvedEffects;
+      assert.isDefined(own);
+      expect((yield* Schema.decodeUnknownEffect(CatalogReadinessAxes)(own.intent)).payload.sourceProduct).toEqual(
+        fixture.sourceProduct,
+      );
+
+      const creation = { description: 'Původní popis při založení', name: 'Původní vrut' };
+      const resumed = yield* run(
+        yield* parentOf('duplicate', { ...receipt, actionInvocationId: invocationId, creation }),
+      );
+      expect(Exit.isSuccess(resumed.exit)).toBe(true);
+      const [draft] = resumed.h.resolvedEffects;
+      assert.isDefined(draft);
+      expect((yield* Schema.decodeUnknownEffect(CatalogReadinessAxes)(draft.intent)).payload.sourceProduct).toEqual({
+        ...fixture.sourceProduct,
+        ...creation,
+      });
+      expect(resumed.h.requests.filter(({ url }) => url.includes('/reads/create-product-recovery'))).toEqual([]);
+
+      // The shared invocation of the call is no item's own, and a draft without its original text proves nothing.
+      for (const parent of [
+        yield* parentOf('accepted_change', { ...receipt, actionInvocationId: callInvocationId }),
+        yield* parentOf('duplicate', { ...receipt, actionInvocationId: invocationId }),
+      ]) {
+        const refused = yield* run(parent);
+        expect(Exit.isFailure(refused.exit)).toBe(true);
+        expect(refused.h.requests.filter(({ url }) => url.includes('/actions/'))).toEqual([]);
       }
     }),
   );
