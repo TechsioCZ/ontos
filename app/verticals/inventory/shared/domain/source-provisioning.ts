@@ -1,6 +1,6 @@
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
-import { Order, Schema, SchemaGetter, Struct } from 'effect';
+import { Order, Schema, SchemaGetter } from 'effect';
 
 import { InventoryBackendOriginSchema } from './external-stock-correlation.ts';
 import { ExactCatalogSelectionMeaningSchema } from './stock-item.ts';
@@ -91,8 +91,12 @@ export const SourceProvisioningExpectedPolicySchema = Schema.Struct({
 export type SourceProvisioningExpectedPolicy = typeof SourceProvisioningExpectedPolicySchema.Type;
 
 export const canonicalSourceProvisioningExpectedPolicy = (policy: SourceProvisioningExpectedPolicy) => ({
-  ...Struct.pick(policy, Struct.keys(SourceProvisioningExpectedPolicySchema.fields)),
+  customerConfigurationId: policy.customerConfigurationId,
+  externalScope: policy.externalScope,
+  issuer: policy.issuer,
   locations: policy.locations.toSorted((left, right) => Order.String(left.locationKey, right.locationKey)),
+  namespace: policy.namespace,
+  unitRef: policy.unitRef,
 });
 
 export const ProvisioningDispositionSchema = Schema.Literals(['ESTABLISHED', 'ADOPTED']);
