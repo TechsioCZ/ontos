@@ -21,7 +21,11 @@ export const ShippingOffers = ({
   options: Awaited<ReturnType<typeof readCheckoutOptions>>;
 }) => {
   const copy = shippingCopy[locale];
-  const tariffs = getBrand().id === "akros" ? options.parcelTariffs : undefined;
+  const isAkros = getBrand().id === "akros";
+  const tariffs = isAkros ? options.parcelTariffs : undefined;
+  const anchorClass = isAkros
+    ? "scroll-mt-[calc(var(--sf-header-height)+var(--dimension-16))]"
+    : undefined;
   const payments = options.paymentMethods.filter(
     (payment) =>
       tariffs === undefined ||
@@ -32,7 +36,9 @@ export const ShippingOffers = ({
   return (
     <div className="sf-shipping-layout">
       <section aria-labelledby="shipping-methods-title">
-        <h2 id="shipping-methods-title">{copy.methodsHeading}</h2>
+        <h2 className={anchorClass} id="shipping-methods-title">
+          {copy.methodsHeading}
+        </h2>
         <div className="sf-option-list">
           {options.shippingMethods.map((method) => {
             const tariff =
@@ -55,7 +61,9 @@ export const ShippingOffers = ({
         {!options.shippingMethods.length && <p>{copy.noMethods}</p>}
       </section>
       <section aria-labelledby="payment-methods-title">
-        <h2 id="payment-methods-title">{copy.paymentHeading}</h2>
+        <h2 className={anchorClass} id="payment-methods-title">
+          {copy.paymentHeading}
+        </h2>
         <div className="sf-option-list">
           {payments.map((method) => (
             <article key={method.id}>

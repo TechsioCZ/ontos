@@ -12,7 +12,7 @@ import {
 import { adaptForAppRouterInstance } from "next/dist/shared/lib/router/adapters";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 
-import ProductPage from "@/app/produkt/[slug]/page";
+import ProductPage, { generateMetadata } from "@/app/produkt/[slug]/page";
 import { akros } from "@/brand/akros";
 import { toClientBrand } from "@/brand";
 import { BrandProvider } from "@/brand/brand-context";
@@ -88,7 +88,23 @@ const related = {
   slug: "related",
   vatRate: 21,
 };
-const products = [withVariants, plain, packed, personal];
+const screws = {
+  ...packed,
+  description: "",
+  detail: {
+    ...packed.detail,
+    descriptionParagraphs: [],
+    variants: ["3 x 16", "4 x 30", "6 x 120"].map((label, index) => ({
+      ...packed.detail.variants[index],
+      label,
+      parameters: [],
+    })),
+  },
+  id: "screws",
+  name: "VRUTY DIN 7997 </script>",
+  slug: "vruty-din-7997",
+};
+const products = [withVariants, plain, packed, personal, screws];
 let prices: PromiseWithResolvers<Response> | null = null;
 const asked: string[][] = [];
 /** Owner reads of the recommended cards. */
@@ -365,6 +381,7 @@ describe("product detail page", () => {
           personal,
           complete ? { variantIds: visible.map((v) => v.id).join(",") } : {},
         );
+        expect(container.querySelector('script[type="application/ld+json"]')).toBeNull();
         expect(asked).toEqual([[...visible.map((v) => v.id), "extra"]]);
         // The customer's prices never wait for the public cards: the document started their one read.
         expect(cardReads).toBe(1);
@@ -389,6 +406,50 @@ describe("product detail page", () => {
       }
     },
   );
+  it("describes available dimensions in page and social metadata when no copy exists", async () => {
+    const request = nextRequest("https://shop.test/cs/produkt/vruty-din-7997", {
+      headers: { host: "shop.test" },
+    });
+    try {
+      const metadata = await request.run(() =>
+        generateMetadata({
+          params: Promise.resolve({ slug: screws.slug }),
+          searchParams: Promise.resolve({}),
+        }),
+      );
+      const description = `${screws.name}. Průměr: 3–6 mm. Délka: 16–120 mm.`;
+      expect(metadata).toMatchObject({ description, openGraph: { description } });
+    } finally {
+      await request.close();
+    }
+  });
+
+  it("publishes the unfiltered catalog facts and breadcrumbs without exposing markup or a misleading group price", async () => {
+    const { container } = await renderPage(screws, { variantIds: smallest.id });
+    const script = container.querySelector('script[type="application/ld+json"]');
+    expect(script?.textContent).not.toContain("</script>");
+    const url = "https://shop.test/cs/produkt/vruty-din-7997";
+    const graph = JSON.parse(script?.textContent ?? "null");
+    expect(graph).toMatchObject({
+      "@context": "https://schema.org",
+      "@graph": [
+        { "@type": "Product", name: screws.name, url },
+        {
+          "@type": "BreadcrumbList",
+          itemListElement: expect.arrayContaining([
+            expect.objectContaining({ item: "https://shop.test/cs", position: 1 }),
+            expect.objectContaining({ item: url, name: screws.name }),
+          ]),
+        },
+      ],
+    });
+    expect(script?.textContent).not.toContain('"offers"');
+    expect(container.querySelector("#description-title")?.parentElement?.textContent).toContain(
+      "3–6 mm",
+    );
+    expect(container.querySelectorAll("h1")).toHaveLength(1);
+  });
+
   it("exposes every owner variant for purchase", async () => {
     const { container } = await renderPage(withVariants);
     const main = within(screen.getByRole("main"));

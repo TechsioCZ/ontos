@@ -249,6 +249,56 @@ describe('AKROS freight estimates and advance transfers', () => {
   });
 });
 
+test('the AKROS order confirmation writes its section labels in the language of the order', () => {
+  for (const [language, labels] of [
+    [
+      'cs',
+      [
+        'Přehled objednávky',
+        'Dodavatel',
+        'Nakupující – fakturační adresa',
+        'Nakupující – doručovací adresa',
+        'Bližší informace o objednávce',
+        'Položky objednávky',
+        'Poznámka k objednávce',
+      ],
+    ],
+    [
+      'sk',
+      [
+        'Prehľad objednávky',
+        'Dodávateľ',
+        'Nakupujúci – fakturačná adresa',
+        'Nakupujúci – dodacia adresa',
+        'Bližšie informácie o objednávke',
+        'Položky objednávky',
+        'Poznámka k objednávke',
+      ],
+    ],
+    [
+      'en',
+      [
+        'Order overview',
+        'Supplier',
+        'Customer – billing address',
+        'Customer – delivery address',
+        'Order details',
+        'Order items',
+        'Order note',
+      ],
+    ],
+  ] as const) {
+    const [created] = planAkrosOrderEmails({ ...stored, note: 'Note' }, { ...planOptions, language });
+    expect(created?.html).toContain(`<html lang="${language}">`);
+    for (const label of labels) {
+      expect(created?.html).toContain(label);
+      expect(created?.text).toContain(label);
+    }
+    expect(created?.text).toContain('AKROS, s.r.o.');
+    expect(created?.text).toContain('akros@akros.cz');
+  }
+});
+
 test('AKROS separates acceptance, waiting and actual settlement and leaves fulfilment to ERP', () => {
   const options = { ...planOptions, language: 'en' as const, paymentsSince: stored.createdAt };
   const order = { ...stored, history: [], status: 'CONFIRMED' };

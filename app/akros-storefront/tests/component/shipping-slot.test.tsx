@@ -32,6 +32,11 @@ afterEach(() => {
   cleanup();
   rstest.unstubAllEnvs();
 });
+it("keeps the AKROS footer anchors on the corresponding methods headings", () => {
+  const page = offers(["PPL"]);
+  expect(page.getByRole("heading", { name: "Delivery methods" }).id).toBe("shipping-methods-title");
+  expect(page.getByRole("heading", { name: "Payment" }).id).toBe("payment-methods-title");
+});
 it("shows each carrier's market fee and inclusive discounted gross threshold", () => {
   const page = offers(["PPL", "DPD"]);
   const [dpd, ppl] = page.getAllByRole("article");
