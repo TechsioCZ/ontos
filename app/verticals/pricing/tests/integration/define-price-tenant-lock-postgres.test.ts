@@ -464,6 +464,27 @@ it.layer(Layer.merge(NodeCrypto.layer, ExternalPriceInputBoundaryFactoryLive), {
       ),
     );
 
+    suite.effect('a Price of another company of the Tenant is refused alone', () =>
+      Effect.scoped(
+        Effect.gen(function* anotherCompany() {
+          const { defineBulk, newPrices, storedPrices } = yield* world;
+          const [first, second, third] = yield* newPrices(3);
+          assert.isDefined(first);
+          assert.isDefined(second);
+          assert.isDefined(third);
+          const { identityKey } = second.payload;
+          const commercialScope = { ...identityKey.commercialScope, sellingLegalEntityId: yield* nextId };
+          const foreign = {
+            ...second,
+            payload: { ...second.payload, identityKey: { ...identityKey, commercialScope } },
+          };
+          const { answers } = yield* defineBulk([first, foreign, third]);
+          expect(answers.map(({ outcome }) => outcome)).toEqual(['COMPLETED', 'REFUSED', 'COMPLETED']);
+          expect(yield* storedPrices).toBe(2);
+        }),
+      ),
+    );
+
     suite.effect('a bulk call meets a schedule and an authority that ended meanwhile as a single one does', () =>
       Effect.scoped(
         Effect.gen(function* movedBulk() {
