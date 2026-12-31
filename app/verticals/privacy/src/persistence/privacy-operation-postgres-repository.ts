@@ -14,7 +14,7 @@ import type { DataAccessEventInput, OperationalScope, ReadServiceFactory } from 
 import { capturePrivacyRead } from './privacy-read-evidence.ts';
 import { OperationContextUnavailable, trustedNow } from '@app/core-runtime';
 import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
-import { DateTime, Effect, Option, Result, Schema } from 'effect';
+import { Array as Arr, DateTime, Effect, Option, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import {
@@ -98,12 +98,15 @@ import type {
 import type {
   DsrCase,
   DsrCaseLifecycleMutation,
+  DsrDeadlineHistory,
   DsrOwnerInventoryAuthorityResult,
   DsrOwnerTask,
   DsrOwnerTaskAuthorityResult,
   DsrOwnerTaskRequest,
+  DsrResolverAssignment,
   DsrResponse,
   DsrSubstantiveDecision,
+  DsrVerification,
 } from '../../shared/domain/privacy-dsr.ts';
 import {
   comparePrivacyNoticeInstants,
@@ -388,6 +391,26 @@ const decodeAll = <A, I>(schema: Schema.Codec<A, I>, rows: readonly StoredPrivac
 const encode = <A, I>(schema: Schema.Codec<A, I>, value: A): I => Result.getOrThrow(Schema.encodeResult(schema)(value));
 
 const DSR_OWNER_TASK_LABEL = 'DSR Owner Task';
+/** Keeps every `IN (...)` reference list far below PostgreSQL's 65,535 bind-parameter ceiling. */
+export const DSR_READ_REFERENCE_BATCH_SIZE = 400;
+
+interface MutableDsrWorkflow {
+  deadlines: DsrDeadlineHistory[];
+  decisions: DsrSubstantiveDecision[];
+  resolverAssignments: DsrResolverAssignment[];
+  responses: DsrResponse[];
+  tasks: DsrOwnerTask[];
+  verifications: DsrVerification[];
+}
+
+const emptyDsrWorkflow = (): MutableDsrWorkflow => ({
+  deadlines: [],
+  decisions: [],
+  resolverAssignments: [],
+  responses: [],
+  tasks: [],
+  verifications: [],
+});
 
 const consentEquivalent = Schema.toEquivalence(ConsentDecisionSchema);
 const retentionWorkEquivalent = Schema.toEquivalence(RetentionEvaluationWorkSchema);
@@ -834,27 +857,53 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
     );
   });
 
-  const listOwnerContributions: PrivacyOperationRepositoryService['listOwnerContributions'] = Effect.fn(
-    'PrivacyOperationPostgresRepository.listOwnerContributions',
-  )(function* listOwnerContributionsEffect(tenantId, legalEntityId, controllerObligationRef) {
-    yield* assertScope(tenantId, legalEntityId);
-    const rows = yield* transaction
+  const loadOwnerContributionBatch = (
+    tenantId: string,
+    legalEntityId: string,
+    controllerObligationRefs: readonly string[],
+  ) =>
+    transaction
       .select({ record: ownerContributions.contributionRecord })
       .from(ownerContributions)
       .where(
         and(
           eq(ownerContributions.tenantId, tenantId),
           eq(ownerContributions.legalEntityId, legalEntityId),
-          eq(ownerContributions.controllerObligationRef, controllerObligationRef),
+          inArray(ownerContributions.controllerObligationRef, controllerObligationRefs),
         ),
       )
-      .orderBy(asc(ownerContributions.observedAt))
-      .pipe(Effect.mapError((cause) => persistenceFailure('Owner Contributions could not be listed', cause)));
-    return yield* decodeAll(
-      OwnerContributionSchema,
-      rows.map(({ record }) => record),
-      'Owner Contribution',
+      .orderBy(asc(ownerContributions.controllerObligationRef), asc(ownerContributions.observedAt))
+      .pipe(
+        Effect.mapError((cause) => persistenceFailure('Owner Contributions could not be listed', cause)),
+        Effect.flatMap((rows) =>
+          decodeAll(
+            OwnerContributionSchema,
+            rows.map(({ record }) => record),
+            'Owner Contribution',
+          ),
+        ),
+      );
+
+  const listOwnerContributionsForObligations: PrivacyOperationRepositoryService['listOwnerContributionsForObligations'] =
+    Effect.fn('PrivacyOperationPostgresRepository.listOwnerContributionsForObligations')(
+      function* listOwnerContributionsForObligationsEffect(tenantId, legalEntityId, controllerObligationRefs) {
+        yield* assertScope(tenantId, legalEntityId);
+        const refs = [...new Set(controllerObligationRefs)].toSorted();
+        if (refs.length === 0) {
+          return [];
+        }
+        const batches = yield* Effect.forEach(
+          Arr.chunksOf(refs, DSR_READ_REFERENCE_BATCH_SIZE),
+          (batch) => loadOwnerContributionBatch(tenantId, legalEntityId, batch),
+          { concurrency: 1 },
+        );
+        return batches.flat();
+      },
     );
+  const listOwnerContributions: PrivacyOperationRepositoryService['listOwnerContributions'] = Effect.fn(
+    'PrivacyOperationPostgresRepository.listOwnerContributions',
+  )(function* listOwnerContributionsEffect(tenantId, legalEntityId, controllerObligationRef) {
+    return yield* listOwnerContributionsForObligations(tenantId, legalEntityId, [controllerObligationRef]);
   });
 
   const listLegalBasisAssignments: PrivacyOperationRepositoryService['listLegalBasisAssignments'] = Effect.fn(
@@ -968,112 +1017,196 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
       : Option.some(yield* decode(PrivacyMeasureHandoffSchema, row.record, privacyMeasureHandoffLabel));
   });
 
+  const loadDsrWorkflowBatch = Effect.fn('PrivacyOperationPostgresRepository.loadDsrWorkflowBatch')(
+    function* loadDsrWorkflowBatchEffect(
+      tenantId: string,
+      legalEntityId: string,
+      caseRefs: readonly string[],
+      operationNow: string,
+    ) {
+      const [verificationRows, resolverRows, deadlineRows, decisionRows, taskRows, responseRows] = yield* Effect.all(
+        [
+          transaction
+            .select({ caseRef: dsrVerifications.caseRef, record: dsrVerifications.verificationRecord })
+            .from(dsrVerifications)
+            .where(
+              and(
+                eq(dsrVerifications.tenantId, tenantId),
+                eq(dsrVerifications.legalEntityId, legalEntityId),
+                inArray(dsrVerifications.caseRef, caseRefs),
+              ),
+            ),
+          transaction
+            .select({ caseRef: dsrResolverAssignments.caseRef, record: dsrResolverAssignments.assignmentRecord })
+            .from(dsrResolverAssignments)
+            .where(
+              and(
+                eq(dsrResolverAssignments.tenantId, tenantId),
+                eq(dsrResolverAssignments.legalEntityId, legalEntityId),
+                inArray(dsrResolverAssignments.caseRef, caseRefs),
+              ),
+            ),
+          transaction
+            .select({ caseRef: dsrDeadlines.caseRef, record: dsrDeadlines.deadlineRecord })
+            .from(dsrDeadlines)
+            .where(
+              and(
+                eq(dsrDeadlines.tenantId, tenantId),
+                eq(dsrDeadlines.legalEntityId, legalEntityId),
+                inArray(dsrDeadlines.caseRef, caseRefs),
+              ),
+            ),
+          transaction
+            .select({ caseRef: dsrSubstantiveDecisions.caseRef, record: dsrSubstantiveDecisions.decisionRecord })
+            .from(dsrSubstantiveDecisions)
+            .where(
+              and(
+                eq(dsrSubstantiveDecisions.tenantId, tenantId),
+                eq(dsrSubstantiveDecisions.legalEntityId, legalEntityId),
+                inArray(dsrSubstantiveDecisions.caseRef, caseRefs),
+              ),
+            ),
+          transaction
+            .select({ caseRef: dsrOwnerTasks.caseRef, record: dsrOwnerTasks.taskRecord })
+            .from(dsrOwnerTasks)
+            .where(
+              and(
+                eq(dsrOwnerTasks.tenantId, tenantId),
+                eq(dsrOwnerTasks.legalEntityId, legalEntityId),
+                inArray(dsrOwnerTasks.caseRef, caseRefs),
+              ),
+            ),
+          transaction
+            .select({ caseRef: dsrResponses.caseRef, record: dsrResponses.responseRecord })
+            .from(dsrResponses)
+            .where(
+              and(
+                eq(dsrResponses.tenantId, tenantId),
+                eq(dsrResponses.legalEntityId, legalEntityId),
+                inArray(dsrResponses.caseRef, caseRefs),
+              ),
+            ),
+        ],
+        { concurrency: 1 },
+      ).pipe(Effect.mapError((cause) => persistenceFailure('DSR workflow records could not be listed', cause)));
+      const [deadlineRecords, decisionRecords, resolverRecords, responseRecords, taskRecords, verificationRecords] =
+        yield* Effect.all(
+          [
+            decodeAll(
+              StoredDsrDeadlineSchema,
+              deadlineRows.map(({ record }) => record),
+              'DSR Deadline',
+            ),
+            decodeAll(
+              DsrSubstantiveDecisionSchema,
+              decisionRows.map(({ record }) => record),
+              'DSR Decision',
+            ),
+            decodeAll(
+              DsrResolverAssignmentSchema,
+              resolverRows.map(({ record }) => record),
+              DSR_RESOLVER_ASSIGNMENT_LABEL,
+            ),
+            decodeAll(
+              DsrResponseSchema,
+              responseRows.map(({ record }) => record),
+              'DSR Response',
+            ),
+            decodeAll(
+              DsrOwnerTaskSchema,
+              taskRows.map(({ record }) => record),
+              DSR_OWNER_TASK_LABEL,
+            ),
+            decodeAll(
+              DsrVerificationSchema,
+              verificationRows.map(({ record }) => record),
+              'DSR Verification',
+            ),
+          ],
+          { concurrency: 1 },
+        );
+      if (responseRecords.some(({ createdAt }) => !isPrivacyInstantAtOrBefore(createdAt, operationNow))) {
+        return yield* persistenceFailure('Stored DSR Response contains a future createdAt timestamp');
+      }
+      const workflows = new Map(caseRefs.map((caseRef) => [caseRef, emptyDsrWorkflow()] as const));
+      const workflowFor = (caseRef: string): MutableDsrWorkflow => {
+        const existing = workflows.get(caseRef);
+        if (existing !== undefined) {
+          return existing;
+        }
+        const created = emptyDsrWorkflow();
+        workflows.set(caseRef, created);
+        return created;
+      };
+      for (const [index, { caseRef }] of deadlineRows.entries()) {
+        const deadline = deadlineRecords[index];
+        if (deadline !== undefined) {
+          workflowFor(caseRef).deadlines.push(dsrDeadlineHistory(deadline));
+        }
+      }
+      for (const [index, { caseRef }] of decisionRows.entries()) {
+        const decision = decisionRecords[index];
+        if (decision !== undefined) {
+          workflowFor(caseRef).decisions.push(decision);
+        }
+      }
+      for (const [index, { caseRef }] of resolverRows.entries()) {
+        const resolver = resolverRecords[index];
+        if (resolver !== undefined) {
+          workflowFor(caseRef).resolverAssignments.push(resolver);
+        }
+      }
+      for (const [index, { caseRef }] of responseRows.entries()) {
+        const response = responseRecords[index];
+        if (response !== undefined) {
+          workflowFor(caseRef).responses.push(response);
+        }
+      }
+      for (const [index, { caseRef }] of taskRows.entries()) {
+        const task = taskRecords[index];
+        if (task !== undefined) {
+          workflowFor(caseRef).tasks.push(task);
+        }
+      }
+      for (const [index, { caseRef }] of verificationRows.entries()) {
+        const verification = verificationRecords[index];
+        if (verification !== undefined) {
+          workflowFor(caseRef).verifications.push(verification);
+        }
+      }
+      return caseRefs.map((caseRef) => ({ caseRef, workflow: workflowFor(caseRef) }));
+    },
+  );
+
+  const loadDsrWorkflows = Effect.fn('PrivacyOperationPostgresRepository.loadDsrWorkflows')(
+    function* loadDsrWorkflowsEffect(tenantId: string, legalEntityId: string, caseRefs: readonly string[]) {
+      yield* assertScope(tenantId, legalEntityId);
+      const refs = [...new Set(caseRefs)];
+      if (refs.length === 0) {
+        return [];
+      }
+      const operationNow = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
+      const batches = yield* Effect.forEach(
+        Arr.chunksOf(refs, DSR_READ_REFERENCE_BATCH_SIZE),
+        (batch) => loadDsrWorkflowBatch(tenantId, legalEntityId, batch, operationNow),
+        { concurrency: 1 },
+      );
+      const byCase = new Map(batches.flat().map(({ caseRef, workflow }) => [caseRef, workflow] as const));
+      return refs.map((caseRef) => ({ caseRef, workflow: byCase.get(caseRef) ?? emptyDsrWorkflow() }));
+    },
+  );
+
+  const listDsrWorkflows: PrivacyOperationRepositoryService['listDsrWorkflows'] = Effect.fn(
+    'PrivacyOperationPostgresRepository.listDsrWorkflows',
+  )(function* listDsrWorkflowsEffect(tenantId, legalEntityId, caseRefs) {
+    return yield* loadDsrWorkflows(tenantId, legalEntityId, caseRefs);
+  });
+
   const listDsrWorkflow: PrivacyOperationRepositoryService['listDsrWorkflow'] = Effect.fn(
     'PrivacyOperationPostgresRepository.listDsrWorkflow',
   )(function* listDsrWorkflowEffect(tenantId, legalEntityId, caseRef) {
-    yield* assertScope(tenantId, legalEntityId);
-    const [verificationRows, resolverRows, deadlineRows, decisionRows, taskRows, responseRows] = yield* Effect.all(
-      [
-        transaction
-          .select({ record: dsrVerifications.verificationRecord })
-          .from(dsrVerifications)
-          .where(
-            and(
-              eq(dsrVerifications.tenantId, tenantId),
-              eq(dsrVerifications.legalEntityId, legalEntityId),
-              eq(dsrVerifications.caseRef, caseRef),
-            ),
-          ),
-        transaction
-          .select({ record: dsrResolverAssignments.assignmentRecord })
-          .from(dsrResolverAssignments)
-          .where(
-            and(
-              eq(dsrResolverAssignments.tenantId, tenantId),
-              eq(dsrResolverAssignments.legalEntityId, legalEntityId),
-              eq(dsrResolverAssignments.caseRef, caseRef),
-            ),
-          ),
-        transaction
-          .select({ record: dsrDeadlines.deadlineRecord })
-          .from(dsrDeadlines)
-          .where(
-            and(
-              eq(dsrDeadlines.tenantId, tenantId),
-              eq(dsrDeadlines.legalEntityId, legalEntityId),
-              eq(dsrDeadlines.caseRef, caseRef),
-            ),
-          ),
-        transaction
-          .select({ record: dsrSubstantiveDecisions.decisionRecord })
-          .from(dsrSubstantiveDecisions)
-          .where(
-            and(
-              eq(dsrSubstantiveDecisions.tenantId, tenantId),
-              eq(dsrSubstantiveDecisions.legalEntityId, legalEntityId),
-              eq(dsrSubstantiveDecisions.caseRef, caseRef),
-            ),
-          ),
-        transaction
-          .select({ record: dsrOwnerTasks.taskRecord })
-          .from(dsrOwnerTasks)
-          .where(
-            and(
-              eq(dsrOwnerTasks.tenantId, tenantId),
-              eq(dsrOwnerTasks.legalEntityId, legalEntityId),
-              eq(dsrOwnerTasks.caseRef, caseRef),
-            ),
-          ),
-        transaction
-          .select({ record: dsrResponses.responseRecord })
-          .from(dsrResponses)
-          .where(
-            and(
-              eq(dsrResponses.tenantId, tenantId),
-              eq(dsrResponses.legalEntityId, legalEntityId),
-              eq(dsrResponses.caseRef, caseRef),
-            ),
-          ),
-      ],
-      { concurrency: 1 },
-    ).pipe(Effect.mapError((cause) => persistenceFailure('DSR workflow records could not be listed', cause)));
-    const responses = yield* decodeAll(
-      DsrResponseSchema,
-      responseRows.map(({ record }) => record),
-      'DSR Response',
-    );
-    const operationNow = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
-    if (responses.some(({ createdAt }) => !isPrivacyInstantAtOrBefore(createdAt, operationNow))) {
-      return yield* persistenceFailure('Stored DSR Response contains a future createdAt timestamp');
-    }
-    return {
-      deadlines: (yield* decodeAll(
-        StoredDsrDeadlineSchema,
-        deadlineRows.map(({ record }) => record),
-        'DSR Deadline',
-      )).map(dsrDeadlineHistory),
-      decisions: yield* decodeAll(
-        DsrSubstantiveDecisionSchema,
-        decisionRows.map(({ record }) => record),
-        'DSR Decision',
-      ),
-      resolverAssignments: yield* decodeAll(
-        DsrResolverAssignmentSchema,
-        resolverRows.map(({ record }) => record),
-        DSR_RESOLVER_ASSIGNMENT_LABEL,
-      ),
-      responses,
-      tasks: yield* decodeAll(
-        DsrOwnerTaskSchema,
-        taskRows.map(({ record }) => record),
-        DSR_OWNER_TASK_LABEL,
-      ),
-      verifications: yield* decodeAll(
-        DsrVerificationSchema,
-        verificationRows.map(({ record }) => record),
-        'DSR Verification',
-      ),
-    };
+    const workflows = yield* loadDsrWorkflows(tenantId, legalEntityId, [caseRef]);
+    return workflows.at(0)?.workflow ?? emptyDsrWorkflow();
   });
 
   /** Locks the stored Case row so CLOSED cannot race a workflow fact write. */
@@ -2483,9 +2616,11 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
     listConsentHistories,
     listDsrCases,
     listDsrWorkflow,
+    listDsrWorkflows,
     listLegalBasisAssignments,
     listNoticeVersions,
     listOwnerContributions,
+    listOwnerContributionsForObligations,
     listPartySubjects,
     listRepresentations,
     listResponsibilities,

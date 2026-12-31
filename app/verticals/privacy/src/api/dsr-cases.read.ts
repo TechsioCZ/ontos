@@ -4,38 +4,21 @@ import { ReadHandlerUnavailable, defineRead, defineTenantModuleEntrypoint, trust
 import { DateTime, Effect } from 'effect';
 import { DsrCasesRequestSchema, DsrCasesResponseSchema } from '../../shared/apis/dsr-cases.ts';
 import { summarizeDsrCase } from '../../shared/domain/privacy-dsr.ts';
-import type { DsrCase } from '../../shared/domain/privacy-dsr.ts';
-import type { PrivacyOperationRepositoryService } from '../persistence/privacy-operation-repository.ts';
+import type {
+  DsrWorkflowRecords,
+  PrivacyOperationRepositoryService,
+} from '../persistence/privacy-operation-repository.ts';
 import { privacyOperationRepositoryForScope } from '../persistence/privacy-operation-postgres-repository.ts';
 
 const MODULE_KEY = 'privacy.core' as const;
 
-interface DsrCaseWorkflowRead {
-  readonly caseRecord: DsrCase;
-  readonly context: ReadHandlerContext<PrivacyOperationRepositoryService>;
-  readonly legalEntityId: string;
-  readonly tenantId: string;
-}
-
-const readDsrCaseWorkflow = Effect.fn('PrivacyDsrCasesRead.caseWorkflow')(function* readDsrCaseWorkflowEffect({
-  caseRecord,
-  context,
-  legalEntityId,
-  tenantId,
-}: DsrCaseWorkflowRead) {
-  const { services } = context;
-  const workflow = yield* services.listDsrWorkflow(tenantId, legalEntityId, caseRecord.caseRef);
-  const ownerContributions = yield* Effect.forEach(
-    caseRecord.controllerObligations,
-    ({ obligationRef }) => services.listOwnerContributions(tenantId, legalEntityId, obligationRef),
-    { concurrency: 1 },
-  );
-  return {
-    caseRecord,
-    ...workflow,
-    ownerContributions: ownerContributions.flat(),
-    summary: summarizeDsrCase(caseRecord, workflow.decisions, workflow.tasks),
-  };
+const emptyDsrWorkflow = (): DsrWorkflowRecords => ({
+  deadlines: [],
+  decisions: [],
+  resolverAssignments: [],
+  responses: [],
+  tasks: [],
+  verifications: [],
 });
 
 const unavailable = (cause: unknown) => {
@@ -88,11 +71,44 @@ export const dsrCasesRead = defineRead(
       const all = yield* context.services.listDsrCases(tenantId, legalEntityId);
       const refs = new Set(input.caseRefs);
       const selected = refs.size === 0 ? all : all.filter(({ caseRef }) => refs.has(caseRef));
-      const items = yield* Effect.forEach(
-        selected,
-        (caseRecord) => readDsrCaseWorkflow({ caseRecord, context, legalEntityId, tenantId }),
-        { concurrency: 1 },
+      const workflows = yield* context.services.listDsrWorkflows(
+        tenantId,
+        legalEntityId,
+        selected.map(({ caseRef }) => caseRef),
       );
+      const obligationRefs = [
+        ...new Set(
+          selected.flatMap(({ controllerObligations }) =>
+            controllerObligations.map(({ obligationRef }) => obligationRef),
+          ),
+        ),
+      ];
+      const ownerContributions = yield* context.services.listOwnerContributionsForObligations(
+        tenantId,
+        legalEntityId,
+        obligationRefs,
+      );
+      const workflowByCase = new Map(workflows.map(({ caseRef, workflow }) => [caseRef, workflow] as const));
+      const contributionsByObligation = new Map<string, (typeof ownerContributions)[number][]>();
+      for (const contribution of ownerContributions) {
+        const existing = contributionsByObligation.get(contribution.controllerObligationRef);
+        if (existing === undefined) {
+          contributionsByObligation.set(contribution.controllerObligationRef, [contribution]);
+        } else {
+          existing.push(contribution);
+        }
+      }
+      const items = selected.map((caseRecord) => {
+        const workflow = workflowByCase.get(caseRecord.caseRef) ?? emptyDsrWorkflow();
+        return {
+          caseRecord,
+          ...workflow,
+          ownerContributions: caseRecord.controllerObligations.flatMap(
+            ({ obligationRef }) => contributionsByObligation.get(obligationRef) ?? [],
+          ),
+          summary: summarizeDsrCase(caseRecord, workflow.decisions, workflow.tasks),
+        };
+      });
       return {
         evidence: { resultCount: items.length },
         result: { items, metadata: { observedAt: DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)) } },

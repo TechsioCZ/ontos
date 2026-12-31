@@ -95,13 +95,18 @@ export interface ResolvedPrivacyEligibilityInputs {
   readonly policyRevisions: readonly PrivacyEligibilityPolicyRevision[];
 }
 
-interface DsrWorkflowRecords {
+export interface DsrWorkflowRecords {
   readonly deadlines: readonly DsrDeadlineHistory[];
   readonly decisions: readonly DsrSubstantiveDecision[];
   readonly resolverAssignments: readonly DsrResolverAssignment[];
   readonly responses: readonly DsrResponse[];
   readonly tasks: readonly DsrOwnerTask[];
   readonly verifications: readonly DsrVerification[];
+}
+
+export interface DsrWorkflowByCase {
+  readonly caseRef: string;
+  readonly workflow: DsrWorkflowRecords;
 }
 
 /** One Consent scope bound to a Privacy Subject, with its decisions in effective order and their resolution. */
@@ -224,6 +229,12 @@ export interface PrivacyOperationRepositoryService {
     legalEntityId: string,
     caseRef: string,
   ) => Effect.Effect<DsrWorkflowRecords, PrivacyOperationPersistenceError>;
+  /** The workflow facts of every requested Case, read in bounded batches with one statement per workflow table. */
+  readonly listDsrWorkflows: (
+    tenantId: string,
+    legalEntityId: string,
+    caseRefs: readonly string[],
+  ) => Effect.Effect<readonly DsrWorkflowByCase[], PrivacyOperationPersistenceError>;
   readonly listLegalBasisAssignments: (
     tenantId: string,
     legalEntityId: string,
@@ -236,6 +247,12 @@ export interface PrivacyOperationRepositoryService {
     tenantId: string,
     legalEntityId: string,
     controllerObligationRef: string,
+  ) => Effect.Effect<readonly OwnerContribution[], PrivacyOperationPersistenceError>;
+  /** The retained Owner Contributions of every requested Controller obligation. */
+  readonly listOwnerContributionsForObligations: (
+    tenantId: string,
+    legalEntityId: string,
+    controllerObligationRefs: readonly string[],
   ) => Effect.Effect<readonly OwnerContribution[], PrivacyOperationPersistenceError>;
   /** The Data Subjects of one Party in the Legal Entity. */
   readonly listPartySubjects: (
