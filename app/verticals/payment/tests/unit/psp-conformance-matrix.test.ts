@@ -23,6 +23,7 @@ import {
   recordedGatewayAdapters,
 } from '../support/psp-conformance-provider.fixture.ts';
 import type { RouteScript } from '../support/psp-conformance-provider.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1159 level 2 (contract / provider fixture): the Launch capability matrix run as one table across GOPAY,
@@ -112,7 +113,7 @@ for (const conformance of CONFORMANCE_FAMILIES) {
           expect(adapter.family).toBe(family);
           expect(harness.sent).toEqual([]);
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
     );
 
     it.effect(`#1159 L2 ${family} create: one-shot direct collection, a provider ACK is never EFFECT_CONFIRMED`, () =>
@@ -139,7 +140,7 @@ for (const conformance of CONFORMANCE_FAMILIES) {
           expect(harness.callsTo(conformance.createRoute)).toHaveLength(1);
           expect(harness.callsTo(conformance.createRoute)[0]?.body).toBe(bodyText);
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
     );
 
     it.effect(
@@ -167,7 +168,7 @@ for (const conformance of CONFORMANCE_FAMILIES) {
             // Reads never mutate.
             expect(harness.sent.every(({ route }) => !route.startsWith('DELETE'))).toBe(true);
           }),
-        ),
+        ).pipe(withStandInDatabaseClock),
     );
 
     it.effect(`#1159 L2 ${family} lookup miss is INDETERMINATE, never NOT_EFFECTED`, () =>
@@ -182,7 +183,7 @@ for (const conformance of CONFORMANCE_FAMILIES) {
             ['INDETERMINATE', true],
           ]);
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
     );
 
     it.effect(`#1159 L2 ${family} amount mismatch is a discrepancy, never a confirmation or a recollection`, () =>
@@ -205,7 +206,7 @@ for (const conformance of CONFORMANCE_FAMILIES) {
           // Only reads: nothing is resent and no new collection is issued for the missing funds.
           expect(harness.callsTo(conformance.createRoute)).toEqual([]);
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
     );
 
     it.effect(`#1159 L2 ${family} foreign merchant or environment answer never confirms and carries no evidence`, () =>
@@ -223,7 +224,7 @@ for (const conformance of CONFORMANCE_FAMILIES) {
             expect(Schema.is(GatewayProviderResponseInvalid)(result.error)).toBe(true);
           }
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
     );
 
     it.effect(`#1159 L2 ${family} a provider object of another family is never acted on`, () =>
@@ -246,7 +247,7 @@ for (const conformance of CONFORMANCE_FAMILIES) {
           expect(refunded.ok).toBe(false);
           expect(harness.sent).toEqual([]);
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
     );
 
     it.effect(`#1159 L2 ${family} lost create response is OUTCOME_UNKNOWN and the mutation is never resent`, () =>
@@ -261,7 +262,7 @@ for (const conformance of CONFORMANCE_FAMILIES) {
           });
           expect(harness.callsTo(conformance.createRoute)).toHaveLength(1);
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
     );
 
     it.effect(
@@ -275,7 +276,7 @@ for (const conformance of CONFORMANCE_FAMILIES) {
             expect(result).toMatchObject({ error: { _tag: 'GatewayProviderOutcomeUnknown', family }, ok: false });
             expect(harness.callsTo(conformance.createRoute)).toHaveLength(1);
           }),
-        ),
+        ).pipe(withStandInDatabaseClock),
     );
 
     it.effect(`#1159 L2 ${family} refund: both refund bases send the exact amount and acceptance stays pending`, () =>
@@ -303,7 +304,7 @@ for (const conformance of CONFORMANCE_FAMILIES) {
           expect(factKindOf(response.finding)).toEqual(Option.some('REFUND_PENDING'));
           expect(harness.callsTo(conformance.refundRoute)).toHaveLength(1);
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
     );
 
     it.effect(`#1159 L2 ${family} refund completion is confirmed only by the provider's own completion source`, () =>
@@ -318,7 +319,7 @@ for (const conformance of CONFORMANCE_FAMILIES) {
           expect(factKindOf(finding)).toEqual(Option.some('REFUND_CONFIRMED'));
           expect(harness.sent.map(({ route }) => route)).toEqual(completion.confirmedRoutes);
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
     );
 
     it.effect(`#1159 L2 ${family} lost refund response is OUTCOME_UNKNOWN and the refund is never resent`, () =>
@@ -336,7 +337,7 @@ for (const conformance of CONFORMANCE_FAMILIES) {
             expect(lost).toMatchObject({ error: { _tag: 'GatewayProviderOutcomeUnknown', family }, ok: false });
             expect(harness.callsTo(conformance.refundRoute)).toHaveLength(1);
           }),
-      ),
+      ).pipe(withStandInDatabaseClock),
     );
 
     it.effect(
@@ -375,7 +376,7 @@ for (const conformance of CONFORMANCE_FAMILIES) {
                 Object.keys(Option.getOrElse(conformance.scripts.cancel, () => ({}))),
               );
             }),
-        ),
+        ).pipe(withStandInDatabaseClock),
     );
 
     it.effect(
@@ -414,7 +415,7 @@ for (const conformance of CONFORMANCE_FAMILIES) {
             // Verification never calls the provider.
             expect(harness.sent).toEqual([]);
           }),
-        ),
+        ).pipe(withStandInDatabaseClock),
     );
 
     it.effect(`#1159 L2 ${family} settlement and balance deliveries create no Payment operation`, () =>
@@ -431,7 +432,7 @@ for (const conformance of CONFORMANCE_FAMILIES) {
           // A family without settlement deliveries maps none (plan N15); the vocabulary has no settlement fact.
           expect(harness.sent).toEqual([]);
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
     );
   });
 }
@@ -452,7 +453,7 @@ describe('#1159 L2 refund completion sources that do not exist in test mode', ()
             ]);
             expect(harness.sent).toEqual([]);
           }),
-        ),
+        ).pipe(withStandInDatabaseClock),
     );
   }
 });

@@ -83,6 +83,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1153 TECH-02 "Composition phase/expiry/fence is independent from Tenant Module State" and the #1153
@@ -328,7 +329,7 @@ const mountPaymentTransport = Effect.fn('AcceptanceCompositionFence.mount')(func
   return { post };
 });
 
-it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(nativeServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     '#1153 Composition phase and expiry fence every Payment write, read and historical read independently of Tenant Module State',
     () =>

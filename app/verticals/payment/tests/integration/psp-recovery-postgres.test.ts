@@ -101,6 +101,7 @@ import {
   withPersistence,
 } from './database-fixture.ts';
 import type { PaymentTestDatabase, PaymentTestScope } from './database-fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * #1156 #1157 #1158 the recovery worker over the live C17 routines, ledger, evidence store and binding resolver.
@@ -722,7 +723,7 @@ const refundEvidenceOf = (harness: NativeHarness, refund: OperationRequested) =>
     ),
   );
 
-it.layer(executionStores, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(executionStores, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('#1158 Timeout or lost response becomes INDETERMINATE and recovery uses lookup', () =>
     Effect.scoped(
       Effect.gen(function* lostResponseLookup() {

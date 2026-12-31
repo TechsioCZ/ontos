@@ -2,9 +2,10 @@
 // @ontos-action-owner payment.core
 // @ontos-action-slug capture-provider-notification
 import type { ActionHandlerContext, OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { OperationContextUnavailable, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { OperationContextUnavailable, defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { readVerifiedGatewayRouteScope } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { Effect, Match, Option, Schema } from 'effect';
+import type { DateTime } from 'effect';
 
 import {
   CaptureProviderNotificationPayloadSchema,
@@ -220,7 +221,7 @@ export const handleCaptureProviderNotification = Effect.fn('CaptureProviderNotif
   function* handleCaptureProviderNotification(payload: CaptureProviderNotificationPayload, context: CaptureContext) {
     const scope = yield* ownerScopeOf(context);
     const proof = yield* requireRouteScope(context);
-    const receivedAt = yield* DateTime.now;
+    const receivedAt = yield* trustedNow.pipe(Effect.orDie);
     const notification = rawNotificationOf(payload, receivedAt);
     const routed = (yield* context.services.routes.readRouteOfBinding(proof.sourceRouteId)).pipe(
       Option.filter((route) => routeScopeNamesBindingRoute(proof, route, scope) && routeMatchesPayload(route, payload)),

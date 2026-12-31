@@ -2,7 +2,7 @@ import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import { readFileSync } from 'node:fs';
 
 import type { OutboxPayload } from '@app/payment/outbox/payment-core-operation-requested-v1';
-import { DateTime, Effect, Exit, Option, Schema } from 'effect';
+import { Layer, DateTime, Effect, Exit, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { deriveProviderCorrelation } from '../../src/integrations/psp/psp-correlation.ts';
@@ -64,6 +64,7 @@ import {
   reprepareDispatch,
 } from '../support/psp-native-gateway.fixture.ts';
 import type { NativeBinding, NativeFamily, NativeHarness } from '../support/psp-native-gateway.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1159 level 3 (native owner boundary). Boundary of every test in this file: the production gateway executor and
@@ -245,7 +246,7 @@ const collectThrough = Effect.fn('PspGatewayChainTest.collectThrough')(function*
   return step;
 });
 
-it.layer(notificationStores, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(notificationStores, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     '#1157 #1158 #1159 L3-8 boundary executor+processor+ledger routines: lost Stripe create, then a notification, then a refund on the notified PaymentIntent',
     () =>

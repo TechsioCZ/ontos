@@ -6,8 +6,9 @@ import {
   ReadHandlerUnavailable,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
-import { DateTime, Effect, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 
 import { CurrentPaymentRequestSchema, CurrentPaymentResponseSchema } from '../../shared/apis/current-payment.ts';
 import type { CurrentPaymentRequest, CurrentPaymentResponse } from '../../shared/apis/current-payment.ts';
@@ -81,7 +82,7 @@ export const readCurrentPayment = Effect.fn('CurrentPaymentRead.read')(function*
   const unresolvedOperationIds = aggregate.operations.flatMap((operation) =>
     isUnresolvedOutcome(operation.outcome) ? [operation.operationId] : [],
   );
-  const observedAt = yield* DateTime.now;
+  const observedAt = yield* trustedNow.pipe(Effect.orDie);
   return {
     coverage,
     observedAt,

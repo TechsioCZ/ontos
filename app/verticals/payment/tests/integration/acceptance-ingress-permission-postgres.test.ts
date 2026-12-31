@@ -53,6 +53,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1153 "Ingress credentials do not replace owner permission", through Payment's own public HTTP
@@ -271,7 +272,7 @@ const collectionOf = (paymentId: string) =>
     paymentId,
   }) satisfies typeof StartPaymentCollectionPayloadSchema.Encoded;
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     '#1153 Ingress credentials do not replace owner permission: a valid durably redeemed assertion without the Payment permission is denied before any business effect',
     () =>

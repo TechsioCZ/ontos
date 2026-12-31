@@ -45,6 +45,7 @@ import {
   gopayRefundHistoryBody,
   gopayRefundResponseBody,
 } from '../fixtures/gopay/refund-responses.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * GoPay adapter against a recorded HttpClient (#1154, #1156, #1158). Each provider route answers from
@@ -290,7 +291,7 @@ describe('#1154 GoPay collect', () => {
       expect(create?.body).toBe(bodyText);
       expect(create?.authorization).toBe(`Bearer ${ACCESS_TOKEN}`);
       expect(create?.contentType).toBe('application/json');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1154 Response for a different goid is a verification conflict', () =>
@@ -316,7 +317,7 @@ describe('#1154 GoPay collect', () => {
       const [looked] = yield* gopay.adapter.lookup(target, lookupRequest(collectExpected));
       expect(looked?.finding).toBe('VERIFICATION_CONFLICT');
       expect(looked?.evidence).toEqual(Option.none());
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1154 A create GoPay refuses with a 4xx is REJECTED_BEFORE_EFFECT with COLLECTION_NOT_EFFECTED', () =>
@@ -337,7 +338,7 @@ describe('#1154 GoPay collect', () => {
         }),
         finding: 'NOT_EFFECTED',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1154 A collect without an enablement return URL is UNAVAILABLE before anything is sent', () =>
@@ -400,7 +401,7 @@ describe('#1158 GoPay mutations are sent once', () => {
       yield* TestClock.adjust('1741 seconds');
       yield* gopay.adapter.lookup(target, lookupRequest(collectExpected));
       expect(gopay.callsTo(TOKEN_ROUTE)).toHaveLength(3);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 A token GoPay refuses is dropped and the lookup is UNAVAILABLE', () =>
@@ -416,7 +417,7 @@ describe('#1158 GoPay mutations are sent once', () => {
       const [finding] = yield* gopay.adapter.lookup(target, lookupRequest(collectExpected));
       expect(finding?.finding).toBe('EFFECT_CONFIRMED');
       expect(gopay.callsTo(TOKEN_ROUTE)).toHaveLength(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 A refused token request is UNAVAILABLE and nothing is created', () =>
@@ -439,7 +440,7 @@ describe('#1158 GoPay mutations are sent once', () => {
       const findings = yield* gopay.adapter.lookup(target, lookupRequest(collectExpected));
       expect(findings).toHaveLength(1);
       expect(findings[0]).toMatchObject({ evidence: Option.none(), finding: 'INDETERMINATE' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -468,7 +469,7 @@ describe('#1156 GoPay refund and unsupported capabilities', () => {
       expect(refund?.body).toBe('amount=4000');
       expect(refund?.contentType).toBe('application/x-www-form-urlencoded');
       expect(gopay.callsTo(REFUND_HISTORY_ROUTE)).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 A GoPay refund whose baseline cannot be read is UNAVAILABLE and never sent', () =>
@@ -529,7 +530,7 @@ describe('#1156 GoPay refund and unsupported capabilities', () => {
       );
       expect(unacknowledged).toMatchObject([{ evidence: Option.none(), finding: 'INDETERMINATE' }]);
       expect(gopay.callsTo(REFUND_ROUTE)).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 A refund whose new history row is still REQUESTED stays pending', () =>
@@ -553,7 +554,7 @@ describe('#1156 GoPay refund and unsupported capabilities', () => {
         evidence: Option.some({ factKind: 'REFUND_PENDING' }),
         finding: 'ACCEPTED_PENDING',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 GoPay cancel is UNSUPPORTED', () =>

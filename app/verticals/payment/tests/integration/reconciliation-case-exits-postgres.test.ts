@@ -2,7 +2,7 @@ import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import { randomUUID } from 'node:crypto';
 
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Option, Predicate, Schema } from 'effect';
+import { Layer, Effect, Option, Predicate, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { expect, it } from 'effect-rstest';
@@ -42,6 +42,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase, EvidenceScenario } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1150/#1151/#1152 reconciliation regressions: repeated disproof of an attached
@@ -528,7 +529,7 @@ const unassignedReceiptOf = (sourceOccurrenceId: string): AcceptEncoded => ({
   sourceRevision: 0,
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     '#1151 a repeated full correction of an already disproven attached statement cannot leave a stuck case',
     () =>

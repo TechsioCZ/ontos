@@ -80,6 +80,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1158 / #1153 reconciliation driver (phase 2 D-P5) on native PostgreSQL. Boundary: the production driver tick,
@@ -451,9 +452,15 @@ const debtOperations = (runtimes: Runtimes, scope: PaymentTestScope) =>
 
 const prefixOf = () => randomUUID().slice(0, 8);
 
-it.layer(Layer.mergeAll(NodeCrypto.layer, makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]))), {
-  excludeTestServices: true,
-})((suite) => {
+it.layer(
+  Layer.merge(
+    Layer.mergeAll(NodeCrypto.layer, makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]))),
+    standInDatabaseClock,
+  ),
+  {
+    excludeTestServices: true,
+  },
+)((suite) => {
   suite.effect(
     '#1158 two concurrent driver ticks over the same debt create exactly one recovery and one Outbox message',
     () =>

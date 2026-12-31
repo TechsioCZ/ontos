@@ -51,6 +51,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * The source Actions through the real registered descriptors and the real Core Action runtime over the
@@ -121,7 +122,9 @@ const runtimesFor = Effect.fn('SourceCoreRuntime.runtimes')(function* runtimesFo
   );
 });
 
-it.layer(Layer.mergeAll(NodeCrypto.layer, paymentUnavailableOwnerPortsLive), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(NodeCrypto.layer, paymentUnavailableOwnerPortsLive), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect('#1152 #1151 Late bank evidence through the real Core runtime: ERP receipt accepted once under R2', () =>
     Effect.gen(function* lateReceiptThroughCore() {
       const { admin, runtime } = yield* testDatabaseClients;

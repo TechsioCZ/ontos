@@ -43,6 +43,7 @@ import {
   withPersistence,
 } from './database-fixture.ts';
 import type { PaymentTestDatabase, PaymentTestScope } from './database-fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * Phase 2 database objects (plan D-P2..D-P5): the transient payer contact, the binding route, the per-family
@@ -400,7 +401,7 @@ it.live(
         );
         expect(yield* storedContactCount(admin, withheld.operationId)).toBe(0);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
 );
 
 it.live('#1157 Expired payer contacts are purged by age only, and never from inside a scope', () =>
@@ -435,7 +436,7 @@ it.live('#1157 Expired payer contacts are purged by age only, and never from ins
       expect(yield* storedContactCount(admin, expired.operationId)).toBe(0);
       expect(yield* storedContactCount(admin, secondPayment.operationId)).toBe(1);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('#1155 Binding routes are Tenant-isolated, insert-once and keep the binding family', () =>
@@ -535,7 +536,7 @@ it.live('#1155 Binding routes are Tenant-isolated, insert-once and keep the bind
         'payment_psp_binding_routes_pk',
       );
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 /** A COLLECT through `binding` that the provider acknowledged, confirmed, plus refunds of it. */
@@ -646,7 +647,7 @@ it.live('#1158 A Comgate refund waits only for a prepared or unknown refund, GoP
       const behindAcknowledged = yield* expectTagged(yield* gopay.prepareRefund(gopaySecond), 'DEFERRED');
       expect(behindAcknowledged.unresolvedRefundOperationIds).toEqual([gopayFirst.operationId]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 interface DueRow {
@@ -877,5 +878,5 @@ it.live(
           '22023',
         );
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
 );

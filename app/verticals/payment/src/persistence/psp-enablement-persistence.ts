@@ -1,4 +1,4 @@
-import { OperationContextUnavailable } from '@app/core-runtime';
+import { OperationContextUnavailable, trustedNow } from '@app/core-runtime';
 import type { ActionServiceFactory, ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, asc, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
@@ -281,7 +281,7 @@ export const pspEnablementPersistenceForTransaction = (
     input: ConfigureGatewayEnablementInput,
   ) {
     const scope = yield* ownerScope;
-    const configuredAt = DateTime.toDateUtc(yield* DateTime.now);
+    const configuredAt = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     const [row] = yield* transaction
       .insert(pspGatewayEnablements)
       .values({
@@ -335,7 +335,7 @@ export const pspEnablementPersistenceForTransaction = (
         record: recordOf(current, yield* bindingById(current.bindingId)),
       } satisfies ConfigureGatewayEnablementOutcome;
     }
-    const configuredAt = DateTime.toDateUtc(yield* DateTime.now);
+    const configuredAt = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     const [updated] = yield* transaction
       .update(pspGatewayEnablements)
       .set({

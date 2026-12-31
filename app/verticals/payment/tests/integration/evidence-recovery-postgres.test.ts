@@ -80,6 +80,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase, EvidenceScenario } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -558,7 +559,7 @@ const replayWithFreshAssertionScenario = Effect.gen(function* replayWithFreshAss
   yield* isolated.composition.drain();
 });
 
-it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(nativeServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     '#1151 Lost create response does not authorize another charge: INDETERMINATE, same binding, no competitor',
     () =>

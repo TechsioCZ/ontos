@@ -1,5 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -34,6 +34,7 @@ import {
   transitionOperation,
 } from '../support/refund-native-runtime.ts';
 import type { RefundNativeRuntime } from '../support/refund-native-runtime.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1150 "A conflict does not release reservations whose safety remains unresolved": a REFUND whose
@@ -92,7 +93,7 @@ const refundKeysOf = (refundCase: RefundCase) =>
     ),
   );
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('#1150 an overturned non-execution protects the refund items again; they are never refunded twice', () =>
     native(
       Effect.gen(function* overturnedNonExecution() {

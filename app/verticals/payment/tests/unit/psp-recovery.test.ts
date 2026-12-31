@@ -62,6 +62,7 @@ import type {
   ProviderReplayRequest,
 } from '../../src/integrations/psp/psp-result.ts';
 import { credentialConfig, recordedGatewayAdapters, respond } from '../support/psp-conformance-provider.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1157 #1158 recovery of one gateway operation over scripted ports: mode at dispatch, exact Stripe replay,
@@ -585,7 +586,7 @@ describe('#1158 gateway operation recovery', () => {
           providerFamily,
         ]),
       ).toEqual([[true, 'SANDBOX', accountRef, 'STRIPE']]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 Inside the window the exact retained Stripe request is replayed and recorded', () =>
@@ -611,7 +612,7 @@ describe('#1158 gateway operation recovery', () => {
       expect(calls.lookups).toEqual([]);
       expect(calls.ledger).toEqual(['recordAcknowledged:STRIPE_PAYMENT_INTENT']);
       expect(calls.appended.map(({ origin }) => origin)).toEqual(['RECOVERY_REPLAY']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 A lost replay response records OUTCOME_UNKNOWN and fails retryably', () =>
@@ -637,7 +638,7 @@ describe('#1158 gateway operation recovery', () => {
       expect(failureOf(exit)).toBe('GatewayProviderOutcomeUnknown:timeout');
       expect(calls.ledger).toEqual(['recordOutcomeUnknown']);
       expect(calls.submitted).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 GoPay without a provider ref stays INDETERMINATE and the provider is not asked', () =>
@@ -656,7 +657,7 @@ describe('#1158 gateway operation recovery', () => {
         'lookup_not_possible_without_provider_ref',
       ]);
       expect([calls.lookups, calls.appended, calls.ledger]).toEqual([[], [], []]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 A lost GoPay refund is resolved only by a lookup through its payment, never resent', () =>
@@ -696,7 +697,7 @@ describe('#1158 gateway operation recovery', () => {
         refundBaseline,
       ]);
       expect(acknowledged.calls.replays).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -741,7 +742,7 @@ describe('#1158 gateway operation recovery', () => {
         expect(yield* recovered('COMGATE', 'INDETERMINATE', [comgateTransaction])).toEqual([]);
         expect(yield* recovered('COMGATE', 'VERIFICATION_CONFLICT', [comgateTransaction])).toEqual([]);
         expect(yield* recovered('GOPAY', 'NOT_EFFECTED', [gopayPayment])).toEqual([]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1157 #1158 A Stripe refund without its refund ref is not looked up through the PaymentIntent', () =>
@@ -766,7 +767,7 @@ describe('#1158 gateway operation recovery', () => {
         'lookup_not_possible_without_provider_ref',
       ]);
       expect([calls.lookups, calls.appended, calls.ledger]).toEqual([[], [], []]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 A lookup miss, an unsupported lookup and an undecodable answer stay INDETERMINATE', () =>
@@ -812,7 +813,7 @@ describe('#1158 gateway operation recovery', () => {
       // An outage is retryable, never a finding.
       const outage = yield* run(() => Effect.fail(unavailable('GOPAY', 'provider_timeout')));
       expect(failureOf(outage.exit)).toBe('GatewayProviderUnavailable:provider_timeout');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1157 A denied submission keeps every pending row pending and is not retried', () =>
@@ -834,7 +835,7 @@ describe('#1158 gateway operation recovery', () => {
       expect(calls.submitted).toEqual([earlier.evidenceId]);
       expect(calls.marked).toEqual([]);
       expect(rows.map(({ submissionState }) => submissionState)).toEqual(['PENDING_SUBMISSION', 'PENDING_SUBMISSION']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 A refused governed submission keeps the evidence pending; an outage is retried', () =>
@@ -867,7 +868,7 @@ describe('#1158 gateway operation recovery', () => {
       expect(failureOf(outage.exit)).toBe(
         'GatewayProviderUnavailable:submission_delegation_unavailable:GatewayDelegationTransportError',
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 A definitive operation is not asked again, but its pending evidence is submitted', () =>
@@ -886,7 +887,7 @@ describe('#1158 gateway operation recovery', () => {
       expect(Option.getOrNull(reportOf(exit).indeterminate)).toBe('already_resolved');
       expect([calls.resolved, calls.lookups]).toEqual([[], []]);
       expect(calls.marked).toEqual([{ evidenceId: earlier.evidenceId, outcome: 'DUPLICATE' }]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 A never-prepared operation asks nothing; an operation of another scope is skipped', () =>
@@ -905,7 +906,7 @@ describe('#1158 gateway operation recovery', () => {
         recoveryMessage('AUTHORITATIVE_LOOKUP'),
       );
       expect(Exit.isSuccess(foreign.exit) && Option.isNone(foreign.exit.value)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 Recovery resolves the original binding and never asks another binding', () =>
@@ -930,7 +931,7 @@ describe('#1158 gateway operation recovery', () => {
         recoveryMessage('AUTHORITATIVE_LOOKUP'),
       );
       expect(failureOf(outage.exit)).toBe('GatewayProviderUnavailable:credential_not_active');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 A cancel lookup expects its collection target and reports only on the two operations', () =>
@@ -975,7 +976,7 @@ describe('#1158 gateway operation recovery', () => {
       const report = reportOf(exit);
       expect([report.appended.length, Option.getOrNull(report.indeterminate)]).toEqual([1, 'evidence_conflict']);
       expect(calls.submitted.length).toBe(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -1086,6 +1087,6 @@ describe('#1158 gateway operation recovery', () => {
         expect(sandbox.sent).toEqual([]);
         expect(Option.getOrNull(reportOf(sandbox.exit).indeterminate)).toBe('provider_indeterminate');
         expect(sandbox.calls.appended).toEqual([]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });

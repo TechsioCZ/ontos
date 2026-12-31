@@ -2,7 +2,7 @@ import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import { randomUUID } from 'node:crypto';
 
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { expect, it } from 'effect-rstest';
@@ -34,6 +34,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase, EvidenceScenario } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nativeDatabase = Effect.gen(function* cancellationNativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -163,7 +164,7 @@ const cancelledCollect = Effect.fn('CancellationContradiction.cancelledCollect')
 });
 
 // Scenario 2: cancel CONFIRMED, then late COLLECTION_CONFIRMED of the same COLLECT (invariants 2 and 4).
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     '#1150 a collection reported after its confirmed cancellation opens a conflict case, never a silent hold',
     () =>

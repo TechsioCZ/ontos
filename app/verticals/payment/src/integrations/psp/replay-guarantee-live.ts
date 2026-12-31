@@ -1,4 +1,5 @@
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
@@ -126,7 +127,7 @@ export const providerReplayEvidenceForTransaction = (
         ),
       )
       .pipe(Effect.mapError((cause) => paymentUnavailable('The provider dispatch ledger could not be read', cause)));
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.orDie);
     return Option.fromUndefinedOr(rows[0]).pipe(
       Option.flatMap((row) => guaranteeOf(row, request, DateTime.toEpochMillis(now))),
     );

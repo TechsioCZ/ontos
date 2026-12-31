@@ -31,6 +31,7 @@ import type {
   GatewayPayerContact,
 } from '../../src/integrations/psp/psp-request.ts';
 import type { ProviderDispatchResponse, ProviderFindingResult } from '../../src/integrations/psp/psp-result.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * Comgate adapter (#1154, #1156, #1158) over a recorded ProviderHttp: every request the provider
@@ -246,7 +247,7 @@ describe('#1154 Comgate collect', () => {
       expect(call?.request.method).toBe('POST');
       expect(call?.request.url).toBe('https://payments.comgate.cz/v2.0/payment.json');
       expect(call?.request.headers['authorization']).toBe(expectedAuthorization);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1154 Missing payer contact is UNAVAILABLE before send', () =>
@@ -308,7 +309,7 @@ describe('#1154 Comgate collect', () => {
         ok: false,
       });
       expect(calls).toHaveLength(3);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 Comgate rejection code is REJECTED_BEFORE_EFFECT and a tampered request is never sent', () =>
@@ -332,7 +333,7 @@ describe('#1154 Comgate collect', () => {
         ok: false,
       });
       expect(calls).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -370,7 +371,7 @@ describe('#1156 Comgate refund and cancel', () => {
       expect(calls.map((call) => `${call.kind}:${call.request.method}:${call.request.url}`)).toEqual([
         'mutate:POST:https://payments.comgate.cz/v2.0/refund.json',
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 Cancel of a paid transaction is CANCEL_NOT_EFFECTED with collection evidence', () =>
@@ -415,7 +416,7 @@ describe('#1156 Comgate refund and cancel', () => {
         'read:GET',
         'read:GET',
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 Accepted cancel is confirmed only by a CANCELLED lookup', () =>
@@ -435,7 +436,7 @@ describe('#1156 Comgate refund and cancel', () => {
         error: { _tag: 'GatewayProviderOutcomeUnknown', reason: 'comgate_cancel_not_changeable_unconfirmed' },
         ok: false,
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 A foreign provider ref is never acted on', () =>
@@ -493,7 +494,7 @@ describe('#1158 Comgate lookup', () => {
       });
       expect(calls).toHaveLength(3);
       expect(calls.every((call) => call.request.headers['authorization'] === expectedAuthorization)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1157 Comgate states the refId of a notified transaction only for the binding merchant and mode', () =>
@@ -628,7 +629,7 @@ describe('#1156 Comgate refund proof from the settlement statement', () => {
       ]);
       // #1157: every statement read goes through the original binding's merchant authorization.
       expect(calls.every((call) => call.request.headers['authorization'] === expectedAuthorization)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1159 Two refunds of the same amount on one payment are told apart by their refId', () =>
@@ -650,7 +651,7 @@ describe('#1156 Comgate refund proof from the settlement statement', () => {
         `comgate:statement:1234567:${secondRefundOperationId}:REFUND_CONFIRMED:10000`,
       );
       expect(first?.economicEffectKey).not.toEqual(second?.economicEffectKey);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 A refund missing from the statement is INDETERMINATE, never NOT_EFFECTED', () =>
@@ -676,7 +677,7 @@ describe('#1156 Comgate refund proof from the settlement statement', () => {
       expect(findings.map((finding) => [finding.finding, Option.isNone(finding.evidence)])).toEqual([
         ['INDETERMINATE', true],
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 Another amount, currency, a credit row or two rows are a verification conflict', () =>
@@ -707,7 +708,7 @@ describe('#1156 Comgate refund proof from the settlement statement', () => {
           ['VERIFICATION_CONFLICT', true],
         ]);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 SANDBOX, an unknown dispatch time and an unreadable day make no statement call', () =>
@@ -726,7 +727,7 @@ describe('#1156 Comgate refund proof from the settlement statement', () => {
         ]);
       }
       expect(calls).toHaveLength(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 Statement dates are Europe/Prague dates and bounded to 24 per lookup', () =>
@@ -751,7 +752,7 @@ describe('#1156 Comgate refund proof from the settlement statement', () => {
       expect(bounded.calls).toHaveLength(24);
       expect(bounded.calls[0]?.request.url).toBe(transferListUrl('2026-01-01'));
       expect(bounded.calls[23]?.request.url).toBe(transferListUrl('2026-01-24'));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 A transport or credential failure of a statement read is UNAVAILABLE', () =>
@@ -787,6 +788,6 @@ describe('#1156 Comgate refund proof from the settlement statement', () => {
         { error: { _tag: 'GatewayProviderResponseInvalid', reason: 'comgate_transfer_list_invalid' }, ok: false },
       ]);
       expect(calls.every((call) => call.kind === 'read' && call.request.method === 'GET')).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { expect, it } from 'effect-rstest';
@@ -25,6 +25,7 @@ import { paymentRegistration } from '../../vertical.registration.ts';
 import { collectInput, makeTestScope, newPaymentInput, withPersistence } from './database-fixture.ts';
 import { COMPOSITION_R1, evidenceContextAccess, principalOf, seedCoreScope } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1152 "Authority by fact family": COD customer collection is evidenced only by the "exact selected
@@ -147,7 +148,7 @@ const codCollectionFrom = Effect.fn('CodCarrierTest.codCollectionFrom')(function
   return { collectOutcome, result };
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })(
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })(
   '#1152 COD customer collection authority is the exact selected carrier',
   (suite) => {
     suite.effect(

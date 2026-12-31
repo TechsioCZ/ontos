@@ -2,7 +2,7 @@ import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import { randomUUID } from 'node:crypto';
 
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Predicate, Schema } from 'effect';
+import { Layer, Effect, Predicate, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { expect, it } from 'effect-rstest';
@@ -45,6 +45,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase, EvidenceScenario } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * Regression tests for source qualification (#1150, #1151, #1152): exact duplicate
@@ -416,7 +417,7 @@ const requestPickupRefund = (evidence: EvidenceScenario, paymentId: string, coll
 // Regression tests.
 // ---------------------------------------------------------------------------------------------------
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     '#1151 an unassigned occurrence replayed with a Payment is not silently treated as a duplicate (bank receipt)',
     () =>

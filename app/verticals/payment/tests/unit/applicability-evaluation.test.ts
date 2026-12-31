@@ -35,6 +35,7 @@ import {
   usableTerm,
 } from '../support/applicability-owner-evidence.fixture.ts';
 import type { ApplicabilityOwnerEvidenceScript } from '../support/applicability-owner-evidence.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const scope = { legalEntityId: '22222222-2222-4222-8222-222222222222', tenantId };
@@ -112,7 +113,7 @@ describe('#1147 Payment method applicability — Gherkin acceptance', () => {
       // Only the exact selected offer was asked about; no other offer or method was tried or returned.
       expect(calls.deliveryOffers).toEqual(['offer-ppl-parcel']);
       expect(branches.map(({ method }) => method)).toEqual(['CASH_ON_DELIVERY']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1147 NET_DAYS customer pays early online', () =>
@@ -126,7 +127,7 @@ describe('#1147 Payment method applicability — Gherkin acceptance', () => {
         expect(branch.term.paymentTermRef).toEqual(termRef);
         expect(branch.term.semanticSnapshot.semantics).toEqual(net14.semantics);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1147 Deferred invoice is requested with IMMEDIATE', () =>
@@ -138,7 +139,7 @@ describe('#1147 Payment method applicability — Gherkin acceptance', () => {
       const branch = only(branches);
       expect(branch.outcome).toBe('INCOMPATIBLE_TERM');
       expect(findingsOf(branch)).toEqual(['PAYMENT_TERM:TERM_NOT_DEFERRABLE']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1147 QR instructions are generated: bank transfer applicability records no collection', () =>
@@ -153,7 +154,7 @@ describe('#1147 Payment method applicability — Gherkin acceptance', () => {
           new Set(['enablementRevision', 'executionBinding', 'method', 'outcome', 'term']),
         );
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1147 Required COD evidence cannot be verified while bank transfer stays AVAILABLE (H1094-01=A)', () =>
@@ -171,7 +172,7 @@ describe('#1147 Payment method applicability — Gherkin acceptance', () => {
       // Neither branch is selected for the customer: the result carries no choice, only per-branch outcomes.
       expect(branches.every((branch) => !('selected' in branch))).toBe(true);
       expect(calls.deliveryOffers).toEqual(['offer-ppl-parcel']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1147 A separate entitlement period is cancelled: unaffected A and pA stay usable', () =>
@@ -191,7 +192,7 @@ describe('#1147 Payment method applicability — Gherkin acceptance', () => {
         expect(after.term.entitlementEvidenceRef).toBe('entitlement-A:after-B-cancel');
         expect(after.term.paymentTermRef).toEqual(termRef);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1147 Cancelled entitlement cannot authorize deferred payment', () =>
@@ -205,7 +206,7 @@ describe('#1147 Payment method applicability — Gherkin acceptance', () => {
       expect(branch.outcome).toBe('INCOMPATIBLE_TERM');
       // Definition existence or a historical schedule is not Current entitlement.
       expect(findingsOf(branch)).toEqual(['PAYMENT_TERM:ENTITLEMENT_NOT_CURRENT']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1147 Reusable term does not create an invoice due date', () =>
@@ -224,7 +225,7 @@ describe('#1147 Payment method applicability — Gherkin acceptance', () => {
           new Set(['entitlementEvidenceRef', 'origin', 'paymentTermRef', 'semanticSnapshot']),
         );
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -251,7 +252,7 @@ describe('#1147 Payment method applicability — branch rules', () => {
       expect(branch.outcome).toBe('NOT_ENABLED');
       expect(findingsOf(branch)).toEqual(['GATEWAY_BINDING:BINDING_NOT_ENABLED']);
       expect(calls.gatewayBindings).toEqual([sandbox]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1147 C17 gateway outage is UNAVAILABLE_TO_VERIFY, never NOT_ENABLED or empty', () =>
@@ -261,7 +262,7 @@ describe('#1147 Payment method applicability — branch rules', () => {
         script({ enabledGatewayBindings: OWNER_EVIDENCE_UNAVAILABLE }),
       );
       expect(branches.map(({ outcome }) => outcome)).toEqual(['UNAVAILABLE_TO_VERIFY', 'AVAILABLE']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1147 owner evidence about a different subject is CONFLICTING_CONFIGURATION', () =>
@@ -287,7 +288,7 @@ describe('#1147 Payment method applicability — branch rules', () => {
         'CONFLICTING_CONFIGURATION:DELIVERY_CAPABILITY:EVIDENCE_SUBJECT_MISMATCH',
         'CONFLICTING_CONFIGURATION:PICKUP_CAPABILITY:EVIDENCE_SUBJECT_MISMATCH',
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1147 a foreign-tenant PaymentTermRef is never sent to the owner and is CONFLICTING_CONFIGURATION', () =>
@@ -357,7 +358,7 @@ describe('#1147 Payment method applicability — branch rules', () => {
         );
         expect(`${branch.outcome}:${findingsOf(branch).join(',')}`).toBe(`INCOMPATIBLE_TERM:PAYMENT_TERM:${reason}`);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1147 a retained v1 term remains readable without qualifying for new deferred payment', () =>
@@ -408,7 +409,7 @@ describe('#1147 Payment method applicability — branch rules', () => {
           pickupCapabilityRef: 'pickup-prague',
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1147 COD binding records the carrier the Delivery owner confirmed for the selected offer', () =>
@@ -428,7 +429,7 @@ describe('#1147 Payment method applicability — branch rules', () => {
           binding.deliveryOfferRef,
         ],
       ).toEqual(['cod-capability:offer-dpd-home', dpd, 'offer-dpd-home']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1147 pickup: missing selection, unsupported capability and outage stay distinct', () =>
@@ -459,7 +460,7 @@ describe('#1147 Payment method applicability — branch rules', () => {
         'MISSING_REQUIRED_INPUT',
         'MISSING_REQUIRED_INPUT',
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1147 a definitive owner fact outranks an outage of another required check; all findings kept', () =>
@@ -475,7 +476,7 @@ describe('#1147 Payment method applicability — branch rules', () => {
       );
       expect(branch.outcome).toBe('INCOMPATIBLE_TERM');
       expect(findingsOf(branch)).toEqual(['PAYMENT_TERM:POLICY_DENIED', 'DELIVERY_CAPABILITY:EVIDENCE_UNAVAILABLE']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1147 all five Launch methods evaluate independently in request order', () =>
@@ -494,7 +495,7 @@ describe('#1147 Payment method applicability — branch rules', () => {
         'BANK_TRANSFER_ADVANCE:AVAILABLE',
         'PAY_ON_PICKUP_OR_ON_SITE:AVAILABLE',
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -517,7 +518,7 @@ describe('#1147 applicability term currentness and purchase scope', () => {
       const branch = only(branches);
       expect(branch.outcome).toBe('CONFLICTING_CONFIGURATION');
       expect(findingsOf(branch)).toEqual(['PAYMENT_TERM:TERM_RETIRED']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1147 a scheduled future retirement does not end a Current term early', () =>
@@ -528,7 +529,7 @@ describe('#1147 applicability term currentness and purchase scope', () => {
         script({ termUse: () => usableTerm(retiredOn('2027-01-01T00:00:00.000Z'), 'entitlement-A') }),
       );
       expect(only(branches).outcome).toBe('AVAILABLE');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1147 the term owner is asked about the exact purchase, and a foreign-Tenant buyer is a conflict', () =>
@@ -556,7 +557,7 @@ describe('#1147 applicability term currentness and purchase scope', () => {
       expect(foreignBranch.outcome).toBe('CONFLICTING_CONFIGURATION');
       expect(findingsOf(foreignBranch)).toEqual(['PAYMENT_TERM:EVIDENCE_SUBJECT_MISMATCH']);
       expect(fixture.calls.termPurchases).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -577,7 +578,7 @@ describe('#2128 applicability keeps the actual #1960 term origin', () => {
         // The stated origin reaches the term owner unchanged; Payment never restates a default as a choice.
         expect(calls.termOrigins).toEqual([origin]);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#2128 usable evidence of another origin than the stated one is a conflict, never a substitute', () =>
@@ -599,7 +600,7 @@ describe('#2128 applicability keeps the actual #1960 term origin', () => {
         expect(branch.outcome).toBe('CONFLICTING_CONFIGURATION');
         expect(findingsOf(branch)).toEqual(['PAYMENT_TERM:EVIDENCE_SUBJECT_MISMATCH']);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('#2128 the request states the origin optionally; schema v1 requests without it still decode', () => {

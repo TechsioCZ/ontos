@@ -82,6 +82,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1153 TECH-02 Module State matrix through the REAL Core Action and Read runtimes on the worktree
@@ -602,7 +603,9 @@ const suspendedPaymentScenario = Effect.gen(function* suspendedPayment() {
   expect(after.operations).toEqual([{ outcome: 'PENDING', revision: 1 }]);
 });
 
-it.layer(Layer.merge(NodeCrypto.layer, productionPorts), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.merge(NodeCrypto.layer, productionPorts), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   for (const state of STATE_SETUPS) {
     suite.effect(
       `#1153 Module State ${state}: every registered Payment entrypoint is gated exactly as the #1153 matrix`,

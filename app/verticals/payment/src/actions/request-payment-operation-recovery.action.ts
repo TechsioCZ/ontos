@@ -2,11 +2,11 @@
 // @ontos-action-owner payment.core
 // @ontos-action-slug request-payment-operation-recovery
 import type { ActionHandlerContext, OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { OperationContextUnavailable, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { OperationContextUnavailable, defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement';
 import { readVerifiedGatewayRouteScope } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { RegisteredGatewayRouteScope } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 
 import {
   RequestPaymentOperationRecoveryPayloadSchema,
@@ -234,7 +234,7 @@ export const handleRequestPaymentOperationRecovery = Effect.fn('RequestPaymentOp
       yield* requireOperationOfRoute(proof, operation, context.services);
     }
     const guarantee = Option.getOrUndefined(yield* readProviderGuarantee(operation, payload, context.services));
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.orDie);
     const plan = yield* requireExecutablePlan(
       planPaymentRecovery(operation, {
         guarantee,

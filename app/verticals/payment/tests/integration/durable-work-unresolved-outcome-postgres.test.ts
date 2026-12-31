@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
-import { Effect, Option } from 'effect';
+import { Layer, Effect, Option } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { expect, it } from 'effect-rstest';
@@ -33,6 +33,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1151/#1153 TECH-01: an unknown monetary effect stays Core durable work of payment.core under the
@@ -151,7 +152,7 @@ const unknownCollect = Effect.fn('DurableWorkUnresolvedOutcome.unknownCollect')(
   return { collect, evidence, gopayReport, outcome, payment, recover, trackedWork };
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     '#1151 A CONFLICT classification of an unknown effect keeps its durable work until proven evidence resolves it',
     () =>

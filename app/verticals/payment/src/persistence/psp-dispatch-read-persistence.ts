@@ -1,4 +1,5 @@
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, asc, eq, gt, inArray, lte, notInArray, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
@@ -245,7 +246,7 @@ export const pspDispatchReadPersistenceForTransaction = (
       if (row === undefined) {
         return Option.none<GatewayCustomerActionView>();
       }
-      const view = yield* decodeCustomerAction(customerActionOf(row, yield* DateTime.now)).pipe(
+      const view = yield* decodeCustomerAction(customerActionOf(row, yield* trustedNow.pipe(Effect.orDie))).pipe(
         Effect.mapError(readFailure('A stored gateway redirect is unreadable')),
       );
       return Option.some(view);
@@ -289,7 +290,7 @@ export const pspDispatchReadPersistenceForTransaction = (
     function* selectReconciliationDebt(query: PspReconciliationDebtPageQuery) {
       const scope = yield* requireLegalEntity();
       const limit = Math.min(Math.max(Math.trunc(query.limit), 1), PSP_RECONCILIATION_DEBT_MAX_PAGE_SIZE);
-      const overdueRequestedBefore = (yield* DateTime.now).pipe(
+      const overdueRequestedBefore = (yield* trustedNow.pipe(Effect.orDie)).pipe(
         DateTime.subtract({ milliseconds: GATEWAY_WAIT_BUDGET_MS }),
         DateTime.toDateUtc,
       );

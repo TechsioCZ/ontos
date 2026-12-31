@@ -54,6 +54,7 @@ import {
   stripeRefundObject,
   stripeResourceMissingError,
 } from '../fixtures/stripe/stripe-objects.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1154 #1155 #1156 #1158 Stripe adapter over a scripted ProviderHttp. Every request the adapter would
@@ -282,7 +283,7 @@ describe('#1154 Stripe Checkout Session collection', () => {
       expect(created?.request.headers['idempotency-key']).toBe(COLLECT_CORRELATION.idempotencyKey);
       expect(created?.request.headers['authorization']).toBe(`Bearer ${SANDBOX_KEY}`);
       expect(created === undefined ? undefined : bodyBytesOf(created.request)).toEqual(prepared.body);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 Preparation is pure: the same request gives the same bytes and hash', () =>
@@ -323,7 +324,7 @@ describe('#1154 Stripe Checkout Session collection', () => {
       expect(response.finding.evidence.pipe(Option.map((evidence) => evidence.factKind))).toEqual(
         Option.some('COLLECTION_NOT_EFFECTED'),
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 An idempotency conflict or a 5xx-like status is OUTCOME_UNKNOWN, never a rejection', () =>
@@ -388,7 +389,7 @@ describe('#1154 Stripe Checkout Session collection', () => {
         expect(dispatchOutcomeOf(response)).toBe('ACKNOWLEDGED');
         expect(sent).toHaveLength(1);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1155 A SANDBOX binding refuses every live key and unknown prefixes before any send', () =>
@@ -472,7 +473,7 @@ describe('#1158 Stripe exact replay', () => {
       expect(replayed?.request.headers['content-type']).toBe(original?.request.headers['content-type']);
       expect(replayed === undefined ? undefined : bodyBytesOf(replayed.request)).toEqual(prepared.body);
       expect(original === undefined ? undefined : bodyBytesOf(original.request)).toEqual(prepared.body);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 Replay outside the window is refused', () =>
@@ -495,7 +496,7 @@ describe('#1158 Stripe exact replay', () => {
         });
       }
       expect(sent).toHaveLength(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 A replay of altered bytes is refused before any send', () =>
@@ -551,7 +552,7 @@ describe('#1158 Stripe lookup', () => {
       expect(
         Option.flatMap(Option.fromUndefinedOr(search), (read) => UrlParams.getFirst(read.request.urlParams, 'query')),
       ).toEqual(Option.some(`metadata['ontos_order_reference']:'${COLLECT_CORRELATION.orderReference}'`));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 A search hit with the order reference confirms the collection', () =>
@@ -570,7 +571,7 @@ describe('#1158 Stripe lookup', () => {
       );
 
       expect(findings.map((finding) => finding.finding)).toEqual(['EFFECT_CONFIRMED']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 A session lookup expands the PaymentIntent; 404 is INDETERMINATE and 401 is UNAVAILABLE', () =>
@@ -616,7 +617,7 @@ describe('#1158 Stripe lookup', () => {
       expect(findings.map((finding) => finding.finding)).toEqual(['EFFECT_CONFIRMED']);
       expect(mismatch).toMatchObject({ code: 'gateway_provider_unsupported', reason: 'stripe_lookup_target_mismatch' });
       expect(sent).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1157 Stripe states the metadata order reference of an object read in the binding mode only', () =>
@@ -673,7 +674,7 @@ describe('#1156 Stripe refund and cancel', () => {
       expect(response.finding.finding).toBe('ACCEPTED_PENDING');
       expect(sent[0]?.request.url).toBe('https://api.stripe.com/v1/refunds');
       expect(sent[0]?.request.headers['idempotency-key']).toBe(REFUND_CORRELATION.idempotencyKey);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 A refund against a Checkout Session ref is UNAVAILABLE (needs the PaymentIntent)', () =>
@@ -725,7 +726,7 @@ describe('#1156 Stripe refund and cancel', () => {
       expect(sent[0]?.request.headers['idempotency-key']).toBe(
         deriveProviderCorrelation(operationIdOf(CANCEL_OPERATION_ID)).idempotencyKey,
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 A "not open" expire is decided by lookup: a paid session is CANCEL_NOT_EFFECTED', () =>
@@ -765,7 +766,7 @@ describe('#1156 Stripe refund and cancel', () => {
       expect(sent.map((recorded) => recorded.kind)).toEqual(['mutate', 'read']);
       // The deciding lookup asks for exactly the session the refused expire targeted.
       expect(sent[1]?.request.url).toBe(`https://api.stripe.com/v1/checkout/sessions/${STRIPE_FIXTURE_SESSION_ID}`);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -828,6 +829,6 @@ describe('#1157 Stripe notification verification', () => {
       expect(foreign).toMatchObject({ code: 'gateway_notification_rejected', reason: 'BINDING_UNKNOWN' });
       expect(tampered).toMatchObject({ code: 'gateway_notification_rejected', reason: 'SIGNATURE_INVALID' });
       expect(sent).toHaveLength(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

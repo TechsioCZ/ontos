@@ -20,6 +20,7 @@ import {
   provenanceFor,
   withPersistence,
 } from './database-fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 it.live(
   '#1148 one live-or-proven COLLECT lineage: replay, material conflict, lineage conflict and the unique backstop',
@@ -190,7 +191,7 @@ it.live(
           ['OBSERVATION', 'PENDING', 'NOT_EFFECTED_CONFIRMED'],
         ]);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
 );
 
 it.live(
@@ -281,5 +282,5 @@ it.live(
         );
         expect(retried.written).toBe(true);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
 );

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Option, Predicate, Schema } from 'effect';
+import { Layer, Effect, Option, Predicate, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -63,6 +63,7 @@ import {
   refundRuntimePermission,
 } from '../support/refund-native-runtime.ts';
 import type { RefundNativeRuntime } from '../support/refund-native-runtime.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1150 acceptance through the registered `request-payment-refund` / `request-payment-cancellation`
@@ -126,7 +127,7 @@ const nativeRuntime = Effect.gen(function* acquireRefundNativeRuntime() {
 const newRefundCase = (options: RefundCaseOptions) =>
   nativeRuntime.pipe(Effect.flatMap((runtime) => refundCaseFor(runtime, options)));
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('#1150 Refund one item from a three-item Order: B is refunded whole and A and C stay refundable', () =>
     native(
       Effect.gen(function* refundOneOfThreeItems() {

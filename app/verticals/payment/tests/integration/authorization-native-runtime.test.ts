@@ -87,6 +87,7 @@ import {
   withPersistence,
 } from './database-fixture.ts';
 import type { PaymentTestDatabase, PaymentTestScope } from './database-fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1149 Payment Authorization through the REAL registered Action/Read descriptors, the Core Action
@@ -541,7 +542,7 @@ const failureCode = <A, E, R>(operation: Effect.Effect<A, E, R>) =>
 // Prepaid coverage
 // ---------------------------------------------------------------------------------------------
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('#1149 Online payment returned to success page without financial proof issues no prepaid proof', () =>
     Effect.gen(function* onlineSuccessPage() {
       const harness = yield* makeHarness();

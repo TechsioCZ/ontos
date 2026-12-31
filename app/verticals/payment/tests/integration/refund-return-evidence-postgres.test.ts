@@ -1,6 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
-import { Effect, Option, Predicate, Result } from 'effect';
+import { Layer, Effect, Option, Predicate, Result } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -34,6 +34,7 @@ import {
   seedSourceAuthority,
 } from '../support/refund-native-runtime.ts';
 import type { RefundNativeRuntime } from '../support/refund-native-runtime.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * Refund funds (#1150 prior returns, #1151 governed attachment): the refund funds guard
@@ -132,7 +133,7 @@ const owners = {
   ],
 };
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     '#1150 R1 a partial correction of a prior gateway return keeps the uncorrected part of that return counted',
     () =>

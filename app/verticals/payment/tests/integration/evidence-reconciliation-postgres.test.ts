@@ -2,7 +2,7 @@ import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import { randomUUID } from 'node:crypto';
 
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Fiber, Option, Result, Schema } from 'effect';
+import { Layer, Effect, Fiber, Option, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { expect, it } from 'effect-rstest';
@@ -60,6 +60,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase, EvidenceScenario } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nativeDatabase = Effect.gen(function* evidenceNativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -520,7 +521,7 @@ const correctionCountsOnceScenario = Effect.gen(function* correctionCountsOnce()
   expect(yield* collected()).toBe('Established collected=70000 returned=0 remaining=70000');
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('#1151 Duplicate and corroborating observations describe one effect and count once', () =>
     Effect.gen(function* duplicateAndCorroborating() {
       const evidence = yield* scenario();

@@ -44,6 +44,7 @@ import {
   randomUuid,
 } from './database-fixture.ts';
 import type { PaymentTestDatabase, PaymentTestScope } from './database-fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1155/#1156 native evidence for `configure-gateway-enablement`, the `gateway-configuration` Read and the
@@ -349,7 +350,7 @@ describe('#1155 configure-gateway-enablement through the Core Action runtime', (
         );
         expect(yield* countEnablements(runtimeClient, scope)).toBe(2);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.live('#1155 Comgate enablement is no longer refused once its source authorities are active', () =>
@@ -374,7 +375,7 @@ describe('#1155 configure-gateway-enablement through the Core Action runtime', (
         });
         expect(yield* countEnablements(runtimeClient, scope)).toBe(1);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.live('#1155 A binding of another environment or Legal Entity is not found', () =>
@@ -398,7 +399,7 @@ describe('#1155 configure-gateway-enablement through the Core Action runtime', (
           'gateway_binding_not_current',
         );
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.live('#1155 A principal without the configure permission is denied and nothing is written', () =>
@@ -414,7 +415,7 @@ describe('#1155 configure-gateway-enablement through the Core Action runtime', (
         expect(denied.snapshot().stages).not.toContain('handler_executed');
         expect(yield* countEnablements(runtimeClient, scope)).toBe(0);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -450,7 +451,7 @@ describe('#1155/#1156 live GatewayBindingPort over Current Gateway Enablement', 
         expect(yield* port.listEnabledBindings(query)).toEqual([]);
         expect(isEnabled(yield* verify)).toBe(false);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.live('#1155 One provider outage does not gate unrelated providers', () =>
@@ -480,7 +481,7 @@ describe('#1155/#1156 live GatewayBindingPort over Current Gateway Enablement', 
           false,
         );
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.live('#1156 Selected binding must equal an enabled binding exactly', () =>
@@ -507,7 +508,7 @@ describe('#1155/#1156 live GatewayBindingPort over Current Gateway Enablement', 
         expect(yield* verify({ ...exact, providerAccountRef: live.providerAccountRef })).toBe(false);
         expect(yield* verify({ ...exact, providerFamily: 'STRIPE' })).toBe(false);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.live('#1155 An existing Payment keeps its original binding after disablement and replacement', () =>
@@ -548,7 +549,7 @@ describe('#1155/#1156 live GatewayBindingPort over Current Gateway Enablement', 
         expect(yield* resolve({ ...exact, environment: 'production' })).toEqual(Option.none());
         expect(yield* resolve({ ...exact, providerAccountRef: 'gopay-account-primary' })).toEqual(Option.none());
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.live('#1155 A port call for another scope than its transaction is unavailable, never empty', () =>
@@ -565,7 +566,7 @@ describe('#1155/#1156 live GatewayBindingPort over Current Gateway Enablement', 
         ).pipe(Effect.flip);
         expect(failure).toMatchObject({ code: 'payment_owner_evidence_unavailable', port: 'GATEWAY_BINDING' });
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -622,6 +623,6 @@ describe('#1155 gateway-configuration Read', () => {
         expect(encoded).not.toContain('never-shown-secret-ref');
         expect(encoded.toLowerCase()).not.toContain('secret');
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 });

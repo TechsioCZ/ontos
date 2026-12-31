@@ -1,5 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Array as Arr, Deferred, Effect, Exit, Fiber, Option, Order, Predicate } from 'effect';
+import { Layer, Array as Arr, Deferred, Effect, Exit, Fiber, Option, Order, Predicate } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -35,6 +35,7 @@ import {
   refundRuntimePermission,
 } from '../support/refund-native-runtime.ts';
 import type { RefundNativeRuntime } from '../support/refund-native-runtime.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1150 "Reservation, remaining coverage and concurrency" on native PostgreSQL. Two registered
@@ -110,7 +111,7 @@ const raceBehindRowLock = Effect.fn('RefundConcurrency.raceBehindRowLock')(funct
   return { exits, waiting };
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     '#1150 Two concurrent refunds with overlapping items queue on the row lock: one reserves, one conflicts',
     () =>

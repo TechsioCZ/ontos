@@ -5,8 +5,9 @@ import {
   ReadHandlerUnavailable,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
-import { DateTime, Effect, Option } from 'effect';
+import { Effect, Option } from 'effect';
 
 import { PaymentHistoryRequestSchema, PaymentHistoryResponseSchema } from '../../shared/apis/payment-history.ts';
 import type { PaymentHistoryRequest } from '../../shared/apis/payment-history.ts';
@@ -51,7 +52,7 @@ export const readPaymentHistory = Effect.fn('PaymentHistoryRead.read')(function*
   if (Option.isNone(history)) {
     return yield* notFound();
   }
-  return paymentHistoryView(history.value, yield* DateTime.now);
+  return paymentHistoryView(history.value, yield* trustedNow.pipe(Effect.orDie));
 });
 
 export const paymentHistoryRead = defineRead(

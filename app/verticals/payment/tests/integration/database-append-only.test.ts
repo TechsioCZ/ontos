@@ -16,6 +16,7 @@ import {
   provenanceFor,
   withPersistence,
 } from './database-fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 it.live('#1148/#1151 Payment meaning, outcome lineage and evidence ledgers are append-only in PostgreSQL', () =>
   Effect.scoped(
@@ -130,5 +131,5 @@ it.live('#1148/#1151 Payment meaning, outcome lineage and evidence ledgers are a
       expect(unchanged.payment.amount).toEqual({ amountMinor: 100_000, currency: 'CZK' });
       expect(unchanged.operations.map((operation) => operation.outcome)).toEqual(['EFFECT_CONFIRMED']);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

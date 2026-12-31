@@ -52,6 +52,7 @@ import {
   randomUuid,
   withPersistence,
 } from './database-fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * Native PostgreSQL acceptance of the external/offline source boundary (#1152, ingress half of #1151).
@@ -341,7 +342,7 @@ describe('#1152 external/offline source boundary on native PostgreSQL', () => {
         expect(yield* outcomeOf(database, scope, payment.paymentId, collect.operationId)).toBe('PENDING');
         expect(yield* countRows('observations')).toBe(0);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.live(
@@ -376,7 +377,7 @@ describe('#1152 external/offline source boundary on native PostgreSQL', () => {
           expect(accepted.evidence.outboxMessages).toHaveLength(1);
           expect(accepted.evidence.outboxMessages[0]?.message.topic).toBe('payment.core.operation-outcome-changed.v1');
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
   );
 
   it.live('#1152 Unauthorized manual mark paid: a method without a configured local source changes nothing', () =>
@@ -417,7 +418,7 @@ describe('#1152 external/offline source boundary on native PostgreSQL', () => {
         expect(recorded.result.interpretation).toBe('TRANSITION');
         expect(yield* outcomeOf(database, scope, payment.paymentId, collect.operationId)).toBe('EFFECT_CONFIRMED');
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.live(
@@ -467,7 +468,7 @@ describe('#1152 external/offline source boundary on native PostgreSQL', () => {
           expect(yield* outcomeOf(database, scope, payment.paymentId, collect.operationId)).toBe('PENDING');
           expect(yield* countRows('observations')).toBe(1);
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
   );
 
   it.live(
@@ -514,7 +515,7 @@ describe('#1152 external/offline source boundary on native PostgreSQL', () => {
           expect(yield* settlements).toBe(1);
           expect(yield* outcomeOf(database, scope, payment.paymentId, collect.operationId)).toBe('EFFECT_CONFIRMED');
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
   );
 
   it.live(
@@ -555,7 +556,7 @@ describe('#1152 external/offline source boundary on native PostgreSQL', () => {
           expect(yield* outcomeOf(database, scope, pickupPayment.paymentId, pickupCollect.operationId)).toBe('PENDING');
           expect(yield* countRows('observations')).toBe(0);
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
   );
 
   it.live('#1152 Delivery does not prove collection: a DELIVERED signal is never promoted', () =>
@@ -585,7 +586,7 @@ describe('#1152 external/offline source boundary on native PostgreSQL', () => {
         expect(yield* outcomeOf(database, scope, payment.paymentId, collect.operationId)).toBe('PENDING');
         expect(yield* countRows('observations')).toBe(0);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.live(
@@ -634,7 +635,7 @@ describe('#1152 external/offline source boundary on native PostgreSQL', () => {
           expect(storedCorrection).toEqual({ amount_minor: 100_000, correction_effect: 'REOPEN_TO_CONFLICT' });
           expect(corrected.collectionCorrections).toEqual([]);
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
   );
 
   it.live(
@@ -686,7 +687,7 @@ describe('#1152 external/offline source boundary on native PostgreSQL', () => {
           ]);
           expect(after.collectionCorrections).toEqual([{ amountMinor: 40_000, currency: 'CZK' }]);
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
   );
 
   it.live(
@@ -729,7 +730,7 @@ describe('#1152 external/offline source boundary on native PostgreSQL', () => {
           expect(held.openReconciliationCaseCount).toBe(1);
           expect(yield* outcomeOf(database, scope, payment.paymentId, collect.operationId)).toBe('EFFECT_CONFIRMED');
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
   );
 
   it.live('#1152 COD funds are refunded by the merchant: bank route proves the refund, duplicates count once', () =>
@@ -806,7 +807,7 @@ describe('#1152 external/offline source boundary on native PostgreSQL', () => {
         // CREATION x2 + collection confirmation + one refund confirmation: the same effect counted once.
         expect(yield* countRows('operation_outcome_transitions')).toBe(4);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.live('#1152 Manual route lacks refund-effect proof: an operator assertion never confirms the refund', () =>
@@ -862,7 +863,7 @@ describe('#1152 external/offline source boundary on native PostgreSQL', () => {
         expect(asserted).toBe('payment_unavailable');
         expect(yield* outcomeOf(database, scope, payment.paymentId, refund.operationId)).toBe('PENDING');
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.live(
@@ -916,7 +917,7 @@ describe('#1152 external/offline source boundary on native PostgreSQL', () => {
             });
           }
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
   );
 
   it.live('#1152 Late bank evidence under a compatible runtime: R2 provenance recorded, R1 lineage untouched', () =>
@@ -953,7 +954,7 @@ describe('#1152 external/offline source boundary on native PostgreSQL', () => {
           provenance: { actionInvocationId: late.invocationId, compositionRevision: R2 },
         });
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.live('#1152 duplicate source occurrences and revisions: replay is idempotent, changed content conflicts', () =>
@@ -978,7 +979,7 @@ describe('#1152 external/offline source boundary on native PostgreSQL', () => {
         expect(yield* countRows('observations')).toBe(2);
         expect(yield* countRows('operation_outcome_transitions')).toBe(2);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.live('#1152 contradictory observations: later non-collection evidence makes the operation CONFLICT debt', () =>
@@ -1014,7 +1015,7 @@ describe('#1152 external/offline source boundary on native PostgreSQL', () => {
         expect(after.openReconciliationCaseCount).toBe(1);
         expect(yield* outcomeOf(database, scope, payment.paymentId, collect.operationId)).toBe('CONFLICT');
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.live(
@@ -1043,7 +1044,7 @@ describe('#1152 external/offline source boundary on native PostgreSQL', () => {
           const after = yield* aggregateOf(database, scope, payment.paymentId);
           expect(after.openReconciliationCaseCount).toBe(1);
         }),
-      ),
+      ).pipe(withStandInDatabaseClock),
   );
 
   it.live('#1152 independent-method availability: a revoked bank authority does not block COD carrier evidence', () =>
@@ -1084,7 +1085,7 @@ describe('#1152 external/offline source boundary on native PostgreSQL', () => {
           'EFFECT_CONFIRMED',
         );
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.live('#1152 source authority configuration is revisioned, idempotent and fenced', () =>
@@ -1110,7 +1111,7 @@ describe('#1152 external/offline source boundary on native PostgreSQL', () => {
         );
         expect(history).toEqual([{ revision: 1, status: 'ACTIVE' }]);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -1199,6 +1200,6 @@ describe('#1151 source ingress concurrency on native PostgreSQL', () => {
         expect(yield* countRows('observations')).toBe(1);
         expect(yield* countRows('operation_outcome_transitions')).toBe(2);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 });

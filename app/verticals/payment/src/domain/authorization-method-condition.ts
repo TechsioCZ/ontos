@@ -1,6 +1,8 @@
 import type { OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { PaymentTermRefSchema } from '@app/payment-term-catalog-contracts/resources/payment-term';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { Effect, Match, Option, Schema } from 'effect';
+import type { DateTime } from 'effect';
 
 import type { PaymentMethodEnablementState } from '../../shared/domain/applicability-contract.ts';
 import type { PaymentAuthorizationCondition } from '../../shared/domain/authorization-proof.ts';
@@ -159,7 +161,7 @@ const verifyDeferredTerm = Effect.fn('PaymentAuthorization.verifyDeferredTerm')(
           },
         },
   );
-  return deferredTermCondition(payment, evidence, yield* DateTime.now);
+  return deferredTermCondition(payment, evidence, yield* trustedNow.pipe(Effect.orDie));
 });
 
 const verifyCashOnDelivery = Effect.fn('PaymentAuthorization.verifyCashOnDelivery')(function* verifyCashOnDelivery(

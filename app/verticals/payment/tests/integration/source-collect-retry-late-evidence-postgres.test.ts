@@ -37,6 +37,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase, EvidenceScenario } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1151/#1152 on native PostgreSQL through the registered `accept-payment-observation` Action: after a
@@ -189,7 +190,9 @@ const expectConflictDebt = Effect.fn('LateCollectEvidence.expectConflictDebt')(f
   expect(yield* evidence.coverage(paymentId)).toBe('Held UNRESOLVED_EVIDENCE');
 });
 
-it.layer(Layer.mergeAll(NodeCrypto.layer, paymentUnavailableOwnerPortsLive), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(NodeCrypto.layer, paymentUnavailableOwnerPortsLive), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     '#1151 Late collection success for a not-effected attempt after a live retry stays held conflict debt',
     () =>

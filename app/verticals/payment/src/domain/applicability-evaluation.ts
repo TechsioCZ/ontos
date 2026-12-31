@@ -1,5 +1,7 @@
+import { trustedNow } from '@app/core-runtime';
 import type { PaymentTermRef } from '@app/payment-term-catalog-contracts/resources/payment-term';
-import { DateTime, Effect, Match, Option, Result } from 'effect';
+import { Effect, Match, Option, Result } from 'effect';
+import type { DateTime } from 'effect';
 
 import type {
   PaymentApplicabilityCheck,
@@ -256,7 +258,8 @@ const checkTerm = Effect.fn('PaymentApplicability.checkTerm')(function* checkTer
     .verifyTermUse(input.ownerCall === undefined ? request : { ...request, ownerCall: input.ownerCall })
     .pipe(
       Effect.flatMap((evidence) =>
-        DateTime.now.pipe(
+        trustedNow.pipe(
+          Effect.orDie,
           Effect.map((at) =>
             interpretTermEvidence(
               method,

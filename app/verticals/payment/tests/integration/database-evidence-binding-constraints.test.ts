@@ -14,6 +14,7 @@ import {
   paymentTestRelations,
   withPersistence,
 } from './database-fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * PostgreSQL itself refuses rows that would lose the evidence these rules depend on, whatever writes
@@ -104,5 +105,5 @@ it.live('#1149 #1151 #1153 Payment evidence the rules depend on is required by t
       yield* expectSqlFailure(correctionOf('null'), '23514', 'payment_observations_correction_effect_ck');
       yield* correctionOf(`'REOPEN_TO_CONFLICT'`);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

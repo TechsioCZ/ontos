@@ -92,6 +92,7 @@ import {
   withPersistence,
 } from './database-fixture.ts';
 import type { PaymentTestScope } from './database-fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1148 PAYMENT_IDENTITY_MONEY_AND_LIFECYCLE (+ #1149 COLLECT start) through the real Payment Actions
@@ -608,7 +609,9 @@ const guestPolicyDefault = (tracked: TrackedComposition) =>
     expect(yield* paymentRows(scenario)).toHaveLength(1);
   });
 
-it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     '#1148 Authoritative payable already includes the proper GROSS shipping treatment: 332.00 CZK stays 33200',
     () =>

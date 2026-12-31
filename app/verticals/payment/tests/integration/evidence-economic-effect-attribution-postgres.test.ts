@@ -1,7 +1,7 @@
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, asc, eq, like, sql } from 'drizzle-orm';
-import { Array as Arr, Deferred, Effect, Fiber, Option, Order, Predicate, Result } from 'effect';
+import { Layer, Array as Arr, Deferred, Effect, Fiber, Option, Order, Predicate, Result } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -34,6 +34,7 @@ import {
   transitionOperation,
 } from '../support/refund-native-runtime.ts';
 import type { RefundNativeRuntime, SeedPaymentOptions } from '../support/refund-native-runtime.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1151 "Several observations proven to describe the same economic effect count once" across Payments:
@@ -166,7 +167,7 @@ const attributionLookup = (actionKey: string, paymentId: string) => ({
   targetResourceType: 'payment.core.payment',
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     '#1151 one bank transaction confirms one Payment: the same transaction reported for another Payment is held',
     () =>

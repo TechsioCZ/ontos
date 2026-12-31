@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { expect, it } from 'effect-rstest';
@@ -31,6 +31,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1153 "Integration/provider principals submit only their configured fact families/source bindings":
@@ -49,7 +50,7 @@ const unconfiguredBank = { ...configuredBank, accountRef: 'CZ0000000000000000000
 
 const isSourceRejected = Schema.is(PaymentSourceRejected);
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('#1153 an unbound principal cannot probe which source bindings are configured', () =>
     Effect.gen(function* probe() {
       const { admin, runtime } = yield* testDatabaseClients;

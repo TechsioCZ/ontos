@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 
 import { NodeCrypto } from '@effect/platform-node';
 import { and, asc, eq } from 'drizzle-orm';
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { expect, it } from 'effect-rstest';
@@ -37,6 +37,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase, EvidenceScenario } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * ACTIONS.md "Record a Data Access Event whenever Action processing reads business data whose result
@@ -204,7 +205,7 @@ const unresolvedStatement = (missingPaymentId: string) =>
     sourceRevision: 0,
   }) as const;
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'ACTIONS.md: a successful COLLECT start persists Data Access Events for its Payment invariant reads',
     () =>

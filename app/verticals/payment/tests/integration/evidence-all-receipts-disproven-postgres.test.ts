@@ -2,7 +2,7 @@ import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import { randomUUID } from 'node:crypto';
 
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { expect, it } from 'effect-rstest';
@@ -31,6 +31,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase, EvidenceScenario } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nativeDatabase = Effect.gen(function* allReceiptsDisproven() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -146,7 +147,7 @@ const confirmedCollect = Effect.fn('AllReceiptsDisproven.confirmedCollect')(func
 // (overlap). A distinct second 100k charge arriving afterwards must be held as its own OPEN debt, but it is
 // accepted as NO_CHANGE / ACCEPTED_OBSERVATION because the held full retraction empties the standing
 // confirmations, so the empty-standing rule in restatesEstablishedEffect treats it as corroboration.
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     '#1151 a distinct charge after a held full overlap of a partial correction is held, not corroborating',
     () =>

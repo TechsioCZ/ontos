@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import { OutboxWorkerDeferred, OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
 import type { OutboxWorkerHandlerContext, OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
 import type { OutboxPayload } from '@app/payment/outbox/payment-core-operation-requested-v1';
@@ -874,7 +875,7 @@ const decide = Effect.fn('GatewayOperationExecutor.decide')(function* decide(
     // Definitive, INDETERMINATE or CONFLICT: nothing is left for the executor to cause.
     return COMPLETE;
   }
-  const now = yield* DateTime.now;
+  const now = yield* trustedNow.pipe(Effect.orDie);
   const resolved = yield* Effect.result(resolveExecution(delivery, scope, operation, now));
   if (Result.isFailure(resolved)) {
     return yield* Match.valueTags(resolved.failure, {
@@ -977,7 +978,7 @@ const recordAnswer = Effect.fn('GatewayOperationExecutor.recordAnswer')(function
   plan: DispatchPlan,
   answer: Result.Result<ProviderDispatchResponse, AttemptFailure>,
 ) {
-  const execution: Execution = { ...plan.execution, now: yield* DateTime.now };
+  const execution: Execution = { ...plan.execution, now: yield* trustedNow.pipe(Effect.orDie) };
   const replay = Option.orElse(plan.replay, () => replayRequestOf(plan.record));
   if (Result.isSuccess(answer)) {
     const { targetFinding } = answer.success;

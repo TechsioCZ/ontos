@@ -15,6 +15,7 @@ import {
   paymentTestRelations,
   withPersistence,
 } from './database-fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 it.live('#1148 foreign Tenant or Selling Legal Entity never reads or mutates a Payment (forced RLS)', () =>
   Effect.scoped(
@@ -84,5 +85,5 @@ it.live('#1148 foreign Tenant or Selling Legal Entity never reads or mutates a P
         '42501',
       );
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

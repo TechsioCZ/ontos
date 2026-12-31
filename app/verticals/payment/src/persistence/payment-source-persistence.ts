@@ -1,4 +1,4 @@
-import { isPostgresUniqueViolation, OperationContextUnavailable } from '@app/core-runtime';
+import { isPostgresUniqueViolation, OperationContextUnavailable, trustedNow } from '@app/core-runtime';
 import type { ActionServiceFactory, ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, asc, eq, inArray, isNull, or } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
@@ -306,7 +306,7 @@ export const paymentSourcePersistenceForTransaction = (
       ? Effect.fail(paymentUnavailable('A verified Selling Legal Entity scope is required'))
       : Effect.succeed({ legalEntityId, tenantId });
   });
-  const now = DateTime.now.pipe(Effect.map(DateTime.toDateUtc));
+  const now = trustedNow.pipe(Effect.orDie, Effect.map(DateTime.toDateUtc));
 
   /** The submitters each authority row binds at its current revision; none for an unbound revision. */
   const currentSubmitters = Effect.fn('PaymentSourcePersistence.currentSubmitters')(function* currentSubmitters(

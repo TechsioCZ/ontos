@@ -8,7 +8,7 @@ import type {
   PaymentTermsResolutionRequest,
   PaymentTermsResolutionResponse,
 } from '@app/commerce-customer-context/api/payment-terms-resolution';
-import { requireModuleOperation } from '@app/core-runtime';
+import { requireModuleOperation, trustedNow } from '@app/core-runtime';
 import { PaymentTermRefSchema } from '@app/payment-term-catalog-contracts/resources/payment-term';
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
@@ -260,7 +260,7 @@ const makeGovernedPaymentTermEvidence = Effect.fn('PaymentTermEvidence.makeGover
     ).pipe(Effect.mapError((cause) => unavailable('The Customer Context delegation is unavailable', cause)));
     const options = { baseUrl: issued.apiBaseUrl, compositionRevision: issued.compositionRevision };
     const resolution = {
-      at: DateTime.formatIso(yield* DateTime.now),
+      at: DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
       purchasingContext: {
         channelId: purchase.channelId,
         contextRevision: purchase.contextRevision,

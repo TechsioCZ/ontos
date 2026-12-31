@@ -4,7 +4,7 @@ import type { OutboxWorkerHandlerContext, OutboxWorkerLegalEntityScope } from '@
 import { GatewayContextResponseSchema } from '@app/shared-contracts';
 
 import type { PgClient } from '@effect/sql-pg';
-import { Context, DateTime, Effect, Option, Ref, Schema } from 'effect';
+import { Layer, Context, DateTime, Effect, Option, Ref, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
@@ -58,6 +58,7 @@ import {
   withPersistence,
 } from './database-fixture.ts';
 import type { PaymentTestDatabase, PaymentTestScope } from './database-fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1156 #1157 Notification processing on the native Payment database: the real scoped routines of the ledger,
@@ -592,7 +593,7 @@ const recoveryThenNotificationScenario = Effect.gen(function* recoveryThenNotifi
   expect(rows.map((row) => [row.notification_id, row.submission_state])).toEqual([[null, 'ACCEPTED']]);
 });
 
-it.layer(notificationStores, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(notificationStores, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('#1157 Create response lost then notification arrives correlates and enables a later refund', () =>
     Effect.scoped(
       Effect.gen(function* lostResponse() {

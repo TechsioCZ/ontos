@@ -1,4 +1,5 @@
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, asc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
@@ -885,7 +886,7 @@ export const paymentEvidencePersistenceForTransaction = (
   const attributeEconomicEffect = Effect.fn('PaymentEvidencePersistence.attributeEconomicEffect')(
     function* attributeEconomicEffect(input: PaymentEconomicEffectAttributionInput) {
       const scope = yield* ownerScope;
-      const attributedAt = DateTime.toDateUtc(yield* DateTime.now);
+      const attributedAt = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
       const effect = {
         accountRef: input.source.accountRef,
         economicEffectKey: input.economicEffectKey,

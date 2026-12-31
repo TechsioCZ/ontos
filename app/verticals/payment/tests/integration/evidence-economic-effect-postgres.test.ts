@@ -1,5 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Array as Arr, Effect, Option, Order } from 'effect';
+import { Layer, Array as Arr, Effect, Option, Order } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -34,6 +34,7 @@ import {
   transitionOperation,
 } from '../support/refund-native-runtime.ts';
 import type { RefundNativeRuntime } from '../support/refund-native-runtime.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1151 "Several observations proven to describe the same economic effect count once" through the
@@ -116,7 +117,7 @@ const refundConfirmation = (refundCase: RefundCase, operationId: string, sourceO
     sourceRevision: 0,
   });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     '#1151 one economic effect confirms one refund: a second occurrence of the same effect for another pending refund is held',
     () =>

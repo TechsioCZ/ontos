@@ -2,7 +2,7 @@
 // @ontos-action-owner payment.core
 // @ontos-action-slug issue-payment-authorization
 import type { ActionHandlerContext, OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint, OperationContextUnavailable } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, OperationContextUnavailable, trustedNow } from '@app/core-runtime';
 import { DateTime, Duration, Effect, Option, Schema } from 'effect';
 
 import {
@@ -93,7 +93,7 @@ const requireUnheldCoverage = (
   Effect.all(
     [
       context.services.authorizations.listPrepaidAtCoverageRevision(payment.paymentId, payment.coverageRevision),
-      DateTime.now,
+      trustedNow.pipe(Effect.orDie),
     ],
     { concurrency: 1 },
   ).pipe(
@@ -198,7 +198,7 @@ export const handleIssuePaymentAuthorization = Effect.fn('IssuePaymentAuthorizat
           );
     const scope = { legalEntityId, tenantId };
     const attempt = yield* findCurrentCommitmentAttempt(binding.orderCommitmentAttemptId, scope, context.scope);
-    const issuedAt = yield* DateTime.now;
+    const issuedAt = yield* trustedNow.pipe(Effect.orDie);
     if (
       Option.isNone(attempt) ||
       !matchesCommitmentAttempt(attempt.value, binding, payment.purchasingContext, scope) ||

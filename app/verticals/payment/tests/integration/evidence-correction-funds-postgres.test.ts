@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
-import { Effect, Result } from 'effect';
+import { Layer, Effect, Result } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { expect, it } from 'effect-rstest';
@@ -37,6 +37,7 @@ import {
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase, EvidenceScenario } from './evidence-native-support.ts';
 import { acceptReturnEvidence } from '../support/refund-native-runtime.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nativeDatabase = Effect.gen(function* h1NativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -165,7 +166,7 @@ const calculatorOf = (evidence: EvidenceScenario, paymentId: string) =>
  * Invariant (#1151, money invariants 2 and 4): a Held Current coverage is held reconciliation debt, so it
  * must be visible as at least one OPEN case or unresolved operation that governed decisions can settle.
  */
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     '#1151 a correction that over-reduces a collect after a confirmed return reads Held with visible OPEN debt',
     () =>

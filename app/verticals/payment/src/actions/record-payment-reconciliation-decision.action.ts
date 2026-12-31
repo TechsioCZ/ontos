@@ -2,8 +2,8 @@
 // @ontos-action-owner payment.core
 // @ontos-action-slug record-payment-reconciliation-decision
 import type { ActionHandlerContext, OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { OperationContextUnavailable, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { OperationContextUnavailable, defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
+import { Effect, Match, Option, Schema } from 'effect';
 
 import {
   RecordPaymentReconciliationDecisionPayloadSchema,
@@ -840,7 +840,7 @@ export const handleRecordPaymentReconciliationDecision = Effect.fn('RecordPaymen
         'The held return already counts for another Payment',
       );
     }
-    const decidedAt = yield* DateTime.now;
+    const decidedAt = yield* trustedNow.pipe(Effect.orDie);
     const decision = yield* evidence.insertDecision({
       caseId: locked.caseId,
       decidedAt,

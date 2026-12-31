@@ -61,6 +61,7 @@ import {
   withPersistence,
 } from './database-fixture.ts';
 import type { PaymentTestDatabase, PaymentTestScope } from './database-fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 type Family = typeof PaymentGatewayProviderFamilySchema.Type;
 type PaymentTestTransaction = Parameters<Parameters<PaymentTestDatabase['transaction']>[0]>[0];
@@ -589,7 +590,7 @@ const gatewayReadsScenario = Effect.gen(function* gatewayReads() {
   expect(Option.isNone(debt.nextAfterOperationId)).toBe(true);
 });
 
-it.layer(storesLayer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(storesLayer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('#1158 Same logical refund but changed basis returns a conflict without a provider mutation', () =>
     Effect.scoped(
       Effect.gen(function* changedBasisConflicts() {

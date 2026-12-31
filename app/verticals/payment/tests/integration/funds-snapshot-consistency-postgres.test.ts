@@ -55,6 +55,7 @@ import {
 import type { RefundNativeRuntime } from '../support/refund-native-runtime.ts';
 import { installPaymentTestCompositionAuthority } from './composition-authority-fixture.ts';
 import { paymentTestRelations, COMPOSITION_REVISION } from './database-fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 // One funds snapshot for every reader (#1150, #1149): Current coverage, prepaid proof issuance and prepaid proof
 // validation all build the snapshot through the refund persistence builder (selectFunds), so they read the same
@@ -228,7 +229,7 @@ const prepaidExpiresDuringFundsLookupScenario = Effect.gen(function* prepaidExpi
   expect(DateTime.isGreaterThanOrEqualTo(validation.validatedAt, expiresAt)).toBe(true);
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     '#1150 a collected Payment without return evidence reads Established, issues and validates its prepaid proof',
     () =>

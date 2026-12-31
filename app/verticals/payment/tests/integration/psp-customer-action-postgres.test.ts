@@ -47,6 +47,7 @@ import {
   withPersistence,
 } from './database-fixture.ts';
 import type { PaymentTestDatabase, PaymentTestScope } from './database-fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1156/#1157 gateway Reads: the customer redirect appears only after the provider acknowledged it, and the
@@ -381,7 +382,7 @@ const foreignReturnTokenNotFoundScenario = Effect.gen(function* foreignReturnTok
   expect(Predicate.isTagged(foreignAction, 'ReadHandlerNotFound')).toBe(true);
 });
 
-it.layer(storesLayer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(storesLayer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('#1156 The customer redirect appears only after the provider acknowledged it', () =>
     Effect.scoped(
       Effect.gen(function* customerRedirectAfterAck() {

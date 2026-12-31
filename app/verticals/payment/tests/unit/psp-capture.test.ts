@@ -39,6 +39,7 @@ import {
   RouteScopeNamespaceRegistryLive,
 } from '../support/route-scope.fixture.ts';
 import type { RouteScopeInput } from '../support/route-scope.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1157 / #1153 / #1159 boundary of `capture-provider-notification` through the real Core Action runtime with
@@ -249,6 +250,7 @@ const capture = Effect.fn('PspCaptureTest.capture')(function* capture(
     applicationComposition: composition.applicationComposition,
     expectedDeployment: composition.expectedDeployment,
     ownerRegistration: paymentRegistration,
+    transactionTime: () => DateTime.toDateUtc(RECEIVED_AT),
     ...options,
     services: [bindActionTestServices(captureProviderNotificationAction, owner)],
   });
@@ -348,7 +350,7 @@ describe('#1157 capture-provider-notification handler', () => {
           scope: { legalEntityId: LEGAL_ENTITY_ID, tenantId: TENANT_ID },
         },
       ]);
-      // receivedAt is OntOS's own clock; the exact bytes and allow-listed headers reach the verifier.
+      // receivedAt is the database clock; the exact bytes and allow-listed headers reach the verifier.
       const [raw] = recorder.verified;
       expect(raw?.receivedAt).toEqual(RECEIVED_AT);
       expect(new TextDecoder().decode(raw?.rawBody)).toBe('{"id":"evt_c17_unit"}');
@@ -374,7 +376,7 @@ describe('#1157 capture-provider-notification handler', () => {
       expect(committed?.evidence.domainEvents.map((event) => [event.eventType, event.subjectResourceId])).toEqual([
         ['payment.core.provider-notification-captured.v1', NOTIFICATION_ID],
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1157 an authentic non-actionable notification is stored IGNORED with no processing message', () =>

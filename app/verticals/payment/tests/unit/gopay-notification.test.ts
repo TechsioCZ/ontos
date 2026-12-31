@@ -9,6 +9,7 @@ import type { RawProviderNotification } from '../../src/integrations/psp/notific
 import { deriveProviderCorrelation } from '../../src/integrations/psp/psp-correlation.ts';
 import { GOPAY_FIXTURE_ACCOUNT_REF, gopayExecutionTarget } from '../fixtures/gopay/execution-target.ts';
 import { GOPAY_FIXTURE_PAYMENT_ID, gopayInquiryResponseBody } from '../fixtures/gopay/payment-responses.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * GoPay sends an unsigned HTTP GET with `?id=<payment id>` (https://doc.gopay.com/#receiving-the-http-notification).
@@ -61,7 +62,7 @@ describe('#1157 GoPay notification', () => {
         signedObject: Option.none(),
         verifiedAt: verifiedInstant,
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1157 A malformed or absent id is rejected as MALFORMED', () =>
@@ -104,7 +105,7 @@ describe('#1157 GoPay notification', () => {
       );
       expect(trigger.actionable).toBe(false);
       expect(trigger.authenticity).toBe('LOOKUP_REQUIRED');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 Notification for another merchant is not submitted', () =>
@@ -134,6 +135,6 @@ describe('#1157 GoPay notification', () => {
       expect(findings.map((finding) => [finding.finding, finding.evidence, finding.orderReference])).toEqual([
         ['VERIFICATION_CONFLICT', Option.none(), Option.none()],
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

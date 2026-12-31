@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Option } from 'effect';
 
 import type { PaymentMonetaryAmount } from '../../shared/domain/payment-money.ts';
@@ -536,7 +537,7 @@ export const acceptPaymentSourceStatement = Effect.fn('PaymentSource.acceptState
   input: PaymentSourceStatementInput,
 ) {
   const { statement } = input;
-  const startedAt = yield* DateTime.now;
+  const startedAt = yield* trustedNow.pipe(Effect.orDie);
   const receivedAt = Option.getOrElse(input.receivedAt, () => startedAt);
   if (DateTime.isGreaterThan(receivedAt, startedAt)) {
     return yield* paymentSourceRejected(
@@ -578,7 +579,7 @@ export const acceptPaymentSourceStatement = Effect.fn('PaymentSource.acceptState
     target: Option.getOrUndefined(target),
   });
   yield* verifyManualRefundEvidence(statement, qualification, target, correctedObservation);
-  const verifiedAt = yield* DateTime.now;
+  const verifiedAt = yield* trustedNow.pipe(Effect.orDie);
   const run: StatementRun = {
     capabilityCorrelated: selectedCapabilityCorrelation(statement, qualification),
     input,

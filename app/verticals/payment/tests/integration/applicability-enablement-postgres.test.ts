@@ -64,6 +64,7 @@ import {
   randomUuid,
 } from './database-fixture.ts';
 import type { PaymentTestDatabase, PaymentTestScope } from './database-fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1147 native evidence for A1 `configure-payment-method-enablement` and R1
@@ -530,7 +531,7 @@ const readHarness = (
     ...composition,
   });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })(
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })(
   '#1147 R1 payment-method-applicability through the Core Read runtime',
   (suite) => {
     suite.effect('#1147 qualifies exact member and Guest terms through the governed Payment adapter', () =>

@@ -75,6 +75,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1157 native evidence for `capture-provider-notification` on the worktree PostgreSQL: the registered
@@ -424,366 +425,362 @@ const storedTextOf = Effect.fn('PspCaptureNative.storedTextOf')(function* stored
   return JSON.stringify([rows, tables]);
 });
 
-it.layer(Layer.mergeAll(NodeCrypto.layer, ProviderNotificationStoreLive), { excludeTestServices: true })(
-  '#1157 capture-provider-notification through the Core Action runtime',
-  (suite) => {
-    suite.effect('#1157 Authentic notification is durably captured before ACK', () =>
-      Effect.gen(function* authenticCaptured() {
-        const { actions, binding, database, scope } = yield* scenario();
-        const body = bodyOf(succeededEvent('evt_c17_capture_authentic'));
-        const signature = signatureOf(body, WEBHOOK_SECRET);
-        const result = yield* deliver(actions, scope, {
-          body,
-          idempotencyKey: 'capture-authentic',
-          providerAccountRef: binding.providerAccountRef,
-          routeBindingId: binding.bindingId,
-          signature,
-        });
-        const row = yield* onlyRow(yield* notificationRows(database, scope.tenantId));
-        expect(summaryOf(result)).toEqual(['CAPTURED', row.notificationId]);
+it.layer(Layer.merge(Layer.mergeAll(NodeCrypto.layer, ProviderNotificationStoreLive), standInDatabaseClock), {
+  excludeTestServices: true,
+})('#1157 capture-provider-notification through the Core Action runtime', (suite) => {
+  suite.effect('#1157 Authentic notification is durably captured before ACK', () =>
+    Effect.gen(function* authenticCaptured() {
+      const { actions, binding, database, scope } = yield* scenario();
+      const body = bodyOf(succeededEvent('evt_c17_capture_authentic'));
+      const signature = signatureOf(body, WEBHOOK_SECRET);
+      const result = yield* deliver(actions, scope, {
+        body,
+        idempotencyKey: 'capture-authentic',
+        providerAccountRef: binding.providerAccountRef,
+        routeBindingId: binding.bindingId,
+        signature,
+      });
+      const row = yield* onlyRow(yield* notificationRows(database, scope.tenantId));
+      expect(summaryOf(result)).toEqual(['CAPTURED', row.notificationId]);
 
-        // The committed row: exact bytes, allow-listed headers, verified trigger facts and the capture provenance.
-        expect([row.legalEntityId, row.bindingId, row.providerFamily, row.environment]).toEqual([
-          scope.legalEntityId,
+      // The committed row: exact bytes, allow-listed headers, verified trigger facts and the capture provenance.
+      expect([row.legalEntityId, row.bindingId, row.providerFamily, row.environment]).toEqual([
+        scope.legalEntityId,
+        binding.bindingId,
+        'STRIPE',
+        'SANDBOX',
+      ]);
+      expect([row.state, row.authenticity, row.deliveryIdentity, row.providerOccurrenceId]).toEqual([
+        'CAPTURED',
+        'SIGNATURE_VERIFIED',
+        'stripe:evt:evt_c17_capture_authentic',
+        'stripe:evt:evt_c17_capture_authentic',
+      ]);
+      expect(new Uint8Array(row.rawBody)).toEqual(body);
+      expect([row.headers, row.query]).toEqual([
+        { 'content-type': 'application/json; charset=utf-8', 'stripe-signature': signature },
+        {},
+      ]);
+      // receivedAt is OntOS's own clock at receipt; never a field of the relay body.
+      expect([row.receivedAt.getTime(), row.verifiedAt.getTime(), row.providerEventAt]).toEqual([
+        RECEIVED_AT_SECONDS * 1000,
+        RECEIVED_AT_SECONDS * 1000,
+        new Date(STRIPE_FIXTURE_EVENT_CREATED * 1000),
+      ]);
+      expect([row.actorPrincipalId, row.compositionRevision]).toEqual([scope.principalId, COMPOSITION_R1]);
+
+      // One completion-bound processing message for payment.core under the invocation's revision.
+      expect(yield* capturedMessages(database, scope.tenantId)).toEqual([
+        {
+          completionConsumerModuleKey: 'payment.core',
+          completionOriginalRevision: COMPOSITION_R1,
+          payloadJson: { data: { notificationId: row.notificationId } },
+        },
+      ]);
+
+      // The processing worker reads the same trigger back through its scoped routine.
+      const stored = yield* readAsWorker(database, scope, row.notificationId);
+      expect(
+        stored.pipe(
+          Option.map((notification) => [
+            notification.state,
+            notification.trigger.actionable,
+            notification.trigger.deliveryIdentity,
+            Option.isSome(notification.trigger.signedObject),
+          ]),
+        ),
+      ).toEqual(Option.some(['CAPTURED', true, 'stripe:evt:evt_c17_capture_authentic', true]));
+    }),
+  );
+
+  suite.effect('#1157 Duplicate delivery is acknowledged idempotently', () =>
+    Effect.gen(function* duplicateDelivery() {
+      const { actions, binding, database, scope } = yield* scenario();
+      const body = bodyOf(succeededEvent('evt_c17_capture_duplicate'));
+      const delivery = {
+        body,
+        providerAccountRef: binding.providerAccountRef,
+        routeBindingId: binding.bindingId,
+        signature: signatureOf(body, WEBHOOK_SECRET),
+      };
+      const first = yield* deliver(actions, scope, { ...delivery, idempotencyKey: 'capture-first' });
+      // The provider redelivers the same event through a new relay delivery.
+      const again = yield* deliver(actions, scope, { ...delivery, idempotencyKey: 'capture-redelivered' });
+      expect(summaryOf(first)[0]).toBe('CAPTURED');
+      expect(summaryOf(again)).toEqual(['DUPLICATE', notificationIdOf(first)]);
+      expect(yield* notificationRows(database, scope.tenantId)).toHaveLength(1);
+      expect(yield* capturedMessages(database, scope.tenantId)).toHaveLength(1);
+
+      // An authentic but unmapped event is stored IGNORED with no processing message; its repeat is DUPLICATE.
+      const balance = bodyOf(
+        stripeEventEnvelope({
+          id: 'evt_c17_capture_balance',
+          object: stripeBalanceObject,
+          type: 'balance.available',
+        }),
+      );
+      const unmapped = {
+        body: balance,
+        providerAccountRef: binding.providerAccountRef,
+        routeBindingId: binding.bindingId,
+        signature: signatureOf(balance, WEBHOOK_SECRET),
+      };
+      const ignored = yield* deliver(actions, scope, { ...unmapped, idempotencyKey: 'capture-ignored' });
+      const ignoredAgain = yield* deliver(actions, scope, { ...unmapped, idempotencyKey: 'capture-ignored-again' });
+      expect(summaryOf(ignored)[0]).toBe('IGNORED');
+      expect(summaryOf(ignoredAgain)).toEqual(['DUPLICATE', notificationIdOf(ignored)]);
+      // The actionable event keeps its exact signed body for the worker; the IGNORED one keeps none.
+      const stored = (yield* notificationRows(database, scope.tenantId)).map((row) => [row.state, row.rawBody.length]);
+      expect(new Set(stored.map((entry) => entry.join(':')))).toEqual(
+        new Set([`CAPTURED:${body.length}`, 'IGNORED:0']),
+      );
+      expect(yield* capturedMessages(database, scope.tenantId)).toHaveLength(1);
+    }),
+  );
+
+  suite.effect('#1157 Forged Stripe signature cannot mutate', () =>
+    Effect.gen(function* forgedSignature() {
+      const { actions, binding, database, scope } = yield* scenario();
+      const body = bodyOf(succeededEvent('evt_c17_capture_forged'));
+      const { bindingId: routeBindingId, providerAccountRef } = binding;
+      // Signed with a secret that is not the binding's webhook secret.
+      const forged = yield* deliver(actions, scope, {
+        body,
+        idempotencyKey: 'capture-forged',
+        providerAccountRef,
+        routeBindingId,
+        signature: signatureOf(body, 'whsec_attacker_controlled_secret'),
+      });
+      // A genuine signature over other bytes does not cover a tampered body.
+      const tampered = yield* deliver(actions, scope, {
+        body,
+        idempotencyKey: 'capture-tampered',
+        providerAccountRef,
+        routeBindingId,
+        signature: signatureOf(bodyOf(succeededEvent('evt_c17_capture_other')), WEBHOOK_SECRET),
+      });
+      const malformed = yield* deliver(actions, scope, {
+        body,
+        idempotencyKey: 'capture-malformed',
+        providerAccountRef,
+        routeBindingId,
+        signature: 'v1=not-a-signature',
+      });
+      expect([forged, tampered, malformed].map(summaryOf)).toEqual([
+        ['REJECTED', 'SIGNATURE_INVALID'],
+        ['REJECTED', 'SIGNATURE_INVALID'],
+        ['REJECTED', 'MALFORMED'],
+      ]);
+      expect(yield* notificationRows(database, scope.tenantId)).toHaveLength(0);
+      expect(yield* capturedMessages(database, scope.tenantId)).toHaveLength(0);
+    }),
+  );
+
+  suite.effect('#1157 Tenant cannot be selected from webhook fields', () =>
+    Effect.gen(function* tenantFromScopeOnly() {
+      const { actions, binding, database, scope } = yield* scenario();
+      // Another Tenant's relay invocation names the first Tenant's binding.
+      const other = yield* makeTestScope;
+      yield* seedCoreScope(database, other);
+      const body = bodyOf(succeededEvent('evt_c17_capture_foreign'));
+      const delivery = {
+        body,
+        providerAccountRef: binding.providerAccountRef,
+        routeBindingId: binding.bindingId,
+        signature: signatureOf(body, WEBHOOK_SECRET),
+      };
+      // Scope fields in the relay body are not part of the contract: the request is refused before any read.
+      const smuggled = yield* deliver(actions, other, {
+        ...delivery,
+        idempotencyKey: 'capture-smuggled',
+        smuggled: { legalEntityId: scope.legalEntityId, tenantId: scope.tenantId },
+      }).pipe(Effect.flip);
+      expect(Predicate.isTagged(smuggled, 'ActionPayloadValidationError')).toBe(true);
+      // Without them, the first Tenant's binding ref is simply unknown in the other Tenant's scope.
+      const foreign = yield* deliver(actions, other, { ...delivery, idempotencyKey: 'capture-foreign' });
+      // The route family must match the binding too: a GoPay route never reaches the Stripe binding.
+      const wrongFamily = yield* deliver(actions, scope, {
+        ...delivery,
+        family: 'GOPAY',
+        idempotencyKey: 'capture-wrong-family',
+      });
+      expect([foreign, wrongFamily].map(summaryOf)).toEqual([
+        ['REJECTED', 'BINDING_UNKNOWN'],
+        ['REJECTED', 'BINDING_UNKNOWN'],
+      ]);
+      expect(yield* notificationRows(database, scope.tenantId)).toHaveLength(0);
+      expect(yield* notificationRows(database, other.tenantId)).toHaveLength(0);
+
+      // The same delivery under the binding's own scope is stored there, and only there.
+      const own = yield* deliver(actions, scope, { ...delivery, idempotencyKey: 'capture-own' });
+      expect(summaryOf(own)[0]).toBe('CAPTURED');
+      const rows = yield* notificationRows(database, scope.tenantId);
+      expect(rows.map((row) => [row.tenantId, row.legalEntityId])).toEqual([[scope.tenantId, scope.legalEntityId]]);
+      expect(yield* notificationRows(database, other.tenantId)).toHaveLength(0);
+    }),
+  );
+  suite.effect('#1155 #1157 A Comgate push is captured without its shop secret', () =>
+    Effect.gen(function* comgateSecretNeverStored() {
+      yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
+      const database = yield* nativeDatabase;
+      const scope = yield* makeTestScope;
+      yield* seedCoreScope(database, scope);
+      const binding = yield* createBinding(
+        database,
+        scope,
+        { _tag: 'COMGATE', merchantId: COMGATE_MERCHANT_ID },
+        COMGATE_SECRET_REF,
+      );
+      const actions = yield* makeActions(database);
+      const adapters = yield* comgateAdapters;
+      // A Comgate push has no signature header; only its content type reaches the capture.
+      const comgate = {
+        adapters,
+        family: 'COMGATE',
+        providerAccountRef: binding.providerAccountRef,
+        routeBindingId: binding.bindingId,
+        signature: 'not-sent-by-comgate',
+      } as const;
+      const credentials = credentialConfig({
+        [COMGATE_SECRET_REF]: { family: 'COMGATE', secret: COMGATE_FAKE_SECRET },
+      });
+      const deliverComgate = (input: Omit<DeliveryInput, keyof typeof comgate>) =>
+        deliver(actions, scope, { ...comgate, ...input }).pipe(Effect.provideContext(credentials));
+
+      // Authentic pushes (REST v2 JSON and v1 form) carry the shop secret in their bodies.
+      const paid = yield* deliverComgate({
+        body: comgateJsonPush(COMGATE_FAKE_SECRET, 'PAID'),
+        headers: { contentType: 'application/json' },
+        idempotencyKey: 'comgate-paid',
+      });
+      const cancelled = yield* deliverComgate({
+        body: comgateFormPush(COMGATE_FAKE_SECRET, 'CANCELLED'),
+        headers: { contentType: 'application/x-www-form-urlencoded; charset=UTF-8' },
+        idempotencyKey: 'comgate-cancelled',
+      });
+      // The same source occurrence redelivered is still recognised without its body.
+      const redelivered = yield* deliverComgate({
+        body: comgateJsonPush(COMGATE_FAKE_SECRET, 'PAID'),
+        headers: { contentType: 'application/json' },
+        idempotencyKey: 'comgate-paid-again',
+      });
+      // Not authentic: a wrong secret, and the right secret for another merchant. Nothing of either is stored.
+      const wrongSecret = yield* deliverComgate({
+        body: comgateJsonPush(`${COMGATE_FAKE_SECRET}-guess`, 'PAID'),
+        headers: { contentType: 'application/json' },
+        idempotencyKey: 'comgate-wrong-secret',
+      });
+      const otherMerchant = yield* deliverComgate({
+        body: utf8ToBytes(JSON.stringify({ ...comgatePushFields(COMGATE_FAKE_SECRET, 'PAID'), merchant: '654321' })),
+        headers: { contentType: 'application/json' },
+        idempotencyKey: 'comgate-other-merchant',
+      });
+      expect([paid, cancelled].map((result) => summaryOf(result)[0])).toEqual(['CAPTURED', 'CAPTURED']);
+      expect([redelivered, wrongSecret, otherMerchant].map(summaryOf)).toEqual([
+        ['DUPLICATE', notificationIdOf(paid)],
+        ['REJECTED', 'SECRET_MISMATCH'],
+        ['REJECTED', 'MERCHANT_MISMATCH'],
+      ]);
+
+      // The shop secret appears nowhere this Tenant's captures wrote, in any column or payload.
+      const rows = yield* notificationRows(database, scope.tenantId);
+      expect(
+        new Set(rows.map((row) => [row.deliveryIdentity, row.authenticity, row.rawBody.length].join(' '))),
+      ).toEqual(
+        new Set([
+          `comgate:${COMGATE_TRANS_ID}:CANCELLED SHARED_SECRET_VERIFIED 0`,
+          `comgate:${COMGATE_TRANS_ID}:PAID SHARED_SECRET_VERIFIED 0`,
+        ]),
+      );
+      const stored = yield* storedTextOf(database, scope.tenantId);
+      expect(stored).toContain(`comgate:${COMGATE_TRANS_ID}:PAID`);
+      expect(stored).not.toContain(COMGATE_FAKE_SECRET);
+      expect(stored).not.toContain(bytesToHex(utf8ToBytes(COMGATE_FAKE_SECRET)));
+      expect(yield* capturedMessages(database, scope.tenantId)).toHaveLength(2);
+
+      // The worker still has everything it needs: the transaction to look up through the binding, and the
+      // pushed status to compare with that lookup.
+      const paidNotificationId = notificationIdOf(paid);
+      assert.isDefined(paidNotificationId);
+      const read = yield* readAsWorker(database, scope, paidNotificationId);
+      expect(
+        read.pipe(
+          Option.map((notification) => [
+            notification.bindingId,
+            notification.trigger.providerRefs,
+            notification.trigger.claimedStatus,
+            notification.trigger.signedObject,
+          ]),
+        ),
+      ).toEqual(
+        Option.some([
           binding.bindingId,
-          'STRIPE',
-          'SANDBOX',
-        ]);
-        expect([row.state, row.authenticity, row.deliveryIdentity, row.providerOccurrenceId]).toEqual([
-          'CAPTURED',
-          'SIGNATURE_VERIFIED',
-          'stripe:evt:evt_c17_capture_authentic',
-          'stripe:evt:evt_c17_capture_authentic',
-        ]);
-        expect(new Uint8Array(row.rawBody)).toEqual(body);
-        expect([row.headers, row.query]).toEqual([
-          { 'content-type': 'application/json; charset=utf-8', 'stripe-signature': signature },
-          {},
-        ]);
-        // receivedAt is OntOS's own clock at receipt; never a field of the relay body.
-        expect([row.receivedAt.getTime(), row.verifiedAt.getTime(), row.providerEventAt]).toEqual([
-          RECEIVED_AT_SECONDS * 1000,
-          RECEIVED_AT_SECONDS * 1000,
-          new Date(STRIPE_FIXTURE_EVENT_CREATED * 1000),
-        ]);
-        expect([row.actorPrincipalId, row.compositionRevision]).toEqual([scope.principalId, COMPOSITION_R1]);
+          [{ _tag: 'COMGATE_TRANSACTION', transId: COMGATE_TRANS_ID }],
+          Option.some('PAID'),
+          Option.none(),
+        ]),
+      );
+    }),
+  );
 
-        // One completion-bound processing message for payment.core under the invocation's revision.
-        expect(yield* capturedMessages(database, scope.tenantId)).toEqual([
-          {
-            completionConsumerModuleKey: 'payment.core',
-            completionOriginalRevision: COMPOSITION_R1,
-            payloadJson: { data: { notificationId: row.notificationId } },
-          },
-        ]);
+  suite.effect('#1157 #1153 capture rechecks the signed binding route before anything is stored', () =>
+    Effect.gen(function* routeRecheck() {
+      const { actions, binding, database, scope } = yield* scenario();
+      const body = bodyOf(succeededEvent('evt_c17_capture_route'));
+      const delivery = {
+        body,
+        providerAccountRef: binding.providerAccountRef,
+        routeBindingId: binding.bindingId,
+        signature: signatureOf(body, WEBHOOK_SECRET),
+      };
+      // A relay invocation without a verified route scope is refused before any read or write.
+      const unrouted = yield* deliver(actions, scope, {
+        ...delivery,
+        idempotencyKey: 'capture-unrouted',
+        principal: principalOf(scope),
+      }).pipe(Effect.flip);
+      expect(Predicate.isTagged(unrouted, 'PaymentUnavailable')).toBe(true);
 
-        // The processing worker reads the same trigger back through its scoped routine.
-        const stored = yield* readAsWorker(database, scope, row.notificationId);
-        expect(
-          stored.pipe(
-            Option.map((notification) => [
-              notification.state,
-              notification.trigger.actionable,
-              notification.trigger.deliveryIdentity,
-              Option.isSome(notification.trigger.signedObject),
-            ]),
-          ),
-        ).toEqual(Option.some(['CAPTURED', true, 'stripe:evt:evt_c17_capture_authentic', true]));
-      }),
-    );
+      // Another merchant's binding in the same Selling Legal Entity: its signed route never reaches this binding.
+      const other = yield* createBinding(
+        database,
+        scope,
+        { _tag: 'COMGATE', merchantId: COMGATE_MERCHANT_ID },
+        COMGATE_SECRET_REF,
+      );
+      const crossed = yield* deliver(actions, scope, {
+        ...delivery,
+        idempotencyKey: 'capture-crossed',
+        routeBindingId: other.bindingId,
+      });
+      // The binding's own route at a revision it never had.
+      const stale = yield* deliver(actions, scope, {
+        ...delivery,
+        idempotencyKey: 'capture-stale-route',
+        principal: routeScopedPrincipalOf(scope, {
+          bindingId: binding.bindingId,
+          compositionRevision: COMPOSITION_R1,
+          operation: CAPTURE_ROUTE_OPERATION,
+          routeRevision: 2,
+        }),
+      });
+      // A payload naming another environment than the routed binding's.
+      const crossEnvironment = yield* deliver(actions, scope, {
+        ...delivery,
+        environment: 'LIVE',
+        idempotencyKey: 'capture-cross-environment',
+      });
+      expect([crossed, stale, crossEnvironment].map(summaryOf)).toEqual([
+        ['REJECTED', 'BINDING_UNKNOWN'],
+        ['REJECTED', 'BINDING_UNKNOWN'],
+        ['REJECTED', 'BINDING_UNKNOWN'],
+      ]);
+      expect(yield* notificationRows(database, scope.tenantId)).toHaveLength(0);
+      expect(yield* capturedMessages(database, scope.tenantId)).toHaveLength(0);
 
-    suite.effect('#1157 Duplicate delivery is acknowledged idempotently', () =>
-      Effect.gen(function* duplicateDelivery() {
-        const { actions, binding, database, scope } = yield* scenario();
-        const body = bodyOf(succeededEvent('evt_c17_capture_duplicate'));
-        const delivery = {
-          body,
-          providerAccountRef: binding.providerAccountRef,
-          routeBindingId: binding.bindingId,
-          signature: signatureOf(body, WEBHOOK_SECRET),
-        };
-        const first = yield* deliver(actions, scope, { ...delivery, idempotencyKey: 'capture-first' });
-        // The provider redelivers the same event through a new relay delivery.
-        const again = yield* deliver(actions, scope, { ...delivery, idempotencyKey: 'capture-redelivered' });
-        expect(summaryOf(first)[0]).toBe('CAPTURED');
-        expect(summaryOf(again)).toEqual(['DUPLICATE', notificationIdOf(first)]);
-        expect(yield* notificationRows(database, scope.tenantId)).toHaveLength(1);
-        expect(yield* capturedMessages(database, scope.tenantId)).toHaveLength(1);
-
-        // An authentic but unmapped event is stored IGNORED with no processing message; its repeat is DUPLICATE.
-        const balance = bodyOf(
-          stripeEventEnvelope({
-            id: 'evt_c17_capture_balance',
-            object: stripeBalanceObject,
-            type: 'balance.available',
-          }),
-        );
-        const unmapped = {
-          body: balance,
-          providerAccountRef: binding.providerAccountRef,
-          routeBindingId: binding.bindingId,
-          signature: signatureOf(balance, WEBHOOK_SECRET),
-        };
-        const ignored = yield* deliver(actions, scope, { ...unmapped, idempotencyKey: 'capture-ignored' });
-        const ignoredAgain = yield* deliver(actions, scope, { ...unmapped, idempotencyKey: 'capture-ignored-again' });
-        expect(summaryOf(ignored)[0]).toBe('IGNORED');
-        expect(summaryOf(ignoredAgain)).toEqual(['DUPLICATE', notificationIdOf(ignored)]);
-        // The actionable event keeps its exact signed body for the worker; the IGNORED one keeps none.
-        const stored = (yield* notificationRows(database, scope.tenantId)).map((row) => [
-          row.state,
-          row.rawBody.length,
-        ]);
-        expect(new Set(stored.map((entry) => entry.join(':')))).toEqual(
-          new Set([`CAPTURED:${body.length}`, 'IGNORED:0']),
-        );
-        expect(yield* capturedMessages(database, scope.tenantId)).toHaveLength(1);
-      }),
-    );
-
-    suite.effect('#1157 Forged Stripe signature cannot mutate', () =>
-      Effect.gen(function* forgedSignature() {
-        const { actions, binding, database, scope } = yield* scenario();
-        const body = bodyOf(succeededEvent('evt_c17_capture_forged'));
-        const { bindingId: routeBindingId, providerAccountRef } = binding;
-        // Signed with a secret that is not the binding's webhook secret.
-        const forged = yield* deliver(actions, scope, {
-          body,
-          idempotencyKey: 'capture-forged',
-          providerAccountRef,
-          routeBindingId,
-          signature: signatureOf(body, 'whsec_attacker_controlled_secret'),
-        });
-        // A genuine signature over other bytes does not cover a tampered body.
-        const tampered = yield* deliver(actions, scope, {
-          body,
-          idempotencyKey: 'capture-tampered',
-          providerAccountRef,
-          routeBindingId,
-          signature: signatureOf(bodyOf(succeededEvent('evt_c17_capture_other')), WEBHOOK_SECRET),
-        });
-        const malformed = yield* deliver(actions, scope, {
-          body,
-          idempotencyKey: 'capture-malformed',
-          providerAccountRef,
-          routeBindingId,
-          signature: 'v1=not-a-signature',
-        });
-        expect([forged, tampered, malformed].map(summaryOf)).toEqual([
-          ['REJECTED', 'SIGNATURE_INVALID'],
-          ['REJECTED', 'SIGNATURE_INVALID'],
-          ['REJECTED', 'MALFORMED'],
-        ]);
-        expect(yield* notificationRows(database, scope.tenantId)).toHaveLength(0);
-        expect(yield* capturedMessages(database, scope.tenantId)).toHaveLength(0);
-      }),
-    );
-
-    suite.effect('#1157 Tenant cannot be selected from webhook fields', () =>
-      Effect.gen(function* tenantFromScopeOnly() {
-        const { actions, binding, database, scope } = yield* scenario();
-        // Another Tenant's relay invocation names the first Tenant's binding.
-        const other = yield* makeTestScope;
-        yield* seedCoreScope(database, other);
-        const body = bodyOf(succeededEvent('evt_c17_capture_foreign'));
-        const delivery = {
-          body,
-          providerAccountRef: binding.providerAccountRef,
-          routeBindingId: binding.bindingId,
-          signature: signatureOf(body, WEBHOOK_SECRET),
-        };
-        // Scope fields in the relay body are not part of the contract: the request is refused before any read.
-        const smuggled = yield* deliver(actions, other, {
-          ...delivery,
-          idempotencyKey: 'capture-smuggled',
-          smuggled: { legalEntityId: scope.legalEntityId, tenantId: scope.tenantId },
-        }).pipe(Effect.flip);
-        expect(Predicate.isTagged(smuggled, 'ActionPayloadValidationError')).toBe(true);
-        // Without them, the first Tenant's binding ref is simply unknown in the other Tenant's scope.
-        const foreign = yield* deliver(actions, other, { ...delivery, idempotencyKey: 'capture-foreign' });
-        // The route family must match the binding too: a GoPay route never reaches the Stripe binding.
-        const wrongFamily = yield* deliver(actions, scope, {
-          ...delivery,
-          family: 'GOPAY',
-          idempotencyKey: 'capture-wrong-family',
-        });
-        expect([foreign, wrongFamily].map(summaryOf)).toEqual([
-          ['REJECTED', 'BINDING_UNKNOWN'],
-          ['REJECTED', 'BINDING_UNKNOWN'],
-        ]);
-        expect(yield* notificationRows(database, scope.tenantId)).toHaveLength(0);
-        expect(yield* notificationRows(database, other.tenantId)).toHaveLength(0);
-
-        // The same delivery under the binding's own scope is stored there, and only there.
-        const own = yield* deliver(actions, scope, { ...delivery, idempotencyKey: 'capture-own' });
-        expect(summaryOf(own)[0]).toBe('CAPTURED');
-        const rows = yield* notificationRows(database, scope.tenantId);
-        expect(rows.map((row) => [row.tenantId, row.legalEntityId])).toEqual([[scope.tenantId, scope.legalEntityId]]);
-        expect(yield* notificationRows(database, other.tenantId)).toHaveLength(0);
-      }),
-    );
-    suite.effect('#1155 #1157 A Comgate push is captured without its shop secret', () =>
-      Effect.gen(function* comgateSecretNeverStored() {
-        yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
-        const database = yield* nativeDatabase;
-        const scope = yield* makeTestScope;
-        yield* seedCoreScope(database, scope);
-        const binding = yield* createBinding(
-          database,
-          scope,
-          { _tag: 'COMGATE', merchantId: COMGATE_MERCHANT_ID },
-          COMGATE_SECRET_REF,
-        );
-        const actions = yield* makeActions(database);
-        const adapters = yield* comgateAdapters;
-        // A Comgate push has no signature header; only its content type reaches the capture.
-        const comgate = {
-          adapters,
-          family: 'COMGATE',
-          providerAccountRef: binding.providerAccountRef,
-          routeBindingId: binding.bindingId,
-          signature: 'not-sent-by-comgate',
-        } as const;
-        const credentials = credentialConfig({
-          [COMGATE_SECRET_REF]: { family: 'COMGATE', secret: COMGATE_FAKE_SECRET },
-        });
-        const deliverComgate = (input: Omit<DeliveryInput, keyof typeof comgate>) =>
-          deliver(actions, scope, { ...comgate, ...input }).pipe(Effect.provideContext(credentials));
-
-        // Authentic pushes (REST v2 JSON and v1 form) carry the shop secret in their bodies.
-        const paid = yield* deliverComgate({
-          body: comgateJsonPush(COMGATE_FAKE_SECRET, 'PAID'),
-          headers: { contentType: 'application/json' },
-          idempotencyKey: 'comgate-paid',
-        });
-        const cancelled = yield* deliverComgate({
-          body: comgateFormPush(COMGATE_FAKE_SECRET, 'CANCELLED'),
-          headers: { contentType: 'application/x-www-form-urlencoded; charset=UTF-8' },
-          idempotencyKey: 'comgate-cancelled',
-        });
-        // The same source occurrence redelivered is still recognised without its body.
-        const redelivered = yield* deliverComgate({
-          body: comgateJsonPush(COMGATE_FAKE_SECRET, 'PAID'),
-          headers: { contentType: 'application/json' },
-          idempotencyKey: 'comgate-paid-again',
-        });
-        // Not authentic: a wrong secret, and the right secret for another merchant. Nothing of either is stored.
-        const wrongSecret = yield* deliverComgate({
-          body: comgateJsonPush(`${COMGATE_FAKE_SECRET}-guess`, 'PAID'),
-          headers: { contentType: 'application/json' },
-          idempotencyKey: 'comgate-wrong-secret',
-        });
-        const otherMerchant = yield* deliverComgate({
-          body: utf8ToBytes(JSON.stringify({ ...comgatePushFields(COMGATE_FAKE_SECRET, 'PAID'), merchant: '654321' })),
-          headers: { contentType: 'application/json' },
-          idempotencyKey: 'comgate-other-merchant',
-        });
-        expect([paid, cancelled].map((result) => summaryOf(result)[0])).toEqual(['CAPTURED', 'CAPTURED']);
-        expect([redelivered, wrongSecret, otherMerchant].map(summaryOf)).toEqual([
-          ['DUPLICATE', notificationIdOf(paid)],
-          ['REJECTED', 'SECRET_MISMATCH'],
-          ['REJECTED', 'MERCHANT_MISMATCH'],
-        ]);
-
-        // The shop secret appears nowhere this Tenant's captures wrote, in any column or payload.
-        const rows = yield* notificationRows(database, scope.tenantId);
-        expect(
-          new Set(rows.map((row) => [row.deliveryIdentity, row.authenticity, row.rawBody.length].join(' '))),
-        ).toEqual(
-          new Set([
-            `comgate:${COMGATE_TRANS_ID}:CANCELLED SHARED_SECRET_VERIFIED 0`,
-            `comgate:${COMGATE_TRANS_ID}:PAID SHARED_SECRET_VERIFIED 0`,
-          ]),
-        );
-        const stored = yield* storedTextOf(database, scope.tenantId);
-        expect(stored).toContain(`comgate:${COMGATE_TRANS_ID}:PAID`);
-        expect(stored).not.toContain(COMGATE_FAKE_SECRET);
-        expect(stored).not.toContain(bytesToHex(utf8ToBytes(COMGATE_FAKE_SECRET)));
-        expect(yield* capturedMessages(database, scope.tenantId)).toHaveLength(2);
-
-        // The worker still has everything it needs: the transaction to look up through the binding, and the
-        // pushed status to compare with that lookup.
-        const paidNotificationId = notificationIdOf(paid);
-        assert.isDefined(paidNotificationId);
-        const read = yield* readAsWorker(database, scope, paidNotificationId);
-        expect(
-          read.pipe(
-            Option.map((notification) => [
-              notification.bindingId,
-              notification.trigger.providerRefs,
-              notification.trigger.claimedStatus,
-              notification.trigger.signedObject,
-            ]),
-          ),
-        ).toEqual(
-          Option.some([
-            binding.bindingId,
-            [{ _tag: 'COMGATE_TRANSACTION', transId: COMGATE_TRANS_ID }],
-            Option.some('PAID'),
-            Option.none(),
-          ]),
-        );
-      }),
-    );
-
-    suite.effect('#1157 #1153 capture rechecks the signed binding route before anything is stored', () =>
-      Effect.gen(function* routeRecheck() {
-        const { actions, binding, database, scope } = yield* scenario();
-        const body = bodyOf(succeededEvent('evt_c17_capture_route'));
-        const delivery = {
-          body,
-          providerAccountRef: binding.providerAccountRef,
-          routeBindingId: binding.bindingId,
-          signature: signatureOf(body, WEBHOOK_SECRET),
-        };
-        // A relay invocation without a verified route scope is refused before any read or write.
-        const unrouted = yield* deliver(actions, scope, {
-          ...delivery,
-          idempotencyKey: 'capture-unrouted',
-          principal: principalOf(scope),
-        }).pipe(Effect.flip);
-        expect(Predicate.isTagged(unrouted, 'PaymentUnavailable')).toBe(true);
-
-        // Another merchant's binding in the same Selling Legal Entity: its signed route never reaches this binding.
-        const other = yield* createBinding(
-          database,
-          scope,
-          { _tag: 'COMGATE', merchantId: COMGATE_MERCHANT_ID },
-          COMGATE_SECRET_REF,
-        );
-        const crossed = yield* deliver(actions, scope, {
-          ...delivery,
-          idempotencyKey: 'capture-crossed',
-          routeBindingId: other.bindingId,
-        });
-        // The binding's own route at a revision it never had.
-        const stale = yield* deliver(actions, scope, {
-          ...delivery,
-          idempotencyKey: 'capture-stale-route',
-          principal: routeScopedPrincipalOf(scope, {
-            bindingId: binding.bindingId,
-            compositionRevision: COMPOSITION_R1,
-            operation: CAPTURE_ROUTE_OPERATION,
-            routeRevision: 2,
-          }),
-        });
-        // A payload naming another environment than the routed binding's.
-        const crossEnvironment = yield* deliver(actions, scope, {
-          ...delivery,
-          environment: 'LIVE',
-          idempotencyKey: 'capture-cross-environment',
-        });
-        expect([crossed, stale, crossEnvironment].map(summaryOf)).toEqual([
-          ['REJECTED', 'BINDING_UNKNOWN'],
-          ['REJECTED', 'BINDING_UNKNOWN'],
-          ['REJECTED', 'BINDING_UNKNOWN'],
-        ]);
-        expect(yield* notificationRows(database, scope.tenantId)).toHaveLength(0);
-        expect(yield* capturedMessages(database, scope.tenantId)).toHaveLength(0);
-
-        // The verified notification is still captured under its own route.
-        const own = yield* deliver(actions, scope, { ...delivery, idempotencyKey: 'capture-routed' });
-        expect(summaryOf(own)[0]).toBe('CAPTURED');
-      }),
-    );
-  },
-);
+      // The verified notification is still captured under its own route.
+      const own = yield* deliver(actions, scope, { ...delivery, idempotencyKey: 'capture-routed' });
+      expect(summaryOf(own)[0]).toBe('CAPTURED');
+    }),
+  );
+});

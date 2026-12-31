@@ -1,4 +1,5 @@
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, asc, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option } from 'effect';
 
@@ -160,7 +161,7 @@ export const paymentApplicabilityPersistenceForTransaction = (
     input: ConfigurePaymentMethodEnablementInput,
   ) {
     const scope = yield* ownerScope;
-    const configuredAt = DateTime.toDateUtc(yield* DateTime.now);
+    const configuredAt = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     const [row] = yield* transaction
       .insert(methodEnablements)
       .values({
@@ -207,7 +208,7 @@ export const paymentApplicabilityPersistenceForTransaction = (
     if (current.enabled === input.enabled) {
       return { changed: false, record: recordOf(current) } satisfies ConfigurePaymentMethodEnablementOutcome;
     }
-    const configuredAt = DateTime.toDateUtc(yield* DateTime.now);
+    const configuredAt = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     const [updated] = yield* transaction
       .update(methodEnablements)
       .set({

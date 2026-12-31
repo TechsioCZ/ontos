@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext, OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 
@@ -375,7 +376,7 @@ const recordLostReplay = Effect.fn('GatewayOperationRecovery.recordLostReplay')(
   if (record.state === 'PREPARED') {
     const ledger = yield* ProviderDispatchLedger;
     yield* ledger.recordOutcomeUnknown({
-      at: yield* DateTime.now,
+      at: yield* trustedNow.pipe(Effect.orDie),
       operationId: record.operationId,
       scope: call.scope,
       workerContext: call.workerContext,
@@ -392,7 +393,7 @@ const recordReplayResponse = Effect.fn('GatewayOperationRecovery.recordReplayRes
   response: ProviderDispatchResponse,
 ) {
   const ledger = yield* ProviderDispatchLedger;
-  const now = yield* DateTime.now;
+  const now = yield* trustedNow.pipe(Effect.orDie);
   const write = { operationId: record.operationId, scope: call.scope, workerContext: call.workerContext };
   const finding = yield* Match.valueTags(response, {
     ACKNOWLEDGED: (acknowledged) => {
@@ -516,7 +517,7 @@ const lookUp = Effect.fn('GatewayOperationRecovery.lookUp')(function* lookUp(
   record: ProviderDispatchRecord,
   expected: GatewayExpectedEffect,
 ) {
-  const lookupTarget = lookupTargetOf(record, yield* DateTime.now);
+  const lookupTarget = lookupTargetOf(record, yield* trustedNow.pipe(Effect.orDie));
   if (Option.isNone(lookupTarget)) {
     return stepWithout('NONE', 'lookup_not_possible_without_provider_ref');
   }
@@ -723,7 +724,7 @@ export const recoverGatewayOperationInScope = Effect.fn('GatewayOperationRecover
     const ledger = yield* ProviderDispatchLedger;
     const record = yield* ledger.readByOperation({ operationId: operation.operationId, scope });
     const retained = record.pipe(Option.flatMap((row) => retainedReplayGuaranteeOf(row, scope)));
-    const mode = recoveryModeAtDispatch(message, operation, ownerScope, yield* DateTime.now, retained);
+    const mode = recoveryModeAtDispatch(message, operation, ownerScope, yield* trustedNow.pipe(Effect.orDie), retained);
     const { binding } = operation;
     const report: GatewayRecoveryReport = isGatewayBinding(binding)
       ? yield* recoverGatewayOperation(operation, binding, mode, scope, workerContext, record)

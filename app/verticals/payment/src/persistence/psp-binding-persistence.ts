@@ -1,4 +1,5 @@
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq, sql } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
@@ -178,7 +179,8 @@ const credentialViewOf = (row: CredentialRow) =>
 
 /** The later of now and the previous configuration time: the database refuses a configuration moving back. */
 const configurationTime = (previous: Option.Option<Date>) =>
-  DateTime.now.pipe(
+  trustedNow.pipe(
+    Effect.orDie,
     Effect.map((now) => {
       const at = DateTime.toDateUtc(now);
       return Option.match(previous, {

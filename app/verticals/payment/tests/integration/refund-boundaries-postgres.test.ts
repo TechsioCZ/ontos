@@ -1,5 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Array as Arr, Effect, Order, Result, Schema } from 'effect';
+import { Layer, Array as Arr, Effect, Order, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -49,6 +49,7 @@ import {
   refundRuntimePermission,
 } from '../support/refund-native-runtime.ts';
 import type { RefundNativeRuntime } from '../support/refund-native-runtime.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1150 "Also cover" boundaries through the registered refund and cancellation Actions on native
@@ -98,7 +99,7 @@ const remainingOf = (aggregate: PaymentAggregateRecord) => {
   return PaymentFundsLedger.$is('Established')(ledger) ? ledger.remaining.amountMinor : -1;
 };
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('#1150 foreign Payment, purchase items, account and environment never satisfy a refund', () =>
     native(
       Effect.gen(function* foreignScopeNegatives() {

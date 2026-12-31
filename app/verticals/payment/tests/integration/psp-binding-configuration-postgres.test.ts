@@ -2,7 +2,7 @@ import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import type { PgClient } from '@effect/sql-pg';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
-import { ConfigProvider, Effect, Option, Predicate, Schema } from 'effect';
+import { Layer, ConfigProvider, Effect, Option, Predicate, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -66,6 +66,7 @@ import {
   withPersistence,
 } from './database-fixture.ts';
 import type { PaymentTestDatabase, PaymentTestScope } from './database-fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1155 native evidence for the Provider Account Binding Actions and both binding resolvers on the worktree
@@ -311,7 +312,7 @@ describe('#1155 Provider Account Binding persistence', () => {
   );
 });
 
-it.layer(GatewayBindingResolverLive, { excludeTestServices: true })(
+it.layer(Layer.merge(GatewayBindingResolverLive, standInDatabaseClock), { excludeTestServices: true })(
   '#1155 binding resolution of existing operations',
   (suite) => {
     suite.effect('#1155 Binding is immutable for an existing payment', () =>
@@ -566,7 +567,7 @@ const principalOf = (scope: PaymentTestScope) => ({
   tenantId: scope.tenantId,
 });
 
-it.layer(testNotificationRoutesLive, { excludeTestServices: true })(
+it.layer(Layer.merge(testNotificationRoutesLive, standInDatabaseClock), { excludeTestServices: true })(
   '#1155 binding Actions through the Core Action runtime',
   (suite) => {
     suite.effect('#1155 configure and rotate run through their descriptors; a non-admin principal is denied', () =>

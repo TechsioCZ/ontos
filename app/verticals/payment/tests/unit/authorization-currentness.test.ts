@@ -44,6 +44,7 @@ import { DeliveryCapabilityPort } from '../../src/ports/delivery-capability-port
 import { PaymentTermEvidencePort } from '../../src/ports/payment-term-evidence-port.ts';
 import type { PaymentTermPurchase } from '../../src/ports/payment-term-evidence-port.ts';
 import { PickupCapabilityPort } from '../../src/ports/pickup-capability-port.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const czk = (amountMinor: number): PaymentMonetaryAmount => ({ amountMinor, currency: 'CZK' });
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -590,7 +591,7 @@ describe('#1149 method-condition owner questions concern the exact stored purcha
       ).pipe(Effect.provideContext(Context.merge(notConsulted, recordingTermOwner)));
       expect(MethodConditionCheck.$is('Met')(check)).toBe(true);
       expect(asked).toStrictEqual([{ _tag: 'PURCHASING_CONTEXT', purchasingContext: guestBuyer }]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1149 COD is not met when the Delivery owner names another carrier for the bound offer', () =>

@@ -46,6 +46,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /** Recovery overdue: create/collect/recovery lifecycle through the registered Actions on PostgreSQL. */
 
@@ -195,7 +196,9 @@ const setup = Effect.fn('RecoveryOverdue.setup')(function* setup() {
 
 type Setup = Effect.Success<ReturnType<typeof setup>>;
 
-it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     '#1151 an overdue gateway COLLECT with no callback becomes INDETERMINATE (spec: timeout/missing callback)',
     () =>

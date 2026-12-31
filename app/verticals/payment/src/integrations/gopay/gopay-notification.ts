@@ -1,4 +1,5 @@
-import { DateTime, Effect, Option } from 'effect';
+import { trustedNow } from '@app/core-runtime';
+import { Effect, Option } from 'effect';
 
 import { DELIVERY_IDENTITY_MAX_LENGTH } from '../psp/notification-envelope.ts';
 import type { RawProviderNotification, VerifiedNotificationCapture } from '../psp/notification-envelope.ts';
@@ -62,7 +63,7 @@ export const verifyGopayNotification = Effect.fn('GopayNotification.verifyGopayN
     if (deliveryIdentity.length > DELIVERY_IDENTITY_MAX_LENGTH) {
       return yield* Effect.fail(reject('MALFORMED'));
     }
-    const verifiedAt = yield* DateTime.now;
+    const verifiedAt = yield* trustedNow.pipe(Effect.orDie);
     const trigger: VerifiedNotificationCapture = {
       actionable: !recurring,
       authenticity: 'LOOKUP_REQUIRED',

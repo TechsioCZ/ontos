@@ -1,4 +1,4 @@
-import { isPostgresUniqueViolation } from '@app/core-runtime';
+import { isPostgresUniqueViolation, trustedNow } from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { PaymentTermDefinitionSnapshotSchema } from '@app/payment-term-catalog-contracts/payment-term';
 import type { PaymentTermDefinitionSnapshot } from '@app/payment-term-catalog-contracts/payment-term';
@@ -396,7 +396,7 @@ export const paymentAggregatePersistenceForTransaction = (
       ? Effect.fail(paymentUnavailable('A verified Selling Legal Entity scope is required'))
       : Effect.succeed({ legalEntityId, tenantId });
   });
-  const now = DateTime.now.pipe(Effect.map(DateTime.toDateUtc));
+  const now = trustedNow.pipe(Effect.orDie, Effect.map(DateTime.toDateUtc));
 
   const selectPayment = Effect.fn('PaymentAggregatePersistence.selectPayment')(function* selectPayment(
     paymentId: string,

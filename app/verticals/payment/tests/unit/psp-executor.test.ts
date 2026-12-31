@@ -53,6 +53,7 @@ import type {
 } from '../../src/integrations/psp/psp-request.ts';
 import { PreparedProviderRequestSchema, ProviderFindingResultSchema } from '../../src/integrations/psp/psp-result.ts';
 import type { PreparedProviderRequest, ProviderDispatchResponse } from '../../src/integrations/psp/psp-result.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1153 #1156 #1158 The gateway executor over in-memory fakes of its ports. The fake legal-entity fan-out
@@ -754,7 +755,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
       expect((record?.returnToken ?? Option.none()).pipe(Option.map((token) => token.length))).toEqual(Option.some(22));
       // COLLECTION_PENDING is not kept as submission debt.
       expect(world.evidence).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 Crash after handoff never double-sends', () =>
@@ -780,7 +781,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
       expect(Exit.isSuccess(yield* deliver(stripe, collectSpec('STRIPE')))).toBe(true);
       expect([sends(stripe), sends(stripe, 'PREPARE_COLLECT'), sends(stripe, 'REPLAY')]).toEqual([1, 1, 1]);
       expect(stateOf(stripe, COLLECT_ID)).toBe('ACKNOWLEDGED');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 Cancellation races with collection (cancel first)', () =>
@@ -802,7 +803,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
       // The collection delivery arrives later: nothing is prepared or sent.
       expect(Exit.isSuccess(yield* deliver(world, collectSpec('STRIPE')))).toBe(true);
       expect(world.calls).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 Cancellation races with collection (collection first)', () =>
@@ -834,7 +835,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
       expect(world.calls.find((call) => call.kind === 'PREPARE_CANCEL')?.providerTarget).toEqual(PAYMENT_REFS.STRIPE);
       expect(stateOf(world, CANCEL_ID)).toBe('ACKNOWLEDGED');
       expect(factsOf(world)).toEqual([[CANCEL_ID, 'CANCEL_CONFIRMED']]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 A cancel refused because the customer already paid keeps the proven collection', () =>
@@ -858,7 +859,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
         [COLLECT_ID, 'COLLECTION_CONFIRMED'],
       ]);
       expect(world.evidence.map((stored) => stored.origin)).toEqual(['DISPATCH_RESPONSE', 'DISPATCH_RESPONSE']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 A cancel whose target never resolves ends TARGET_UNRESOLVED, never CANCEL_CONFIRMED', () =>
@@ -872,7 +873,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
       expect(Exit.isSuccess(yield* deliver(world, cancelSpec('GOPAY')))).toBe(true);
       expect(stateOf(world, CANCEL_ID)).toBe('TARGET_UNRESOLVED');
       expect(factsOf(world)).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 Unrelated gateway is unavailable', () =>
@@ -891,7 +892,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
       // A binding that stays unresolvable past the wait budget fails typed for Core's retry policy.
       yield* at(86_400_000);
       expect(failureTag(yield* deliver(world, gopay))).toEqual(Option.some('GatewayProviderUnavailable'));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 Same logical refund but changed basis conflicts', () =>
@@ -919,7 +920,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
         Option.some('GatewayDispatchConflict'),
       );
       expect(world.calls.length).toBe(callsBefore);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 A second GoPay refund waits for the first, then ends NOT_SENT', () =>
@@ -942,7 +943,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
       expect(world.dispatches.get(second.operationId)?.notSentReason).toEqual(Option.some('PRIOR_REFUND_UNRESOLVED'));
       expect(factsOf(world).at(-1)).toEqual([second.operationId, 'REFUND_NOT_EFFECTED']);
       expect(sends(world, 'PREPARE_REFUND')).toBe(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 A GoPay refund commits its pre-dispatch refund baseline with the request before the send', () =>
@@ -971,7 +972,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
       expect(sends(world, 'PREPARE_REFUND')).toBe(1);
       expect(world.calls.filter((call) => call.kind === 'SEND' && call.operationId === REFUND_ID)).toHaveLength(1);
       expect(world.dispatches.get(REFUND_ID)?.state).toBe('OUTCOME_UNKNOWN');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 A Stripe refund names the PaymentIntent its confirmed checkout session paid', () =>
@@ -1008,7 +1009,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
       expect(Exit.isSuccess(yield* deliver(unresolved, refund))).toBe(true);
       expect(unresolved.dispatches.get(REFUND_ID)?.notSentReason).toEqual(Option.some('PREPARE_UNAVAILABLE'));
       expect(sends(unresolved, 'PREPARE_REFUND')).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 Unsupported provider operation yields typed unsupported, no fallback', () =>
@@ -1033,7 +1034,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
       expect(world.evidence[0]?.origin).toBe('LOCAL_NOT_SENT');
       expect(world.calls.every((call) => call.family === 'GOPAY')).toBe(true);
       expect(sends(world)).toBe(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 Stripe lost response recovered just before the collection deadline', () =>
@@ -1059,7 +1060,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
       expect(Exit.isSuccess(yield* deliver(world, collectSpec('STRIPE')))).toBe(true);
       expect([sends(world), sends(world, 'REPLAY')]).toEqual([1, 1]);
       expect(stateOf(world, COLLECT_ID)).toBe('ACKNOWLEDGED');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1158 A Stripe outcome still unknown after its replay window stays as debt', () =>
@@ -1073,7 +1074,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
       expect(Exit.isSuccess(yield* deliver(world, collectSpec('STRIPE')))).toBe(true);
       expect([sends(world), sends(world, 'REPLAY')]).toEqual([1, 0]);
       expect(stateOf(world, COLLECT_ID)).toBe('OUTCOME_UNKNOWN');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1156 A missing Comgate payer contact ends NOT_SENT and never dead-letters', () =>
@@ -1102,7 +1103,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
       expect(sends(world)).toBe(0);
       // The routine returned no contact row, so every prepare received none.
       expect(prepareContacts(world)).toEqual([Option.none(), Option.none(), Option.none(), Option.none()]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1154 A Comgate collect prepares with the payer contact the routine returns', () =>
@@ -1119,7 +1120,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
         }),
       ]);
       expect(stateOf(world, COLLECT_ID)).toBe('ACKNOWLEDGED');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1153 H1094-01=A A GoPay or Stripe collect prepares without a payer contact', () =>
@@ -1130,7 +1131,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
         expect(Exit.isSuccess(yield* deliver(world, collectSpec(family)))).toBe(true);
         expect(prepareContacts(world)).toEqual([Option.none()]);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('#1153 An operation that is no longer PENDING completes without provider work', () =>

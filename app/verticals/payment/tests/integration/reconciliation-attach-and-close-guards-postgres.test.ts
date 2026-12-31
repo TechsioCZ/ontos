@@ -2,7 +2,7 @@ import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import { randomUUID } from 'node:crypto';
 
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Exit, Option, Predicate, Result } from 'effect';
+import { Layer, Effect, Exit, Option, Predicate, Result } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { expect, it } from 'effect-rstest';
@@ -49,6 +49,7 @@ import {
   seedSourceAuthority,
 } from '../support/refund-native-runtime.ts';
 import type { RefundNativeRuntime } from '../support/refund-native-runtime.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 // Regression tests for the governed reconciliation guards (#1150 refunds/cancellation, #1151 evidence):
 // attachments that overturn or complete a standing outcome, closing cases whose monetary obligation is
@@ -354,7 +355,7 @@ const closeHeldReturn = (
     }),
   );
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     '#1151 a NOT_EFFECTED attachment never overturns an uncorrected standing receipt of the same COLLECT',
     () =>

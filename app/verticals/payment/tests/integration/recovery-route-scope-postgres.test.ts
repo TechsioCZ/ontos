@@ -5,7 +5,7 @@ import { AccessScopeIdSchema, LegalEntityIdSchema } from '@app/core-runtime/acce
 import { inertAccessEnforcementPorts } from '@app/core-runtime/testing/access-gate';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
-import { Effect, Option, Predicate, Schema } from 'effect';
+import { Layer, Effect, Option, Predicate, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { expect, it } from 'effect-rstest';
@@ -58,6 +58,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1153 / #1157 native evidence for operation recovery (A10) under a provider binding route scope, on the
@@ -241,7 +242,7 @@ const routedPrincipal = (scope: PaymentTestScope, bindingId: string) =>
     operation: RECOVERY_ROUTE_OPERATION,
   });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })(
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })(
   '#1153 recovery (A10) under a provider binding route scope',
   (suite) => {
     suite.effect('#1153 A10 with a route of another binding is refused; nothing is written', () =>

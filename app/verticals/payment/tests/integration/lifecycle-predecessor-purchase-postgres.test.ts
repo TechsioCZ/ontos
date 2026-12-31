@@ -43,6 +43,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1148 lifecycle regressions. Real Actions over the worktree
@@ -161,7 +162,9 @@ const setup = Effect.fn('PredecessorPurchase.setup')(function* setup() {
   return { create, database, intent };
 });
 
-it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect('#1148 a successor cannot name a predecessor that belongs to a different purchase', () =>
     Effect.gen(function* scenarioForeignPredecessor() {
       yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);

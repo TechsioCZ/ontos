@@ -52,6 +52,7 @@ import {
   withPersistence,
 } from './database-fixture.ts';
 import type { PaymentTestDatabase, PaymentTestScope } from './database-fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * Gateway reconciliation debt Read (#1158): the same ledger rows the driver lists, built through the live
@@ -413,7 +414,7 @@ const readDebt = (
     }),
   );
 
-it.layer(storesLayer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(storesLayer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('#1158 Lost create response appears as reconciliation debt', () =>
     Effect.scoped(
       Effect.gen(function* lostCreateIsDebt() {

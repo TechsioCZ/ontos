@@ -89,6 +89,7 @@ import {
   withPersistence,
 } from './database-fixture.ts';
 import type { PaymentTestDatabase, PaymentTestScope } from './database-fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1153 #1156 #1158 The gateway executor against the native C17 scoped routines: the real binding resolver,
@@ -784,7 +785,7 @@ const confirmRefund = (harness: Harness, refund: OutboxPayload, rowId: number) =
 // Scenarios
 // ---------------------------------------------------------------------------------------------
 
-it.layer(executionStores, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(executionStores, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('#1158 Crash before durable handoff sends nothing', () =>
     Effect.scoped(
       Effect.gen(function* crashBeforeHandoff() {

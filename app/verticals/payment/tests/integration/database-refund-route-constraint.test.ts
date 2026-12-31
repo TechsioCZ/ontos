@@ -16,6 +16,7 @@ import {
   provenanceFor,
   withPersistence,
 } from './database-fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * A REFUND is evidenced and recovered only against the configured executor it was requested through
@@ -119,5 +120,5 @@ it.live('#1150 #1152 Every REFUND row stores its execution route and no other op
         'payment_operations_key_uk',
       );
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

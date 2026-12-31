@@ -52,6 +52,7 @@ import {
   withPersistence,
 } from './database-fixture.ts';
 import type { PaymentTestDatabase, PaymentTestScope } from './database-fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 type PaymentGatewayProviderFamily = typeof PaymentGatewayProviderFamilySchema.Type;
 type PaymentTestTransaction = Parameters<Parameters<PaymentTestDatabase['transaction']>[0]>[0];
@@ -308,7 +309,7 @@ it.live('#1158 One dispatch per Payment Operation', () =>
       );
       expect(read.pipe(Option.map((record) => record.dispatchId))).toEqual(Option.some(preparedRow.record.dispatchId));
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('#1158 Changed material under the same operation is a conflict', () =>
@@ -355,7 +356,7 @@ it.live('#1158 Changed material under the same operation is a conflict', () =>
         Option.some([fixture.collectMaterialHash, REQUEST_HASH]),
       );
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('#1158 Illegal dispatch transitions are rejected by the routine and by PostgreSQL', () =>
@@ -416,7 +417,7 @@ it.live('#1158 Illegal dispatch transitions are rejected by the routine and by P
         'payment_append_only_ck',
       );
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('#1156 Cancellation races with collection', () =>
@@ -488,7 +489,7 @@ it.live('#1156 Cancellation races with collection', () =>
           (Predicate.isTagged(raced, 'WITHHELD') && racedTarget === undefined),
       ).toBe(true);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 const insertNotification = (
@@ -597,7 +598,7 @@ it.live('#1157 Notification delivery identity is unique per binding', () =>
       );
       expect(Predicate.isTagged(repeated, 'UNCHANGED')).toBe(true);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('#1158 Provider evidence is append-only except its one submission step', () =>
@@ -687,7 +688,7 @@ it.live('#1158 Provider evidence is append-only except its one submission step',
         'payment_append_only_ck',
       );
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('#1157 The submission executor is pinned once and survives the terminal submission step', () =>
@@ -783,7 +784,7 @@ it.live('#1157 The submission executor is pinned once and survives the terminal 
       expect(Predicate.isTagged(yield* pin(record.evidenceId, executor), 'UNCHANGED')).toBe(true);
       expect(conflictReason(yield* pin(record.evidenceId, otherExecutor))).toEqual(Option.some('executor_mismatch'));
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('#1157 A settled row without an executor is never pinned, and a pin cannot change another column', () =>
@@ -844,7 +845,7 @@ it.live('#1157 A settled row without an executor is never pinned, and a pin cann
       );
       expect(conflictReason(late)).toEqual(Option.some('illegal_transition'));
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('#1158 The execution read carries the stored creation instant and original provenance', () =>
@@ -883,7 +884,7 @@ it.live('#1158 The execution read carries the stored creation instant and origin
         ]),
       );
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('#1155 Gateway rows are isolated per Selling Legal Entity (forced RLS)', () =>
@@ -939,7 +940,7 @@ it.live('#1155 Gateway rows are isolated per Selling Legal Entity (forced RLS)',
         '42501',
       );
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('#1158 Scoped routines refuse arguments outside the installed scope', () =>
@@ -1010,7 +1011,7 @@ it.live('#1158 Scoped routines refuse arguments outside the installed scope', ()
         '42501',
       );
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('#1158 The runtime role cannot write worker-owned gateway rows directly', () =>
@@ -1061,7 +1062,7 @@ it.live('#1158 The runtime role cannot write worker-owned gateway rows directly'
         '42501',
       );
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('#1157 A notification only affects operations of the binding it was captured for', () =>
@@ -1130,7 +1131,7 @@ it.live('#1157 A notification only affects operations of the binding it was capt
       );
       expect(Predicate.isTagged(yield* transition(gopay.collectOperationId), 'TRANSITIONED')).toBe(true);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('#1156 GoPay refunds of one provider payment are serialized under the collection lock', () =>
@@ -1310,5 +1311,5 @@ it.live('#1156 GoPay refunds of one provider payment are serialized under the co
       expect(yield* dispatchCount(runtimeClient, scope, loser.operationId)).toBe(0);
       yield* expectTagged(yield* prepareRefund(loser, 1), 'PREPARED');
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

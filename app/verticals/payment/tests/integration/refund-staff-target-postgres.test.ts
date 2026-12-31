@@ -78,6 +78,7 @@ import { refundableItemsPublicContractFixture } from '../support/refund-owner-ev
 import { publishPaymentTestCompositionAuthority } from './composition-authority-fixture.ts';
 import { makeTestScope, paymentTestRelations, randomUuid, COMPOSITION_REVISION } from './database-fixture.ts';
 import type { PaymentTestDatabase } from './database-fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const refundDescriptor = requestPaymentRefundAction.descriptor;
 const moduleKey = refundDescriptor.owningModuleKey;
@@ -158,9 +159,12 @@ const realStaffAuthorization = Effect.fn('RefundStaffTarget.realAuthorization')(
 });
 
 it.layer(
-  NodeChildProcessSpawner.layer.pipe(
-    Layer.provideMerge(NodeServices.layer),
-    Layer.provideMerge(NodeCrypto.layerSecureRandom),
+  Layer.merge(
+    NodeChildProcessSpawner.layer.pipe(
+      Layer.provideMerge(NodeServices.layer),
+      Layer.provideMerge(NodeCrypto.layerSecureRandom),
+    ),
+    standInDatabaseClock,
   ),
   { excludeTestServices: true },
 )((suite) => {

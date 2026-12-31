@@ -1,5 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Predicate, Result } from 'effect';
+import { Layer, Effect, Predicate, Result } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -31,6 +31,7 @@ import {
 } from '../support/refund-native-runtime.ts';
 import { installPaymentTestCompositionAuthority } from './composition-authority-fixture.ts';
 import type { RefundNativeRuntime } from '../support/refund-native-runtime.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * Every case runs under the shared test authority of COMPOSITION_REVISION with Payment's registered
@@ -100,7 +101,7 @@ const notEffectedStatement = (refundCase: RefundCase, operationId: string, amoun
 
 // #1150/#1151: a REFUND_NOT_EFFECTED that states 4 000 CZK for a PENDING 10 000 CZK refund is not a definitive
 // non-execution of that refund. Its 10 000 CZK funds reservation must stay, so 90 001 CZK stays refused.
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     '#1150 a REFUND_NOT_EFFECTED with a different amount does not release the 10 000 CZK reservation (funds)',
     () =>

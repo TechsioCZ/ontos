@@ -25,6 +25,7 @@ import {
   randomUuid,
 } from './database-fixture.ts';
 import type { PaymentTestDatabase, PaymentTestScope } from './database-fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1157 / #1153 native evidence for provider binding routes on the worktree PostgreSQL, as the shared runtime
@@ -139,7 +140,7 @@ describe('#1157 provider binding route resolution under RLS', () => {
         const scoped = yield* resolveKey(database, operationalScopeOf(scope), route.routeKey).pipe(Effect.flip);
         expect(Schema.is(PaymentUnavailable)(scoped)).toBe(true);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.live('#1157 a retired binding still resolves, with its status', () =>
@@ -167,7 +168,7 @@ describe('#1157 provider binding route resolution under RLS', () => {
           Option.some([replacement.created.binding.view.bindingId, 'CURRENT']),
         );
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   it.live('#1153 an owner Action reads a binding route only in its own Selling Legal Entity', () =>
@@ -192,6 +193,6 @@ describe('#1157 provider binding route resolution under RLS', () => {
         expect(Option.isNone(yield* routeOfBinding(database, other, bindingId))).toBe(true);
         expect(Option.isNone(yield* routeOfBinding(database, scope, yield* randomUuid))).toBe(true);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 });
