@@ -69,6 +69,7 @@ import {
 import { prepareSymmyPartyCommerceRequestHash } from '../services/symmy-party-commerce-adapters.ts';
 import { SymmyProductMediaIntentSchema } from '../../shared/domain/symmy-product-media.ts';
 import { SymmyCatalogPricingInventoryIntentSchema } from '../../shared/domain/symmy-catalog-pricing-inventory-intents.ts';
+import { symmyPlanHoldsCompletion } from '../../shared/domain/symmy-source-product-completion.ts';
 import { SymmyJobIdSchema, isSymmyCustomerIntakeRoute } from '../../shared/domain/symmy-job-identities.ts';
 import { SymmyCustomerRowsSchema } from '../../shared/domain/symmy-customer-batch.ts';
 import type { SymmyCustomerRows } from '../../shared/domain/symmy-customer-batch.ts';
@@ -1975,6 +1976,10 @@ const planNewJob = Effect.fn('SymmyJobStore.planNewJob')(function* planNewJob(
   const plan = yield* prepareAdmissionPlan(reader, context, route, input, template);
   if (plan === null) {
     return { encodedPlan: null, plan, salesTerms: [] } satisfies PlannedJob;
+  }
+  // Workers execute a stored completion, but this release admits none, whoever wrote the plan.
+  if (symmyPlanHoldsCompletion(plan)) {
+    return yield* routeDenied('request_outside_route')();
   }
   yield* Schema.decodeUnknownEffect(Schema.toType(SymmyPinnedJobPlanSchema), { onExcessProperty: 'error' })(plan).pipe(
     Effect.mapError(unavailable),

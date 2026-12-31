@@ -73,6 +73,9 @@ const readinessResults = (changed: boolean) => ({
 });
 export const readinessAnswer = (step: keyof ReturnType<typeof readinessResults>, changed: boolean) =>
   completed({ result: readinessResults(changed)[step], step });
+/** A Product completed at once, as Catalog answers it. */
+export const completionAnswer = (changed: boolean) =>
+  completed({ changed, lifecycle: 'ACTIVE', productRef, productRevision: 2 });
 export const readinessRefused = {
   outcome: 'REFUSED',
   refusal: {

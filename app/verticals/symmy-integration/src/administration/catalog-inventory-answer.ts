@@ -1,4 +1,5 @@
 import { AssignSkusBulkResultSchema } from '@app/catalog/actions/assign-skus-bulk';
+import { CompleteSourceProductsBulkResultSchema } from '@app/catalog/actions/complete-source-products-bulk';
 import { CreateProductsBulkResultSchema } from '@app/catalog/actions/create-products-bulk';
 import { PrepareSourceProductsBulkResultSchema } from '@app/catalog/actions/prepare-source-products-bulk';
 import { SetProductLocalizedFactsBulkResultSchema } from '@app/catalog/actions/set-product-localized-facts-bulk';
@@ -10,6 +11,7 @@ import { Match, Option, Schema } from 'effect';
 import type { SymmyBulkOwnerOperation } from '../../shared/domain/symmy-bulk-owner-operations.ts';
 import {
   assignedSkuAnswer,
+  completedProductAnswer,
   createdProductAnswer,
   localizedFactsAnswer,
   provisionedStockItemAnswer,
@@ -39,6 +41,7 @@ const skuItem = itemOf(AssignSkusBulkResultSchema);
 const productTextItem = itemOf(SetProductLocalizedFactsBulkResultSchema);
 const variantTextItem = itemOf(SetVariantLocalizedFactsBulkResultSchema);
 const readinessItem = itemOf(PrepareSourceProductsBulkResultSchema);
+const completionItem = itemOf(CompleteSourceProductsBulkResultSchema);
 const stockItem = itemOf(ProvisionSourceStockItemsBulkResultSchema);
 
 const settled = (answer: SymmyCatalogInventoryBulkAnswer): Option.Option<SymmyProvenAnswer> =>
@@ -106,6 +109,9 @@ export const symmyProvenAnswer = (
     Match.when('CatalogUpdateProduct', () => preparedProduct(answer, 'ACTIVATE')),
     Match.when('CatalogReadinessUnit', () => preparedProduct(answer, 'UNIT')),
     Match.when('CatalogReadinessUntyped', () => preparedProduct(answer, 'UNTYPED')),
+    Match.when('CatalogReadinessComplete', () =>
+      completionItem(answer).pipe(Option.flatMap((item) => settled(completedProductAnswer(item)))),
+    ),
     Match.when('InventoryProvision', () =>
       stockItem(answer).pipe(Option.flatMap((item) => settled(provisionedStockItemAnswer(item)))),
     ),

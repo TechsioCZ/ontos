@@ -100,6 +100,7 @@ const ownerOperationProviders = [
       { entrypointKey: 'commerce.catalog.set-variant-localized-facts', schemaVersion: '1' },
       { entrypointKey: 'commerce.catalog.assign-sku', schemaVersion: '1' },
       { entrypointKey: 'commerce.catalog.assign-skus-bulk', schemaVersion: '1' },
+      { entrypointKey: 'commerce.catalog.complete-source-products-bulk', schemaVersion: '1' },
       { entrypointKey: 'commerce.catalog.create-products-bulk', schemaVersion: '1' },
       { entrypointKey: 'commerce.catalog.prepare-source-products-bulk', schemaVersion: '1' },
       { entrypointKey: 'commerce.catalog.set-product-localized-facts-bulk', schemaVersion: '1' },

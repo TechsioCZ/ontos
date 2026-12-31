@@ -11,6 +11,7 @@ import {
   SymmyReleasedJobInvocationSchema,
 } from '../../src/administration/settle-released-job.ts';
 import {
+  completionAnswer,
   createdAnswer,
   createdBy,
   createdVariants,
@@ -39,6 +40,7 @@ const CONFIRM = 'commerce.catalog.confirm-variant-combination';
 const ACTIVATE = 'commerce.catalog.update-product';
 const UNIT = 'commerce.catalog.set-product-unit-target-divisibility';
 const UNTYPED = 'commerce.catalog.decide-product-type-unnecessary';
+const COMPLETE = 'commerce.catalog.complete-source-products-bulk';
 const STOCK = 'commerce.inventory.provision-source-stock-item';
 
 /** An effect a worker sent in the call and died holding; its claim has run out. */
@@ -154,6 +156,17 @@ describe('a released job whose Catalog and Inventory calls committed without a r
     }
   });
 
+  it('reads a Product completed at once from its own answer, and from no single step', () => {
+    expect(endOf(COMPLETE, completionAnswer(true))).toEqual(wrote('accepted_change'));
+    expect(endOf(COMPLETE, completionAnswer(false))).toEqual(wrote('accepted_no_change'));
+    expect(endOf(COMPLETE, readinessRefused)).toEqual(refusedAs('conflict'));
+    for (const answer of [readinessAnswer('ACTIVATE', true), skuAnswer({ changed: true })]) {
+      expect(endOf(COMPLETE, answer), JSON.stringify(answer)).toBeNull();
+    }
+    // Nor does its answer end a step.
+    expect(endOf(ACTIVATE, completionAnswer(true))).toBeNull();
+  });
+
   it('reads a stock item as changed when the call established any part of it', () => {
     for (const part of stockParts) {
       expect(endOf(STOCK, stockAnswer([part])), part).toEqual(wrote('accepted_change'));
@@ -214,6 +227,8 @@ describe('a released job whose Catalog and Inventory calls committed without a r
       [CREATE, creationRefused],
       [AXES, readinessAnswer('AXES', true)],
       [AXES, readinessRefused],
+      [COMPLETE, completionAnswer(true)],
+      [COMPLETE, readinessRefused],
       [STOCK, stockAnswer(['stockItem'])],
       [STOCK, stockRefused],
     ] as const) {
@@ -223,7 +238,8 @@ describe('a released job whose Catalog and Inventory calls committed without a r
         { authContextRef: null },
         { principalId: callId },
         { requestHash: '8'.repeat(64) },
-        { actionKey },
+        // Its single command, which a Product completed at once does not have.
+        { actionKey: actionKey === COMPLETE ? ACTIVATE : actionKey },
         { idempotencyKey: id(1) },
         { uncompleted: true },
         { bulkAnswer: null },

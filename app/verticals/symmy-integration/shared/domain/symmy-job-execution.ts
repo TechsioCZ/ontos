@@ -27,6 +27,7 @@ import {
 import { SymmyPolicyFixtureIntentSchema } from './symmy-policy-fixture-intents.ts';
 import { SymmyPriceSourceSchema } from './symmy-price-list-batch.ts';
 import { SymmyProductMediaIntentSchema } from './symmy-product-media.ts';
+import { symmyPlanHoldsCompletion } from './symmy-source-product-completion.ts';
 import { SymmyInventorySourceSchema } from './symmy-stock-batch.ts';
 
 export const SymmyOwnerIntentSchema = Schema.Union([
@@ -228,6 +229,12 @@ const validPlanGraph = Schema.makeFilter(
     'Fixture item and effect keys must be distinct within their scope',
 );
 
+/** No caller and no route template may write a completion: a stored job that has one is executed, never admitted. */
+const statesNoCompletion = Schema.makeFilter(
+  (plan: Parameters<typeof symmyPlanHoldsCompletion>[0]) =>
+    !symmyPlanHoldsCompletion(plan) || 'A Product is not completed at once by a stated plan',
+);
+
 /** Operator-owned synthetic source plans. No request payload can register or change one. */
 export const SymmyFixtureExecutionPlanSchema = Schema.Struct({
   ...executionPlanDefinition.fields,
@@ -252,11 +259,12 @@ export const SymmyFixtureExecutionPlanSchema = Schema.Struct({
       unitRef: SetProductUnitTargetDivisibilityPayloadSchema.fields.target.fields.unit,
     }),
   ),
-}).check(validPlanGraph);
+}).check(validPlanGraph, statesNoCompletion);
 
 /** Explicit normalized internal business inputs; real Symmy wire acceptance is separate. */
 export const SymmyInternalExecutionPlanSchema = executionPlanDefinition.check(
   validPlanGraph,
+  statesNoCompletion,
   Schema.makeFilter(
     ({
       inventoryBackendId,

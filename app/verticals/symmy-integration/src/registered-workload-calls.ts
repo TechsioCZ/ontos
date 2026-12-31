@@ -866,6 +866,17 @@ export const symmyIntegrationRegisteredWorkloadCalls = [
     workerKey: integrationSymmyExecuteSymmyJob,
     workloadKey: commerceCatalogSymmyProductImport,
   },
+  // A Product completed at once has this form only, so the worker also starts it, for a job stored with one.
+  {
+    audience: 'catalog',
+    declarationKey: 'commerce.catalog.source-product.complete-bulk',
+    entrypointKey: 'commerce.catalog.complete-source-products-bulk',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'forbidden',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: commerceCatalogSymmyProductImport,
+  },
   {
     audience: 'catalog',
     declarationKey: 'commerce.catalog.product-localized-facts.set-bulk',

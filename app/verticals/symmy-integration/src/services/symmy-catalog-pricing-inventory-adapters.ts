@@ -137,7 +137,11 @@ import {
 import { readOriginalOwnerAttempt } from './symmy-owner-request-recovery.ts';
 import { symmyBulkOwnerOperationOf } from '../../shared/domain/symmy-bulk-owner-operations.ts';
 import type { SymmyBulkOwnerOperation } from '../../shared/domain/symmy-bulk-owner-operations.ts';
-import { symmyBulkRecoveryOf } from './symmy-bulk-owner-adapter.ts';
+import {
+  symmyProductCompletionCommand,
+  symmyProductCompletionOperation,
+} from '../../shared/domain/symmy-source-product-completion.ts';
+import { symmyBulkAdapterOf, symmyBulkRecoveryOf } from './symmy-bulk-owner-adapter.ts';
 import type { SymmyBulkOwnerCommand } from './symmy-bulk-owner-adapter.ts';
 
 const committedEvidence = Schema.Struct({ invocationId: ProductActionInvocationIdSchema });
@@ -193,9 +197,15 @@ const readinessResolvedIntentSchema = Schema.Union([
   Schema.TaggedStruct('CatalogReadinessName', {}),
   Schema.TaggedStruct('CatalogReadinessUnit', {}),
   Schema.TaggedStruct('CatalogReadinessUntyped', {}),
+  Schema.TaggedStruct('CatalogReadinessComplete', {}),
   Schema.TaggedStruct('CatalogAddProductCategoryAssignment', {}),
 ]);
-const readinessEffectInPlan = (input: SymmyEffectAdapterInput) => {
+type ReadinessStep = Extract<
+  Extract<SymmyCatalogPricingInventoryIntent, { readonly _tag: 'CatalogProductDependentEffect' }>['request'],
+  { readonly _tag: 'CatalogReadiness' }
+>['step'];
+/** Whether the job prepares the Product this effect creates, by the given step if one is named. */
+const readinessEffectInPlan = (input: SymmyEffectAdapterInput, step?: ReadinessStep) => {
   const item = input.acceptedPlan?.items.find(({ itemId }) => itemId === input.effect.itemId);
   return (
     item !== undefined &&
@@ -204,6 +214,7 @@ const readinessEffectInPlan = (input: SymmyEffectAdapterInput) => {
         ({ intent }) =>
           Predicate.isTagged(intent, 'CatalogProductDependentEffect') &&
           Predicate.isTagged(intent.request, 'CatalogReadiness') &&
+          (step === undefined || intent.request.step === step) &&
           intent.parent.effectKey === input.effect.effectKey &&
           intent.parent.itemKey === item.itemKey,
       ),
@@ -463,6 +474,10 @@ const checkedIntent = Effect.fn('SymmyOwnerAdapters.checkedIntent')(function* ch
       CatalogCreateVariantFromProductEffect: () => false,
       CatalogProductDependentEffect: () => false,
       CatalogReadinessAxes: ({ payload }) => entityKind === 'PRODUCT' && expectedTarget(payload.productRef),
+      CatalogReadinessComplete: ({ payload }) =>
+        entityKind === 'PRODUCT' &&
+        expectedTarget(payload.productRef) &&
+        qualifiedSource(input, payload.sourceProduct.sourceCorrelation),
       CatalogReadinessConfirm: ({ payload }) => entityKind === 'PRODUCT' && expectedTarget(payload.productRef),
       CatalogReadinessName: ({ payload }) => entityKind === 'PRODUCT' && expectedTarget(payload.productRef),
       CatalogReadinessUnit: ({ payload }) =>
@@ -758,6 +773,7 @@ const recoveryReadRequestHash = Effect.fn('SymmyOwnerAdapters.recoveryReadReques
       CatalogCreateVariantFromProductEffect: () => Effect.fail(symmyJobWorkerInvalid()),
       CatalogProductDependentEffect: () => Effect.fail(symmyJobWorkerInvalid()),
       CatalogReadinessAxes: () => catalog,
+      CatalogReadinessComplete: () => Effect.fail(symmyJobWorkerInvalid()),
       CatalogReadinessConfirm: () => catalog,
       CatalogReadinessName: () => catalog,
       CatalogReadinessUnit: () => catalog,
@@ -1559,6 +1575,21 @@ const productDependentIntent = Effect.fn('SymmyOwnerAdapters.productDependentInt
         ) {
           return yield* symmyJobWorkerInvalid();
         }
+        if (request.step === 'COMPLETE') {
+          const { sourceProduct: admitted } = yield* parentSourceProduct(input, intent);
+          const payload = yield* Effect.fromOption(
+            symmyProductCompletionCommand(request, {
+              admitted,
+              receipt: product,
+              resumed: Option.exists(parent.outcome, ({ status }) => status === 'duplicate'),
+            }),
+          ).pipe(Effect.mapError(symmyJobWorkerInvalid));
+          return {
+            evidence: { sourceProduct: payload.sourceProduct },
+            intent: { _tag: 'CatalogReadinessComplete', payload },
+            target: productRef,
+          };
+        }
         const variantRef = yield* requireCreatedVariant(input, intent, product);
         const sourceProduct = resolvedSourceProduct ?? (yield* readinessSourceProduct(input, intent, product, runtime));
         const evidence = { sourceProduct };
@@ -1950,6 +1981,10 @@ const captureCreatedProduct = Effect.fn('SymmyOwnerAdapters.captureCreatedProduc
       productRevision: result.product.revision,
       variantRevision: result.initialVariantRevision,
     });
+    // A completion states the first creation from this receipt alone. The six steps read it back from Catalog.
+    if (actionInvocationId !== currentInvocationId && readinessEffectInPlan(input, 'COMPLETE')) {
+      Object.assign(receipt, { creation: Struct.pick(result.product, ['name', 'description']) });
+    }
   } else if (needsReadiness) {
     Object.assign(receipt, { lifecycle });
   }
@@ -2021,6 +2056,7 @@ const verifyExistingCatalogTarget = Effect.fn('SymmyOwnerAdapters.verifyCatalogS
         CatalogCreateVariantFromProductEffect: () => Option.none(),
         CatalogProductDependentEffect: () => Option.none(),
         CatalogReadinessAxes: ({ payload }) => readinessSource(payload),
+        CatalogReadinessComplete: () => Option.none(),
         CatalogReadinessConfirm: ({ payload }) => readinessSource(payload),
         CatalogReadinessName: () => Option.some(occurrenceSource),
         CatalogReadinessUnit: ({ payload }) => readinessSource(payload),
@@ -2236,6 +2272,7 @@ const recoveryOutcome = Effect.fn('SymmyOwnerAdapters.recoveryOutcome')(function
         yield* input.recordOwnerReceipt({ _tag: 'ReadinessAxes', axisRevision: result.axisRevision });
         return safeOutcome(input, result.changed ? 'accepted_change' : 'accepted_no_change');
       }),
+      CatalogReadinessComplete: () => Effect.fail(symmyJobWorkerInvalid()),
       CatalogReadinessConfirm: Effect.fn('SymmyOwnerAdapters.recoverReadinessConfirm')(function* recoverConfirm() {
         const receipt = yield* executeConfirmVariantCombinationRecoveryWithAuthorization(
           catalogRequest,
@@ -2624,6 +2661,7 @@ const executeNative = Effect.fn('SymmyOwnerAdapters.executeNative')(function* ex
         yield* input.recordOwnerReceipt({ _tag: 'ReadinessAxes', axisRevision: result.axisRevision });
         return safeOutcome(input, result.changed ? 'accepted_change' : 'accepted_no_change');
       }),
+      CatalogReadinessComplete: () => Effect.fail(symmyJobWorkerInvalid()),
       CatalogReadinessConfirm: Effect.fn('SymmyOwnerAdapters.readinessConfirm')(function* confirm({ payload }) {
         const result = yield* executeConfirmVariantCombinationWithAuthorization(
           payload,
@@ -2908,6 +2946,8 @@ export const prepareSymmyCatalogPricingInventoryRequestHash = Effect.fn(
       CatalogProductDependentEffect: () => Effect.fail(symmyJobWorkerInvalid()),
       CatalogReadinessAxes: ({ payload }) =>
         catalogReadinessHash('commerce.catalog.govern-variant-axes', GovernVariantAxesPayloadSchema, payload),
+      // It is only ever sent as an item of a bulk call, whose hash is that of the whole call.
+      CatalogReadinessComplete: () => Effect.fail(symmyJobWorkerInvalid()),
       CatalogReadinessConfirm: ({ payload }) =>
         catalogReadinessHash(
           'commerce.catalog.confirm-variant-combination',
@@ -3724,7 +3764,8 @@ const readinessOfSettledProduct = Effect.fn('SymmyOwnerAdapters.readinessOfSettl
   if (lifecycle === undefined) {
     return Option.none<SymmyExecutionOutcome>();
   }
-  const activatingRetired = lifecycle === 'RETIRED' && intent.request.step === 'ACTIVATE';
+  const activatingRetired =
+    lifecycle === 'RETIRED' && (intent.request.step === 'ACTIVATE' || intent.request.step === 'COMPLETE');
   return Option.some(safeOutcome(input, activatingRetired ? 'conflict' : 'accepted_no_change'));
 });
 
@@ -3759,11 +3800,15 @@ const existingTargetOutcome = Effect.fn('SymmyOwnerAdapters.existingTargetOutcom
 const readinessReceiptTags = new Map<SymmyBulkOwnerOperation['intentTag'], SymmyCatalogPricingInventoryReceipt['_tag']>(
   [
     ['CatalogReadinessAxes', 'ReadinessAxes'],
+    ['CatalogReadinessComplete', 'ReadinessCompleted'],
     ['CatalogReadinessConfirm', 'ReadinessVariant'],
     ['CatalogUpdateProduct', 'ReadinessProduct'],
   ],
 );
 const isCatalogReceipt = Schema.is(SymmyCatalogPricingInventoryReceiptSchema);
+const isCompletedReceipt = Schema.is(
+  SymmyCatalogPricingInventoryReceiptSchema.pipe(Schema.toTaggedUnion('_tag')).cases.ReadinessCompleted,
+);
 
 /** An answer that lacks the receipt of its command, or carries another, settles nothing and leaves the call open. */
 const settleBulkAnswer =
@@ -4076,11 +4121,72 @@ const makeAdapter = (contract: AdapterContract, runtime: AdapterRuntime): SymmyE
   };
 };
 
+/** The answer of a completion settles only the Product its command names; one of another leaves the call open. */
+const settleCompletion =
+  (bulk: SymmyBulkOwnerOperation): SymmyBulkOwnerCommand['settle'] =>
+  (effect, answer) =>
+    Effect.all(
+      { intent: strictIntentOf(effect), settled: settleBulkAnswer(bulk)(effect, answer) },
+      { concurrency: 1 },
+    ).pipe(
+      Effect.flatMap(({ intent, settled }) =>
+        Predicate.isTagged(intent, 'CatalogReadinessComplete') &&
+        Option.match(settled.receipt, {
+          onNone: () => !answer.completed,
+          onSome: (receipt) => isCompletedReceipt(receipt) && sameRef(receipt.productRef, intent.payload.productRef),
+        })
+          ? Effect.succeed(settled)
+          : Effect.fail(symmyJobWorkerUnavailable()),
+      ),
+    );
+
+const neverAlone = () => Effect.fail(symmyJobWorkerUnavailable());
+/**
+ * The adapter of a Product completed at once. The owner takes it in a call of up to sixteen and in no other form, so it
+ * is the one Catalog operation this worker starts such calls of. Only a job stored with it has one.
+ */
+const completionAdapterOf = (runtime: AdapterRuntime): readonly SymmyEffectAdapter[] => {
+  const bulk = symmyBulkOwnerOperationOf(symmyProductCompletionOperation.entrypointKey);
+  // Resolving a completion reads only the receipt of the creation it depends on, under that creation's contract.
+  const contract = symmyCatalogPricingInventoryContracts.find(({ tag }) => tag === 'CatalogCreateProduct');
+  if (bulk === undefined || contract === undefined) {
+    return [];
+  }
+  return [
+    {
+      bulk: symmyBulkAdapterOf(runtime.crypto, {
+        bulk,
+        resolve: Effect.fn('SymmyOwnerAdapters.resolveCompletion')(function* resolveCompletion(input) {
+          const requested = yield* strictIntentOf(input.effect);
+          const { input: resolved } = yield* resolveProductDependency(input, requested, contract, runtime);
+          const command = yield* strictIntentOf(resolved.effect);
+          // An effect that left an earlier call holds its command already: it must still be the one the plan makes.
+          yield* validateProvisioningResolution(resolved, command, contract, runtime);
+          const checked = yield* checkedIntent(resolved, command);
+          return Predicate.isTagged(checked, 'CatalogReadinessComplete')
+            ? resolved.effect
+            : yield* symmyJobWorkerInvalid();
+        }),
+        settle: settleCompletion(bulk),
+        settleUnsent: (input) =>
+          strictIntentOf(input.effect).pipe(Effect.flatMap((intent) => readinessOfSettledProduct(input, intent))),
+      }),
+      execute: neverAlone,
+      operation: symmyProductCompletionOperation,
+      recover: neverAlone,
+    },
+  ];
+};
+
 export const makeSymmyCatalogPricingInventoryAdapters = Effect.gen(function* makeOwnerAdapters() {
   const crypto = yield* SecureRandom.SecureRandom;
   // oxlint-disable-next-line effect-native/no-unmanaged-mutable-state -- Owned by this adapter layer; the delivery's own context keys each entry, so it ends with that delivery; expires: 2027-03-31.
   const deliveries: AdapterRuntime['deliveries'] = new WeakMap();
-  return symmyCatalogPricingInventoryContracts.map((contract) => makeAdapter(contract, { crypto, deliveries }));
+  const runtime = { crypto, deliveries };
+  return [
+    ...symmyCatalogPricingInventoryContracts.map((contract) => makeAdapter(contract, runtime)),
+    ...completionAdapterOf(runtime),
+  ];
 });
 
 export class SymmyCatalogPricingInventoryAdapters extends Context.Service<

@@ -6264,7 +6264,7 @@ const recoverCalls = Effect.fn('CpiAdapterFixture.recoverCalls')(function* recov
     });
   };
   const adapter = yield* h.provide(h.adapter);
-  const bulk = yield* Effect.fromNullishOr(adapter.bulkRecovery);
+  const bulk = yield* Effect.fromNullishOr(adapter.bulk ?? adapter.bulkRecovery);
   const send = (effects: readonly SymmyPinnedEffect[], original?: SymmyBulkOwnerRequestIdentity) => {
     const call = {
       acceptedPlan: readinessCreatePlan(),
@@ -6924,6 +6924,242 @@ it.layer(NodeCrypto.layer)('Owner refusals settle instead of being retried as an
             expect(h.requests).toHaveLength(0);
           }),
         );
+      }
+    }),
+  );
+});
+
+const completionOperation = {
+  entrypointKey: 'commerce.catalog.complete-source-products-bulk',
+  moduleId: 'commerce.catalog',
+  schemaVersion: '1',
+};
+const completionFacts = {
+  divisible: false,
+  evidenceRefs: ['symmy-product:source'],
+  locale: 'cs-CZ',
+  name: 'Internal Product',
+  unitRef,
+};
+const readinessOf = (step: string, operation: typeof completionOperation, effectKey: string) => {
+  const selected = dependentEffect(
+    { _tag: 'CatalogReadiness', ...completionFacts, kind: 'AXIS_FREE_UNTYPED', step },
+    operation,
+  );
+  return Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+    ...selected,
+    effectKey,
+    ref: { ...selected.ref, effectId: '10000000-0000-4000-8000-000000000072' },
+  });
+};
+/** A Product completed at once, in the plan item of its creation. */
+const completion = readinessOf('COMPLETE', completionOperation, 'readiness-complete');
+const planWith = (prepared: SymmyPinnedEffect) =>
+  Schema.decodeUnknownSync(SymmyPinnedJobPlanSchema)({
+    items: [{ effects: [effect, prepared], itemId: effect.itemId, itemKey: productParent.itemKey }],
+  });
+const createdDraft = {
+  _tag: 'ProductCreated',
+  actionInvocationId: invocationId,
+  initialVariantRef: variantRef,
+  productRef,
+  productRevision: 1,
+  variantRevision: 1,
+};
+/** The creation a completion waits for, new or of an earlier import, with its receipt. */
+const creationWith = (receipt: Schema.Json, resumed = false) => ({
+  ...(resumed ? reimportParentState : parentState),
+  ownerReceipt: Option.some(Schema.decodeUnknownSync(SymmyCatalogPricingInventoryReceiptSchema)(receipt)),
+});
+const completionPayload = {
+  ...completionFacts,
+  expectedProductRevision: 1,
+  expectedVariantRevision: 1,
+  productRef,
+  reason: 'Symmy product import',
+  sourceProduct: { name: 'Internal Product', sourceCorrelation },
+  variantRef,
+};
+const completedAnswer = (changed: boolean, completed: Schema.Json = productRef) => ({
+  outcome: 'COMPLETED',
+  result: { changed, lifecycle: 'ACTIVE', productRef: completed, productRevision: 2 },
+});
+
+it.layer(NodeCrypto.layer)('Products completed at once', (suite) => {
+  const bulkOf = Effect.fnUntraced(function* bulkOf(selected = completion) {
+    const h = harness(false, selected);
+    const adapter = yield* h.provide(h.adapter);
+    const bulk = yield* Effect.fromNullishOr(adapter.bulk);
+    return { adapter, bulk, h, input: { ...h.input, acceptedPlan: planWith(completion) } };
+  });
+
+  suite.effect('is the only Catalog operation this worker starts calls of, and it is never sent alone', () =>
+    Effect.gen(function* onlyOperation() {
+      const adapters = yield* makeSymmyCatalogPricingInventoryAdapters;
+      expect(adapters.flatMap(({ bulk, operation }) => (bulk === undefined ? [] : [operation]))).toEqual([
+        completionOperation,
+      ]);
+      const { adapter, h, input } = yield* bulkOf();
+      const waiting = { ...input, dependencies: [creationWith(createdDraft)] };
+      expect(Result.isFailure(yield* h.provide(Effect.result(adapter.execute(waiting))))).toBe(true);
+      expect(Result.isFailure(yield* h.provide(Effect.result(adapter.recover(waiting))))).toBe(true);
+      expect(h.requests).toEqual([]);
+    }),
+  );
+
+  suite.effect('resolves a new draft to its one command, and a stored command only to itself', () =>
+    Effect.gen(function* resolvesDraft() {
+      const { bulk, h, input } = yield* bulkOf();
+      const dependencies = [creationWith(createdDraft)];
+      const resolved = yield* h.provide(bulk.resolve({ ...input, dependencies }));
+      expect(resolved).toMatchObject({
+        intent: { _tag: 'CatalogReadinessComplete', payload: completionPayload },
+        ref: { effectId: completion.ref.effectId, originalTarget: productRef },
+      });
+      // Resolving asks no owner.
+      expect(h.requests).toEqual([]);
+      // An item its owner rolled back is resolved again from the command its first call stored.
+      expect(yield* h.provide(bulk.resolve({ ...input, dependencies, effect: resolved }))).toEqual(resolved);
+      const changed = yield* Schema.decodeUnknownEffect(SymmyPinnedEffectSchema)({
+        ...resolved,
+        intent: { _tag: 'CatalogReadinessComplete', payload: { ...completionPayload, name: 'Another name' } },
+      });
+      expect(
+        Result.isFailure(yield* h.provide(Effect.result(bulk.resolve({ ...input, dependencies, effect: changed })))),
+      ).toBe(true);
+    }),
+  );
+
+  suite.effect('states the first text of a resumed draft from the receipt, and sends nothing without it', () =>
+    Effect.gen(function* resumesDraft() {
+      const { bulk, h, input } = yield* bulkOf();
+      const creation = { description: 'Původní popis', name: 'Původní vrut' };
+      const resolved = yield* h.provide(
+        bulk.resolve({ ...input, dependencies: [creationWith({ ...createdDraft, creation }, true)] }),
+      );
+      expect(resolved.intent).toMatchObject({ payload: { sourceProduct: { ...creation, sourceCorrelation } } });
+      const { variantRevision: _revision, ...unproven } = createdDraft;
+      for (const parent of [creationWith(createdDraft, true), creationWith(unproven)]) {
+        expect(
+          Result.isFailure(yield* h.provide(Effect.result(bulk.resolve({ ...input, dependencies: [parent] })))),
+        ).toBe(true);
+      }
+      expect(h.requests).toEqual([]);
+    }),
+  );
+
+  suite.effect('ends an active Product unchanged and a retired one as a conflict, and leaves a draft to its call', () =>
+    Effect.gen(function* endsUnsent() {
+      const { bulk, h, input } = yield* bulkOf();
+      const settleUnsent = yield* Effect.fromNullishOr(bulk.settleUnsent);
+      const { productRevision: _product, variantRevision: _variant, ...held } = createdDraft;
+      const endOf = (receipt: Schema.Json) =>
+        settleUnsent({ ...input, dependencies: [creationWith(receipt, true)] }).pipe(
+          Effect.map((ended) => Option.getOrUndefined(ended)?.status),
+        );
+      expect(yield* endOf({ ...held, lifecycle: 'ACTIVE' })).toBe('accepted_no_change');
+      expect(yield* endOf({ ...held, lifecycle: 'RETIRED' })).toBe('conflict');
+      expect(yield* endOf(createdDraft)).toBeUndefined();
+      // Without the settled creation nothing proves what became of the Product.
+      expect(Result.isFailure(yield* Effect.result(settleUnsent({ ...input, dependencies: [] })))).toBe(true);
+      expect(h.requests).toEqual([]);
+    }),
+  );
+
+  suite.effect('sends a single Product in a call of one, and repeats exactly that call after a lost reply', () =>
+    Effect.gen(function* sendsOne() {
+      const command = resolvedAt(completionOperation.entrypointKey, {
+        _tag: 'CatalogReadinessComplete',
+        payload: completionPayload,
+      });
+      const run = yield* recoverCalls(command, [completedAnswer(true)], { loseFirst: true });
+      expect(Result.isFailure(yield* Effect.result(run.send([command])))).toBe(true);
+      const [original] = run.pinned;
+      assert.isDefined(original);
+      for (const identity of [
+        { ...original, authContextRef: 'job:another:run:1' },
+        { ...original, executorPrincipalId: tenantId },
+        { ...original, requestHash: '0'.repeat(64) },
+      ]) {
+        expect(Result.isFailure(yield* Effect.result(run.send([command], identity)))).toBe(true);
+      }
+      expect(run.sent).toHaveLength(1);
+      const [answer] = answersOf(yield* run.send([command], original));
+      expect(answer).toMatchObject({ completed: true, outcome: { status: 'accepted_change' }, status: 'settled' });
+      const receipt = yield* Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema)({
+        _tag: 'ReadinessCompleted',
+        ...completedAnswer(true).result,
+      });
+      expect(answer).toHaveProperty('receipt', Option.some(receipt));
+      expect(run.sent[1]).toEqual(run.sent[0]);
+      expect(run.sent[0]?.body.items).toEqual([{ itemKey: command.ref.effectId, payload: completionPayload }]);
+      const [exchange] = yield* gatewayRequestsFor(run.h.requests);
+      expect(exchange?.legalEntityScope).toBe('tenant');
+    }),
+  );
+
+  suite.effect('settles each Product by its own answer, and none by the answer of another Product', () =>
+    Effect.gen(function* settlesOwn() {
+      const command = resolvedAt(completionOperation.entrypointKey, {
+        _tag: 'CatalogReadinessComplete',
+        payload: completionPayload,
+      });
+      const refusal = {
+        outcome: 'REFUSED',
+        refusal: {
+          _tag: 'SourceProductReadinessRefused',
+          code: 'product_lifecycle_conflict',
+          kind: 'CONFLICT',
+          reason: 'Retired',
+        },
+      };
+      const run = yield* recoverCalls(command, [completedAnswer(false), refusal, { outcome: 'UNAVAILABLE' }]);
+      const answers = answersOf(yield* run.send([1, 2, 3].map((index) => itemAt(command, index))));
+      expect(answers).toMatchObject([
+        { completed: true, outcome: { status: 'accepted_no_change' } },
+        { completed: false, outcome: { status: 'conflict' }, receipt: Option.none() },
+        { status: 'unavailable' },
+      ]);
+      const other = yield* recoverCalls(command, [completedAnswer(true, { ...productRef, resourceId: variantId })]);
+      expect(Result.isFailure(yield* Effect.result(other.send([command])))).toBe(true);
+    }),
+  );
+
+  suite.effect('keeps the first text of a draft created again alone, only for a job that completes it at once', () =>
+    Effect.gen(function* keepsFirst() {
+      const original = { ...result.product, description: 'Původní popis', name: 'Původní vrut' };
+      const steps = readinessOf(
+        'AXES',
+        { ...completionOperation, entrypointKey: 'commerce.catalog.govern-variant-axes' },
+        'readiness-axes',
+      );
+      for (const [prepared, current, kept] of [
+        [completion, reimportInvocationId, { description: original.description, name: original.name }],
+        [completion, invocationId, undefined],
+        [steps, reimportInvocationId, undefined],
+      ] as const) {
+        const h = harness(false);
+        const fetch: typeof globalThis.fetch = (input, init) => {
+          const request = new Request(input, init);
+          return request.url.endsWith('/actions/create-product')
+            ? Promise.resolve(Response.json({ ...result, initialVariantRevision: 1, product: original }))
+            : h.fetch(request);
+        };
+        const outcome = yield* h.provide(
+          h.adapter.pipe(
+            Effect.flatMap((adapter) =>
+              adapter.execute({
+                ...h.input,
+                acceptedPlan: planWith(prepared),
+                readOriginalActionInvocation: () =>
+                  Effect.succeed(Option.some({ actionInvocationId: current, status: 'succeeded' })),
+              }),
+            ),
+            Effect.provideService(FetchHttpClient.Fetch, fetch),
+          ),
+        );
+        expect(outcome.status).toBe(current === invocationId ? 'accepted_change' : 'duplicate');
+        expect(h.receipts).toEqual([kept === undefined ? createdDraft : { ...createdDraft, creation: kept }]);
       }
     }),
   );

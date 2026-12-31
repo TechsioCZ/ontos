@@ -1141,23 +1141,31 @@ const claimCall = Effect.fn('SymmyJobWorker.claimCall')(function* claimMembers(
   };
 });
 
-/** The command one effect of a new call is sent as. An effect that may be out alone never joins a call. */
+/** What becomes of one effect of a new call: the command it is sent as, or an end that needs no call. */
+type ResolvedMember =
+  | { readonly member: SendingMember; readonly status: 'sending' }
+  | { readonly member: CallMember; readonly outcome: SymmyExecutionOutcome; readonly status: 'unsent' };
+/** An effect that may be out alone never joins a call. */
 const resolveMember = Effect.fn('SymmyJobWorker.resolveMember')(function* resolveMember(
   bulk: SymmyBulkEffectAdapter,
   member: CallMember,
   principal: SymmyEffectAdapterInput['principal'],
-) {
+): Effect.fn.Return<ResolvedMember, SymmyJobWorkerError> {
   const { authority } = member.attempt;
   if (!authority.canExecuteNewEffects || Option.exists(authority.stored, hasOwnerRequest)) {
     return yield* symmyJobWorkerUnavailable();
   }
   const input = yield* makeAdapterInput(member.attempt, authority, principal);
+  const unsent = bulk.settleUnsent === undefined ? Option.none() : yield* bulk.settleUnsent(input);
+  if (Option.isSome(unsent)) {
+    return { member, outcome: unsent.value, status: 'unsent' };
+  }
   // The resolved command is stored with the pins of the call instead.
   const sent = yield* bulk.resolve({ ...input, recordResolvedEffect: () => Effect.void });
-  return { ...member, sent };
+  return { member: { ...member, sent }, status: 'sending' };
 });
 
-/** A new call of the effects that resolve. One that does not ends alone, before anything is sent. */
+/** A new call of the effects that resolve to a command. Every other one ends alone, before anything is sent. */
 const openCall = Effect.fn('SymmyJobWorker.openCall')(function* openNewCall(
   bulk: SymmyBulkEffectAdapter,
   held: readonly CallMember[],
@@ -1169,12 +1177,23 @@ const openCall = Effect.fn('SymmyJobWorker.openCall')(function* openNewCall(
       Effect.result(resolveMember(bulk, member, principal)).pipe(Effect.map((result) => ({ member, result }))),
     { concurrency: READY_EFFECT_CONCURRENCY },
   );
-  const members = resolved.flatMap(({ result }) => (Result.isSuccess(result) ? [result.success] : []));
+  const members = resolved.flatMap(({ result }) =>
+    Result.isSuccess(result) && result.success.status === 'sending' ? [result.success.member] : [],
+  );
   const claimed = members.map(({ attempt: { version }, saved }) => ({ effectId: saved.effect.ref.effectId, version }));
   const call = claimed.length === 0 ? Option.none() : Option.some(yield* bulk.call(claimed));
   const ended = yield* Effect.forEach(
-    resolved.flatMap(({ member, result }) => (Result.isFailure(result) ? [{ failure: result.failure, member }] : [])),
-    ({ failure, member }) => endMember(member, Effect.fail(failure)),
+    resolved.flatMap(
+      ({ member, result }): (readonly [CallMember, Effect.Effect<AnsweredEffect, SymmyJobWorkerError>])[] => {
+        if (Result.isFailure(result)) {
+          return [[member, Effect.fail(result.failure)]];
+        }
+        return result.success.status === 'unsent'
+          ? [[member, Effect.succeed({ outcome: result.success.outcome, settled: false })]]
+          : [];
+      },
+    ),
+    ([member, answered]) => endMember(member, answered),
     { concurrency: READY_EFFECT_CONCURRENCY },
   );
   return {
