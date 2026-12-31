@@ -10,6 +10,7 @@ import {
   RENEW_EVERY_MS,
   renewSharedReads,
   sharedEntries,
+  sharedReadsSettled,
 } from "@/ontos/shared-read";
 
 beforeEach(() => {
@@ -242,8 +243,7 @@ it("falls back immediately when the replacement fails, and does not cache that f
   expect(await sharedRead("k", 15_000, async () => "R2", { generation: 2 })).toBe("R2");
 });
 
-it("renews only the 24 most recently visited keys with at most four concurrent owner loads", async () => {
-  const gate = Promise.withResolvers<string>();
+it("renews only the 24 most recently visited keys, newest first and one at a time", async () => {
   const renewed: number[] = [];
   let generation = 1;
   let active = 0;
@@ -259,28 +259,57 @@ it("renews only the 24 most recently visited keys with at most four concurrent o
         renewed.push(index);
         active += 1;
         peak = Math.max(peak, active);
-        try {
-          return await gate.promise;
-        } finally {
-          active -= 1;
-        }
+        await setImmediate();
+        active -= 1;
+        return "R2";
       },
       { generation: 1 },
     );
   await Promise.all(Array.from({ length: 6 }, (_, index) => visit(index)));
-  rstest.advanceTimersByTime(1);
-  await Promise.all(Array.from({ length: 24 }, (_, index) => visit(index + 6)));
+  const visitEach = async (index: number): Promise<void> => {
+    if (index < 30) {
+      rstest.advanceTimersByTime(1);
+      await visit(index);
+      await visitEach(index + 1);
+    }
+  };
+  await visitEach(6);
   generation = 2;
   renewSharedReads(2);
-  expect(active).toBe(4);
-  gate.resolve("R2");
-  await setImmediate();
-  expect(active).toBe(0);
-  expect(peak).toBe(4);
-  expect(renewed.toSorted((a, b) => a - b)).toEqual(Array.from({ length: 24 }, (_, i) => i + 6));
-  expect(await sharedRead("29", 15_000, async () => "unused", { generation: 2 })).toBe("R2");
+  await rstest.waitFor(() => expect(renewed).toHaveLength(24));
+  await sharedReadsSettled();
+  expect(peak).toBe(1);
+  expect(renewed).toEqual(Array.from({ length: 24 }, (_, index) => 29 - index));
   expect(await sharedRead("6", 15_000, async () => "unused", { generation: 2 })).toBe("R2");
   expect(await sharedRead("5", 15_000, async () => "unused", { generation: 1 })).toBe("R1");
+});
+
+it("reads a changed answer at once for its visitor, and before the stale ones that wait", async () => {
+  const gate = Promise.withResolvers<string>();
+  const started: string[] = [];
+  let changed = false;
+  const load = (key: string) => async () => {
+    started.push(key);
+    return changed && key !== "visited" ? await gate.promise : `${key} ${changed ? 2 : 1}`;
+  };
+  // Texts carry no generation. The first one refreshed holds the turn, the second waits for it.
+  const text = (key: string) => sharedRead(key, 15_000, load(key), { stale: true });
+  const listing = (key: string, generation: number) =>
+    sharedRead(key, 60_000, load(key), { generation, stale: true });
+  await Promise.all([text("text a"), text("text b"), listing("visited", 1)]);
+  rstest.advanceTimersByTime(1);
+  await listing("other", 1);
+  rstest.advanceTimersByTime(15_000);
+  changed = true;
+  started.length = 0;
+  await Promise.all([text("text a"), text("text b")]);
+  renewSharedReads(2);
+  // Neither the running refresh nor the queue holds up the visitor of a changed answer.
+  expect(await listing("visited", 2)).toBe("visited 2");
+  expect(started).toEqual(["text a", "visited"]);
+  gate.resolve("new");
+  await rstest.waitFor(() => expect(started).toHaveLength(4));
+  expect(started).toEqual(["text a", "visited", "other", "text b"]);
 });
 
 it("does not renew keys that no visitor has read in ten minutes", async () => {
