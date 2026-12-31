@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setTimeout as sleep } from "node:timers/promises";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, rstest } from "@rstest/core";
 import { CartProvider, SessionCartProvider } from "@/features/cart/cart-provider";
@@ -131,9 +132,13 @@ describe("a cart page opened by a signed-in customer", () => {
               revision: 7,
             };
             controller.enqueue(encoder.encode(`${JSON.stringify(snapshot)}\n`));
-            if (second !== null) {
-              controller.enqueue(encoder.encode(`${JSON.stringify(await second())}\n`));
+            if (second === null) {
+              // Let the first line leave before the connection breaks.
+              await sleep(50);
+              controller.error(new Error("connection lost"));
+              return;
             }
+            controller.enqueue(encoder.encode(`${JSON.stringify(await second())}\n`));
             controller.close();
           },
         }),
@@ -174,6 +179,16 @@ describe("a cart page opened by a signed-in customer", () => {
     expect(amount()).toBe("unverified");
     expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("false");
     expect(paths()).not.toContain("POST /api/ontos/cart");
+  });
+
+  it("asks the owner itself on a retry after its answer broke off", async () => {
+    await open(null);
+    const retry = await screen.findByRole("button", { name: "Zkusit znovu" });
+    act(() => {
+      retry.click();
+    });
+    await waitFor(() => expect(amount()).toBe("121"));
+    expect(paths()).toContain("POST /api/ontos/cart");
   });
 });
 
