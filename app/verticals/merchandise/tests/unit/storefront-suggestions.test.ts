@@ -1,6 +1,7 @@
 // The header-search memory (`storefrontSuggestions`) over scripted rows: one statement per page, the compact shape of
 // each product and variant, and the page's variant budget.
-import { DateTime, Effect, Fiber, Option, Ref, Schema } from 'effect';
+import { FAIR_TURN_MS } from '@app/core-runtime/runtime/fair-turn';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { ProductSchema, StorefrontAppIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { ProductRecord } from '@app/merchandise-storefront-contracts/merchandise-model';
@@ -8,6 +9,7 @@ import { MarketIdSchema } from '@app/merchandise-storefront-contracts/market-off
 import { StorefrontRecordsAnswerSchema } from '@app/merchandise-storefront-contracts/storefront-records';
 
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
+import { besideNeighbour } from '../../../../packages/core-runtime/tests/support/neighbour-turns.ts';
 import { catalogMarketScope, NO_CATALOG_MARKET } from '../../src/services/market-store.ts';
 import type { StoredMarket } from '../../src/services/market-store.ts';
 import { productRowsOf } from '../../src/services/merchandise-store.ts';
@@ -217,26 +219,20 @@ it.live('ends a page before the product that would exceed its variant budget and
 
 it.live('gives the other requests of the process a turn every few milliseconds, not after each product of a page', () =>
   Effect.gen(function* fairPage() {
-    const variants = Array.from({ length: 40 }, (_, index) => leaf(String(index)));
+    const variants = Array.from({ length: 4 }, (_, index) => leaf(String(index)));
     const rows = yield* Effect.forEach(
       Array.from({ length: 200 }, (_, index) => `p${index}`),
       (id) => pageRow(id, 200, variants),
       { concurrency: 1 },
     );
-    const turns = yield* Ref.make(0);
-    // A neighbour's read goes on by one step each time the page leaves the event loop.
-    const neighbour = yield* Effect.yieldNow.pipe(
-      Effect.andThen(Ref.update(turns, (count) => count + 1)),
-      Effect.forever,
-      Effect.forkChild,
-    );
-    const { page } = yield* read(rows);
-    const during = yield* Ref.get(turns);
-    yield* Fiber.interrupt(neighbour);
-    expect(page.suggestions).toHaveLength(200);
-    expect(during).toBeGreaterThan(1);
-    // On a busy event loop each turn costs the page a neighbour's work, so it must not take one per product.
-    expect(during).toBeLessThan(rows.length);
+    const slow = yield* besideNeighbour(1, () => read(rows));
+    expect(slow.value.page.suggestions).toHaveLength(200);
+    expect(slow.elapsed).toBeGreaterThanOrEqual(2 * rows.length);
+    // The page is read in one loop and written in another, so the end of one turn and the start of the next can meet.
+    expect(slow.longestHold).toBeLessThanOrEqual(2 * (FAIR_TURN_MS + 1));
+    // On a busy event loop each turn costs the page a neighbour's work, so products that take no time give none.
+    const quick = yield* besideNeighbour(0, () => read(rows));
+    expect(quick.turns).toBeLessThan(5);
   }),
 );
 
