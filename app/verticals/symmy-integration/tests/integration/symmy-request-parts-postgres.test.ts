@@ -223,7 +223,7 @@ const addProductRoutes = Effect.fn('RequestPartsFixture.addProductRoutes')(funct
 const stockBackfill = Effect.gen(function* readStockBackfill() {
   const files = yield* FileSystem.FileSystem;
   const migration = yield* files.readFileString(
-    new URL('../../drizzle/20261231154907_symmy-stock-copies/migration.sql', import.meta.url).pathname,
+    new URL('../../drizzle/20261231155520_symmy-stock-copies/migration.sql', import.meta.url).pathname,
   );
   const statement =
     migration
