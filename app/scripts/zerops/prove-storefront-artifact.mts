@@ -13,6 +13,7 @@ import {
   Schema,
   Stream,
 } from 'effect';
+import { imageSize } from 'image-size';
 import { Argument, Command } from 'effect/cli';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
@@ -104,6 +105,27 @@ const acceptTelemetry = (
     yield* Ref.set(state, { ...current, summary: Option.some(event) });
   });
 
+// Only the relocated package proves that the image encoder and its WASM payload survived tracing.
+// A 200 alone is insufficient: Next can return the unchanged PNG when an encoder is absent.
+const proveWebp = (port: number) =>
+  Effect.gen(function* checkOptimizer() {
+    const response = yield* HttpClient.get(
+      `http://${loopback}:${port}/_next/image?url=%2Fakros%2Flogo-akros.png&w=32&q=75`,
+      {
+        headers: { accept: 'image/webp' },
+      },
+    );
+    if (response.status !== 200 || response.headers['content-type'] !== 'image/webp') {
+      return yield* new ArtifactProofFailed({ reason: 'Missing packaged WebP encoder' });
+    }
+    const data = new Uint8Array(yield* response.arrayBuffer);
+    const size = yield* Effect.try(() => imageSize(data));
+    if (size.type !== 'webp' || size.width !== 32) {
+      return yield* new ArtifactProofFailed({ reason: 'Packaged image was not resized to WebP' });
+    }
+    return yield* Effect.void;
+  });
+
 const boundOutput = (bytes: Ref.Ref<number>, chunk: Uint8Array) =>
   Effect.gen(function* checkOutputBound() {
     const total = yield* Ref.updateAndGet(bytes, (size) => size + chunk.length);
@@ -155,7 +177,7 @@ export const proveArtifact = (directory: string, packageName: RuntimeSummary['fa
       return served && Option.isSome(evidence.boot) && Option.isSome(evidence.summary);
     }).pipe(Effect.repeat({ schedule: Schedule.spaced(Duration.millis(100)), until: (complete) => complete }));
     yield* Effect.raceFirst(
-      ready,
+      packageName === 'akros-storefront' ? ready.pipe(Effect.andThen(proveWebp(port))) : ready,
       Effect.all(
         [
           stdout,

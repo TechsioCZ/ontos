@@ -894,7 +894,11 @@ const productContentOf = (
   const gallery = strings(p.gallery).flatMap(
     (src) => productMediaPath(text(p.id), src) ?? safeImage(src) ?? [],
   );
-  const primaryImage = gallery[0] ?? safeImage(p.imageSrc) ?? imagePlaceholder;
+  const primaryImage =
+    gallery[0] ??
+    productMediaPath(text(p.id), text(p.imageSrc)) ??
+    safeImage(p.imageSrc) ??
+    imagePlaceholder;
   const paragraphs = paragraphsOf(p);
   const unit = salesUnitOf(p) ?? "ks";
   const detail = recordOf(p.detail);

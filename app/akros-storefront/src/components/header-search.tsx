@@ -4,6 +4,7 @@ import { MarketCurrencySchema } from "@app/merchandise-storefront-contracts/mark
 import { SEARCH_QUERY_MAX_LENGTH } from "@app/merchandise-storefront-contracts/search-text";
 import { Predicate, Result, Schema, Struct } from "effect";
 import Image from "next/image";
+import { needsMediaSession } from "@/ontos/media-path";
 import StoreLink from "@/components/store-link";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, useTransition } from "react";
@@ -136,9 +137,8 @@ const suggestionIcons = {
   recent: "icon-[mdi--history]",
 } as const;
 
-const renderSuggestion: NonNullable<SearchSuggestionsProps<SuggestionData>["resultSlot"]> = (
-  item,
-) =>
+type SuggestionSlot = NonNullable<SearchSuggestionsProps<SuggestionData>["resultSlot"]>;
+const renderSuggestion = (item: Parameters<SuggestionSlot>[0], business = false) =>
   item.data !== undefined && (
     <span
       className="flex w-full min-w-0 items-center gap-(--dimension-12)"
@@ -150,6 +150,7 @@ const renderSuggestion: NonNullable<SearchSuggestionsProps<SuggestionData>["resu
           className="size-(--dimension-48) shrink-0 rounded-sm bg-base object-contain"
           height={48}
           src={item.data.imageSrc}
+          unoptimized={needsMediaSession(item.data.imageSrc, business)}
           width={48}
         />
       ) : (
@@ -609,7 +610,7 @@ export const HeaderSearch = ({ initialQuery = "" }: { initialQuery?: string }) =
               open={open && (ready || history.length > 0)}
               openOnClick={history.length > 0}
               placeholder={cs.search.placeholder}
-              resultSlot={renderSuggestion}
+              resultSlot={(item) => renderSuggestion(item, market?.business)}
               retryLabel={cs.search.retry}
               size="md"
             />

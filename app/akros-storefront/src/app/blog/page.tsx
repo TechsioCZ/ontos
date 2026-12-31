@@ -65,7 +65,7 @@ const BlogPage = async (props: BlogPageProps) => {
           <article className="sf-blog-card" key={article.slug}>
             <StoreLink aria-label={article.title} href={`/blog/${article.slug}`}>
               <h2>{article.title}</h2>
-              {article.coverImage && <ArticleImage image={article.coverImage} />}
+              {article.coverImage && <ArticleImage image={article.coverImage} sizes="100px" />}
               <p>
                 {article.perex !== undefined && <span>{previewText(article.perex)} </span>}
                 <span className="sf-blog-card__more">{copy.readMore}</span>
