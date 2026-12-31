@@ -44,7 +44,7 @@ const categoryPaths = (html: string) =>
     ),
   ].slice(0, WARM_CATEGORIES);
 let warming = false;
-const warmLanding = async (
+const warmLanding = (
   runtime: ManagedRuntime.ManagedRuntime<InstrumentationServices, never>,
   { behindShoppers, followShoppers, WARM_UP_AGENT: agent }: ShopperRequests,
 ) => {
@@ -53,11 +53,6 @@ const warmLanding = async (
   }
   warming = true;
   followShoppers();
-  const [{ getBrandId }, { sharedReadsSettled }] = await Promise.all([
-    import("./brand/market-policy.ts"),
-    import("./ontos/shared-read.ts"),
-  ]);
-  const isAkros = getBrandId() === "akros";
   const warn = (message: string) => {
     runtime.runFork(Effect.logWarning(message));
   };
@@ -76,6 +71,7 @@ const warmLanding = async (
     } catch (error) {
       warn(`AKROS warm-up could not read ${path}: ${String(error)}`);
     }
+    const { sharedReadsSettled } = await import("./ontos/shared-read.ts");
     await sharedReadsSettled();
   };
   /** One after the other, each behind the shoppers who wait at that moment. A failed page does not end the round. */
@@ -88,8 +84,15 @@ const warmLanding = async (
     await visitInTurn(rest);
   };
   let round = 0;
+  let isAkros = true;
   const visit = async () => {
     try {
+      // Loaded by a round, never by register(): a module that does not load may fail a round, but not the server's start.
+      const [{ getBrandId }, { sharedReadsSettled }] = await Promise.all([
+        import("./brand/market-policy.ts"),
+        import("./ontos/shared-read.ts"),
+      ]);
+      isAkros = getBrandId() === "akros";
       const landing = await fetch(`${origin}/cs`, {
         cache: "no-store",
         headers: { "user-agent": agent },
@@ -172,7 +175,7 @@ export const register = async () => {
     ]);
     instrumentationRuntime ??= ManagedRuntime.make(Layer.mergeAll(fileSystem, layerSecureRandom));
     const runtime = instrumentationRuntime;
-    await warmLanding(runtime, await import("./ontos/shopper-requests.ts"));
+    warmLanding(runtime, await import("./ontos/shopper-requests.ts"));
     const [{ startStorefrontObservability }, { observeShellConnections }] = await Promise.all([
       import("@ontos/storefront-runtime/observability"),
       import("./ontos/connection-diagnostics.ts"),
