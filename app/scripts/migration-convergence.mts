@@ -223,17 +223,28 @@ export const topLevelCommands = (chunk: string): readonly string[] => {
   return commands.filter((command) => command.replaceAll(/--[^\n]*|\/\*[^]*?\*\/|;/gu, '').trim().length > 0);
 };
 
+const LOCK_WAIT = "set local lock_timeout = '5s'";
+
+/** Each migration starts with the lock limit: one that ends with `SET LOCAL lock_timeout TO DEFAULT` lifts it for the rest. */
 const singleCommandChunks = (migration: MigrationMeta): MigrationMeta => ({
   ...migration,
-  sql: migration.sql.flatMap(topLevelCommands),
+  sql: [LOCK_WAIT, ...migration.sql.flatMap(topLevelCommands)],
 });
 
+/**
+ * Contention with running work: a lock timeout, a deadlock, or a statement timeout, which hides the lock timeout when it
+ * is no longer than that one. The transaction rolled back, so the whole attempt may run again.
+ */
+const contentionCode = (code: string | undefined) =>
+  code !== undefined && ['40P01', '55P03', '57014'].includes(code) ? code : undefined;
+
 class MigrationLockWait extends Schema.TaggedError<MigrationLockWait>()('MigrationLockWait', {
+  code: Schema.String,
   migration: Schema.String,
   owner: Schema.String,
 }) {
   override get message() {
-    return `${this.owner}/${this.migration}: migration lock budget exhausted (SQLSTATE 55P03); transaction rolled back, release stopped`;
+    return `${this.owner}/${this.migration}: migration lock budget exhausted (SQLSTATE ${this.code}); transaction rolled back, release stopped`;
   }
 }
 
@@ -270,7 +281,7 @@ const migrationTransaction = <A, E, R>(client: PgClient.PgClient, owner: string,
           return yield* client
             .withTransaction(
               Effect.gen(function* lockedBody() {
-                yield* client`set local lock_timeout = '5s'`;
+                yield* client.unsafe(LOCK_WAIT);
                 const [session] = yield* client<{ pid: number }>`select pg_backend_pid() as pid`;
                 backend = session?.pid ?? 0;
                 yield* client`select pg_advisory_xact_lock(hashtext('ontos.exact-migration-equivalence'), 1)`;
@@ -283,9 +294,10 @@ const migrationTransaction = <A, E, R>(client: PgClient.PgClient, owner: string,
                   const detail = nativeDetails(
                     Option.getOrUndefined(Schema.decodeUnknownOption(NativeMigrationFailureSchema)(error)),
                   );
-                  return detail.code === '55P03'
-                    ? new MigrationLockWait({ migration: 'journal or preparation', owner })
-                    : error;
+                  const code = contentionCode(detail.code);
+                  return code === undefined
+                    ? error
+                    : new MigrationLockWait({ code, migration: 'journal or preparation', owner });
                 }),
               ),
             )
@@ -301,7 +313,7 @@ const migrationTransaction = <A, E, R>(client: PgClient.PgClient, owner: string,
         return yield* Effect.fail(failure);
       }
       yield* Effect.logWarning(
-        `${owner}/${failure.migration}: lock timeout (55P03), rolled back; rechecking journal in ${pause}s`,
+        `${owner}/${failure.migration}: lock contention (${failure.code}), rolled back; rechecking journal in ${pause}s`,
       );
       yield* Effect.sleep(Duration.seconds(pause));
     }
@@ -323,9 +335,14 @@ const applyNative = (
       const { code, query } = nativeDetails(
         Option.getOrUndefined(Schema.decodeUnknownOption(NativeMigrationFailureSchema)(problem)),
       );
-      return code === '55P03'
-        ? new MigrationLockWait({ migration: knownMigrationName(commands, query) ?? 'journal', owner: table })
-        : problem;
+      const contention = contentionCode(code);
+      return contention === undefined
+        ? problem
+        : new MigrationLockWait({
+            code: contention,
+            migration: knownMigrationName(commands, query) ?? 'journal',
+            owner: table,
+          });
     }),
   );
 };

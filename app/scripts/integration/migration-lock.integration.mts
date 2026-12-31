@@ -34,7 +34,7 @@ const proof = Effect.gen(function* migrationLockProof() {
       .withTransaction(
         Effect.gen(function* holdRow() {
           yield* db`set local application_name='import-test'`;
-          yield* db`select * from lock_probe for update`;
+          yield* db`select id from lock_probe for update`;
           yield* Deferred.succeed(ready, true);
           yield* Effect.never;
         }),
@@ -67,6 +67,19 @@ const proof = Effect.gen(function* migrationLockProof() {
   yield* failure('alter table lock_probe nonsense;', '42601', 1);
   yield* failure(`set local role migration_lock_reader; ${alter}`, '42501', 1);
   yield* failure('insert into lock_probe values(1);', '23505', 1);
+  // A statement timeout no longer than the lock timeout reports 57014 for the same wait.
+  yield* write("set local statement_timeout = '1s'; alter table lock_probe add column hidden int;");
+  yield* db`alter sequence lock_attempts restart with 1`;
+  const hidingHolder = yield* lock;
+  const hidden = yield* run('lock_hidden').pipe(Effect.forkScoped);
+  yield* Effect.sleep('3 seconds');
+  yield* Fiber.interrupt(hidingHolder);
+  yield* Fiber.join(hidden);
+  const [retried] = yield* db<{ n: number }>`select last_value::int as n from lock_attempts`;
+  yield* check(retried?.n === 2, 'Expected the hidden lock wait to be retried once');
+  // An earlier migration that resets the limit must not leave the next one waiting without end.
+  yield* fs.makeDirectory(`${folder}/20261230000000_reset`);
+  yield* fs.writeFileString(`${folder}/20261230000000_reset/migration.sql`, 'SET LOCAL lock_timeout TO DEFAULT;');
   yield* lock;
   yield* failure(
     'alter table lock_probe add column permanent int;',
