@@ -180,14 +180,23 @@ const pairs = [
 ] as const;
 
 for (const { bulk, single } of pairs) {
-  it(`admits ${bulk.actionKey} to exactly who may run its single command`, () => {
+  it(`${bulk.actionKey} asks the policies of its single command and a permission of its own`, () => {
     expect(bulk.accessWorkload?.workloads).toEqual(single.accessWorkload?.workloads);
     expect(bulk.legalEntityScope).toBe(single.legalEntityScope);
     expect(bulk.auditProfile).toBe(single.auditProfile);
     expect(bulk.idempotency).toBe(single.idempotency);
     expect(bulk.accessDeclaration?.modes).toEqual(single.accessDeclaration?.modes);
     expect(bulk.accessDeclaration?.risk).toBe(single.accessDeclaration?.risk);
-    expect(bulk.accessDeclaration?.key).not.toBe(single.accessDeclaration?.key);
+    expect(bulk.policies).toEqual(single.policies);
+    expect(bulk.entrypoint.authorization).toEqual({ kind: 'protected' });
+    expect(bulk.entrypoint.authorization).toEqual(single.entrypoint.authorization);
+    // Staff need a separate grant: the single command is basic work, many records in one call are not.
+    expect(bulk.accessDeclaration?.key).toBe(`${single.accessDeclaration?.key}-bulk`);
+    expect(single.accessDeclaration?.placement?.level).toBe('basic');
+    expect(bulk.accessDeclaration?.placement).toEqual({
+      group: single.accessDeclaration?.placement?.group,
+      level: 'extended',
+    });
   });
 }
 
