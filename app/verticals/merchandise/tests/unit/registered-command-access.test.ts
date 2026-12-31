@@ -435,6 +435,29 @@ it.effect('a saved cart requires the relayed account but does not refresh Tax un
   }),
 );
 
+it.effect('the checkout offers never wait for Tax, unless products or categories are read beside them', () =>
+  Effect.gen(function* checkoutPreparation() {
+    const relayed = makeTestAccessDecision({
+      defaultAnswer: { outcome: 'ALLOWED', reasons: ['allow.actor_identity'] },
+    });
+    const prepare = Effect.fn('RegisteredCommandAccessTest.prepare')(function* prepare(
+      storefrontCatalog: Exclude<typeof RecordsRequestSchema.Encoded.view, undefined>['storefrontCatalog'],
+    ) {
+      const request = yield* Schema.decodeUnknownEffect(RecordsRequestSchema)({
+        view: { storefront: true, storefrontCatalog, storefrontCheckout: true },
+      });
+      return yield* merchandiseRecordsPreparation(scope, request).pipe(
+        Effect.provideService(AccessDecisionGate, relayed),
+        Effect.provideService(TaxRateSource, { read: () => Effect.succeed(TEST_TAX_BOOK) }),
+      );
+    });
+    const market = { marketId: '30000000-0000-4000-8000-000000000001', mode: 'categories' as const };
+    expect(yield* prepare({ ...market, includeCategories: false })).not.toHaveProperty('tax');
+    expect(yield* prepare(market)).toHaveProperty('tax');
+    expect(yield* prepare({ fields: 'card' })).toHaveProperty('tax');
+  }),
+);
+
 it.effect('a storefront view receives no staff write capabilities even if its gate could grant them', () =>
   Effect.gen(function* storefront() {
     const gate = makeTestAccessDecision({ defaultAnswer: { outcome: 'ALLOWED' } });

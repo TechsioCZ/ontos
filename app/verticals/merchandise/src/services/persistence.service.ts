@@ -6388,6 +6388,18 @@ export const prepareReadTaxRates = Effect.fn('Merchandise.prepareReadTaxRates')(
 });
 
 /**
+ * The checkout's delivery and payment offers, without a product or category beside them: they come from the market and
+ * the shop's settings, no VAT rate is in them. The reads that show prices take Tax's answer over.
+ */
+const checkoutWithoutCatalog = (view: RecordsRequest['view']) =>
+  view?.storefront === true &&
+  view.storefrontCheckout === true &&
+  (view.storefrontCatalog === undefined ||
+    (view.storefrontCatalog.mode === 'categories' &&
+      view.storefrontCatalog.includeCategories === false &&
+      view.storefrontCatalog.includeCategoryContent !== true));
+
+/**
  * What a records read prepares outside its transaction: the caller's rights and, for a staff or storefront read (not
  * agent history), the company's rates as this process knows them from Tax. A storefront read syncs like a staff read:
  * a company whose rates no staff read ever stored still sells from its first guest's visit.
@@ -6403,7 +6415,12 @@ export const merchandiseRecordsPreparation = Effect.fn('Merchandise.recordsPrepa
   const { view } = request;
   const cartWithoutCatalog =
     view?.storefront === true && view.storefrontCustomerCarts !== undefined && view.storefrontCatalog === undefined;
-  if (request.agentHistory !== undefined || cartWithoutCatalog || view?.priceListItems !== undefined) {
+  if (
+    request.agentHistory !== undefined ||
+    cartWithoutCatalog ||
+    checkoutWithoutCatalog(view) ||
+    view?.priceListItems !== undefined
+  ) {
     return { grants } satisfies RecordsPrepared;
   }
   return { grants, tax: yield* prepareReadTaxRates(scope) } satisfies RecordsPrepared;
