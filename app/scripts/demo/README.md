@@ -858,3 +858,16 @@ directory. Deploying this code authorizes no apply.
   accepts is sent there with „Přihlášení vypršelo“. If a browser holds a session from another OntOS instance on
   `localhost:3020` and still sees "Přihlášené prostředí je dočasně nedostupné", sign out
   (`POST /shell-super-app-api/auth/sign-out`) and sign in again.
+
+### Kontrola 24 českých e-mailů přes Cloudflare (Sales Stable)
+
+V adresáři `app` spusťte `node scripts/demo/sales-stable-email-check.mts`. Bez parametrů pouze sestaví a ověří
+24 ukázek. Nepotřebuje databázi ani tajné údaje. Zprávy 1–19 používají smyšlená data, 20 je náhled aktivace
+bez odkazu, 21–24 jsou ukázky českých textů z Communications, nikoli živé přihlašovací operace.
+
+Pouze pro schválenou zkoušku v kontejneru aplikace Sales Stable nastavte dočasně `EMAIL_CHECK_TO` a nezávisle
+`EMAIL_CHECK_CONFIRM` na stejnou kontrolní adresu Gmailu. Potom spusťte `node scripts/demo/sales-stable-email-check.mts --odeslat-24`.
+Použije se stávající konfigurace Cloudflare, nikoli SMTP. Žádné kopie ani odkazy pro přihlášení. Test nemění nastavení
+e-shopů, nečte objednávky a nespouští se nasazením. Při chybě zastaví bez opakování. Přijetí poskytovatelem není
+důkaz doručení do schránky. Zámek `.zerops/state/sales-stable-email-check-24.lock` brání opakování pouze ve stejném
+kontejneru; před dalším během ověřte předchozí výsledky, nespouštějte souběžně na více instancích.

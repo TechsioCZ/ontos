@@ -49,8 +49,8 @@ Potřebujete poradit?
 
 /** Náhled nikdy nepřijímá skutečný odkaz ani údaje o zákazníkovi. */
 export const akrosActivationPreview = (sentAt: number) => {
-  const { html } = renderActivation(sentAt);
-  return { html, subject };
+  const { html, text } = renderActivation(sentAt);
+  return { html, subject, text };
 };
 
 /** Odkaz vystavuje vlastník přihlášení. Do adresy obrázku ani předmětu se nikdy nepromítá. */
