@@ -43,6 +43,7 @@ const readSession = async (signal: AbortSignal) => {
 const listeners = new Set<() => void>();
 let current: Session | null = null;
 let reading: AbortController | null = null;
+let rechecking = false;
 let checkoutAccount: { cartOwner?: string; email: string | null } | null = null;
 let initialRead: ReturnType<typeof refreshHeaderSession> | null = null;
 
@@ -110,9 +111,38 @@ export const recheckRefusedSession = () => {
   }
 };
 
+/**
+ * A guest who comes back to this tab may have signed in in another one. A failed read tells nothing and changes nothing.
+ * A customer's tab needs no such look: the owner refuses a session that ended (`recheckRefusedSession`).
+ */
+const recheckGuest = async () => {
+  if (document.visibilityState !== "visible" || current !== "anonymous" || rechecking) {
+    return;
+  }
+  rechecking = true;
+  reading?.abort();
+  reading = new AbortController();
+  const { signal } = reading;
+  try {
+    const session = await readSession(signal);
+    if (!signal.aborted && session !== null && session.state !== "anonymous") {
+      notify(session.state, session.account?.email);
+    }
+  } catch {
+    // Asked again on the next return.
+  } finally {
+    rechecking = false;
+  }
+};
+const returned = () => {
+  void recheckGuest();
+};
+
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   if (listeners.size === 1) {
+    window.addEventListener("focus", returned);
+    document.addEventListener("visibilitychange", returned);
     if (document.body.dataset.sfGuest === undefined) {
       initialRead = refreshHeaderSession(document.body.dataset.sfCartAdmission !== undefined);
     } else {
@@ -125,6 +155,8 @@ const subscribe = (listener: () => void) => {
   return () => {
     listeners.delete(listener);
     if (listeners.size === 0) {
+      window.removeEventListener("focus", returned);
+      document.removeEventListener("visibilitychange", returned);
       reading?.abort();
       reading = null;
       current = null;
