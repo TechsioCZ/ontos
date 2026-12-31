@@ -14,6 +14,7 @@ const privateRoutines = new Set([
   'lock_membership_pin_authority',
   'materialize_demo_group_membership_route',
   'publish_route_execution_gate',
+  'queue_shop_copy',
   'require_membership_order_binding',
   'require_membership_order_reservation',
   'require_symmy_effect_pins',
@@ -33,6 +34,7 @@ const invokerRoutines = new Set([
   'guard_route_enrollment_record',
   'is_unit_extension',
   'pin_symmy_fixture_plan',
+  'queue_shop_copy',
   'restore_symmy_job_plan',
   'settle_fenced_membership_orders',
   'stamp_effect_settlement',
@@ -49,12 +51,12 @@ advance_route_change_token can_execute_symmy_job_effect claim_symmy_job_effect c
 erase_symmy_effect_payload erase_symmy_plan_payload guard_route_enrollment_record is_unit_extension lock_symmy_enrollment_snapshot
 lock_symmy_privacy_execution mark_symmy_job_effect_blocked mark_symmy_job_effect_indeterminate
 mark_symmy_job_effect_unavailable materialize_demo_group_membership_route pin_symmy_fixture_plan
-publish_route_execution_gate purge_symmy_job_intents purge_symmy_sync_intents read_symmy_job_effect_state
+publish_route_execution_gate purge_symmy_job_intents purge_symmy_sync_intents queue_shop_copy read_symmy_job_effect_state
 read_symmy_job_effect_states read_symmy_job_execution read_symmy_job_lifecycle read_symmy_job_notification_wake
 read_symmy_job_outcomes read_symmy_job_request read_symmy_job_staff_facts read_symmy_privacy_execution
 read_symmy_sync_lifecycle
 record_symmy_owner_executor record_symmy_owner_invocation record_symmy_owner_receipt record_symmy_owner_request
-record_symmy_privacy_execution record_symmy_resolved_effect release_symmy_owner_call settle_symmy_job_effect settle_symmy_job_notification stamp_effect_settlement
+record_symmy_price_change record_symmy_privacy_execution record_symmy_resolved_effect release_symmy_owner_call settle_symmy_job_effect settle_symmy_job_notification stamp_effect_settlement
 symmy_original_route_active symmy_source_selector_code guard_symmy_membership_route lock_membership_pin_authority
 record_symmy_membership_orders require_membership_order_binding require_membership_order_reservation
 require_symmy_effect_pins reserve_symmy_membership_order reserve_symmy_membership_orders restrict_membership_pin_retirement settle_fenced_membership_orders
@@ -75,7 +77,7 @@ find_symmy_media_asset record_symmy_media_asset replace_symmy_media_asset
   }));
 
 it('accepts the joined migration inventory including the private definer materialization trigger', () => {
-  expect(routines).toHaveLength(59);
+  expect(routines).toHaveLength(61);
   expect(symmyExecutionRoutineMismatches(routines)).toEqual([]);
 });
 

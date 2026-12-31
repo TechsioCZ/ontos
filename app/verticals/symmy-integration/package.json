@@ -14,6 +14,8 @@
     "./api/execute-symmy-retention-action": "./shared/apis/execute-symmy-retention-action.ts",
     "./api/manage-symmy-routes-action": "./shared/apis/manage-symmy-routes-action.ts",
     "./api/manage-symmy-routes-action/client": "./src/api/manage-symmy-routes-action-client.ts",
+    "./api/record-symmy-copies-action": "./shared/apis/record-symmy-copies-action.ts",
+    "./api/record-symmy-copies-action/client": "./src/api/record-symmy-copies-action-client.ts",
     "./api/symmy-company-routes": "./shared/apis/symmy-company-routes.ts",
     "./api/symmy-company-routes/client": "./src/api/symmy-company-routes-client.ts",
     "./api/symmy-job-privacy-execution": "./shared/apis/symmy-job-privacy-execution.ts",

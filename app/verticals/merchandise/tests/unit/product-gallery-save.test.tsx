@@ -354,9 +354,7 @@ it('cannot send a hidden translation from a restored draft or block the Czech ed
   expect(editableSlugsOf(changed, false)).toEqual(['kava']);
   const commands = eshopCommandsOf(product.id, changed, confirmed, false);
   expect(commands).toHaveLength(1);
-  expect(commands).toEqual([
-    { _tag: 'UpdateProduct', id: product.id, patch: { published: true, slug: 'kava', stockTracked: true } },
-  ]);
+  expect(commands).toEqual([{ _tag: 'UpdateProduct', id: product.id, patch: { slug: 'kava', stockTracked: true } }]);
   expect(eshopCommandsOf(product.id, { ...changed, slugEn: 'coffee' }, confirmed, true)[0]).toMatchObject({
     patch: { localized: { en: { name: 'Coffee', slug: 'coffee' } } },
   });

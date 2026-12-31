@@ -3615,7 +3615,7 @@ export const admitSymmyIngress = Effect.fn('ShellGateway.admitSymmyIngress')(fun
     const selected = yield* routes.selected();
     const routeAdmission = decideSymmyOwnerRouteAdmission(selected.request, input);
     if (routeAdmission.kind === 'unscoped') {
-      // The merchandise copy's watch asks the integration for its jobs this way, outside any unit and after the
+      // The merchandise copy reads the sales terms the integration keeps this way, outside any unit and after the
       // request: such a call never acts for the caller the request was admitted with.
       const caller = yield* callerFor(input.audience === 'symmy-integration' ? undefined : selected.request?.routeKey);
       return yield* mintSymmyOwnerAssertion(caller, input, admission.compositionRevision);

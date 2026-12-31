@@ -1,5 +1,9 @@
 import { CurrentSupportedCurrenciesSuccessSchema } from '@app/pricing-contracts/current-supported-currencies';
-import type { ExactPriceLookupFound } from '@app/pricing-contracts/domain/exact-price-lookup';
+import type {
+  ExactPriceLookupAbsent,
+  ExactPriceLookupFound,
+  ExactPriceLookupRequest,
+} from '@app/pricing-contracts/domain/exact-price-lookup';
 import type { ExactPriceResolution } from '@app/pricing-contracts/domain/exact-price-resolution';
 import type { PriceGroupFallbackResolutionInput } from '@app/pricing-contracts/domain/price-group-fallback';
 import type {
@@ -8,11 +12,13 @@ import type {
 } from '@app/pricing-contracts/domain/price-group-interpretation';
 import { compareQuantityTierDecimalValues } from '@app/pricing-contracts/domain/quantity-tier';
 import { PriceRefSchema } from '@app/pricing-contracts/resources/price';
-import { DateTime, Effect, Match, Schema } from 'effect';
+import { DateTime, Effect, Match, Predicate, Schema } from 'effect';
 
 import { CATALOG_PAGE_VARIANTS } from '@app/pricing-contracts/catalog-page-prices';
 import type {
+  CatalogPageBaseState,
   CatalogPageCustomer,
+  CatalogPageEndedPrice,
   CatalogPagePrice,
   CatalogPagePriceItem,
   CatalogPagePricesRequest,
@@ -201,15 +207,44 @@ export const customerCatalogPageVariants = Effect.fn('CatalogPagePrices.customer
   );
 });
 
+/** Which of the exact keys, none of which has a Current Price, had one before the instant: by Catalog Variant id. */
+export type EndedPricesRead<Failure> = (
+  absent: readonly ExactPriceLookupRequest[],
+) => Effect.Effect<ReadonlyMap<string, CatalogPageEndedPrice>, Failure>;
+
+/** The base states of the variants whose no-group key is proven to have a Current Price, or proven to have none. */
+const baseStatesOf = Effect.fnUntraced(function* baseStates<Failure>(
+  resolutions: readonly ExactPriceResolution[],
+  readEnded: EndedPricesRead<Failure>,
+) {
+  const proven = resolutions.flatMap(({ path }): readonly (ExactPriceLookupAbsent | ExactPriceLookupFound)[] => {
+    if (Predicate.isTagged(path, 'NO_APPLICABLE_PRICE')) {
+      return [path.noGroupAbsence];
+    }
+    return Predicate.isTagged(path, 'NO_GROUP_GUEST') ? [path.usedPrice] : [];
+  });
+  const absent = proven.flatMap((lookup) => (Predicate.isTagged(lookup, 'ABSENT') ? [lookup.request] : []));
+  const ended = absent.length === 0 ? new Map<string, CatalogPageEndedPrice>() : yield* readEnded(absent);
+  return proven.map(({ evidence, request }): CatalogPageBaseState => {
+    const variantId = request.exactKey.catalogSelection.variantRef.resourceId;
+    const endedPrice = ended.get(variantId);
+    const state = endedPrice === undefined ? { variantId } : { ended: endedPrice, variantId };
+    return evidence.nextApplicabilityBoundary === undefined
+      ? state
+      : { ...state, nextChangeAt: evidence.nextApplicabilityBoundary };
+  });
+});
+
 /**
  * Prices a catalogue page in the owner's own terms: each variant through the exact Price resolution with its own
  * resolution input at the trusted instant, with the same Current Tenant Currency Support proof the whole-candidate
- * decision uses.
+ * decision uses. With `readEnded` it also answers the base states of the page.
  */
-export const readCatalogPagePrices = Effect.fn('CatalogPagePrices.read')(function* read(
+export const readCatalogPagePrices = Effect.fn('CatalogPagePrices.read')(function* read<Failure = never>(
   trusted: ExactPriceResolutionTrustedContext,
   owner: CatalogPagePricesOwnerReads,
   variants: readonly CatalogPageVariant[],
+  readEnded?: EndedPricesRead<Failure>,
 ) {
   const effectiveAt = DateTime.formatIso(trusted.trustedOperationAt);
   const currencySupport = yield* resolveCurrentSupportedCurrencies(
@@ -235,5 +270,13 @@ export const readCatalogPagePrices = Effect.fn('CatalogPagePrices.read')(functio
     ({ item, resolution }) => catalogPagePriceOf(item, resolution, owner.readCurrentQuantityTierSet),
     { concurrency: CATALOG_PAGE_VARIANTS },
   );
-  return { _tag: 'CATALOG_PAGE_PRICED' as const, effectiveAt, prices };
+  const priced = { _tag: 'CATALOG_PAGE_PRICED' as const, effectiveAt, prices };
+  if (readEnded === undefined) {
+    return priced;
+  }
+  const baseStates = yield* baseStatesOf(
+    resolved.map(({ resolution }) => resolution),
+    readEnded,
+  );
+  return { ...priced, baseStates };
 });

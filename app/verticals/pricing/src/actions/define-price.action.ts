@@ -62,6 +62,7 @@ import { PricingCatalogSelectionUnavailable } from '../../shared/domain/pricing-
 import { PricingCommercialContextUnavailable } from '../../shared/domain/pricing-commercial-context-unavailable.ts';
 import { commercialContextAssessmentPortFromEnvironment } from '../integrations/commercial-context-evidence.ts';
 import type { CommercialContextAssessmentPort } from '../integrations/commercial-context-evidence.ts';
+import { announceBasePrice, basePriceEvents as domainEvents } from './announce-base-prices.ts';
 import { DefinePriceConflict } from './define-price-conflict.ts';
 import { DefinePriceRejected } from '../../shared/actions/define-price-rejected.ts';
 import {
@@ -118,7 +119,6 @@ const auditEvidenceSchema = Schema.Struct({
 });
 const MODULE_KEY = 'commerce.pricing' as const;
 const RESOURCE_TYPE = 'commerce.pricing.price' as const;
-const domainEvents = {} as const;
 
 export interface DefinePriceTrustedContext {
   readonly actingPrincipalId: string;
@@ -438,6 +438,8 @@ export const handleDefinePrice = Effect.fn('DefinePriceAction.handle')(function*
     result.outcome === 'PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD'
   ) {
     yield* context.services.recordRefusal(context.actionInvocationId, result);
+  } else if (result.outcome === 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED' && result.change !== 'REUSED') {
+    yield* announceBasePrice(context, payload.identityKey, [payload.effectiveFrom]);
   }
   yield* context.recordAuditEvidence({
     currencyCode: payload.identityKey.currencyCode,

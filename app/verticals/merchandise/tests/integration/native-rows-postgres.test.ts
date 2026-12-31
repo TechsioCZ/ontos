@@ -493,4 +493,41 @@ it.layer(services, { excludeTestServices: true })('native catalog rows on Postgr
       );
     }).pipe(Effect.scoped),
   );
+
+  suite.effect('drops a plan made before another copy took a newer price, also when that one changed no product', () =>
+    Effect.gen(function* takenMeanwhile() {
+      const { runImport } = yield* importFixture;
+      const priceId = yield* nextId;
+      const at = (observedAt: string, priceNetMinor: number, revision: number) => {
+        const product = erpProductOf('P', 'P-V');
+        return {
+          ...product,
+          variants: product.variants.map((variant) => ({
+            ...variant,
+            priceNetMinor,
+            priceSource: { observedAt, priceId, priceKey: 'CZ|B2C|CZK|unit|1', revision },
+          })),
+        };
+      };
+      const group = <Failure, Requirements>(
+        product: ReturnType<typeof at>,
+        meanwhile: Effect.Effect<unknown, Failure, Requirements>,
+      ) => runImport({ _tag: 'UpsertSourceProducts', products: [product] }, 0, meanwhile);
+      yield* group(at('2026-12-31T05:00:00.000Z', 20_000, 1), Effect.void);
+
+      // The older answer is planned while the shop still knows nothing newer; then the same price is taken again later.
+      const older = at('2026-12-31T06:00:00.000Z', 10_000, 2);
+      const newer = at('2026-12-31T07:00:00.000Z', 20_000, 3);
+      expect(yield* group(older, runImport(newer, 0, Effect.void))).toMatchObject({
+        planned: false,
+        result: { sourceUpserts: [{ outcome: 'UNCHANGED' }] },
+      });
+      const oldest = at('2026-12-31T06:30:00.000Z', 10_000, 2);
+      const newest = at('2026-12-31T08:00:00.000Z', 20_000, 4);
+      expect(yield* runImport(oldest, 0, group(newest, Effect.void))).toMatchObject({
+        planned: false,
+        result: { sourceUpsert: { outcome: 'UNCHANGED' } },
+      });
+    }).pipe(Effect.scoped),
+  );
 });

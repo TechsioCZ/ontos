@@ -50,8 +50,8 @@ const encodeCurrencies = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(
 
 /** What a Price tells Core beside its rows, which is not what this file is about. */
 const silentCollector = {
-  addDomainEvent: () => Effect.die('A Price publishes no event'),
-  addOutboxMessage: () => Effect.die('A Price publishes no message'),
+  addDomainEvent: () => Effect.sync(() => Object.create(null)),
+  addOutboxMessage: () => Effect.void,
   recordAuditEvidence: () => Effect.void,
   recordDataAccess: () => Effect.void,
 };

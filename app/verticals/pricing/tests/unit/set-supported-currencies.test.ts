@@ -285,6 +285,38 @@ describe('Set supported currencies Action', () => {
     }).pipe(withStandInDatabaseClock),
   );
 
+  it.effect('announces a change of the supported currencies for every product, at its start and its end', () =>
+    Effect.gen(function* announceCurrencies() {
+      const announced: unknown[] = [];
+      yield* handleSetSupportedCurrencies(establishPayload, {
+        actionInvocationId,
+        addDomainEvent: () => Effect.succeed(Object.create(null)),
+        addOutboxMessage: (_event, message) =>
+          Effect.sync(() => {
+            announced.push(message.payloadJson);
+          }),
+        compositionRevision: 'a'.repeat(64),
+        recordAuditEvidence: () => Effect.void,
+        recordDataAccess: () => Effect.void,
+        scope: {
+          authBindingId: '88888888-8888-4888-8888-888888888888',
+          authContextRef: 'session:set-supported-currencies-unit',
+          authMethod: 'session',
+          correlationId: 'set-supported-currencies-unit',
+          principalId: actorPrincipalId,
+          tenantId,
+        },
+        services: {
+          loadCurrent: () => Effect.die('unused'),
+          setCurrent: () => Effect.succeed({ outcome: 'CREATED' as const, result }),
+        },
+      });
+      expect(announced).toEqual([
+        { _tag: 'EVERY_PRODUCT', currentAt: [currentPeriod.effectiveFrom, currentPeriod.effectiveTo], tenantId },
+      ]);
+    }).pipe(withStandInDatabaseClock),
+  );
+
   it.effect('rejects cross-Principal acknowledgements and cross-Tenant expected state before persistence', () =>
     Effect.gen(function* rejectScopeSubstitution() {
       const crossPrincipal = decode({

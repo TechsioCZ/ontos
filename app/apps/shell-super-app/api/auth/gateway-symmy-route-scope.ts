@@ -307,6 +307,8 @@ const symmyAdmissionActions: ReadonlySet<string> = new Set([
   'integration.symmy.admit-symmy-job',
   'integration.symmy.admit-symmy-sync',
 ]);
+/** What the products route may do besides admitting: read what the shop lacks, and record what its copies left. */
+const symmyCopyRecordAction = 'integration.symmy.record-symmy-copies';
 const symmyRouteReadKey = 'integration.symmy.api.symmy-route-context';
 const symmySyncAdmissionReadKey = 'integration.symmy.api.symmy-sync-admission';
 const routeScopeOperations = (destination: InstalledContract, route: Route, facts: RouteScopeFacts) => {
@@ -317,9 +319,10 @@ const routeScopeOperations = (destination: InstalledContract, route: Route, fact
       const replayActionKey = syncRoute ? 'integration.symmy.admit-symmy-sync' : 'integration.symmy.admit-symmy-job';
       return [
         ...destination.manifest.publicSurface.actions.flatMap((action) =>
-          symmyAdmissionActions.has(action.actionKey) &&
           action.entrypoint.access === 'write' &&
-          (!replay || action.actionKey === replayActionKey)
+          (symmyAdmissionActions.has(action.actionKey)
+            ? !replay || action.actionKey === replayActionKey
+            : !replay && facts.routeKey === 'productsBatch' && action.actionKey === symmyCopyRecordAction)
             ? [{ entrypointKey: action.entrypoint.entrypointKey, schemaVersion: action.schemaVersion }]
             : [],
         ),

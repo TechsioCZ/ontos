@@ -312,11 +312,18 @@ const item = (index: number, overrides: { readonly amount?: string; readonly com
 const items = (count: number): readonly Item[] => Array.from({ length: count }, (_, index) => item(index));
 
 type AuditEvidence = Readonly<Record<string, Schema.Json>>;
-/** What the bulk handler is run with; `evidence` receives its audit record. */
-const bulkContext = (services: DefinePricesBulkServices, evidence: AuditEvidence[]) => ({
+/** What the bulk handler is run with; `evidence` receives its audit record, `announced` the messages it adds. */
+const bulkContext = (
+  services: DefinePricesBulkServices,
+  evidence: AuditEvidence[],
+  announced: unknown[],
+): Parameters<typeof handleDefinePricesBulk>[1] => ({
   actionInvocationId: id(16),
-  addDomainEvent: () => Effect.die('A Price publishes no event'),
-  addOutboxMessage: () => Effect.die('A Price publishes no message'),
+  addDomainEvent: () => Effect.sync(() => Object.create(null)),
+  addOutboxMessage: (_event, { payloadJson }) =>
+    Effect.sync(() => {
+      announced.push(payloadJson);
+    }),
   compositionRevision: revision,
   recordAuditEvidence: (recorded: AuditEvidence) =>
     Effect.sync(() => {
@@ -337,6 +344,7 @@ const attemptBulk = Effect.fn('DefinePriceTenantLockTest.attemptBulk')(function*
   const statements: string[] = [];
   const authorityQuestions: string[] = [];
   const evidence: AuditEvidence[] = [];
+  const announced: unknown[] = [];
   const database = yield* scriptedPricing(current, statements, authorityQuestions);
   const factory = definePricesBulkServicesOnOwners(
     { context: { compositionRevision: revision, scope }, payload: requested },
@@ -364,10 +372,10 @@ const attemptBulk = Effect.fn('DefinePriceTenantLockTest.attemptBulk')(function*
         const before = statements.splice(0);
         meanwhile(current);
         const outcome = yield* locked(transaction, scope, revision).pipe(
-          Effect.flatMap((services) => handleDefinePricesBulk(requested, bulkContext(services, evidence))),
+          Effect.flatMap((services) => handleDefinePricesBulk(requested, bulkContext(services, evidence, announced))),
           Effect.result,
         );
-        return { authorityQuestions, before, evidence, outcome, under: statements };
+        return { announced, authorityQuestions, before, evidence, outcome, under: statements };
       }).pipe(atDatabaseTime),
     )
     .pipe(Effect.provideContext(savepoints));
@@ -508,9 +516,10 @@ it.layer(layers, { excludeTestServices: true })('defining several Prices under t
 
   suite.effect('decides every source authority under the lock: one that ended meanwhile admits no Price', () =>
     Effect.gen(function* endedAuthority() {
-      const { outcome, under } = yield* attemptBulk(items(2), (current) => {
+      const { announced, outcome, under } = yield* attemptBulk(items(2), (current) => {
         current.authority = 'ENDED';
       });
+      expect(announced).toEqual([]);
       expect(Result.getOrThrow(outcome).items).toMatchObject(
         [0, 1].map((index) => ({
           itemKey: `price-${index}`,
@@ -528,6 +537,16 @@ it.layer(layers, { excludeTestServices: true })('defining several Prices under t
         current.failing = new Set([id(402)]);
       });
       expect(outcomesOf(bulk)).toEqual(['COMPLETED', 'REFUSED', 'UNAVAILABLE', 'COMPLETED']);
+      // The shop hears of the two that were kept, and only of them.
+      expect(bulk.announced).toMatchObject(
+        [100, 103].map((index) => ({
+          _tag: 'PRODUCT',
+          currentAt: [effectiveFrom],
+          productRef: { resourceId: id(index) },
+          sellingLegalEntityId: legalEntityId,
+          tenantId,
+        })),
+      );
       expect(bulk.under.filter((statement) => statement === 'rollback to savepoint price_bulk_item')).toHaveLength(2);
       expect(bulk.under.filter((statement) => statement === 'define_price_v3')).toHaveLength(3);
       // Another company's Price is not even asked about.

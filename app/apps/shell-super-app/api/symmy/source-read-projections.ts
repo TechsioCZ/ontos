@@ -135,6 +135,7 @@ export const requireRouteCompany = (scope: SymmySourceReadScope) =>
   scope.legalEntityId === undefined ? Effect.fail(symmyOwnerReadForbidden) : Effect.succeed(scope.legalEntityId);
 /** Exact record selection is internal to storefront copies, not a public query parameter. */
 type ProductsQuery = Pick<ReadQuery, 'limit' | 'offset'> & {
+  readonly productIds?: readonly string[];
   readonly q?: string;
   readonly sourceRecordIds?: readonly string[];
 };
@@ -173,7 +174,8 @@ export const projectSymmySourceProducts = Effect.fn('SymmyReadProjection.product
     recordNamespace: scope.sourceNamespace,
     routeScope: scope.sourceRouteId ?? scope.routeId,
   };
-  const selected = query.sourceRecordIds === undefined ? page : { ...page, sourceRecordIds: query.sourceRecordIds };
+  const named = query.productIds === undefined ? page : { ...page, productIds: query.productIds };
+  const selected = query.sourceRecordIds === undefined ? named : { ...named, sourceRecordIds: query.sourceRecordIds };
   const raw = query.q === undefined ? selected : { ...selected, search: query.q };
   const payload = yield* Schema.decodeUnknownEffect(CatalogSourceProductPageRequestSchema)(raw).pipe(
     Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)),
@@ -189,8 +191,11 @@ export const projectSymmySourceProducts = Effect.fn('SymmyReadProjection.product
     },
   ).pipe(Effect.mapError(mapSymmyOwnerReadProblem));
   const requested = query.sourceRecordIds === undefined ? undefined : new Set(query.sourceRecordIds);
+  const requestedProducts = query.productIds === undefined ? undefined : new Set(query.productIds);
   if (
     !catalogItemsAreValid(result, scope, paging) ||
+    (requestedProducts !== undefined &&
+      result.items.some((item) => !requestedProducts.has(item.product.productRef.resourceId))) ||
     (requested !== undefined &&
       result.items.some(
         (item) =>

@@ -229,6 +229,7 @@ import {
   loadWorkingSet,
   lockHeadForWrite,
   persistChange,
+  renewHeadVersion,
   advanceHeadRevision,
   onlyAbandonedChanged,
   persistAbandonedSubmissions,
@@ -248,6 +249,14 @@ import type {
   WorkingSet,
   WorkingSetRequest,
 } from './merchandise-store.ts';
+import {
+  judgeSourcePrices,
+  newlyTakenSourcePrices,
+  readTakenSourcePrices,
+  recordTakenSourcePrices,
+  storedSourcePriceIn,
+} from './source-price-order.ts';
+import type { TakenSourcePrice, TakenSourcePrices } from './source-price-order.ts';
 import {
   currentTaxRateBook,
   decideTaxRates,
@@ -279,6 +288,7 @@ import {
   realVariantsOf,
   stockLevelsOf,
   stockOnHandOf,
+  sumOf,
   toProductRecord,
   variantStockOf,
 } from './stock-levels.ts';
@@ -387,6 +397,8 @@ export interface MerchandiseChange {
   readonly sourceUpsert?: SourceUpsertResult;
   readonly state: MerchandiseState;
   readonly storefrontOrder?: StorefrontOrderResult;
+  /** UpsertSourceProduct: the source prices and terms the shop took now, for persistence to keep. */
+  readonly takenSourcePrices?: readonly TakenSourcePrice[];
 }
 
 /** Errors command logic raises from the state alone. Persistence adds its own around this. */
@@ -433,6 +445,8 @@ export interface MerchandiseCommandInput {
   readonly resourceId: string;
   /** The company's e-shop brand (`storefrontBrandOf`), set by persistence; names personal pickup. */
   readonly storefrontBrand?: string;
+  /** UpsertSourceProduct: what the shop took last of the command's variants. Of a variant not in it, nothing is known. */
+  readonly takenSourcePrices?: TakenSourcePrices;
   /** The company's VAT rates for this command. */
   readonly tax: CommandTax;
   /** Set only by persistence after Core Media already applied the gallery change. */
@@ -1293,7 +1307,10 @@ const requireReconciledVariantStock = Effect.fn('Merchandise.requireReconciledVa
     const previous = realVariantsOf(product);
     const next = realVariantsOf({ ...product, variants });
     const levels = stockLevelsOf(state.movements, product.id);
-    const strandsBaseStock = previous.length === 0 && next.length > 0 && levels.total !== 0;
+    // A variant that waits for its price holds its own stock already: only stock of no variant is stranded.
+    const ofVariants = sumOf(variants, ({ id }) => (id === undefined ? 0 : (levels.variants.get(id) ?? 0)));
+    const strandsBaseStock =
+      previous.length === 0 && next.length > 0 && normalizeQuantity(levels.total - ofVariants) !== 0;
     const keptIds = new Set(next.map((variant) => variant.id));
     const strandsVariantStock = previous.some(
       (variant) => !keptIds.has(variant.id) && (levels.variants.get(variant.id) ?? 0) !== 0,
@@ -1346,6 +1363,8 @@ const sourceOwnedKey = (product: Product) =>
     product.active,
     product.demoArchive !== undefined,
     product.published,
+    product.priceHold,
+    product.offSaleBy,
     product.name,
     product.localized,
     product.sourceLocales,
@@ -1394,9 +1413,21 @@ const sourceOwnedKey = (product: Product) =>
   ]);
 
 /**
+ * The hold of a row some variants leave. One that leaves with its price missing keeps the row off sale also once the
+ * others have theirs back.
+ */
+const priceHoldAfter = (hold: Product['priceHold'], leaves: (catalogVariantId: string) => boolean) => {
+  const held = hold?.catalogVariantIds.filter((id) => !leaves(id)) ?? [];
+  return hold === undefined || held.length === 0
+    ? undefined
+    : { catalogVariantIds: held, publish: hold.publish && held.length === hold.catalogVariantIds.length };
+};
+
+/**
  * The shop product without its Symmy link: no mark, ERP code or Catalog product id, and no Catalog variant id on the
  * product or on a variant whose id `drop` names (every one when `drop` is undefined). The mark and the ERP code stay
- * while another variant is still linked. Price, stock, texts, pictures and publication are untouched.
+ * while another variant is still linked. Price, stock, texts, pictures and publication are untouched: a row off sale for
+ * want of a source price stays off sale, and is the staff's to price and publish.
  */
 const withoutSymmyLink = (product: Product, drop?: ReadonlySet<string>): Product => {
   const dropped = (catalogVariantId: string | undefined) =>
@@ -1406,6 +1437,7 @@ const withoutSymmyLink = (product: Product, drop?: ReadonlySet<string>): Product
     catalogVariantId,
     erpCode,
     importedVia,
+    priceHold,
     sourceLocales,
     variants: storedVariants,
     ...rest
@@ -1422,11 +1454,88 @@ const withoutSymmyLink = (product: Product, drop?: ReadonlySet<string>): Product
     keptVariant !== undefined || (variants ?? []).some((variant) => variant.catalogVariantId !== undefined);
   // Unlinked, every name is the staff's to edit.
   const owned = stillLinked && sourceLocales !== undefined ? { ...rest, sourceLocales } : rest;
-  const marked = stillLinked && importedVia !== undefined ? { ...owned, importedVia } : owned;
+  const heldAfter = priceHoldAfter(priceHold, dropped);
+  const withheld = stillLinked && heldAfter !== undefined ? { ...owned, priceHold: heldAfter } : owned;
+  const marked = stillLinked && importedVia !== undefined ? { ...withheld, importedVia } : withheld;
   const coded = stillLinked && erpCode !== undefined ? { ...marked, erpCode } : marked;
   const sourced = stillLinked && catalogProductId !== undefined ? { ...coded, catalogProductId } : coded;
   const withVariant = keptVariant === undefined ? sourced : { ...sourced, catalogVariantId: keptVariant };
   return variants === undefined ? withVariant : { ...withVariant, variants };
+};
+
+/** What a copy learned of the prices of one row's Catalog variants. */
+interface SourcePriceNews {
+  /** Pricing ended the price the shop stores, or the row has no price at all to sell at. */
+  readonly lost: readonly SourceVariantInput['catalogVariantId'][];
+  /** Pricing's current price is stored now, or the row sells without theirs: they never had one. */
+  readonly priced: readonly SourceVariantInput['catalogVariantId'][];
+}
+
+/**
+ * The row on or off sale for its source prices. Every row follows this one rule, wherever it came from: while a variant
+ * still on the row has lost its price the row is off sale, and `publish`, what the shop wants besides, waits. News of
+ * neither kind (a price not read, or one Pricing never held) changes nothing.
+ */
+const withPriceHold = (before: Product | undefined, after: Product, publish: boolean, news: SourcePriceNews) => {
+  const { priceHold: _hold, ...unheld } = after;
+  const priced = new Set<string>(news.priced);
+  const present = new Set<string | undefined>([
+    after.catalogVariantId,
+    ...(after.variants ?? []).map((variant) => variant.catalogVariantId),
+  ]);
+  const held = new Set([...(before?.priceHold?.catalogVariantIds ?? []), ...news.lost]);
+  const catalogVariantIds = [...held].filter((id) => present.has(id) && !priced.has(id)).toSorted();
+  if (catalogVariantIds.length > 0) {
+    return { ...unheld, priceHold: { catalogVariantIds, publish }, published: false } satisfies Product;
+  }
+  return before?.priceHold === undefined ? unheld : ({ ...unheld, published: publish } satisfies Product);
+};
+
+/** Whether Pricing lost the price the row stores for the variant. */
+const losesStoredPrice = (source: SourceVariantInput, storedMinor: number | undefined) =>
+  source.priceRemoved === true && (storedMinor ?? 0) > 0;
+const pricedIdsOf = (sources: readonly SourceVariantInput[]) =>
+  sources.flatMap((source) => ((source.priceNetMinor ?? null) === null ? [] : [source.catalogVariantId]));
+
+/** What a row the copy keeps itself learned: `stored` are the prices of its variants as the row has them now. */
+const ownPriceNews = (sources: readonly SourceVariantInput[], stored: readonly (number | undefined)[]) => {
+  const unpriced = sources.flatMap((source, index) => ((stored[index] ?? 0) > 0 ? [] : [source.catalogVariantId]));
+  // A row none of whose variants has a price waits for the first of them, whether it lost them or never had any.
+  return unpriced.length === sources.length
+    ? { lost: unpriced, priced: [] }
+    : {
+        lost: sources.flatMap((source, index) =>
+          losesStoredPrice(source, stored[index]) ? [source.catalogVariantId] : [],
+        ),
+        priced: [...pricedIdsOf(sources), ...unpriced],
+      };
+};
+
+/** Why the copy itself archives a row. */
+const RETIRED_IN_ERP = 'Vyřazeno v ERP (Symmy)';
+
+/**
+ * Whether a row the copy keeps itself is on sale, its prices aside, and who took it off. Staff's choice always wins: only
+ * staff put such a row on sale again. The ERP's lifecycle takes a row off and puts back what it took off itself. Of a
+ * row hidden before the shop recorded who hid it nobody knows whose choice it was, so it stays hidden until staff decide.
+ */
+const sourcePublication = (
+  before: Product | undefined,
+  { lifecycle, variants }: CommandOf<'UpsertSourceProduct'>,
+): Pick<Product, 'offSaleBy' | 'published'> => {
+  if (before?.offSaleBy === 'STAFF') {
+    return { offSaleBy: 'STAFF', published: false };
+  }
+  const onSale = before !== undefined && (before.priceHold?.publish ?? before.published !== false);
+  const sourceDecides =
+    before === undefined || onSale || before.offSaleBy === 'SOURCE' || before.demoArchive?.reason === RETIRED_IN_ERP;
+  // An ERP ACTIVE product with several Variants is ACTIVE in Catalog too (symmy-product-plan.ts); one imported before
+  // that stayed DRAFT there, so the DRAFT of a product with several Variants decides nothing for a row that exists.
+  const undecided = lifecycle === 'DRAFT' && variants.length > 1 && onSale;
+  if (lifecycle === 'ACTIVE' || undecided) {
+    return { published: sourceDecides };
+  }
+  return sourceDecides ? { offSaleBy: 'SOURCE', published: false } : { published: false };
 };
 
 /** Whether the shop product is linked to this Symmy product (the product or one of its variants). */
@@ -1454,8 +1563,9 @@ const linkRefusedByStaff = (entry: Product, value: CommandOf<'UpsertSourceProduc
 /**
  * Links one Symmy product to the live shop product that already holds its code or a variant SKU (the same SKU is the
  * same product): marks it imported through Symmy, maps the matched variant (or the plain product) to its Catalog
- * Variant and writes only the ERP price and stock onto it. Name, texts, category, pictures, published state and the
- * other variants stay as the shop has them; no row is created. Undefined when no variant pairs with the product.
+ * Variant and writes only the ERP price and stock onto it. Name, texts, category, pictures and the other variants stay
+ * as the shop has them; no row is created. Its publication is the shop's too, but a price Pricing lost takes the row off
+ * sale until it is back, as on every row. Undefined when no variant pairs with the product.
  */
 const lastVariantMovement = (
   movements: readonly StockMovement[],
@@ -1674,27 +1784,28 @@ const sourceDescribed = (product: Product, description: string | undefined): Pro
 };
 
 const sourceProductPresentation = (
+  existing: Product | undefined,
   repricedSingle: Product,
   value: CommandOf<'UpsertSourceProduct'>,
   input: MerchandiseCommandInput,
   single: SourceVariantInput | undefined,
   variants: Product['variants'],
-  priced: boolean,
 ): Product => {
   const { now } = input;
   // One stock rule for every product: an Inventory on-hand figure makes the stock tracked (the ERP figure wins over a
   // staff switch-off); without a figure the row keeps its setting, so a staff switch-on stays (unset = tracked).
   const stockTracked = repricedSingle.stockTracked !== false || value.variants.some(sourceHasStock);
   // RETIRED is archived exactly as ArchiveProduct archives; any other lifecycle brings the row back.
-  const { demoArchive: _archive, ...unarchived } = repricedSingle;
+  const { offSaleBy: _offSaleBy, ...sold } = repricedSingle;
+  const { demoArchive: _archive, ...unarchived } = sold;
   const retired = value.lifecycle === 'RETIRED';
   const lifecycleBase: Product = retired
     ? {
-        ...repricedSingle,
+        ...sold,
         demoArchive: repricedSingle.demoArchive ?? {
           actor: input.actor,
           at: now,
-          reason: 'Vyřazeno v ERP (Symmy)',
+          reason: RETIRED_IN_ERP,
         },
       }
     : unarchived;
@@ -1705,14 +1816,8 @@ const sourceProductPresentation = (
     erpCode: value.erpCode,
     importedVia: 'symmy',
     name: value.name,
-    // ACTIVE publishes, RETIRED archives, an unpriced row never sells. An ERP ACTIVE product with several Variants is
-    // ACTIVE in Catalog too (symmy-product-plan.ts); one imported before that stayed DRAFT there, so the DRAFT of a
-    // product with several Variants decides nothing and the shop's own publication (a staff step) stays.
-    published:
-      priced &&
-      (value.lifecycle === 'DRAFT' && value.variants.length > 1
-        ? repricedSingle.published === true
-        : value.lifecycle === 'ACTIVE'),
+    // A row whose price is missing is taken off sale after this.
+    ...sourcePublication(existing, value),
     sku: single === undefined ? value.erpCode : single.sku,
     stockTracked,
     unit: sourceUnitOf(single?.unit, repricedSingle.unit),
@@ -1911,7 +2016,23 @@ const finishSourceLink = Effect.fn('Merchandise.finishSourceLink')(function* fin
   };
   const tracked = targets.some(({ source }) => sourceHasStock(source)) ? { ...linked, stockTracked: true } : linked;
   const sourced = plain === undefined ? tracked : { ...tracked, catalogVariantId: plain.catalogVariantId };
-  const completed = variants === undefined ? sourced : { ...sourced, variants };
+  const priceOf = (variantId: string | undefined) =>
+    variantId === undefined
+      ? target.currentPriceMinor
+      : target.variants?.find((variant) => variant.id === variantId)?.priceMinor;
+  const completed = withPriceHold(
+    target,
+    variants === undefined ? sourced : { ...sourced, variants },
+    target.priceHold?.publish ?? target.published !== false,
+    {
+      lost: targets.flatMap((pair) =>
+        losesStoredPrice(pair.source, priceOf('variantId' in pair ? pair.variantId : undefined))
+          ? [pair.source.catalogVariantId]
+          : [],
+      ),
+      priced: pricedIdsOf(targets.map(({ source }) => source)),
+    },
+  );
   const entity = yield* entityIdOf(target.id);
   if (movements.length === 0 && sourceOwnedKey(completed) === sourceOwnedKey(target)) {
     return {
@@ -2184,15 +2305,12 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
   const { created, repricedSingle, single } = yield* sourceProductStart(state, value, input, id, base);
   const { now } = input;
   const variants = yield* sourceVariantsOf(state, value, input, repricedSingle, single);
-  const multiPrices = (variants ?? []).flatMap((variant) =>
-    variant.priceMinor === undefined || variant.priceMinor <= 0 ? [] : [variant.priceMinor],
+  const storedPrices = value.variants.map((_, index) =>
+    single === undefined ? variants?.[index]?.priceMinor : repricedSingle.currentPriceMinor,
   );
-  // A Variant the ERP prices beyond what the shop holds exactly (`priceNetMinor: null`) keeps the whole row off sale.
-  const priced =
-    !value.variants.some((variant) => variant.priceNetMinor === null) &&
-    (single === undefined ? multiPrices.length > 0 : repricedSingle.currentPriceMinor > 0);
+  // A price beyond what the shop holds exactly (`priceNetMinor: null`) is one it could not read: the last good one stays.
   // Never a row at 0 Kč: a Symmy product without a price is not created; a row that exists still takes its stock.
-  if (created && !priced) {
+  if (created && !storedPrices.some((price) => (price ?? 0) > 0)) {
     yield* Console.log(`[merchandise-source-upsert] ${value.sourceRecordId} not created: no price`);
     return {
       entityIds: [entity],
@@ -2212,7 +2330,14 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
         )
       : [{ source: single }];
   const { movements, product: stocked } = yield* applySourceStock(state, repricedSingle, targets, input);
-  const presented = sourceProductPresentation(stocked, value, input, single, variants, priced);
+  const wanted = sourceProductPresentation(existing, stocked, value, input, single, variants);
+  // A row whose variants were all replaced before their prices came waits for them like one that lost them.
+  const presented = withPriceHold(
+    existing,
+    wanted,
+    wanted.published === true,
+    ownPriceNews(value.variants, storedPrices),
+  );
   // The ERP owns the name of every language it sends (null clears it); a language it leaves out keeps its stored name.
   const withSource = withSourceLocales(
     withLocalizedNames(
@@ -2241,6 +2366,24 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
     sourceUpsert: { outcome: created ? 'CREATED' : 'UPDATED', productId: id },
     state: movements.length === 0 ? next : { ...next, movements: [...next.movements, ...movements] },
   } satisfies SourceUpsertChange;
+});
+
+/** The upsert with its prices judged by what the shop took last, and what it took now. */
+const upsertOrderedSourceProduct = Effect.fn('Merchandise.upsertOrderedSourceProduct')(function* upsertOrdered(
+  state: MerchandiseState,
+  value: CommandOf<'UpsertSourceProduct'>,
+  input: MerchandiseCommandInput,
+) {
+  const taken = input.takenSourcePrices ?? new Map<string, TakenSourcePrice>();
+  const { command, unconfirmed } = judgeSourcePrices(value, taken, storedSourcePriceIn(state.products));
+  const change = yield* upsertSourceProduct(state, command, input);
+  const stored = storedSourcePriceIn(change.state.products);
+  const priceEndsUnknown = unconfirmed.filter((catalogVariantId) => (stored(catalogVariantId) ?? 0) > 0).length;
+  return {
+    ...change,
+    sourceUpsert: priceEndsUnknown === 0 ? change.sourceUpsert : { ...change.sourceUpsert, priceEndsUnknown },
+    takenSourcePrices: newlyTakenSourcePrices(command, taken, stored),
+  } satisfies MerchandiseChange;
 });
 
 const skuTakenByOther = (products: readonly Product[], sku: string | undefined, id: string): boolean =>
@@ -2275,6 +2418,18 @@ const replacesUploadedGallery = (product: Product, images: readonly string[] | u
   [...(product.images ?? []), ...images].some(isMediaImageReference) &&
   (images.length !== (product.images ?? []).length || images.some((image, index) => image !== product.images?.[index]));
 
+/** The row as staff put it on sale or took it off: the choice is kept, whatever the ERP or a price does later. */
+const withStaffPublication = (
+  { offSaleBy: _offSaleBy, priceHold, ...product }: Product,
+  published: boolean,
+): Product => {
+  if (published) {
+    return { ...product, published };
+  }
+  const hidden: Product = { ...product, offSaleBy: 'STAFF', published };
+  return priceHold === undefined ? hidden : { ...hidden, priceHold: { ...priceHold, publish: false } };
+};
+
 const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updateProduct(
   state: MerchandiseState,
   value: CommandOf<'UpdateProduct'>,
@@ -2290,6 +2445,9 @@ const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updatePro
   }
   if (skuTakenByOther(state.products, value.patch.sku, product.id)) {
     return yield* conflict('A product with this SKU already exists');
+  }
+  if (value.patch.published === true && product.priceHold !== undefined) {
+    return yield* conflict('Produkt nemá v Cenících platnou cenu. Doplňte ji tam, do té doby ho nelze zveřejnit.');
   }
   // categoryPathIds is server-derived; categoryId moves the product inside the storefront category tree.
   const {
@@ -2333,7 +2491,9 @@ const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updatePro
   } else if (patchCategoryId !== undefined && patchCategoryId !== product.categoryId) {
     categorized = yield* assignCategory(merged, patchCategoryId, state.categories);
   }
-  const withVariants: Product = variants === undefined ? categorized : { ...categorized, variants };
+  const chosen =
+    value.patch.published === undefined ? categorized : withStaffPublication(categorized, value.patch.published);
+  const withVariants: Product = variants === undefined ? chosen : { ...chosen, variants };
   const updated = withContentHistory(product, reclassifiedGross(withVariants, product, input.tax), input);
   const entity = yield* entityIdOf(product.id);
   return { entityIds: [entity], state: withProduct(state, updated) };
@@ -5517,7 +5677,7 @@ const commandChange = (
     return updateNativeProduct(state, command, input);
   }
   if (Predicate.isTagged(command, 'UpsertSourceProduct')) {
-    return upsertSourceProduct(state, command, input);
+    return upsertOrderedSourceProduct(state, command, input);
   }
   if (Predicate.isTagged(command, 'SetSymmyLink')) {
     return setSymmyLink(state, command, input);
@@ -5610,10 +5770,9 @@ const commandChange = (
         const archived = withContentHistory(
           product,
           {
-            ...product,
+            ...withStaffPublication(product, false),
             active: false,
             demoArchive: { actor: input.actor, at: input.now, reason: value.reason },
-            published: false,
             updatedAt: input.now,
           },
           input,
@@ -6676,6 +6835,8 @@ interface SourceGroupProgress {
   /** The rows of everything applied so far; absent while nothing changed. */
   readonly encoded?: EncodedChange;
   readonly entityIds: readonly EntityId[];
+  /** What the products applied so far newly took, the last record of each variant. */
+  readonly newlyTaken: TakenSourcePrices;
   readonly state: MerchandiseState;
   readonly upserts: readonly GroupedSourceUpsertResult[];
 }
@@ -6688,11 +6849,12 @@ const evolveSourceProducts = Effect.fn('Merchandise.evolveSourceProducts')(funct
   store: StoreScope,
   working: WorkingSet,
   products: readonly CommandOf<'UpsertSourceProduct'>[],
-  input: Omit<MerchandiseCommandInput, 'now'>,
+  input: Omit<MerchandiseCommandInput, 'now'> & { readonly takenSourcePrices: TakenSourcePrices },
 ) {
   const start: SourceGroupProgress = {
     advance: 0,
     entityIds: [],
+    newlyTaken: new Map(),
     state: working.state,
     upserts: [],
   };
@@ -6709,9 +6871,10 @@ const evolveSourceProducts = Effect.fn('Merchandise.evolveSourceProducts')(funct
         return failed('The product holds text the database does not store');
       }
       const applied = yield* Effect.gen(function* applyProduct() {
-        const change = yield* upsertSourceProduct(progress.state, value, {
+        const change = yield* upsertOrderedSourceProduct(progress.state, value, {
           ...input,
           now: yield* DateTime.now,
+          takenSourcePrices: new Map([...input.takenSourcePrices, ...progress.newlyTaken]),
           // Its stock movements take their ids from it: unique within the group.
           resourceId: nativeRowId(input.resourceId, index),
         });
@@ -6734,6 +6897,10 @@ const evolveSourceProducts = Effect.fn('Merchandise.evolveSourceProducts')(funct
         ...written,
         advance: progress.advance + (changed ? 1 : 0),
         entityIds: changed ? [...new Set([...progress.entityIds, ...change.entityIds])] : progress.entityIds,
+        newlyTaken: new Map([
+          ...progress.newlyTaken,
+          ...change.takenSourcePrices.map((taken) => [taken.catalogVariantId, taken] as const),
+        ]),
         state: change.state,
         upserts: [...progress.upserts, { ...change.sourceUpsert, sourceRecordId }],
       };
@@ -6764,21 +6931,30 @@ const evolveImport = Effect.fn('Merchandise.evolveImport')(function* evolveImpor
 ) {
   const { legalEntityId, scope, store } = company;
   if (Predicate.isTagged(command, 'UpsertSourceProduct')) {
-    const working = yield* loadWorkingSet(reader, store, head, workingSetRequestOf(command, resourceId)).pipe(
-      Effect.mapError(unavailable),
-    );
+    const [working, takenBefore] = yield* Effect.all(
+      [
+        loadWorkingSet(reader, store, head, workingSetRequestOf(command, resourceId)),
+        readTakenSourcePrices(reader, store, command.variants),
+      ],
+      { concurrency: 1 },
+    ).pipe(Effect.mapError(unavailable));
     const now = yield* DateTime.now;
     const input = yield* commandInputOf({ legalEntityId, scope }, command, {
       now,
       resourceId,
       tax,
     });
-    const { entityIds, sourceUpsert, state } = yield* upsertSourceProduct(working.state, command, input);
+    const { entityIds, sourceUpsert, state, takenSourcePrices } = yield* upsertOrderedSourceProduct(
+      working.state,
+      command,
+      { ...input, takenSourcePrices: takenBefore },
+    );
     return {
       advance: 1,
       answer: { entityIds: [...entityIds], sourceUpsert },
       next: state,
       now,
+      takenSourcePrices,
       working,
     };
   }
@@ -6786,14 +6962,33 @@ const evolveImport = Effect.fn('Merchandise.evolveImport')(function* evolveImpor
     const { products } = command;
     // Text the database refuses would fail the read its neighbours share.
     const readable = products.filter((value) => isStorable(encodeSourceProduct(value)));
-    const working = yield* loadWorkingSet(reader, store, head, sourceProductsWorkingSetOf(readable)).pipe(
-      Effect.mapError(unavailable),
-    );
+    const [working, takenBefore] = yield* Effect.all(
+      [
+        loadWorkingSet(reader, store, head, sourceProductsWorkingSetOf(readable)),
+        readTakenSourcePrices(
+          reader,
+          store,
+          readable.flatMap(({ variants }) => variants),
+        ),
+      ],
+      { concurrency: 1 },
+    ).pipe(Effect.mapError(unavailable));
     const now = yield* DateTime.now;
     const { now: _now, ...input } = yield* commandInputOf({ legalEntityId, scope }, command, { now, resourceId, tax });
-    const evolved = yield* evolveSourceProducts(store, working, products, input);
+    const evolved = yield* evolveSourceProducts(store, working, products, {
+      ...input,
+      takenSourcePrices: takenBefore,
+    });
     const answer = { entityIds: [...evolved.entityIds], sourceUpserts: [...evolved.upserts] };
-    return { advance: evolved.advance, answer, encoded: evolved.encoded, next: evolved.state, now, working };
+    return {
+      advance: evolved.advance,
+      answer,
+      encoded: evolved.encoded,
+      next: evolved.state,
+      now,
+      takenSourcePrices: [...evolved.newlyTaken.values()],
+      working,
+    };
   }
   const { rows } = command;
   const end = rows.findIndex((row) => !pricesAlike(row) || !isStorableRow(row));
@@ -7100,6 +7295,22 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       return market;
     });
     /**
+     * Records what an import newly took. A plan made on what was taken before is good only while the head row is the
+     * same. When no product changed, nothing else wrote that row: it gets a new version here and keeps its revision.
+     */
+    const recordTaken = Effect.fn('Merchandise.recordTaken')(function* recordTaken(
+      taken: readonly TakenSourcePrice[] | undefined,
+      headWritten: boolean,
+    ) {
+      if (taken === undefined || taken.length === 0) {
+        return;
+      }
+      if (!headWritten) {
+        yield* renewHeadVersion(transaction, store).pipe(Effect.mapError(unavailable));
+      }
+      yield* recordTakenSourcePrices(transaction, store, taken).pipe(Effect.mapError(unavailable));
+    });
+    /**
      * Applies a source import. What `planSourceImport` worked out before the Tenant lock is only written here: the
      * factory of these services confirmed that the catalog it read is still the one under the lock. Without a plan the
      * import has to write before it reads (the company's first head row, a missing gross price), all under one head lock.
@@ -7114,20 +7325,22 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         if (taxRates !== undefined) {
           yield* writeTaxRates(transaction, store, taxRates).pipe(Effect.mapError(unavailable));
         }
-        const { advance, answer, next, now, working } = evolved;
+        const { advance, answer, next, now, takenSourcePrices, working } = evolved;
         const revision = yield* persist(working, next, now, tax, synced, advance, encoded);
+        yield* recordTaken(takenSourcePrices, revision !== working.revision);
         return { ...answer, revision };
       }
       const locked = yield* lockedHead(false);
       yield* requireImportRevision(command, locked, expectedRevision);
       const synced = yield* syncTax(locked, firstImported(command));
-      const { advance, answer, encoded, next, now, working } = yield* evolveImport(
+      const { advance, answer, encoded, next, now, takenSourcePrices, working } = yield* evolveImport(
         transaction,
         { legalEntityId, scope, store },
         { command, resourceId },
         synced,
       );
       const revision = yield* persist(working, next, now, synced.tax, synced.synced, advance, encoded);
+      yield* recordTaken(takenSourcePrices, revision !== working.revision);
       return { ...answer, revision };
     });
     /**

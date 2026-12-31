@@ -1,4 +1,9 @@
-import { SymmyCopyRecoveryRequestSchema } from '@app/symmy-integration/api/symmy-copy-recovery';
+import {
+  END_UNKNOWN_REASON,
+  IMPRECISE_REASON,
+  SymmyCopyRecoveryRequestSchema,
+  UNPRICED_REASON,
+} from '@app/symmy-integration/api/symmy-copy-recovery';
 import type { SymmyCopyRecoveryResponseSchema } from '@app/symmy-integration/api/symmy-copy-recovery';
 import {
   CatalogSourceProductPageRequestSchema,
@@ -11,25 +16,25 @@ import {
 } from '@app/inventory/api/catalog-variant-on-hand-page';
 import { ApplyUpsertSourceProductCommandSchema } from '@app/merchandise/contracts/apply-command';
 import { CatalogPagePricesRequestSchema } from '@app/pricing-contracts/catalog-page-prices';
+import type { CatalogPageBaseState } from '@app/pricing-contracts/catalog-page-prices';
 import { exactHundredthsOf } from '@app/pricing-contracts/domain/exact-decimal';
 import { SymmyRouteContextResponseSchema } from '@app/symmy-integration/api/symmy-route-context';
-import type { SymmyJobStatusResponseSchema } from '@app/symmy-integration/api/symmy-job-status';
-import { SymmyJobStatusRequestSchema } from '@app/symmy-integration/api/symmy-job-status';
-import { Console, Deferred, Effect, Layer, Redacted, Schema } from 'effect';
+import { RecordSymmyCopiesPayloadSchema } from '@app/symmy-integration/api/record-symmy-copies-action';
+import type { SymmyVariantSalesTermsResponse } from '@app/symmy-integration/api/symmy-variant-sales-terms';
+import { SymmyVariantSalesTermsRequestSchema } from '@app/symmy-integration/api/symmy-variant-sales-terms';
+import { Clock, Console, DateTime, Deferred, Effect, Layer, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { assert, expect, it } from 'effect-rstest';
 import { LiveChangeHub } from '../../api/live-changes/hub.ts';
 import type { LiveChangeSink } from '../../api/live-changes/listener.ts';
 import {
-  copySymmyJobOnCompleted,
   copySymmyProductsOnCommit,
   copySymmyProductsToMerchandise,
   copySymmyStockToMerchandise,
   makeSymmyCopyProcess,
   recoverSymmyCopies,
   renewSymmyCopyCredentials,
-  scheduleSymmyMerchandiseCopy,
   SymmyCopyProcess,
   SymmyMerchandiseCopyLive,
   symmyNetPricesOf,
@@ -179,7 +184,7 @@ it('passes an independent unit minimum, order step and physical pack without rou
   expect(cleared?.variants[0]).not.toHaveProperty('orderMultiple');
 });
 
-it('carries ERP quantity tiers in exact haléře, and takes an imprecise tier off sale instead of rounding it', () => {
+it('carries ERP quantity tiers in exact haléře, and sends no tier and no price when one tier is imprecise', () => {
   const item = sourceItem();
   const exact = symmyUpsertSourceProductCommand(
     item,
@@ -220,7 +225,6 @@ it('carries ERP quantity tiers in exact haléře, and takes an imprecise tier of
   expect(imprecise?.variants[0]).toEqual({
     catalogVariantId: variantId,
     priceNetMinor: null,
-    priceTiers: [],
     sku: 'ERP-V1',
   });
   const noTiers = symmyUpsertSourceProductCommand(item, new Map([[variantId, { priceNetMinor: 100, priceTiers: [] }]]));
@@ -408,7 +412,7 @@ it('converts ERP prices to exact haléře and never rounds a price with more dec
   }
 });
 
-it('reports a Pricing price with more than two decimals as not sellable instead of a rounded price', () => {
+it('reports a Pricing price with more than two decimals as unreadable instead of a rounded price', () => {
   const second = '55555555-5555-4555-8555-555555555555';
   const third = '66666666-6666-4666-8666-666666666666';
   const prices = symmyNetPricesOf(
@@ -750,7 +754,7 @@ it.effect(
         ['x'.repeat(65), 'VARIANT_SKU_NOT_REPRESENTABLE'],
       ] as const) {
         const current = fixture(false, false, () => catalogSkuPage(sku));
-        const result = yield* copySymmyProductsToMerchandise(current.admission('refuse-sku')).pipe(
+        const result = yield* copySymmyProductsToMerchandise(current.admission('refuse-sku'), new Set(['ERP-1'])).pipe(
           Effect.provideService(FetchHttpClient.Fetch, current.fakeFetch),
         );
         expect(result).toEqual({
@@ -765,7 +769,7 @@ it.effect(
 it.effect('uses admitted request identifiers and stops pagination on an empty owner page', () =>
   Effect.gen(function* copyEmptyCatalog() {
     const current = fixture();
-    const result = yield* copySymmyProductsToMerchandise(current.admission('empty')).pipe(
+    const result = yield* copySymmyProductsToMerchandise(current.admission('empty'), new Set(['ERP-1'])).pipe(
       Effect.provideService(FetchHttpClient.Fetch, current.fakeFetch),
     );
     expect(result).toEqual({ outcomes: { CREATED: 0, REFUSED: 0, UNCHANGED: 0, UPDATED: 0 } });
@@ -793,7 +797,7 @@ it.effect('does no owner work when the route is not enrolled for the import', ()
           route: { ...route, allowedOwnerOperations: [] },
         }),
     };
-    const result = yield* copySymmyProductsToMerchandise(admission).pipe(
+    const result = yield* copySymmyProductsToMerchandise(admission, new Set(['ERP-1'])).pipe(
       Effect.provideService(FetchHttpClient.Fetch, current.fakeFetch),
     );
     expect(result).toEqual({ skipped: 'not_enrolled' });
@@ -802,54 +806,11 @@ it.effect('does no owner work when the route is not enrolled for the import', ()
   }),
 );
 
-it.effect('requires a new read after a day and never schedules a delayed full sweep', () => {
-  const current = fixture();
-  return Effect.gen(function* gateSweeps() {
-    yield* scheduleSymmyMerchandiseCopy(current.admission('first'));
-    yield* TestClock.adjust('24 hours');
-    expect(current.pages()).toBe(0);
-    yield* scheduleSymmyMerchandiseCopy(current.admission('eligible'));
-    yield* TestClock.adjust('1 second');
-    expect(current.pages()).toBe(1);
-    yield* scheduleSymmyMerchandiseCopy(current.admission('early'));
-    yield* TestClock.adjust('24 hours');
-    expect(current.pages()).toBe(1);
-    yield* scheduleSymmyMerchandiseCopy(current.admission('next'));
-    yield* TestClock.adjust('1 second');
-    expect(current.pages()).toBe(2);
-  }).pipe(
-    Effect.provideService(SymmyCopyProcess, makeSymmyCopyProcess()),
-    Effect.provideService(FetchHttpClient.Fetch, current.fakeFetch),
-  );
-});
-
-it.effect('drops reads during a sweep and keeps the daily limit after owner failure', () => {
-  const current = fixture(true, true);
-  return Effect.gen(function* failedSweep() {
-    yield* scheduleSymmyMerchandiseCopy(current.admission('first'));
-    yield* TestClock.adjust('24 hours');
-    yield* scheduleSymmyMerchandiseCopy(current.admission('refused'));
-    yield* Effect.promise(() => current.entered.promise);
-    yield* scheduleSymmyMerchandiseCopy(current.admission('during'));
-    current.release();
-    yield* TestClock.adjust('1 minute');
-    yield* scheduleSymmyMerchandiseCopy(current.admission('early'));
-    yield* TestClock.adjust('1439 minutes');
-    expect(current.pages()).toBe(1);
-    yield* scheduleSymmyMerchandiseCopy(current.admission('retry'));
-    yield* TestClock.adjust('1 second');
-    expect(current.pages()).toBe(2);
-  }).pipe(
-    Effect.provideService(SymmyCopyProcess, makeSymmyCopyProcess()),
-    Effect.provideService(FetchHttpClient.Fetch, current.fakeFetch),
-  );
-});
-
 it.effect('fails closed before sending owner requests when runtime identifiers are unavailable', () =>
   Effect.gen(function* requireRuntimeIdentifiers() {
     const current = fixture();
     const { newRequestIdentifier: _omitted, ...admission } = current.admission('missing');
-    const failure = yield* copySymmyProductsToMerchandise(admission).pipe(
+    const failure = yield* copySymmyProductsToMerchandise(admission, new Set(['ERP-1'])).pipe(
       Effect.provideService(FetchHttpClient.Fetch, current.fakeFetch),
       Effect.flip,
     );
@@ -861,10 +822,19 @@ it.effect('fails closed before sending owner requests when runtime identifiers a
 const UpsertWriteSchema = Schema.Struct({ command: ApplyUpsertSourceProductCommandSchema });
 interface OwnedProduct {
   readonly code: string;
+  /** The shop does not know that the price it stores is the one that ended. */
+  endUnknown?: true;
+  /** When Pricing has the price scheduled to change. */
+  nextPriceChangeAt?: NonNullable<CatalogPageBaseState['nextChangeAt']>;
+  /** What Pricing answers: an amount, that one ENDED, that the key NEVER had one, or that it is UNPROVEN. */
   price: string;
+  /** A second Variant of the product, whose price Pricing has scheduled to change then. */
+  secondVariantChangesAt?: NonNullable<CatalogPageBaseState['nextChangeAt']>;
   sku: string;
   sourceContinuation?: ReturnType<typeof sourceItem>['variantSources'][number]['sourceContinuation'];
   stock: string;
+  /** The ERP's sales terms of the product, and when it stated them. */
+  terms?: SymmyVariantSalesTermsResponse['items'][number]['salesTerms'];
 }
 const uuidOf = (kind: number, index: number) =>
   `${String(kind).repeat(8)}-0000-4000-8000-${String(index).padStart(12, '0')}`;
@@ -876,26 +846,186 @@ const ownedProducts = (count: number): OwnedProduct[] =>
     stock: '1',
   }));
 
+const isSecond = (variant: string) => variant.startsWith('2');
+
 /** What a test makes of the owners' calls. */
 interface OwnerHooks {
   /** Runs before each call to an owner (its audience). */
   asked: (audience: string) => Effect.Effect<unknown>;
-  recovery: (request: typeof SymmyCopyRecoveryRequestSchema.Type) => typeof SymmyCopyRecoveryResponseSchema.Encoded;
   /** The answer of a refused read or write. */
   refusal: () => Response;
   /** Whether the owner refuses a read (the last segment of its path) or the write of a product. */
   refusesRead: (name: string) => boolean;
   refusesWrite: (code: string) => boolean;
-  statusOf: (jobId: string) => typeof SymmyJobStatusResponseSchema.Encoded;
+  stockAccepted: (
+    request: NonNullable<typeof SymmyCopyRecoveryRequestSchema.Type.stock>,
+  ) => (typeof SymmyCopyRecoveryResponseSchema.Encoded)['stock'];
+  /** Sees each variant the shop takes. */
+  wrote: (variant: (typeof ApplyUpsertSourceProductCommandSchema.Type)['variants'][number]) => void;
 }
 
+interface LedgerRow {
+  readonly catalogProductId: string | null;
+  readonly codes: readonly string[];
+  readonly copyId: string;
+  /** Recorded by a copy of every product: no change of it is known. */
+  readonly listed: boolean;
+  readonly reason?: string | undefined;
+  readonly retryAt: number;
+  readonly state: 'differs' | 'due' | 'failed';
+  readonly tries: number;
+  /** Its import still works on the product. */
+  readonly unfinished: boolean;
+  readonly variants: number;
+}
+/** The integration's records of what the shop does not hold: they outlive every Shell process of a test. */
+const ledgerOf = () => {
+  let now = 0;
+  let rows: readonly LedgerRow[] = [];
+  let ids = 0;
+  /** When a copy of every product is due, in the integration's own record; null: the company never had one. */
+  let everyAt: number | null = Number.MAX_SAFE_INTEGER;
+  const add = (row: Partial<LedgerRow> & Pick<LedgerRow, 'codes'>) => {
+    ids += 1;
+    rows = [
+      ...rows,
+      {
+        catalogProductId: null,
+        copyId: uuidOf(8, ids),
+        listed: false,
+        retryAt: 0,
+        state: 'due',
+        tries: 0,
+        unfinished: false,
+        variants: 1,
+        ...row,
+      },
+    ];
+  };
+  const overlaps = (row: LedgerRow, codes: readonly string[]) => {
+    const wanted = new Set(codes);
+    return row.codes.some((code) => wanted.has(code));
+  };
+  const putOff = (copyIds: readonly string[]) => {
+    const chosen = new Set(copyIds);
+    rows = rows.map((row) => (chosen.has(row.copyId) ? { ...row, retryAt: now + 5 * 60_000 } : row));
+  };
+  const count = (state: LedgerRow['state'], listed = false) =>
+    rows.reduce((sum, row) => sum + (row.state === state && row.listed === listed ? row.variants : 0), 0);
+  const differingFor = (wanted: string) =>
+    rows.reduce((sum, { reason, variants }) => sum + (reason === wanted ? variants : 0), 0);
+  const kindOf = ({ listed }: LedgerRow) => (listed ? ('UNCHANGED' as const) : ('CHANGED' as const));
+  return {
+    counts: () => ({ differing: count('differs'), due: count('due'), failed: count('failed') }),
+    /** An import changed the product: its record is written with the change. */
+    due: (...codes: readonly string[]) => add({ codes }),
+    /** An import accepted the first step of the product and still works on it. */
+    begun: (...codes: readonly string[]) => add({ codes, unfinished: true }),
+    /** The last step of the product settled: its record is due at once, under a new id. */
+    finished: (...codes: readonly string[]) => {
+      rows = rows.filter((row) => !(row.unfinished && overlaps(row, codes)));
+      add({ codes });
+    },
+    /** A copy of every product is due at this time, or at once when the company has no record of one. */
+    everyProductAt: (time: number | null) => {
+      everyAt = time;
+    },
+    /** Staff changed the price in Pricing: its message names the Catalog product and no source code. */
+    priced: (catalogProductId: string, listed = false) => add({ catalogProductId, codes: [], listed }),
+    read: () => {
+      // As the integration reads them: the oldest records first, a bounded number of them.
+      const ready = rows
+        .filter(({ retryAt, state }) => state !== 'differs' && retryAt <= now)
+        .toSorted((left, right) => Number(left.listed) - Number(right.listed) || left.retryAt - right.retryAt)
+        .slice(0, 500);
+      const open = ready.filter(({ unfinished }) => unfinished).map(({ copyId }) => copyId);
+      const due = ready
+        .filter(({ unfinished }) => !unfinished)
+        .map((row) => ({
+          catalogProductId: row.catalogProductId,
+          codes: row.codes,
+          copyIds: [row.copyId],
+          kind: kindOf(row),
+        }));
+      const every =
+        everyAt === null || everyAt <= now
+          ? [{ catalogProductId: null, codes: [], copyIds: [], kind: 'EVERY_PRODUCT' as const }]
+          : [];
+      return {
+        due: [
+          ...(open.length === 0
+            ? []
+            : [{ catalogProductId: null, codes: [], copyIds: open, kind: 'UNFINISHED' as const }]),
+          ...due.filter(({ kind }) => kind === 'CHANGED'),
+          ...every,
+          ...due.filter(({ kind }) => kind === 'UNCHANGED'),
+        ].slice(0, 100),
+        prices: {
+          differing: count('differs'),
+          due: count('due'),
+          endUnknown: differingFor(END_UNKNOWN_REASON),
+          failed: count('failed'),
+          imprecise: differingFor(IMPRECISE_REASON),
+          oldestDueSeconds: 0,
+          unchecked: count('due', true),
+          unfinished: 0,
+          unpriced: differingFor(UNPRICED_REASON),
+        },
+      };
+    },
+    record: ({ copies }: typeof RecordSymmyCopiesPayloadSchema.Type) => {
+      for (const { codes, copyIds, nextPriceChange, outcome, reason, variants = 0 } of copies) {
+        if (nextPriceChange !== undefined) {
+          const { at: moment, catalogProductId } = nextPriceChange;
+          add({ catalogProductId, codes: [], retryAt: DateTime.toEpochMillis(moment) });
+        }
+        if (outcome === 'LISTED') {
+          everyAt = now + 24 * 60 * 60_000;
+        }
+        if (outcome === 'DUE' && !rows.some((row) => row.state !== 'differs' && overlaps(row, codes))) {
+          add({ codes, listed: true, variants });
+        }
+        if (outcome === 'UNFINISHED') {
+          putOff(copyIds);
+        }
+        if (outcome === 'LISTED' || outcome === 'DUE' || outcome === 'UNFINISHED') {
+          continue;
+        }
+        const state = outcome === 'FAILED' ? 'failed' : 'differs';
+        const replaced = rows.filter(
+          (row) =>
+            copyIds.some((id) => id === row.copyId) ||
+            (row.state === state && codes.length > 0 && overlaps(row, codes)),
+        );
+        rows = rows.filter((row) => !replaced.includes(row));
+        if (outcome !== 'COPIED') {
+          const tries = Math.max(0, ...replaced.map((row) => row.tries)) + 1;
+          add({ codes, reason, retryAt: now + 5000 * 2 ** Math.min(tries, 10), state, tries, variants });
+        }
+      }
+      return { recorded: copies.length };
+    },
+    /** When the products are due for a price that changes by itself. */
+    scheduled: () =>
+      rows.flatMap(({ catalogProductId, retryAt }) => (retryAt > now ? [{ catalogProductId, retryAt }] : [])),
+    tick: Clock.currentTimeMillis.pipe(
+      Effect.tap((millis) =>
+        Effect.sync(() => {
+          now = millis;
+        }),
+      ),
+    ),
+    unchecked: () => count('due', true),
+  };
+};
+
 /**
- * Catalog, Pricing, Inventory and the shop over one set of products, counting what a copy asks Catalog for. Each
- * `catalogue` has its own product ids: a sweep leaves a product to the targeted copy of it this process made meanwhile.
+ * Catalog, Pricing, Inventory, the integration's records and the shop over one set of products, counting what a copy
+ * asks Catalog for.
  */
 const ownersOf = (
   products: readonly OwnedProduct[],
-  catalogue: number,
+  catalogue = 0,
   legalEntityId: string | undefined = route.legalEntityId,
 ) => {
   const productIdOf = (index: number) => uuidOf(3, catalogue * 10_000 + index);
@@ -932,34 +1062,42 @@ const ownersOf = (
   };
   /** Per Catalog request: the source records it names (0: it asks for every product) and the products answered. */
   const catalogReads: { readonly named: number; readonly products: number }[] = [];
-  const writes: { readonly code: string; readonly price: unknown; readonly sku: string; readonly stock: unknown }[] =
-    [];
+  const writes: {
+    readonly code: string;
+    readonly price: unknown;
+    readonly removed?: true;
+    readonly sku: string;
+    readonly stock: unknown;
+  }[] = [];
   /** Requests per read or write, by the last segment of its path. */
   const calls = new Map<string, number>();
   const called = (name: string) => calls.get(name) ?? 0;
   const hooks: OwnerHooks = {
     asked: Effect.succeed,
-    recovery: () => ({ items: [] }),
     refusal: () => Response.json({ detail: 'Refused by the test' }, { status: 503 }),
     refusesRead: () => false,
     refusesWrite: () => false,
-    statusOf: (jobId) => ({ jobId, phase: 'admitted' }),
+    stockAccepted: () => [],
+    wrote: () => {},
   };
+  const ledger = ledgerOf();
   const at0 = (variant: string) => products[Number(variant.slice(-12))];
+  const secondVariantId = (index: number) => uuidOf(2, index);
 
   const catalogPage = (input: typeof CatalogSourceProductPageRequestSchema.Type) => {
-    const records = new Set<string>(input.sourceRecordIds);
+    const records = new Set<string>(input.sourceRecordIds ?? input.productIds);
     const matching = [...products.entries()].filter(
-      ([, { code }]) =>
-        input.sourceRecordIds === undefined ||
-        records.has(`product:erpId:${code}`) ||
-        records.has(`variant:variantId:${code}-V1`),
+      ([index, { code }]) =>
+        input.productIds?.some((id) => id === productIdOf(index)) ??
+        (input.sourceRecordIds === undefined ||
+          records.has(`product:erpId:${code}`) ||
+          records.has(`variant:variantId:${code}-V1`)),
     );
     const page = matching.slice(input.offset, input.offset + input.limit);
     catalogReads.push({ named: records.size, products: page.length });
     return {
       count: matching.length,
-      items: page.map(([index, { code, sku, sourceContinuation }]) => {
+      items: page.map(([index, { code, secondVariantChangesAt, sku, sourceContinuation }]) => {
         const productRef = {
           moduleId: 'commerce.catalog',
           resourceId: productIdOf(index),
@@ -967,6 +1105,7 @@ const ownersOf = (
           tenantId,
         };
         const id = uuidOf(4, index);
+        const ids = secondVariantChangesAt === undefined ? [id] : [id, secondVariantId(index)];
         return {
           entityKind: 'PRODUCT',
           localizedDescriptions: [],
@@ -980,52 +1119,68 @@ const ownersOf = (
             productRef,
             revision: 1,
             updatedAt: at,
-            variants: [
-              {
-                lifecycle: 'ACTIVE',
-                productRef,
-                variantId: id,
-                variantRef: { ...productRef, resourceId: id, resourceType: 'commerce.catalog.variant' },
-              },
-            ],
+            variants: ids.map((each) => ({
+              lifecycle: 'ACTIVE',
+              productRef,
+              variantId: each,
+              variantRef: { ...productRef, resourceId: each, resourceType: 'commerce.catalog.variant' },
+            })),
           },
           source: { ...correlation, recordId: `product:erpId:${code}` },
           variantId: id,
-          variantSources: [
-            {
-              sku,
-              source: { ...correlation, recordId: `variant:variantId:${code}-V1` },
-              sourceContinuation,
-              variantId: id,
-            },
-          ],
+          variantSources: ids.map((each, position) => ({
+            sku: position === 0 ? sku : `${sku}-2`,
+            source: { ...correlation, recordId: `variant:variantId:${code}-V${String(position + 1)}` },
+            sourceContinuation,
+            variantId: each,
+          })),
         };
       }),
     };
   };
   const pricePage = (input: typeof CatalogPagePricesRequestSchema.Type) => ({
     _tag: 'CATALOG_PAGE_PRICED',
+    baseStates: input.items.flatMap((item) => {
+      const variant = item.catalogSelection.variantRef.resourceId;
+      const product = at0(variant);
+      if (input.baseStates === undefined || product?.price === 'UNPROVEN') {
+        return [];
+      }
+      const nextChangeAt = isSecond(variant) ? product?.secondVariantChangesAt : product?.nextPriceChangeAt;
+      const ended = product?.price === 'ENDED' ? { priceId: uuidOf(7, 1), revision: 1 } : undefined;
+      // As JSON carries it: what is undefined is absent.
+      return [{ ended, nextChangeAt, variantId: variant }];
+    }),
     effectiveAt: at,
-    prices: input.items.map((item) => ({
-      ...item,
-      _tag: 'PRICE_FOUND',
-      channelId: 'B2C',
-      priceGroupSelector: { kind: 'NO_GROUP' },
-      priceRef: {
-        moduleId: 'commerce.pricing',
-        resourceId: uuidOf(7, 1),
-        resourceType: 'commerce.pricing.price',
-        tenantId,
-      },
-      priceRevision: {
-        effectiveFrom: at,
-        monetaryAmount: { amount: at0(item.catalogSelection.variantRef.resourceId)?.price, currencyCode: 'CZK' },
-        monetaryBoundary: 'PRE_TAX',
-        revision: 1,
-        revisionId: uuidOf(7, 2),
-      },
-      quantityTiers: { _tag: 'QUANTITY_TIERS_CURRENT', tiers: [] },
-    })),
+    prices: input.items.map((item) => {
+      const amount = at0(item.catalogSelection.variantRef.resourceId)?.price;
+      if (amount === 'ENDED' || amount === 'NEVER') {
+        return { ...item, _tag: 'NO_APPLICABLE_PRICE', retryable: false };
+      }
+      if (amount === 'UNPROVEN') {
+        return { ...item, _tag: 'PRICING_INDETERMINATE', reason: 'OWNER_STATE_UNAVAILABLE', retryable: true };
+      }
+      return {
+        ...item,
+        _tag: 'PRICE_FOUND',
+        channelId: 'B2C',
+        priceGroupSelector: { kind: 'NO_GROUP' },
+        priceRef: {
+          moduleId: 'commerce.pricing',
+          resourceId: uuidOf(7, 1),
+          resourceType: 'commerce.pricing.price',
+          tenantId,
+        },
+        priceRevision: {
+          effectiveFrom: at,
+          monetaryAmount: { amount, currencyCode: 'CZK' },
+          monetaryBoundary: 'PRE_TAX',
+          revision: 1,
+          revisionId: uuidOf(7, 2),
+        },
+        quantityTiers: { _tag: 'QUANTITY_TIERS_CURRENT', tiers: [] },
+      };
+    }),
   });
   const onHandPage = (input: typeof CatalogVariantOnHandPageRequestSchema.Type) => ({
     backend: { backendId: 'copy-backend', kind: 'external_business_system' },
@@ -1076,13 +1231,20 @@ const ownersOf = (
       return onHandPage(Schema.decodeUnknownSync(CatalogVariantOnHandPageRequestSchema)(body));
     }
     if (pathname.endsWith('/reads/symmy-variant-sales-terms')) {
-      return { items: [] };
+      const { variantIds } = Schema.decodeUnknownSync(SymmyVariantSalesTermsRequestSchema)(body);
+      return {
+        items: variantIds.flatMap((id) => {
+          const salesTerms = at0(id)?.terms;
+          return salesTerms === undefined ? [] : [{ salesTerms, statedAt: at, variantId: id }];
+        }),
+      };
     }
     if (pathname.endsWith('/reads/symmy-copy-recovery')) {
-      return hooks.recovery(Schema.decodeUnknownSync(SymmyCopyRecoveryRequestSchema)(body));
+      const { stock } = Schema.decodeUnknownSync(SymmyCopyRecoveryRequestSchema)(body);
+      return { ...ledger.read(), stock: stock === undefined ? [] : hooks.stockAccepted(stock) };
     }
-    if (pathname.endsWith('/reads/symmy-job-status')) {
-      return hooks.statusOf(Schema.decodeUnknownSync(SymmyJobStatusRequestSchema)(body).jobId);
+    if (pathname.endsWith('/actions/record-symmy-copies')) {
+      return ledger.record(Schema.decodeUnknownSync(RecordSymmyCopiesPayloadSchema)(body));
     }
     const { command } = Schema.decodeUnknownSync(UpsertWriteSchema)(body);
     const [variant] = command.variants;
@@ -1090,13 +1252,18 @@ const ownersOf = (
     if (hooks.refusesWrite(command.erpCode)) {
       return null;
     }
-    writes.push({
+    hooks.wrote(variant);
+    const write = {
       code: command.erpCode,
       price: variant.priceNetMinor,
       sku: variant.sku,
       stock: variant.stockOnHand,
-    });
-    return { entityIds: ['native'], revision: 1 };
+    };
+    writes.push(variant.priceRemoved === undefined ? write : { ...write, removed: variant.priceRemoved });
+    const applied = { entityIds: ['native'], revision: 1 };
+    return products.find(({ code }) => code === command.erpCode)?.endUnknown === true
+      ? { ...applied, sourceUpsert: { outcome: 'UNCHANGED', priceEndsUnknown: 1, productId: 'native' } }
+      : { ...applied, sourceUpsert: { outcome: 'UPDATED', productId: 'native' } };
   };
   const fakeFetch: typeof fetch = (input, init) =>
     answer(new Request(input, init)).then((body) => (body === null ? hooks.refusal() : Response.json(body)));
@@ -1104,7 +1271,7 @@ const ownersOf = (
   const admission: SymmyIngressAdmission = {
     ...assertion('symmy-integration'),
     acquireOwnerAssertion: ({ audience }) =>
-      Effect.suspend(() => hooks.asked(audience)).pipe(Effect.as(assertion(audience))),
+      Effect.suspend(() => hooks.asked(audience)).pipe(Effect.andThen(ledger.tick), Effect.as(assertion(audience))),
     acquireRouteAssertion: () => {
       calls.set('route', called('route') + 1);
       return Effect.succeed({ ...assertion('symmy-integration'), route: enrolled });
@@ -1114,11 +1281,11 @@ const ownersOf = (
       return `owners-${String(identifiers)}`;
     }),
   };
-  const copy = (codes?: readonly string[]) =>
-    copySymmyProductsToMerchandise(admission, codes === undefined ? undefined : new Set(codes)).pipe(
+  const copy = (codes: readonly string[]) =>
+    copySymmyProductsToMerchandise(admission, new Set(codes)).pipe(
       Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
     );
-  return { admission, called, catalogReads, copy, fakeFetch, hooks, writes };
+  return { admission, called, catalogReads, copy, fakeFetch, hooks, ledger, productIdOf, writes };
 };
 
 it.effect('waits for complete sales terms before continuing an ERP record without blocking independent products', () =>
@@ -1134,7 +1301,7 @@ it.effect('waits for complete sales terms before continuing an ERP record withou
     };
     const owners = ownersOf(products, 90);
     owners.hooks.refusesRead = (name) => name === 'symmy-variant-sales-terms';
-    const result = yield* owners.copy();
+    const result = yield* owners.copy(products.map(({ code }) => code));
     expect(result).toMatchObject({ outcomes: { SKIPPED: 1 } });
     expect(owners.writes.map(({ code }) => code)).toEqual(['P-0001']);
     owners.hooks.refusesRead = () => false;
@@ -1185,18 +1352,6 @@ it.effect('leaves out a code no source record id can hold instead of failing the
     yield* owners.copy(['x'.repeat(300), 'P-0001']);
     expect(owners.catalogReads).toEqual([{ named: 6, products: 1 }]);
     expect(owners.writes.map(({ code }) => code)).toEqual(['P-0001']);
-  }),
-);
-
-it.effect('still pages through every product in a full sweep', () =>
-  Effect.gen(function* sweepAll() {
-    const owners = ownersOf(ownedProducts(101), 4);
-    yield* owners.copy();
-    expect(owners.catalogReads).toEqual([
-      { named: 0, products: 100 },
-      { named: 0, products: 1 },
-    ]);
-    expect(owners.writes).toHaveLength(101);
   }),
 );
 
@@ -1254,239 +1409,560 @@ const CALL_MS = new Map([
   ['pricing', 100],
   ['symmy-integration', 50],
 ]);
-const PER_JOB = 4;
-const EFFECTS = ['commerce.catalog', 'commerce.pricing', 'commerce.inventory'] as const;
-const JOB_MS = 16_000;
+const EFFECTS = 3;
 const STEP_MS = 100;
-/** The jobs run four at a time, each for JOB_MS, and commit their effects wave after wave. */
-const startOf = (job: number) => Math.floor(job / 4) * JOB_MS + (job % 4) * 300;
-const settledAt = (product: number, effect: number) =>
-  startOf(Math.floor(product / PER_JOB)) +
-  ((effect * PER_JOB + (product % PER_JOB) + 1) / (EFFECTS.length * PER_JOB)) * JOB_MS;
-/** What a job's status says of one product `now`: an effect shows as settled 100 ms after its owner's commit. */
-const itemOf = (product: number, now: number) => {
-  const effectOf = (effect: number) => ({
-    effectId: uuidOf(2, product * EFFECTS.length + effect),
-    owner: EFFECTS[effect] ?? EFFECTS[0],
-    status: settledAt(product, effect) <= now - 100 ? ('accepted_change' as const) : ('waiting' as const),
-  });
-  return { effects: [effectOf(0), effectOf(1), effectOf(2)] as const, itemId: uuidOf(1, product) };
-};
-
-const statusesOf = ({ effects }: ReturnType<typeof itemOf>) => effects.map(({ status }) => status);
-
-/**
- * One request of `jobs` products jobs, all registered at once. The status of its first job is the whole request's, as
- * the integration answers it. `lags` is how long after its last effect each product held its imported price and stock.
- */
-const countImport = Effect.fn('test.SymmyCopy.countImport')(function* countImport(jobs: number, catalogue: number) {
-  const products = ownedProducts(jobs * PER_JOB);
-  const owners = ownersOf(products, catalogue);
-  owners.hooks.asked = (audience) => Effect.sleep(CALL_MS.get(audience) ?? 0);
-  let now = 0;
-  owners.hooks.statusOf = (jobId) => {
-    const job = Number(jobId.slice(-12));
-    const first = job * PER_JOB;
-    const items = Array.from({ length: job === 0 ? products.length : PER_JOB }, (_, index) =>
-      itemOf(first + index, now),
-    );
-    const statuses = new Set(items.flatMap(statusesOf));
-    if (!statuses.has('accepted_change')) {
-      return { items, jobId, phase: 'admitted' };
-    }
-    return { items, jobId, phase: statuses.has('waiting') ? 'running' : 'completed_all' };
-  };
-  /** Commits what the owners settled in the last step; whether they settled anything. */
-  const settleEffects = () => {
-    let committed = false;
-    for (const [index, product] of products.entries()) {
-      for (const effect of EFFECTS.keys()) {
-        const settled = settledAt(index, effect);
-        if (settled > now - STEP_MS && settled <= now) {
-          committed = true;
-          product.price = effect === 1 ? '20' : product.price;
-          product.stock = effect === 2 ? '5' : product.stock;
-        }
-      }
-    }
-    return committed;
-  };
-  const register = (job: number) =>
-    copySymmyProductsOnCommit(
-      owners.admission,
-      uuidOf(8, job),
-      products.slice(job * PER_JOB, (job + 1) * PER_JOB).map(({ code, sku }) => [code, `${code}-V1`, sku]),
-    );
-  const lags = new Map<string, number>();
-  let noted = 0;
-  const noteWrites = () => {
-    for (const { code, price, stock } of owners.writes.slice(noted)) {
-      if (price === 2000 && stock === 5 && !lags.has(code)) {
-        lags.set(code, now - settledAt(Number(code.slice(2)), 2));
-      }
-    }
-    noted = owners.writes.length;
-  };
-  yield* shellProcess(owners, ({ commit, errors }) =>
-    Effect.gen(function* importProducts() {
-      yield* Effect.forEach(
-        Array.from({ length: jobs }, (_, job) => job),
-        register,
-        { concurrency: 6, discard: true },
-      );
-      yield* Effect.gen(function* stepImport() {
-        now += STEP_MS;
-        yield* advance(STEP_MS);
-        noteWrites();
-        if (settleEffects()) {
-          yield* commit;
-        }
-      }).pipe(Effect.repeat({ times: (startOf(jobs - 1) + JOB_MS + 15_000) / STEP_MS }));
-      expect(errors).toEqual([]);
-    }),
-  );
-  return { called: owners.called, lags: [...lags.values()], writes: owners.writes };
-});
+const PRODUCT_MS = 1000;
+/** An owner commits one effect of a product after another; the products of an import one second apart. */
+const settledAt = (product: number, effect: number) => product * PRODUCT_MS + (effect + 1) * STEP_MS;
 
 /** These tests step through minutes or hours of the test clock, or write thousands of products. */
 const LONG_TEST_MS = 60_000;
 
 it.effect(
-  'copies the products of 20 watched jobs once each, however many commits arrive',
-  () =>
-    Effect.gen(function* countSmallImport() {
-      const { called, lags, writes } = yield* countImport(20, 6);
-      // Before, measured with this same import: 1,040 writes, 337 status reads and 36 runs.
-      expect(writes).toHaveLength(80);
-      expect(new Set(codesOf(writes)).size).toBe(80);
-      expect(writes.every(({ price, stock }) => price === 2000 && stock === 5)).toBe(true);
-      expect(called('symmy-job-status')).toBeLessThanOrEqual(240);
-      expect(called('external-price-source-scopes')).toBeLessThanOrEqual(20);
-      expect(Math.max(...lags)).toBeLessThan(6000);
-    }),
-  LONG_TEST_MS,
-);
-
-it.effect(
-  'keeps up with 150 watched jobs whose owners commit for ten minutes',
-  () =>
-    Effect.gen(function* countLargeImport() {
-      const { called, lags, writes } = yield* countImport(150, 7);
-      // Before, measured with this same import: every run took all open jobs, 5 runs made 2,296 writes and 484 status
-      // reads, then every watch expired after two minutes and 472 of the 600 products never got their price and stock.
-      expect(lags).toHaveLength(600);
-      expect(Math.max(...lags)).toBeLessThan(6000);
-      expect(writes).toHaveLength(600);
-      // At most every 5 seconds the jobs under way and the next four in the queue: about seven reads per job.
-      expect(called('symmy-job-status')).toBeLessThanOrEqual(1150);
-      // One Catalog, price, stock and sales terms page per run, and nothing of a job that has not settled.
-      const runs = called('external-price-source-scopes');
-      expect(runs).toBeLessThanOrEqual(90);
-      for (const read of [
-        'catalog-source-product-page',
-        'catalog-page-prices',
-        'catalog-variant-on-hand-page',
-        'symmy-variant-sales-terms',
-      ]) {
-        expect(called(read), read).toBe(runs);
-      }
-      // Three route selections per run, and for the request at most one per unit admitted at once, not one per job.
-      expect(called('route') - 3 * runs).toBeLessThanOrEqual(6);
-    }),
-  LONG_TEST_MS,
-);
-
-const statusOf = (
-  jobId: string,
-  phase: 'admitted' | 'completed_all' | 'running',
-  ...products: readonly (readonly ['accepted_change' | 'waiting', 'accepted_change' | 'waiting'])[]
-): typeof SymmyJobStatusResponseSchema.Encoded => ({
-  items: products.map(([first, second], index) => ({
-    effects: [
-      { effectId: uuidOf(2, 2 * index), owner: 'commerce.catalog', status: first },
-      { effectId: uuidOf(2, 2 * index + 1), owner: 'commerce.pricing', status: second },
-    ],
-    itemId: uuidOf(1, index),
-  })),
-  jobId,
-  phase,
-});
-const queued = (jobId: string) => statusOf(jobId, 'admitted', ['waiting', 'waiting']);
-const completed = (jobId: string) => statusOf(jobId, 'completed_all', ['accepted_change', 'accepted_change']);
-const JOB = uuidOf(8, 1);
-
-it.effect(
-  'recovers only interrupted imports and stock across processes, retrying and paging without a sweep',
+  'keeps up with owners that commit for ten minutes and copies each product once',
   () => {
-    const owners = ownersOf(ownedProducts(203), 19);
-    owners.hooks.refusesRead = (name) => name === 'symmy-copy-recovery' && owners.called(name) === 1;
-    owners.hooks.recovery = ({ after }) => {
-      if (after === undefined) {
-        return {
-          items: ownedProducts(200).map(({ code }, index) => ({
-            codes: [code],
-            id: JOB,
-            index,
-            route: 'productsBatch',
-            settledAt: at,
-          })),
-        };
+    const products = ownedProducts(600);
+    const owners = ownersOf(products);
+    owners.hooks.asked = (audience) => Effect.sleep(CALL_MS.get(audience) ?? 0);
+    const lags: number[] = [];
+    let now = 0;
+    /** Commits what the owners settled in the last step; whether they settled anything. */
+    const settleEffects = () => {
+      let committed = false;
+      const index = Math.floor(now / PRODUCT_MS);
+      const product = products[index];
+      for (const effect of product === undefined ? [] : Array.from({ length: EFFECTS }, (_, each) => each)) {
+        if (product !== undefined && settledAt(index, effect) === now) {
+          committed = true;
+          product.price = effect === 1 ? '20' : product.price;
+          product.stock = effect === 2 ? '5' : product.stock;
+          if (effect === EFFECTS - 1) {
+            owners.ledger.due(product.code);
+          }
+        }
       }
-      expect(after.index).toBe(199);
-      return {
-        items: [
-          { codes: ['P-0200'], id: uuidOf(8, 2), index: 0, route: 'inventoryStockBatch', settledAt: at },
-          { codes: ['P-0201'], id: uuidOf(8, 3), index: 0, route: 'productsBatch', settledAt: null },
-        ],
-      };
+      return committed;
     };
-    return Effect.gen(function* restart() {
-      owners.hooks.statusOf = queued;
-      yield* shellProcess(owners, () =>
-        copySymmyProductsOnCommit(owners.admission, JOB, [['P-0000']]).pipe(Effect.andThen(settle)),
-      );
-      for (const count of [3, 5]) {
-        owners.hooks.statusOf = queued;
-        yield* shellProcess(owners, ({ commit }) =>
-          Effect.gen(function* firstRequest() {
-            yield* recoverSymmyCopies(owners.admission);
-            yield* recoverSymmyCopies(owners.admission);
-            yield* seconds(10);
-            expect(owners.called('symmy-copy-recovery')).toBe(count);
-            // What settled is copied at once; P-0201 is still being imported, so it is copied once, when it settles.
-            expect(codesOf(owners.writes).toSorted()).toEqual(ownedProducts(201).map(({ code }) => code));
-            owners.hooks.statusOf = (jobId) => (jobId === uuidOf(8, 3) ? completed(jobId) : queued(jobId));
+    let noted = 0;
+    return shellProcess(owners, ({ commit, errors }) =>
+      Effect.gen(function* importProducts() {
+        yield* copySymmyProductsOnCommit(owners.admission);
+        yield* Effect.gen(function* stepImport() {
+          now += STEP_MS;
+          yield* advance(STEP_MS);
+          for (const { code } of owners.writes.slice(noted)) {
+            lags.push(now - settledAt(Number(code.slice(2)), EFFECTS - 1));
+          }
+          noted = owners.writes.length;
+          if (settleEffects()) {
             yield* commit;
-            yield* seconds(61);
-            expect(codesOf(owners.writes).toSorted()).toEqual(ownedProducts(202).map(({ code }) => code));
-            expect(owners.catalogReads.every((read) => read.named > 0)).toBe(true);
-            owners.writes.length = 0;
-          }),
-        );
-      }
+          }
+        }).pipe(Effect.repeat({ times: (600 * PRODUCT_MS + 15_000) / STEP_MS }));
+        expect(errors).toEqual([]);
+        expect(owners.writes).toHaveLength(600);
+        expect(new Set(codesOf(owners.writes)).size).toBe(600);
+        expect(owners.writes.every(({ price, stock }) => price === 2000 && stock === 5)).toBe(true);
+        expect(Math.max(...lags)).toBeLessThan(8000);
+        // One Catalog, price, stock and sales terms page per run, however many commits arrive.
+        const runs = owners.called('external-price-source-scopes');
+        expect(runs).toBeLessThanOrEqual(125);
+        for (const read of [
+          'catalog-source-product-page',
+          'catalog-page-prices',
+          'catalog-variant-on-hand-page',
+          'symmy-variant-sales-terms',
+        ]) {
+          expect(owners.called(read), read).toBe(runs);
+        }
+        expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 0 });
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'keeps the products of an unreadable price page as failed, and a later process copies only them',
+  () => {
+    const products = ownedProducts(500);
+    const owners = ownersOf(products);
+    const missed = products.slice(0, 3);
+    for (const product of missed) {
+      product.price = '20';
+      owners.ledger.due(product.code);
+    }
+    owners.hooks.refusesRead = (name) => name === 'catalog-page-prices';
+    return Effect.gen(function* missedPrices() {
+      yield* shellProcess(owners, () =>
+        Effect.gen(function* overloaded() {
+          yield* copySymmyProductsOnCommit(owners.admission);
+          // Far longer than the ten minutes after which a product used to be dropped.
+          yield* advance(60_000).pipe(Effect.repeat({ times: 120 }));
+          expect(owners.writes).toEqual([]);
+          expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 3 });
+        }),
+      );
+      owners.hooks.refusesRead = () => false;
+      yield* shellProcess(owners, () =>
+        Effect.gen(function* afterRestart() {
+          yield* recoverSymmyCopies(owners.admission);
+          yield* advance(60_000).pipe(Effect.repeat({ times: 70 }));
+          expect(owners.writes.map(({ code, price }) => [code, price])).toEqual([
+            ['P-0000', 2000],
+            ['P-0001', 2000],
+            ['P-0002', 2000],
+          ]);
+          expect(owners.catalogReads.every((read) => read.named > 0)).toBe(true);
+          expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 0 });
+        }),
+      );
     });
   },
   LONG_TEST_MS,
 );
 
 it.effect(
-  'starts the catch-up again with the next request when the owner stayed busy after the restart',
+  'keeps the record of a change accepted while a run copies the product',
   () => {
-    const owners = ownersOf(ownedProducts(1), 20);
+    const products = ownedProducts(1);
+    const owners = ownersOf(products);
+    owners.ledger.due('P-0000');
+    return shellProcess(owners, () =>
+      Effect.gen(function* changeDuringRun() {
+        const released = yield* Deferred.make<true>();
+        owners.hooks.asked = (audience) => (audience === 'merchandise' ? Deferred.await(released) : Effect.void);
+        yield* copySymmyProductsOnCommit(owners.admission);
+        yield* until(() => owners.called('catalog-page-prices') === 1);
+        yield* settle;
+        for (const product of products) {
+          product.price = '30';
+        }
+        owners.ledger.due('P-0000');
+        yield* Deferred.succeed(released, true);
+        yield* until(() => owners.writes.length === 1);
+        yield* seconds(10);
+        expect(owners.writes.map(({ price }) => price)).toEqual([1000, 3000]);
+        expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 0 });
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'counts and names a variant whose price has more than two decimals until a copy brings one the shop can hold',
+  () => {
+    const products = ownedProducts(2);
+    const owners = ownersOf(products);
+    const [imprecise] = products;
+    assert.isOk(imprecise);
+    imprecise.price = '0.364';
+    owners.ledger.due('P-0000');
+    owners.ledger.due('P-0001');
+    return shellProcess(owners, ({ commit, errors }) =>
+      Effect.gen(function* countDifferences() {
+        yield* copySymmyProductsOnCommit(owners.admission);
+        yield* until(() => owners.writes.length === 2);
+        yield* seconds(40);
+        expect(owners.ledger.counts()).toEqual({ differing: 1, due: 0, failed: 0 });
+        expect(errors).toEqual([expect.stringContaining('1 variants have a price or quantity price of more than two')]);
+        imprecise.price = '0.36';
+        owners.ledger.due('P-0000');
+        yield* commit;
+        yield* seconds(10);
+        expect(owners.writes.at(-1)).toMatchObject({ code: 'P-0000', price: 36 });
+        expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 0 });
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+const HOUR = 60 * 60_000;
+
+it.effect(
+  'checks a few products a minute also while an import changes others all the time',
+  () => {
+    const products = ownedProducts(200);
+    const owners = ownersOf(products);
+    owners.ledger.everyProductAt(0);
+    return shellProcess(owners, ({ commit }) =>
+      Effect.gen(function* busyImport() {
+        yield* recoverSymmyCopies(owners.admission);
+        yield* Effect.gen(function* change() {
+          owners.ledger.due('P-0000');
+          yield* commit;
+          yield* seconds(2);
+        }).pipe(Effect.repeat({ times: 150 }));
+        const checked = new Set(codesOf(owners.writes));
+        expect(checked.size).toBeGreaterThan(20);
+        // At most 20 a minute, so the import keeps the shop's only write lane.
+        expect(checked.size).toBeLessThanOrEqual(121);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'copies what is finished past a thousand products an import still works on, and each of those when it is finished',
+  () => {
+    const products = ownedProducts(1002);
+    const owners = ownersOf(products);
+    for (const { code } of products.slice(0, 1000)) {
+      owners.ledger.begun(code);
+    }
+    owners.ledger.due('P-1000', 'P-1001');
+    return Effect.gen(function* unfinishedImport() {
+      yield* shellProcess(owners, () =>
+        Effect.gen(function* others() {
+          yield* recoverSymmyCopies(owners.admission);
+          yield* seconds(45);
+          expect(codesOf(owners.writes).toSorted()).toEqual(['P-1000', 'P-1001']);
+        }),
+      );
+      // The last step settles while no Shell runs, long after the first one did.
+      yield* TestClock.adjust(3 * 60 * 60_000);
+      owners.ledger.finished('P-0500');
+      yield* shellProcess(owners, () =>
+        Effect.gen(function* finished() {
+          yield* recoverSymmyCopies(owners.admission);
+          yield* seconds(45);
+          expect(codesOf(owners.writes).slice(2)).toEqual(['P-0500']);
+        }),
+      );
+    });
+  },
+  LONG_TEST_MS,
+);
+
+const minutes = (count: number) => advance(1000).pipe(Effect.repeat({ times: count * 60 - 1 }), Effect.asVoid);
+
+it.effect(
+  'copies a price staff change or remove in Pricing within a minute, by its product alone',
+  () => {
+    const products = ownedProducts(400);
+    const owners = ownersOf(products);
+    const [changed, removed, unproven] = products;
+    assert.isOk(changed);
+    assert.isOk(removed);
+    assert.isOk(unproven);
+    return shellProcess(owners, () =>
+      Effect.gen(function* editPrices() {
+        yield* recoverSymmyCopies(owners.admission);
+        yield* seconds(7);
+        changed.price = '15.5';
+        removed.price = 'ENDED';
+        unproven.price = 'UNPROVEN';
+        for (const index of [0, 1, 2]) {
+          owners.ledger.priced(owners.productIdOf(index));
+        }
+        // Pricing also prices products no source of Symmy names: they are not copied and leave no record.
+        owners.ledger.priced(uuidOf(3, 9999));
+        // The lost notification of the commit costs one idle look at most.
+        yield* seconds(45);
+        expect(owners.catalogReads).toEqual([{ named: 4, products: 3 }]);
+        expect(owners.writes).toEqual([
+          { code: 'P-0000', price: 1550, sku: 'SKU-0000', stock: 1 },
+          expect.objectContaining({ code: 'P-0001', removed: true }),
+        ]);
+        // An answer Pricing could not prove is no removal: the shop keeps the price until one is proved.
+        expect(owners.ledger.counts()).toEqual({ differing: 1, due: 0, failed: 1 });
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'checks every product a little at a time behind what changes, and goes on after a restart where it stopped',
+  () => {
+    const products = ownedProducts(350);
+    const owners = ownersOf(products);
+    owners.hooks.asked = (audience) => Effect.sleep(CALL_MS.get(audience) ?? 0);
+    owners.ledger.everyProductAt(null);
+    return Effect.gen(function* checkEveryProduct() {
+      yield* shellProcess(owners, ({ commit }) =>
+        Effect.gen(function* interrupted() {
+          yield* recoverSymmyCopies(owners.admission);
+          yield* minutes(1);
+          // Four pages list the products; none is read whole at once.
+          expect(owners.catalogReads.slice(0, 4).map((read) => read.products)).toEqual([100, 100, 100, 50]);
+          expect(owners.ledger.unchecked()).toBe(350 - owners.writes.length);
+          const last = products.at(347);
+          assert.isOk(last);
+          last.price = '99';
+          owners.ledger.priced(owners.productIdOf(347));
+          yield* commit;
+          yield* seconds(12);
+          expect(owners.writes.some(({ code, price }) => code === last.code && price === 9900)).toBe(true);
+          expect(owners.ledger.unchecked()).toBeGreaterThan(200);
+        }),
+      );
+      const before = owners.writes.length;
+      yield* shellProcess(owners, () =>
+        Effect.gen(function* resumed() {
+          yield* recoverSymmyCopies(owners.admission);
+          yield* minutes(1);
+          // At most 20 products, then at least 5 seconds of rest: never more than 240 a minute.
+          expect(owners.writes.length - before).toBeGreaterThan(60);
+          expect(owners.writes.length - before).toBeLessThanOrEqual(240);
+          yield* minutes(3);
+          expect(new Set(codesOf(owners.writes)).size).toBe(350);
+          // The changed product is written for its change and once more for its check.
+          expect(owners.writes).toHaveLength(351);
+          expect(owners.catalogReads.filter((read) => read.named === 0)).toHaveLength(4);
+          expect(owners.ledger.unchecked()).toBe(0);
+        }),
+      );
+    });
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'checks every product again a day later, however often the Shell restarts meanwhile',
+  () => {
+    const owners = ownersOf(ownedProducts(3));
+    owners.ledger.everyProductAt(0);
+    const listings = () => owners.catalogReads.filter((read) => read.named === 0).length;
+    const process = shellProcess(owners, () =>
+      Effect.gen(function* tenHours() {
+        yield* recoverSymmyCopies(owners.admission);
+        yield* advance(30_000).pipe(Effect.repeat({ times: 10 * 120 - 1 }));
+      }),
+    );
+    return Effect.gen(function* restarts() {
+      yield* process;
+      expect(listings()).toBe(1);
+      expect(owners.writes).toHaveLength(3);
+      yield* process;
+      expect(listings()).toBe(1);
+      yield* process;
+      expect(yield* Clock.currentTimeMillis).toBeGreaterThan(24 * HOUR);
+      expect(listings()).toBe(2);
+      expect(owners.writes).toHaveLength(6);
+    });
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'leaves a busy shop to its customers: one slow write ends the checks for a minute, but not a change',
+  () => {
+    const products = ownedProducts(100);
+    const owners = ownersOf(products);
+    let writing = 0;
+    let together = 0;
+    let slow = true;
+    owners.hooks.asked = (audience) =>
+      audience === 'merchandise'
+        ? Effect.sleep(slow ? 3000 : 60).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                together = Math.max(together, writing);
+              }),
+            ),
+            (write) =>
+              Effect.acquireUseRelease(
+                Effect.sync(() => {
+                  writing += 1;
+                }),
+                () => write,
+                () =>
+                  Effect.sync(() => {
+                    writing -= 1;
+                  }),
+              ),
+          )
+        : Effect.void;
+    owners.ledger.everyProductAt(0);
+    return shellProcess(owners, () =>
+      Effect.gen(function* busyShop() {
+        yield* recoverSymmyCopies(owners.admission);
+        yield* minutes(10);
+        // Unhindered it is 20 products a run; now it is one a minute, one at a time.
+        expect(owners.writes.length).toBeGreaterThan(5);
+        expect(owners.writes.length).toBeLessThanOrEqual(10);
+        expect(together).toBe(1);
+        expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 0 });
+        owners.ledger.priced(owners.productIdOf(99));
+        yield* seconds(40);
+        expect(codesOf(owners.writes)).toContain('P-0099');
+        slow = false;
+        yield* minutes(5);
+        expect(new Set(codesOf(owners.writes)).size).toBe(100);
+        expect(owners.ledger.unchecked()).toBe(0);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'keeps the records of the products a busy run did not reach, however they are named',
+  () => {
+    const owners = ownersOf(ownedProducts(20));
+    let slow = true;
+    owners.hooks.asked = (audience) => (audience === 'merchandise' && slow ? Effect.sleep(3000) : Effect.void);
+    return shellProcess(owners, () =>
+      Effect.gen(function* busyChecks() {
+        for (let index = 0; index < 20; index += 1) {
+          owners.ledger.priced(owners.productIdOf(index), true);
+        }
+        // Catalog holds no such product of the company: only that is said to be done without a copy.
+        owners.ledger.priced(uuidOf(3, 9999), true);
+        yield* recoverSymmyCopies(owners.admission);
+        yield* seconds(8);
+        expect(owners.writes).toHaveLength(1);
+        expect(owners.ledger.unchecked()).toBe(20);
+        slow = false;
+        yield* minutes(3);
+        expect(new Set(codesOf(owners.writes)).size).toBe(20);
+        expect(owners.ledger.unchecked()).toBe(0);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'takes only a price that ended for removed, and says of each which price it is and when Pricing said so',
+  () => {
+    const products = ownedProducts(3);
+    const owners = ownersOf(products);
+    const [priced, ended, never] = products;
+    assert.isOk(priced);
+    assert.isOk(ended);
+    assert.isOk(never);
+    priced.terms = { minimumQuantity: '5' };
+    ended.price = 'ENDED';
+    // Never priced under this key: a new product, or a company whose market, unit, channel or currency changed.
+    never.price = 'NEVER';
+    const taken = new Map<string, object>();
+    owners.hooks.wrote = ({ sku, ...variant }) => {
+      taken.set(sku, variant);
+    };
+    return owners.copy(products.map(({ code }) => code)).pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          const observedAt = DateTime.makeUnsafe(at);
+          const priceKey = `cz|B2C|CZK|${uuidOf(5, 1)}|1`;
+          const priceSource = { observedAt, priceId: uuidOf(7, 1), priceKey, revision: 1 };
+          expect(taken.get(priced.sku)).toMatchObject({
+            minimumQuantity: 5,
+            priceNetMinor: 1000,
+            priceSource,
+            termsStatedAt: observedAt,
+          });
+          expect(taken.get(ended.sku)).toMatchObject({ priceRemoved: true, priceSource });
+          for (const field of ['priceNetMinor', 'priceRemoved', 'priceSource', 'termsStatedAt']) {
+            expect(taken.get(never.sku)).not.toHaveProperty(field);
+          }
+        }),
+      ),
+    );
+  },
+);
+
+it.effect('reports a price whose end the shop could not tie to the one it sells at, and keeps it counted', () => {
+  const products = ownedProducts(1);
+  const owners = ownersOf(products);
+  const [ended] = products;
+  assert.isOk(ended);
+  ended.price = 'ENDED';
+  ended.endUnknown = true;
+  owners.ledger.due(ended.code);
+  return shellProcess(owners, ({ errors }) =>
+    Effect.gen(function* unknownEnd() {
+      yield* recoverSymmyCopies(owners.admission);
+      yield* minutes(1);
+      expect(owners.ledger.counts()).toEqual({ differing: 1, due: 0, failed: 0 });
+      expect(errors).toEqual([expect.stringContaining('a price of 1 variants ended in Pricing')]);
+    }),
+  );
+});
+
+it.effect(
+  'reports products that never had a price under the price key as configuration, and leaves the shop as it is',
+  () => {
+    const products = ownedProducts(3);
+    const owners = ownersOf(products);
+    const [ended, ...moved] = products;
+    assert.isOk(ended);
+    ended.price = 'ENDED';
+    // As after a change of the company's market, unit, channel or currency.
+    for (const product of moved) {
+      product.price = 'NEVER';
+    }
+    for (const index of products.keys()) {
+      owners.ledger.priced(owners.productIdOf(index));
+    }
+    return shellProcess(owners, ({ errors }) =>
+      Effect.gen(function* changedKey() {
+        yield* recoverSymmyCopies(owners.admission);
+        yield* minutes(1);
+        expect(owners.writes.filter(({ removed }) => removed === true).map(({ code }) => code)).toEqual(['P-0000']);
+        expect(errors.filter((line) => line.includes('configuration of'))).toEqual([
+          expect.stringContaining('2 variants never had a price in Pricing'),
+        ]);
+      }),
+    );
+  },
+);
+
+it.effect('records at listing when each product first changes its price, long before its check comes', () => {
+  const products = ownedProducts(120);
+  const owners = ownersOf(products);
+  const last = products.at(-1);
+  assert.isOk(last);
+  const [early, late] = [6 * HOUR, 9 * HOUR];
+  // The Variant whose price changes first is not the first one of the product.
+  last.nextPriceChangeAt = DateTime.formatIso(DateTime.makeUnsafe(late));
+  last.secondVariantChangesAt = DateTime.formatIso(DateTime.makeUnsafe(early));
+  owners.ledger.everyProductAt(0);
+  // The shop is so slow that the checks have hardly begun, and Pricing cannot be read at first.
+  owners.hooks.asked = (audience) => (audience === 'merchandise' ? Effect.sleep(3000) : Effect.void);
+  let unreadable = true;
+  owners.hooks.refusesRead = (name) => unreadable && name === 'catalog-page-prices';
+  return shellProcess(owners, () =>
+    Effect.gen(function* boundaries() {
+      yield* recoverSymmyCopies(owners.admission);
+      yield* minutes(1);
+      // A page whose scheduled prices are not known is not recorded as listed.
+      expect(owners.ledger.unchecked()).toBe(0);
+      unreadable = false;
+      yield* minutes(2);
+      expect(codesOf(owners.writes)).not.toContain(last.code);
+      expect(owners.ledger.scheduled()).toEqual([{ catalogProductId: owners.productIdOf(119), retryAt: early }]);
+    }),
+  );
+});
+
+it.effect(
+  'queues the stock accepted before a restart again, page by page, and starts over when the owner stayed busy',
+  () => {
+    const owners = ownersOf(ownedProducts(203));
+    const id = uuidOf(8, 1);
+    owners.hooks.stockAccepted = ({ after }) => {
+      if (after === undefined) {
+        return ownedProducts(200).map(({ code }, index) => ({ codes: [code], id, index }));
+      }
+      expect(after.index).toBe(199);
+      return [{ codes: ['P-0200'], id: uuidOf(8, 2), index: 0 }];
+    };
     let busy = true;
     owners.hooks.refusesRead = (name) => busy && name === 'symmy-copy-recovery';
-    owners.hooks.recovery = () => ({
-      items: [{ codes: ['P-0000'], id: JOB, index: 0, route: 'productsBatch', settledAt: at }],
-    });
     return shellProcess(owners, () =>
-      Effect.gen(function* busyAfterRestart() {
+      Effect.gen(function* restart() {
         yield* recoverSymmyCopies(owners.admission);
         yield* advance(60_000).pipe(Effect.repeat({ times: 10 }));
         expect(owners.writes).toEqual([]);
         busy = false;
         yield* recoverSymmyCopies(owners.admission);
+        yield* recoverSymmyCopies(owners.admission);
         yield* seconds(10);
-        expect(codesOf(owners.writes)).toEqual(['P-0000']);
+        expect(codesOf(owners.writes).toSorted()).toEqual(codesOf(ownedProducts(201)));
       }),
     );
   },
@@ -1494,123 +1970,16 @@ it.effect(
 );
 
 it.effect(
-  'still copies the products of a job that waited 25 hours in the queue, and gives up aloud after 26',
+  'copies stock while the records of what is due cannot be read',
   () => {
-    const owners = ownersOf(ownedProducts(2), 8);
-    owners.hooks.statusOf = queued;
-    return shellProcess(owners, ({ commit, errors }) =>
-      Effect.gen(function* waitInQueue() {
-        yield* copySymmyProductsOnCommit(owners.admission, JOB, [['P-0000']]);
-        yield* copySymmyProductsOnCommit(owners.admission, uuidOf(8, 2), [['P-0001']]);
-        yield* advance(60_000).pipe(Effect.repeat({ times: 25 * 60 }));
-        expect(owners.writes).toEqual([]);
-        owners.hooks.statusOf = (jobId) => (jobId === JOB ? completed(jobId) : queued(jobId));
-        yield* commit;
-        yield* seconds(61);
-        // Before: every watch ended after two minutes, and neither product was ever copied.
-        expect(codesOf(owners.writes)).toEqual(['P-0000']);
-        expect(errors).toEqual([]);
-        yield* advance(60_000).pipe(Effect.repeat({ times: 60 }));
-        expect(errors).toEqual([expect.stringContaining(`job ${uuidOf(8, 2)} did not settle while it was watched`)]);
-        // A job that never moves costs one status read a minute.
-        expect(owners.called('symmy-job-status')).toBeLessThanOrEqual(2 * 26 * 60);
-      }),
-    );
-  },
-  LONG_TEST_MS,
-);
-
-it.effect(
-  'copies the settled products of a running job at once and the changed ones of a job that stands still',
-  () => {
-    const owners = ownersOf(ownedProducts(3), 9);
-    owners.hooks.statusOf = (jobId) =>
-      statusOf(
-        jobId,
-        'running',
-        ['accepted_change', 'accepted_change'],
-        ['accepted_change', 'waiting'],
-        ['waiting', 'waiting'],
-      );
-    return shellProcess(owners, ({ commit }) =>
-      Effect.gen(function* standStill() {
-        yield* copySymmyProductsOnCommit(owners.admission, JOB, [['P-0000'], ['P-0001'], ['P-0002']]);
-        yield* seconds(10);
-        expect(codesOf(owners.writes)).toEqual(['P-0000']);
-        yield* seconds(600, commit);
-        // Ten minutes with a commit every second: the half-settled product once, nothing twice, few status reads.
-        expect(codesOf(owners.writes)).toEqual(['P-0000', 'P-0001']);
-        expect(owners.called('symmy-job-status')).toBeLessThanOrEqual(35);
-        owners.hooks.statusOf = completed;
-        // The poll of another part of the request: the watch looks at every job after its pause, not in a minute.
-        yield* copySymmyJobOnCompleted(uuidOf(8, 99));
-        yield* seconds(2);
-        expect(codesOf(owners.writes)).toEqual(['P-0000', 'P-0001', 'P-0001', 'P-0002']);
-      }),
-    );
-  },
-  LONG_TEST_MS,
-);
-
-it.effect(
-  'copies the products of a job a poll found completed without asking for its status',
-  () => {
-    const owners = ownersOf(ownedProducts(2), 10);
-    owners.hooks.statusOf = queued;
-    return shellProcess(owners, () =>
-      Effect.gen(function* completeByPoll() {
-        yield* copySymmyProductsOnCommit(owners.admission, JOB, [['P-0000'], ['P-0001']]);
-        yield* until(() => owners.called('symmy-job-status') === 1);
-        yield* copySymmyJobOnCompleted(JOB);
-        yield* until(() => owners.writes.length === 2);
-        yield* seconds(60);
-        expect(owners.writes).toHaveLength(2);
-        expect(owners.called('symmy-job-status')).toBe(1);
-      }),
-    );
-  },
-  LONG_TEST_MS,
-);
-
-it.effect(
-  'asks past jobs that are stuck at the head of the queue',
-  () => {
-    const owners = ownersOf(ownedProducts(1), 11);
-    owners.hooks.statusOf = (jobId) => (jobId === JOB ? completed(jobId) : queued(jobId));
-    return shellProcess(owners, ({ commit }) =>
-      Effect.gen(function* passStuckJobs() {
-        yield* Effect.forEach(
-          [2, 3, 4, 5, 6],
-          (stuck) => copySymmyProductsOnCommit(owners.admission, uuidOf(8, stuck), [[`STUCK-${String(stuck)}`]]),
-          { concurrency: 1, discard: true },
-        );
-        yield* copySymmyProductsOnCommit(owners.admission, JOB, [['P-0000']]);
-        yield* seconds(30, commit);
-        expect(codesOf(owners.writes)).toEqual(['P-0000']);
-      }),
-    );
-  },
-  LONG_TEST_MS,
-);
-
-it.effect(
-  'holds the products of a job back while its status cannot be read, and copies them once when it can',
-  () => {
-    const owners = ownersOf(ownedProducts(1), 12);
-    owners.hooks.refusesRead = (name) => name === 'symmy-job-status';
-    owners.hooks.statusOf = completed;
+    const owners = ownersOf(ownedProducts(1));
+    owners.hooks.refusesRead = (name) => name === 'symmy-copy-recovery';
     return shellProcess(owners, ({ errors }) =>
-      Effect.gen(function* waitForStatus() {
-        yield* copySymmyProductsOnCommit(owners.admission, JOB, [['P-0000']]);
-        yield* advance(60_000).pipe(Effect.repeat({ times: 60 }));
-        // Before: copied half done each time the status was asked in vain, and then asked once an hour only.
-        expect(owners.writes).toEqual([]);
-        expect(errors.at(-1)).toContain('its 1 products wait');
-        owners.hooks.refusesRead = () => false;
-        yield* seconds(66);
+      Effect.gen(function* copyWithoutRecords() {
+        yield* copySymmyStockToMerchandise(owners.admission, ['P-0000-V1']);
+        yield* until(() => owners.writes.length === 1);
         expect(codesOf(owners.writes)).toEqual(['P-0000']);
-        yield* seconds(120);
-        expect(owners.writes).toHaveLength(1);
+        expect(errors.at(-1)).toContain('could not be read 1 times in a row');
       }),
     );
   },
@@ -1746,10 +2115,14 @@ it.effect(
       Effect.gen(function* renewCredentials() {
         yield* copySymmyStockToMerchandise(refusing(owners), codes);
         yield* until(() => errors.length > 0);
-        expect(errors.at(-1)).toContain('failed 1 times in a row, 300 products stay queued');
+        expect(errors.at(-1)).toContain(
+          'failed 1 times in a row, what is due stays recorded and 300 stock items queued',
+        );
         // One try after 5, 10, 20, 40, 80 and 160 seconds, not one per queued product.
         yield* seconds(320);
-        expect(errors.at(-1)).toContain('failed 7 times in a row, 300 products stay queued');
+        expect(errors.at(-1)).toContain(
+          'failed 7 times in a row, what is due stays recorded and 300 stock items queued',
+        );
         expect(owners.writes).toEqual([]);
         yield* copySymmyStockToMerchandise(owners.admission, ['P-0000']);
         yield* until(() => owners.writes.length === 300);
@@ -1784,30 +2157,11 @@ it.effect(
 );
 
 it.effect(
-  'copies again the one product Merchandise failed, and names it after the last try',
+  'copies again the products Merchandise fails for themselves until it takes them, without holding back the others',
   () => {
-    const owners = ownersOf(ownedProducts(3), 19);
-    owners.hooks.refusesWrite = (code) => code === 'P-0001';
-    return shellProcess(owners, ({ errors }) =>
-      Effect.gen(function* retryOneProduct() {
-        yield* copySymmyStockToMerchandise(owners.admission, ['P-0000', 'P-0001', 'P-0002']);
-        yield* seconds(700);
-        expect(codesOf(owners.writes).toSorted()).toEqual(['P-0000', 'P-0002']);
-        expect(owners.called('import-source-catalog')).toBe(2 + 8);
-        expect(errors.at(-1)).toContain(
-          'not copied whole after 8 tries, left to the next import or full sweep: [P-0001]',
-        );
-      }),
-    );
-  },
-  LONG_TEST_MS,
-);
-
-it.effect(
-  'gives up on products Merchandise refuses for good even when they run alone, without holding back the others',
-  () => {
-    const owners = ownersOf(ownedProducts(3), 21);
-    owners.hooks.refusesWrite = (code) => code !== 'P-0002';
+    const owners = ownersOf(ownedProducts(3));
+    let refuses = true;
+    owners.hooks.refusesWrite = (code) => refuses && code !== 'P-0002';
     owners.hooks.refusal = () =>
       Response.json(
         {
@@ -1821,7 +2175,7 @@ it.effect(
         { headers: { 'content-type': 'application/problem+json' }, status: 422 },
       );
     return shellProcess(owners, ({ errors }) =>
-      Effect.gen(function* abandonRefusedPair() {
+      Effect.gen(function* retryRefusedPair() {
         yield* copySymmyStockToMerchandise(owners.admission, ['P-0000', 'P-0001']);
         yield* seconds(200);
         expect(errors.some((line) => line.includes('in a row'))).toBe(false);
@@ -1829,37 +2183,56 @@ it.effect(
         yield* copySymmyStockToMerchandise(owners.admission, ['P-0002']);
         yield* settle;
         expect(codesOf(owners.writes)).toEqual(['P-0002']);
-        yield* seconds(500);
-        expect(owners.called('import-source-catalog')).toBe(1 + 2 * 8);
-        expect(errors.at(-1)).toContain(
-          'not copied whole after 8 tries, left to the next import or full sweep: [P-0000, P-0001]',
-        );
-        yield* seconds(1200);
-        expect(owners.called('import-source-catalog')).toBe(1 + 2 * 8);
+        // Two hours later each was tried about once an hour, and neither was given up.
+        yield* advance(60_000).pipe(Effect.repeat({ times: 120 }));
+        expect(owners.called('import-source-catalog')).toBeLessThanOrEqual(1 + 2 * 11);
+        expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 2 });
+        refuses = false;
+        yield* advance(60_000).pipe(Effect.repeat({ times: 90 }));
+        expect(codesOf(owners.writes).toSorted()).toEqual(['P-0000', 'P-0001', 'P-0002']);
+        expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 0 });
       }),
     );
   },
   LONG_TEST_MS,
 );
 
+it.effect('keeps a price due while Merchandise answers without saying what it did with the product', () => {
+  const owners = ownersOf(ownedProducts(1));
+  let silent = true;
+  owners.hooks.refusesWrite = () => silent;
+  owners.hooks.refusal = () => Response.json({ entityIds: [], revision: 1 });
+  return shellProcess(owners, () =>
+    Effect.gen(function* silentAnswer() {
+      yield* copySymmyStockToMerchandise(owners.admission, ['P-0000']);
+      yield* seconds(200);
+      expect(owners.called('import-source-catalog')).toBeGreaterThan(1);
+      silent = false;
+      yield* seconds(700);
+      expect(codesOf(owners.writes)).toEqual(['P-0000']);
+    }),
+  );
+});
+
 it.effect(
   'keeps every product queued while Merchandise takes none, and copies again without a stock answer',
   () => {
     const codes = codesOf(ownedProducts(200));
-    const owners = ownersOf(ownedProducts(200), 20);
+    const owners = ownersOf(ownedProducts(200));
     owners.hooks.refusesWrite = () => true;
-    return shellProcess(owners, ({ errors }) =>
+    return shellProcess(owners, () =>
       Effect.gen(function* outliveOutage() {
         yield* copySymmyStockToMerchandise(owners.admission, codes);
         yield* seconds(1200);
-        expect(errors.some((line) => line.includes('left to the next import'))).toBe(false);
         owners.hooks.refusesWrite = () => false;
         owners.hooks.refusesRead = (name) => name === 'catalog-variant-on-hand-page';
         yield* seconds(301);
         expect(new Set(codesOf(owners.writes)).size).toBe(200);
         expect(owners.writes.every(({ stock }) => stock === undefined)).toBe(true);
+        // The price arrived, the stock did not: the product is due again, no price is.
+        expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 0 });
         owners.hooks.refusesRead = () => false;
-        yield* seconds(301);
+        yield* seconds(700);
         expect(codesOf(owners.writes.filter(({ stock }) => stock === 1)).toSorted()).toEqual(codes);
       }),
     );

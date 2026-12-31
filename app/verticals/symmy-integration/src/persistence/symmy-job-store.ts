@@ -1,4 +1,9 @@
-import type { SymmyCopyRecoveryRequest } from '../../shared/apis/symmy-copy-recovery.ts';
+import type { RecordSymmyCopiesPayload } from '../../shared/actions/record-symmy-copies.ts';
+import type {
+  SymmyCopyRecoveryRequest,
+  SymmyCopyRecoveryResponseSchema,
+} from '../../shared/apis/symmy-copy-recovery.ts';
+import { readDueShopCopies, readShopPriceCounts, recordShopCopies } from './symmy-shop-copies.ts';
 import {
   currentCustomerSourceMatches,
   SymmyAdmissionRefusalSchema,
@@ -23,7 +28,7 @@ import {
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { and, asc, count, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { SQLWrapper } from 'drizzle-orm';
-import { Array as EffectArray, Duration, Effect, Match, Option, Result, Schema } from 'effect';
+import { Array as EffectArray, DateTime, Duration, Effect, Match, Option, Result, Schema } from 'effect';
 import { Base64Url, Hex } from 'effect/encoding';
 import { symmyCustomerExportOriginalWorkload } from '../../shared/domain/symmy-route-workload-policy.ts';
 import {
@@ -2455,7 +2460,12 @@ interface SymmyJobStore {
     readonly { readonly salesTerms: SymmyKeptVariantSalesTerms; readonly variantId: string }[],
     SymmyJobStoreError
   >;
-  readonly recover: (input: SymmyCopyRecoveryRequest) => Effect.Effect<readonly unknown[], SymmyJobStoreError>;
+  /** Records what copies into the shop left; see `RecordSymmyCopiesPayloadSchema`. */
+  readonly recordCopies: (copies: RecordSymmyCopiesPayload['copies']) => Effect.Effect<void, SymmyJobStoreError>;
+  /** What the shop does not hold yet of the scope's company. */
+  readonly recover: (
+    input: SymmyCopyRecoveryRequest,
+  ) => Effect.Effect<typeof SymmyCopyRecoveryResponseSchema.Encoded, SymmyJobStoreError>;
   readonly routeContext: (input: {
     readonly code?: string;
     readonly replayIdempotencyKey?: string;
@@ -2623,12 +2633,21 @@ const keepVariantSalesTerms = Effect.fn('SymmyJobStore.keepVariantSalesTerms')(f
       set: {
         jobId: sql`excluded.job_id`,
         terms: sql`${symmyVariantSalesTerms.terms} || excluded.terms`,
-        updatedAt: sql`now()`,
+        // Of two jobs the one that waited for the other's row is the later one, whenever its transaction began.
+        updatedAt: sql`clock_timestamp()`,
       },
       target: [symmyVariantSalesTerms.tenantId, symmyVariantSalesTerms.variantId],
     })
     .pipe(Effect.mapError(unavailable));
 });
+
+/** The one company whose copies into the shop the caller reads and records. */
+const companyScope = (transaction: ScopedTransactionExecutor, { legalEntityId, tenantId }: OperationalScope) =>
+  legalEntityId === undefined ||
+  transaction.scope.tenantId !== tenantId ||
+  transaction.scope.legalEntityId !== legalEntityId
+    ? Effect.fail(unavailable())
+    : Effect.succeed({ legalEntityId, tenantId });
 
 /** The sales terms kept for each of the Catalog Variants that has any, in the order asked. */
 const readVariantSalesTerms = Effect.fn('SymmyJobStore.readVariantSalesTerms')(function* readVariantSalesTerms(
@@ -2640,16 +2659,22 @@ const readVariantSalesTerms = Effect.fn('SymmyJobStore.readVariantSalesTerms')(f
     return [];
   }
   const rows = yield* transaction
-    .select({ terms: symmyVariantSalesTerms.terms, variantId: symmyVariantSalesTerms.variantId })
+    .select({
+      statedAt: symmyVariantSalesTerms.updatedAt,
+      terms: symmyVariantSalesTerms.terms,
+      variantId: symmyVariantSalesTerms.variantId,
+    })
     .from(symmyVariantSalesTerms)
     .where(
       and(eq(symmyVariantSalesTerms.tenantId, tenantId), inArray(symmyVariantSalesTerms.variantId, [...variantIds])),
     )
     .pipe(Effect.mapError(unavailable));
-  const byVariant = new Map(rows.map((row) => [row.variantId, row.terms] as const));
+  const byVariant = new Map(rows.map((row) => [row.variantId, row] as const));
   return variantIds.flatMap((variantId) => {
-    const terms = byVariant.get(variantId);
-    return terms === undefined ? [] : [{ salesTerms: terms, variantId }];
+    const kept = byVariant.get(variantId);
+    return kept === undefined
+      ? []
+      : [{ salesTerms: kept.terms, statedAt: DateTime.formatIso(DateTime.fromDateUnsafe(kept.statedAt)), variantId }];
   });
 });
 
@@ -3126,78 +3151,44 @@ export const symmyJobStoreFactory = (
       }
       return yield* readVariantSalesTerms(transaction, scope.tenantId, variantIds);
     }),
-    recover: Effect.fn('SymmyJobStore.recover')(function* recover({ after, startedAt }: SymmyCopyRecoveryRequest) {
-      const { legalEntityId, principalId, tenantId } = scope;
-      if (
-        legalEntityId === undefined ||
-        transaction.scope.tenantId !== tenantId ||
-        transaction.scope.legalEntityId !== legalEntityId
-      ) {
-        return yield* unavailable();
+    recordCopies: Effect.fn('SymmyJobStore.recordCopies')(function* recordCopies(
+      copies: RecordSymmyCopiesPayload['copies'],
+    ) {
+      const company = yield* companyScope(transaction, scope);
+      yield* recordShopCopies(transaction, company, copies).pipe(Effect.mapError(unavailable));
+    }),
+    recover: Effect.fn('SymmyJobStore.recover')(function* recover({ stock }: SymmyCopyRecoveryRequest) {
+      const company = yield* companyScope(transaction, scope);
+      const { legalEntityId, tenantId } = company;
+      const { due, prices } = yield* Effect.all(
+        { due: readDueShopCopies(transaction, company), prices: readShopPriceCounts(transaction, company) },
+        { concurrency: 1 },
+      ).pipe(Effect.mapError(unavailable));
+      if (stock === undefined) {
+        return { due, prices, stock: [] };
       }
-      const start = sql`to_timestamp(${startedAt}::double precision / 1000)`;
-      // No upper bound: what settles between the start of the Shell and the read of its page is no longer open, and
-      // the process that was watching it is gone.
-      const window = sql`>= ${start} - interval '30 minutes'`;
+      const start = sql`to_timestamp(${stock.startedAt}::double precision / 1000)`;
       const cursor =
-        after === undefined
-          ? sql`true`
-          : sql`(id, route, position) > (${after.id}::uuid, ${after.route}, ${after.index})`;
-      const from = (id: SQLWrapper) => (after === undefined ? sql`true` : sql`${id} >= ${after.id}::uuid`);
-      // A busy queue holds a thousand open jobs. The jobs are taken in the order of the answer and each is expanded
-      // for itself, so a page reads the plans and effects of its own jobs and never those of the whole queue. A job
-      // that names no product adds nothing and the page goes on to the next one. A variant or price effect identifies
-      // its parent by the same product-N prefix as the original product item.
-      return yield* transaction
+        stock.after === undefined ? sql`true` : sql`(id, position) > (${stock.after.id}::uuid, ${stock.after.index})`;
+      const items = yield* transaction
         .select({
-          codes: sql<readonly string[]>`page.codes`,
+          codes: sql<readonly [string]>`page.codes`,
           id: sql<string>`page.id`,
           index: sql<number>`page.position`,
-          route: sql<string>`page.route`,
-          settledAt: sql<string | null>`to_char(page.settled_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
         })
         .from(sql`(
-        with touched as materialized (
-          select job_id from symmy_integration.job_effects
-          where tenant_id = ${tenantId} and state <> 'settled' and ${from(sql`job_id`)}
-          union
-          select job_id from symmy_integration.job_effects
-          where tenant_id = ${tenantId} and settled_at ${window} and state = 'settled' and ${from(sql`job_id`)}
-        ), products as (
-          select id, route, position, settled_at, codes from (
-            select j.job_id as id, j.route_key as route, j.execution_plan
-            from touched join symmy_integration.import_jobs j on j.job_id = touched.job_id
-            where j.tenant_id = ${tenantId} and j.legal_entity_id = ${legalEntityId}
-              and j.principal_id = ${principalId} and j.route_key = 'productsBatch'
-            order by j.job_id
-          ) job cross join lateral (
-            select split_part(item->>'itemKey', '-', 2)::integer as position,
-              case when bool_or(e.state <> 'settled') then null
-                else max(e.settled_at) filter (where e.settled_at ${window}) end as settled_at,
-              array_agg(distinct code order by code) filter (where code is not null) as codes
-            from jsonb_array_elements(job.execution_plan->'items') item
-            join symmy_integration.job_effects e on e.tenant_id = ${tenantId} and e.job_id = job.id
-              and e.item_id = (item->>'itemId')::uuid
-            cross join lateral unnest(array[
-              substring(e.effect#>>'{ref,occurrence,record,sourceRecordId}' from '^(?:product|variant):[^:]+:(.+)$'),
-              substring(e.effect#>>'{intent,payload,sourceCorrelation,initialVariantRecordId}' from '^variant:[^:]+:(.+)$'),
-              case when e.effect#>>'{intent,request,_tag}' = 'AssignVariantSku' then e.effect#>>'{intent,request,payload,code}' end
-            ]) code
-            where item->>'itemKey' ~ '^product-[0-9]+(-|$)'
-            group by 1 having bool_or(e.state <> 'settled' or e.settled_at ${window})
-          ) product
-          where ${cursor} and codes[1] is not null order by id, position limit 200
-        ), stock as (
-          select a.admission_id as id, a.route_key as route, (n-1)::integer as position, a.admitted_at as settled_at,
-            array[item#>>'{effects,0,intent,payload,items,0,itemExternalKey,externalValue}'] as codes
-          from symmy_integration.sync_admissions a
-          cross join lateral jsonb_array_elements(a.execution_plan->'items') with ordinality as i(item,n)
-          where a.tenant_id = ${tenantId} and a.legal_entity_id = ${legalEntityId} and a.principal_id = ${principalId}
-            and a.route_key = 'inventoryStockBatch' and a.admitted_at ${window} and ${from(sql`a.admission_id`)}
-        ) select * from (select * from products union all select * from stock) copies
-          where ${cursor} and codes[1] is not null order by id, route, position limit 200
-      ) page`)
+          select * from (
+            select a.admission_id as id, (n-1)::integer as position,
+              array[item#>>'{effects,0,intent,payload,items,0,itemExternalKey,externalValue}'] as codes
+            from symmy_integration.sync_admissions a
+            cross join lateral jsonb_array_elements(a.execution_plan->'items') with ordinality as i(item,n)
+            where a.tenant_id = ${tenantId} and a.legal_entity_id = ${legalEntityId}
+              and a.principal_id = ${scope.principalId} and a.route_key = 'inventoryStockBatch'
+              and a.admitted_at between ${start} - interval '30 minutes' and ${start}
+          ) copies where ${cursor} and codes[1] is not null order by id, position limit 200
+        ) page`)
         .pipe(Effect.mapError(unavailable));
+      return { due, prices, stock: items };
     }),
     routeContext: Effect.fn('SymmyJobStore.routeContext')(function* routeContext(input: {
       readonly code?: string;

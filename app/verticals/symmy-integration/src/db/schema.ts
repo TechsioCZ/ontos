@@ -55,6 +55,7 @@ export const SYMMY_INTEGRATION_TABLES = [
   'route_enrollment_records',
   'route_price_read_sources',
   'route_retention_policies',
+  'shop_copies',
   'sync_admission_attempts',
   'sync_admissions',
   'variant_sales_terms',
@@ -599,6 +600,63 @@ export const symmyJobEffects = symmyIntegrationSchema.table.withRLS(
 );
 
 /**
+ * What the shop does not hold yet. A trigger writes one row in the transaction that settles an accepted effect of a
+ * products import, and the row stays until a copy that read the owners after it reached the shop: an error, a restart or
+ * a newer import cannot lose it. `codes` name the product once a copy tried it; until then the plan of the job does. A
+ * row without a job or codes asks for a copy of every product of the company.
+ */
+export const symmyShopCopies = symmyIntegrationSchema.table.withRLS(
+  'shop_copies',
+  {
+    /** The Catalog product whose price changed in Pricing; a change of Pricing names no source code. */
+    catalogProductId: uuid('catalog_product_id'),
+    /** No change waits for it: the product is only checked, behind every change and little at a time. */
+    checkOnly: boolean('check_only').default(false).notNull(),
+    codes: text('codes').array(),
+    copyId: uuid('copy_id').defaultRandom().primaryKey(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .default(sql`clock_timestamp()`)
+      .notNull(),
+    /** The import step the row stands for, from before its owner is asked: one row a step, whatever becomes of it. */
+    effectId: uuid('effect_id'),
+    itemId: uuid('item_id'),
+    jobId: uuid('job_id'),
+    legalEntityId: uuid('legal_entity_id').notNull(),
+    /** How many variant prices the row stands for. */
+    prices: integer('prices').default(0).notNull(),
+    reason: text('reason'),
+    retryAt: timestamp('retry_at', { withTimezone: true })
+      .default(sql`clock_timestamp()`)
+      .notNull(),
+    state: text('state', { enum: ['due', 'failed', 'differs'] })
+      .default('due')
+      .notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+    tries: integer('tries').default(0).notNull(),
+  },
+  (table) => [
+    index('symmy_shop_copies_due_ix').on(table.tenantId, table.legalEntityId, table.state, table.retryAt),
+    index('symmy_shop_copies_job_ix').on(table.tenantId, table.jobId),
+    uniqueIndex('symmy_shop_copies_effect_uq')
+      .on(table.tenantId, table.effectId)
+      .where(sql`${table.effectId} is not null`),
+    foreignKey({
+      columns: [table.tenantId, table.jobId],
+      foreignColumns: [symmyImportJobs.tenantId, symmyImportJobs.jobId],
+      name: 'symmy_shop_copies_job_fk',
+    }).onDelete('cascade'),
+    check('symmy_shop_copies_state_ck', sql`${table.state} in ('due', 'failed', 'differs')`),
+    check('symmy_shop_copies_source_ck', sql`(${table.jobId} is null) = (${table.itemId} is null)`),
+    check(
+      'symmy_shop_copies_product_ck',
+      sql`${table.catalogProductId} is null or (${table.jobId} is null and ${table.codes} is null)`,
+    ),
+    check('symmy_shop_copies_counts_ck', sql`${table.prices} >= 0 and ${table.tries} >= 0`),
+    ...tenantRlsPolicies('symmy_shop_copies_tenant', table.tenantId),
+  ],
+);
+
+/**
  * The owner orders the memberships of one source manager per profile, whatever group they name, and refuses an older
  * order. The ERP states none, so this ledger issues the orders of the source namespaces reserved for ERP memberships,
  * and of no other: a membership a caller orders itself is never in it. One row is the order one ERP admission reserved
@@ -700,6 +758,7 @@ export const symmyIntegrationRelations = defineRelations({
   symmyRouteEnrollmentRecords,
   symmyRoutePriceReadSources,
   symmyRouteRetentionPolicies,
+  symmyShopCopies,
   symmySyncAdmissionAttempts,
   symmySyncAdmissions,
   symmyVariantSalesTerms,

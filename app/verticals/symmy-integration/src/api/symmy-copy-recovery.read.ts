@@ -67,11 +67,11 @@ const handleSymmyCopyRecovery = Effect.fn('SymmyCopyRecovery.handle')(function* 
   ) {
     return yield* denied();
   }
-  const items = yield* context.services.recover(input).pipe(Effect.catchTag('SymmyJobStoreError', unavailable));
-  const result = yield* Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)({ items }).pipe(
+  const recovery = yield* context.services.recover(input).pipe(Effect.catchTag('SymmyJobStoreError', unavailable));
+  const result = yield* Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)(recovery).pipe(
     Effect.catchTag('SchemaError', unavailable),
   );
-  return { evidence: { resultCount: result.items.length }, result };
+  return { evidence: { resultCount: result.due.length + result.stock.length }, result };
 });
 
 export const symmyCopyRecoveryRead = defineRead(

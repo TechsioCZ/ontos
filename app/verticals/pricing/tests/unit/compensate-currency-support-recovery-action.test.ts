@@ -116,11 +116,15 @@ describe('Compensate Currency Support recovery Action', () => {
     Effect.gen(function* governedActionEvidence() {
       let audit: unknown;
       let access: unknown;
+      let announced: unknown;
       let command: unknown;
       const actionResult = yield* handleCompensateCurrencySupportRecovery(payload, {
         actionInvocationId: compensationActionInvocationId,
-        addDomainEvent: () => Effect.die('unused'),
-        addOutboxMessage: () => Effect.die('unused'),
+        addDomainEvent: () => Effect.succeed(Object.create(null)),
+        addOutboxMessage: (_event, message) => {
+          announced = message.payloadJson;
+          return Effect.void;
+        },
         compositionRevision: 'a'.repeat(64),
         recordAuditEvidence: (evidence) => {
           audit = evidence;
@@ -147,6 +151,9 @@ describe('Compensate Currency Support recovery Action', () => {
       }).pipe(Effect.provideService(TrustedClock, Effect.succeed(DateTime.fromDateUnsafe(trustedOperationAt))));
 
       expect(actionResult).toEqual(result);
+      // Every price of the Tenant is read again: the currency support decides whether any can be.
+      expect(announced).toMatchObject({ currentAt: [result.absentFrom], tenantId });
+      expect(announced).not.toHaveProperty('productRef');
       expect(command).toMatchObject({
         actingPrincipalId: actorPrincipalId,
         actionInvocationId: compensationActionInvocationId,

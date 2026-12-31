@@ -11,6 +11,7 @@ import {
   CurrencySupportRecoveryCompensationResultSchema,
   currencySupportRecoveryCompensationPersistenceForScope,
 } from '../persistence/currency-support-persistence.ts';
+import { announceBasePrices, basePriceEvents as domainEvents } from './announce-base-prices.ts';
 import { CurrencySupportPersistenceUnavailable } from './currency-support-persistence-unavailable.ts';
 
 const checkedUuid = Schema.String.check(Schema.isUUID(), Schema.isTrimmed());
@@ -40,7 +41,6 @@ const auditEvidenceSchema = Schema.Struct({
   committedActionInvocationId: CommittedActionInvocationIdSchema,
   reason: boundedReason,
 });
-const domainEvents = {} as const;
 const MODULE_KEY = 'commerce.pricing' as const;
 const RESOURCE_TYPE = 'commerce.pricing.currency-support' as const;
 
@@ -98,6 +98,11 @@ export const handleCompensateCurrencySupportRecovery = Effect.fn('CompensateCurr
       },
       context.services.compensateRecovery,
     );
+    yield* announceBasePrices(context, {
+      _tag: 'EVERY_PRODUCT',
+      currentAt: [result.absentFrom],
+      tenantId: context.scope.tenantId,
+    });
     yield* context.recordAuditEvidence(payload);
     yield* context.recordDataAccess({
       accessKind: 'read',

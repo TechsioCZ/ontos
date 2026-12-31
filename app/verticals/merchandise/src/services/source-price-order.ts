@@ -1,0 +1,211 @@
+import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import type { Product } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { and, inArray, sql } from 'drizzle-orm';
+import { DateTime, Effect } from 'effect';
+
+import type { MerchandiseCommand } from '../../shared/actions/apply-command.ts';
+import { sourcePriceObservations } from '../database/schema.ts';
+import { whereScope } from './merchandise-store.ts';
+import type { MerchandiseReader, StoreScope } from './merchandise-store.ts';
+
+type SourceCommand = Extract<MerchandiseCommand, { readonly _tag: 'UpsertSourceProduct' }>;
+type SourceVariant = SourceCommand['variants'][number];
+
+/** What the shop last took of one Catalog variant, null where it took nothing of the kind yet. */
+export type TakenSourcePrice = Omit<typeof sourcePriceObservations.$inferSelect, 'legalEntityId' | 'tenantId'>;
+export type TakenSourcePrices = ReadonlyMap<string, TakenSourcePrice>;
+
+/** The net price a linked row stores for a Catalog variant (0: none), or undefined when no row is linked to it. */
+export type StoredSourcePrice = (catalogVariantId: string) => number | undefined;
+
+export const storedSourcePriceIn =
+  (products: readonly Product[]): StoredSourcePrice =>
+  (catalogVariantId) => {
+    const [stored] = products.flatMap((product) => {
+      const variant = product.variants?.find((entry) => entry.catalogVariantId === catalogVariantId);
+      if (variant !== undefined) {
+        return [variant.priceMinor ?? 0];
+      }
+      return product.catalogVariantId === catalogVariantId ? [product.currentPriceMinor] : [];
+    });
+    return stored;
+  };
+
+/**
+ * Whether Pricing said it before what the shop took last. The time decides, not the revision: a scheduled price can have
+ * a lower number than the one it follows. Within one instant the revision made later is the later answer.
+ */
+const isOlder = (said: NonNullable<SourceVariant['priceSource']>, taken: TakenSourcePrice) => {
+  const observedAt = taken.observedAt?.getTime();
+  const saidAt = DateTime.toEpochMillis(said.observedAt);
+  return (
+    observedAt !== undefined &&
+    (saidAt < observedAt ||
+      (saidAt === observedAt && said.priceId === taken.priceId && said.revision < (taken.revision ?? 0)))
+  );
+};
+
+/** The variant without what the ERP stated of its sales: its row keeps the terms and quantity prices it has. */
+const withoutTerms = ({
+  discountsExcluded: _discounts,
+  minimumQuantity: _minimum,
+  orderMultiple: _multiple,
+  packageQuantity: _package,
+  priceTiers: _tiers,
+  termsStatedAt: _statedAt,
+  unit: _unit,
+  ...rest
+}: SourceVariant): SourceVariant => rest;
+
+/** The variant without a price: its row keeps the one it has. */
+const withoutPrice = ({
+  priceNetMinor: _price,
+  priceRemoved: _removed,
+  priceSource: _source,
+  ...rest
+}: SourceVariant): SourceVariant => rest;
+
+/**
+ * Judges the command by what the shop took last. Two copies can run at once and the one that read earlier can write
+ * later: its prices, quantity prices and terms are left out. A removal counts only for the very price the shop took and
+ * still stores. Of any other price (stored before this record, under another price key, or set by staff) the end is not
+ * known here: nothing is taken off sale, and the variants are named in `unconfirmed` to be reported.
+ */
+export const judgeSourcePrices = (command: SourceCommand, taken: TakenSourcePrices, stored: StoredSourcePrice) => {
+  const unconfirmed: string[] = [];
+  const variants = command.variants.map((variant) => {
+    const { catalogVariantId, priceRemoved, priceSource } = variant;
+    const last = taken.get(catalogVariantId);
+    const oldTerms =
+      variant.termsStatedAt !== undefined &&
+      last?.termsStatedAt !== undefined &&
+      last.termsStatedAt !== null &&
+      DateTime.toEpochMillis(variant.termsStatedAt) < last.termsStatedAt.getTime();
+    const current = oldTerms ? withoutTerms(variant) : variant;
+    if (priceSource !== undefined && last !== undefined && isOlder(priceSource, last)) {
+      return withoutPrice(current);
+    }
+    if (priceRemoved === undefined) {
+      return current;
+    }
+    if (
+      priceSource !== undefined &&
+      last?.priceId === priceSource.priceId &&
+      last.priceKey === priceSource.priceKey &&
+      last.priceMinor === stored(catalogVariantId)
+    ) {
+      return current;
+    }
+    unconfirmed.push(catalogVariantId);
+    return withoutPrice(current);
+  });
+  const judged: SourceCommand = { ...command, variants };
+  return { command: judged, unconfirmed };
+};
+
+const NOTHING_TAKEN: Omit<TakenSourcePrice, 'catalogVariantId'> = {
+  observedAt: null,
+  priceId: null,
+  priceKey: null,
+  priceMinor: null,
+  removed: false,
+  revision: null,
+  termsStatedAt: null,
+};
+
+/** The record of the price a variant now stores, or the last one when the shop took none or the same one again. */
+const priceTaken = (
+  { catalogVariantId, priceNetMinor, priceRemoved, priceSource }: SourceVariant,
+  last: TakenSourcePrice,
+  stored: StoredSourcePrice,
+): TakenSourcePrice => {
+  const removed = priceRemoved === true;
+  const priceMinor = stored(catalogVariantId);
+  if (priceSource === undefined || priceMinor === undefined || !(removed || priceNetMinor === priceMinor)) {
+    return last;
+  }
+  const { observedAt, priceId, priceKey, revision } = priceSource;
+  // A revision that stopped being Current never is again, so the same one was Current all the time in between.
+  return last.priceId === priceId &&
+    last.priceKey === priceKey &&
+    last.revision === revision &&
+    last.removed === removed &&
+    last.priceMinor === priceMinor
+    ? last
+    : { ...last, observedAt: DateTime.toDateUtc(observedAt), priceId, priceKey, priceMinor, removed, revision };
+};
+
+/** What the shop newly took with the judged command, by the rows as they are after it: nothing when nothing changed. */
+export const newlyTakenSourcePrices = (
+  command: SourceCommand,
+  taken: TakenSourcePrices,
+  stored: StoredSourcePrice,
+): readonly TakenSourcePrice[] =>
+  command.variants.flatMap((variant) => {
+    const { catalogVariantId, termsStatedAt } = variant;
+    const last = taken.get(catalogVariantId) ?? { ...NOTHING_TAKEN, catalogVariantId };
+    if (stored(catalogVariantId) === undefined) {
+      return [];
+    }
+    const priced = priceTaken(variant, last, stored);
+    const statedAt = termsStatedAt === undefined ? undefined : DateTime.toDateUtc(termsStatedAt);
+    const next =
+      statedAt === undefined || statedAt.getTime() === last.termsStatedAt?.getTime()
+        ? priced
+        : { ...priced, termsStatedAt: statedAt };
+    return next === last ? [] : [next];
+  });
+
+/**
+ * What the shop last took of the variants. Read under the head lock, or for a plan that is confirmed under it: whoever
+ * records prices gives the head row a new version (`renewHeadVersion`).
+ */
+export const readTakenSourcePrices = Effect.fn('Merchandise.readTakenSourcePrices')(function* readTaken(
+  transaction: MerchandiseReader,
+  scope: StoreScope,
+  variants: readonly Pick<SourceVariant, 'catalogVariantId'>[],
+) {
+  const rows = yield* transaction
+    .select()
+    .from(sourcePriceObservations)
+    .where(
+      and(
+        whereScope(sourcePriceObservations, scope),
+        inArray(
+          sourcePriceObservations.catalogVariantId,
+          variants.map(({ catalogVariantId }) => catalogVariantId),
+        ),
+      ),
+    );
+  return new Map(
+    rows.map(({ legalEntityId: _company, tenantId: _tenant, ...row }): readonly [string, TakenSourcePrice] => [
+      row.catalogVariantId,
+      row,
+    ]),
+  );
+});
+
+export const recordTakenSourcePrices = (
+  transaction: Pick<ScopedTransactionExecutor, 'insert'>,
+  { legalEntityId, tenantId }: StoreScope,
+  taken: readonly TakenSourcePrice[],
+) =>
+  transaction
+    .insert(sourcePriceObservations)
+    .values(taken.map((row) => ({ ...row, legalEntityId, tenantId })))
+    .onConflictDoUpdate({
+      set: {
+        observedAt: sql`excluded.observed_at`,
+        priceId: sql`excluded.price_id`,
+        priceKey: sql`excluded.price_key`,
+        priceMinor: sql`excluded.price_minor`,
+        removed: sql`excluded.removed`,
+        revision: sql`excluded.revision`,
+        termsStatedAt: sql`excluded.terms_stated_at`,
+      },
+      target: [
+        sourcePriceObservations.tenantId,
+        sourcePriceObservations.legalEntityId,
+        sourcePriceObservations.catalogVariantId,
+      ],
+    });

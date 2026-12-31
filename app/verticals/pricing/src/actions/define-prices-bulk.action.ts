@@ -48,6 +48,7 @@ import {
 } from '../services/external-price-input-boundary.service.ts';
 import { PriceItemSavepoints } from '../services/price-item-savepoints.service.ts';
 import { PricePersistenceUnavailable } from '../services/price-persistence.service.ts';
+import { announceBasePrice, basePriceEvents as domainEvents } from './announce-base-prices.ts';
 import {
   DEFINE_PRICE_CATALOG_PURPOSE,
   applyPriceDefinition,
@@ -67,7 +68,6 @@ export {
 
 const MODULE_KEY = 'commerce.pricing' as const;
 const ACTION_KEY = 'commerce.pricing.define-prices-bulk' as const;
-const domainEvents = {} as const;
 
 /** What ends the whole call: no Price of it was settled, so nothing is committed and it may be sent again. */
 const DefinePricesBulkErrorSchema = Schema.Union([
@@ -257,6 +257,20 @@ export const handleDefinePricesBulk = Effect.fn('DefinePricesBulkAction.handle')
         targetResourceId: priceRef.resourceId,
         targetResourceType: 'commerce.pricing.price',
       }),
+    { concurrency: 1, discard: true },
+  );
+  // In the transaction that keeps these Prices: one rolled back alone is not announced.
+  yield* Effect.forEach(
+    answers,
+    (answer, index) => {
+      const item = items[index];
+      return item !== undefined &&
+        answer.outcome === 'COMPLETED' &&
+        answer.result.outcome === 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED' &&
+        answer.result.change !== 'REUSED'
+        ? announceBasePrice(context, item.payload.identityKey, [item.payload.effectiveFrom])
+        : Effect.void;
+    },
     { concurrency: 1, discard: true },
   );
   const evidence = new Map<string, Readonly<Record<string, string>>>(

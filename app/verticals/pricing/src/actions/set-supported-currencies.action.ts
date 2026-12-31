@@ -17,6 +17,7 @@ import type { SetSupportedCurrenciesPayload } from '../../shared/actions/set-sup
 
 import type { CurrencySupportPersistence } from '../persistence/currency-support-persistence.ts';
 import { currencySupportPersistenceForScope } from '../persistence/currency-support-persistence.ts';
+import { announceBasePrices, basePriceEvents as domainEvents } from './announce-base-prices.ts';
 import { CurrencySupportPersistenceUnavailable } from './currency-support-persistence-unavailable.ts';
 import { SupportedCurrenciesAdministrationRejected } from './supported-currencies-administration-rejected.ts';
 
@@ -71,7 +72,6 @@ const auditEvidenceSchema = Schema.Struct({
 });
 const MODULE_KEY = 'commerce.pricing' as const;
 const RESOURCE_TYPE = 'commerce.pricing.currency-support' as const;
-const domainEvents = {} as const;
 
 export interface PricingAdministrationTrustedContext {
   readonly actionInvocationId: string;
@@ -194,6 +194,14 @@ export const handleSetSupportedCurrencies = Effect.fn('SetSupportedCurrenciesAct
         warning.pipe(commitActionThenReject, Effect.succeed),
     }),
   );
+  if ('current' in result) {
+    const { effectiveFrom, effectiveTo } = payload.intendedEffectivePeriod;
+    yield* announceBasePrices(context, {
+      _tag: 'EVERY_PRODUCT',
+      currentAt: effectiveTo === null ? [effectiveFrom] : [effectiveFrom, effectiveTo],
+      tenantId: context.scope.tenantId,
+    });
+  }
   yield* context.recordAuditEvidence({
     intent: payload.intent,
     reason: payload.reason,

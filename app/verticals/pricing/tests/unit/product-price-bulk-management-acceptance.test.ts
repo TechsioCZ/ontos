@@ -455,6 +455,53 @@ describe('Product Price bulk management acceptance', () => {
     }).pipe(withStandInDatabaseClock),
   );
 
+  it.effect('announces the product once for the prices one bulk edit changed, and nothing when it changed none', () =>
+    Effect.gen(function* announceBulk() {
+      const announced: unknown[] = [];
+      const run = (outcomeOf: (index: number) => 'APPLIED' | 'UNCHANGED') => {
+        let calls = 0;
+        return handleManageProductPricesBulk(payload, {
+          actionInvocationId: 'ffffffff-ffff-4fff-8fff-fffffffffff1',
+          addDomainEvent: () => Effect.succeed(Object.create(null)),
+          addOutboxMessage: (_event, message) =>
+            Effect.sync(() => {
+              announced.push(message.payloadJson);
+            }),
+          compositionRevision: trusted.compositionRevision,
+          recordAuditEvidence: () => Effect.void,
+          recordDataAccess: () => Effect.void,
+          scope: trusted.principalContext,
+          services: makeProductPriceBulkService<ManageProductPricesBulkTargetIntent['operation']>({
+            executeAuthorizedExactPriceAction: ({ operation }) => {
+              calls += 1;
+              return Effect.succeed({
+                canonical: {
+                  priceRef: operation.payload.priceRef,
+                  revisionId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+                },
+                outcome: outcomeOf(calls),
+              });
+            },
+            reconcileAuthorizedExactPriceAction: () => Effect.succeed({ status: 'RETRY_ALLOWED' as const }),
+          }),
+        });
+      };
+      yield* run(() => 'UNCHANGED');
+      expect(announced).toEqual([]);
+      yield* run((index) => (index === 1 ? 'UNCHANGED' : 'APPLIED'));
+      expect(announced).toEqual([
+        {
+          _tag: 'PRODUCT',
+          currentAt: [capturedAt],
+          prices: snapshot.targets.length - 1,
+          productRef,
+          sellingLegalEntityId: legalEntityId,
+          tenantId,
+        },
+      ]);
+    }).pipe(withStandInDatabaseClock),
+  );
+
   it.effect('rejects omitted, substituted, or newly discovered Variant targets before owner execution', () =>
     Effect.gen(function* exactTargetSetOnly() {
       let portCalls = 0;

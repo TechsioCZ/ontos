@@ -26,6 +26,11 @@ export {
   executeManageSymmyRoutesWithAuthorization,
 } from '../src/api/manage-symmy-routes-action-client.ts';
 export type { ManageSymmyRoutesActionClientOptions } from '../src/api/manage-symmy-routes-action-client.ts';
+export {
+  executeRecordSymmyCopies,
+  executeRecordSymmyCopiesWithAuthorization,
+} from '../src/api/record-symmy-copies-action-client.ts';
+export type { RecordSymmyCopiesActionClientOptions } from '../src/api/record-symmy-copies-action-client.ts';
 // </generated-action-http-client-exports>
 
 const foundationClient = Effect.gen(function* makeSymmyIntegrationFoundationClient() {

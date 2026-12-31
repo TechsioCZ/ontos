@@ -14,6 +14,7 @@ import {
   symmyMediaAssets,
   symmyMembershipSourceOrders,
   symmyRouteEnrollmentRecords,
+  symmyShopCopies,
   symmySyncAdmissionAttempts,
   symmyJobPrivacyExecutions,
   symmyJobNotifications,
@@ -57,6 +58,7 @@ const expectedSymmyTableFacts = (name: string): SymmyTableFacts => ({
     'route_enrollment_records',
     'route_price_read_sources',
     'route_retention_policies',
+    'shop_copies',
     'sync_admissions',
     'sync_admission_attempts',
     'variant_sales_terms',
@@ -74,6 +76,7 @@ const expectedSymmyTableFacts = (name: string): SymmyTableFacts => ({
     'executor_workload_grants',
     'job_routes',
     'route_price_read_sources',
+    'shop_copies',
     'variant_sales_terms',
   ].includes(name),
 });
@@ -281,6 +284,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'publish_route_execution_gate',
     'purge_symmy_job_intents',
     'purge_symmy_sync_intents',
+    'queue_shop_copy',
     'read_symmy_job_effect',
     'read_symmy_job_effect_state',
     'read_symmy_job_effect_states',
@@ -298,6 +302,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'record_symmy_owner_invocation',
     'record_symmy_owner_receipt',
     'record_symmy_owner_request',
+    'record_symmy_price_change',
     'record_symmy_privacy_execution',
     'record_symmy_resolved_effect',
     'release_symmy_owner_call',
@@ -336,6 +341,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'restore_symmy_job_plan',
     'restrict_membership_pin_retirement',
     'settle_fenced_membership_orders',
+    'queue_shop_copy',
     'stamp_effect_settlement',
     'symmy_membership_ledger_namespace',
     'symmy_membership_lineage',
@@ -350,6 +356,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'pin_symmy_fixture_plan',
     'restore_symmy_job_plan',
     'settle_fenced_membership_orders',
+    'queue_shop_copy',
     'stamp_effect_settlement',
     'symmy_job_effect_pin',
     'symmy_membership_ledger_namespace',
@@ -392,6 +399,14 @@ const verifySettlementTrigger = Effect.fn('SymmySchema.verifySettlementTrigger')
       and t.tgfoid = 'symmy_integration.stamp_effect_settlement()'::regprocedure) as installed`;
   if (stamp?.installed !== true) {
     yield* new SymmySchemaVerificationError({ reason: 'Symmy settlement trigger is missing' });
+  }
+  const [queue] = yield* client<{ readonly installed: boolean }>`
+    select 2 = (select count(*) from pg_catalog.pg_trigger t
+      where t.tgrelid = 'symmy_integration.job_effects'::regclass and t.tgtype = 17
+      and t.tgname in ('symmy_effect_shop_copy', 'symmy_effect_price_step') and t.tgenabled = 'O'
+      and t.tgfoid = 'symmy_integration.queue_shop_copy()'::regprocedure) as installed`;
+  if (queue?.installed !== true) {
+    yield* new SymmySchemaVerificationError({ reason: 'Symmy shop copy trigger is missing' });
   }
 });
 
@@ -446,6 +461,7 @@ const verification = Effect.gen(function* verifySymmySchema() {
   yield* database.select().from(symmyRouteEnrollmentRecords).limit(0);
   yield* database.select().from(symmyMembershipSourceOrders).limit(0);
   yield* database.select().from(symmyMediaAssets).limit(0);
+  yield* database.select().from(symmyShopCopies).limit(0);
   // The catalog is used only by this operator-side verifier.
   const tables = yield* client<SymmyTableFacts>`
     select c.relname as name, c.relrowsecurity as enabled, c.relforcerowsecurity as forced,

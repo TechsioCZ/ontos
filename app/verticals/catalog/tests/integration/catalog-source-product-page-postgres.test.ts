@@ -292,6 +292,15 @@ it.layer(nativeServices, { excludeTestServices: true })((suite) => {
           count: 0,
           recordIds: [],
         });
+        // A product named by its own id is answered in the scope that holds it, and in no other.
+        const productIds = [
+          ...(yield* pageDetails({ sourceRecordIds: ['rec-b'] })).items.map(
+            ({ product }) => product.productRef.resourceId,
+          ),
+          crypto.randomUUID(),
+        ];
+        expect(yield* page({ productIds })).toEqual({ count: 1, recordIds: ['rec-b'] });
+        expect(yield* page({ issuerId: 'page-fixture-ebs-b', productIds })).toEqual({ count: 0, recordIds: [] });
         // Search is a case-insensitive contains over the name or the description, and the count follows it.
         expect(yield* page({ search: 'alpha' })).toEqual({ count: 1, recordIds: ['rec-a'] });
         expect(yield* page({ search: 'WIDGET' })).toEqual({ count: 1, recordIds: ['rec-a'] });

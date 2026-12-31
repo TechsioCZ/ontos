@@ -227,6 +227,10 @@
     "payloadSchemaSha256": "da959bc73288ee6133af1422825f810d4b08bbc73424f952cbbb1fdbbb61f7bf",
     "topic": "integration.symmy.job-admitted.v1"
   },
+  "integration.symmy.mark-changed-prices": {
+    "payloadSchemaSha256": "02810a3ef5c19eff4028debf47e5beb833bd025709f45f00c3fca608217f6897",
+    "topic": "commerce.pricing.base-prices-changed.v1"
+  },
   "integration.symmy.symmy-job-privacy-dispatch": {
     "payloadSchemaSha256": "ddf4dcf6d73a3bf7d4c5646370eab4c8a252a89c306dc460953d895e196e8137",
     "topic": "privacy.measure.dispatched"

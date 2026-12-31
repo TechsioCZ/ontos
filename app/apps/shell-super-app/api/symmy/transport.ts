@@ -95,8 +95,6 @@ import {
   copySymmyProductsOnCommit,
   copySymmyStockToMerchandise,
   renewSymmyCopyCredentials,
-  scheduleSymmyMerchandiseCopy,
-  symmyProductBatchCodes,
 } from './merchandise-copy.ts';
 import type { SymmyStockBatchRequest } from './stock-batch-request-contract.ts';
 import { mapSymmyPriceListsBatchRequest } from './price-lists-batch-upsert-public-contract.ts';
@@ -771,8 +769,6 @@ const handleProductsRead = handle(SymmyProductsSuccessSchema, (ingress, input: F
       Effect.map((body) =>
         input.request.fields === undefined ? body : selectSymmyProductFields(body, input.request.fields),
       ),
-      // A products read also refreshes the merchandise copy of every Symmy product ("Produkty", shop catalogue).
-      Effect.tap(() => scheduleSymmyMerchandiseCopy(input.admission)),
     ),
 );
 const validateRegionsBody = Schema.decodeUnknownEffect(Schema.toType(SymmyRegionsResponseSchema));
@@ -795,14 +791,15 @@ const handleRegionsRead = handle(SymmyRegionsSuccessSchema, (ingress, input: Fix
 );
 /** The price lists read answers only the public body. Anything but a price list projection is unavailable. */
 const handlePriceListsRead = handle(SymmyPriceListsResponseSchema, (ingress, input: FixtureInput<FixtureRead>) =>
-  ingress.dispatch.read(input).pipe(
-    Effect.flatMap((result) =>
-      'projection' in result && result.projection === 'price_lists'
-        ? Effect.succeed(mapSymmyPriceListsProjection(result))
-        : Effect.fail(symmyUnavailableProblem),
+  ingress.dispatch
+    .read(input)
+    .pipe(
+      Effect.flatMap((result) =>
+        'projection' in result && result.projection === 'price_lists'
+          ? Effect.succeed(mapSymmyPriceListsProjection(result))
+          : Effect.fail(symmyUnavailableProblem),
+      ),
     ),
-    Effect.tap(() => scheduleSymmyMerchandiseCopy(input.admission)),
-  ),
 );
 /** How many units of one request are admitted at once: inside the admission owner's request pool. */
 const UNIT_ADMISSION_CONCURRENCY = 6;
@@ -1227,12 +1224,9 @@ const handleSubmit = handle(
       units,
       (request) =>
         admit(request).pipe(
-          // A products job: its products are copied the moment their owners commit the job's effects, polled or
-          // not. Each unit is watched as the job it is, with the products it carries.
-          Effect.tap((jobId) =>
-            request.route === 'productsBatch'
-              ? copySymmyProductsOnCommit(input.admission, String(jobId), symmyProductBatchCodes(request.products))
-              : Effect.void,
+          // A products job: its products are copied the moment their owners commit the job's effects, polled or not.
+          Effect.tap(() =>
+            request.route === 'productsBatch' ? copySymmyProductsOnCommit(input.admission) : Effect.void,
           ),
         ),
       concurrency,
@@ -1282,9 +1276,7 @@ const handlePoll = handle(SymmyFixtureJobStatusSchema, (ingress, input: FixtureI
     // A poll carries current credentials: a copy that failed on stale ones picks up again with them.
     Effect.tap(() => renewSymmyCopyCredentials(input.admission)),
     Effect.tap((state) =>
-      state.phase === 'completed' && input.request.cursor === undefined
-        ? copySymmyJobOnCompleted(input.request.id)
-        : Effect.void,
+      state.phase === 'completed' && input.request.cursor === undefined ? copySymmyJobOnCompleted : Effect.void,
     ),
     Effect.map((state) => {
       const jobId = input.request.id;

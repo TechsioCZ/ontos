@@ -20,6 +20,7 @@ import {
   priceTiers,
   products,
   productVariants,
+  sourcePriceObservations,
   stockMovements,
   withdrawals,
 } from '../src/database/schema.ts';
@@ -32,6 +33,7 @@ const TABLES = [
   'products',
   'product_variants',
   'price_tiers',
+  'source_price_observations',
   'categories',
   'stock_movements',
   'orders',
@@ -165,6 +167,7 @@ const verification = Effect.fn('Merchandise.verifyDatabase')(function* verifyOwn
     products,
     productVariants,
     priceTiers,
+    sourcePriceObservations,
     categories,
     stockMovements,
     orders,

@@ -15,6 +15,7 @@
     "./apis/price-result-lookup": "./shared/apis/price-result-lookup.ts",
     "./apis/price-schedule": "./shared/apis/price-schedule.ts",
     "./apis/price-source-result-lookup": "./shared/apis/price-source-result-lookup.ts",
+    "./outbox/commerce-pricing-base-prices-changed-v1": "./shared/outbox/commerce-pricing-base-prices-changed-v1.ts",
     "./permissions/pricing.commercial_fee.read": "./shared/permissions/pricing-commercial-fee-read.ts",
     "./permissions/pricing.currency_support.read": "./shared/permissions/pricing-currency-support-read.ts",
     "./permissions/pricing.exact_price_resolution.read": "./shared/permissions/pricing-exact-price-resolution-read.ts",

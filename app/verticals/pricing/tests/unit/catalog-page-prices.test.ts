@@ -1,4 +1,4 @@
-import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { TrustedClock, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { makeAccessDecisionService } from '@app/core-runtime/access/enforcement';
 import type { AccessPrincipalKind, GateInput } from '@app/core-runtime/access/enforcement';
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
@@ -12,9 +12,10 @@ import type {
   PriceGroupAssignmentProfile,
   PriceGroupAssignmentResolutionResponse,
 } from '@app/pricing-contracts/domain/price-group-interpretation';
+import { NodeCrypto } from '@effect/platform-node';
 import type { StablePriceGroupRef } from '@app/price-group-catalog-contracts/price-group';
 import { DateTime, Effect, Match, Option, Redacted, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { assert, describe, expect, it } from 'effect-rstest';
 
 import {
   at,
@@ -31,7 +32,12 @@ import {
 } from '@app/pricing-contracts/catalog-page-prices';
 import { makeCommerceResolutionPort } from '../../src/integrations/commerce-price-group-resolution.ts';
 import type { CatalogPagePrice, CatalogPagePriceItem } from '@app/pricing-contracts/catalog-page-prices';
-import { catalogPagePricesRead, readStaffGroupCatalogPagePrices } from '../../src/api/catalog-page-prices.read.ts';
+import {
+  catalogPagePricesRead,
+  loadCatalogPagePrices,
+  prepareCatalogPagePrices,
+  readStaffGroupCatalogPagePrices,
+} from '../../src/api/catalog-page-prices.read.ts';
 import { PricePersistenceUnavailable } from '../../src/services/price-persistence.service.ts';
 import {
   customerCatalogPageVariants,
@@ -41,6 +47,7 @@ import {
 import type {
   CatalogPagePricesOwnerReads,
   CatalogPageVariant,
+  EndedPricesRead,
 } from '../../src/services/catalog-page-prices.service.ts';
 import { makeExactPriceResolutionService } from '../../src/services/exact-price-resolution.service.ts';
 import type { ExactPriceResolutionDependencies } from '../../src/services/exact-price-resolution.service.ts';
@@ -321,8 +328,11 @@ const harness = (
   return {
     exactDependencies,
     lookups,
-    read: (variants: readonly CatalogPageVariant[] = guestCatalogPageVariants(request, trusted)) =>
-      readCatalogPagePrices(trusted, owner, variants),
+    owner,
+    read: (
+      variants: readonly CatalogPageVariant[] = guestCatalogPageVariants(request, trusted),
+      readEnded?: EndedPricesRead<never>,
+    ) => readCatalogPagePrices(trusted, owner, variants, readEnded),
   };
 };
 
@@ -555,6 +565,28 @@ describe('catalogue page Prices', () => {
         });
         expect(lookup.exactKey.currencyCode).toBe('CZK');
       }
+    }),
+  );
+
+  it.effect('tells a copy which absent Prices had ended, asking only about those proven absent', () =>
+    Effect.gen(function* baseStates() {
+      const asked: string[][] = [];
+      const endedPrice = { priceId: pricedRef.resourceId, revision: 3 };
+      const page = yield* harness().read(guestCatalogPageVariants(request, trusted), (absent) =>
+        Effect.sync(() => {
+          asked.push(absent.map(({ exactKey }) => exactKey.catalogSelection.variantRef.resourceId));
+          return new Map([[variantIds.absent, endedPrice]]);
+        }),
+      );
+      assert.isOk('baseStates' in page);
+      expect(asked).toEqual([[variantIds.absent]]);
+      // The conflicting Price is no proof of either, so nothing is said of it.
+      expect(page.baseStates).toEqual([
+        { variantId: variantIds.priced },
+        { ended: endedPrice, variantId: variantIds.absent },
+        { variantId: variantIds.tiered },
+      ]);
+      expect(yield* harness().read()).not.toHaveProperty('baseStates');
     }),
   );
 
@@ -1085,6 +1117,35 @@ describe('catalogue page Price admission', () => {
       subject: 'identity',
       subjectWorkloads: ['commerce.storefront-client'],
     });
+  });
+
+  it.layer(NodeCrypto.layerSecureRandom)((suite) => {
+    suite.effect(
+      'judges the page of a copy at the instant of the database, wherever the clock of the process stands',
+      () =>
+        Effect.gen(function* databaseInstant() {
+          const { exactDependencies, lookups, owner } = harness();
+          const input = { ...request, baseStates: true as const };
+          const prepared = yield* prepareCatalogPagePrices(input, {
+            readKey: catalogPagePricesRead.descriptor.readKey,
+            scope: { ...callerScope('api_key', legalEntityId), tenantId },
+          });
+          const { result } = yield* loadCatalogPagePrices(input, {
+            prepared,
+            services: {
+              ...owner,
+              endedPrices: () => Effect.succeed(new Map()),
+              legalEntityId,
+              lookupExact: exactDependencies.lookupExact,
+              staffLists: () => Effect.die('unused'),
+              tenantId,
+            },
+          });
+          expect(result.effectiveAt).toBe(effectiveAt);
+          expect(result).toHaveProperty('baseStates');
+          expect(new Set(lookups.map((lookup) => lookup.effectiveAt))).toEqual(new Set([effectiveAt]));
+        }).pipe(Effect.provideService(TrustedClock, Effect.succeed(DateTime.makeUnsafe(effectiveAt)))),
+    );
   });
 
   it.effect('admits each bound service principal only in its own company', () =>

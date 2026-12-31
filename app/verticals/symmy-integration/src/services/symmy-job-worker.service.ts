@@ -46,6 +46,7 @@ import type {
 import { SymmyJobExecutionPersistence } from './symmy-job-execution-persistence.service.ts';
 import {
   isRetryableOwnerFailure,
+  isUncommittedOwnerAnswer,
   symmyJobWorkerBlocked,
   symmyJobWorkerInvalid,
   symmyJobWorkerUnavailable,
@@ -688,7 +689,9 @@ const recordExecutionFailure = Effect.fn('SymmyJobWorker.recordExecutionFailure'
     yield* Effect.logWarning({ boundary, refusal: 'retries_exhausted' });
     return { effectId: effect.ref.effectId, owner: effect.ref.operation.moduleId, status: 'unavailable' };
   }
-  yield* releaseAttempt(attempt, unsent ? 'unavailable' : 'indeterminate');
+  // An owner that says it did not take the request leaves nothing unclear, unless an earlier call of it may still.
+  const uncommitted = unsent || (allowUnsentClassification && isUncommittedOwnerAnswer(error));
+  yield* releaseAttempt(attempt, uncommitted ? 'unavailable' : 'indeterminate');
   return yield* error;
 });
 

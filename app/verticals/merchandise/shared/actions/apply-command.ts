@@ -614,6 +614,17 @@ const SourceOrderQuantitySchema = Schema.Finite.check(
   ),
 );
 
+/** Which price of Pricing a source price is. */
+const SourcePriceIdSchema = Schema.String.check(Schema.isUUID()).pipe(
+  Schema.brand('MerchandiseSourcePriceId'),
+  Schema.decodeTo(Schema.String),
+);
+/** Market, channel, currency, unit and quantity of a Pricing price, in one text. */
+const SourcePriceKeySchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000)).pipe(
+  Schema.brand('MerchandiseSourcePriceKey'),
+  Schema.decodeTo(Schema.String),
+);
+
 /**
  * Mirrors one product of the ERP connector Symmy (main Catalog/Pricing/Inventory) as an ordinary product row with
  * server-owned provenance. The first Catalog product determines shop identity, a replay changes nothing, and a
@@ -678,6 +689,25 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
        * the ERP has no breaks (what it set goes); a list replaces them; left out, the stored tiers stay.
        */
       priceNetMinor: MinorAmountSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
+      /**
+       * Pricing proved that the variant had a price under the shop's own price key and that it was removed or ran out:
+       * a row that still stores one goes off sale until a price arrives. A variant without any price under that key is
+       * no removal, whatever the row stores.
+       */
+      priceRemoved: Schema.optionalKey(Schema.Literal(true)),
+      /**
+       * The Pricing price `priceNetMinor` or `priceRemoved` is of: its id, the key it stands under, the revision that is
+       * (or last was) Current, and when Pricing said so on the database's clock. What was said before the price the shop
+       * took last is left out, and a removal counts only for that very price.
+       */
+      priceSource: Schema.optionalKey(
+        Schema.Struct({
+          observedAt: Schema.DateTimeUtcFromString,
+          priceId: SourcePriceIdSchema,
+          priceKey: SourcePriceKeySchema,
+          revision: Schema.Int.check(Schema.isGreaterThan(0)),
+        }),
+      ),
       priceTiers: Schema.Struct({ minimumQuantity: SourceOrderQuantitySchema, priceNetMinor: MinorAmountSchema }).pipe(
         Schema.Array,
         Schema.optionalKey,
@@ -694,6 +724,8 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
             ) || 'Source stock must have at most six decimal places',
         ),
       ).pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
+      /** When the ERP last stated the terms and quantity breaks above: older ones than the shop took last are left out. */
+      termsStatedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
       unit: Schema.optionalKey(Schema.String),
     }),
   ).check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
@@ -729,6 +761,11 @@ export const ApplyUpsertSourceProductsCommandSchema = Schema.TaggedStruct('Upser
 });
 export const SourceUpsertResultSchema = Schema.Struct({
   outcome: Schema.Literals(['CREATED', 'UPDATED', 'UNCHANGED', 'REFUSED']),
+  /**
+   * How many variants keep a price although Pricing said one of theirs ended: the shop does not know that the price it
+   * stores is that one, so it took nothing off sale.
+   */
+  priceEndsUnknown: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   productId: ProductIdReferenceSchema,
   reason: Schema.optionalKey(
     Schema.Literals([

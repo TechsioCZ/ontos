@@ -1841,6 +1841,26 @@ describe('Symmy durable execution and original-effect recovery', () => {
     }),
   );
 
+  it.effect('shows a call its owner did not take as running, never as unclear, and repeats it under the same key', () =>
+    Effect.gen(function* refusedByOwner() {
+      const fixture = harness();
+      fixture.replaceJob(plannedJob(eightEffects));
+      const owner = yield* refusingOwner(fixture, [...refusals(5), commitIndeterminate], siblingEffects.length);
+      const worker = yield* fixture.makeWorker();
+      const delivery = yield* Effect.forkChild(Effect.flip(worker.execute({ jobId }, context)));
+      yield* owner.othersDone;
+      yield* TestClock.adjust('12 seconds');
+      yield* Fiber.join(delivery);
+      expect((yield* projectSymmyExecutionJob(fixture.job())).phase).toBe('running');
+      // Once the owner cannot tell whether it committed, the job says so, until the same key is answered.
+      yield* Effect.flip(worker.execute({ jobId }, context));
+      expect((yield* projectSymmyExecutionJob(fixture.job())).phase).toBe('indeterminate');
+      yield* worker.execute({ jobId }, context);
+      expect((yield* projectSymmyExecutionJob(fixture.job())).phase).toBe('completed_all');
+      expect(new Set(owner.callsOf(refusedId).map(({ key }) => key)).size).toBe(1);
+    }),
+  );
+
   it.effect('settles a retry from the original call when the owner had committed it, without calling it again', () =>
     Effect.gen(function* committedWithoutReply() {
       const fixture = harness();

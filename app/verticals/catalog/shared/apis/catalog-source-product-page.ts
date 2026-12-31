@@ -15,6 +15,8 @@ export const CatalogSourceProductPageRequestSchema = Schema.Struct({
   issuerId: CatalogSourceCorrelationSchema.fields.issuerId,
   limit: Schema.Int.check(Schema.isBetween({ maximum: 100, minimum: 1 })),
   offset: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  /** Only these products, as far as this source scope holds them. */
+  productIds: Schema.optionalKey(Schema.Array(ProductUuidSchema).check(Schema.isMinLength(1), Schema.isMaxLength(100))),
   recordNamespace: CatalogSourceCorrelationSchema.fields.recordNamespace,
   routeScope: CatalogSourceCorrelationSchema.fields.routeScope,
   search: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200))),

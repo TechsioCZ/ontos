@@ -458,6 +458,19 @@ export const ProductSchema = Schema.Struct({
    * it by its SKU again until the ERP changes the source product after this moment, or staff allow the link again.
    */
   symmyLinkRefusedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  /**
+   * Server-owned: who took the row off sale. STAFF's choice holds until staff change it; what the ERP's lifecycle took
+   * off (SOURCE) it can bring back. A row hidden before this was recorded has none.
+   */
+  offSaleBy: Schema.optionalKey(Schema.Literals(['STAFF', 'SOURCE'])),
+  /**
+   * Server-owned: Catalog variants of the row whose price the shop may not use, because Pricing ended it, or that have
+   * none yet while no other has. The row is off sale while there is one, whatever anyone asks; `publish` is what the shop wants
+   * besides that, and holds again once every price is back.
+   */
+  priceHold: Schema.optionalKey(
+    Schema.Struct({ catalogVariantIds: Schema.Array(CatalogVariantIdReferenceSchema), publish: Schema.Boolean }),
+  ),
   /** Last accepted Inventory balance per native stock target, independent of subsequent shop movements. */
   symmyStock: Schema.Struct({
     catalogVariantId: CatalogVariantIdReferenceSchema,
@@ -591,9 +604,10 @@ export const StorefrontVariantPreviewSchema = Schema.Struct({
   ).check(Schema.isMaxLength(3)),
 });
 
+const { offSaleBy: _offSaleBy, priceHold: _priceHold, ...shownProductFields } = ProductSchema.fields;
 /** Product plus values derived from the stock ledger and current price at read time. */
 export const ProductRecordSchema = Schema.Struct({
-  ...ProductSchema.fields,
+  ...shownProductFields,
   availability: Schema.optionalKey(AvailabilitySchema),
   grossPriceMinor: Schema.optionalKey(MinorAmountSchema),
   lowStock: Schema.Boolean,

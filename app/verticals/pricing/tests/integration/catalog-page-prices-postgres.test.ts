@@ -32,6 +32,7 @@ import { catalogPagePricesRead } from '../../src/api/catalog-page-prices.read.ts
 import { resolveCurrentSupportedCurrencies } from '../../src/api/current-supported-currencies.read.ts';
 import { currencySupportPersistenceForScope } from '../../src/persistence/currency-support-persistence.ts';
 import { customerCatalogPageVariants, readCatalogPagePrices } from '../../src/services/catalog-page-prices.service.ts';
+import { endedPricesForScope } from '../../src/persistence/ended-prices.ts';
 import { exactPriceResolutionServiceForScope } from '../../src/services/exact-price-resolution.service.ts';
 import { pricePersistenceForScope } from '../../src/services/price-persistence.service.ts';
 import type { DefinePricePersistenceCommand } from '../../src/services/price-persistence.service.ts';
@@ -892,6 +893,37 @@ it.live(
           { _tag: 'INVALID', reason: 'UNSUPPORTED_CURRENCY' },
         ]);
 
+        // Only a price that was Current under exactly the asked key has ended: not one that is still to come, was never
+        // defined, stands under another channel, currency or unit or belongs to another company.
+        const retiredKey = keyOf(ids, variants.retired, companyA);
+        const endedOf = (legalEntityId: string, keys: readonly PriceIdentityKey[], effectiveAt = at) =>
+          withCrypto(
+            inScope(ids, runtime, legalEntityId, (transaction) =>
+              endedPricesForScope(
+                transaction,
+                tenantId,
+                legalEntityId,
+              )(keys.map((exactKey) => ({ effectiveAt, exactKey }))),
+            ),
+          );
+        const ended = yield* endedOf(companyA, [
+          retiredKey,
+          keyOf(ids, variants.absent, companyA),
+          keyOf(ids, variants.future, companyA),
+        ]);
+        expect([...ended.keys()]).toEqual([variants.retired]);
+        expect(ended.get(variants.retired)).toMatchObject({ revision: 1 });
+        for (const changed of [
+          { ...retiredKey, commercialScope: { ...retiredKey.commercialScope, channelId: 'B2B' as const } },
+          { ...retiredKey, currencyCode: 'EUR' },
+          { ...retiredKey, unitBasis: { ...retiredKey.unitBasis, quantity: '10' } },
+        ]) {
+          expect((yield* endedOf(companyA, [changed])).size).toBe(0);
+        }
+        expect((yield* endedOf(companyB, [retiredKey])).size).toBe(0);
+        expect([...(yield* endedOf(companyA, [keyOf(ids, variants.future, companyA)], futureFrom)).keys()]).toEqual([
+          variants.future,
+        ]);
         // Company B sees its own price of the same variant, and none of company A's.
         const otherPage = yield* pricedPage(
           yield* withCrypto(

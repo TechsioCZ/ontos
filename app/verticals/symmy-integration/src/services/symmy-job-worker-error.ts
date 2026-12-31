@@ -47,6 +47,13 @@ export const isRetryableOwnerFailure = ({ cause, code }: SymmyJobWorkerError): b
   }
   return isMarkedRetryable(cause);
 };
+/**
+ * Whether the owner itself answered that it did not take the request and takes it again: nothing was committed. A
+ * proxy's answer or a lost connection says nothing about the commit, and an uncertain commit carries no such mark.
+ */
+export const isUncommittedOwnerAnswer = ({ cause, code }: SymmyJobWorkerError): boolean =>
+  code === 'symmy_job_worker_unavailable' &&
+  (Schema.is(SymmyJobWorkerError)(cause) ? isUncommittedOwnerAnswer(cause) : isMarkedRetryable(cause));
 export const symmyJobWorkerInvalid = () =>
   new SymmyJobWorkerError({
     code: 'symmy_job_worker_invalid',
