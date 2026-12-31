@@ -6,6 +6,8 @@ import type {
 import { executeSymmyCopyRecoveryWithAuthorization } from '@app/symmy-integration/api/symmy-copy-recovery/client';
 import type { RecordSymmyCopiesPayloadSchema } from '@app/symmy-integration/api/record-symmy-copies-action';
 import { executeRecordSymmyCopiesWithAuthorization } from '@app/symmy-integration/api/record-symmy-copies-action/client';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { CatalogSourceCorrelationSchema } from '@app/catalog/domain/catalog-source-correlation';
 import { ProductUuidSchema } from '@app/catalog/domain/product';
@@ -472,6 +474,20 @@ const sourceRecordIdsOf = (code: string): readonly string[] =>
   (isDigestRecordId(code) ? [code] : SOURCE_RECORD_PREFIXES.map((prefix) => `${prefix}${code}`)).flatMap((recordId) =>
     isSourceRecordId(recordId) ? [recordId] : [],
   );
+/**
+ * The codes with, for each that no record id can hold, the record ids `recordIdOf` of the product plan keeps it by: so
+ * a stock item or product of any code is found, and the products a run copied are matched to what named them.
+ */
+const withDigests = (codes: readonly string[]): readonly string[] =>
+  codes.flatMap((code) => [
+    code,
+    ...(isDigestRecordId(code) ? [] : SOURCE_RECORD_PREFIXES).flatMap((prefix) => {
+      const recordId = `${prefix}${code}`;
+      return isSourceRecordId(recordId)
+        ? []
+        : [`symmy-${prefix.slice(0, prefix.indexOf(':'))}:${bytesToHex(sha256(utf8ToBytes(recordId)))}`];
+    }),
+  ]);
 /** The codes one Catalog read names: with every prefix, the most source records it accepts (600). */
 const CODES_PER_READ = 100;
 
@@ -1375,7 +1391,8 @@ const RECORDS = 200;
 
 /** Queues stock items for the company's next runs; one already waiting keeps its place. */
 const queueStock = (company: Company, items: readonly (readonly string[])[]) => {
-  for (const codes of items) {
+  for (const item of items) {
+    const codes = withDigests(item);
     const [key] = codes;
     if (key !== undefined) {
       company.queue.set(key, new Set([...(company.queue.get(key) ?? []), ...codes]));
@@ -1540,7 +1557,9 @@ const readDue = Effect.fn('SymmyMerchandiseCopy.readDue')(function* readDue(comp
     return NOTHING_DUE;
   }
   const { prices } = exit.value;
-  const due = exit.value.due.filter(({ kind }) => kind !== 'UNFINISHED');
+  const due = exit.value.due.flatMap((entry) =>
+    entry.kind === 'UNFINISHED' ? [] : [{ ...entry, codes: withDigests(entry.codes) }],
+  );
   const unfinished = exit.value.due.flatMap(({ copyIds, kind }): CopyRecord[] =>
     kind === 'UNFINISHED' ? [{ codes: [], copyIds, outcome: 'UNFINISHED' }] : [],
   );

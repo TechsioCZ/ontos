@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import {
   END_UNKNOWN_REASON,
   IMPRECISE_REASON,
@@ -2356,3 +2358,31 @@ it.effect('keeps two integrations of one company apart: each reads, copies and s
     }),
   );
 });
+
+it.effect(
+  'finds stock whose item code is too long for a record id, and keeps it due until the shop took it',
+  () => {
+    const products = ownedProducts(1);
+    const [only] = products;
+    assert.isOk(only);
+    const code = 'x'.repeat(300);
+    const digest = createHash('sha256').update(`product:sku:${code}`).digest('hex');
+    only.recordId = `symmy-product:${digest}`;
+    const owners = ownersOf(products);
+    let refuses = true;
+    owners.hooks.refusesWrite = () => refuses;
+    return shellProcess(owners, () =>
+      Effect.gen(function* longCode() {
+        yield* copySymmyStockToMerchandise(owners.admission, [code]);
+        yield* seconds(20);
+        expect(owners.called('import-source-catalog')).toBeGreaterThan(0);
+        expect(owners.ledger.counts().failed).toBeGreaterThan(0);
+        refuses = false;
+        yield* minutes(61);
+        expect(owners.writes.map(({ sku }) => sku)).toContain('SKU-0000');
+        expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 0 });
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
