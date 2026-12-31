@@ -142,8 +142,20 @@ it.layer(Layer.merge(NodeCrypto.layer, ExternalPriceInputBoundaryFactoryLive), {
           const request = [created, refused, failing, again];
           const key = yield* nextId;
           const before = yield* kept;
+          // A sequence survives rollback, so it counts attempts made in the discarded first pass and the replay.
+          const attempts = `pricing.test_price_attempts_${(yield* nextId).replaceAll('-', '')}`;
+          yield* Effect.acquireRelease(admin.execute(sql.raw(`create sequence ${attempts}`), 'objects'), () =>
+            admin.execute(sql.raw(`drop sequence ${attempts}`), 'objects').pipe(Effect.orDie),
+          );
+          // The insert trigger runs as the Pricing routine's writer, not the admin that owns this test sequence.
+          yield* admin.execute(
+            sql.raw(`grant usage on sequence ${attempts} to pricing_management_routine_writer`),
+            'objects',
+          );
           const reply = yield* Effect.scoped(
-            beforePrice(`if new.price_id = '${failing.payload.priceRef.resourceId}'::uuid then
+            beforePrice(`if new.price_id = '${created.payload.priceRef.resourceId}'::uuid then
+              perform nextval('${attempts}');
+            elsif new.price_id = '${failing.payload.priceRef.resourceId}'::uuid then
               raise exception 'the storage of a test is gone' using errcode = '58030';
             end if;`).pipe(Effect.andThen(define(request, { idempotencyKey: key }))),
           );
@@ -155,6 +167,43 @@ it.layer(Layer.merge(NodeCrypto.layer, ExternalPriceInputBoundaryFactoryLive), {
             prices: before.prices + 1,
             receipts: before.receipts + 2,
           });
+          const [attempted] = yield* admin.execute<{ readonly count: number }>(
+            sql.raw(`select case when is_called then last_value::int else 0 end as count from ${attempts}`),
+            'objects',
+          );
+          expect(attempted?.count).toBe(2);
+          const announcements = admin.execute<{
+            readonly correctTopic: boolean;
+            readonly domainEvents: number;
+            readonly outboxMessages: number;
+            readonly productId: string;
+          }>(
+            sql`select event.subject_resource_id as "productId", count(distinct event.domain_event_id)::int as "domainEvents",
+              bool_and(message.topic = event.event_type) as "correctTopic",
+              count(message.outbox_message_id)::int as "outboxMessages"
+              from core.action_invocations as invocation
+              join core.domain_events as event
+                on event.tenant_id = invocation.tenant_id
+               and event.action_invocation_id = invocation.action_invocation_id
+              left join core.outbox_messages as message
+                on message.tenant_id = event.tenant_id and message.domain_event_id = event.domain_event_id
+              where invocation.tenant_id = ${tenantId}::uuid and invocation.idempotency_key = ${key}
+                and invocation.action_key = ${BULK}
+                and event.event_type = 'commerce.pricing.base-prices-changed.v1'
+              group by event.subject_resource_id
+              order by event.subject_resource_id`,
+            'objects',
+          );
+          // The replay leaves one announcement of the committed Price, never one of the discarded attempt.
+          const expectedAnnouncements = [
+            {
+              correctTopic: true,
+              domainEvents: 1,
+              outboxMessages: 1,
+              productId: created.payload.identityKey.catalogSelection.productRef.resourceId,
+            },
+          ];
+          expect(yield* announcements).toEqual(expectedAnnouncements);
 
           // What the settlement of a released job reads of the reply, by the same paths.
           const rows = yield* admin.execute<{
@@ -198,6 +247,7 @@ it.layer(Layer.merge(NodeCrypto.layer, ExternalPriceInputBoundaryFactoryLive), {
           const conflict = yield* Effect.flip(define(EffectArray.reverse(request), saved));
           expect(Predicate.isTagged(conflict, 'ActionRequestHashConflict')).toBe(true);
           expect((yield* kept).prices).toBe(after.prices);
+          expect(yield* announcements).toEqual(expectedAnnouncements);
           // Only the Price that was rolled back is written by a call of its own.
           expect(outcomes(yield* define([failing], { idempotencyKey: yield* nextId }))).toEqual(['COMPLETED']);
           expect((yield* kept).prices).toBe(after.prices + 1);
