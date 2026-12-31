@@ -24,7 +24,20 @@ import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { DEFAULT_DATA_BATCH_ENDPOINT } from '@modern-js/bff-effect/data-platform';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
 import { dispatchEffectBffRequest, HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Array as EffectArray, Cause, Clock, Deferred, Effect, Layer, Logger, Option, Redacted, Schema } from 'effect';
+import {
+  Array as EffectArray,
+  Cause,
+  Clock,
+  Deferred,
+  Effect,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  Redacted,
+  Schema,
+} from 'effect';
+import { TestClock } from 'effect/testing';
 import { FetchHttpClient } from 'effect/http';
 import {
   PriceGroupDefinitionRequestSchema,
@@ -1874,6 +1887,82 @@ it.effect('sends no admission for the units of a repeated request that have a jo
     // A route that no longer reads for the caller answers nothing here: every unit asks its own admission.
     denied = true;
     expect(yield* send()).toEqual([0, 1, 2, 3]);
+  }),
+);
+
+it.effect('starts the shop copy of an admitted products unit although another unit fails the request', () =>
+  Effect.gen(function* copiesAdmittedProducts() {
+    let accepted: readonly number[] = [];
+    let copies = 0;
+    let reachable = false;
+    let copyStarted = yield* Deferred.make<true>();
+    let failSecond = yield* Deferred.make<true>();
+    const { dispatched, post } = yield* unitServer(
+      (index) =>
+        Effect.suspend(() =>
+          index === 1 && !reachable
+            ? Deferred.await(failSecond).pipe(Effect.andThen(Effect.fail(symmyUnavailableProblem)))
+            : Effect.void,
+        ),
+      ({ replayRequest, routeKey }) =>
+        Effect.gen(function* answerRoute() {
+          // The repeat of a request is looked up under its key. Only a copy selects the products route without one.
+          if (replayRequest === undefined && routeKey === 'productsBatch') {
+            copies += 1;
+            yield* Deferred.succeed(copyStarted, true);
+          }
+          // The route enrolls no import into the shop, so the copy ends with its selection.
+          return yield* Schema.decodeUnknownEffect(SymmyRouteContextResponseSchema)({
+            ...internalRoute,
+            acceptedParts: accepted.map((index) => ({ index, jobId: unitJobId(index) })),
+          });
+        }).pipe(
+          Effect.orDie,
+          Effect.map((route) => ({
+            apiBaseUrl: host,
+            assertion: Redacted.make('scoped-assertion'),
+            compositionRevision: revision,
+            route,
+          })),
+        ),
+    );
+    const send = Effect.fnUntraced(function* send() {
+      dispatched.length = 0;
+      copies = 0;
+      copyStarted = yield* Deferred.make<true>();
+      failSecond = yield* Deferred.make<true>();
+      const sent = yield* post(SYMMY_ROUTES.productsBatch.path, manyProducts(200)).pipe(Effect.forkScoped);
+      // The second unit fails only after this wait, so a copy that waits for every unit cannot start in it. Such a copy
+      // ends the wait in real time, well within the limit of a test, and `copied` names what is missing.
+      const started = yield* Deferred.await(copyStarted).pipe(Effect.timeoutOption('1 second'), TestClock.withLive);
+      yield* Deferred.succeed(failSecond, true);
+      const response = yield* Fiber.join(sent);
+      // Units are admitted side by side, so the order they are sent in says nothing.
+      const units = dispatched.toSorted((left, right) => unitIndexOf(left) - unitIndexOf(right));
+      const answer = { body: yield* Effect.promise(() => response.json()), status: response.status };
+      return { answer, copied: Option.isSome(started), units };
+    });
+
+    // One copy: the admitted unit asks for it, and the failed one does not.
+    const failed = yield* send();
+    expect(failed.copied, 'the copy of the admitted unit started before the other unit failed').toBe(true);
+    expect(failed.answer).toEqual({ body: symmyUnavailableProblem, status: 503 });
+    expect(admittedUnits(failed.units)).toEqual(expectedUnits(2));
+    expect(failed.units.map((unit) => productCodes(unit).length)).toEqual([128, 72]);
+    expect(copies).toBe(1);
+
+    // A repeat asks for it again for the unit that has its job, without admitting that unit once more.
+    accepted = [0];
+    const repeated = yield* send();
+    expect(repeated.copied, 'the copy of the saved unit started before the other unit failed').toBe(true);
+    expect(repeated.answer).toEqual({ body: symmyUnavailableProblem, status: 503 });
+    expect(admittedUnits(repeated.units)).toEqual(expectedUnits(2).slice(1));
+    expect(copies).toBe(1);
+
+    reachable = true;
+    const completed = yield* send();
+    expect(completed.answer).toEqual({ body: { jobId: unitJobId(0), status: 'queued' }, status: 202 });
+    expect(admittedUnits(completed.units)).toEqual(expectedUnits(2).slice(1));
   }),
 );
 
