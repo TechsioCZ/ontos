@@ -214,7 +214,7 @@ export const prepareCommercialFeeCatalogTargets = Effect.fn('CommercialFeeCatalo
 });
 
 export const assertPreparedPricingScope = (
-  context: ActionServicePreparationContext,
+  context: Pick<ActionServicePreparationContext, 'compositionRevision' | 'scope'>,
   scope: OperationalScope,
   compositionRevision: string,
 ) =>
