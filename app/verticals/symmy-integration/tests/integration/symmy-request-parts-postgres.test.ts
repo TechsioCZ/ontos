@@ -367,6 +367,8 @@ it.layer(NodeServices.layer)((suite) => {
         expect(Duration.toMillis(firstMs)).toBeLessThan(2000);
         expect(Duration.toMillis(middleMs)).toBeLessThan(2000);
       }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    // Filling and analysing 88,000 effects takes longer than Rstest's 5 s default; each page keeps its own 2 s limit.
+    { timeout: 120_000 },
   );
 
   suite.effect(
