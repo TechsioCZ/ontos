@@ -313,6 +313,27 @@ const dryRunCommand = (
   return command;
 };
 
+/**
+ * Everything the owner's total depends on that a read of the products names. The command carries the market, delivery,
+ * payment, units, quantities, cuts and net prices with the customer's group and discount; the lines their VAT rate and
+ * sales unit; the read its currency and the catalog revision. The revision stands for what the read does not name:
+ * shipping and payment prices, the order minimum, parcel limits and offered delivery are all kept under it.
+ *
+ * Not named by either read: the moment of the calculation (a VAT rate taking effect between the two, a Tax answer the
+ * owner has not stored yet) and the owner's own configuration. The order itself is always computed anew.
+ */
+const quoteQuestion = (
+  command: OwnerQuoteCommand,
+  lines: readonly CartLine[],
+  { money, snapshot }: { money: MoneyFormat; snapshot: ProductPage },
+) =>
+  JSON.stringify({
+    command,
+    currency: money.currency,
+    revision: snapshot.revision,
+    units: lines.map(({ unit, vatRate }) => [unit, vatRate]),
+  });
+
 /** The owner validates the exact cart and computes totals without storing an order. */
 const ownerDryRun = async (
   command: OwnerQuoteCommand,
@@ -724,8 +745,8 @@ const evaluateOrder = (
 /**
  * Asks the owner about the cart beside the fresh read of its products, when the public products this process has read
  * before raise no objection to it. They only let the question be asked sooner: the verdict is the owner's current one,
- * and the check takes it only when the fresh products and prices lead to the very same question. A line with a customer
- * price waits for that price.
+ * and the check takes it only when the fresh products and prices lead to the very same question (`quoteQuestion`). A
+ * line with a customer price waits for that price.
  */
 const askEarlyDryRun = async (
   cart: CartState,
@@ -755,7 +776,14 @@ const askEarlyDryRun = async (
   const answer = ownerDryRun(command, known.snapshot.revision, options);
   // A failure counts only where the answer is used: the fresh products may ask something else.
   void Promise.allSettled([answer]);
-  return { answer, asked: JSON.stringify(command) };
+  return {
+    answer,
+    asked: quoteQuestion(
+      command,
+      quoted.map(({ line }) => line),
+      known,
+    ),
+  };
 };
 
 /** `t`: the request's dictionary; the line issues are worded in its language. */
@@ -799,7 +827,7 @@ export const quoteCart = async <DeliveryId>(
         paymentMethod,
         marketId,
       );
-      const order = await (early?.asked === JSON.stringify(command)
+      const order = await (early?.asked === quoteQuestion(command, lines, { money, snapshot })
         ? early.answer
         : ownerDryRun(command, snapshot.revision, lifetime));
       const verdict = evaluateOrder(
