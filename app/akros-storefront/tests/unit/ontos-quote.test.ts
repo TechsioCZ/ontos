@@ -20,7 +20,8 @@ import { STOREFRONT_API_PREFIX } from "../support/storefront-api";
 import { quantityBreakOf, quoteCart } from "@/ontos/quote";
 import { isCartQuote } from "@/ontos/cart-quote";
 import { readCheckoutQuote } from "@/ontos/checkout-response";
-import { clearSharedReads } from "@/ontos/shared-read";
+import { clearCheckedUnits } from "@/ontos/catalog-server";
+import { clearSharedReads, createSharedReader } from "@/ontos/shared-read";
 import { POST as quoteRoute } from "@/app/api/ontos/cart/route";
 import { GET as cartsRoute } from "@/app/api/ontos/carts/route";
 import { FAILED_QUOTE, OPENING_QUOTE_HEADER, encodeChoices } from "@/lib/opening-quote";
@@ -264,6 +265,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await network.idle();
   clearSharedReads();
+  clearCheckedUnits();
   network.requests.length = 0;
   actionSent.length = 0;
   expectedIds = { products: ["p"], variants: ["v"] };
@@ -361,6 +363,8 @@ describe("prices of a cart whose products were read before", () => {
   });
 });
 
+const readVisited = createSharedReader<number>();
+const visit = async (load: () => Promise<number>) => await readVisited("visited", 60_000, load);
 const unitPrices = async () =>
   await Promise.all(
     actionSent.map(async (sent) => {
@@ -388,6 +392,22 @@ describe("the verdict on a cart whose products were read before", () => {
     expect(quote).toMatchObject({ canCheckout: true, totals: { totalMinor: 54_500 } });
     expect(actionSent).toHaveLength(1);
   });
+
+  it("leaves the shared catalog reads in place, however many carts are checked", async () => {
+    await visit(async () => 1);
+    for (let line = 0; line < 201; line += 1) {
+      const variant = `v-${line}`;
+      expectedIds = { products: ["p"], variants: [variant] };
+      catalog.products = [product({ id: variant })];
+      const held = cart(1, 121);
+      // oxlint-disable-next-line no-await-in-loop -- One cart after another, as 201 shoppers.
+      await quoteInRequest({
+        ...held,
+        lines: held.lines.map((entry) => ({ ...entry, variantId: variant })),
+      });
+    }
+    expect(await visit(async () => 2)).toBe(1);
+  }, 30_000);
 
   it("is never taken when the fresh products say another price", async () => {
     catalog.products = [

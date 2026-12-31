@@ -303,6 +303,53 @@ export const readProducts = async (
   });
 
 type CartSelection = readonly { productId: string; variantId?: string }[];
+type CartUnit = CartSelection[number];
+
+/** One unit of a cart as its last check read it: the product with that variant alone, and the page it came on. */
+interface CheckedUnit {
+  readonly page: Omit<ProductPage, "products">;
+  readonly product: CatalogProduct;
+}
+// A check of its own reads up to 200 products of one cart. They never enter the shared reads: a few hundred carts would
+// push the product pages, the navigation tree and the market out of them.
+const CHECKED = Symbol.for("ontos.akros-storefront.checked-units");
+const MAX_CHECKED = 2000;
+// SAFETY: this module alone initializes the process-wide CHECKED symbol with the declared type.
+const checkedStore = globalThis as typeof globalThis & { [CHECKED]?: Map<string, CheckedUnit> };
+checkedStore[CHECKED] ??= new Map<string, CheckedUnit>();
+const checkedUnits = checkedStore[CHECKED];
+/** Tests: forget the units of earlier carts. */
+export const clearCheckedUnits = () => {
+  checkedUnits.clear();
+};
+/** The channel, market and language a unit was read for. */
+const checkedScope = async (entry: { locale: string; marketId: string | undefined }) =>
+  JSON.stringify([await requestChannel(), entry.locale, entry.marketId]);
+const checkedKey = (scope: string, { productId, variantId = "" }: CartUnit) =>
+  JSON.stringify([scope, productId, variantId]);
+
+/** The page's units, without the texts a check never reads; the longest unused ones make room. */
+const rememberChecked = (scope: string, { products, ...page }: ProductPage) => {
+  for (const full of products) {
+    const product = { ...full, description: "" };
+    const facts = { ...full.detail, descriptionParagraphs: [], parameters: [] };
+    const units = facts.variants.length === 0 ? [undefined] : facts.variants;
+    for (const variant of units) {
+      const key = checkedKey(scope, { productId: full.id, variantId: variant?.id });
+      checkedUnits.delete(key);
+      checkedUnits.set(key, {
+        page,
+        product: { ...product, detail: { ...facts, variants: variant ? [variant] : [] } },
+      });
+    }
+  }
+  for (const key of checkedUnits.keys()) {
+    if (checkedUnits.size <= MAX_CHECKED) {
+      break;
+    }
+    checkedUnits.delete(key);
+  }
+};
 const cartQuery = (lines: CartSelection) => {
   const productIds = [...new Set(lines.map((line) => line.productId))];
   const variantIds = [...new Set(lines.flatMap((line) => line.variantId ?? []))];
@@ -324,10 +371,7 @@ export const readChargedCartProducts = async (lines: CartSelection, options: Ope
     ]);
     const { currency } = marketOfferOf(page, entry.marketId);
     // The next check of this cart may start from these public products (`knownCartProducts`).
-    await sharedProducts(`products:${key}`, CATALOG_TTL_MS, async () => page, {
-      generation: page.revision,
-      renewable: false,
-    });
+    rememberChecked(await checkedScope(entry), page);
     return {
       marketId: entry.marketId,
       money: { currency, locale: entry.formatLocale },
@@ -335,13 +379,42 @@ export const readChargedCartProducts = async (lines: CartSelection, options: Ope
     };
   });
 
-/** The product with the variant of every one of its lines: another cart's read names only that cart's variants. */
-const holdsUnits = ({ detail, id }: CatalogProduct, lines: CartSelection) => {
-  const variants = new Set(detail.variants.map((variant) => variant.id));
-  return lines.every(
-    ({ productId, variantId = "" }) =>
-      productId === id && (variantId === "" || variants.has(variantId)),
-  );
+/** The product of these lines as their last checks read it, when they all read the same catalog. */
+const checkedProduct = (scope: string, lines: CartSelection): CheckedUnit | null => {
+  const units = lines.flatMap((line) => checkedUnits.get(checkedKey(scope, line)) ?? []);
+  const [first] = units;
+  if (
+    first === undefined ||
+    units.length < lines.length ||
+    units.some(({ page }) => page.revision !== first.page.revision)
+  ) {
+    return null;
+  }
+  const variants = units.flatMap(({ product }) => product.detail.variants);
+  return {
+    page: first.page,
+    product: { ...first.product, detail: { ...first.product.detail, variants } },
+  };
+};
+/** The product with the variant of every one of these lines, from a product page's read. */
+const visitedProduct = (
+  pages: readonly ProductPage[],
+  productId: string,
+  lines: CartSelection,
+): CheckedUnit | null => {
+  for (const { products, ...page } of pages) {
+    const product = products.find((candidate) => candidate.id === productId);
+    if (
+      product !== undefined &&
+      lines.every(
+        ({ variantId = "" }) =>
+          variantId === "" || product.detail.variants.some((variant) => variant.id === variantId),
+      )
+    ) {
+      return { page, product };
+    }
+  }
+  return null;
 };
 
 /**
@@ -351,6 +424,7 @@ const holdsUnits = ({ detail, id }: CatalogProduct, lines: CartSelection) => {
 export const knownCartProducts = async (lines: CartSelection, options: OperationOptions) =>
   await catalogWork(options, async (operation) => {
     const entry = await getActiveMarketEntry(marketReadsFor(operation));
+    const scope = await checkedScope(entry);
     const prefix = `${await requestChannel()}:products:`;
     const suffix = productKey(entry, {}, "full").slice(1);
     const reads: Promise<ProductPage>[] = [];
@@ -361,25 +435,28 @@ export const knownCartProducts = async (lines: CartSelection, options: Operation
     }
     const pages = await Promise.all(reads);
     const newestFirst = pages.toSorted((left, right) => right.revision - left.revision);
-    const [newest] = newestFirst;
-    if (newest === undefined) {
-      return null;
-    }
-    const known = newestFirst.flatMap((page) => page.products);
-    const products = new Map<string, CatalogProduct>();
-    for (const { productId } of lines) {
-      const own = lines.filter((line) => line.productId === productId);
-      const product = known.find((candidate) => holdsUnits(candidate, own));
-      if (product === undefined) {
+    const known: CheckedUnit[] = [];
+    for (const [productId, own] of Map.groupBy(lines, (line) => line.productId)) {
+      const checked = checkedProduct(scope, own);
+      const visited = visitedProduct(newestFirst, productId, own);
+      const product =
+        checked !== null && checked.page.revision >= (visited?.page.revision ?? 0)
+          ? checked
+          : visited;
+      if (product === null) {
         return null;
       }
-      products.set(productId, product);
+      known.push(product);
     }
-    const { currency } = marketOfferOf(newest, entry.marketId);
+    const [first] = known;
+    if (first === undefined) {
+      return null;
+    }
+    const { currency } = marketOfferOf(first.page, entry.marketId);
     return {
       marketId: entry.marketId,
       money: { currency, locale: entry.formatLocale },
-      snapshot: { ...newest, products: [...products.values()] },
+      snapshot: { ...first.page, products: known.map(({ product }) => product) },
     };
   });
 
