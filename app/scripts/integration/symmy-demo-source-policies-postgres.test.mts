@@ -62,6 +62,8 @@ const productsPlan = {
   priceSource: { ...priceSource, defaults },
   pricingSourceSystem: { ownerModuleId: 'external.symmy', sourceSystemRef: authorityRef },
 };
+// A price-list route serves no request without the read that proves its lists, so the native validation requires it.
+const associationRead = 'pricing.price-group-catalog.api.price-group-source-associations';
 const listPlan = {
   items: productsPlan.items
     .filter(({ source }) => source.entityKind === 'PRICE')
@@ -70,12 +72,8 @@ const listPlan = {
       effects: [
         ...price.effects,
         {
-          effectKey: 'list-source-read',
-          operation: {
-            entrypointKey: 'pricing.price-group-catalog.api.price-group-source-associations',
-            moduleId: 'pricing.price-group-catalog',
-            schemaVersion: '1',
-          },
+          effectKey: associationRead,
+          operation: { entrypointKey: associationRead, moduleId: 'pricing.price-group-catalog', schemaVersion: '1' },
         },
       ],
     })),
