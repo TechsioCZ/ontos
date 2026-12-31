@@ -65,6 +65,7 @@ export const PARTY_TABLE_INVENTORY = [
   'party_match_decisions',
   'party_merges',
   'party_official_identifiers',
+  'party_register_enrichment',
   'party_relationships',
   'party_source_effect_receipts',
   'privacy_measure_executions',
@@ -1500,6 +1501,50 @@ export const privacyMeasureExecutions = enableGovernedRls(
   ),
 );
 
+export const partyRegisterEnrichment = enableGovernedRls(
+  partySchema.table(
+    'party_register_enrichment',
+    {
+      tenantId: uuid('tenant_id').notNull(),
+      partyId: uuid('party_id').notNull(),
+      register: text('register', { enum: ['ARES', 'VIES'] }).notNull(),
+      identifier: text('identifier').notNull(),
+      status: text('status', { enum: ['pending', 'filled', 'no_difference', 'difference', 'not_found', 'failed'] })
+        .notNull()
+        .default('pending'),
+      attempts: integer('attempts').notNull().default(0),
+      nextAttempt: timestamp('next_attempt', { withTimezone: true }).defaultNow().notNull(),
+      evidenceRef: uuid('evidence_ref'),
+      observedAt: timestamp('observed_at', { withTimezone: true }),
+    },
+    (table) => [
+      primaryKey({ columns: [table.tenantId, table.partyId, table.register] }),
+      foreignKey({
+        columns: [table.tenantId, table.partyId],
+        foreignColumns: [parties.tenantId, parties.partyId],
+        name: 'party_register_enrichment_party_fk',
+      }).onDelete('restrict'),
+      check(
+        'party_register_enrichment_input',
+        sql`(${table.register} = 'ARES' and ${table.identifier} ~ '^[0-9]{8}$') or (${table.register} = 'VIES' and ${table.identifier} ~ '^CZ([0-9]{8}|699[0-9]{6})$')`,
+      ),
+      index('party_register_enrichment_due')
+        .on(table.tenantId, table.register, table.nextAttempt, table.partyId)
+        .where(sql`${table.status} = 'pending'`),
+      ...gatewayScopedTenantRlsPolicies(
+        'party_register_enrichment_tenant',
+        table.tenantId,
+        PARTY_REGISTRY_REQUEST_IDENTITY.role,
+      ),
+      sessionScopedTenantReadRlsPolicy(
+        'party_register_enrichment_tenant',
+        table.tenantId,
+        PARTY_REGISTRY_WORKER_IDENTITY.role,
+      ),
+    ],
+  ),
+);
+
 export const partyDatabaseSchema = {
   counterparties,
   counterpartyAdminReadModels,
@@ -1523,6 +1568,7 @@ export const partyDatabaseSchema = {
   partyMerges,
   partyOfficialIdentifiers,
   partyRelationships,
+  partyRegisterEnrichment,
   privacyMeasureExecutions,
 } as const;
 
@@ -1549,6 +1595,7 @@ export const PARTY_TABLES = [
   partyMerges,
   partyOfficialIdentifiers,
   partyRelationships,
+  partyRegisterEnrichment,
   privacyMeasureExecutions,
 ] as const;
 

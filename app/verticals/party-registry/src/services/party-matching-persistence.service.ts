@@ -1,3 +1,4 @@
+import { hasAbraAssertion, registerInput } from '../../shared/domain/abra-register-enrichment.ts';
 import type { ViesObservations } from './vies-observations.ts';
 import { OrganizationBusinessSourceInputSchema } from '../../shared/apis/organization-record-facts.ts';
 import { PartySourceUpdateReceiptResultSchema } from '../../shared/apis/party-source-effect-receipt.ts';
@@ -69,6 +70,7 @@ import {
   partyAliases,
   partyMatchDecisions,
   partyOfficialIdentifiers,
+  partyRegisterEnrichment,
 } from '../db/schema.ts';
 import type { PartyTransaction } from '../db/types.ts';
 import { requireCanonicalPartyWriteTarget, resolvePartyAlias } from '../merge/party-alias-resolution.service.ts';
@@ -1541,6 +1543,15 @@ const insertOrganizationSourceParty = Effect.fn('PartyMatchingPersistenceService
       },
       input.vies,
     );
+    if (hasAbraAssertion(input.candidate)) {
+      const pending = input.candidate.officialIdentifiers
+        .map(normalizeOfficialIdentifier)
+        .flatMap(({ identifierType, normalizedValue }) => registerInput(identifierType, normalizedValue))
+        .map((item) => ({ ...item, tenantId: input.tenantId, partyId: party.partyId }));
+      if (pending.length > 0) {
+        yield* transaction.insert(partyRegisterEnrichment).values(pending).pipe(Effect.mapError(unavailable));
+      }
+    }
     if (possibleDuplicates.length > 0) {
       // A fresh Party makes this evaluation unique. Keep review separate from the confirmed source receipt.
       yield* createOrReuseCase(transaction, {
