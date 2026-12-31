@@ -192,7 +192,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
   );
 
   for (const failAt of [1, 2, 3, 4, 5]) {
-    suite.effect(`runs every bootstrap, then stops before publication on failure of command ${failAt}`, () =>
+    suite.effect(`runs every fixture, then reports failure of command ${failAt}`, () =>
       Effect.gen(function* failedBootstrap() {
         const exitCode = failAt + 6;
         const { calls, output, run } = yield* fixture(failAt, exitCode);

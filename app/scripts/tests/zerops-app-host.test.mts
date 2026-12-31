@@ -1,7 +1,7 @@
 import type { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 
-import { ConfigProvider, Duration, Effect, Fiber, Option, Predicate, Ref, Schema } from 'effect';
+import { ConfigProvider, Deferred, Duration, Effect, Fiber, Option, Predicate, Ref, Schema } from 'effect';
 import { HttpClient, HttpClientResponse, HttpServerRequest } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
@@ -22,6 +22,7 @@ import {
   moduleCredentialCallersOf,
   observeBootOwners,
   routeRequest,
+  serveWithFixtures,
   waitForReplicas,
 } from '../zerops/app-host.mts';
 import { AppHostBootRefused, BOOT_REFUSAL_RECHECK, untilBootAccepted } from '../zerops/boot-refusal.mts';
@@ -42,6 +43,25 @@ const COMMERCE_CUSTOMER_CONTEXT = 'commerce-customer-context';
 const ORIGIN = 'https://ontos.example.com';
 const DIST = '/abs/app/dist';
 const resolvePackage = (specifier: string) => `/abs/app/node_modules/${specifier}/index.js`;
+
+it.effect('does not await a stuck fixture, stops it on supersession and propagates release gate failures', () =>
+  Effect.gen(function* fixtureLifetime() {
+    const superseded = yield* Deferred.make<true>();
+    const started = yield* Deferred.make<true>();
+    const stopped = yield* Deferred.make<true>();
+    const fixture = Deferred.succeed(started, true).pipe(
+      Effect.andThen(Effect.never),
+      Effect.ensuring(Deferred.succeed(stopped, true)),
+    );
+    const refused = Effect.fail(new AppHostError({ reason: 'release access refused' }));
+    expect((yield* Effect.flip(serveWithFixtures(refused, fixture, superseded))).reason).toBe('release access refused');
+    expect(yield* Deferred.isDone(started)).toBe(false);
+    expect(yield* serveWithFixtures(Effect.succeed('ready'), fixture, superseded)).toBe('ready');
+    yield* Deferred.await(started);
+    yield* Deferred.succeed(superseded, true);
+    yield* Deferred.await(stopped);
+  }),
+);
 
 it.effect('rejects credential URLs and native login POSTs at the public host before forwarding to any owner', () =>
   Effect.gen(function* publicCredentialGuard() {

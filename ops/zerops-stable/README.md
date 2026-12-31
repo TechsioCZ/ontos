@@ -3,6 +3,11 @@
 The live role reversal is complete and API-verified: **OntOS - STABLE** is project `t1ljmn3DRDafgi8AuPvhdQ` at `https://ontos-stage.web-revolution.cz`; preserve its current runtime. **OntOS - DEV** is project `TMULOfPyTFWAKabzFcvANQ` at `https://ontos.web-revolution.cz`.
 See [Environment roles](ENVIRONMENT-ROLES.md) for the delivery decision and activation checks. This directory, `sales-stable` secrets and release tags retain legacy names; they do not identify the preserved stable project.
 
+## Startup and interrupted work
+
+Keep access proof, schema compatibility and publication on the readiness path. Run optional, idempotent fixture work after readiness, retry failures in the background and stop retries on supersession.
+A worker must recover from durable state after a lost lease, even on its last retry. Before repeating an external effect, prove its outcome with the owner or reuse the same provider-guaranteed idempotency key; never infer non-delivery from a timeout.
+
 ## Preserved STABLE: upgrade the storefront owner map before the next app release
 
 Use the verified, complete private JSON owner map for `stage-edge` (not DEV's bootstrap file).
