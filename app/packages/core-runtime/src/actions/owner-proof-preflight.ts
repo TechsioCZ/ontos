@@ -11,6 +11,7 @@ import { installOperationalScope } from '../db/scoped-transaction.ts';
 import type { CoreTransaction } from '../db/types.ts';
 import type { OperationalScope } from '../operations/context.ts';
 import type { OperationContextUnavailable } from '../operations/errors.ts';
+import { withTrustedClock } from '../operations/transaction-time.ts';
 import type { ReadServiceFactory } from '../reads/definition.ts';
 
 /**
@@ -111,7 +112,7 @@ const makeActionAuthorizationPreflightDatabase = (
       return yield* read(services);
     });
     return database.executor
-      .transaction((transaction) => program(transaction).pipe(Effect.exit))
+      .transaction((transaction) => program(transaction).pipe(withTrustedClock(transaction), Effect.exit))
       .pipe(
         Effect.mapError(transactionFailure),
         Effect.flatMap((exit) => (Exit.isSuccess(exit) ? Effect.succeed(exit.value) : Effect.failCause(exit.cause))),
@@ -119,7 +120,9 @@ const makeActionAuthorizationPreflightDatabase = (
   },
   transaction: (body) =>
     database.executor
-      .transaction((transaction) => Effect.exit(body({ execute: transaction.execute.bind(transaction) })))
+      .transaction((transaction) =>
+        body({ execute: transaction.execute.bind(transaction) }).pipe(withTrustedClock(transaction), Effect.exit),
+      )
       .pipe(
         Effect.mapError(transactionFailure),
         Effect.flatMap((exit) => (Exit.isSuccess(exit) ? Effect.succeed(exit.value) : Effect.failCause(exit.cause))),

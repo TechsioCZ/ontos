@@ -1,4 +1,5 @@
 import { Cause, DateTime, Effect, Exit, Option, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import type { AccessDecision } from '../../src/access/decision/contract.ts';
@@ -29,6 +30,8 @@ import { defineSystemModuleEntrypoint } from '../../src/modules/module-entrypoin
 import type { BoundAccessGate } from '../../src/operations/access-gate.ts';
 import { bindAccessGate } from '../../src/operations/access-gate.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
+import { OperationContextUnavailable } from '../../src/operations/errors.ts';
+import { trustedNow } from '../../src/operations/transaction-time.ts';
 import type { ReadHandlerContext } from '../../src/reads/context.ts';
 import { defineRead } from '../../src/reads/definition.ts';
 import type { ReadRegistration } from '../../src/reads/definition.ts';
@@ -313,7 +316,8 @@ const makeRuntime = Effect.fn('ReadAccessGateSuite.makeRuntime')(function* makeR
         evidence.parameterRows.push([...values]);
         return Effect.succeed([]);
       }
-      return text.includes('current_setting') || text === 'select transaction_timestamp() as operation_at'
+      return text.includes('current_setting') ||
+        /^select (?:clock|transaction)_timestamp\(\) as operation_at$/u.test(text)
         ? Effect.succeed([{ legal_entity_id: '', operation_at: operationAt, role: 'ontos_runtime', tenant_id: tenant }])
         : Effect.succeed([]);
     }),
@@ -376,6 +380,33 @@ const evidenceCapture = (): CapturedEvidence => ({ parameterRows: [] });
 /** The typed failure of one read run, or undefined when the read answered. */
 const failureOf = (exit: Exit.Exit<unknown, unknown>) =>
   Exit.isFailure(exit) ? exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined) : undefined;
+
+it.effect.each([-300_000, -5000, 5000, 300_000])(
+  'asks the access gate on the database clock with the application clock %i ms off it',
+  (offset) =>
+    Effect.gen(function* gateClock() {
+      const asked: string[] = [];
+      const allowed = answerOf('ALLOWED', {
+        groups: [{ clauses: [{ conditions: [{ _tag: 'AssignedTo', holder: principalHolder() }] }] }],
+      });
+      const list: BoundAccessGate['list'] = Effect.fnUntraced(function* datedList(question) {
+        asked.push(DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)));
+        return yield* allowed.list(question);
+      });
+      const runtime = yield* makeRuntime({ ...allowed, list }, evidenceCapture());
+      yield* TestClock.setTime(operationAt.getTime() + offset);
+      yield* runRead(runtime, listRead({}));
+      expect(asked).toEqual([operationAt.toISOString()]);
+    }),
+);
+
+it.effect('answers a clock an owner step cannot read as an outage, not as a defect', () =>
+  Effect.gen(function* lostClock() {
+    const lost = new OperationContextUnavailable({ code: 'operation_context_unavailable', reason: 'no clock' });
+    const runtime = yield* makeRuntime({ ...answerOf('ALLOWED'), list: () => Effect.die(lost) }, evidenceCapture());
+    expect(yield* Effect.flip(runRead(runtime, listRead({})))).toBe(lost);
+  }),
+);
 
 it.effect('filters a selectors-bearing list read with the predicate the gate resolved (O25)', () =>
   Effect.gen(function* predicateChannel() {

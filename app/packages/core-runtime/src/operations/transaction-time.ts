@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
-import { Context, DateTime, Effect, Predicate, Schema } from 'effect';
+import { Cause, Context, DateTime, Effect, Exit, Option, Predicate, Schema } from 'effect';
 import type { CoreDbExecutor, CoreTransaction } from '../db/types.ts';
 import { OperationContextUnavailable } from './errors.ts';
 
@@ -58,6 +58,28 @@ export const trustedNow = Effect.flatten(TrustedClock);
 /** Runs an owner step on the clock of `database`: its open transaction, or the pool where none is open. */
 export const withTrustedClock = (database: Pick<CoreDbExecutor, 'execute'>) =>
   Effect.updateService(TrustedClock, () => readOperationTime(database, sql`select clock_timestamp() as operation_at`));
+
+/**
+ * The clock an owner step could not read. A step with no failure of its own for it dies with it, so the runtime looks
+ * for it in the cause and answers the outage the caller also gets when the database fails anywhere else.
+ */
+export const lostClockOf = (cause: Cause.Cause<unknown>): Option.Option<OperationContextUnavailable> => {
+  for (const reason of cause.reasons) {
+    if (Cause.isDieReason(reason) && Schema.is(OperationContextUnavailable)(reason.defect)) {
+      return Option.some(reason.defect);
+    }
+  }
+  return Option.none();
+};
+
+/** Answers a clock lost anywhere in `program` as that typed outage. */
+export const answerLostClock = Effect.fnUntraced(function* answerLostClock<Value, Failure, Requirements>(
+  program: Effect.Effect<Value, Failure, Requirements>,
+): Effect.fn.Return<Value, Failure | OperationContextUnavailable, Requirements> {
+  const exit = yield* Effect.exit(program);
+  const lost = Exit.isFailure(exit) ? lostClockOf(exit.cause) : Option.none<OperationContextUnavailable>();
+  return yield* Option.isSome(lost) ? Effect.fail(lost.value) : exit;
+});
 
 /**
  * The select-list item `operation_at`: PostgreSQL's `statement_timestamp()`, the start of the statement

@@ -206,7 +206,7 @@ import {
   OperationContextInvalid,
   OperationContextUnavailable,
 } from '../operations/errors.ts';
-import { trustedNow, withTrustedClock } from '../operations/transaction-time.ts';
+import { answerLostClock, lostClockOf, trustedNow, withTrustedClock } from '../operations/transaction-time.ts';
 import type { ActionPolicy, ActionPolicyEvaluatorInput, ActionPreparationPolicyEvaluator } from './policy.ts';
 import { PolicyDenied } from './policy.ts';
 import type {
@@ -1224,6 +1224,15 @@ const makeHandlerExecutionError = () =>
     code: 'action_handler_execution_failed',
     reason: 'The Action handler failed unexpectedly',
   });
+
+/** An owner step ended with nothing the Action declares: a lost database clock is an outage, all else a defect. */
+const unexpectedOwnerFailure = Effect.fnUntraced(function* unexpectedOwnerFailure(
+  message: string,
+  cause: Cause.Cause<unknown>,
+) {
+  yield* Effect.logError(message, cause);
+  return yield* cause.pipe(lostClockOf, Option.getOrElse(makeHandlerExecutionError));
+});
 
 const decodeRegisteredMandateCommand = Effect.fn('ActionRuntime.decodeRegisteredMandateCommand')(
   function* decodeRegisteredMandateCommand(input: {
@@ -3473,8 +3482,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
           ) {
             return yield* Effect.failCause(preparationExit.cause);
           }
-          yield* Effect.logError('Unexpected Action service preparation defect', preparationExit.cause);
-          return yield* makeHandlerExecutionError();
+          return yield* unexpectedOwnerFailure('Unexpected Action service preparation defect', preparationExit.cause);
         }
         if (completedPolicies.size !== preparationPolicies.length) {
           return yield* new ActionPolicyEvaluationError({
@@ -3940,8 +3948,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                   return yield* Effect.fail(decodedDomainError.value);
                 }
               }
-              yield* Effect.logError('Unexpected Action execution defect', handlerExit.cause);
-              return yield* makeHandlerExecutionError();
+              return yield* unexpectedOwnerFailure('Unexpected Action execution defect', handlerExit.cause);
             }
             notifyStage('handler_executed');
 
@@ -4024,8 +4031,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                       return yield* failureReason.error.pipe(Cause.fail, Effect.failCause);
                     }
                   }
-                  yield* Effect.logError('Unexpected Action decoded-success hook defect', hookExit.cause);
-                  return yield* makeHandlerExecutionError();
+                  return yield* unexpectedOwnerFailure('Unexpected Action decoded-success hook defect', hookExit.cause);
                 }
               }
             }
@@ -4227,8 +4233,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
           return yield* Effect.failCause(cause);
         }
       }
-      yield* Effect.logError('Unexpected Action post-attempt hook failure', cause);
-      return yield* makeHandlerExecutionError();
+      return yield* unexpectedOwnerFailure('Unexpected Action post-attempt hook failure', cause);
     });
     const confirmOriginalRecovery = Effect.fn('ActionRuntime.confirmOriginalRecovery')(
       function* confirmOriginalRecovery(
@@ -4489,7 +4494,12 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
             onReplay: (replay) => markReplay.pipe(Effect.andThen(() => onReplay?.(replay) ?? Effect.void)),
             registration,
             // Owner checks before the owner transaction ask the same clock; an open transaction names its own.
-          }).pipe(withoutModuleOperationExecution, withoutAdmissionReads, withTrustedClock(database.executor)),
+          }).pipe(
+            withoutModuleOperationExecution,
+            withoutAdmissionReads,
+            withTrustedClock(database.executor),
+            answerLostClock,
+          ),
       );
     });
 

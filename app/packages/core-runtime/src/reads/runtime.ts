@@ -105,7 +105,7 @@ import {
   lockApplicationCompositionReadScope,
   precheckApplicationCompositionAdmission,
 } from '../modules/application-composition-authority.ts';
-import { trustedTransactionTime, withTrustedClock } from '../operations/transaction-time.ts';
+import { answerLostClock, trustedTransactionTime, withTrustedClock } from '../operations/transaction-time.ts';
 import type { ModuleEntrypointGatewayService } from '../modules/module-entrypoint-gateway.ts';
 import { ModuleEntrypointGateway } from '../modules/module-entrypoint-gateway.ts';
 import type { OperationalScope, OperationalScopeResolverService } from '../operations/context.ts';
@@ -1576,1159 +1576,746 @@ const readRuntimeFromDependencies = <
     return routed.pipe(Context.merge(engines), Context.merge(sessions));
   });
 
-  const runReadBoundary = Effect.fnUntraced(function* runReadEffect<
-    InputSchema extends Schema.ConstraintDecoder<unknown>,
-    ResultSchema extends Schema.ConstraintDecoder<unknown>,
-    Owner extends string,
-    Services,
-    HandlerError,
-    Requirements,
-    DomainErrorSchema extends Schema.ConstraintDecoder<{
-      readonly _tag: string;
-    }>,
-  >(
-    input: ReadRequest<
-      ReadRegistration<InputSchema, ResultSchema, Owner, Services, HandlerError, Requirements, DomainErrorSchema>
-    >,
-  ): Effect.fn.Return<ResultSchema['Type'], ReadCoreError | DomainErrorSchema['Type'], Requirements> {
-    const { registration } = input;
-    const { descriptor } = registration;
-    const decodedInput = yield* Schema.decodeUnknownEffect(descriptor.inputSchema, {
-      onExcessProperty: 'error',
-    })(input.input).pipe(
-      Effect.mapError((parseIssue) =>
-        preserveFailureCause(
-          new ReadInputValidationError({
-            code: 'read_input_invalid',
-            reason: 'The read input does not match its declared schema',
-          }),
-          parseIssue,
-        ),
-      ),
-    );
-    const queryHash = yield* computeReadQueryHash(descriptor.evidencePolicy.captureMode, decodedInput);
-    // oxlint-disable-next-line effect-native/no-sequential-independent-yields -- Preserve deterministic validation failure ordering: query normalization must fail before trusted-principal decoding.
-    const principal = yield* decodeTrustedPrincipalContext(input.principal).pipe(
-      Effect.filterOrFail(
-        (context) => !isTrustedSupportRecoveryPrincipalContext(context),
-        () =>
-          new ReadInputValidationError({
-            code: 'read_input_invalid',
-            reason: 'Support recovery context is not valid for Reads',
-          }),
-      ),
-      Effect.mapError((principalFailure) =>
-        preserveFailureCause(
-          new ReadInputValidationError({
-            code: 'read_input_invalid',
-            reason: 'The trusted read identity is invalid',
-          }),
-          principalFailure,
-        ),
-      ),
-    );
-    yield* requireOrganizationProcessingReadInput({
-      decodedInput,
-      entrypointKey: descriptor.entrypoint.entrypointKey,
-      principal,
-      requestPurpose: descriptor.accessWorkload?.requestPurpose,
-      schemaVersion: descriptor.schemaVersion,
-    });
-    const organizationRead = readVerifiedGatewayOrganizationGovernanceRead(principal);
-    if (organizationRead !== undefined) {
-      const expected = organizationRead.target;
-      const hash = yield* computeRequiredReadQueryHash(decodedInput);
-      if (
-        expected.entrypointKey !== descriptor.entrypoint.entrypointKey ||
-        expected.schemaVersion !== descriptor.schemaVersion ||
-        hash !== organizationRead.requestHash
-      ) {
-        return yield* new ReadInputValidationError({
-          code: 'read_input_invalid',
-          reason: 'Organization governance authority does not match the exact Read request',
-        });
-      }
-    }
-    const privacyDispatch = readVerifiedGatewayPrivacyDispatch(principal);
-    if (privacyDispatch !== undefined) {
-      const expected = privacyDispatch.target;
-      const hash = yield* computeRequiredReadQueryHash(decodedInput);
-      if (
-        expected.access !== 'read' ||
-        expected.entrypointKey !== descriptor.entrypoint.entrypointKey ||
-        expected.schemaVersion !== descriptor.schemaVersion ||
-        hash !== privacyDispatch.requestHash
-      ) {
-        return yield* new ReadInputValidationError({
-          code: 'read_input_invalid',
-          reason: 'Privacy dispatch authority does not match the exact Read request',
-        });
-      }
-    }
-    const nativeReadHash = readVerifiedGatewayRouteScope(principal)?.nativeReadReceiver?.requestHash;
-    if (nativeReadHash !== undefined && nativeReadHash !== (yield* computeRequiredReadQueryHash(decodedInput))) {
-      return yield* new ReadInputValidationError({
-        code: 'read_input_invalid',
-        reason: 'Native route authority does not match the exact Read request',
-      });
-    }
-    const recovery = readVerifiedGatewayRecovery(principal);
-    if (recovery !== undefined) {
-      const recoveryRequestHash = yield* computeRequiredReadQueryHash(decodedInput);
-      if (recoveryRequestHash !== recovery.requestHash) {
-        return yield* new ReadInputValidationError({
-          code: 'read_input_invalid',
-          reason: 'Receipt recovery authority does not match the exact Read request',
-        });
-      }
-    }
-    const compositionRevision = readVerifiedGatewayCompositionRevision(principal);
-    const transport = yield* Schema.decodeUnknownEffect(ReadTransportSchema)(input.transport).pipe(
-      Effect.mapError((parseIssue) =>
-        preserveFailureCause(
-          new ReadInputValidationError({
-            code: 'read_input_invalid',
-            reason: 'The read transport metadata is invalid',
-          }),
-          parseIssue,
-        ),
-      ),
-    );
-    stage('input_decoded');
-    const accessActor = resolveCoreReadReceiverActor(registration, receiverBindings);
-    const storefrontSearchRead = readVerifiedStorefrontSearchRead(principal);
-    /** A storefront search read admits only a read the storefront edge makes for its Storefront Client. */
-    const refuseStorefrontSearchReadElsewhere = () =>
-      storefrontSearchRead !== undefined &&
-      (descriptor.entrypoint.access !== 'read' ||
-        descriptor.accessActor?.callers.some((caller: string) => caller === STOREFRONT_EDGE_APP_ID) !== true ||
-        descriptor.accessActor.subjectWorkloads?.includes(STOREFRONT_CLIENT_WORKLOAD) !== true)
-        ? Effect.fail(
-            new ReadPermissionDenied({
-              code: 'read_permission_denied',
-              reason: 'A storefront search read admits only a read the storefront edge makes for its client',
+  const runReadBoundary = Effect.fnUntraced(
+    function* runReadEffect<
+      InputSchema extends Schema.ConstraintDecoder<unknown>,
+      ResultSchema extends Schema.ConstraintDecoder<unknown>,
+      Owner extends string,
+      Services,
+      HandlerError,
+      Requirements,
+      DomainErrorSchema extends Schema.ConstraintDecoder<{
+        readonly _tag: string;
+      }>,
+    >(
+      input: ReadRequest<
+        ReadRegistration<InputSchema, ResultSchema, Owner, Services, HandlerError, Requirements, DomainErrorSchema>
+      >,
+    ): Effect.fn.Return<ResultSchema['Type'], ReadCoreError | DomainErrorSchema['Type'], Requirements> {
+      const { registration } = input;
+      const { descriptor } = registration;
+      const decodedInput = yield* Schema.decodeUnknownEffect(descriptor.inputSchema, {
+        onExcessProperty: 'error',
+      })(input.input).pipe(
+        Effect.mapError((parseIssue) =>
+          preserveFailureCause(
+            new ReadInputValidationError({
+              code: 'read_input_invalid',
+              reason: 'The read input does not match its declared schema',
             }),
-          )
-        : Effect.void;
-    yield* refuseStorefrontSearchReadElsewhere();
-    if (isRepeatableReadPrincipalContext(principal) && descriptor.entrypoint.access !== 'read') {
-      return yield* new ReadPermissionDenied({
-        code: 'read_permission_denied',
-        reason: 'A repeatable read assertion admits only a plain read',
-      });
-    }
-    const usesAccessGate = descriptor.entrypoint.authorization.kind === 'protected';
-    /**
-     * The registered, decoded carriers of this read: definition time already decoded, validated and
-     * froze them, so no request decodes them again (O5, O58, O59, O72). A protected read without any
-     * carrier is answered by the gate's own `deny.declaration_missing`, never by an implicit allow
-     * (O62).
-     */
-    // An absent carrier stays absent. Only an explicit host-bound actor receives the host's captured callers.
-    const accessCarrier: GateInput['carrier'] = withOptional(
-      withOptional(
-        withOptional(
-          { entrypoint: descriptor.entrypoint, schemaVersion: descriptor.schemaVersion },
-          'accessDeclaration',
-          descriptor.accessDeclaration,
-        ),
-        'accessWorkload',
-        descriptor.accessWorkload,
-      ),
-      'accessActor',
-      accessActor,
-    );
-    /**
-     * A field group is always decided on rights (D6, O17). An `identity` read admits its relayed subject
-     * before any grant is read, so its groups keep the read's callers but decide the subject's own grants
-     * for the field capability. A workload subject holds no field grant, so the groups name no workload
-     * subject and its governed fields are projected out, whichever mode admitted it to the read.
-     */
-    const fieldGroupActor = readFieldGroupActor(accessActor);
-
-    /** The legacy resolution of a read still on a legacy kind; removed with those kinds (C03b). */
-    const prepareLegacyReadAuthorization = Effect.fn('ReadRuntime.prepareLegacyReadAuthorization')(
-      function* prepareLegacyReadAuthorizationEffect(
-        legacyInput: InputSchema['Type'],
-        scope: OperationalScope,
-      ): Effect.fn.Return<LegacyReadAuthorization, ReadCoreError> {
-        const { conditionalAdditionalTargets, permissionTarget } = yield* resolveReadPermissionTarget(
-          registration,
-          legacyInput,
-          scope,
-        );
-        // oxlint-disable-next-line effect-native/no-sequential-independent-yields -- Preserve primary-before-resource resolver execution because owner callbacks may throw or observe mutable state.
-        const resourcePermissionTarget = yield* resolveReadResourcePermissionTarget(
-          legacyInput,
-          scope,
-          getReadResourcePermissionTargetResolver(registration),
-        );
-        const ownerAuthorizationTargets: readonly OwnerAuthorizationTarget[] = Object.freeze([
-          ...(permissionTarget.kind === 'any_of' ? permissionTarget.targets : [permissionTarget]).map((target) =>
-            toOwnerAuthorizationTarget(target, scope),
+            parseIssue,
           ),
-          ...conditionalAdditionalTargets.map((target) => toOwnerAuthorizationTarget(target, scope)),
-          ...(Option.isNone(resourcePermissionTarget)
-            ? []
-            : [
-                {
-                  kind: 'resource' as const,
-                  permission: 'read' as const,
-                  resource: resourcePermissionTarget.value.resource,
-                },
-              ]),
-        ]);
-        return Object.freeze({
-          conditionalAdditionalTargets,
-          ownerAuthorizationTargets,
-          permissionTarget,
-          permissionTargetMetadata: targetMetadata(permissionTarget, scope),
-          resourcePermissionTarget,
-        });
-      },
-    );
-
-    /**
-     * The declared result paths this caller may not read (O17). Field access rides the parent read it
-     * belongs to (D14, O58, O74): a record-scoped read decides each group with the record it returns
-     * and that record's own parent read; a scope-wide read has no record, so its groups ride the
-     * read's own capability decided scope-wide in this same scope; and a row-scoped read applies that
-     * same scope-wide shape with its row filter bounding the rows they apply to (O25).
-     */
-    const decideReadFieldPaths = Effect.fn('ReadRuntime.decideReadFieldPaths')(function* decideReadFieldPathsEffect(
-      decidedAt: Date,
-      readScope: OperationalScope,
-      readTarget: Option.Option<AccessRecordTarget>,
-    ): Effect.fn.Return<readonly (readonly string[])[], ReadPermissionUnavailable> {
-      const declaredGroups = descriptor.accessFieldGroups ?? NO_ACCESS_FIELD_GROUPS;
-      const parent = descriptor.accessDeclaration;
-      if (accessDecision === undefined || parent === undefined) {
-        if (declaredGroups.length === 0) {
-          return NO_FIELD_PATHS;
-        }
-        // Definition time refuses a field group without its parent declaration (O58); a registration
-        // that lost one is a Core defect, so the read answers a retryable 503, never a projection.
-        return yield* new ReadPermissionUnavailable({
-          code: 'read_permission_unavailable',
-          reason: 'The declared read field groups could not be decided',
-        });
-      }
-      // The published release also governs what it named before this deploy (T1-2): a path the code
-      // dropped or moved, or a whole group it deleted, stays projected out until a release without it is published.
-      const governed =
-        options.releasedFieldPaths === undefined
-          ? declaredGroups
-          : yield* options.releasedFieldPaths.governed(parent.key, declaredGroups).pipe(
-              Effect.mapError((cause) =>
-                preserveFailureCause(
-                  new ReadPermissionUnavailable({
-                    code: 'read_permission_unavailable',
-                    reason: 'The published read field groups could not be read',
-                  }),
-                  cause,
-                ),
-              ),
-            );
-      const groups = individualFieldPaths(governed);
-      if (groups.length === 0) {
-        return NO_FIELD_PATHS;
-      }
-      const rowScoped = ROW_SCOPED_READ_ACCESS_KINDS.has(descriptor.accessKind);
-      const parentRead = parentReadOf(readTarget, parent);
-      // A pending path is denied without asking. Every other path stays one question of one batch, never one
-      // question per key: the engine checks each path against the reviewed grant.
-      const asked = groups.filter((group) => !isPendingFieldGroup(group));
-      const questions = asked.map((group) => ({
-        // A group rides its read's caller contract: a relayed or workload caller the read admits is
-        // decided on the group, not refused for a carrier that names no actor (D6).
-        carrier: withOptional({ ...accessCarrier, accessDeclaration: group }, 'accessActor', fieldGroupActor),
-        legalEntityScope: descriptor.legalEntityScope,
-        now: decidedAt,
-        scope: readScope,
-      }));
-      // Only the decision of a list answer is read here, and the projected dimensions classify only its predicate.
-      const answers = rowScoped
-        ? (yield* accessDecision.listMany(questions.map((question) => ({ ...question, projectedDimensions: [] })))).map(
-            ({ decision }) => decision,
-          )
-        : yield* accessDecision.decideMany(
-            questions.map((question) =>
-              withOptional(
-                withOptional(question, 'parentRead', parentRead),
-                'target',
-                Option.getOrUndefined(readTarget),
-              ),
-            ),
-          );
-      if (answers.length !== asked.length || answers.some(({ outcome }) => outcome === 'UNAVAILABLE')) {
-        // An unreadable or missing field decision is retryable, never a silent projection (O48b).
-        return yield* new ReadPermissionUnavailable({
-          code: 'read_permission_unavailable',
-          reason: 'Read field authorization is temporarily unavailable',
-        });
-      }
-      const allowed = new Set(asked.filter((_group, index) => answers[index]?.outcome === 'ALLOWED'));
-      return groups.flatMap((group) => (allowed.has(group) ? [] : group.fields.map((field) => field.split('.'))));
-    });
-
-    /**
-     * The one v2 authorization question this read asks (CUTOVER-PLAN §3.1): a single-record read is
-     * decided with its record target, a list, report or search read is decided as a list whose
-     * predicate the owner applies inside its own query (O25), and the field groups this caller lacks
-     * are projected out of the result (D14, O58, O17).
-     * The gate owns its scoped reads and decision evidence; no owner transaction is held over its
-     * network calls. Owner SQL and final disclosure reacquire the composition fence independently.
-     */
-    const authorizeThroughGate = Effect.fn('ReadRuntime.authorizeThroughGate')(function* authorizeThroughGateEffect(
-      readScope: OperationalScope,
-      readTarget: Option.Option<AccessRecordTarget>,
-    ): Effect.fn.Return<ReadGateAuthorization, ReadPermissionUnavailable> {
-      if (accessDecision === undefined) {
-        return UNAVAILABLE_GATE_AUTHORIZATION;
-      }
-      const now = yield* DateTime.nowAsDate;
-      const question = withOptionalProperty(
-        {
-          carrier: accessCarrier,
-          legalEntityScope: descriptor.legalEntityScope,
-          now,
-          scope: readScope,
-        },
-        Option.isSome(readTarget),
-        'target',
-        Option.getOrUndefined(readTarget),
-        {},
+        ),
       );
-      const rowScoped = ROW_SCOPED_READ_ACCESS_KINDS.has(descriptor.accessKind);
-      const listing: ListAccessResolution | undefined = rowScoped ? yield* accessDecision.list(question) : undefined;
-      const decision: AccessDecision =
-        listing === undefined ? yield* accessDecision.decide(question) : listing.decision;
-      // A read is never proposable, so only an ALLOWED decision may read (O45).
-      if (decision.outcome !== 'ALLOWED') {
-        if (decision.outcome === 'UNAVAILABLE') {
-          return UNAVAILABLE_GATE_AUTHORIZATION;
-        }
-        // The refusal names the gate's reason codes, as an owner-local refusal names its own: a module call refused
-        // for its workload subject or company is otherwise indistinguishable from a person without the grant.
-        yield* Effect.logWarning('Read refused').pipe(
-          Effect.annotateLogs({
-            reason: 'The access gate denies this Read',
-            reasons: decision.reasons.map(({ code }) => code).join(','),
-            refusalCompany: readScope.legalEntityId ?? 'none',
-            refusedCapability: descriptor.accessDeclaration?.key ?? descriptor.readKey,
-            refusedRead: descriptor.readKey,
-          }),
-        );
-        return { decision: 'denied', deniedFieldPaths: NO_FIELD_PATHS };
-      }
-      const listAccess = listing?.predicate;
-      if (rowScoped && listAccess === undefined) {
-        // A list answer without a predicate describes no matching row, so it never widens into an
-        // unfiltered read of the scope (B1, D16, O25).
-        return { decision: 'denied', deniedFieldPaths: NO_FIELD_PATHS };
-      }
-      const deniedFieldPaths = yield* decideReadFieldPaths(now, readScope, readTarget);
-      return withOptionalProperty(
-        { decidedAt: now, decision: 'allowed' as const, deniedFieldPaths, mainAccessDecision: decision },
-        listAccess !== undefined,
-        'listAccess',
-        listAccess,
-        {},
+      const queryHash = yield* computeReadQueryHash(descriptor.evidencePolicy.captureMode, decodedInput);
+      // oxlint-disable-next-line effect-native/no-sequential-independent-yields -- Preserve deterministic validation failure ordering: query normalization must fail before trusted-principal decoding.
+      const principal = yield* decodeTrustedPrincipalContext(input.principal).pipe(
+        Effect.filterOrFail(
+          (context) => !isTrustedSupportRecoveryPrincipalContext(context),
+          () =>
+            new ReadInputValidationError({
+              code: 'read_input_invalid',
+              reason: 'Support recovery context is not valid for Reads',
+            }),
+        ),
+        Effect.mapError((principalFailure) =>
+          preserveFailureCause(
+            new ReadInputValidationError({
+              code: 'read_input_invalid',
+              reason: 'The trusted read identity is invalid',
+            }),
+            principalFailure,
+          ),
+        ),
       );
-    });
-
-    /** Transitional: the legacy checks of a read still on a legacy kind; removed with those kinds (C03b). */
-    /**
-     * A person's selected-company access is the scope resolution's own gate question (O28): this read resolved its
-     * scope, and resolution refuses every company the person may not select. A v2 person holds no tuple of the
-     * retired `legal_entity#access` relation, so it is not asked for them. Only a principal Core reads as human is
-     * answered here, and an agent only for its own proposal queue. An agent on any other legacy read is refused here
-     * instead of asking the retired relation: v2 writes no legacy tuple for an agent, so that question is a foregone
-     * denial, and asking it would make an agent's refusal depend on a legacy relation this product no longer writes.
-     * A workload and an unreadable kind keep the legacy relation check.
-     */
-    const selectedCompanyDecision = Effect.fn('ReadRuntime.selectedCompanyDecision')(
-      function* selectedCompanyDecisionEffect(
-        target: ResolvedReadPermissionTarget,
-        readScope: OperationalScope,
-      ): Effect.fn.Return<Option.Option<PermissionDecision>> {
-        if (options.principalKinds === undefined || !isSelectedCompanyTarget(target, readScope)) {
-          return Option.none();
-        }
-        const kind = yield* options.principalKinds
-          .readKind({
-            principalId: PrincipalIdSchema.make(readScope.principalId),
-            scope: readScope,
-            tenantId: TenantIdSchema.make(readScope.tenantId),
-          })
-          .pipe(Effect.option);
-        const resolved = Option.flatten(kind);
-        if (Option.contains(resolved, 'human')) {
-          return Option.some('allowed');
-        }
-        if (!Option.contains(resolved, 'agent')) {
-          return Option.none();
-        }
-        // An agent reads its own proposal queue while the v2 gate lets it select the company: the gate re-reads its
-        // connection row and both the agent and the operator that row names must act there. It holds no legacy tuple.
-        const { legalEntityId } = readScope;
+      yield* requireOrganizationProcessingReadInput({
+        decodedInput,
+        entrypointKey: descriptor.entrypoint.entrypointKey,
+        principal,
+        requestPurpose: descriptor.accessWorkload?.requestPurpose,
+        schemaVersion: descriptor.schemaVersion,
+      });
+      const organizationRead = readVerifiedGatewayOrganizationGovernanceRead(principal);
+      if (organizationRead !== undefined) {
+        const expected = organizationRead.target;
+        const hash = yield* computeRequiredReadQueryHash(decodedInput);
         if (
-          descriptor.readKey !== agentProposalQueueReadKey ||
-          accessDecision === undefined ||
-          legalEntityId === undefined ||
-          readScope.connection?.agentConnection === undefined
+          expected.entrypointKey !== descriptor.entrypoint.entrypointKey ||
+          expected.schemaVersion !== descriptor.schemaVersion ||
+          hash !== organizationRead.requestHash
         ) {
-          return Option.some('denied');
-        }
-        const selectable = yield* accessDecision
-          .selectableLegalEntities({ now: yield* DateTime.nowAsDate, scope: readScope })
-          .pipe(Effect.option);
-        return Option.some(
-          Option.exists(selectable, (companies) => companies.some((company) => company === legalEntityId))
-            ? 'allowed'
-            : 'denied',
-        );
-      },
-    );
-
-    const checkLegacyReadAuthorization = Effect.fn('ReadRuntime.checkLegacyReadAuthorization')(
-      function* checkLegacyReadAuthorizationEffect(legacy: LegacyReadAuthorization, readScope: OperationalScope) {
-        const answered = yield* selectedCompanyDecision(legacy.permissionTarget, readScope);
-        const permissionDecision = Option.isSome(answered)
-          ? answered.value
-          : yield* checkPermissionTarget(
-              contextAccess,
-              readScope,
-              legacy.permissionTarget,
-              descriptor.legalEntityScope === 'forbidden',
-            );
-        const resourcePermissionDecision: PermissionDecision = Option.isSome(legacy.resourcePermissionTarget)
-          ? yield* checkAtomicPermissionTarget(
-              contextAccess,
-              readScope,
-              { kind: 'resource', resource: legacy.resourcePermissionTarget.value.resource },
-              false,
-            )
-          : 'allowed';
-        const conditionalAdditionalDecisions = yield* Effect.forEach(
-          legacy.conditionalAdditionalTargets,
-          (target) => checkAtomicPermissionTarget(contextAccess, readScope, target, false),
-          { concurrency: 3 },
-        );
-        const entrypointPermissionDecision = yield* checkEntrypointContextPermission(
-          contextAccess,
-          readScope,
-          descriptor,
-          canonicalPermissionTarget(legacy.permissionTarget),
-          permissionDecision,
-        );
-        return [
-          permissionDecision,
-          resourcePermissionDecision,
-          ...conditionalAdditionalDecisions,
-          entrypointPermissionDecision,
-        ];
-      },
-    );
-
-    /** The receiving owner release must be the one the active Application Composition admits. */
-    const admitReadComposition = Effect.fn('ReadRuntime.admitReadComposition')(function* admitReadCompositionEffect(
-      earlyCompositionRevision: string | undefined,
-    ) {
-      const admission =
-        options.applicationComposition !== undefined && options.expectedDeployment !== undefined
-          ? yield* loadModuleOperationAdmission(
-              options.applicationComposition,
-              options.expectedDeployment,
-              registration,
-              principal,
-              options.ownerRegistration,
-              shellSystemReads,
-            ).pipe(Effect.mapError(unavailableReadComposition))
-          : undefined;
-      const admittedCompositionRevision = admission?.revision ?? compositionRevision;
-      if (earlyCompositionRevision !== undefined && earlyCompositionRevision !== admittedCompositionRevision) {
-        return yield* unavailableReadComposition();
-      }
-      if (admission?.catalog !== undefined) {
-        yield* validateBoundOperationOwner(registration, admission.catalog, options.ownerRegistration).pipe(
-          Effect.mapError(unavailableReadComposition),
-        );
-      }
-      return admittedCompositionRevision;
-    });
-
-    /**
-     * Core's answers to the descriptor's extra access questions, asked only after the read's own decision
-     * was ALLOWED: at the same instant and in the same scope as the own decision. None declared: none.
-     */
-    const answerReadAccessQuestions = Effect.fn('ReadRuntime.answerReadAccessQuestions')(
-      function* answerReadAccessQuestionsEffect(
-        gateAuthorization: ReadGateAuthorization,
-        readScope: OperationalScope,
-      ): Effect.fn.Return<AccessAnswers<AccessQuestions> | undefined, ReadPermissionUnavailable> {
-        const accessQuestions = getReadAccessQuestions(registration);
-        if (accessQuestions.length === 0) {
-          return undefined;
-        }
-        const { decidedAt, mainAccessDecision } = gateAuthorization;
-        if (decidedAt === undefined || mainAccessDecision === undefined) {
-          // Definition time admits questions only on a protected read, which the gate decided allowed.
-          return yield* new ReadPermissionUnavailable({
-            code: 'read_permission_unavailable',
-            reason: 'The access questions of this Read could not be asked',
+          return yield* new ReadInputValidationError({
+            code: 'read_input_invalid',
+            reason: 'Organization governance authority does not match the exact Read request',
           });
         }
-        // The gate owns its scoped reads here, as for the read's own decision: no owner transaction is held.
-        return yield* answerAccessQuestions({
-          gate: accessDecision,
-          now: decidedAt,
-          own: withOptional({ decision: mainAccessDecision }, 'listAccess', gateAuthorization.listAccess),
-          questions: resolveCoreReadAccessQuestions(accessQuestions, receiverBindings),
-          scope: readScope,
+      }
+      const privacyDispatch = readVerifiedGatewayPrivacyDispatch(principal);
+      if (privacyDispatch !== undefined) {
+        const expected = privacyDispatch.target;
+        const hash = yield* computeRequiredReadQueryHash(decodedInput);
+        if (
+          expected.access !== 'read' ||
+          expected.entrypointKey !== descriptor.entrypoint.entrypointKey ||
+          expected.schemaVersion !== descriptor.schemaVersion ||
+          hash !== privacyDispatch.requestHash
+        ) {
+          return yield* new ReadInputValidationError({
+            code: 'read_input_invalid',
+            reason: 'Privacy dispatch authority does not match the exact Read request',
+          });
+        }
+      }
+      const nativeReadHash = readVerifiedGatewayRouteScope(principal)?.nativeReadReceiver?.requestHash;
+      if (nativeReadHash !== undefined && nativeReadHash !== (yield* computeRequiredReadQueryHash(decodedInput))) {
+        return yield* new ReadInputValidationError({
+          code: 'read_input_invalid',
+          reason: 'Native route authority does not match the exact Read request',
         });
-      },
-    );
-
-    /** The owner rule's question, completed with the `operationAt` of each transaction that asks it. */
-    const ownerQuestionOf = (
-      readScope: OperationalScope,
-      ownerAuthorizationTargets: readonly OwnerAuthorizationTarget[],
-      accessTarget: Option.Option<AccessRecordTarget>,
-      accessOwnerFacts: Option.Option<OwnerAccessFacts>,
-    ) =>
-      withOptionalProperty(
-        withOptionalProperty(
-          {
-            capabilityKey: descriptor.accessDeclaration?.key ?? descriptor.readKey,
-            operation: 'read' as const,
-            operationKey: descriptor.readKey,
-            owningModuleKey: descriptor.owningModuleKey,
-            scope: readScope,
-            targets: ownerAuthorizationTargets,
-          },
-          Option.isSome(accessTarget),
-          'target',
-          Option.getOrUndefined(accessTarget),
-          {},
-        ),
-        Option.isSome(accessOwnerFacts),
-        'ownerFacts',
-        Option.getOrUndefined(accessOwnerFacts),
-        {},
-      );
-
-    /**
-     * The `{ run }` form, after admission: no transaction is held here. The kernel decides the owner rule
-     * before the module's code and fences the admitted revision in every transaction it opens, and the
-     * run-form executor writes the read's evidence in its own fenced transaction.
-     */
-    const executeRunForm = (admitted: AdmittedRunForm) =>
-      Effect.scoped(
-        buildKernel(observedRead(runReadBoundary)).pipe(
-          Effect.flatMap((kernel) =>
-            executeRunFormRead(
-              registration,
-              withOptional(
-                withOptional(
-                  withOptional(
-                    {
-                      access: admitted.accessAnswers ?? NO_ACCESS_ANSWERS,
-                      decodedInput,
-                      deniedFieldPaths: admitted.gateAuthorization.deniedFieldPaths,
-                      facts: {
-                        compositionRevision: admitted.admittedCompositionRevision,
-                        identity: requestExecutionOf(principal),
-                        operationKey: descriptor.readKey,
-                        owningModuleKey: descriptor.owningModuleKey,
-                      },
-                      lease: (effect) =>
-                        withReadExecution(
-                          {
-                            loadCatalog: operationCatalogLoader(operationAuthority, admitted.executionRevision),
-                            ownerRegistration: options.ownerRegistration,
-                            phase: 'execution',
-                            registration,
-                            revision: admitted.executionRevision,
-                            scope: admitted.scope,
-                          },
-                          effect,
-                        ),
-                      ownerQuestion: admitted.ownerQuestion,
-                      permissionTargetMetadata: admitted.permissionTargetMetadata,
-                      queryHash,
-                      scope: admitted.scope,
-                      usesAccessGate,
-                      workloadAdmission: withOptional(
-                        { carrier: accessCarrier },
-                        'decision',
-                        admitted.gateAuthorization.mainAccessDecision,
-                      ),
-                    },
-                    'listAccess',
-                    admitted.gateAuthorization.listAccess,
-                  ),
-                  'audience',
-                  input.audience,
-                ),
-                'shellAccess',
-                isBoundShellSystemRead(registration, shellSystemReads) && accessDecision !== undefined
-                  ? (opening: OwnerTransactionOpening, ownerScope: OperationalScope) =>
-                      bindRunFormShellSystemReadAccess(accessDecision, opening, ownerScope)
-                  : undefined,
-              ),
-            ).pipe(Effect.provideContext(kernel)),
+      }
+      const recovery = readVerifiedGatewayRecovery(principal);
+      if (recovery !== undefined) {
+        const recoveryRequestHash = yield* computeRequiredReadQueryHash(decodedInput);
+        if (recoveryRequestHash !== recovery.requestHash) {
+          return yield* new ReadInputValidationError({
+            code: 'read_input_invalid',
+            reason: 'Receipt recovery authority does not match the exact Read request',
+          });
+        }
+      }
+      const compositionRevision = readVerifiedGatewayCompositionRevision(principal);
+      const transport = yield* Schema.decodeUnknownEffect(ReadTransportSchema)(input.transport).pipe(
+        Effect.mapError((parseIssue) =>
+          preserveFailureCause(
+            new ReadInputValidationError({
+              code: 'read_input_invalid',
+              reason: 'The read transport metadata is invalid',
+            }),
+            parseIssue,
           ),
-        ),
-      ).pipe(withTrustedClock(database.executor));
-
-    /**
-     * A storefront search read admitted earlier in this process runs on that admission while the assertion lives
-     * (owner decision of 11 December 2026). Only a `{ run }` read whose admission depends on nothing but the
-     * assertion reuses one: no input-derived target, owner facts, policy or access question. Every transaction the
-     * run opens still fences the admitted revision and decides the owner rule.
-     */
-    const reusableAdmission = (): string | undefined =>
-      storefrontSearchRead === undefined ||
-      getReadRun(registration) === undefined ||
-      !usesAccessGate ||
-      descriptor.policies.length > 0 ||
-      getReadAccessTargetResolver(registration) !== undefined ||
-      getReadOwnerFactsResolver(registration) !== undefined ||
-      getReadAccessQuestions(registration).length > 0
-        ? undefined
-        : storefrontSearchReadAdmissions.key(storefrontSearchRead, descriptor.readKey);
-    const admissionKey = reusableAdmission();
-    /** Keeps an admitted run for the assertion's life; a refused admission never reaches here. */
-    const keepAdmission = (admitted: AdmittedRunForm) =>
-      admissionKey === undefined || storefrontSearchRead === undefined
-        ? Effect.void
-        : Clock.currentTimeMillis.pipe(
-            Effect.map((nowMillis) =>
-              storefrontSearchReadAdmissions.set(admissionKey, storefrontSearchRead, admitted, nowMillis),
-            ),
-          );
-    const heldAdmission = yield* storefrontSearchReadAdmissions.held(admissionKey, yield* Clock.currentTimeMillis);
-
-    const executeTrustedRead = Effect.fn('ReadRuntime.executeTrustedRead')(function* executeTrustedReadEffect(
-      executor: CoreDbExecutor,
-    ) {
-      const scope = yield* scopeResolver.resolve(
-        withOptionalProperty(
-          withOptionalProperty(
-            {
-              correlationId: transport.correlationId,
-              legalEntityScope: descriptor.legalEntityScope,
-              principal,
-            },
-            transport.traceId !== undefined,
-            'traceId',
-            transport.traceId,
-            {},
-          ),
-          input.audience !== undefined,
-          'audience',
-          input.audience,
-          {},
         ),
       );
-      stage('scope_validated');
-      // The descriptor decides which authority answers (O62, O68): a v2 carrier is decided by the one
-      // access gate, and a descriptor still on a legacy kind keeps the legacy checks until C05 moves it.
-      const accessTarget = usesAccessGate
-        ? yield* resolveReadAccessTarget(decodedInput, scope, getReadAccessTargetResolver(registration))
-        : Option.none<AccessRecordTarget>();
-      const accessOwnerFacts = usesAccessGate
-        ? yield* resolveReadOwnerFacts(decodedInput, scope, getReadOwnerFactsResolver(registration))
-        : Option.none<OwnerAccessFacts>();
-      const legacyAuthorization = usesAccessGate
-        ? Option.none<LegacyReadAuthorization>()
-        : Option.some(yield* prepareLegacyReadAuthorization(decodedInput, scope));
-      const permissionTarget = Option.isSome(legacyAuthorization)
-        ? legacyAuthorization.value.permissionTarget
-        : undefined;
-      const ownerAuthorizationTargets: readonly OwnerAuthorizationTarget[] = Option.isSome(legacyAuthorization)
-        ? legacyAuthorization.value.ownerAuthorizationTargets
-        : NO_OWNER_AUTHORIZATION_TARGETS;
-      const permissionTargetMetadata = Option.isSome(legacyAuthorization)
-        ? legacyAuthorization.value.permissionTargetMetadata
-        : accessTargetMetadata(descriptor.accessDeclaration, accessTarget);
-      const { earlyCompositionRevision, intrinsicDependencies } = yield* prepareOperationIntrinsicState(
-        registration,
-        principal,
-        { ...options, shellSystemReads },
-      ).pipe(Effect.mapError(unavailableReadComposition));
-      const snapshot = yield* gateway.prepareSnapshot(scope, [descriptor.entrypoint], intrinsicDependencies);
-      yield* gateway.check(snapshot, descriptor.entrypoint);
-      stage('module_state_checked');
-
-      const gateAuthorization: ReadGateAuthorization = usesAccessGate
-        ? yield* authorizeThroughGate(scope, accessTarget)
-        : LEGACY_GATE_AUTHORIZATION;
-      const gatePermissionDecision: PermissionDecision = gateAuthorization.decision;
-      const legacyPermissionDecisions: readonly PermissionDecision[] = Option.isSome(legacyAuthorization)
-        ? yield* checkLegacyReadAuthorization(legacyAuthorization.value, scope)
-        : NO_PERMISSION_DECISIONS;
-      const authorizationDecisions: readonly PermissionDecision[] = [
-        gatePermissionDecision,
-        ...legacyPermissionDecisions,
-      ];
-      stage('permission_checked');
-      if (authorizationDecisions.includes('denied')) {
-        yield* persistReadEvidenceForComposition(
-          executor,
-          withOptionalProperty(
-            {
-              accessKind: descriptor.accessKind,
-              captureMode: descriptor.evidencePolicy.captureMode,
-              outcome: 'denied',
-              outcomeCode: usesAccessGate ? 'access_denied' : 'spicedb_permission_denied',
-              outcomeStage: 'authz',
-              policyKey: descriptor.evidencePolicy.policyKey,
-            },
-            queryHash !== undefined,
-            'queryHash',
-            queryHash,
-            {
-              readKey: descriptor.readKey,
-              resultCount: 0,
-              scope,
-              servingModuleKey: descriptor.owningModuleKey,
-              ...permissionTargetMetadata,
-            },
-          ),
-          options.databaseIdentities,
-          earlyCompositionRevision ?? compositionRevision,
-        );
+      stage('input_decoded');
+      const accessActor = resolveCoreReadReceiverActor(registration, receiverBindings);
+      const storefrontSearchRead = readVerifiedStorefrontSearchRead(principal);
+      /** A storefront search read admits only a read the storefront edge makes for its Storefront Client. */
+      const refuseStorefrontSearchReadElsewhere = () =>
+        storefrontSearchRead !== undefined &&
+        (descriptor.entrypoint.access !== 'read' ||
+          descriptor.accessActor?.callers.some((caller: string) => caller === STOREFRONT_EDGE_APP_ID) !== true ||
+          descriptor.accessActor.subjectWorkloads?.includes(STOREFRONT_CLIENT_WORKLOAD) !== true)
+          ? Effect.fail(
+              new ReadPermissionDenied({
+                code: 'read_permission_denied',
+                reason: 'A storefront search read admits only a read the storefront edge makes for its client',
+              }),
+            )
+          : Effect.void;
+      yield* refuseStorefrontSearchReadElsewhere();
+      if (isRepeatableReadPrincipalContext(principal) && descriptor.entrypoint.access !== 'read') {
         return yield* new ReadPermissionDenied({
           code: 'read_permission_denied',
-          reason: 'The principal is not permitted to perform this read',
+          reason: 'A repeatable read assertion admits only a plain read',
         });
       }
-      if (authorizationDecisions.some((decision) => decision !== 'allowed')) {
-        return yield* new ReadPermissionUnavailable({
-          code: 'read_permission_unavailable',
-          reason: 'Read authorization is temporarily unavailable',
-        });
-      }
-      const admittedCompositionRevision = yield* admitReadComposition(earlyCompositionRevision);
-      const executionRevision = admittedCompositionRevision ?? '';
-      const policies = getReadPolicyImplementations(registration);
-      yield* withReadExecution(
-        {
-          loadCatalog: operationCatalogLoader(operationAuthority, executionRevision),
-          ownerRegistration: options.ownerRegistration,
-          phase: 'execution',
-          registration,
-          revision: executionRevision,
-          scope,
-        },
-        Effect.forEach(
-          descriptor.policies.entries(),
-          ([index, policyDescriptor]): Effect.Effect<void, ReadCoreError> => {
-            const policy = policies[index];
-            if (policy === undefined) {
-              return Effect.fail(
-                new ReadPolicyEvaluationError({
-                  code: 'read_policy_evaluation_failed',
-                  reason: 'A required read Policy is unavailable',
-                }),
-              );
-            }
-            return policy
-              .evaluate({
-                action: {
-                  actionKey: descriptor.readKey,
-                  owningModuleKey: descriptor.owningModuleKey,
-                  schemaVersion: descriptor.schemaVersion,
-                },
-                payload: decodedInput,
-                principal: scope,
-                target: permissionTargetMetadata,
-                transport: withOptionalProperty(
-                  { correlationId: transport.correlationId },
-                  transport.traceId !== undefined,
-                  'traceId',
-                  transport.traceId,
-                  {},
-                ),
-              })
-              .pipe(
-                Effect.catchTag('PolicyDenied', (failure) =>
-                  persistReadEvidenceForComposition(
-                    executor,
-                    withOptionalProperty(
-                      {
-                        accessKind: descriptor.accessKind,
-                        captureMode: descriptor.evidencePolicy.captureMode,
-                        outcome: 'denied',
-                        outcomeCode: failure.reasonCode,
-                        outcomeStage: 'policy',
-                        policyKey: descriptor.evidencePolicy.policyKey,
-                      },
-                      queryHash !== undefined,
-                      'queryHash',
-                      queryHash,
-                      {
-                        readKey: descriptor.readKey,
-                        resultCount: 0,
-                        scope,
-                        servingModuleKey: descriptor.owningModuleKey,
-                        ...permissionTargetMetadata,
-                      },
-                    ),
-                    options.databaseIdentities,
-                    admittedCompositionRevision,
-                  ).pipe(
-                    Effect.andThen(
-                      Effect.fail(
-                        new ReadPolicyDenied({
-                          code: 'read_policy_denied',
-                          httpStatus: policyDescriptor.denialStatus,
-                          policyReasonCode: failure.reasonCode,
-                          reason: failure.reason,
-                        }),
-                      ),
-                    ),
-                  ),
-                ),
-              );
-          },
-          { concurrency: 1, discard: true },
-        ),
-      );
-      stage('policies_checked');
-      // Only now, with the read's own decision ALLOWED (and its policies passed), Core asks the
-      // descriptor's extra access questions.
-      const accessAnswers = yield* answerReadAccessQuestions(gateAuthorization, scope);
-      if (getReadRun(registration) !== undefined) {
-        // Admitted, and no transaction is held here: the governed admission fence already committed, so
-        // `run` starts with no transaction or composition lock open across its module code.
-        const admitted: AdmittedRunForm = {
-          accessAnswers,
-          admittedCompositionRevision,
-          executionRevision,
-          gateAuthorization,
-          ownerQuestion: ownerQuestionOf(scope, ownerAuthorizationTargets, accessTarget, accessOwnerFacts),
-          permissionTargetMetadata,
-          scope,
-        };
-        yield* keepAdmission(admitted);
-        return yield* executeRunForm(admitted);
-      }
-
-      const trustedSettlement = makeReadSettlementRecovery();
-      const sanitizeOwnerFailure = Effect.mapError((failure: unknown) =>
-        sanitizeReadHandlerFailure(getReadDomainErrorSchema(registration), failure),
-      );
-      let finishing = false;
-      const requireFinish = Effect.suspend(() =>
-        finishing
-          ? Effect.void
-          : Effect.fail(
-              new ReadHandlerUnavailable({
-                code: 'read_handler_unavailable',
-                reason: 'The owner transaction is outside the Read finish step',
-              }),
-            ),
-      );
+      const usesAccessGate = descriptor.entrypoint.authorization.kind === 'protected';
       /**
-       * A short, admitted, scoped, guarded owner transaction for `finish`: an evaluation that
-       * interleaves remote owner calls with owner-state reads opens one per read, and no remote call
-       * ever runs while one is open (D14).
+       * The registered, decoded carriers of this read: definition time already decoded, validated and
+       * froze them, so no request decodes them again (O5, O58, O59, O72). A protected read without any
+       * carrier is answered by the gate's own `deny.declaration_missing`, never by an implicit allow
+       * (O62).
        */
-      const ownerTransaction: ReadOwnerTransaction = (use) =>
-        Effect.andThen(requireFinish, () =>
-          executor
-            .transaction((transaction) =>
-              openReadScope(
-                transaction,
-                scope,
-                options.databaseIdentities,
-                compositionRevision,
-                admittedCompositionRevision,
-              ).pipe(
-                Effect.flatMap(({ scoped: installed }) => {
-                  // A fresh transaction needs its own live witness to recheck source receipts.
-                  // Never reuse load's executor or infer a workload from the caller's credentials.
-                  const admission = bindScopedWorkloadAdmission(
-                    installed,
-                    { carrier: accessCarrier, scope },
-                    gateAuthorization.mainAccessDecision,
-                  );
-                  return Effect.andThen(requireFinish, () => use(admission.transaction)).pipe(
-                    Effect.ensuring(Effect.sync(admission.close)),
-                  );
-                }),
-                insideDatabaseTransaction(descriptor.readKey),
-                withTrustedClock(transaction),
-              ),
-            )
-            .pipe(
-              Effect.mapError((cause) =>
-                new ReadHandlerUnavailable({
-                  code: 'read_handler_unavailable',
-                  reason: 'The owner transaction scope is unavailable',
-                }).pipe((failure) => preserveFailureCause(failure, cause)),
-              ),
-            ),
-        );
-      // The gate's own row and field answers reach every owner step, exactly as a single-handler Read
-      // receives them (O17, O25): a staged `load` applies the row filter in its own query and a staged
-      // `finish` filters fields with the same answer.
-      const ownerStepsContext = Object.freeze(
+      // An absent carrier stays absent. Only an explicit host-bound actor receives the host's captured callers.
+      const accessCarrier: GateInput['carrier'] = withOptional(
         withOptional(
           withOptional(
-            withOptional(
-              withOptional(
-                withOptional(
-                  { readKey: descriptor.readKey, scope, transaction: ownerTransaction },
-                  'compositionRevision',
-                  admittedCompositionRevision,
-                ),
-                'ownDecision',
-                gateAuthorization.mainAccessDecision,
-              ),
-              // Core's answers to the descriptor's access questions (a `{ load }` read that declares them).
-              'access',
-              accessAnswers,
-            ),
-            'listAccess',
-            gateAuthorization.listAccess,
+            { entrypoint: descriptor.entrypoint, schemaVersion: descriptor.schemaVersion },
+            'accessDeclaration',
+            descriptor.accessDeclaration,
           ),
-          'deniedFieldPaths',
-          usesAccessGate ? gateAuthorization.deniedFieldPaths : undefined,
+          'accessWorkload',
+          descriptor.accessWorkload,
         ),
+        'accessActor',
+        accessActor,
       );
-      const authorizedReadProgram = Effect.gen(function* executeAuthorizedRead() {
-        // Owner `prepare`: SpiceDB grants and other remote calls, before any transaction exists, so a
-        // slow authorization round trip never holds a pooled connection. It yields the transaction step.
-        const loadWith = yield* Effect.suspend(() => getReadStages(registration)(decodedInput, ownerStepsContext)).pipe(
-          withTrustedClock(executor),
-          sanitizeOwnerFailure,
-        );
-        let closeWorkloadAdmission: (() => void) | undefined;
-        const readTransactionBody = Effect.fn('ReadRuntime.readTransactionBody')(function* readTransactionBodyEffect(
-          transaction: CoreTransaction,
-        ) {
-          const { operationAt: scopedTime, scoped: installed } = yield* openReadScope(
-            transaction,
+      /**
+       * A field group is always decided on rights (D6, O17). An `identity` read admits its relayed subject
+       * before any grant is read, so its groups keep the read's callers but decide the subject's own grants
+       * for the field capability. A workload subject holds no field grant, so the groups name no workload
+       * subject and its governed fields are projected out, whichever mode admitted it to the read.
+       */
+      const fieldGroupActor = readFieldGroupActor(accessActor);
+
+      /** The legacy resolution of a read still on a legacy kind; removed with those kinds (C03b). */
+      const prepareLegacyReadAuthorization = Effect.fn('ReadRuntime.prepareLegacyReadAuthorization')(
+        function* prepareLegacyReadAuthorizationEffect(
+          legacyInput: InputSchema['Type'],
+          scope: OperationalScope,
+        ): Effect.fn.Return<LegacyReadAuthorization, ReadCoreError> {
+          const { conditionalAdditionalTargets, permissionTarget } = yield* resolveReadPermissionTarget(
+            registration,
+            legacyInput,
             scope,
-            options.databaseIdentities,
-            compositionRevision,
-            admittedCompositionRevision,
           );
-          stage('scope_installed');
-          // The gate's actual main decision selects the workload branches this transaction admits; the
-          // admission closes with the transaction, so the after-commit `finish` never observes it.
-          const workloadAdmission = bindScopedWorkloadAdmission(
-            installed,
-            { carrier: accessCarrier, scope },
-            gateAuthorization.mainAccessDecision,
-          );
-          closeWorkloadAdmission = workloadAdmission.close;
-          const scoped = workloadAdmission.transaction;
-          const operationAt = scopedTime ?? (yield* trustedTransactionTime(transaction));
-          // Decoded through the closed owner contract: an answer outside it is unavailable (fail closed).
-          const ownerAuthorizationExit = yield* Effect.exit(
-            Effect.suspend(() =>
-              ownerAuthorizationOverlay.authorize(
-                scoped,
-                Object.freeze(
-                  withOptionalProperty(
-                    withOptionalProperty(
-                      {
-                        capabilityKey: descriptor.accessDeclaration?.key ?? descriptor.readKey,
-                        operation: 'read' as const,
-                        operationAt,
-                        operationKey: descriptor.readKey,
-                        owningModuleKey: descriptor.owningModuleKey,
-                        scope,
-                        targets: ownerAuthorizationTargets,
-                      },
-                      Option.isSome(accessTarget),
-                      'target',
-                      Option.getOrUndefined(accessTarget),
-                      {},
-                    ),
-                    Option.isSome(accessOwnerFacts),
-                    'ownerFacts',
-                    Option.getOrUndefined(accessOwnerFacts),
-                    {},
-                  ),
-                ),
-              ),
-            ),
-          );
-          const ownerAuthorization = yield* ownerAuthorizationFromExit({
-            capabilityKey: descriptor.accessDeclaration?.key ?? descriptor.readKey,
-            operationKey: descriptor.readKey,
-            owningModuleKey: descriptor.owningModuleKey,
-          })(ownerAuthorizationExit);
-          if (ownerAuthorization.decision === 'denied') {
-            // The gate and "Proč?" cannot see an owner rule, so the refusal names the owner's reason codes.
-            yield* Effect.logWarning('Read refused').pipe(
-              Effect.annotateLogs({
-                reason: 'The owner-local authorization state denies this Read',
-                reasons: ownerAuthorization.reasons.join(','),
-                refusalCompany: scope.legalEntityId ?? 'none',
-                refusalTenant: scope.tenantId,
-                refusedCapability: descriptor.accessDeclaration?.key ?? descriptor.readKey,
-                refusedRead: descriptor.readKey,
-              }),
-            );
-            return yield* new ReadPermissionDenied({
-              code: 'read_permission_denied',
-              reason: 'The owner-local authorization state denies this Read',
-            });
-          }
-          // Only exactly `allowed` admits; everything else is unavailable (pre-existing fail-open closed).
-          if (ownerAuthorization.decision !== 'allowed') {
-            return yield* new ReadPermissionUnavailable({
-              code: 'read_permission_unavailable',
-              reason: 'Owner-local Read authorization is temporarily unavailable',
-            });
-          }
-          const shellAccess =
-            isBoundShellSystemRead(registration, shellSystemReads) && accessDecision !== undefined
-              ? bindShellSystemReadAccess(accessDecision, transaction, scope, operationAt)
-              : undefined;
-          const services = yield* getReadServiceFactory(registration)(
-            scoped,
+          // oxlint-disable-next-line effect-native/no-sequential-independent-yields -- Preserve primary-before-resource resolver execution because owner callbacks may throw or observe mutable state.
+          const resourcePermissionTarget = yield* resolveReadResourcePermissionTarget(
+            legacyInput,
             scope,
-            admittedCompositionRevision,
-            gateAuthorization.listAccess,
-            shellAccess,
-            Object.is(registration, resolveSessionSubjectRead) && sessionSubjectVerifier !== undefined
-              ? { principal, verifier: sessionSubjectVerifier }
-              : undefined,
+            getReadResourcePermissionTargetResolver(registration),
           );
-          // Owner `load` (scoped database reads only) runs inside this transaction and returns the
-          // after-commit `finish`; the connection is back in the pool before `finish` runs.
-          const finish = yield* loadWith(services).pipe(
-            withDocumentReader(registration, accessDecision, transaction, scope, operationAt),
-            sanitizeOwnerFailure,
-          );
-          stage('handler_executed');
-          // @effect-diagnostics-next-line returnEffectInGen:off -- The after-commit step leaves the transaction unevaluated.
-          return finish;
-        });
-        const transactionResult = executor
-          .transaction((transaction) =>
-            readTransactionBody(transaction).pipe(
-              insideDatabaseTransaction(descriptor.readKey),
-              withTrustedClock(transaction),
-              trustedSettlement.capture,
+          const ownerAuthorizationTargets: readonly OwnerAuthorizationTarget[] = Object.freeze([
+            ...(permissionTarget.kind === 'any_of' ? permissionTarget.targets : [permissionTarget]).map((target) =>
+              toOwnerAuthorizationTarget(target, scope),
             ),
-          )
-          .pipe(
-            Effect.ensuring(Effect.sync(() => closeWorkloadAdmission?.())),
-            trustedSettlement.recover,
-            Effect.tapError((failure) =>
-              Schema.is(SqlError)(failure)
-                ? Effect.logError('Unexpected governed read transaction failure', failure)
-                : Effect.void,
-            ),
-            Effect.mapError((transactionFailure) =>
-              Schema.is(SqlError)(transactionFailure)
-                ? mapReadTransactionSqlFailure(transactionFailure)
-                : transactionFailure,
-            ),
-          );
-        // The connection is back in the pool: owner `finish`, result validation, result authorization,
-        // and evidence. A `finish` that must read owner state between remote calls uses the same short
-        // `ownerTransaction`, and no remote call ever runs while one is open.
-        // The transaction's own failures (scope install, settlement, an unavailable transaction time)
-        // propagate untouched; only the owner's after-commit step is sanitized as an owner failure.
-        const finish = yield* transactionResult;
-        finishing = true;
-        const handlerResult = yield* finish.pipe(
-          Effect.ensuring(
-            Effect.sync(() => {
-              finishing = false;
-            }),
-          ),
-          withTrustedClock(executor),
-          sanitizeOwnerFailure,
-        );
-        const result = yield* Schema.decodeUnknownEffect(Schema.toType(descriptor.resultSchema), {
-          onExcessProperty: 'error',
-        })(handlerResult.result).pipe(
-          Effect.mapError((parseIssue) =>
-            preserveFailureCause(
-              new ReadResultValidationError({
-                code: 'read_result_invalid',
-                reason: 'The read result does not match its declared schema',
-              }),
-              parseIssue,
-            ),
-          ),
-        );
-        stage('result_decoded');
-        const resultPermissionResolver = getReadResultPermissionTargetResolver(registration);
-        if (resultPermissionResolver !== undefined && permissionTarget !== undefined) {
-          // Legacy result filtering; a v2 row-scoped read applies the gate's list predicate in its
-          // own query instead (O25), so this path belongs to the legacy kinds only (C03b).
-          yield* checkResultPermissions(contextAccess, result, scope, permissionTarget, resultPermissionResolver);
-        }
-        const evidence = yield* validateReadEvidenceMetadata(
-          descriptor.evidencePolicy.captureMode,
-          handlerResult.evidence,
-        );
-        // The governed read committed with the connection back in the pool, so the allowed evidence
-        // opens its own short scoped transaction instead of riding a transaction that is already gone.
-        yield* persistReadEvidenceForComposition(
-          executor,
-          withOptionalProperty(
-            withOptionalProperty(
-              withOptionalProperty(
-                {
-                  accessKind: descriptor.accessKind,
-                  captureMode: descriptor.evidencePolicy.captureMode,
-                  outcome: 'allowed',
-                  outcomeCode: 'read_allowed',
-                  outcomeStage: 'evidence',
-                  policyKey: descriptor.evidencePolicy.policyKey,
-                },
-                queryHash !== undefined,
-                'queryHash',
-                queryHash,
-                {
-                  readKey: descriptor.readKey,
-                  resultCount: evidence.resultCount,
-                },
-              ),
-              evidence.resultFingerprintHash !== undefined,
-              'resultFingerprintHash',
-              evidence.resultFingerprintHash,
-              {},
-            ),
-            evidence.resultFingerprintSchema !== undefined,
-            'resultFingerprintSchema',
-            evidence.resultFingerprintSchema,
-            {
-              scope,
-              servingModuleKey: descriptor.owningModuleKey,
-              ...permissionTargetMetadata,
-            },
-          ),
-          options.databaseIdentities,
-          admittedCompositionRevision,
-        );
-        stage('evidence_persisted');
-        // The complete payload was decoded, validated and hashed by its owner above; the caller
-        // receives the projection of the field groups it may read (O17).
-        const projected = projectReadResultFields(result, gateAuthorization.deniedFieldPaths, descriptor.resultSchema);
-        if (Option.isNone(projected)) {
+            ...conditionalAdditionalTargets.map((target) => toOwnerAuthorizationTarget(target, scope)),
+            ...(Option.isNone(resourcePermissionTarget)
+              ? []
+              : [
+                  {
+                    kind: 'resource' as const,
+                    permission: 'read' as const,
+                    resource: resourcePermissionTarget.value.resource,
+                  },
+                ]),
+          ]);
+          return Object.freeze({
+            conditionalAdditionalTargets,
+            ownerAuthorizationTargets,
+            permissionTarget,
+            permissionTargetMetadata: targetMetadata(permissionTarget, scope),
+            resourcePermissionTarget,
+          });
+        },
+      );
+
+      /**
+       * The declared result paths this caller may not read (O17). Field access rides the parent read it
+       * belongs to (D14, O58, O74): a record-scoped read decides each group with the record it returns
+       * and that record's own parent read; a scope-wide read has no record, so its groups ride the
+       * read's own capability decided scope-wide in this same scope; and a row-scoped read applies that
+       * same scope-wide shape with its row filter bounding the rows they apply to (O25).
+       */
+      const decideReadFieldPaths = Effect.fn('ReadRuntime.decideReadFieldPaths')(function* decideReadFieldPathsEffect(
+        decidedAt: Date,
+        readScope: OperationalScope,
+        readTarget: Option.Option<AccessRecordTarget>,
+      ): Effect.fn.Return<readonly (readonly string[])[], ReadPermissionUnavailable> {
+        const declaredGroups = descriptor.accessFieldGroups ?? NO_ACCESS_FIELD_GROUPS;
+        const parent = descriptor.accessDeclaration;
+        if (accessDecision === undefined || parent === undefined) {
+          if (declaredGroups.length === 0) {
+            return NO_FIELD_PATHS;
+          }
+          // Definition time refuses a field group without its parent declaration (O58); a registration
+          // that lost one is a Core defect, so the read answers a retryable 503, never a projection.
           return yield* new ReadPermissionUnavailable({
             code: 'read_permission_unavailable',
-            reason: 'The read result could not be projected onto the field groups this caller may read',
+            reason: 'The declared read field groups could not be decided',
           });
         }
-        return projected.value;
+        // The published release also governs what it named before this deploy (T1-2): a path the code
+        // dropped or moved, or a whole group it deleted, stays projected out until a release without it is published.
+        const governed =
+          options.releasedFieldPaths === undefined
+            ? declaredGroups
+            : yield* options.releasedFieldPaths.governed(parent.key, declaredGroups).pipe(
+                Effect.mapError((cause) =>
+                  preserveFailureCause(
+                    new ReadPermissionUnavailable({
+                      code: 'read_permission_unavailable',
+                      reason: 'The published read field groups could not be read',
+                    }),
+                    cause,
+                  ),
+                ),
+              );
+        const groups = individualFieldPaths(governed);
+        if (groups.length === 0) {
+          return NO_FIELD_PATHS;
+        }
+        const rowScoped = ROW_SCOPED_READ_ACCESS_KINDS.has(descriptor.accessKind);
+        const parentRead = parentReadOf(readTarget, parent);
+        // A pending path is denied without asking. Every other path stays one question of one batch, never one
+        // question per key: the engine checks each path against the reviewed grant.
+        const asked = groups.filter((group) => !isPendingFieldGroup(group));
+        const questions = asked.map((group) => ({
+          // A group rides its read's caller contract: a relayed or workload caller the read admits is
+          // decided on the group, not refused for a carrier that names no actor (D6).
+          carrier: withOptional({ ...accessCarrier, accessDeclaration: group }, 'accessActor', fieldGroupActor),
+          legalEntityScope: descriptor.legalEntityScope,
+          now: decidedAt,
+          scope: readScope,
+        }));
+        // Only the decision of a list answer is read here, and the projected dimensions classify only its predicate.
+        const answers = rowScoped
+          ? (yield* accessDecision.listMany(
+              questions.map((question) => ({ ...question, projectedDimensions: [] })),
+            )).map(({ decision }) => decision)
+          : yield* accessDecision.decideMany(
+              questions.map((question) =>
+                withOptional(
+                  withOptional(question, 'parentRead', parentRead),
+                  'target',
+                  Option.getOrUndefined(readTarget),
+                ),
+              ),
+            );
+        if (answers.length !== asked.length || answers.some(({ outcome }) => outcome === 'UNAVAILABLE')) {
+          // An unreadable or missing field decision is retryable, never a silent projection (O48b).
+          return yield* new ReadPermissionUnavailable({
+            code: 'read_permission_unavailable',
+            reason: 'Read field authorization is temporarily unavailable',
+          });
+        }
+        const allowed = new Set(asked.filter((_group, index) => answers[index]?.outcome === 'ALLOWED'));
+        return groups.flatMap((group) => (allowed.has(group) ? [] : group.fields.map((field) => field.split('.'))));
       });
-      const transactionExit = yield* Effect.exit(
-        withReadExecution(
+
+      /**
+       * The one v2 authorization question this read asks (CUTOVER-PLAN §3.1): a single-record read is
+       * decided with its record target, a list, report or search read is decided as a list whose
+       * predicate the owner applies inside its own query (O25), and the field groups this caller lacks
+       * are projected out of the result (D14, O58, O17).
+       * The gate owns its scoped reads and decision evidence; no owner transaction is held over its
+       * network calls. Owner SQL and final disclosure reacquire the composition fence independently.
+       */
+      const authorizeThroughGate = Effect.fn('ReadRuntime.authorizeThroughGate')(function* authorizeThroughGateEffect(
+        readScope: OperationalScope,
+        readTarget: Option.Option<AccessRecordTarget>,
+      ): Effect.fn.Return<ReadGateAuthorization, ReadPermissionUnavailable> {
+        if (accessDecision === undefined) {
+          return UNAVAILABLE_GATE_AUTHORIZATION;
+        }
+        const now = yield* DateTime.nowAsDate;
+        const question = withOptionalProperty(
+          {
+            carrier: accessCarrier,
+            legalEntityScope: descriptor.legalEntityScope,
+            now,
+            scope: readScope,
+          },
+          Option.isSome(readTarget),
+          'target',
+          Option.getOrUndefined(readTarget),
+          {},
+        );
+        const rowScoped = ROW_SCOPED_READ_ACCESS_KINDS.has(descriptor.accessKind);
+        const listing: ListAccessResolution | undefined = rowScoped ? yield* accessDecision.list(question) : undefined;
+        const decision: AccessDecision =
+          listing === undefined ? yield* accessDecision.decide(question) : listing.decision;
+        // A read is never proposable, so only an ALLOWED decision may read (O45).
+        if (decision.outcome !== 'ALLOWED') {
+          if (decision.outcome === 'UNAVAILABLE') {
+            return UNAVAILABLE_GATE_AUTHORIZATION;
+          }
+          // The refusal names the gate's reason codes, as an owner-local refusal names its own: a module call refused
+          // for its workload subject or company is otherwise indistinguishable from a person without the grant.
+          yield* Effect.logWarning('Read refused').pipe(
+            Effect.annotateLogs({
+              reason: 'The access gate denies this Read',
+              reasons: decision.reasons.map(({ code }) => code).join(','),
+              refusalCompany: readScope.legalEntityId ?? 'none',
+              refusedCapability: descriptor.accessDeclaration?.key ?? descriptor.readKey,
+              refusedRead: descriptor.readKey,
+            }),
+          );
+          return { decision: 'denied', deniedFieldPaths: NO_FIELD_PATHS };
+        }
+        const listAccess = listing?.predicate;
+        if (rowScoped && listAccess === undefined) {
+          // A list answer without a predicate describes no matching row, so it never widens into an
+          // unfiltered read of the scope (B1, D16, O25).
+          return { decision: 'denied', deniedFieldPaths: NO_FIELD_PATHS };
+        }
+        const deniedFieldPaths = yield* decideReadFieldPaths(now, readScope, readTarget);
+        return withOptionalProperty(
+          { decidedAt: now, decision: 'allowed' as const, deniedFieldPaths, mainAccessDecision: decision },
+          listAccess !== undefined,
+          'listAccess',
+          listAccess,
+          {},
+        );
+      });
+
+      /** Transitional: the legacy checks of a read still on a legacy kind; removed with those kinds (C03b). */
+      /**
+       * A person's selected-company access is the scope resolution's own gate question (O28): this read resolved its
+       * scope, and resolution refuses every company the person may not select. A v2 person holds no tuple of the
+       * retired `legal_entity#access` relation, so it is not asked for them. Only a principal Core reads as human is
+       * answered here, and an agent only for its own proposal queue. An agent on any other legacy read is refused here
+       * instead of asking the retired relation: v2 writes no legacy tuple for an agent, so that question is a foregone
+       * denial, and asking it would make an agent's refusal depend on a legacy relation this product no longer writes.
+       * A workload and an unreadable kind keep the legacy relation check.
+       */
+      const selectedCompanyDecision = Effect.fn('ReadRuntime.selectedCompanyDecision')(
+        function* selectedCompanyDecisionEffect(
+          target: ResolvedReadPermissionTarget,
+          readScope: OperationalScope,
+        ): Effect.fn.Return<Option.Option<PermissionDecision>> {
+          if (options.principalKinds === undefined || !isSelectedCompanyTarget(target, readScope)) {
+            return Option.none();
+          }
+          const kind = yield* options.principalKinds
+            .readKind({
+              principalId: PrincipalIdSchema.make(readScope.principalId),
+              scope: readScope,
+              tenantId: TenantIdSchema.make(readScope.tenantId),
+            })
+            .pipe(Effect.option);
+          const resolved = Option.flatten(kind);
+          if (Option.contains(resolved, 'human')) {
+            return Option.some('allowed');
+          }
+          if (!Option.contains(resolved, 'agent')) {
+            return Option.none();
+          }
+          // An agent reads its own proposal queue while the v2 gate lets it select the company: the gate re-reads its
+          // connection row and both the agent and the operator that row names must act there. It holds no legacy tuple.
+          const { legalEntityId } = readScope;
+          if (
+            descriptor.readKey !== agentProposalQueueReadKey ||
+            accessDecision === undefined ||
+            legalEntityId === undefined ||
+            readScope.connection?.agentConnection === undefined
+          ) {
+            return Option.some('denied');
+          }
+          const selectable = yield* accessDecision
+            .selectableLegalEntities({ now: yield* DateTime.nowAsDate, scope: readScope })
+            .pipe(Effect.option);
+          return Option.some(
+            Option.exists(selectable, (companies) => companies.some((company) => company === legalEntityId))
+              ? 'allowed'
+              : 'denied',
+          );
+        },
+      );
+
+      const checkLegacyReadAuthorization = Effect.fn('ReadRuntime.checkLegacyReadAuthorization')(
+        function* checkLegacyReadAuthorizationEffect(legacy: LegacyReadAuthorization, readScope: OperationalScope) {
+          const answered = yield* selectedCompanyDecision(legacy.permissionTarget, readScope);
+          const permissionDecision = Option.isSome(answered)
+            ? answered.value
+            : yield* checkPermissionTarget(
+                contextAccess,
+                readScope,
+                legacy.permissionTarget,
+                descriptor.legalEntityScope === 'forbidden',
+              );
+          const resourcePermissionDecision: PermissionDecision = Option.isSome(legacy.resourcePermissionTarget)
+            ? yield* checkAtomicPermissionTarget(
+                contextAccess,
+                readScope,
+                { kind: 'resource', resource: legacy.resourcePermissionTarget.value.resource },
+                false,
+              )
+            : 'allowed';
+          const conditionalAdditionalDecisions = yield* Effect.forEach(
+            legacy.conditionalAdditionalTargets,
+            (target) => checkAtomicPermissionTarget(contextAccess, readScope, target, false),
+            { concurrency: 3 },
+          );
+          const entrypointPermissionDecision = yield* checkEntrypointContextPermission(
+            contextAccess,
+            readScope,
+            descriptor,
+            canonicalPermissionTarget(legacy.permissionTarget),
+            permissionDecision,
+          );
+          return [
+            permissionDecision,
+            resourcePermissionDecision,
+            ...conditionalAdditionalDecisions,
+            entrypointPermissionDecision,
+          ];
+        },
+      );
+
+      /** The receiving owner release must be the one the active Application Composition admits. */
+      const admitReadComposition = Effect.fn('ReadRuntime.admitReadComposition')(function* admitReadCompositionEffect(
+        earlyCompositionRevision: string | undefined,
+      ) {
+        const admission =
+          options.applicationComposition !== undefined && options.expectedDeployment !== undefined
+            ? yield* loadModuleOperationAdmission(
+                options.applicationComposition,
+                options.expectedDeployment,
+                registration,
+                principal,
+                options.ownerRegistration,
+                shellSystemReads,
+              ).pipe(Effect.mapError(unavailableReadComposition))
+            : undefined;
+        const admittedCompositionRevision = admission?.revision ?? compositionRevision;
+        if (earlyCompositionRevision !== undefined && earlyCompositionRevision !== admittedCompositionRevision) {
+          return yield* unavailableReadComposition();
+        }
+        if (admission?.catalog !== undefined) {
+          yield* validateBoundOperationOwner(registration, admission.catalog, options.ownerRegistration).pipe(
+            Effect.mapError(unavailableReadComposition),
+          );
+        }
+        return admittedCompositionRevision;
+      });
+
+      /**
+       * Core's answers to the descriptor's extra access questions, asked only after the read's own decision
+       * was ALLOWED: at the same instant and in the same scope as the own decision. None declared: none.
+       */
+      const answerReadAccessQuestions = Effect.fn('ReadRuntime.answerReadAccessQuestions')(
+        function* answerReadAccessQuestionsEffect(
+          gateAuthorization: ReadGateAuthorization,
+          readScope: OperationalScope,
+        ): Effect.fn.Return<AccessAnswers<AccessQuestions> | undefined, ReadPermissionUnavailable> {
+          const accessQuestions = getReadAccessQuestions(registration);
+          if (accessQuestions.length === 0) {
+            return undefined;
+          }
+          const { decidedAt, mainAccessDecision } = gateAuthorization;
+          if (decidedAt === undefined || mainAccessDecision === undefined) {
+            // Definition time admits questions only on a protected read, which the gate decided allowed.
+            return yield* new ReadPermissionUnavailable({
+              code: 'read_permission_unavailable',
+              reason: 'The access questions of this Read could not be asked',
+            });
+          }
+          // The gate owns its scoped reads here, as for the read's own decision: no owner transaction is held.
+          return yield* answerAccessQuestions({
+            gate: accessDecision,
+            now: decidedAt,
+            own: withOptional({ decision: mainAccessDecision }, 'listAccess', gateAuthorization.listAccess),
+            questions: resolveCoreReadAccessQuestions(accessQuestions, receiverBindings),
+            scope: readScope,
+          });
+        },
+      );
+
+      /** The owner rule's question, completed with the `operationAt` of each transaction that asks it. */
+      const ownerQuestionOf = (
+        readScope: OperationalScope,
+        ownerAuthorizationTargets: readonly OwnerAuthorizationTarget[],
+        accessTarget: Option.Option<AccessRecordTarget>,
+        accessOwnerFacts: Option.Option<OwnerAccessFacts>,
+      ) =>
+        withOptionalProperty(
+          withOptionalProperty(
+            {
+              capabilityKey: descriptor.accessDeclaration?.key ?? descriptor.readKey,
+              operation: 'read' as const,
+              operationKey: descriptor.readKey,
+              owningModuleKey: descriptor.owningModuleKey,
+              scope: readScope,
+              targets: ownerAuthorizationTargets,
+            },
+            Option.isSome(accessTarget),
+            'target',
+            Option.getOrUndefined(accessTarget),
+            {},
+          ),
+          Option.isSome(accessOwnerFacts),
+          'ownerFacts',
+          Option.getOrUndefined(accessOwnerFacts),
+          {},
+        );
+
+      /**
+       * The `{ run }` form, after admission: no transaction is held here. The kernel decides the owner rule
+       * before the module's code and fences the admitted revision in every transaction it opens, and the
+       * run-form executor writes the read's evidence in its own fenced transaction.
+       */
+      const executeRunForm = (admitted: AdmittedRunForm) =>
+        Effect.scoped(
+          buildKernel(observedRead(runReadBoundary)).pipe(
+            Effect.flatMap((kernel) =>
+              executeRunFormRead(
+                registration,
+                withOptional(
+                  withOptional(
+                    withOptional(
+                      {
+                        access: admitted.accessAnswers ?? NO_ACCESS_ANSWERS,
+                        decodedInput,
+                        deniedFieldPaths: admitted.gateAuthorization.deniedFieldPaths,
+                        facts: {
+                          compositionRevision: admitted.admittedCompositionRevision,
+                          identity: requestExecutionOf(principal),
+                          operationKey: descriptor.readKey,
+                          owningModuleKey: descriptor.owningModuleKey,
+                        },
+                        lease: (effect) =>
+                          withReadExecution(
+                            {
+                              loadCatalog: operationCatalogLoader(operationAuthority, admitted.executionRevision),
+                              ownerRegistration: options.ownerRegistration,
+                              phase: 'execution',
+                              registration,
+                              revision: admitted.executionRevision,
+                              scope: admitted.scope,
+                            },
+                            effect,
+                          ),
+                        ownerQuestion: admitted.ownerQuestion,
+                        permissionTargetMetadata: admitted.permissionTargetMetadata,
+                        queryHash,
+                        scope: admitted.scope,
+                        usesAccessGate,
+                        workloadAdmission: withOptional(
+                          { carrier: accessCarrier },
+                          'decision',
+                          admitted.gateAuthorization.mainAccessDecision,
+                        ),
+                      },
+                      'listAccess',
+                      admitted.gateAuthorization.listAccess,
+                    ),
+                    'audience',
+                    input.audience,
+                  ),
+                  'shellAccess',
+                  isBoundShellSystemRead(registration, shellSystemReads) && accessDecision !== undefined
+                    ? (opening: OwnerTransactionOpening, ownerScope: OperationalScope) =>
+                        bindRunFormShellSystemReadAccess(accessDecision, opening, ownerScope)
+                    : undefined,
+                ),
+              ).pipe(Effect.provideContext(kernel)),
+            ),
+          ),
+        );
+
+      /**
+       * A storefront search read admitted earlier in this process runs on that admission while the assertion lives
+       * (owner decision of 11 December 2026). Only a `{ run }` read whose admission depends on nothing but the
+       * assertion reuses one: no input-derived target, owner facts, policy or access question. Every transaction the
+       * run opens still fences the admitted revision and decides the owner rule.
+       */
+      const reusableAdmission = (): string | undefined =>
+        storefrontSearchRead === undefined ||
+        getReadRun(registration) === undefined ||
+        !usesAccessGate ||
+        descriptor.policies.length > 0 ||
+        getReadAccessTargetResolver(registration) !== undefined ||
+        getReadOwnerFactsResolver(registration) !== undefined ||
+        getReadAccessQuestions(registration).length > 0
+          ? undefined
+          : storefrontSearchReadAdmissions.key(storefrontSearchRead, descriptor.readKey);
+      const admissionKey = reusableAdmission();
+      /** Keeps an admitted run for the assertion's life; a refused admission never reaches here. */
+      const keepAdmission = (admitted: AdmittedRunForm) =>
+        admissionKey === undefined || storefrontSearchRead === undefined
+          ? Effect.void
+          : Clock.currentTimeMillis.pipe(
+              Effect.map((nowMillis) =>
+                storefrontSearchReadAdmissions.set(admissionKey, storefrontSearchRead, admitted, nowMillis),
+              ),
+            );
+      const heldAdmission = yield* storefrontSearchReadAdmissions.held(admissionKey, yield* Clock.currentTimeMillis);
+
+      const executeTrustedRead = Effect.fn('ReadRuntime.executeTrustedRead')(function* executeTrustedReadEffect(
+        executor: CoreDbExecutor,
+      ) {
+        const scope = yield* scopeResolver.resolve(
+          withOptionalProperty(
+            withOptionalProperty(
+              {
+                correlationId: transport.correlationId,
+                legalEntityScope: descriptor.legalEntityScope,
+                principal,
+              },
+              transport.traceId !== undefined,
+              'traceId',
+              transport.traceId,
+              {},
+            ),
+            input.audience !== undefined,
+            'audience',
+            input.audience,
+            {},
+          ),
+        );
+        stage('scope_validated');
+        // The descriptor decides which authority answers (O62, O68): a v2 carrier is decided by the one
+        // access gate, and a descriptor still on a legacy kind keeps the legacy checks until C05 moves it.
+        const accessTarget = usesAccessGate
+          ? yield* resolveReadAccessTarget(decodedInput, scope, getReadAccessTargetResolver(registration))
+          : Option.none<AccessRecordTarget>();
+        const accessOwnerFacts = usesAccessGate
+          ? yield* resolveReadOwnerFacts(decodedInput, scope, getReadOwnerFactsResolver(registration))
+          : Option.none<OwnerAccessFacts>();
+        const legacyAuthorization = usesAccessGate
+          ? Option.none<LegacyReadAuthorization>()
+          : Option.some(yield* prepareLegacyReadAuthorization(decodedInput, scope));
+        const permissionTarget = Option.isSome(legacyAuthorization)
+          ? legacyAuthorization.value.permissionTarget
+          : undefined;
+        const ownerAuthorizationTargets: readonly OwnerAuthorizationTarget[] = Option.isSome(legacyAuthorization)
+          ? legacyAuthorization.value.ownerAuthorizationTargets
+          : NO_OWNER_AUTHORIZATION_TARGETS;
+        const permissionTargetMetadata = Option.isSome(legacyAuthorization)
+          ? legacyAuthorization.value.permissionTargetMetadata
+          : accessTargetMetadata(descriptor.accessDeclaration, accessTarget);
+        const { earlyCompositionRevision, intrinsicDependencies } = yield* prepareOperationIntrinsicState(
+          registration,
+          principal,
+          { ...options, shellSystemReads },
+        ).pipe(Effect.mapError(unavailableReadComposition));
+        const snapshot = yield* gateway.prepareSnapshot(scope, [descriptor.entrypoint], intrinsicDependencies);
+        yield* gateway.check(snapshot, descriptor.entrypoint);
+        stage('module_state_checked');
+
+        const gateAuthorization: ReadGateAuthorization = usesAccessGate
+          ? yield* authorizeThroughGate(scope, accessTarget)
+          : LEGACY_GATE_AUTHORIZATION;
+        const gatePermissionDecision: PermissionDecision = gateAuthorization.decision;
+        const legacyPermissionDecisions: readonly PermissionDecision[] = Option.isSome(legacyAuthorization)
+          ? yield* checkLegacyReadAuthorization(legacyAuthorization.value, scope)
+          : NO_PERMISSION_DECISIONS;
+        const authorizationDecisions: readonly PermissionDecision[] = [
+          gatePermissionDecision,
+          ...legacyPermissionDecisions,
+        ];
+        stage('permission_checked');
+        if (authorizationDecisions.includes('denied')) {
+          yield* persistReadEvidenceForComposition(
+            executor,
+            withOptionalProperty(
+              {
+                accessKind: descriptor.accessKind,
+                captureMode: descriptor.evidencePolicy.captureMode,
+                outcome: 'denied',
+                outcomeCode: usesAccessGate ? 'access_denied' : 'spicedb_permission_denied',
+                outcomeStage: 'authz',
+                policyKey: descriptor.evidencePolicy.policyKey,
+              },
+              queryHash !== undefined,
+              'queryHash',
+              queryHash,
+              {
+                readKey: descriptor.readKey,
+                resultCount: 0,
+                scope,
+                servingModuleKey: descriptor.owningModuleKey,
+                ...permissionTargetMetadata,
+              },
+            ),
+            options.databaseIdentities,
+            earlyCompositionRevision ?? compositionRevision,
+          );
+          return yield* new ReadPermissionDenied({
+            code: 'read_permission_denied',
+            reason: 'The principal is not permitted to perform this read',
+          });
+        }
+        if (authorizationDecisions.some((decision) => decision !== 'allowed')) {
+          return yield* new ReadPermissionUnavailable({
+            code: 'read_permission_unavailable',
+            reason: 'Read authorization is temporarily unavailable',
+          });
+        }
+        const admittedCompositionRevision = yield* admitReadComposition(earlyCompositionRevision);
+        const executionRevision = admittedCompositionRevision ?? '';
+        const policies = getReadPolicyImplementations(registration);
+        yield* withReadExecution(
           {
             loadCatalog: operationCatalogLoader(operationAuthority, executionRevision),
             ownerRegistration: options.ownerRegistration,
@@ -2737,58 +2324,479 @@ const readRuntimeFromDependencies = <
             revision: executionRevision,
             scope,
           },
-          authorizedReadProgram,
-        ),
-      );
-      if (Exit.isSuccess(transactionExit)) {
-        return transactionExit.value;
-      }
-      const { cause } = transactionExit;
-      if (
-        !cause.reasons.some((reason) => Cause.isFailReason(reason) && Schema.is(ReadPermissionDenied)(reason.error))
-      ) {
-        return yield* Effect.failCause(cause);
-      }
-      const evidenceExit = yield* Effect.exit(
-        persistReadEvidenceForComposition(
-          executor,
-          withOptionalProperty(
-            {
-              accessKind: descriptor.accessKind,
-              captureMode: descriptor.evidencePolicy.captureMode,
-              outcome: 'denied',
-              outcomeCode: 'read_permission_denied',
-              outcomeStage: 'authz',
-              policyKey: descriptor.evidencePolicy.policyKey,
+          Effect.forEach(
+            descriptor.policies.entries(),
+            ([index, policyDescriptor]): Effect.Effect<void, ReadCoreError> => {
+              const policy = policies[index];
+              if (policy === undefined) {
+                return Effect.fail(
+                  new ReadPolicyEvaluationError({
+                    code: 'read_policy_evaluation_failed',
+                    reason: 'A required read Policy is unavailable',
+                  }),
+                );
+              }
+              return policy
+                .evaluate({
+                  action: {
+                    actionKey: descriptor.readKey,
+                    owningModuleKey: descriptor.owningModuleKey,
+                    schemaVersion: descriptor.schemaVersion,
+                  },
+                  payload: decodedInput,
+                  principal: scope,
+                  target: permissionTargetMetadata,
+                  transport: withOptionalProperty(
+                    { correlationId: transport.correlationId },
+                    transport.traceId !== undefined,
+                    'traceId',
+                    transport.traceId,
+                    {},
+                  ),
+                })
+                .pipe(
+                  Effect.catchTag('PolicyDenied', (failure) =>
+                    persistReadEvidenceForComposition(
+                      executor,
+                      withOptionalProperty(
+                        {
+                          accessKind: descriptor.accessKind,
+                          captureMode: descriptor.evidencePolicy.captureMode,
+                          outcome: 'denied',
+                          outcomeCode: failure.reasonCode,
+                          outcomeStage: 'policy',
+                          policyKey: descriptor.evidencePolicy.policyKey,
+                        },
+                        queryHash !== undefined,
+                        'queryHash',
+                        queryHash,
+                        {
+                          readKey: descriptor.readKey,
+                          resultCount: 0,
+                          scope,
+                          servingModuleKey: descriptor.owningModuleKey,
+                          ...permissionTargetMetadata,
+                        },
+                      ),
+                      options.databaseIdentities,
+                      admittedCompositionRevision,
+                    ).pipe(
+                      Effect.andThen(
+                        Effect.fail(
+                          new ReadPolicyDenied({
+                            code: 'read_policy_denied',
+                            httpStatus: policyDescriptor.denialStatus,
+                            policyReasonCode: failure.reasonCode,
+                            reason: failure.reason,
+                          }),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
             },
-            queryHash !== undefined,
-            'queryHash',
-            queryHash,
-            {
-              readKey: descriptor.readKey,
-              resultCount: 0,
-              scope,
-              servingModuleKey: descriptor.owningModuleKey,
-              ...permissionTargetMetadata,
-            },
+            { concurrency: 1, discard: true },
           ),
-          options.databaseIdentities,
-          admittedCompositionRevision,
+        );
+        stage('policies_checked');
+        // Only now, with the read's own decision ALLOWED (and its policies passed), Core asks the
+        // descriptor's extra access questions.
+        const accessAnswers = yield* answerReadAccessQuestions(gateAuthorization, scope);
+        if (getReadRun(registration) !== undefined) {
+          // Admitted, and no transaction is held here: the governed admission fence already committed, so
+          // `run` starts with no transaction or composition lock open across its module code.
+          const admitted: AdmittedRunForm = {
+            accessAnswers,
+            admittedCompositionRevision,
+            executionRevision,
+            gateAuthorization,
+            ownerQuestion: ownerQuestionOf(scope, ownerAuthorizationTargets, accessTarget, accessOwnerFacts),
+            permissionTargetMetadata,
+            scope,
+          };
+          yield* keepAdmission(admitted);
+          return yield* executeRunForm(admitted);
+        }
+
+        const trustedSettlement = makeReadSettlementRecovery();
+        const sanitizeOwnerFailure = Effect.mapError((failure: unknown) =>
+          sanitizeReadHandlerFailure(getReadDomainErrorSchema(registration), failure),
+        );
+        let finishing = false;
+        const requireFinish = Effect.suspend(() =>
+          finishing
+            ? Effect.void
+            : Effect.fail(
+                new ReadHandlerUnavailable({
+                  code: 'read_handler_unavailable',
+                  reason: 'The owner transaction is outside the Read finish step',
+                }),
+              ),
+        );
+        /**
+         * A short, admitted, scoped, guarded owner transaction for `finish`: an evaluation that
+         * interleaves remote owner calls with owner-state reads opens one per read, and no remote call
+         * ever runs while one is open (D14).
+         */
+        const ownerTransaction: ReadOwnerTransaction = (use) =>
+          Effect.andThen(requireFinish, () =>
+            executor
+              .transaction((transaction) =>
+                openReadScope(
+                  transaction,
+                  scope,
+                  options.databaseIdentities,
+                  compositionRevision,
+                  admittedCompositionRevision,
+                ).pipe(
+                  Effect.flatMap(({ scoped: installed }) => {
+                    // A fresh transaction needs its own live witness to recheck source receipts.
+                    // Never reuse load's executor or infer a workload from the caller's credentials.
+                    const admission = bindScopedWorkloadAdmission(
+                      installed,
+                      { carrier: accessCarrier, scope },
+                      gateAuthorization.mainAccessDecision,
+                    );
+                    return Effect.andThen(requireFinish, () => use(admission.transaction)).pipe(
+                      Effect.ensuring(Effect.sync(admission.close)),
+                    );
+                  }),
+                  insideDatabaseTransaction(descriptor.readKey),
+                  withTrustedClock(transaction),
+                ),
+              )
+              .pipe(
+                Effect.mapError((cause) =>
+                  new ReadHandlerUnavailable({
+                    code: 'read_handler_unavailable',
+                    reason: 'The owner transaction scope is unavailable',
+                  }).pipe((failure) => preserveFailureCause(failure, cause)),
+                ),
+              ),
+          );
+        // The gate's own row and field answers reach every owner step, exactly as a single-handler Read
+        // receives them (O17, O25): a staged `load` applies the row filter in its own query and a staged
+        // `finish` filters fields with the same answer.
+        const ownerStepsContext = Object.freeze(
+          withOptional(
+            withOptional(
+              withOptional(
+                withOptional(
+                  withOptional(
+                    { readKey: descriptor.readKey, scope, transaction: ownerTransaction },
+                    'compositionRevision',
+                    admittedCompositionRevision,
+                  ),
+                  'ownDecision',
+                  gateAuthorization.mainAccessDecision,
+                ),
+                // Core's answers to the descriptor's access questions (a `{ load }` read that declares them).
+                'access',
+                accessAnswers,
+              ),
+              'listAccess',
+              gateAuthorization.listAccess,
+            ),
+            'deniedFieldPaths',
+            usesAccessGate ? gateAuthorization.deniedFieldPaths : undefined,
+          ),
+        );
+        const authorizedReadProgram = Effect.gen(function* executeAuthorizedRead() {
+          // Owner `prepare`: SpiceDB grants and other remote calls, before any transaction exists, so a
+          // slow authorization round trip never holds a pooled connection. It yields the transaction step.
+          const loadWith = yield* Effect.suspend(() =>
+            getReadStages(registration)(decodedInput, ownerStepsContext),
+          ).pipe(sanitizeOwnerFailure);
+          let closeWorkloadAdmission: (() => void) | undefined;
+          const readTransactionBody = Effect.fn('ReadRuntime.readTransactionBody')(function* readTransactionBodyEffect(
+            transaction: CoreTransaction,
+          ) {
+            const { operationAt: scopedTime, scoped: installed } = yield* openReadScope(
+              transaction,
+              scope,
+              options.databaseIdentities,
+              compositionRevision,
+              admittedCompositionRevision,
+            );
+            stage('scope_installed');
+            // The gate's actual main decision selects the workload branches this transaction admits; the
+            // admission closes with the transaction, so the after-commit `finish` never observes it.
+            const workloadAdmission = bindScopedWorkloadAdmission(
+              installed,
+              { carrier: accessCarrier, scope },
+              gateAuthorization.mainAccessDecision,
+            );
+            closeWorkloadAdmission = workloadAdmission.close;
+            const scoped = workloadAdmission.transaction;
+            const operationAt = scopedTime ?? (yield* trustedTransactionTime(transaction));
+            // Decoded through the closed owner contract: an answer outside it is unavailable (fail closed).
+            const ownerAuthorizationExit = yield* Effect.exit(
+              Effect.suspend(() =>
+                ownerAuthorizationOverlay.authorize(
+                  scoped,
+                  Object.freeze(
+                    withOptionalProperty(
+                      withOptionalProperty(
+                        {
+                          capabilityKey: descriptor.accessDeclaration?.key ?? descriptor.readKey,
+                          operation: 'read' as const,
+                          operationAt,
+                          operationKey: descriptor.readKey,
+                          owningModuleKey: descriptor.owningModuleKey,
+                          scope,
+                          targets: ownerAuthorizationTargets,
+                        },
+                        Option.isSome(accessTarget),
+                        'target',
+                        Option.getOrUndefined(accessTarget),
+                        {},
+                      ),
+                      Option.isSome(accessOwnerFacts),
+                      'ownerFacts',
+                      Option.getOrUndefined(accessOwnerFacts),
+                      {},
+                    ),
+                  ),
+                ),
+              ),
+            );
+            const ownerAuthorization = yield* ownerAuthorizationFromExit({
+              capabilityKey: descriptor.accessDeclaration?.key ?? descriptor.readKey,
+              operationKey: descriptor.readKey,
+              owningModuleKey: descriptor.owningModuleKey,
+            })(ownerAuthorizationExit);
+            if (ownerAuthorization.decision === 'denied') {
+              // The gate and "Proč?" cannot see an owner rule, so the refusal names the owner's reason codes.
+              yield* Effect.logWarning('Read refused').pipe(
+                Effect.annotateLogs({
+                  reason: 'The owner-local authorization state denies this Read',
+                  reasons: ownerAuthorization.reasons.join(','),
+                  refusalCompany: scope.legalEntityId ?? 'none',
+                  refusalTenant: scope.tenantId,
+                  refusedCapability: descriptor.accessDeclaration?.key ?? descriptor.readKey,
+                  refusedRead: descriptor.readKey,
+                }),
+              );
+              return yield* new ReadPermissionDenied({
+                code: 'read_permission_denied',
+                reason: 'The owner-local authorization state denies this Read',
+              });
+            }
+            // Only exactly `allowed` admits; everything else is unavailable (pre-existing fail-open closed).
+            if (ownerAuthorization.decision !== 'allowed') {
+              return yield* new ReadPermissionUnavailable({
+                code: 'read_permission_unavailable',
+                reason: 'Owner-local Read authorization is temporarily unavailable',
+              });
+            }
+            const shellAccess =
+              isBoundShellSystemRead(registration, shellSystemReads) && accessDecision !== undefined
+                ? bindShellSystemReadAccess(accessDecision, transaction, scope, operationAt)
+                : undefined;
+            const services = yield* getReadServiceFactory(registration)(
+              scoped,
+              scope,
+              admittedCompositionRevision,
+              gateAuthorization.listAccess,
+              shellAccess,
+              Object.is(registration, resolveSessionSubjectRead) && sessionSubjectVerifier !== undefined
+                ? { principal, verifier: sessionSubjectVerifier }
+                : undefined,
+            );
+            // Owner `load` (scoped database reads only) runs inside this transaction and returns the
+            // after-commit `finish`; the connection is back in the pool before `finish` runs.
+            const finish = yield* loadWith(services).pipe(
+              withDocumentReader(registration, accessDecision, transaction, scope, operationAt),
+              sanitizeOwnerFailure,
+            );
+            stage('handler_executed');
+            // @effect-diagnostics-next-line returnEffectInGen:off -- The after-commit step leaves the transaction unevaluated.
+            return finish;
+          });
+          const transactionResult = executor
+            .transaction((transaction) =>
+              readTransactionBody(transaction).pipe(
+                insideDatabaseTransaction(descriptor.readKey),
+                withTrustedClock(transaction),
+                trustedSettlement.capture,
+              ),
+            )
+            .pipe(
+              Effect.ensuring(Effect.sync(() => closeWorkloadAdmission?.())),
+              trustedSettlement.recover,
+              Effect.tapError((failure) =>
+                Schema.is(SqlError)(failure)
+                  ? Effect.logError('Unexpected governed read transaction failure', failure)
+                  : Effect.void,
+              ),
+              Effect.mapError((transactionFailure) =>
+                Schema.is(SqlError)(transactionFailure)
+                  ? mapReadTransactionSqlFailure(transactionFailure)
+                  : transactionFailure,
+              ),
+            );
+          // The connection is back in the pool: owner `finish`, result validation, result authorization,
+          // and evidence. A `finish` that must read owner state between remote calls uses the same short
+          // `ownerTransaction`, and no remote call ever runs while one is open.
+          // The transaction's own failures (scope install, settlement, an unavailable transaction time)
+          // propagate untouched; only the owner's after-commit step is sanitized as an owner failure.
+          const finish = yield* transactionResult;
+          finishing = true;
+          const handlerResult = yield* finish.pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                finishing = false;
+              }),
+            ),
+            sanitizeOwnerFailure,
+          );
+          const result = yield* Schema.decodeUnknownEffect(Schema.toType(descriptor.resultSchema), {
+            onExcessProperty: 'error',
+          })(handlerResult.result).pipe(
+            Effect.mapError((parseIssue) =>
+              preserveFailureCause(
+                new ReadResultValidationError({
+                  code: 'read_result_invalid',
+                  reason: 'The read result does not match its declared schema',
+                }),
+                parseIssue,
+              ),
+            ),
+          );
+          stage('result_decoded');
+          const resultPermissionResolver = getReadResultPermissionTargetResolver(registration);
+          if (resultPermissionResolver !== undefined && permissionTarget !== undefined) {
+            // Legacy result filtering; a v2 row-scoped read applies the gate's list predicate in its
+            // own query instead (O25), so this path belongs to the legacy kinds only (C03b).
+            yield* checkResultPermissions(contextAccess, result, scope, permissionTarget, resultPermissionResolver);
+          }
+          const evidence = yield* validateReadEvidenceMetadata(
+            descriptor.evidencePolicy.captureMode,
+            handlerResult.evidence,
+          );
+          // The governed read committed with the connection back in the pool, so the allowed evidence
+          // opens its own short scoped transaction instead of riding a transaction that is already gone.
+          yield* persistReadEvidenceForComposition(
+            executor,
+            withOptionalProperty(
+              withOptionalProperty(
+                withOptionalProperty(
+                  {
+                    accessKind: descriptor.accessKind,
+                    captureMode: descriptor.evidencePolicy.captureMode,
+                    outcome: 'allowed',
+                    outcomeCode: 'read_allowed',
+                    outcomeStage: 'evidence',
+                    policyKey: descriptor.evidencePolicy.policyKey,
+                  },
+                  queryHash !== undefined,
+                  'queryHash',
+                  queryHash,
+                  {
+                    readKey: descriptor.readKey,
+                    resultCount: evidence.resultCount,
+                  },
+                ),
+                evidence.resultFingerprintHash !== undefined,
+                'resultFingerprintHash',
+                evidence.resultFingerprintHash,
+                {},
+              ),
+              evidence.resultFingerprintSchema !== undefined,
+              'resultFingerprintSchema',
+              evidence.resultFingerprintSchema,
+              {
+                scope,
+                servingModuleKey: descriptor.owningModuleKey,
+                ...permissionTargetMetadata,
+              },
+            ),
+            options.databaseIdentities,
+            admittedCompositionRevision,
+          );
+          stage('evidence_persisted');
+          // The complete payload was decoded, validated and hashed by its owner above; the caller
+          // receives the projection of the field groups it may read (O17).
+          const projected = projectReadResultFields(
+            result,
+            gateAuthorization.deniedFieldPaths,
+            descriptor.resultSchema,
+          );
+          if (Option.isNone(projected)) {
+            return yield* new ReadPermissionUnavailable({
+              code: 'read_permission_unavailable',
+              reason: 'The read result could not be projected onto the field groups this caller may read',
+            });
+          }
+          return projected.value;
+        });
+        const transactionExit = yield* Effect.exit(
+          withReadExecution(
+            {
+              loadCatalog: operationCatalogLoader(operationAuthority, executionRevision),
+              ownerRegistration: options.ownerRegistration,
+              phase: 'execution',
+              registration,
+              revision: executionRevision,
+              scope,
+            },
+            authorizedReadProgram,
+          ),
+        );
+        if (Exit.isSuccess(transactionExit)) {
+          return transactionExit.value;
+        }
+        const { cause } = transactionExit;
+        if (
+          !cause.reasons.some((reason) => Cause.isFailReason(reason) && Schema.is(ReadPermissionDenied)(reason.error))
+        ) {
+          return yield* Effect.failCause(cause);
+        }
+        const evidenceExit = yield* Effect.exit(
+          persistReadEvidenceForComposition(
+            executor,
+            withOptionalProperty(
+              {
+                accessKind: descriptor.accessKind,
+                captureMode: descriptor.evidencePolicy.captureMode,
+                outcome: 'denied',
+                outcomeCode: 'read_permission_denied',
+                outcomeStage: 'authz',
+                policyKey: descriptor.evidencePolicy.policyKey,
+              },
+              queryHash !== undefined,
+              'queryHash',
+              queryHash,
+              {
+                readKey: descriptor.readKey,
+                resultCount: 0,
+                scope,
+                servingModuleKey: descriptor.owningModuleKey,
+                ...permissionTargetMetadata,
+              },
+            ),
+            options.databaseIdentities,
+            admittedCompositionRevision,
+          ),
+        );
+        return yield* Effect.failCause(Exit.isFailure(evidenceExit) ? Cause.combine(evidenceExit.cause, cause) : cause);
+      });
+      if (Option.isSome(heldAdmission)) {
+        return yield* executeRunForm(heldAdmission.value);
+      }
+      // The admission asks each Core identity question once (`withReadAdmission`).
+      return yield* storefrontSearchReadAdmissions.lead(
+        admissionKey,
+        admitReadRelease(database.executor, compositionRevision).pipe(
+          Effect.andThen(withReadAdmission(executeTrustedRead(database.executor))),
         ),
       );
-      return yield* Effect.failCause(Exit.isFailure(evidenceExit) ? Cause.combine(evidenceExit.cause, cause) : cause);
-    });
-    if (Option.isSome(heldAdmission)) {
-      return yield* executeRunForm(heldAdmission.value);
-    }
-    // The admission asks each Core identity question once (`withReadAdmission`).
-    return yield* storefrontSearchReadAdmissions.lead(
-      admissionKey,
-      admitReadRelease(database.executor, compositionRevision).pipe(
-        Effect.andThen(withReadAdmission(executeTrustedRead(database.executor))),
-      ),
-    );
-  }, withoutModuleOperationExecution);
+      // Admission and every owner step before or after a transaction ask the same clock; an open transaction names its own.
+    },
+    withoutModuleOperationExecution,
+    withTrustedClock(database.executor),
+    answerLostClock,
+  );
 
   return Object.freeze({ runRead: observedRead(runReadBoundary) });
 };

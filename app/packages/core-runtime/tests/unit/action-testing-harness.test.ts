@@ -14,6 +14,7 @@ import { defineAction } from '../../src/actions/definition.ts';
 import { defineGlobalPolicy, denyPolicy } from '../../src/actions/policy.ts';
 import { ACTION_RUNTIME_STAGES } from '../../src/actions/runtime.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
+import { OperationContextUnavailable } from '../../src/operations/errors.ts';
 import { trustedNow } from '../../src/operations/transaction-time.ts';
 import {
   bindActionTestServices,
@@ -277,6 +278,23 @@ it.effect.each([-300_000, -5000, -20, 20, 5000, 300_000])(
       expect(yield* harness.runtime.runAction({ ...request, registration })).toEqual({ total: 2 });
       expect(named).toEqual([DateTime.formatIso(stored), DateTime.formatIso(stored)]);
     }),
+);
+
+it.effect('answers a clock the owner cannot read as an outage, not as a defect', () =>
+  Effect.gen(function* lostClock() {
+    const lost = new OperationContextUnavailable({ code: 'operation_context_unavailable', reason: 'no clock' });
+    const registration = defineAction(
+      lifecycleAction.descriptor,
+      () => Effect.die(lost),
+      () => Effect.succeed({}),
+    );
+    const harness = yield* makeActionTestHarness({
+      actionPermission: 'allowed',
+      ownerRegistration: fixtureOwner(registration),
+      tenantPermission: 'allowed',
+    });
+    expect(yield* Effect.flip(harness.runtime.runAction({ ...request, registration }))).toBe(lost);
+  }),
 );
 
 it.effect(
