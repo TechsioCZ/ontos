@@ -637,7 +637,7 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
         Effect.provideContext(f.context),
       );
       expect((yield* f.deliveries).find((row) => row.attemptRows === 1)).toMatchObject({
-        attemptsCount: 1,
+        attemptsCount: 0,
         claimedBy: null,
         debtRevision: next.snapshot.composition.revision,
         status: 'pending',
@@ -734,8 +734,8 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
         const rows = yield* f.deliveries;
         expect(rows.every(({ status }) => status === 'done')).toBe(true);
         expect(rows.filter(({ attemptRows }) => attemptRows === 2)).toHaveLength(1);
-        // The interrupted attempt cost the job nothing of its budget beyond having been tried.
-        expect(rows.every(({ attemptsCount }) => attemptsCount <= 2)).toBe(true);
+        // The interrupted attempt cost the job nothing of its budget.
+        expect(rows.every(({ attemptsCount }) => attemptsCount === 1)).toBe(true);
         expect(projected.toSorted((left, right) => left - right)).toEqual(
           Array.from({ length: ROWS }, (_, index) => index + 1),
         );
@@ -794,7 +794,7 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
       );
       expect(claims).toBe(1);
       expect((yield* f.deliveries).find((row) => row.outboxDeliveryId === deliveryId)).toMatchObject({
-        attemptsCount: 1,
+        attemptsCount: 0,
         claimedBy: null,
         debtRevision: next.snapshot.composition.revision,
         status: 'pending',

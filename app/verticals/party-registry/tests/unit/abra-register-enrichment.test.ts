@@ -1,3 +1,4 @@
+import { registerRetrySeconds } from '../../src/services/register-enrichment.service.ts';
 import { NodeCrypto } from '@effect/platform-node';
 import { AresSubjectService, AresSubjectTimeout } from '../../src/integrations/ares/ares-subject.service.ts';
 import { ViesCheckService } from '../../src/integrations/vies/vies-check.service.ts';
@@ -69,4 +70,8 @@ it.layer(NodeCrypto.layer)((suite) => {
         expect(requests).toEqual(['27082440', '27082440', 'CZ27082440']);
       }),
   );
+});
+
+it('keeps an unanswered register check due, at most six hours apart', () => {
+  expect([1, 2, 5, 9, 10, 400].map(registerRetrySeconds)).toEqual([60, 120, 960, 15_360, 21_600, 21_600]);
 });

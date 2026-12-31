@@ -207,6 +207,7 @@ const settleFirstAttempt = (
   const claims = [firstClaim(message, attemptNumber)];
   const scopes = Array.isArray(scope) ? scope : [scope];
   const outbox: OutboxRepositoryService = {
+    checkClaim: () => Effect.void,
     claimNext: () => Effect.sync(() => Option.fromNullishOr(claims.shift())),
     complete: () => Effect.void,
     // The repository's own rule: dead only once the retry policy has no attempt left.

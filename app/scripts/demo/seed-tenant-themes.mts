@@ -2,7 +2,7 @@
 /**
  * Gives every active tenant without a theme of its own its demo theme (tenant-themes.mts): AKROS's tenant the kit's
  * AKROS brand in the calm admin look, every other tenant the kit's Business brand in the same look. The app host runs
- * it on every boot, after the migrations and before publication (scripts/zerops/app-host.mts, seedTenantThemes).
+ * it on every boot, in the background after publication (scripts/zerops/app-host.mts, seedTenantThemes).
  *
  * The theme goes through Core's own theme store (themes/repository.ts) in the tenant's scope and the kit's brand
  * validator (themes/kit.ts), as the save-tenant-theme and attach-tenant-theme Actions store it. A tenant that has a

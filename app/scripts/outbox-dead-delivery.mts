@@ -133,7 +133,7 @@ export const listFailure = (cause: Cause.Cause<{ readonly _tag: string }>) =>
  */
 export const deadDeliveryListLine = (delivery: DeadOutboxDelivery): string =>
   `${describeDeadOutboxDeliveries([delivery])} delivery=${delivery.outboxDeliveryId} ` +
-  `consumer=${delivery.consumerModuleKey} trackedRevision=${delivery.completionOriginalRevision ?? 'none'} ` +
+  `outcome=check-required consumer=${delivery.consumerModuleKey} trackedRevision=${delivery.completionOriginalRevision ?? 'none'} ` +
   `deadSince=${delivery.updatedAt.toISOString()} ` +
   `lastError=${delivery.lastError === null ? 'none' : delivery.lastError.replaceAll(/\p{Cc}+/gu, ' ')}`;
 

@@ -1,3 +1,4 @@
+import { OutboxStopping } from './interruption.ts';
 import { OutboxWorkerTelemetryLive } from '../observability/telemetry.ts';
 import { withWorkerRuntimeBinding } from './worker-runtime-binding.ts';
 import type { VerticalRuntimeRegistration } from '../modules/runtime-registration.ts';
@@ -409,6 +410,7 @@ export const runOutboxWorkerHost = <
       const board = yield* Layer.build(
         outboxDueBoardLayer(Math.min(...configs.map(({ pollIntervalMs }) => pollIntervalMs))),
       );
+      const stopping = yield* Ref.make(false);
       const runLoops = Effect.forEach(
         loops,
         ({ admission, config, entry, health }) =>
@@ -425,10 +427,13 @@ export const runOutboxWorkerHost = <
             ),
         // Every hosted loop polls forever, so the host needs exactly one fiber per loop.
         { concurrency: loops.length, discard: true },
-      ).pipe(Effect.provideContext(board));
+      ).pipe(Effect.provideContext(board), Effect.provideService(OutboxStopping, Ref.get(stopping)));
       const signal = yield* waitForShutdownSignal.pipe(
-        Effect.raceFirst(runLoops.pipe(Effect.as<ShutdownSignal>('SIGTERM'))),
         Effect.raceFirst(input.watch ?? Effect.never),
+        // Stop admission before interrupting the loops. Leave most of the one-second shutdown budget
+        // for transaction rollback, claim settlement and closing each owner's pool.
+        Effect.tap(() => Ref.set(stopping, true).pipe(Effect.andThen(Effect.sleep('200 millis')))),
+        Effect.raceFirst(runLoops.pipe(Effect.as<ShutdownSignal>('SIGTERM'))),
       );
       yield* Effect.logInfo(`Outbox Worker host received ${signal}; shutting down`);
     }),

@@ -32,6 +32,7 @@ export const MarketRevisionNativeCommandSchema = Schema.Union([
   Schema.Struct({ type: Schema.Literal('EVIDENCE') }),
   Schema.Struct({ input: MarketRevisionNativeIssueSchema, type: Schema.Literal('ISSUE') }),
   Schema.Struct({ state: customerContextStateSchema, type: Schema.Literal('SET_CCC_STATE') }),
+  Schema.Struct({ state: customerContextStateSchema, type: Schema.Literal('SET_CART_STATE') }),
 ]);
 export const MarketRevisionNativeReadySchema = Schema.Struct({
   after: Schema.DateTimeUtcFromString,
@@ -107,6 +108,7 @@ export const MarketRevisionNativeResponseSchema = Schema.Union([
   Schema.Struct({ type: Schema.Literals(['SELLER_DEFAULT_SET', 'STOREFRONT_CLOSED', 'STOPPED', 'UNAVAILABLE']) }),
   MarketRevisionNativeEvidenceSchema,
   Schema.Struct({ state: customerContextStateSchema, type: Schema.Literal('CCC_STATE_SET') }),
+  Schema.Struct({ state: customerContextStateSchema, type: Schema.Literal('CART_STATE_SET') }),
 ]);
 
 // Closed TEST transport for the owning Market process. No business facts are produced here.
@@ -117,10 +119,10 @@ export class MarketRevisionNativeTransportError extends Schema.TaggedError<Marke
 export const marketRevisionNativeSocketEnvironment = 'ONTOS_MARKET_REVISION_NATIVE_SOCKET';
 /**
  * The largest frame is READY: its published composition embeds the deployment contract document of each of
- * its three owners as a JSON string. A document may reach `ONTOS_MODULE_CONTRACT_MAX_BYTES` and escaping at
+ * its five owners as a JSON string. A document may reach `ONTOS_MODULE_CONTRACT_MAX_BYTES` and escaping at
  * most doubles it; one more of that size holds every other READY field.
  */
-const marketRevisionNativeOwnerCount = 3;
+const marketRevisionNativeOwnerCount = 5;
 export const marketRevisionNativeFrameLimit =
   (marketRevisionNativeOwnerCount * 2 + 1) * ONTOS_MODULE_CONTRACT_MAX_BYTES;
 

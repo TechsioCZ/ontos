@@ -1440,7 +1440,14 @@ const commerceCustomerContextReadRuntime = readRuntimeCoreLive.pipe(
   Layer.provideMerge(Layer.mergeAll(ContextAccessLive, commercePortalAuthPlatformCryptoLive)),
 );
 const configuredProductionExternalPortsLive = commerceCustomerContextProductionExternalPortsLive.pipe(
-  Layer.provide(Layer.mergeAll(activeApplicationCompositionLive, commercePortalAuthPlatformCryptoLive)),
+  Layer.provide(
+    Layer.mergeAll(
+      activeApplicationCompositionLive,
+      commercePortalAuthPlatformCryptoLive,
+      tenantModuleStateServiceLive,
+    ),
+  ),
+  Layer.provide(DatabaseConfigLive),
 );
 export const commerceCustomerContextInvitationClaimPreflightLive = invitationClaimPreflightWithOwnerServicesLive.pipe(
   Layer.provide(configuredProductionExternalPortsLive),

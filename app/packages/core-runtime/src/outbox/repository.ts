@@ -1,5 +1,5 @@
 import { attestNativeOutboxClaim, prepareNativeOutboxClaimAdmission } from './worker-runtime-binding.ts';
-import { and, asc, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import type { SQL } from 'drizzle-orm';
 import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
@@ -67,9 +67,13 @@ export interface OutboxClaim {
   readonly topic: string;
   readonly workerKey: string;
 }
+const LOST_CLAIM = 'Outbox Worker lease expired before completion';
+const LOST_CLAIM_LIMIT = 5;
+
 const OutboxFailureStatusSchema = Schema.Literals(['dead', 'pending']);
 export type OutboxFailureStatus = typeof OutboxFailureStatusSchema.Type;
 export interface OutboxRepositoryService {
+  readonly checkClaim: (claim: OutboxClaim) => Effect.Effect<void, OutboxClaimLostError | PersistenceFailure>;
   readonly claimNext: (
     registrations: readonly AnyOutboxWorkerRegistration[],
     claimOwner: string,
@@ -386,6 +390,21 @@ export const makeOutboxRepository = (
         Effect.mapError(compositionAuthorityOrPersistenceError),
       );
   return {
+    checkClaim: (claim) =>
+      executor
+        .select({ id: outboxDeliveries.outboxDeliveryId })
+        .from(outboxDeliveries)
+        .where(
+          and(
+            eq(outboxDeliveries.outboxDeliveryId, claim.deliveryId),
+            eq(outboxDeliveries.claimedBy, claim.claimId),
+            eq(outboxDeliveries.status, 'processing'),
+          ),
+        )
+        .pipe(
+          Effect.mapError(outboxPersistenceFailure),
+          Effect.flatMap((rows) => (rows.length === 1 ? Effect.void : Effect.fail(claimLost()))),
+        ),
     claimNext: (registrations, claimOwner, now, compositionRevision) => {
       if (registrations.length === 0) {
         return Effect.succeedNone;
@@ -482,18 +501,48 @@ export const makeOutboxRepository = (
               if (registration === undefined) {
                 return Option.none();
               }
-              if (candidate.status === 'processing') {
-                yield* transaction
+              // A lost lease has no handler outcome. Keep each claim in the audit, but charge only
+              // one retry slot until a handler actually settles it, even on the last allowed try.
+              const reclaim = candidate.status === 'processing';
+              let invalidAttempt = false;
+              let crashLoop = false;
+              if (reclaim) {
+                // Only inspect the bounded audit tail on expiry. Any settled attempt breaks the streak.
+                const prior = yield* transaction
+                  .select({ reason: outboxAttempts.errorMessage })
+                  .from(outboxAttempts)
+                  .where(
+                    and(
+                      eq(outboxAttempts.outboxDeliveryId, candidate.deliveryId),
+                      isNotNull(outboxAttempts.finishedAt),
+                    ),
+                  )
+                  .orderBy(desc(outboxAttempts.startedAt), desc(outboxAttempts.finishedAt))
+                  .limit(LOST_CLAIM_LIMIT - 1);
+                crashLoop = prior.length === LOST_CLAIM_LIMIT - 1 && prior.every(({ reason }) => reason === LOST_CLAIM);
+                const lostReason = crashLoop
+                  ? 'Five consecutive lost claims; check outcome before redrive'
+                  : LOST_CLAIM;
+                const abandoned = yield* transaction
                   .update(outboxAttempts)
                   .set({
-                    errorMessage: 'Outbox Worker lease expired before completion',
+                    errorMessage: lostReason,
                     finishedAt: now,
                   })
                   .where(
                     and(eq(outboxAttempts.outboxDeliveryId, candidate.deliveryId), isNull(outboxAttempts.finishedAt)),
-                  );
+                  )
+                  .returning({ id: outboxAttempts.outboxAttemptId });
+                invalidAttempt = abandoned.length !== 1 || candidate.attemptsCount < 1;
+                if (invalidAttempt) {
+                  yield* Effect.annotateLogs(Effect.logError('Invalid expired Outbox attempt; delivery set aside'), {
+                    deliveryId: candidate.deliveryId,
+                    openAttempts: abandoned.length,
+                  });
+                }
               }
-              if (candidate.attemptsCount >= registration.descriptor.retryPolicy.maxAttempts) {
+              const attemptNumber = reclaim ? candidate.attemptsCount : candidate.attemptsCount + 1;
+              if (invalidAttempt || crashLoop || attemptNumber > registration.descriptor.retryPolicy.maxAttempts) {
                 yield* transaction
                   .update(outboxDeliveries)
                   .set({
@@ -511,7 +560,7 @@ export const makeOutboxRepository = (
               const [claimed] = yield* transaction
                 .update(outboxDeliveries)
                 .set({
-                  attemptsCount: sql`${outboxDeliveries.attemptsCount} + 1`,
+                  attemptsCount: attemptNumber,
                   claimedAt: now,
                   claimedBy: claimId,
                   claimExpiresAt,
@@ -653,7 +702,6 @@ export const makeOutboxRepository = (
                   eq(outboxDeliveries.outboxDeliveryId, claim.deliveryId),
                   eq(outboxDeliveries.status, 'processing'),
                   eq(outboxDeliveries.claimedBy, claim.claimId),
-                  wakeAt === undefined ? undefined : gt(outboxDeliveries.claimExpiresAt, now),
                 ),
               )
               .for('update');

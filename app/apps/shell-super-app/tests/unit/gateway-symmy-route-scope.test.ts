@@ -29,7 +29,7 @@ import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { CoreDatabase, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { SYMMY_FIXTURE_ROUTES, SYMMY_ROUTES } from '@app/shared-contracts/symmy';
-import { Context, ConfigProvider, DateTime, Effect, Layer, Redacted, Schema, Tracer } from 'effect';
+import { Context, ConfigProvider, DateTime, Effect, Layer, Redacted, Result, Schema, Tracer } from 'effect';
 import { FetchHttpClient, HttpServerRequest } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -155,6 +155,7 @@ const readKeys = [
   'integration.symmy.api.symmy-sync-admission',
   'integration.symmy.api.symmy-route-context',
   'integration.symmy.api.unrelated-read',
+  'integration.symmy.api.symmy-copy-recovery',
 ];
 const symmyContract = {
   ...fixtureContract,
@@ -2217,12 +2218,89 @@ it.effect('signs only exact admission Actions and the approved v1 sync lookup fo
       sourceRouteRevision: response.sourceRouteRevision,
       tenantId: principal.tenantId,
     });
+    const products = yield* acquireSymmyRouteScopeProof({
+      ...request,
+      compositionRevision: snapshot.composition.revision,
+      routeRequest: { routeKey: 'productsBatch' },
+    }).pipe(Effect.provideContext(current.context));
+    const receiver = { audience: 'symmy-integration', legalEntityId, principal };
+    for (const other of [
+      { ...receiver, legalEntityId: crypto.randomUUID() },
+      { ...receiver, principal: { ...principal, principalId: crypto.randomUUID() } },
+    ]) {
+      const denied = yield* issueSymmyRouteScopeAssertion(products, other).pipe(
+        Effect.flip,
+        Effect.provideContext(current.context),
+      );
+      expect(denied.code).toBe('forbidden');
+    }
+    const signed = yield* issueSymmyRouteScopeAssertion(products, receiver).pipe(
+      Effect.provideContext(current.context),
+    );
+    const publicJwk = yield* Effect.promise(() => exportJWK(current.publicKey));
+    const redeemed = yield* bindGatewayPrincipalVerifier(receiver.audience, symmyContract.deployment)
+      .verifyAndRedeem(Redacted.make(`Bearer ${signed.token}`), {
+        currentTimeSeconds: Effect.succeed(1_700_000_001),
+        environment: {
+          ONTOS_GATEWAY_ISSUER: 'https://shell.test',
+          ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
+            keys: [{ ...publicJwk, alg: 'EdDSA', kid: 'route-test', use: 'sig' }],
+          }),
+        },
+        redemption: { consume: () => Effect.void },
+      })
+      .pipe(
+        Effect.provideService(
+          ActiveApplicationCompositionService,
+          makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+        ),
+      );
+    const recovery = { entrypointKey: 'integration.symmy.api.symmy-copy-recovery', schemaVersion: '1' };
+    expect(readVerifiedGatewayRouteScope(redeemed)).toMatchObject({
+      operations: expect.arrayContaining([recovery]),
+      routeKey: 'productsBatch',
+    });
+    for (const routeKey of [
+      'adminCustomers',
+      'adminProducts',
+      'adminRegions',
+      'priceLists',
+      'customerGroupsBatch',
+      'inventoryStockBatch',
+      'customerGroupCustomersBatch',
+      'customersBatch',
+      'priceListPricesBatch',
+      'priceListsBatchUpsert',
+      'assortmentRulesFixtureBatch',
+      'sellerVatDeclarationsFixtureBatch',
+      'adminCustomerExport',
+    ] as const) {
+      const other = yield* Effect.gen(function* otherRoute() {
+        const proof = yield* acquireSymmyRouteScopeProof({
+          ...request,
+          compositionRevision: snapshot.composition.revision,
+          routeRequest: { routeKey },
+        });
+        return yield* issueSymmyRouteScopeAssertion(proof, receiver);
+      }).pipe(Effect.result, Effect.provideContext(current.context));
+      if (Result.isSuccess(other)) {
+        expect(decodeJwt(other.success.token)['routeScope']).not.toMatchObject({
+          operations: expect.arrayContaining([recovery]),
+        });
+      } else {
+        expect(other.failure.code).toBe('forbidden');
+      }
+    }
     const replayIdempotencyDigest = 'c'.repeat(64);
     const retained = yield* fixture({
       catalog: { ...catalog, composition: snapshot.composition },
       replayIdempotencyDigest,
     });
     const cases = [
+      {
+        operations: [{ entrypointKey: 'integration.symmy.admit-symmy-job', schemaVersion: '1' }],
+        routeKey: 'productsBatch',
+      },
       {
         operations: [
           { entrypointKey: 'integration.symmy.admit-symmy-sync', schemaVersion: '1' },

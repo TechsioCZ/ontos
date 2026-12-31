@@ -207,6 +207,10 @@ const serve = Effect.scoped(
               Effect.flatMap(send),
             );
           }
+          if (command.type === 'SET_CART_STATE') {
+            yield* owner.setCartState(command.state);
+            return yield* send({ state: command.state, type: 'CART_STATE_SET' });
+          }
           if (command.type === 'SET_CCC_STATE') {
             const actual = yield* owner.setCustomerContextState(command.state);
             return yield* send({ state: actual.state, type: 'CCC_STATE_SET' });

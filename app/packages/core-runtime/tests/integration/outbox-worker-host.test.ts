@@ -46,6 +46,7 @@ interface HandledDelivery {
 interface Handled {
   readonly all: Deferred.Deferred<null>;
   readonly deliveries: Ref.Ref<readonly HandledDelivery[]>;
+  readonly finish: Deferred.Deferred<null>;
 }
 
 /** One consumer module's worker, recording which claim handled each delivery it received. */
@@ -74,7 +75,9 @@ const recordingWorker = (consumerModuleKey: string, handled: Handled) => {
         { claimId: context.claimId, deliveryId: context.deliveryId, workerKey },
       ]).pipe(
         Effect.flatMap((deliveries) =>
-          deliveries.length === MESSAGES_PER_TOPIC * 2 ? Deferred.succeed(handled.all, null) : Effect.void,
+          deliveries.length === MESSAGES_PER_TOPIC * 2
+            ? Deferred.succeed(handled.all, null).pipe(Effect.andThen(Deferred.await(handled.finish)))
+            : Effect.void,
         ),
         Effect.asVoid,
       ),
@@ -189,6 +192,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('outbox worker host', 
       const handled: Handled = {
         all: yield* Deferred.make<null>(),
         deliveries: yield* Ref.make<readonly HandledDelivery[]>([]),
+        finish: yield* Deferred.make<null>(),
       };
       const alphaWorker = recordingWorker(alphaModule, handled);
       const betaWorker = recordingWorker(betaModule, handled);
@@ -282,11 +286,14 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('outbox worker host', 
         );
       const hosts = [yield* host('host-a'), yield* host('host-b')];
 
-      // Every delivery handled once completes the proof; the integration test timeout bounds the wait.
+      // The final handler signals before returning. A raw fiber interrupt here cancels that handler
+      // and correctly refunds its claim. Exercise the host's graceful stop instead.
       yield* Deferred.await(handled.all).pipe(
         Effect.raceFirst(Effect.forEach(hosts, Fiber.join, { concurrency: hosts.length, discard: true })),
       );
-      yield* Effect.forEach(hosts, Fiber.interrupt, { discard: true });
+      yield* Effect.sync(() => process.emit('SIGTERM', 'SIGTERM'));
+      yield* Deferred.succeed(handled.finish, null);
+      yield* Effect.forEach(hosts, Fiber.join, { concurrency: hosts.length, discard: true });
 
       const deliveries = yield* database
         .select({ status: outboxDeliveries.status, workerKey: outboxDeliveries.workerKey })
@@ -294,8 +301,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('outbox worker host', 
         .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
         .where(eq(outboxMessages.tenantId, tenantId));
       expect(deliveries).toHaveLength(MESSAGES_PER_TOPIC * 2);
-      // The last handled delivery may still be finalizing when the hosts stop; its lease then expires.
-      expect(deliveries.filter(({ status }) => status === 'pending' || status === 'dead')).toEqual([]);
+      expect(deliveries.filter(({ status }) => status !== 'done')).toEqual([]);
       expect(deliveries.filter(({ workerKey }) => workerKey === alphaWorker.descriptor.workerKey)).toHaveLength(
         MESSAGES_PER_TOPIC,
       );

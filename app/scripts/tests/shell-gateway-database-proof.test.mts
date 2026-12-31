@@ -542,8 +542,8 @@ export const requireSymmyRouteWorkload = Effect.fn('SymmyRouteScope.requireWorkl
         [
           {
             file: runtime,
-            from: '        httpEffect.pipe(\n          Effect.provideServiceEffect(SymmyAdmittedCaller',
-            to: '        httpEffect.pipe(\n          Effect.tap(() => requireSymmyRouteWorkload(credential, endpoint.identifier)),\n          Effect.provideServiceEffect(SymmyAdmittedCaller',
+            from: '        httpEffect.pipe(\n          Effect.provideServiceEffect(\n            SymmyAdmittedCaller',
+            to: '        httpEffect.pipe(\n          Effect.tap(() => requireSymmyRouteWorkload(credential, endpoint.identifier)),\n          Effect.provideServiceEffect(\n            SymmyAdmittedCaller',
           },
         ],
       ];
@@ -552,6 +552,7 @@ export const requireSymmyRouteWorkload = Effect.fn('SymmyRouteScope.requireWorkl
         const mutated = new Map(routeScopeQuery);
         for (const change of mutation) {
           const original = mutated.get(change.file) ?? '';
+          expect(original.includes(change.from), change.from).toBe(true);
           mutated.set(change.file, original.replace(change.from, change.to));
         }
         proofQueries.push(mutated);

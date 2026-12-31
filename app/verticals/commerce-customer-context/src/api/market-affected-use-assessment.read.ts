@@ -46,7 +46,7 @@ export interface MarketReferenceOwnerStates {
 export interface MarketReferenceOwnerDeploymentStateAuthority {
   /**
    * Returns, for every Market-reference owner, either evidence of its absence from the approved
-   * Application Composition or, when it is installed, evidence of its presence together with the
+   * Application Composition, Core evidence of no tenant installation or, for a recorded installation, evidence of its presence together with the
    * owner's own affected-use evidence for the trusted Tenant and Legal Entity. An installed owner that
    * cannot answer fails the proof; it never produces an empty one. Retained UNIMPLEMENTED identities
    * describe Composition absence, not code availability or the end of historical obligations.

@@ -5,26 +5,18 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { TestConsole } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
-import {
-  AppHostError,
-  bootstrapStageSymmyDemo,
-  demoFixtureCustomerSource,
-  processEnvironment,
-  settleStartupDemoImports,
-} from '../zerops/app-host.mts';
+import { bootstrapStageSymmyDemo, demoFixtureCustomerSource, processEnvironment } from '../zerops/app-host.mts';
 
 import { workspaceRoot } from '../zerops/hosted-units.mts';
 import { n1StorefrontOrigin } from '../zerops/deployment-profile.mts';
 
 const INVENTORY_SCRIPT = 'scripts/demo/symmy-demo-inventory-authority.mts';
 const POLICY_SCRIPT = 'scripts/demo/symmy-demo-source-policies.mts';
-const DEAD_JOB_SCRIPT = 'scripts/demo/symmy-demo-dead-job-settlement.mts';
 const SCRIPTS = [
   [INVENTORY_SCRIPT],
   [POLICY_SCRIPT],
   ['scripts/demo/symmy-demo-customer-authority.mts', '--mode', 'apply'],
   ['scripts/demo/symmy-demo-exchange-authority.mts'],
-  [DEAD_JOB_SCRIPT],
 ];
 const ADMIN_URL = 'postgres://admin:never-log-this@db/stage';
 
@@ -124,8 +116,8 @@ const fixture = (failAt = 0, exitCode = 7) =>
         Match.exhaustive,
       ),
     );
-    const run = (environment: Readonly<Record<string, string>>, bootstrap = bootstrapStageSymmyDemo) =>
-      bootstrap.pipe(
+    const run = (environment: Readonly<Record<string, string>>) =>
+      bootstrapStageSymmyDemo.pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)),
         Effect.provideService(Console.Console, output),
@@ -134,18 +126,6 @@ const fixture = (failAt = 0, exitCode = 7) =>
   });
 
 it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
-  suite.effect('preflight executes only the audited dead-job settlement on an opted-in demo', () =>
-    Effect.gen(function* earlyDemoSettlement() {
-      const { calls, run } = yield* fixture();
-      yield* run(FRESH_STAGE, settleStartupDemoImports);
-      yield* run({ ...STAGE, ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'production' }, settleStartupDemoImports);
-      expect(calls).toHaveLength(0);
-      yield* run(STAGE, settleStartupDemoImports);
-      expect(calls.map(({ args }) => args)).toEqual([[DEAD_JOB_SCRIPT]]);
-      expect(calls[0]?.options.extendEnv).toBe(false);
-    }),
-  );
-
   suite.effect('enrolls the native receiver before all source bootstraps with only supervisor bootstrap settings', () =>
     Effect.gen(function* repeatedStageBoots() {
       const { calls, run } = yield* fixture();
@@ -171,11 +151,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
         if (command.args.length > 1) {
           Object.assign(expected, CUSTOMER_SETTINGS);
         }
-        if (
-          command.args[0] === INVENTORY_SCRIPT ||
-          command.args[0] === POLICY_SCRIPT ||
-          command.args[0] === DEAD_JOB_SCRIPT
-        ) {
+        if (command.args[0] === INVENTORY_SCRIPT || command.args[0] === POLICY_SCRIPT) {
           expected['DATABASE_URL'] = CUSTOMER_SETTINGS.DATABASE_URL;
         }
         expect(command.options.env).toEqual(expected);
@@ -196,26 +172,16 @@ it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
     }),
   );
 
-  for (const failAt of [1, 2, 3, 4, 5]) {
-    suite.effect(`runs every bootstrap, then stops before publication on failure of command ${failAt}`, () =>
+  for (const failAt of [1, 2, 3, 4]) {
+    suite.effect(`finishes enrollment before publication and queues only failure of command ${failAt}`, () =>
       Effect.gen(function* failedBootstrap() {
         const exitCode = failAt + 6;
         const { calls, output, run } = yield* fixture(failAt, exitCode);
-        let published = false;
-        const problem = yield* run(STAGE).pipe(
-          Effect.andThen(
-            Effect.sync(() => {
-              published = true;
-            }),
-          ),
-          Effect.flip,
-        );
-        expect(published).toBe(false);
-        // A failed bootstrap does not skip the ones after it: the exchange authority still runs after the customers'.
+        const failed = yield* run(STAGE);
         expect(calls.map(({ args }) => args)).toEqual(SCRIPTS);
-        expect(problem).toBeInstanceOf(AppHostError);
+        expect(failed.map(({ script }) => script)).toEqual([SCRIPTS[failAt - 1]?.[0]]);
         const errors = yield* output.errorLines;
-        expect(errors).toHaveLength(3);
+        expect(errors).toHaveLength(1);
         const logs = JSON.stringify([...(yield* output.logLines), ...errors]);
         for (const secret of [ADMIN_URL, CUSTOMER_SETTINGS.DATABASE_URL, UNRELATED_SECRET, SQL_TEXT]) {
           expect(logs).not.toContain(secret);
@@ -227,10 +193,10 @@ it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
   suite.effect('fails stage configuration before starting any command and does not expose configuration values', () =>
     Effect.gen(function* missingAdmin() {
       const { calls, output, run } = yield* fixture();
-      const problem = yield* run(FIXTURES_ONLY).pipe(Effect.flip);
-      expect(problem).toBeInstanceOf(AppHostError);
+      const failed = yield* run(FIXTURES_ONLY);
+      expect(failed).toHaveLength(4);
       expect(calls).toEqual([]);
-      expect(yield* output.errorLines).toHaveLength(2);
+      expect(yield* output.errorLines).toHaveLength(4);
     }),
   );
 });
@@ -248,15 +214,14 @@ it.effect('sanitizes a process-start error instead of reporting its command deta
         }),
       ),
     );
-    const problem = yield* bootstrapStageSymmyDemo.pipe(
+    const failed = yield* bootstrapStageSymmyDemo.pipe(
       Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(STAGE)),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(Console.Console, output),
-      Effect.flip,
     );
-    expect(problem).toBeInstanceOf(AppHostError);
+    expect(failed).toHaveLength(4);
     const errors = yield* output.errorLines;
-    expect(errors).toHaveLength(7);
+    expect(errors).toHaveLength(4);
     const logs = JSON.stringify([...(yield* output.logLines), ...errors]);
     for (const secret of [ADMIN_URL, CUSTOMER_SETTINGS.DATABASE_URL, UNRELATED_SECRET, SQL_TEXT]) {
       expect(logs).not.toContain(secret);
@@ -268,11 +233,11 @@ it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
   suite.effect('identifies native receiver configuration failure before starting a child or publishing secrets', () =>
     Effect.gen(function* missingCustomerRuntime() {
       const { calls, output, run } = yield* fixture();
-      const problem = yield* run({ ...FIXTURES_ONLY, DATABASE_ADMIN_URL: ADMIN_URL }).pipe(Effect.flip);
-      expect(problem).toBeInstanceOf(AppHostError);
+      const failed = yield* run({ ...FIXTURES_ONLY, DATABASE_ADMIN_URL: ADMIN_URL });
+      expect(failed).toHaveLength(3);
       // Only exchange authority can run without the runtime login.
       expect(calls.map(({ args }) => args)).toEqual([SCRIPTS[3]]);
-      expect(yield* output.errorLines).toHaveLength(6);
+      expect(yield* output.errorLines).toHaveLength(3);
       const logs = JSON.stringify([...(yield* output.logLines), ...(yield* output.errorLines)]);
       for (const secret of [ADMIN_URL, CUSTOMER_SETTINGS.DATABASE_URL, UNRELATED_SECRET, SQL_TEXT]) {
         expect(logs).not.toContain(secret);

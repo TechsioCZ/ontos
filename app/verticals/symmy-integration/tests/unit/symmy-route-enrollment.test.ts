@@ -61,9 +61,13 @@ it('offers the job poll and the external export original for enrollment, without
   const offered = projectOntosModuleOperationContracts(symmyIntegrationManifest).filter(
     (operation) => operation.integrationWorkloads !== undefined,
   );
-  expect(offered).toHaveLength(2);
+  expect(offered).toHaveLength(3);
   expect(offered).toEqual(
     expect.arrayContaining([
+      expect.objectContaining({
+        entrypoint: expect.objectContaining({ entrypointKey: 'integration.symmy.api.symmy-copy-recovery' }),
+        integrationWorkloads: ['integration.symmy-poll'],
+      }),
       expect.objectContaining({
         entrypoint: expect.objectContaining({ entrypointKey: 'integration.symmy.api.symmy-job-status' }),
         integrationWorkloads: ['integration.symmy-poll'],
