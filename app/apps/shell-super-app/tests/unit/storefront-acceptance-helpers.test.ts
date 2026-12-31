@@ -9,6 +9,7 @@ import { deliveredSignals } from '../support/storefront-acceptance/faults.ts';
 import { readPage } from '../support/storefront-acceptance/html.ts';
 import { headerValue, rawRequest } from '../support/storefront-acceptance/raw-http.ts';
 import { walkRedirects } from '../support/storefront-acceptance/redirects.ts';
+import { holdsNone } from '../support/storefront-acceptance/runners/observe.ts';
 import { inspectInjection, scanCookies, scanForLeaks, xssPayloads } from '../support/storefront-acceptance/scanners.ts';
 
 /** The scheme of a script URL, spelled in parts: it is test data, never a link of this code. */
@@ -260,3 +261,22 @@ it.live('the barrier releases every contender together and the winners can be co
     expect(released.spreadMillis).toBeLessThan(200);
   }),
 );
+
+it('a currency in the nonce of the response itself is not on the page, and one anywhere else is', () => {
+  const headers = [['Content-Security-Policy', "script-src 'self' 'nonce-aCZKb+/w=='; object-src 'none'"]] as const;
+  const passes = (body: string, stated: readonly (readonly [string, string])[] = headers): boolean =>
+    holdsNone('the page', { body, headers: stated }, ['CZK']).held;
+  const own = 'nonce="aCZKb+/w=="';
+  expect(passes(`<script async ${own}>start()</script><style ${own}></style><link rel="preload" ${own}>`)).toBe(true);
+  const caught = [
+    `<script ${own}>start()</script><p>10 CZK</p>`,
+    `<script ${own}>const currency = "CZK"</script>`,
+    '<p data-nonce="CZK"></p>',
+    '<script data-nonce="aCZKb+/w=="></script>',
+    '<p>nonce="CZK"</p>',
+    `<p>${own}</p>`,
+    '<script nonce="CZK"></script>',
+  ];
+  expect(caught.filter((body) => passes(body))).toEqual([]);
+  expect(passes(`<script ${own}></script>`, [])).toBe(false);
+});

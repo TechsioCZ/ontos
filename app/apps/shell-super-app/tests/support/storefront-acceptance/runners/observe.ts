@@ -36,12 +36,28 @@ export const neverStored = (label: string, response: RawResponse): Check => {
   );
 };
 
-/** The random nonce of every script and style tag: any three letters may turn up in one, also those of a currency. */
-const NONCE = /nonce="[^"]*"/gu;
+/** The opening tags the framework writes the nonce of a response on. */
+const NONCED_TAG = /<(?:script|style|link)\s[^<>]*>/giu;
+
+/**
+ * The body without the nonce its own policy states, and only where the framework writes it: as an attribute of a script,
+ * style or link tag. It is random, so any three letters may turn up in it, also those of a currency.
+ */
+const withoutOwnNonce = (response: Pick<RawResponse, 'body' | 'headers'>): string => {
+  const policy = headerValue(response, 'content-security-policy') ?? '';
+  const nonce = /'nonce-(?<value>[^']+)'/u.exec(policy)?.groups?.['value'];
+  return nonce === undefined
+    ? response.body
+    : response.body.replaceAll(NONCED_TAG, (tag) => tag.replace(` nonce="${nonce}"`, ''));
+};
 
 /** Whether none of the words a page must not show is in it. */
-export const holdsNone = (label: string, response: RawResponse, words: readonly string[]): Check => {
-  const stated = response.body.replaceAll(NONCE, '');
+export const holdsNone = (
+  label: string,
+  response: Pick<RawResponse, 'body' | 'headers'>,
+  words: readonly string[],
+): Check => {
+  const stated = withoutOwnNonce(response);
   const found = words.filter((word) => stated.includes(word));
   return check(`${label} holds nothing it must not`, found.length === 0, 'none', show(found));
 };
