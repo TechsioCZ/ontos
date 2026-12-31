@@ -532,7 +532,9 @@ export const recordShopCopies = Effect.fn('SymmyShopCopies.record')(function* re
     yield* transaction
       .update(symmyShopCopies)
       .set({ attemptDigest: null, attemptId: null, attemptObservedAt: null })
-      .where(and(inScope(scope), isNotNull(symmyShopCopies.attemptId), naming(copied)));
+      .where(
+        and(inScope(scope), eq(symmyShopCopies.state, 'failed'), isNotNull(symmyShopCopies.attemptId), naming(copied)),
+      );
   }
   yield* recordSent(transaction, scope, copies);
   const kept = copies.flatMap((copy) => (copy.outcome === 'KEPT' ? copy.copyIds : []));
