@@ -891,11 +891,19 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
       orElse: () => unavailable('Party Registry did not report the customer readback'),
     }),
   );
-  expect(lookups).toBe(1);
+  // The import never waits for a public register: both lookups of the company are queued for the background.
+  expect(lookups).toBe(0);
   expect(
     yield* admin`select vies->>'status' as status from party.party_official_identifiers
       where tenant_id=${tenantId} and identifier_type_key='CZ_DIC' and normalized_value='CZ12345679'`,
-  ).toEqual([{ status: 'VALID' }]);
+  ).toEqual([{ status: null }]);
+  expect(
+    yield* admin`select register, identifier, status, attempts from party.party_register_enrichment
+      where tenant_id=${tenantId} and identifier in ('12345679', 'CZ12345679') order by register`,
+  ).toEqual([
+    { attempts: 0, identifier: '12345679', register: 'ARES', status: 'pending' },
+    { attempts: 0, identifier: 'CZ12345679', register: 'VIES', status: 'pending' },
+  ]);
   expect(readOf(nameOnlyOrganizationId)).toMatchObject({ contacts: [], identifiers: [] });
   expect(readOf('AKROS-E2E-ORG-CONTACTS')).toMatchObject({
     contacts: ['EMAIL:akros-e2e+symmy-3@example.com', 'PHONE:+420555000103'],
