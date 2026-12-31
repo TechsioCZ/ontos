@@ -56,12 +56,7 @@ export const runResolveVoucherCode = Effect.fn('ResolveVoucherCodeRead.run')(fun
         .pipe(
           Effect.mapError((cause) => new VoucherChoiceRecordUnavailable({ cause, reason: 'Admission unreadable' })),
         ),
-    loadOwnerState: context.transaction(({ persistence }) =>
-      Effect.all(
-        { at: persistence.operationAt, promotions: persistence.loadPromotions(), vouchers: persistence.loadVouchers() },
-        { concurrency: 1 },
-      ),
-    ),
+    loadOwnerState: context.transaction(({ persistence }) => persistence.loadVoucherCodeState(input.voucherCode)),
     scope: context.scope,
     // An owner that does not answer (unavailable, forbidden, not found, rejected) is no answer, never a default.
     verifyContext: (claim, contextRef) =>

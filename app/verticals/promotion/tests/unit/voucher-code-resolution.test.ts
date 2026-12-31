@@ -198,6 +198,18 @@ describe('Voucher Code resolution for one exact target', () => {
     }),
   );
 
+  it.effect('keeps a missing bound Promotion retryable rather than declaring the code invalid', () =>
+    Effect.gen(function* orphanedBinding() {
+      const { answer } = yield* run({ state: { ...stateOf(), promotions: [] } });
+      expect(answer).toStrictEqual({
+        candidateDigest: digest,
+        reason: 'PROMOTION_UNVERIFIABLE',
+        retryable: true,
+        status: 'UNAVAILABLE',
+      });
+    }),
+  );
+
   it.effect('says a usable Voucher is not applicable to another target, scope or family', () =>
     Effect.gen(function* notApplicable() {
       const shipping = yield* run({ target: { kind: 'SHIPPING' } });

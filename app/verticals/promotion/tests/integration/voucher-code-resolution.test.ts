@@ -4,11 +4,14 @@ import {
   PurchasePurposeContextOutcomeSchema,
   PurchasePurposeContextRequestSchema,
 } from '@app/commerce-customer-context-contracts/domain/purchase-purpose-context';
+import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import { eq } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { CartVoucherMeaningSchema } from '../../shared/resources/promotion.ts';
 import { createPromotionDraft, publishPromotion } from '../../src/services/lifecycle.service.ts';
+import { promotionDrafts, vouchers as voucherTable } from '../../src/services/persistence-schema.service.ts';
 import { promotionPersistenceFactory } from '../../src/services/persistence.service.ts';
 import { resolveVoucherCode } from '../../src/services/voucher-code-resolution.service.ts';
 import type { ResolveVoucherCodeRequest } from '@app/promotion-contracts/resolve-voucher-code';
@@ -109,14 +112,7 @@ const resolveAs = (
         {
           isAdmitted: () => Effect.succeed(true),
           loadOwnerState: Effect.gen(function* load() {
-            const state = yield* Effect.all(
-              {
-                at: persistence.operationAt,
-                promotions: persistence.loadPromotions(),
-                vouchers: persistence.loadVouchers(),
-              },
-              { concurrency: 1 },
-            );
+            const state = yield* persistence.loadVoucherCodeState(input.code);
             return input.daysLater === undefined
               ? state
               : { ...state, at: DateTime.add(state.at, { days: input.daysLater }) };
@@ -197,6 +193,61 @@ const classesScenario = Effect.gen(function* classes() {
   expect(before.status).toBe('RESOLVED');
   expect(disabled).toStrictEqual({ candidateDigest: digest, status: 'INVALID_CODE' });
   expect(expired).toStrictEqual(disabled);
+  expect(yield* resolveAs(fixture, { code: '   ' })).toStrictEqual(disabled);
+});
+
+const fillOwnerSet = (
+  transaction: ScopedTransactionExecutor,
+  ownerSet: 'vouchers' | 'promotions',
+  template: typeof promotionDrafts.$inferSelect,
+  count: number,
+) =>
+  ownerSet === 'vouchers'
+    ? transaction.insert(voucherTable).values(
+        Array.from({ length: count }, () => ({
+          actionInvocationId: randomUUID(),
+          actorPrincipalId: template.actorPrincipalId,
+          normalizedCode: randomUUID(),
+          promotionId: template.promotionId,
+          reason: retained.reason,
+          recordedAt: template.recordedAt,
+          tenantId: template.tenantId,
+          voucherId: randomUUID(),
+        })),
+      )
+    : transaction.insert(promotionDrafts).values(
+        Array.from({ length: count }, () => ({
+          ...template,
+          actionInvocationId: randomUUID(),
+          promotionId: randomUUID(),
+        })),
+      );
+
+const checkOwnerLimit = Effect.fn('VoucherCodeResolution.limit')(function* ownerLimit(
+  ownerSet: 'vouchers' | 'promotions',
+) {
+  const fixture = yield* makePersistenceFixture();
+  const active = yield* seedVoucher(fixture, { code: 'active' });
+  yield* fixture.prepareOwner((transaction, scope) =>
+    Effect.gen(function* verifyBoundary() {
+      const persistence = yield* promotionPersistenceFactory(transaction, scope);
+      const [draft] = yield* transaction
+        .select()
+        .from(promotionDrafts)
+        .where(eq(promotionDrafts.promotionId, active.promotionId));
+      const template = yield* Effect.fromNullishOr(draft);
+      yield* fillOwnerSet(transaction, ownerSet, template, 999);
+      const state = yield* persistence.loadVoucherCodeState('active');
+      expect(state.vouchers).toMatchObject([{ voucherId: active.voucherId }]);
+      expect(state.promotions).toMatchObject([{ promotionId: active.promotionId }]);
+      yield* fillOwnerSet(transaction, ownerSet, template, 1);
+      for (const code of ['active', 'unknown', '   ']) {
+        expect(yield* Effect.flip(persistence.loadVoucherCodeState(code))).toMatchObject({
+          code: 'promotion_persistence_unavailable',
+        });
+      }
+    }),
+  );
 });
 
 it.layer(nativeServices, { excludeTestServices: true })(
@@ -230,6 +281,10 @@ it.layer(nativeServices, { excludeTestServices: true })(
       'says not applicable for another target or Market, and invalid for a disabled or ended Voucher',
       () => classesScenario,
     );
+
+    for (const ownerSet of ['vouchers', 'promotions'] as const) {
+      suite.effect(`resolves at 1000 ${ownerSet} but fails closed at 1001`, () => checkOwnerLimit(ownerSet));
+    }
 
     suite.effect(
       'writes nothing: resolving and refreshing consume no usage and leave every owner row and the generation as they were',
