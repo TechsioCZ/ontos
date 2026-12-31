@@ -9,15 +9,14 @@ import { uniqueActiveEmailCount } from './customers-model.ts';
 const key = 'party-registry.pages.customers.activation';
 interface CustomerActivationPreviewProps {
   readonly items: readonly CustomerListItem[];
-  readonly origin: string;
   readonly sentAt: number;
 }
 
-export const CustomerActivationPreview = ({ items, origin, sentAt }: CustomerActivationPreviewProps) => {
+export const CustomerActivationPreview = ({ items, sentAt }: CustomerActivationPreviewProps) => {
   const { t } = useModernI18n();
   const [open, setOpen] = useState(false);
   const unique = uniqueActiveEmailCount(items);
-  const { html, subject } = akrosActivationPreview(origin, sentAt);
+  const { html, subject } = akrosActivationPreview(sentAt);
   return (
     <>
       <Button

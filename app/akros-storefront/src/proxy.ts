@@ -10,7 +10,7 @@ import {
 } from "@/theme-preview/config";
 import { hasCredentialQuery } from "@/ontos/credential-url";
 import { requestOrigin } from "@/ontos/http";
-import { hasSeveralMarkets } from "@/brand/market-policy";
+import { getBrandId, hasSeveralMarkets } from "@/brand/market-policy";
 import type { ResolutionOutcome } from "@/ontos/market";
 import { storefrontMarketKind } from "@/sroubshop/markets";
 import { Option, Schema } from "effect";
@@ -31,6 +31,15 @@ const passThrough = (pathname: string, locale: string | undefined) =>
     pathname,
   ) ||
   (locale === undefined && /^\/[^/]*\.[A-Za-z0-9]+$/u.test(pathname));
+
+const publicResponse = (request: NextRequest, locale: string | undefined) => {
+  const { pathname } = request.nextUrl;
+  // The public image address in AKROS mail must survive the move to this storefront.
+  if (pathname === "/data/upload/images/assets/logo-1.png" && getBrandId() === "akros") {
+    return NextResponse.rewrite(new URL("/akros/logo-akros.png", request.url));
+  }
+  return passThrough(pathname, locale) ? NextResponse.next() : undefined;
+};
 
 const ITEM_PATH = /^\/(?:produkt|kategorie)\/[^/]+\/?$/u;
 const PRIVATE = "private, no-store";
@@ -179,8 +188,9 @@ const route = async (request: NextRequest, b2b: boolean) => {
     response.headers.set("referrer-policy", "no-referrer");
     return response;
   }
-  if (passThrough(pathname, locale)) {
-    return NextResponse.next();
+  const asset = publicResponse(request, locale);
+  if (asset !== undefined) {
+    return asset;
   }
   const themeChoice = resolveThemeChoice(
     themePreviewEnabled(),

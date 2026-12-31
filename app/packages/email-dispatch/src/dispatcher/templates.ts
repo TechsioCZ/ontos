@@ -1,3 +1,4 @@
+import { emailButton, emailLayout, escapeHtml, paragraphs as emailParagraphs } from '../email-layout.ts';
 import { orderLineGrossesMinor } from '@app/shared-contracts/order-line-amounts';
 import { Match } from 'effect';
 import type {
@@ -27,14 +28,6 @@ export interface RenderedEmail {
   readonly subject: string;
   readonly text: string;
 }
-
-export const escapeHtml = (value: string): string =>
-  value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
 
 /** Orders without a market are denominated in CZK. */
 export const formatOrderMoney = (order: AkrosOrderInput, numberLocale: string) => {
@@ -67,21 +60,6 @@ export const formatOrderMoney = (order: AkrosOrderInput, numberLocale: string) =
 /** The lines' grosses as the order shows them: the lines, the shipping tariff and the fee add up to the order's total. */
 export const lineGrossesMinor = (order: AkrosOrderInput): readonly number[] =>
   orderLineGrossesMinor({ lines: order.lines, pricesIncludeVat: order.pricesIncludeVat, shipping: order.shipping });
-
-const layout = (
-  language: string,
-  brand: string,
-  color: string,
-  title: string,
-  bodyHtml: string,
-  footerHtml: string,
-): string =>
-  `<!doctype html><html lang="${language}"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head>` +
-  `<body style="margin:0;background:#f4f4f5;font-family:Arial,Helvetica,sans-serif;color:#18181b">` +
-  `<div style="max-width:600px;margin:0 auto;background:#ffffff;padding:24px">` +
-  `<div style="font-size:22px;font-weight:bold;color:${color};margin-bottom:16px">${escapeHtml(brand)}</div>` +
-  `<h1 style="font-size:18px;margin:0 0 16px">${escapeHtml(title)}</h1>${bodyHtml}` +
-  `<hr style="border:none;border-top:1px solid #e4e4e7;margin:24px 0"><div style="font-size:12px;color:#52525b">${footerHtml}</div></div></body></html>`;
 
 /** Personal pickup: the SHIPPED transition means „ready for pickup“, never „handed to a carrier“. */
 export const isPickupOrder = (order: AkrosOrderInput): boolean => order.shipping?.method === 'OSOBNI_ODBER';
@@ -170,6 +148,13 @@ const orderRecap = (
   return { recap, total: `${grossLabel}: `, totalAmount: money(order.totalMinor) };
 };
 
+const header = (label: string, align: 'left' | 'right') =>
+  `<th style="text-align:${align};padding:8px 3px;color:#585858;background:#f2f3f4;font-size:13px">${escapeHtml(label)}</th>`;
+
+const orderFooter = (copy: OrderEmailCopy, brand: string, storefrontUrl: string) =>
+  `<p style="margin:10px 0"><a style="color:inherit" href="${escapeHtml(storefrontUrl)}">${escapeHtml(copy.shop(brand))}</a></p>` +
+  `<p style="margin:0;font-size:12px;line-height:18px">${escapeHtml(copy.demoNote)}</p>`;
+
 /** One storefront order e-mail to the shopper, wholly in `language` (the order's Market language). */
 export const akrosOrderEmail = (
   order: AkrosOrderInput,
@@ -243,9 +228,9 @@ export const akrosOrderEmail = (
   const rows = lines
     .map(
       (l) =>
-        `<tr><td style="padding:8px 0;border-bottom:1px solid #f4f4f5">${escapeHtml(l.name)}</td>` +
-        `<td style="padding:8px 0;border-bottom:1px solid #f4f4f5;text-align:right">${escapeHtml(l.quantity)}</td>` +
-        `<td style="padding:8px 0;border-bottom:1px solid #f4f4f5;text-align:right">${escapeHtml(l.price)}</td></tr>`,
+        `<tr><td style="padding:12px 3px;border-bottom:1px solid #e4e4e7">${escapeHtml(l.name)}</td>` +
+        `<td style="padding:12px 3px;border-bottom:1px solid #e4e4e7;text-align:right">${escapeHtml(l.quantity)}</td>` +
+        `<td style="padding:12px 3px;border-bottom:1px solid #e4e4e7;text-align:right">${escapeHtml(l.price)}</td></tr>`,
     )
     .join('');
   const deliveryAddress =
@@ -253,25 +238,27 @@ export const akrosOrderEmail = (
       ? ''
       : `<h2 style="font-size:15px;margin:24px 0 8px">${escapeHtml(copy.deliveryAddress)}</h2>` +
         `<p>${escapeHtml(address.street)}<br>${escapeHtml(address.postalCode)} ${escapeHtml(address.city)}</p>`;
-  const header = (label: string, align: 'left' | 'right') =>
-    `<th style="text-align:${align};padding:6px 0;border-bottom:1px solid #e4e4e7">${escapeHtml(label)}</th>`;
   const body =
     `<p>${escapeHtml(copy.greeting)}</p>` +
     `<p>${escapeHtml(lead)}</p>` +
-    `<p>${escapeHtml(copy.currentStatus)}: <strong>${escapeHtml(status)}</strong></p>` +
     `<h2 style="font-size:15px;margin:24px 0 8px">${escapeHtml(copy.summary)}</h2>` +
     `<table style="width:100%;border-collapse:collapse;font-size:14px">` +
     `<thead><tr>${header(copy.item, 'left')}${header(copy.quantity, 'right')}${header(copy.price, 'right')}</tr></thead>` +
     `<tbody>${rows}</tbody></table>` +
-    `<p style="margin:12px 0 0">${recap.map(escapeHtml).join('<br>')}<br>` +
+    `<p style="font-size:14px;line-height:22px;margin:12px 0">${recap.map(escapeHtml).join('<br>')}</p>` +
+    `<p style="font-size:18px;border-top:2px solid #1d1d1b;padding-top:12px;margin:0 0 20px;">` +
     `${escapeHtml(total)}<strong>${escapeHtml(totalAmount)}</strong></p>${deliveryAddress}` +
     `<p>${escapeHtml(copy.regards)}<br>${escapeHtml(copy.team(brand))}</p>`;
-  const footer =
-    `<p style="margin:0 0 8px">${escapeHtml(copy.demoNote)}</p>` +
-    `<p style="margin:0">${escapeHtml(copy.shop(brand))}: <a href="${escapeHtml(storefrontUrl)}">${escapeHtml(storefrontUrl)}</a></p>`;
 
   return {
-    html: layout(options.language, brand, brand === 'AKROS' ? '#e5a900' : '#c8102e', subject, body, footer),
+    html: emailLayout({
+      bodyHtml: body,
+      footerHtml: orderFooter(copy, brand, storefrontUrl),
+      heading: event === 'ORDER_CREATED' ? copy.received : status,
+      language: options.language,
+      preheader: lead,
+      theme: brand,
+    }),
     subject,
     text,
   };
@@ -317,14 +304,21 @@ export const akrosOrderDocumentEmail = (
   ].join('\n\n');
   const body =
     `<p>${escapeHtml(copy.greeting)}</p>` +
-    `<p>${escapeHtml(lead)}</p>` +
-    `<p><a href="${escapeHtml(downloadUrl)}" style="font-weight:bold">${escapeHtml(copy.document.download)}: ${escapeHtml(name)}</a></p>` +
-    `<p>${escapeHtml(copy.regards)}<br>${escapeHtml(copy.team(brand))}</p>`;
-  const footer =
-    `<p style="margin:0 0 8px">${escapeHtml(copy.demoNote)}</p>` +
-    `<p style="margin:0">${escapeHtml(copy.shop(brand))}: <a href="${escapeHtml(storefrontUrl)}">${escapeHtml(storefrontUrl)}</a></p>`;
+    `<p>${escapeHtml(lead)}</p>${emailButton(
+      brand,
+      copy.document.download,
+      downloadUrl,
+    )}<p>${escapeHtml(copy.regards)}<br>${escapeHtml(copy.team(brand))}</p>`;
+
   return {
-    html: layout(options.language, brand, brand === 'AKROS' ? '#e5a900' : '#c8102e', subject, body, footer),
+    html: emailLayout({
+      bodyHtml: body,
+      footerHtml: orderFooter(copy, brand, storefrontUrl),
+      heading: name,
+      language: options.language,
+      preheader: lead,
+      theme: brand,
+    }),
     subject,
     text,
   };
@@ -357,7 +351,11 @@ export const storefrontWithdrawalEmail = (withdrawal: StorefrontWithdrawalInput)
     })
     .join('');
   return {
-    html: layout('cs', 'AKROS', '#e5a900', subject, paragraphs, ''),
+    html: emailLayout({
+      bodyHtml: `<p><strong>Objednávka č. ${escapeHtml(withdrawal.orderNumber)}</strong></p>${paragraphs}`,
+      heading: 'Přijali jsme odstoupení od smlouvy',
+      theme: 'AKROS',
+    }),
     subject,
     text,
   };
@@ -375,14 +373,20 @@ export const rentReminderEmail = (input: RentReminderInput): RenderedEmail => {
     invoiceNumber === null || invoiceNumber === ''
       ? `${company} – upomínka k neuhrazené faktuře`
       : `${company} – upomínka k faktuře ${invoiceNumber}`;
-  const footerText = `Ukázkové prostředí OntOS (DEMO): e-mail odeslán přes SMTP z finančního modulu OntOS jménem společnosti ${company}.`;
+  const footerText = `Ukázkové prostředí OntOS (DEMO): e-mail z finančního modulu OntOS jménem společnosti ${company}.`;
   const text = `${input.reminder.text}\n\n—\n${footerText}`;
-  const paragraphs = input.reminder.text
-    .split(/\n{2,}/u)
-    .map((paragraph) => `<p style="margin:0 0 12px">${escapeHtml(paragraph).replaceAll('\n', '<br>')}</p>`)
-    .join('');
-  const color = input.legalEntityId === SIAMPARK_LEGAL_ENTITY_ID ? '#0f766e' : '#1e3a8a';
-  return { html: layout('cs', company, color, subject, paragraphs, escapeHtml(footerText)), subject, text };
+  const theme = input.legalEntityId === SIAMPARK_LEGAL_ENTITY_ID ? 'agenda' : 'OntOS';
+  return {
+    html: emailLayout({
+      bodyHtml: emailParagraphs(input.reminder.text),
+      company,
+      footerHtml: escapeHtml(footerText),
+      heading: 'Upomínka k úhradě',
+      theme,
+    }),
+    subject,
+    text,
+  };
 };
 
 /** Same wording as the in-app notification centre (facility-operations locales agenda.json „inbox.category“). */
@@ -429,7 +433,7 @@ export const agendaNotificationEmail = (input: {
       `Otevřít: ${linkOf(item)}`,
     ].join('\n');
   const footerText =
-    `Ukázkové prostředí OntOS (DEMO): e-mail odeslán přes SMTP z agendy OntOS (${company}), protože máte v nastavení ` +
+    `Ukázkové prostředí OntOS (DEMO): e-mail z agendy OntOS (${company}), protože máte v nastavení ` +
     'upozornění zapnuté posílání e-mailem. Změnit to můžete v Moje agenda → Nastavení upozornění.';
   const agendaUrl = `${input.appUrl}/cs/provoz/agenda`;
   const introduction = count === 1 ? 'v agendě máte nové upozornění:' : `v agendě máte ${count} ${plural}:`;
@@ -453,7 +457,16 @@ export const agendaNotificationEmail = (input: {
     .join('');
   const body =
     `<p>Dobrý den,</p><p>${escapeHtml(introduction)}</p>` +
-    `<ul style="padding-left:20px">${rows}</ul>` +
-    `<p><a href="${escapeHtml(agendaUrl)}">Otevřít Moje agenda</a></p>`;
-  return { html: layout('cs', company, '#0f766e', subject, body, escapeHtml(footerText)), subject, text };
+    `<ul style="padding-left:20px">${rows}</ul>${emailButton('agenda', 'Otevřít agendu', agendaUrl)}`;
+  return {
+    html: emailLayout({
+      bodyHtml: body,
+      company,
+      footerHtml: escapeHtml(footerText),
+      heading: 'Upozornění z agendy',
+      theme: 'agenda',
+    }),
+    subject,
+    text,
+  };
 };

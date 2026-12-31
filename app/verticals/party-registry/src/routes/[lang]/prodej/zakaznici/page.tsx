@@ -286,11 +286,7 @@ const CustomerBulkBar = ({
   return (
     <BulkActionBar onClear={onClear} selectedCount={selectedItems.length}>
       {onEdit !== undefined && data?.activationPreviewOrigin !== undefined && (
-        <CustomerActivationPreview
-          items={selectedItems}
-          origin={data.activationPreviewOrigin}
-          sentAt={data.nowMillis}
-        />
+        <CustomerActivationPreview items={selectedItems} sentAt={data.nowMillis} />
       )}
       {tagsWritable && (
         <Button
