@@ -681,6 +681,31 @@ describe('storefront withdrawal confirmation', () => {
     expect(planned?.text).toContain('S pozdravem\nAKROS');
     expect(planned?.html).toContain('Jana Nováková');
     expect(planned?.recipient).toBe('jana@example.cz');
+    expect(planned?.bcc).toBeUndefined();
+  });
+  test('keeps the customer recipient and sends the configured copy as a hidden BCC recipient', () => {
+    const planned = planStorefrontWithdrawalEmail(withdrawal, {
+      copyTo: '  pisezdenekpise@seznam.cz  ',
+      legalEntityId: planOptions.legalEntityId,
+      tenantId: planOptions.tenantId,
+    });
+    expect(planned).not.toBeNull();
+    expect(planned?.recipient).toBe('jana@example.cz');
+    expect(planned?.bcc).toBe('pisezdenekpise@seznam.cz');
+    expect(planned?.dedupeKey).toBe('storefront-withdrawal:withdrawal-1');
+    expect(planned?.subject).toBe('Potvrzení přijetí odstoupení od smlouvy – objednávka č. OBJ-2026-0030');
+    expect(planned?.text).toContain(withdrawal.declarationText);
+  });
+  test('adds no copy for a blank address or the customer address itself', () => {
+    for (const copyTo of ['', '   ', 'JANA@EXAMPLE.CZ']) {
+      const planned = planStorefrontWithdrawalEmail(withdrawal, {
+        copyTo,
+        legalEntityId: planOptions.legalEntityId,
+        tenantId: planOptions.tenantId,
+      });
+      expect(planned?.recipient).toBe('jana@example.cz');
+      expect(planned?.bcc).toBeUndefined();
+    }
   });
   test('escapes declaration HTML and refuses an empty recipient', () => {
     const escaped = planStorefrontWithdrawalEmail(

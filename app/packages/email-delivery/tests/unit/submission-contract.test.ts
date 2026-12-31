@@ -218,6 +218,12 @@ describe('nothing is submitted without a usable configuration and message (#1613
       'to',
       'control_character',
     ],
+    [
+      'a BCC recipient with a header break',
+      { bcc: 'copy@example.test\r\nCc: other@example.test' },
+      'bcc',
+      'control_character',
+    ],
     ['an empty subject', { subject: ' ' }, 'subject', 'empty'],
     ['an empty text', { text: Redacted.make('') }, 'text', 'empty'],
     ['a control character in the HTML', { html: Redacted.make('<p>\u0000</p>') }, 'html', 'control_character'],

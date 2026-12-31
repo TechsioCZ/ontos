@@ -17,6 +17,8 @@ export const EmailEnvironmentSchema = Schema.Struct({
   AKROS_EMAIL_FROM: Schema.optional(Schema.String),
   AKROS_INQUIRY_EMAIL_TO: Schema.optional(Schema.String),
   AKROS_STOREFRONT_PUBLIC_URL: Schema.optional(Schema.String),
+  /** Hidden copy of the AKROS withdrawal confirmation; unset or blank sends only the customer receipt. */
+  AKROS_WITHDRAWAL_COPY_TO: Schema.optional(Schema.String),
   EMAIL_PROVIDER: Schema.optional(Schema.String),
   EMAIL_TEST_SMTP_HOST: Schema.optional(Schema.String),
   EMAIL_TEST_SMTP_PORT: Schema.optional(Schema.String),
@@ -44,6 +46,7 @@ export const emailSettings = Config.all({
   AKROS_EMAIL_FROM: optionalString('AKROS_EMAIL_FROM'),
   AKROS_INQUIRY_EMAIL_TO: optionalString('AKROS_INQUIRY_EMAIL_TO'),
   AKROS_STOREFRONT_PUBLIC_URL: optionalString('AKROS_STOREFRONT_PUBLIC_URL'),
+  AKROS_WITHDRAWAL_COPY_TO: optionalString('AKROS_WITHDRAWAL_COPY_TO'),
   EMAIL_PROVIDER: optionalString('EMAIL_PROVIDER'),
   EMAIL_TEST_SMTP_HOST: optionalString('EMAIL_TEST_SMTP_HOST'),
   EMAIL_TEST_SMTP_PORT: optionalString('EMAIL_TEST_SMTP_PORT'),

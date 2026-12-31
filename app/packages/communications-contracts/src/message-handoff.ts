@@ -95,7 +95,7 @@ export const HandoffUnavailableSchema = Schema.Struct({
  * a prepared document the transport cannot carry as it was pinned (added under the same contract).
  */
 export const HandoffMessageInvalidSchema = Schema.Struct({
-  field: Schema.Literals(['documents', 'from', 'html', 'idempotencyKey', 'subject', 'text', 'to']),
+  field: Schema.Literals(['bcc', 'documents', 'from', 'html', 'idempotencyKey', 'subject', 'text', 'to']),
   kind: Schema.Literal('MESSAGE_INVALID'),
   proof: Schema.Literal('PROVIDER_NOT_ASKED'),
   reason: Schema.Literals(['control_character', 'empty', 'invalid_format', 'too_long']),

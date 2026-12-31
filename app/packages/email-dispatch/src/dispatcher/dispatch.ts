@@ -76,15 +76,16 @@ export const submitEmail = Effect.fn('EmailDispatch.submitEmail')(function* subm
   const context = yield* Layer.build(delivery.value);
   const service = Context.get(context, EmailDeliveryService);
   return yield* deliveryIdempotencyKey(planned).pipe(
-    Effect.flatMap((idempotencyKey) =>
-      service.send({
+    Effect.flatMap((idempotencyKey) => {
+      const email = {
         html: Redacted.make(planned.html),
         idempotencyKey,
         subject: planned.subject,
         text: Redacted.make(planned.text),
         to: planned.recipient,
-      }),
-    ),
+      };
+      return service.send(planned.bcc === undefined ? email : { ...email, bcc: planned.bcc });
+    }),
     Effect.match({
       onFailure: deliveryOutcomeOf,
       onSuccess: (receipt): DeliveryOutcome => ({ messageId: receipt.id, status: 'SENT' }),
@@ -272,6 +273,7 @@ const planScope = Effect.fn('EmailDispatch.planScope')(function* planScopeEmails
     withdrawals,
     Effect.fn('EmailDispatch.planWithdrawal')(function* planWithdrawal(withdrawal) {
       const planned = planStorefrontWithdrawalEmail(withdrawal, {
+        copyTo: environment.AKROS_WITHDRAWAL_COPY_TO,
         legalEntityId: scope.legalEntityId,
         tenantId: scope.tenantId,
       });

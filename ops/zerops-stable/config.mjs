@@ -29,6 +29,7 @@ const ZEROPS_ID = /^[\w-]{16,64}$/u;
 const SLUG = /^[a-z][\da-z-]*$/u;
 const HOSTNAME = /^(?=.{1,253}$)(?:[\da-z](?:[\da-z-]{0,61}[\da-z])?\.)+[a-z][\da-z-]{0,62}$/u;
 const SENDER = /^(?:[^<>\r\n]+ )?<?([^\s<>@]+@([^\s<>@]+))>?$/u;
+const EMAIL_ADDRESS = /^[^\s<>@]+@[^\s<>@][^\s<>@.]*\.[^\s<>@]+$/u;
 
 const fail = (path, problem) => {
   throw new StableConfigError(`stable config ${path} ${problem}`);
@@ -132,6 +133,7 @@ export const STABLE_VARIABLES = {
     },
     optional: {
       AKROS_B2B_ORIGIN: origin,
+      AKROS_WITHDRAWAL_COPY_TO: (value, path) => text(value, path, EMAIL_ADDRESS, 'an e-mail address'),
       ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED: (value, path) => text(value, path, /^(?:true|false)$/u, 'true or false'),
     },
   },
