@@ -169,7 +169,7 @@ export const ensureStageLogins = async ({ adminUrl, store, explicitRoles, roleSe
 };
 
 const main = async () => {
-  const { ZEROPS_PROJECT_ID, ZEROPS_APP_SERVICE_ID, ZEROPS_TOKEN: token, DATABASE_ADMIN_URL: adminUrl } = process.env;
+  const { ZEROPS_PROJECT_ID, ZEROPS_APP_SERVICE_ID, ZEROPS_TOKEN: token, DATABASE_ADMIN_URL: adminUrl = '' } = process.env;
   if (ZEROPS_PROJECT_ID !== projectId || ZEROPS_APP_SERVICE_ID !== app) refuse('Expected the preserved STABLE project and app');
   const admin = stageAdmin(adminUrl);
   const client = createZeropsClient({ token });
