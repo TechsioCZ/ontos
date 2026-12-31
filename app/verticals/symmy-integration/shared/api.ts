@@ -14,6 +14,7 @@ import { ExecuteSymmyRetentionActionApi } from './apis/execute-symmy-retention-a
 import { ManageSymmyRoutesActionApi } from './apis/manage-symmy-routes-action.ts';
 import { SymmyCompanyRoutesApi } from './apis/symmy-company-routes.ts';
 import { SymmyCompanyStockSourceApi } from './apis/symmy-company-stock-source.ts';
+import { SymmyCopyRecoveryApi } from './apis/symmy-copy-recovery.ts';
 import { SymmyImportsApi } from './apis/symmy-imports.ts';
 import { SymmyJobDetailApi } from './apis/symmy-job-detail.ts';
 import { SymmyJobPrivacyExecutionApi } from './apis/symmy-job-privacy-execution.ts';
@@ -53,6 +54,7 @@ export const symmyIntegrationApi = HttpApi.make('SymmyIntegrationApi')
   .addHttpApi(ManageSymmyRoutesActionApi)
   .addHttpApi(SymmyCompanyRoutesApi)
   .addHttpApi(SymmyCompanyStockSourceApi)
+  .addHttpApi(SymmyCopyRecoveryApi)
   .addHttpApi(SymmyImportsApi)
   .addHttpApi(SymmyJobDetailApi)
   .addHttpApi(SymmyJobPrivacyExecutionApi)

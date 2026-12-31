@@ -555,6 +555,7 @@ export const symmyJobEffects = symmyIntegrationSchema.table.withRLS(
     ownerReceipt: jsonb('owner_receipt').$type<SymmyOwnerReceipt>(),
     ownerRequestHash: text('owner_request_hash'),
     resolvedEffect: jsonb('resolved_effect').$type<SymmyPinnedEffect>(),
+    settledAt: timestamp('settled_at', { withTimezone: true }),
     state: text('state', { enum: ['planned', 'attempting', 'indeterminate', 'blocked', 'settled'] }).notNull(),
     tenantId: uuid('tenant_id').notNull(),
     version: integer('version').default(0).notNull(),
@@ -562,6 +563,9 @@ export const symmyJobEffects = symmyIntegrationSchema.table.withRLS(
   (table) => [
     unique('symmy_job_effects_tenant_effect_uq').on(table.tenantId, table.effectId),
     unique('symmy_job_effects_item_key_uq').on(table.tenantId, table.jobId, table.itemId, table.effectKey),
+    index('symmy_job_effects_recent_ix')
+      .on(table.tenantId, table.settledAt)
+      .where(sql`${table.settledAt} is not null`),
     // Whether a job still has an unsettled effect is asked of every part of a request, on each poll and callback.
     index('symmy_job_effects_unsettled_ix')
       .on(table.tenantId, table.jobId)
