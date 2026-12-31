@@ -321,13 +321,13 @@ const makeScenario = Effect.fn('MarketRevisionNative.makeScenario')(function* ma
     modules: [
       yield* readOwnerContract({
         appId: 'commerce-cart',
-        baseUrl: 'https://commerce-cart.example.test',
+        baseUrl: 'https://commerce-cart.example.test/',
         directory: path.resolve(process.cwd(), '../commerce-cart'),
         moduleId: 'commerce.cart',
       }),
       yield* readOwnerContract({
         appId: 'commerce-order',
-        baseUrl: 'https://commerce-order.example.test',
+        baseUrl: 'https://commerce-order.example.test/',
         directory: path.resolve(process.cwd(), '../commerce-order'),
         moduleId: 'commerce.order',
       }),

@@ -119,10 +119,10 @@ export class MarketRevisionNativeTransportError extends Schema.TaggedError<Marke
 export const marketRevisionNativeSocketEnvironment = 'ONTOS_MARKET_REVISION_NATIVE_SOCKET';
 /**
  * The largest frame is READY: its published composition embeds the deployment contract document of each of
- * its three owners as a JSON string. A document may reach `ONTOS_MODULE_CONTRACT_MAX_BYTES` and escaping at
+ * its five owners as a JSON string. A document may reach `ONTOS_MODULE_CONTRACT_MAX_BYTES` and escaping at
  * most doubles it; one more of that size holds every other READY field.
  */
-const marketRevisionNativeOwnerCount = 3;
+const marketRevisionNativeOwnerCount = 5;
 export const marketRevisionNativeFrameLimit =
   (marketRevisionNativeOwnerCount * 2 + 1) * ONTOS_MODULE_CONTRACT_MAX_BYTES;
 
