@@ -18,6 +18,8 @@ export {
   ActionResultValidationError,
 } from '../actions/errors.ts';
 export { commitActionThenReject, TrustedPrincipalContextSchema } from '../actions/context.ts';
+// An owner whose worker runs its Actions here prepares them before the Tenant lock, as it does behind an API.
+export { preparedFactsChanged } from '../actions/prepared-facts-changed.ts';
 export { AccessKeySchema } from '../authorization/access-declaration.ts';
 // An owner whose scheduler acts through its own registered system Actions runs Core's Action runtime in the host.
 export { ActionRuntime, makeActionRuntimeLive } from '../actions/runtime.ts';
