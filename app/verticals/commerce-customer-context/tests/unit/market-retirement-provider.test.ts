@@ -212,10 +212,15 @@ const assessmentServices = (
     deploymentState.proveReferenceOwnerStates(input, scope),
   );
 
-// Exercise the real fiber-local fetch without a live endpoint. The transaction guard refuses even data URLs.
-const fetchOwnerProof = (client: HttpClient.HttpClient) => client.get('data:text/plain,owner').pipe(Effect.orDie);
+// The fiber-local fetch the transaction guard refuses, answered here: Node's own fetch of a data URL crashes the process
+// when a response nobody read is collected and its request aborted.
+const ownerProofTransport = Layer.merge(
+  FetchHttpClient.layer,
+  Layer.succeed(FetchHttpClient.Fetch, () => Promise.resolve(new Response('owner'))),
+);
+const fetchOwnerProof = (client: HttpClient.HttpClient) => client.get('https://owner.example/proof').pipe(Effect.orDie);
 
-it.layer(Layer.merge(NodeCrypto.layer, FetchHttpClient.layer))((suite) =>
+it.layer(Layer.merge(NodeCrypto.layer, ownerProofTransport))((suite) =>
   suite.effect('fetches owner evidence outside the governed assessment transaction', () =>
     Effect.gen(function* guardedAssessment() {
       const client = yield* HttpClient.HttpClient;
@@ -697,7 +702,7 @@ it.effect('maps reassessment failures to governed Action conflict and unavailabl
   }),
 );
 
-it.layer(FetchHttpClient.layer)((suite) =>
+it.layer(ownerProofTransport)((suite) =>
   suite.effect('runs RESERVE, COMMIT, and RELEASE through the governed owner Action runtime', () =>
     Effect.gen(function* governedReservationLifecycle() {
       const client = yield* HttpClient.HttpClient;
