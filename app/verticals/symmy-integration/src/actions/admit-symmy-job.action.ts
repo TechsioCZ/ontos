@@ -11,7 +11,7 @@ import {
   AdmitSymmyJobResultSchema,
 } from '../../shared/domain/symmy-job-admission.ts';
 import type { AdmitSymmyJobPayload } from '../../shared/domain/symmy-job-admission.ts';
-import { symmyAdmissionServices } from '../auth/symmy-admission-operation-factory.ts';
+import { prepareSymmyJobAdmissionServices, symmyAdmissionServices } from '../auth/symmy-admission-operation-factory.ts';
 import type { SymmyAdmissionOperationServices } from '../auth/symmy-admission-operation-factory.ts';
 import { requireSymmyCustomerIntakePrivacy } from '../services/symmy-customer-intake-privacy.ts';
 import type { SymmyJobStoreError } from '../persistence/symmy-job-store.ts';
@@ -63,8 +63,11 @@ const handleAdmitSymmyJob = Effect.fn('SymmyJobAdmission.handle')(function* admi
     return yield* new AdmitSymmyJobRejected(routeDenied('principal_not_allowed'));
   }
   const admitted = yield* context.services
-    .admit(payload, context.actionInvocationId, (plan) =>
-      requireSymmyCustomerIntakePrivacy(context.scope, plan, context.actionInvocationId),
+    .admit(
+      payload,
+      context.actionInvocationId,
+      (plan) => requireSymmyCustomerIntakePrivacy(context.scope, plan, context.actionInvocationId),
+      context.services.prepared,
     )
     .pipe(
       // The caller gets the public problem only; the service log names the store's refusal, never the payload.
@@ -146,6 +149,7 @@ export const admitSymmyJobAction = defineAction(
   },
   handleAdmitSymmyJob,
   symmyAdmissionServices,
+  { prepareServices: prepareSymmyJobAdmissionServices },
 );
 
 // <generated-outbox-message-exports>
