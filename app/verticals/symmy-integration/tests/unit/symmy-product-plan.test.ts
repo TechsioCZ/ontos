@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { PriceSourceAssertionInputSchema } from '@app/pricing-contracts/domain/price-source-provenance';
 import { DateTime, Effect, Match, Option, Result, Schema } from 'effect';
+import { Hex } from 'effect/encoding';
 import { assert, describe, expect, it } from 'effect-rstest';
 
 import { priceSourceFactFingerprint } from '../../../pricing/src/services/price-source-provenance.service.ts';
@@ -23,7 +24,9 @@ import {
   readinessOperations,
   symmyProductVariantSalesTerms,
 } from '../../src/persistence/symmy-product-plan.ts';
+import { identityDigest } from '../../src/persistence/derived-identity.ts';
 import { priceContextOf } from '../../src/persistence/symmy-price-list-plan.ts';
+import type { Digest } from '../../src/persistence/symmy-price-list-plan.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -114,9 +117,15 @@ const texts = (count: number): readonly Json[] =>
   Array.from({ length: count }, (_, index) => ({ locale: `en-x-l${index}`, name: 'Chair' }));
 
 const digest = (value: string) => Effect.succeed(createHash('sha256').update(value).digest('hex'));
+/** The digest every identity was named by before, so each one saved then is still the same record. */
+const webCryptoDigest = (value: string) =>
+  Effect.promise(() => globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))).pipe(
+    Effect.map((bytes) => Hex.encode(new Uint8Array(bytes))),
+  );
 const build = (
   rows: ReturnType<typeof rowsOf>,
   overrides: {
+    readonly digest?: Digest<never>;
     readonly groups?: SymmyProductPriceGroupFacts;
     readonly idempotencyKey?: string;
     readonly receivedAt?: DateTime.Utc;
@@ -125,7 +134,7 @@ const build = (
   } = {},
 ) =>
   buildSymmyProductPlan({
-    digest,
+    digest: overrides.digest ?? digest,
     idempotencyKey: overrides.idempotencyKey ?? 'product-key-1',
     legalEntityId: overrides.withoutLegalEntity === true ? undefined : legalEntityId,
     priceGroups: overrides.groups ?? [],
@@ -586,6 +595,23 @@ const variantCreateOf = (effect: Effect_) =>
     ),
   );
 
+it.effect('names an identity exactly as WebCrypto does', () =>
+  Effect.gen(function* sameDigest() {
+    const identities = [
+      '',
+      'product:erpId:P-1',
+      'product:sku:Příliš žluťoučký kůň',
+      'evidence\u0000tenant\u0000record',
+      'unpaired \uD800 surrogate',
+      // Around the 64-byte block of SHA-256, and past it.
+      ...[55, 56, 63, 64, 65, 400].map((length) => 'x'.repeat(length)),
+    ];
+    for (const text of identities) {
+      expect(yield* identityDigest(text), text).toBe(yield* webCryptoDigest(text));
+    }
+  }),
+);
+
 describe('Symmy product plan from the public rows', () => {
   it.effect(
     'keeps each stated sales term for the very Catalog Variant the plan creates, and plans no effect for it',
@@ -1040,6 +1066,48 @@ describe('Symmy product plan from the public rows', () => {
       expect(yield* digest(JSON.stringify(plan))).toBe(
         'e3d5be6d540c502092cb43c780431d6a8a00e0bd2b3e331b6c31fc79cb202afe',
       );
+    }),
+  );
+
+  it.effect('keeps the plan and the sales terms of a product with four prices under the digest admission uses', () =>
+    Effect.gen(function* sameIdentities() {
+      const codes = ['wholesale', 'retail', 'partner'];
+      const groups = codes.map((code, index) => ({
+        code,
+        priceGroupRef: { ...groupRef, resourceId: ref('', '', String(index + 20)).resourceId },
+      }));
+      const amounts = ['10.123456789', '9.10', '0', '99999999999999999999999999999.000000001'];
+      const rows = rowsOf(
+        product({ localized: texts(1), name: 'Šroub \u0000 M8' }, [
+          variant({
+            identifier: { type: 'sku', value: ` Š${'x'.repeat(290)} ` },
+            prices: amounts.map((amount, index) =>
+              price(index === 0 ? { amount } : { amount, priceGroupCode: codes[index - 1] ?? '' }),
+            ),
+            sku: 'M8',
+          }),
+        ]),
+        product(),
+      );
+      const outcomeOf = (hash: Digest<never>) =>
+        Effect.all({
+          plan: build(rows, { digest: hash, groups }).pipe(Effect.map(Option.getOrThrow)),
+          terms: symmyProductVariantSalesTerms({
+            digest: hash,
+            prices: priceContextOf(template, legalEntityId),
+            rows,
+            tenantId,
+          }),
+        });
+      const now = yield* outcomeOf(identityDigest);
+      expect(JSON.stringify(now)).toBe(JSON.stringify(yield* outcomeOf(webCryptoDigest)));
+      expect(
+        amounts.map(
+          (_, index) =>
+            priceRequestOf(effectOf(now.plan, `product-0-variant-0-price-${index}`, 'price-define'))?.monetaryAmount
+              .amount,
+        ),
+      ).toEqual(amounts);
     }),
   );
 

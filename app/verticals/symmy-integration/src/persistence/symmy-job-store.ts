@@ -106,6 +106,7 @@ import type {
 } from '../../shared/domain/symmy-product-batch.ts';
 import { SymmyStockRowsSchema } from '../../shared/domain/symmy-stock-batch.ts';
 import type { SymmyStockRows } from '../../shared/domain/symmy-stock-batch.ts';
+import { identityDigest } from './derived-identity.ts';
 import { buildSymmyCustomerPlan, createPartyOperation, enrolledCustomerSource } from './symmy-customer-plan.ts';
 import { buildSymmyCustomerGroupPlan } from './symmy-customer-group-plan.ts';
 import { buildSymmyGroupMembershipPlan } from './symmy-customer-group-membership-plan.ts';
@@ -869,7 +870,7 @@ const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(funct
     return input.priceGroupFacts === undefined
       ? Option.none<SymmyFixtureExecutionPlan>()
       : yield* buildSymmyProductPlan({
-          digest: hash,
+          digest: identityDigest,
           idempotencyKey: input.idempotencyKey,
           legalEntityId: scope.legalEntityId,
           priceGroups: input.priceGroupFacts,
@@ -2002,7 +2003,7 @@ const planNewJob = Effect.fn('SymmyJobStore.planNewJob')(function* planNewJob(
     salesTerms:
       rows === undefined
         ? []
-        : yield* symmyProductVariantSalesTerms({ digest: hash, prices, rows, tenantId: route.tenantId }),
+        : yield* symmyProductVariantSalesTerms({ digest: identityDigest, prices, rows, tenantId: route.tenantId }),
   } satisfies PlannedJob;
 });
 /** A refused part of a request pins no plan and asks no authority: only its refusal is recorded. */
