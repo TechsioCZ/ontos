@@ -436,7 +436,7 @@ const inventorySourceAllowed = (
           ({ source, unitRef }) =>
             matches(source) &&
             [source.unitRef, ...(source.additionalUnits ?? []).map((unit) => unit.unitRef)].some(
-              (ref) => computeCanonicalValueHash(ref) === computeCanonicalValueHash(unitRef),
+              (ref) => computeCanonicalValueHash(ref) === computeCanonicalValueHash(unitRef ?? source.unitRef),
             ),
         ),
         Match.tag(

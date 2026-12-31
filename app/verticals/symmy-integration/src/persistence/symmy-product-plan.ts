@@ -732,7 +732,10 @@ const stockIdentity = (
   const unit = symmyStockUnit(source, { unitCode: variant.row.unitCode ?? 'ks' });
   return unit === undefined
     ? Option.none()
-    : Option.map(inventoryItemKey(row, variant, initial), (itemKey) => ({ itemKey, unitRef: unit.unitRef }));
+    : Option.map(inventoryItemKey(row, variant, initial), (itemKey) => ({
+        itemKey,
+        ...present('unitRef', unit.unitRef.resourceId === source.unitRef.resourceId ? undefined : unit.unitRef),
+      }));
 };
 
 const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduct<Failure>(

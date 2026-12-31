@@ -178,9 +178,16 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
   it.effect('keeps Catalog work for mixed SKU and EAN-only variants without inventing stock keys', () =>
     Effect.gen(function* test() {
       const metre = { ...unitRef, resourceId: '33333333-3333-4333-8333-333333333335' };
+      const sheet = { ...unitRef, resourceId: '33333333-3333-4333-8333-333333333336' };
       const productTemplate = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
         inventoryBackendId: source.issuer.backendId,
-        inventorySource: { ...source, additionalUnits: [{ code: 'm', divisible: true, unitRef: metre }] },
+        inventorySource: {
+          ...source,
+          additionalUnits: [
+            { code: 'm', divisible: true, unitRef: metre },
+            { code: 'tab', divisible: false, unitRef: sheet },
+          ],
+        },
         items: [
           {
             effects: [createProductOperation, provisionStockItemOperation].map((operation, index) => ({
@@ -224,7 +231,7 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
               unsupported: [],
               variants: [
                 productVariant({ type: 'ean', value: '4006381333931' }),
-                productVariant({ type: 'sku', value: 'second-SKU' }),
+                { ...productVariant({ type: 'sku', value: 'second-SKU' }), unitCode: 'tab' },
                 productVariant({ type: 'ean', value: '9876543210123' }),
                 productVariant({ type: 'ean', value: '96385074' }),
               ],
@@ -252,7 +259,7 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
       );
       expect(provisions).toEqual([
         ['real-SKU', metre],
-        ['second-SKU', unitRef],
+        ['second-SKU', sheet],
       ]);
       expect(
         plan.items
@@ -461,14 +468,18 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
             Match.value(intent).pipe(
               Match.tag('CatalogProductDependentEffect', ({ request }) =>
                 Match.value(request).pipe(
-                  Match.tag('ProvisionSourceStockItem', ({ itemKey }) => itemKey),
+                  Match.tag('ProvisionSourceStockItem', (stock) => JSON.stringify(stock)),
                   Match.orElse(() => {}),
                 ),
               ),
               Match.orElse(() => {}),
             ),
           ),
-        ).toEqual(['unseen-A', 'unseen-B']);
+        ).toEqual(
+          ['unseen-A', 'unseen-B'].map((itemKey) =>
+            JSON.stringify({ _tag: 'ProvisionSourceStockItem', itemKey, source }),
+          ),
+        );
         expect(provisions.every(({ dependsOn }) => dependsOn?.length === 1)).toBe(true);
         expect(provisions.every(({ originalTarget }) => originalTarget === undefined)).toBe(true);
       }),

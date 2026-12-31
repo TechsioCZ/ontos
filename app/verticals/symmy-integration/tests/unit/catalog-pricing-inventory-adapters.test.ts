@@ -3411,7 +3411,6 @@ const provisionEffectOf = () => {
       _tag: 'ProvisionSourceStockItem',
       itemKey: 'unseen-SKU',
       source: provisioningSource,
-      unitRef: provisioningSource.unitRef,
     },
     provisionOperation,
   );
