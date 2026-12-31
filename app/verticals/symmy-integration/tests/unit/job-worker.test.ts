@@ -56,6 +56,7 @@ import {
   SymmyEffectAdapters,
   SymmyWorkerIdentity,
   SymmyJobExecutionPersistence,
+  mergeSymmyWaveSnapshot,
 } from '../../src/services/symmy-job-worker.service.ts';
 import type {
   SymmyBulkEffectAdapter,
@@ -354,6 +355,9 @@ const harness = () => {
   let systemEligibilityReads = 0;
   let originalEligibilityReads = 0;
   let authorityReads = 0;
+  let stateRefreshes = 0;
+  let stateRefreshRows = 0;
+  let beforeNextRefresh: ((current: SymmyExecutionJob) => SymmyExecutionJob) | null = null;
   let transactions = 0;
   let statements = 0;
   /** Whether a failed transaction restores the job, as the database does. Only for deliveries of one effect at a time. */
@@ -629,6 +633,12 @@ const harness = () => {
     ): Effect.Effect<Option.Option<readonly SymmyExecutionEffectStateUpdate[]>, SymmyJobExecutionStoreError> =>
       Effect.suspend(() => {
         statements += 1;
+        if (beforeNextRefresh !== null) {
+          job = beforeNextRefresh(job);
+          beforeNextRefresh = null;
+        }
+        stateRefreshes += 1;
+        stateRefreshRows += jobPresent ? job.effects.length : 0;
         if (executed.length >= outageAfterExecutions) {
           return Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }));
         }
@@ -921,6 +931,9 @@ const harness = () => {
     atomic: (value: boolean) => {
       atomic = value;
     },
+    beforeRefresh: (transition: (current: SymmyExecutionJob) => SymmyExecutionJob) => {
+      beforeNextRefresh = transition;
+    },
     claimed,
     effectReads: () => effectReads,
     execute: (value: typeof execute) => {
@@ -976,6 +989,8 @@ const harness = () => {
     staffEntries: (value: (facts: SymmyJobStaffFacts) => Effect.Effect<void>) => {
       staffEntries = value;
     },
+    stateRefreshes: () => stateRefreshes,
+    stateRefreshRows: () => stateRefreshRows,
     systemEligibilityReads: () => systemEligibilityReads,
     systemEligible: (value: boolean) => {
       systemEligible = value;
@@ -1014,6 +1029,15 @@ describe('Symmy defect diagnostics', () => {
     expect(collectSymmyWorkerDefectFrames(`Error\n${'/segment'.repeat(10_000)}`)).toEqual([]);
   });
 });
+
+const compact = ({ effect, outcome, state, version }: SymmyExecutionJob['effects'][number]) => ({
+  effectId: effect.ref.effectId,
+  outcome,
+  state,
+  version,
+});
+const waveIndex = (job: SymmyExecutionJob): ReadonlyMap<string, SymmyExecutionJob['effects'][number]> =>
+  new Map(job.effects.map((saved) => [saved.effect.ref.effectId, saved]));
 
 describe('Symmy durable execution and original-effect recovery', () => {
   it.effect('finishes a terminal denied remainder without dispatching owners or repeating accepted siblings', () =>
@@ -2146,6 +2170,165 @@ describe('Symmy durable execution and original-effect recovery', () => {
         expect(reads()).toBe(count);
         expect(fixture.work().transactions).toBe(transactions);
       }
+    }),
+  );
+
+  it.effect('reads every effect once per wave, even on a legacy 1024 item job', () =>
+    Effect.gen(function* waveSnapshotReads() {
+      for (const count of [128, 1024]) {
+        const { job } = countedImportJob(count);
+        const fixture = harness();
+        fixture.replaceJob(job);
+        yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+        expect(fixture.executed).toHaveLength(count * 4);
+        expect(fixture.fullLoads()).toBe(1);
+        expect(fixture.stateRefreshes()).toBe(4);
+        expect(fixture.stateRefreshRows()).toBe(count * 4 * 4);
+      }
+    }),
+  );
+
+  it('carries forward only unchanged states, preserving job order when the store returns a different order', () => {
+    for (const count of [128, 1024]) {
+      let { job } = countedImportJob(count);
+      let savedEffects = waveIndex(job);
+      for (const layer of ['create', 'name', 'confirm', 'activate']) {
+        const updates = job.effects.map((saved) => {
+          const { effectId: settledId } = saved.effect.ref;
+          return saved.effect.effectKey === layer
+            ? {
+                effectId: settledId,
+                outcome: Option.some({
+                  effectId: settledId,
+                  owner: 'integration.symmy',
+                  status: 'accepted_change' as const,
+                }),
+                state: 'settled' as const,
+                version: saved.version + 1,
+              }
+            : compact(saved);
+        });
+        const next = Option.getOrThrow(mergeSymmyWaveSnapshot(job, savedEffects, new Map(), updates.toReversed()));
+        expect(next.current.effects.map(compact)).toEqual(updates);
+        expect(next.current.effects.every((saved) => next.savedEffects.get(saved.effect.ref.effectId) === saved)).toBe(
+          true,
+        );
+        expect(job.effects.filter((saved) => next.savedEffects.get(saved.effect.ref.effectId) === saved)).toHaveLength(
+          count * 3,
+        );
+        ({ current: job, savedEffects } = next);
+      }
+    }
+  });
+
+  it('observes lease expiry and outcome-only changes even without a new version', () => {
+    const [first, second] = initialJob.effects;
+    assert.isDefined(first);
+    assert.isDefined(second);
+    const active = { ...second, state: 'attempting' as const, version: 1 };
+    const job = { ...initialJob, effects: [first, active] };
+    const prior = waveIndex(job);
+    const known = new Map(job.effects.map((saved) => [saved.effect.ref.effectId, saved.version]));
+    const expired = { ...compact(active), state: 'indeterminate' as const };
+    const changed = {
+      ...compact(first),
+      outcome: Option.some({
+        effectId: first.effect.ref.effectId,
+        owner: 'integration.symmy',
+        status: 'accepted_no_change' as const,
+      }),
+    };
+    const next = Option.getOrThrow(mergeSymmyWaveSnapshot(job, prior, known, [expired, changed]));
+    expect(next.current.effects.map(compact)).toEqual([changed, expired]);
+    expect(prior.get(expired.effectId)?.state).toBe('attempting');
+    expect(Option.getOrThrow(first.outcome).status).toBe('accepted_change');
+    const equal = { ...changed, outcome: Option.some({ ...Option.getOrThrow(changed.outcome) }) };
+    const repeated = Option.getOrThrow(
+      mergeSymmyWaveSnapshot(next.current, next.savedEffects, known, [equal, expired]),
+    );
+    expect(repeated.current.effects[0]).toBe(next.current.effects[0]);
+    expect(repeated.current.effects[1]).toBe(next.current.effects[1]);
+    const advanced = { ...expired, version: expired.version + 1 };
+    const moved = Option.getOrThrow(
+      mergeSymmyWaveSnapshot(next.current, next.savedEffects, new Map(), [equal, advanced]),
+    );
+    expect(moved.current.effects[1]?.version).toBe(advanced.version);
+    expect(next.current.effects[1]?.version).toBe(expired.version);
+  });
+
+  it('rejects incomplete, duplicate, foreign, stale or contradictory snapshots without partially applying them', () => {
+    const [first, second] = initialJob.effects;
+    assert.isDefined(first);
+    assert.isDefined(second);
+    const before = waveIndex(initialJob);
+    const a = compact(first);
+    const b = compact(second);
+    const moved = { ...b, version: b.version + 1 };
+    const known = new Map([[b.effectId, b.version]]);
+    const full = { ...second, version: moved.version };
+    const invalid: readonly SymmyExecutionEffectStateUpdate[][] = [
+      [a],
+      [a, a],
+      [a, moved],
+      [{ ...a, version: a.version - 1 }, b],
+      [a, { ...moved, full: second }],
+      [a, { ...moved, full: { ...full, effect: first.effect } }],
+      [a, { ...moved, full: { ...full, state: 'attempting' } }],
+      [a, { ...moved, full: { ...full, outcome: first.outcome } }],
+    ];
+    for (const updates of invalid) {
+      expect(Option.isNone(mergeSymmyWaveSnapshot(initialJob, before, known, updates))).toBe(true);
+    }
+    const { job } = countedImportJob(1);
+    const [foreign] = job.effects;
+    assert.isDefined(foreign);
+    expect(Option.isNone(mergeSymmyWaveSnapshot(initialJob, before, known, [a, compact(foreign)]))).toBe(true);
+    expect(
+      Option.isNone(mergeSymmyWaveSnapshot(initialJob, before, new Map([[b.effectId, moved.version]]), [a, b])),
+    ).toBe(true);
+    expect(before.get(a.effectId)).toBe(first);
+    expect(before.get(b.effectId)).toBe(second);
+    expect(initialJob.effects.map(compact)).toEqual([a, b]);
+  });
+
+  it.effect('uses every fresh pin when another delivery settles the next step before the wave refresh', () =>
+    Effect.gen(function* concurrentSettlement() {
+      const { job } = countedImportJob(1);
+      const [, parent] = job.effects;
+      assert.isDefined(parent);
+      const { effectId: parentId } = parent.effect.ref;
+      const encoded = yield* Schema.encodeEffect(SymmyExecutionEffectStateSchema)(parent);
+      const committed = yield* Schema.decodeUnknownEffect(SymmyExecutionEffectStateSchema)({
+        ...encoded,
+        outcome: { effectId: parentId, owner: 'integration.symmy', status: 'accepted_change' },
+        ownerAuthContextRef: 'fixture-owner-authorization',
+        ownerCall: { effectIds: [parentId], idempotencyKey: jobId },
+        ownerExecutorPrincipalId: systemId,
+        ownerInvocationId: committedInvocationId,
+        ownerReceipt: yield* Schema.encodeEffect(SymmyOwnerReceiptSchema)(ownerReceipt),
+        ownerRequestHash: 'a'.repeat(64),
+        resolvedEffect: encoded.effect,
+        state: 'settled',
+        version: 2,
+      });
+      const fixture = harness();
+      fixture.replaceJob(job);
+      fixture.beforeRefresh((live) => ({
+        ...live,
+        effects: live.effects.map((saved) => (saved.effect.ref.effectId === parentId ? committed : saved)),
+      }));
+      let dependencies: SymmyEffectAdapterInput['dependencies'] = [];
+      fixture.execute((effect, _pin, input) => {
+        if (effect.effectKey === 'confirm') {
+          ({ dependencies } = input);
+        }
+        return defaultExecute(effect);
+      });
+      yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+      expect(dependencies).toEqual([{ ...committed, itemKey: 'product-0' }]);
+      expect(fixture.executed.map(({ effectKey }) => effectKey)).toEqual(['create', 'confirm', 'activate']);
+      expect(fixture.stateRefreshes()).toBe(3);
+      expect(parent.state).toBe('planned');
     }),
   );
 

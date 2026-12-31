@@ -32,6 +32,7 @@ import {
 import { symmyOwnerCallEffects, symmySentEffect } from '../../shared/domain/symmy-bulk-owner-request.ts';
 import { priceOperation } from '../persistence/symmy-price-list-plan.ts';
 import type {
+  SymmyExecutionEffectStateUpdate,
   SymmyExecutionJob,
   SymmyExecutionOutcome,
   SymmyOwnerCall,
@@ -121,6 +122,7 @@ type SavedEffect = SymmyExecutionJob['effects'][number];
 // One minute inside the worker's Core maxDeferralMs, which is checked at settlement time.
 const maximumPriceWaitMs = 86_400_000;
 const sameEffect = Schema.toEquivalence(SymmyPinnedEffectSchema);
+const sameOutcome = Schema.toEquivalence(SymmyExecutionEffectStateSchema.fields.outcome);
 const priceGroupCreateAtCatalogHead = (intent: SymmyPinnedEffect['intent']): boolean => {
   if (intent === undefined) {
     return false;
@@ -238,6 +240,12 @@ interface DependencyLink {
 /** The effects each effect names as its parents, resolved once per delivery: the admitted plan never changes. */
 type DependencyLinks = ReadonlyMap<string, readonly DependencyLink[]>;
 type SavedEffects = ReadonlyMap<string, SavedEffect>;
+
+/** One fresh effect-state snapshot, indexed for the next wave without rebuilding from the job. */
+export interface SymmyWaveSnapshot {
+  readonly current: SymmyExecutionJob;
+  readonly savedEffects: SavedEffects;
+}
 
 const isEffectKey = Schema.is(Schema.String);
 const itemEffect = (itemKey: string, effectKey: string) => `${itemKey}\u0000${effectKey}`;
@@ -1729,10 +1737,9 @@ interface EffectRetry {
   readonly retry: number;
 }
 type EffectRetries = ReadonlyMap<string, EffectRetry>;
-interface ExecutionWave {
+interface ExecutionWave extends SymmyWaveSnapshot {
   /** The effects this delivery is done with; one that waits for its retry is not among them. */
   readonly attempted: ReadonlySet<string>;
-  readonly current: SymmyExecutionJob;
   readonly done: boolean;
   readonly firstFailure: Option.Option<SymmyJobWorkerError>;
   readonly priceWakeAtMs: number | null;
@@ -1906,13 +1913,63 @@ const readyUnits = (
     return unit;
   });
 };
+
+// An expired lease can change the observed state without moving the version.
+const matchesCompactState = (saved: SavedEffect, update: SymmyExecutionEffectStateUpdate) =>
+  saved.version === update.version && saved.state === update.state && sameOutcome(saved.outcome, update.outcome);
+
+/** A complete refresh in job order. Always install full rows, including any pins the owner has cleared. */
+export const mergeSymmyWaveSnapshot = (
+  current: SymmyExecutionJob,
+  savedEffects: SavedEffects,
+  known: ReadonlyMap<string, number>,
+  updates: readonly SymmyExecutionEffectStateUpdate[],
+): Option.Option<SymmyWaveSnapshot> => {
+  if (updates.length !== current.effects.length || savedEffects.size !== current.effects.length) {
+    return Option.none();
+  }
+  const next = new Map<string, SavedEffect>();
+  for (const update of updates) {
+    const saved = savedEffects.get(update.effectId);
+    if (saved === undefined || update.version < saved.version) {
+      return Option.none();
+    }
+    const { full, outcome, state, version } = update;
+    if (full !== undefined) {
+      if (!matchesCompactState(full, update) || !sameEffect(full.effect, saved.effect)) {
+        return Option.none();
+      }
+      next.set(update.effectId, full);
+      continue;
+    }
+    const requested = known.get(update.effectId);
+    if (requested !== undefined && (version !== saved.version || version !== requested)) {
+      return Option.none();
+    }
+    next.set(update.effectId, matchesCompactState(saved, update) ? saved : { ...saved, outcome, state, version });
+  }
+  if (next.size !== current.effects.length) {
+    return Option.none();
+  }
+  const effects: SavedEffect[] = [];
+  for (const saved of current.effects) {
+    const { effectId } = saved.effect.ref;
+    const updated = next.get(effectId);
+    if (updated === undefined || savedEffects.get(effectId) !== saved) {
+      return Option.none();
+    }
+    effects.push(updated);
+  }
+  return Option.some({ current: { ...current, effects }, savedEffects: next });
+};
+
 const readRefreshedWave = Effect.fn('SymmyJobWorker.readRefreshedWave')(function* refreshedWave(
   store: SymmyJobExecutionStore,
   current: SymmyExecutionJob,
   links: DependencyLinks,
   savedEffects: SavedEffects,
   attempted: ReadonlySet<string>,
-): Effect.fn.Return<Option.Option<SymmyExecutionJob>, SymmyJobExecutionStoreError> {
+): Effect.fn.Return<Option.Option<SymmyWaveSnapshot>, SymmyJobExecutionStoreError> {
   // Only a step still to run, or a step it depends on, is read beyond its outcome, state and version from here on. Its
   // receipt and invocation are written while it runs, so once its version moved its full state is read with the rest.
   const known = new Map<string, number>();
@@ -1929,24 +1986,10 @@ const readRefreshedWave = Effect.fn('SymmyJobWorker.readRefreshedWave')(function
     }
   }
   const read = yield* store.readEffectStates(current.jobId, known);
-  if (Option.isNone(read) || read.value.length !== current.effects.length) {
-    return Option.none<SymmyExecutionJob>();
+  if (Option.isNone(read)) {
+    return Option.none<SymmyWaveSnapshot>();
   }
-  const updates = new Map<string, (typeof read.value)[number]>(read.value.map((update) => [update.effectId, update]));
-  const effects = current.effects.flatMap((saved): readonly SavedEffect[] => {
-    const update = updates.get(saved.effect.ref.effectId);
-    if (update === undefined) {
-      return [];
-    }
-    const { full, outcome, state, version } = update;
-    if (full !== undefined) {
-      return sameEffect(full.effect, saved.effect) ? [full] : [];
-    }
-    return known.has(saved.effect.ref.effectId) && version !== saved.version
-      ? []
-      : [{ ...saved, outcome, state, version }];
-  });
-  return effects.length === current.effects.length ? Option.some({ ...current, effects }) : Option.none();
+  return mergeSymmyWaveSnapshot(current, savedEffects, known, read.value);
 });
 /**
  * A delivery that has nothing to run now either pauses until its next retry is due or ends. The pause holds none of the
@@ -2004,7 +2047,7 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
   catalogHeadTurns: Semaphore.Semaphore,
 ): Effect.fn.Return<ExecutionWave, SymmyJobWorkerError, WorkerRequirements> {
   const now = yield* Clock.currentTimeMillis;
-  const savedEffects = savedEffectsOf(state.current);
+  const { savedEffects } = state;
   // A retry joins the first wave after its pause, so what became ready meanwhile never waits for it.
   const due = ({ dueAtMs }: EffectRetry) => dueAtMs <= now && now < state.retryUntilMs;
   const ready = state.current.effects.filter(({ effect: { ref }, state: phase }) => {
@@ -2077,14 +2120,14 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
   if (Option.isNone(refreshed)) {
     return yield* symmyJobWorkerInvalid();
   }
-  const retries = retriesAfter(state.retries, ran, savedEffectsOf(refreshed.value));
+  const retries = retriesAfter(state.retries, ran, refreshed.value.savedEffects);
   return {
     ...waveProgress(state, ran, retries),
     attempted: new Set([
       ...state.attempted,
       ...ran.flatMap(({ effectId }) => (retries.has(effectId) ? [] : [effectId])),
     ]),
-    current: refreshed.value,
+    ...refreshed.value,
     done: false,
     retries,
     retryUntilMs: state.retryUntilMs,
@@ -2143,6 +2186,7 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
       priceWakeAtMs: null,
       retries: new Map(),
       retryUntilMs: (yield* Clock.currentTimeMillis) + effectRetryPolicy.windowMs,
+      savedEffects: savedEffectsOf(job.value),
       waiting: false,
     });
     // Ends: every wave finishes an effect or spends one of its bounded retries, and a pause ends in a wave.
