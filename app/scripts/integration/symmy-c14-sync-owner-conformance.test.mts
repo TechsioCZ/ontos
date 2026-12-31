@@ -107,9 +107,10 @@ const groupOperation = (entrypointKey: string) => ({
   schemaVersion: '1',
 });
 const inventoryOwner = 'commerce.inventory';
+const symmyOwner = 'integration.symmy';
 /** A stock row whose product Inventory does not hold yet: refused alone, before any owner is asked to write it. */
 const unprovisionedRow = {
-  effects: [{ owner: 'integration.symmy', reason: 'ITEM_NOT_PROVISIONED', status: 'unresolved' }],
+  effects: [{ owner: symmyOwner, reason: 'ITEM_NOT_PROVISIONED', status: 'unresolved' }],
   outcome: 'not_accepted',
 };
 const groupAppId = 'commerce-customer-context';
@@ -1061,7 +1062,7 @@ const syncConformance = Effect.fn('InternalC14Sync.ownerConformance')(function* 
   const beforeExactProductDeliveries = yield* productAdmissionDeliveries;
   expect(beforeExactProductDeliveries).toHaveLength(1);
   expect(beforeExactProductDeliveries[0]).toMatchObject({
-    consumer_module_key: Option.some('integration.symmy'),
+    consumer_module_key: Option.some(symmyOwner),
     status: Option.some('done'),
     worker_key: Option.some('integration.symmy.execute-symmy-job'),
   });
@@ -1215,23 +1216,15 @@ const syncConformance = Effect.fn('InternalC14Sync.ownerConformance')(function* 
     ],
     Effect.fn('InternalC14Stock.refuseForeignUnit')(function* refuseForeignUnit(row, index) {
       const refused = yield* postStockRaw(stockBody([row]), yield* nextId);
-      expect(refused.status).toBe(index === 0 ? 422 : 503);
+      expect(refused.status).toBe(index === 0 ? 200 : 503);
       if (index === 0) {
-        const unitProblem = yield* refused.json.pipe(
-          Effect.flatMap((body) =>
-            decodeInternalSyncProblem({
-              body,
-              phase: 'stock-unenrolled-unit',
-              schema: syncNegativeResponseSchemas.stockInput,
-              status: refused.status,
-            }),
-          ),
-        );
-        expect(unitProblem).toMatchObject({
+        const { items } = yield* refused.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(stockResponseSchema)));
+        expect(items).toHaveLength(1);
+        expect(items[0]).toMatchObject({
+          effects: [{ owner: symmyOwner, reason: 'UNIT_NOT_ENROLLED', status: 'denied' }],
           itemKey: row.itemKey,
           locationKey: row.locationKey,
-          reason: 'UNIT_NOT_ENROLLED',
-          status: 422,
+          outcome: 'not_accepted',
         });
       } else {
         const tenantProblem = yield* refused.json.pipe(

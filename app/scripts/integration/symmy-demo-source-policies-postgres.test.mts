@@ -12,11 +12,12 @@ import {
   symmyDemoStockSourceRouteId,
   upgradeSymmyDemoProductLocale,
 } from '../demo/symmy-demo-source-policies.mts';
-import { priceKey } from '../../verticals/pricing/tests/support/standing-price-source-policy.fixture.ts';
+import { priceKey, unitRefFor } from '../../verticals/pricing/tests/support/standing-price-source-policy.fixture.ts';
 
 const { legalEntityId, namespace, principalId, tenantId } = symmyDemoPolicyScope;
 const productRouteId = '1a24b716-0542-40d5-8906-c78554b7436d';
 const legacyStockRouteId = '042ef863-a837-48d6-81de-59a239148312';
+const listRouteId = '3276fa39-f868-4be3-942c-501a6996a74a';
 const unitId = '11111111-1111-4111-8111-111111111111';
 const effectiveFrom = '2020-01-01T00:00:00.000Z';
 const mainLocation = 'MAIN';
@@ -40,6 +41,10 @@ const legacyPlan = {
   items: [item('STOCK', 'commerce.inventory', 'commerce.inventory.import-source-assertion', '1')],
   stockScope: [{ itemKey: oldSku, locationKey: mainLocation }],
 };
+const defaults = {
+  commercialScope: { channelId: 'B2C', marketId: 'akros-cz' },
+  unitBasis: { quantity: '1', unitRef: unitRefFor({ legalEntityId, tenantId, unitId }) },
+};
 const productsPlan = {
   inventoryBackendId: namespace,
   items: [
@@ -47,7 +52,7 @@ const productsPlan = {
     item('VARIANT', 'commerce.catalog', 'commerce.catalog.create-variant', '2'),
     item('PRICE', 'commerce.pricing', 'commerce.pricing.define-price', '2'),
   ],
-  priceSource,
+  priceSource: { ...priceSource, defaults },
   pricingSourceSystem: { ownerModuleId: 'external.symmy', sourceSystemRef: authorityRef },
 };
 const listPlan = {
@@ -134,7 +139,7 @@ const seedRoutes = Effect.fn('SymmyDemoSourcePolicyTest.seedRoutes')(function* s
       ('9e355544-4242-4704-a9d3-0ef0832fc328', ${tenantId}, ${principalId}, ${legalEntityId}, true,
         array['stage-fixture'], ${admin.json(listPlan)}, ${version}, 'priceListsBatchUpsert', ${version},
         ${admin.json(lifecyclePolicy)}),
-      ('3276fa39-f868-4be3-942c-501a6996a74a', ${tenantId}, ${principalId}, ${legalEntityId}, true,
+      (${listRouteId}, ${tenantId}, ${principalId}, ${legalEntityId}, true,
         array['stage-fixture'], ${admin.json(listPlan)}, ${version}, 'priceListPricesBatch', ${version},
         ${admin.json(lifecyclePolicy)})`;
 });
@@ -190,7 +195,10 @@ it.layer(services, { excludeTestServices: true })((suite) => {
       expect(first.routes).toEqual([
         { outcome: 'REPLACED', routeId: legacyStockRouteId },
         { outcome: 'REPLACED', routeId: productRouteId },
+        { outcome: 'REPLACED', routeId: listRouteId },
       ]);
+      const [list] = yield* readRoute(admin, listRouteId);
+      expect(list?.['fixture_plan']).toMatchObject({ priceSource: { ...listPlan.priceSource, defaults } });
       const [products] = yield* readRoute(admin, productRouteId);
       const [stock] = yield* readRoute(admin, legacyStockRouteId);
       assert.isDefined(products);

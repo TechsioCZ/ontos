@@ -210,12 +210,14 @@ const manual = new Map([
     `scripts/integration/${file}`,
     "The Content acceptance needs the Core Media object store demo's CI does not provision; run-integration-suites.sh excludes it.",
   ]),
-  ...['symmy-customer-import-benchmark.test.mts', 'symmy-product-import-benchmark.test.mts'].map(
-    (file): [string, string] => [
-      `scripts/integration/${file}`,
-      'Opt-in local import throughput benchmark measured in tens of thousands of records; CI rows never run it.',
-    ],
-  ),
+  ...[
+    'symmy-customer-import-benchmark.test.mts',
+    'symmy-price-import-benchmark.test.mts',
+    'symmy-product-import-benchmark.test.mts',
+  ].map((file): [string, string] => [
+    `scripts/integration/${file}`,
+    'Opt-in local import throughput benchmark measured in tens of thousands of records; CI rows never run it.',
+  ]),
   ...[
     'scripts/integration/support/symmy-customer-import-benchmark.spec.mts',
     'scripts/integration/support/symmy-product-import-benchmark.spec.mts',

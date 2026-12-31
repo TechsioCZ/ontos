@@ -64,7 +64,7 @@ it("opens the detail in the page's own history, leaving modified clicks to the b
   // Without an app router a route navigation would throw here; the URL alone must change.
   expect(fireEvent.click(link)).toBe(false);
   expect(new URL(window.location.href).searchParams.get("variantDetail")).toBe("chain");
-  expect(window.history.length).toBe(entries + 1);
+  expect(window.history).toHaveLength(entries + 1);
   browserAt("http://localhost:3072/cs/produkt/retez");
   window.addEventListener("click", leftToBrowser, { once: true });
   fireEvent.click(link, { metaKey: true });
