@@ -14,24 +14,34 @@ import type { SymmyProductRow } from './symmy-product-batch.ts';
  * its own. Larger jobs cost fewer admissions per request; smaller jobs spread over more workers at once.
  */
 export const SYMMY_ADMISSION_UNIT_ITEMS = 128;
+/**
+ * The same for products. Every admission waits for a turn of its own among the import writes of the company, the writes
+ * of the jobs already running included, while planning a product costs under a millisecond. So 150 products of four
+ * prices, 900 items, are one admission and one turn instead of eight.
+ */
+export const SYMMY_PRODUCT_UNIT_ITEMS = 1024;
+
+/** How many parts of a finished request one page of the job read holds: fewer of products, whose parts are larger. */
+export const symmyRequestPageParts = (routeKey: string): number => (routeKey === 'productsBatch' ? 4 : 16);
 
 type SymmyAdmissionUnitCut = <Row>(
   rows: EffectArray.NonEmptyReadonlyArray<Row>,
   planItems: (row: Row) => number,
+  unitItems?: number,
 ) => EffectArray.NonEmptyReadonlyArray<EffectArray.NonEmptyReadonlyArray<Row>>;
 
 /**
  * Cuts the rows of one request into the units OntOS admits separately, in request order. The cut depends only on
  * the rows, so a repeated request is cut the same way and every unit replays under its own key.
  */
-export const symmyAdmissionUnits: SymmyAdmissionUnitCut = (rows, planItems) => {
+export const symmyAdmissionUnits: SymmyAdmissionUnitCut = (rows, planItems, unitItems = SYMMY_ADMISSION_UNIT_ITEMS) => {
   const [first, ...rest] = rows;
   const units: EffectArray.NonEmptyArray<EffectArray.NonEmptyArray<typeof first>> = [[first]];
   let held = planItems(first);
   for (const row of rest) {
     const needed = planItems(row);
     const open = units.at(-1);
-    if (open === undefined || held + needed > SYMMY_ADMISSION_UNIT_ITEMS) {
+    if (open === undefined || held + needed > unitItems) {
       units.push([row]);
       held = needed;
     } else {

@@ -214,6 +214,7 @@ import { productTypeDetailReadApiLive } from './product-type-detail-read-server.
 import { productUnitDetailReadApiLive } from './product-unit-detail-read-server.ts';
 import { productUnitsByCodeReadApiLive } from './product-units-by-code-read-server.ts';
 import { productVariantSnapshotReadApiLive } from './product-variant-snapshot-read-server.ts';
+import { prepareSourceProductsBulkActionApiLive } from './prepare-source-products-bulk-action-server.ts';
 import { promotePackageDefinitionActionApiLive } from './promote-package-definition-action-server.ts';
 import { promotePackageDefinitionRecoveryReadApiLive } from './promote-package-definition-recovery-read-server.ts';
 import { publishProductConfigurationActionApiLive } from './publish-product-configuration-action-server.ts';
@@ -808,6 +809,7 @@ export const makeCatalogApiRuntime = (
     productUnitDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     productUnitsByCodeReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     productVariantSnapshotReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    prepareSourceProductsBulkActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     promotePackageDefinitionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     promotePackageDefinitionRecoveryReadApiLive.pipe(
       GovernedReadLayer.provide(governedReadRuntimeLive),

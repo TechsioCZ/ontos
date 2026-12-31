@@ -47,13 +47,12 @@ import {
   symmyVariantSalesTerms,
 } from '../db/schema.ts';
 import type { SymmyDurableRouteKey } from '../db/schema.ts';
+import { projectSymmyExecutionJob, projectSymmyRequest, symmyRequestPhase } from './symmy-job-execution-store.ts';
 import {
-  projectSymmyExecutionJob,
-  projectSymmyRequest,
-  SYMMY_REQUEST_PAGE_PARTS,
-  symmyRequestPhase,
-} from './symmy-job-execution-store.ts';
-import { encodeSymmyCallerIntent, SYMMY_PUBLIC_ROWS_CONTRACT } from '../../shared/domain/symmy-admission-units.ts';
+  encodeSymmyCallerIntent,
+  SYMMY_PUBLIC_ROWS_CONTRACT,
+  symmyRequestPageParts,
+} from '../../shared/domain/symmy-admission-units.ts';
 import { SymmyJobCursorRefused } from './symmy-job-cursor-refused.ts';
 import { SymmyJobCursorSchema } from '../../shared/apis/symmy-job-status.ts';
 import type { SymmyJobCursor } from '../../shared/apis/symmy-job-status.ts';
@@ -2250,6 +2249,8 @@ interface PolledRequest {
   readonly intentDigest: string;
   /** Selects the parts of this request among the jobs the caller may read. */
   readonly ofRequest: ReturnType<typeof and>;
+  /** How many parts one page of it holds. */
+  readonly pageParts: number;
   readonly parts: number;
 }
 /** The part a page starts at, the status the first page answered, and the seal of both. */
@@ -2300,10 +2301,10 @@ const openRequestCursor = Effect.fn('SymmyJobStore.openRequestCursor')(function*
 /** The parts of one page, in request order, in one statement whatever they are. */
 const readRequestPage = Effect.fn('SymmyJobStore.readRequestPage')(function* readRequestPage(
   transaction: ScopedTransactionExecutor,
-  { ofRequest, parts }: PolledRequest,
+  { ofRequest, pageParts, parts }: PolledRequest,
   from: number,
 ) {
-  const page = EffectArray.range(from, Math.min(from + SYMMY_REQUEST_PAGE_PARTS, parts) - 1);
+  const page = EffectArray.range(from, Math.min(from + pageParts, parts) - 1);
   const stored = yield* transaction
     .select(partColumns)
     .from(symmyImportJobs)
@@ -2346,10 +2347,10 @@ const pollRequest = Effect.fn('SymmyJobStore.pollRequest')(function* pollRequest
   request: PolledRequest,
   cursor: SymmyJobCursor | undefined,
 ): Effect.fn.Return<SymmyJobPollResult, SymmyJobCursorRefused | SymmyJobStoreError> {
-  const { handle, ofRequest, parts } = request;
+  const { handle, ofRequest, pageParts, parts } = request;
   const pageOf = Effect.fnUntraced(function* pageOf(from: number, phase: SymmyJobPhase) {
     const items = (yield* readRequestPage(transaction, request, from)).flatMap((part) => part.items);
-    const next = from + SYMMY_REQUEST_PAGE_PARTS;
+    const next = from + pageParts;
     const page: SymmyJobPollResult = { items, jobId: handle, phase };
     return next < parts ? { ...page, nextCursor: yield* sealRequestCursor(scope, request, next, phase) } : page;
   });
@@ -2376,7 +2377,7 @@ const pollRequest = Effect.fn('SymmyJobStore.pollRequest')(function* pollRequest
   if (state.ended < parts) {
     return { items: [], jobId: handle, phase: state.started ? 'running' : 'admitted' };
   }
-  if (parts <= SYMMY_REQUEST_PAGE_PARTS) {
+  if (parts <= pageParts) {
     return projectSymmyRequest(handle, yield* readRequestPage(transaction, request, 0));
   }
   return yield* pageOf(0, yield* readRequestPhase(transaction, request));
@@ -3025,6 +3026,7 @@ export const symmyJobStoreFactory = (
           eq(symmyImportJobs.requestDigest, requestDigest),
           eq(symmyImportJobs.requestParts, requestParts),
         ),
+        pageParts: symmyRequestPageParts(job.routeKey),
         parts: requestParts,
       };
       return Option.some(yield* pollRequest(transaction, scope, request, cursor));

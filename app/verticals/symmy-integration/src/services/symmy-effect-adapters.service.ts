@@ -92,12 +92,16 @@ export interface SymmyBulkOwnerRequestIdentity {
 }
 /** One bulk owner call of effects of one job, in the order of its items. */
 export interface SymmyBulkOwnerCallInput {
+  /** The admitted plan of the job, which says whether a created Product is to be prepared. */
+  readonly acceptedPlan: SymmyExecutionJob['plan'];
   readonly context: OutboxWorkerHandlerContext;
   readonly effects: readonly SymmyPinnedEffect[];
   readonly idempotencyKey: string;
   readonly legalEntityId?: string;
   /** The request an earlier attempt pinned. A resend repeats it exactly or is not sent. */
   readonly original?: SymmyBulkOwnerRequestIdentity;
+  /** The one Core invocation that committed exactly this request, which the owners derive the id of each item from. */
+  readonly readInvocationId: (identity: SymmyBulkOwnerRequestIdentity) => Effect.Effect<string, SymmyJobWorkerError>;
   /** Pins the request on the effects this delivery holds, immediately before it is sent. */
   readonly recordOwnerRequest: (identity: SymmyBulkOwnerRequestIdentity) => Effect.Effect<void, SymmyJobWorkerError>;
 }

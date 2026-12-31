@@ -2,15 +2,24 @@ import {
   createCounterpartyPurchasingProfilesBulkRequestIdentity,
   ensureRetailCustomerProfilesBulkRequestIdentity,
 } from '@app/commerce-customer-context/domain/native-action-request-identity';
+import {
+  assignSkusBulkRequestIdentity,
+  createProductsBulkRequestIdentity,
+  prepareSourceProductsBulkRequestIdentity,
+  setProductLocalizedFactsBulkRequestIdentity,
+  setVariantLocalizedFactsBulkRequestIdentity,
+} from '@app/catalog/api/native-action-request-identity';
 import { computeActionRequestHash, computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import type { ActionRequestHashInput } from '@app/core-runtime/actions/canonical-value-hash';
 import {
   createPartiesBulkRequestIdentity,
   onboardCounterpartyCustomersBulkRequestIdentity,
 } from '@app/party-registry/api/native-action-request-identity';
+import { provisionSourceStockItemsBulkRequestIdentity } from '@app/inventory/source-request-identity';
 import { definePricesBulkRequestIdentity } from '@app/pricing/source-request-identity';
 import { Effect, Match, Option, Schema } from 'effect';
 
+import type { SourceProductReadinessStep } from '@app/catalog/actions/prepare-source-products-bulk';
 import type { SymmyBulkOwnerOperation } from './symmy-bulk-owner-operations.ts';
 import { SymmyOwnerCallSchema } from './symmy-job-execution.ts';
 import type { SymmyExecutionEffectState, SymmyOwnerCall, SymmyPinnedEffect } from './symmy-job-execution.ts';
@@ -25,6 +34,12 @@ interface ResolvedCommand {
   readonly payload: Schema.Json;
 }
 const BulkIntentSchema = Schema.Union([SymmyPartyCommerceIntentSchema, SymmyCatalogPricingInventoryIntentSchema]);
+/** A readiness step as the one Action of them all takes it. */
+const readinessStep = (
+  intentTag: ResolvedCommand['intentTag'],
+  step: SourceProductReadinessStep['step'],
+  command: Schema.Json,
+) => Option.some<ResolvedCommand>({ intentTag, payload: { command, step } });
 const commandOf = (intent: typeof BulkIntentSchema.Type): Option.Option<ResolvedCommand> =>
   Match.value(intent).pipe(
     Match.tag(
@@ -33,8 +48,21 @@ const commandOf = (intent: typeof BulkIntentSchema.Type): Option.Option<Resolved
       'OnboardCounterpartyCustomer',
       'PartyCreate',
       'PriceDefine',
+      'CatalogAssignVariantSku',
+      'CatalogCreateProduct',
+      'CatalogSetProductLocalizedFacts',
+      'CatalogSetVariantLocalizedFacts',
+      'InventoryProvision',
       ({ _tag, payload }) => Option.some<ResolvedCommand>({ intentTag: _tag, payload }),
     ),
+    Match.tag('CatalogReadinessName', ({ payload }) =>
+      Option.some<ResolvedCommand>({ intentTag: 'CatalogSetProductLocalizedFacts', payload }),
+    ),
+    Match.tag('CatalogReadinessAxes', ({ _tag, payload }) => readinessStep(_tag, 'AXES', payload)),
+    Match.tag('CatalogReadinessConfirm', ({ _tag, payload }) => readinessStep(_tag, 'CONFIRM', payload)),
+    Match.tag('CatalogUpdateProduct', ({ _tag, payload }) => readinessStep(_tag, 'ACTIVATE', payload)),
+    Match.tag('CatalogReadinessUnit', ({ _tag, payload }) => readinessStep(_tag, 'UNIT', payload)),
+    Match.tag('CatalogReadinessUntyped', ({ _tag, payload }) => readinessStep(_tag, 'UNTYPED', payload)),
     Match.orElse(() => Option.none<ResolvedCommand>()),
   );
 
@@ -71,6 +99,19 @@ export const symmyBulkOwnerRequestHash = (
     Match.when('EnsureRetailProfile', () => ensureRetailCustomerProfilesBulkRequestIdentity(payload)),
     Match.when('CreateCounterpartyProfile', () => createCounterpartyPurchasingProfilesBulkRequestIdentity(payload)),
     Match.when('PriceDefine', () => definePricesBulkRequestIdentity(payload)),
+    Match.when('CatalogCreateProduct', () => createProductsBulkRequestIdentity(payload)),
+    Match.when('CatalogAssignVariantSku', () => assignSkusBulkRequestIdentity(payload)),
+    Match.when('CatalogSetProductLocalizedFacts', () => setProductLocalizedFactsBulkRequestIdentity(payload)),
+    Match.when('CatalogSetVariantLocalizedFacts', () => setVariantLocalizedFactsBulkRequestIdentity(payload)),
+    Match.whenOr(
+      'CatalogReadinessAxes',
+      'CatalogReadinessConfirm',
+      'CatalogReadinessUnit',
+      'CatalogReadinessUntyped',
+      'CatalogUpdateProduct',
+      () => prepareSourceProductsBulkRequestIdentity(payload),
+    ),
+    Match.when('InventoryProvision', () => provisionSourceStockItemsBulkRequestIdentity(payload)),
     Match.exhaustive,
     Effect.map((identity) => computeActionRequestHash({ ...identity, principal })),
     Effect.option,

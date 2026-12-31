@@ -18,6 +18,8 @@ import { DefinePricesBulkPayloadSchema } from '@app/pricing/actions/define-price
 import type { DefinePricesBulkResultSchema } from '@app/pricing/actions/define-prices-bulk';
 import { PriceSourceResultLookupResponseSchema } from '@app/pricing/apis/price-source-result-lookup';
 import { GatewayDelegatedContextRequestSchema, GatewayRegisteredRecoverySubjectSchema } from '@app/shared-contracts';
+import { BulkOwnerActionItemKeySchema } from '@app/shared-contracts/bulk-owner-action';
+import { bulkOwnerActionItemInvocationId } from '@app/shared-contracts/bulk-owner-action-items';
 import { NodeCrypto } from '@effect/platform-node';
 import {
   Context,
@@ -48,12 +50,18 @@ import {
 } from '../../shared/domain/symmy-catalog-pricing-inventory-intents.ts';
 import {
   SymmyExecutionEffectStateSchema,
+  SymmyOwnerCallSchema,
   SymmyPinnedEffectSchema,
   SymmyPinnedJobPlanSchema,
 } from '../../shared/domain/symmy-job-execution.ts';
-import type { SymmyEffectAdapterInput } from '../../src/services/symmy-effect-adapters.service.ts';
+import type {
+  SymmyBulkOwnerReply,
+  SymmyBulkOwnerRequestIdentity,
+  SymmyEffectAdapterInput,
+} from '../../src/services/symmy-effect-adapters.service.ts';
 import type { SymmyOwnerReceipt, SymmyPinnedEffect } from '../../shared/domain/symmy-job-execution.ts';
 import { isRetryableOwnerFailure, symmyJobWorkerUnavailable } from '../../src/services/symmy-job-worker-error.ts';
+import type { SymmyJobWorkerError } from '../../src/services/symmy-job-worker-error.ts';
 import {
   makeSymmyCatalogPricingInventoryAdapters,
   materializeSymmyCatalogPricingInventorySourceOccurrence,
@@ -4647,6 +4655,95 @@ it.layer(NodeCrypto.layer)('Symmy Product readiness', (suite) => {
     }),
   );
 
+  suite.effect('continues a Product a bulk call created under the id Catalog gave its item', () =>
+    Effect.gen(function* continuesBulkCreate() {
+      const fixture = yield* draftReplayFixture();
+      const callInvocationId = fixture.currentCreateInvocationId;
+      const { effectId: createEffectId } = fixture.parent.effect.ref;
+      const ownerCall = yield* Schema.decodeUnknownEffect(SymmyOwnerCallSchema)({
+        effectIds: [createEffectId],
+        idempotencyKey: '10000000-0000-4000-8000-0000000000ca',
+      });
+      const receipt = {
+        _tag: 'ProductCreated',
+        initialVariantRef: variantRef,
+        productRef,
+        productRevision: 1,
+        variantRevision: 1,
+      };
+      const parentOf = Effect.fn('CpiAdapterFixture.bulkParent')(function* bulkParent(
+        status: 'accepted_change' | 'duplicate',
+        ownerReceipt: Schema.Json,
+      ) {
+        const outcome = { effectId: createEffectId, owner: 'commerce.catalog' };
+        const state = yield* Schema.decodeUnknownEffect(SymmyExecutionEffectStateSchema)({
+          effect: fixture.parent.effect,
+          outcome:
+            status === 'duplicate' ? { ...outcome, originalStatus: 'accepted_change', status } : { ...outcome, status },
+          ownerCall,
+          ownerInvocationId: callInvocationId,
+          ownerReceipt,
+          state: 'settled',
+          version: 1,
+        });
+        return { ...state, itemKey: fixture.parent.itemKey };
+      });
+      const run = Effect.fn('CpiAdapterFixture.runAfterBulkParent')(function* runAfter(
+        parent: Effect.Success<ReturnType<typeof parentOf>>,
+      ) {
+        const h = harness(false, fixture.original);
+        const exit = yield* h.provide(
+          Effect.gen(function* continueProduct() {
+            const adapter = yield* h.adapter;
+            return yield* Effect.exit(
+              adapter.execute({
+                ...h.input,
+                acceptedPlan: fixture.acceptedPlan,
+                dependencies: [parent],
+                readOriginalActionInvocation: readDraftInvocation(fixture, h.requests),
+              }),
+            );
+          }),
+        );
+        return { exit, h };
+      });
+      const itemInvocationId = bulkOwnerActionItemInvocationId(callInvocationId, createEffectId);
+
+      const created = yield* run(
+        yield* parentOf('accepted_change', { ...receipt, actionInvocationId: itemInvocationId }),
+      );
+      expect(Exit.isSuccess(created.exit)).toBe(true);
+      const [own] = created.h.resolvedEffects;
+      assert.isDefined(own);
+      expect((yield* Schema.decodeUnknownEffect(CatalogReadinessAxes)(own.intent)).payload.sourceProduct).toEqual(
+        fixture.sourceProduct,
+      );
+
+      const creation = { description: 'Původní popis při založení', name: 'Původní vrut' };
+      const resumed = yield* run(
+        yield* parentOf('duplicate', { ...receipt, actionInvocationId: invocationId, creation }),
+      );
+      expect(Exit.isSuccess(resumed.exit)).toBe(true);
+      const [draft] = resumed.h.resolvedEffects;
+      assert.isDefined(draft);
+      expect((yield* Schema.decodeUnknownEffect(CatalogReadinessAxes)(draft.intent)).payload.sourceProduct).toEqual({
+        ...fixture.sourceProduct,
+        ...creation,
+      });
+      expect(resumed.h.requests.filter(({ url }) => url.includes('/reads/create-product-recovery'))).toEqual([]);
+
+      // The shared invocation of the call is no item's own, and a draft without its original text proves nothing.
+      for (const parent of [
+        yield* parentOf('accepted_change', { ...receipt, actionInvocationId: callInvocationId }),
+        yield* parentOf('duplicate', { ...receipt, actionInvocationId: invocationId }),
+      ]) {
+        const refused = yield* run(parent);
+        expect(Exit.isFailure(refused.exit)).toBe(true);
+        expect(refused.h.requests.filter(({ url }) => url.includes('/actions/'))).toEqual([]);
+      }
+    }),
+  );
+
   suite.effect('reads the creation witness of a resumed draft once for the readiness steps of one delivery', () =>
     Effect.gen(function* sharesWitness() {
       const fixture = yield* draftReplayFixture();
@@ -6025,10 +6122,12 @@ it.layer(NodeCrypto.layer)('Prices found in one call', (suite) => {
         const effects = cases.map((_case, index) => priceAt(index));
         const hashes: string[] = [];
         const reply = yield* bulk.send({
+          acceptedPlan: readinessCreatePlan(),
           context,
           effects,
           idempotencyKey: '10000000-0000-4000-8000-0000000000aa',
           legalEntityId,
+          readInvocationId: () => Effect.die('No Price names an invocation of its call'),
           recordOwnerRequest: ({ requestHash }) =>
             Effect.sync(() => {
               h.events.push('pinned');
@@ -6079,10 +6178,12 @@ it.layer(NodeCrypto.layer)('Prices found in one call', (suite) => {
         const bulk = yield* Effect.fromNullishOr((yield* h.adapter).bulkRecovery);
         const pinned: Parameters<Parameters<typeof bulk.send>[0]['recordOwnerRequest']>[0][] = [];
         const call = {
+          acceptedPlan: readinessCreatePlan(),
           context,
           effects: [priceAt(0), priceAt(1)],
           idempotencyKey: '10000000-0000-4000-8000-0000000000ab',
           legalEntityId,
+          readInvocationId: () => Effect.die('No Price names an invocation of its call'),
           recordOwnerRequest: (request: (typeof pinned)[number]) =>
             Effect.sync(() => {
               pinned.push(request);
@@ -6106,6 +6207,443 @@ it.layer(NodeCrypto.layer)('Prices found in one call', (suite) => {
       }).pipe(withClaim(context), Effect.provideService(FetchHttpClient.Fetch, loseFirstReply)),
     );
   });
+});
+
+const bulkInvocationId = '10000000-0000-4000-8000-0000000000fa';
+/** The same command under another effect id, as the items of one call are. */
+const itemAt = (selected: SymmyPinnedEffect, index: number) =>
+  Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+    ...selected,
+    ref: { ...selected.ref, effectId: `${effectId.slice(0, -2)}a${index}` },
+  });
+/** A resolved command of one Catalog or Inventory operation, as an earlier delivery stored it. */
+const resolvedAt = (entrypointKey: string, intent: Schema.Json, originalTarget: Schema.Json = productRef) =>
+  Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+    ...effect,
+    intent,
+    ref: {
+      ...effect.ref,
+      operation: { entrypointKey, moduleId: entrypointKey.split('.').slice(0, 2).join('.'), schemaVersion: '1' },
+      originalTarget,
+    },
+  });
+interface BulkExchange {
+  readonly body: { readonly items: readonly { readonly itemKey: string; readonly payload: Schema.Json }[] };
+  readonly key: string | null;
+}
+const BulkExchangeBodySchema = Schema.Struct({
+  items: Schema.Array(Schema.Struct({ itemKey: BulkOwnerActionItemKeySchema, payload: Schema.Json })),
+});
+/** Runs pinned calls of the operation of `selected`; `answers` are the owner's, item by item. */
+const recoverCalls = Effect.fn('CpiAdapterFixture.recoverCalls')(function* recoverCalls(
+  selected: SymmyPinnedEffect,
+  answers: readonly Readonly<Record<string, Schema.Json>>[],
+  options: { readonly invocation?: Effect.Effect<string, SymmyJobWorkerError>; readonly loseFirst?: boolean } = {},
+) {
+  const h = harness(false, selected);
+  const context = deliveryOf();
+  const sent: BulkExchange[] = [];
+  const pinned: SymmyBulkOwnerRequestIdentity[] = [];
+  let invocationReads = 0;
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    if (!new URL(request.url).pathname.endsWith('-bulk')) {
+      return await h.fetch(request);
+    }
+    const body = Schema.decodeUnknownSync(BulkExchangeBodySchema)(await request.json());
+    sent.push({ body, key: request.headers.get('idempotency-key') });
+    if (options.loseFirst === true && sent.length === 1) {
+      throw new TypeError('The connection closed before the reply');
+    }
+    return Response.json({
+      items: body.items.flatMap(({ itemKey }, index) => {
+        const answer = answers[index];
+        return answer === undefined ? [] : [{ itemKey, ...answer }];
+      }),
+    });
+  };
+  const adapter = yield* h.provide(h.adapter);
+  const bulk = yield* Effect.fromNullishOr(adapter.bulkRecovery);
+  const send = (effects: readonly SymmyPinnedEffect[], original?: SymmyBulkOwnerRequestIdentity) => {
+    const call = {
+      acceptedPlan: readinessCreatePlan(),
+      context,
+      effects,
+      idempotencyKey: '10000000-0000-4000-8000-0000000000ac',
+      // The company of the job: neither owner is given it.
+      legalEntityId,
+      readInvocationId: () =>
+        Effect.suspend(() => {
+          invocationReads += 1;
+          return options.invocation ?? Effect.succeed(bulkInvocationId);
+        }),
+      recordOwnerRequest: (identity: SymmyBulkOwnerRequestIdentity) =>
+        Effect.sync(() => {
+          pinned.push(identity);
+        }),
+    };
+    return h.provide(
+      bulk
+        .send(original === undefined ? call : { ...call, original })
+        .pipe(withClaim(context), Effect.provideService(FetchHttpClient.Fetch, fetch)),
+    );
+  };
+  return { adapter, h, invocationReads: () => invocationReads, pinned, send, sent };
+});
+const answersOf = (reply: SymmyBulkOwnerReply) => (reply.status === 'answered' ? reply.answers : []);
+
+it.layer(NodeCrypto.layer)('Catalog and Inventory commands found in one call', (suite) => {
+  const evidence = { evidenceRefs: ['symmy-product:source'], reason: 'Symmy product import' };
+  const sourceProduct = { name: 'Internal Product', sourceCorrelation };
+  const sources = {
+    product: { resourceRef: productRef, revision: 2 },
+    variant: { resourceRef: variantRef, revision: 2 },
+  };
+  const readiness = 'commerce.catalog.prepare-source-products-bulk';
+  const text = { ...evidence, expectedRevision: 0, facts: { name: 'Vrut' }, locale: 'cs-CZ', productRef };
+  const activated = { changed: true, product: { ...result.product, lifecycle: 'ACTIVE', revision: 2 } };
+  const provisioned = (disposition: string) => ({
+    binding: { disposition, ref: provisionRef('catalog-to-stock-binding', '10000000-0000-4000-8000-000000000063') },
+    itemCorrelation: {
+      disposition: 'ADOPTED',
+      ref: provisionRef('external-stock-correlation', '10000000-0000-4000-8000-000000000064'),
+    },
+    itemKey: 'unseen-SKU',
+    policyRef: provisioningSource.policyRef,
+    positions: [
+      {
+        disposition: 'ADOPTED',
+        locationKey: 'warehouse-1',
+        positionRef: provisionRef('stock-position', '10000000-0000-4000-8000-000000000065'),
+        stockLocationRef: provisioningSource.locations[0]?.stockLocationRef ?? null,
+      },
+    ],
+    stockItem: { disposition: 'ADOPTED', ref: provisionRef('stock-item', '10000000-0000-4000-8000-000000000066') },
+  });
+  const { policyRef: _policyRef, ...expectedPolicy } = provisioningSource;
+  const commands: readonly {
+    readonly action: string;
+    readonly answer: Schema.Json;
+    readonly intent: { readonly _tag: string; readonly payload: Schema.Json; readonly source?: Schema.Json };
+    readonly receipt?: Schema.Json;
+    readonly single: string;
+    readonly step?: string;
+    readonly target?: Schema.Json;
+  }[] = [
+    {
+      action: 'commerce.catalog.assign-skus-bulk',
+      answer: { changed: true, revision: 1 },
+      intent: {
+        _tag: 'CatalogAssignVariantSku',
+        payload: {
+          ...evidence,
+          code: 'SKU-1',
+          expectedRevision: 0,
+          sourceCorrelation,
+          target: { kind: 'VARIANT', tenantId, variantId },
+        },
+      },
+      single: 'commerce.catalog.assign-sku',
+    },
+    {
+      action: 'commerce.catalog.set-product-localized-facts-bulk',
+      answer: { changed: true, revision: 1 },
+      intent: { _tag: 'CatalogSetProductLocalizedFacts', payload: text },
+      single: 'commerce.catalog.set-product-localized-facts',
+    },
+    {
+      action: 'commerce.catalog.set-product-localized-facts-bulk',
+      answer: { changed: true, revision: 1 },
+      intent: { _tag: 'CatalogReadinessName', payload: { ...text, sourceProduct } },
+      single: 'commerce.catalog.set-product-localized-facts',
+    },
+    {
+      action: 'commerce.catalog.set-variant-localized-facts-bulk',
+      answer: { changed: true, revision: 1 },
+      intent: { _tag: 'CatalogSetVariantLocalizedFacts', payload: { ...text, variantRef } },
+      single: 'commerce.catalog.set-variant-localized-facts',
+    },
+    {
+      action: readiness,
+      answer: { result: { axisRevision: 1, changed: true, productRef }, step: 'AXES' },
+      intent: {
+        _tag: 'CatalogReadinessAxes',
+        payload: {
+          axes: [],
+          classification: { ...evidence, kind: 'AXIS_INITIALIZATION' },
+          expectedAxisRevision: 0,
+          productRef,
+          reason: evidence.reason,
+          sourceProduct,
+        },
+      },
+      receipt: { _tag: 'ReadinessAxes', axisRevision: 1 },
+      single: 'commerce.catalog.govern-variant-axes',
+      step: 'AXES',
+    },
+    {
+      action: readiness,
+      answer: {
+        result: {
+          changed: true,
+          combinationAxisRevision: 1,
+          combinationKey: 'a'.repeat(64),
+          variant: { ...result.product.variants[0], lifecycle: 'ACTIVE' },
+          variantRevision: 2,
+        },
+        step: 'CONFIRM',
+      },
+      intent: {
+        _tag: 'CatalogReadinessConfirm',
+        payload: {
+          ...evidence,
+          expectedAxisRevision: 1,
+          expectedVariantRevision: 1,
+          productRef,
+          sourceProduct,
+          variantRef,
+        },
+      },
+      receipt: { _tag: 'ReadinessVariant', variantRevision: 2 },
+      single: 'commerce.catalog.confirm-variant-combination',
+      step: 'CONFIRM',
+    },
+    {
+      action: readiness,
+      answer: { result: activated, step: 'ACTIVATE' },
+      intent: {
+        _tag: 'CatalogUpdateProduct',
+        payload: {
+          expectedRevision: 1,
+          productRef,
+          reason: evidence.reason,
+          sourceProduct,
+          targetLifecycle: 'ACTIVE',
+        },
+      },
+      receipt: { _tag: 'ReadinessProduct', productRevision: 2 },
+      single: 'commerce.catalog.update-product',
+      step: 'ACTIVATE',
+    },
+    {
+      action: readiness,
+      answer: {
+        result: { changed: true, decisionRevision: 1, decisionState: 'CONFIRMED', productRef },
+        step: 'UNTYPED',
+      },
+      intent: {
+        _tag: 'CatalogReadinessUntyped',
+        payload: {
+          ...evidence,
+          decisionState: 'CONFIRMED',
+          expectedAxisRevision: 1,
+          expectedDecisionRevision: 0,
+          expectedProductRevision: 2,
+          expectedValueRevisionTokens: [],
+          expectedVariantRevisionTokens: [`${variantId}:2`],
+          productRef,
+          sourceProduct,
+          structuredAttributesRequired: false,
+          variantAxesRequired: false,
+        },
+      },
+      single: 'commerce.catalog.decide-product-type-unnecessary',
+      step: 'UNTYPED',
+    },
+    {
+      action: 'commerce.inventory.provision-source-stock-items-bulk',
+      answer: provisioned('ESTABLISHED'),
+      intent: {
+        _tag: 'InventoryProvision',
+        payload: {
+          catalogSelection: { productRef, variantRef },
+          exactSelectionMeaning: { id: `catalog-variant:${variantId}`, kind: 'PRODUCT_VARIANT' },
+          expectedPolicy,
+          itemKey: 'unseen-SKU',
+          policyRef: provisioningSource.policyRef,
+        },
+        source: provisioningSource,
+      },
+      single: 'commerce.inventory.provision-source-stock-item',
+      target: provisioningSource.policyRef,
+    },
+  ];
+  for (const { action, answer, intent, receipt, single, step, target } of commands) {
+    suite.effect(`ends ${intent._tag} by its call, with its own receipt and for the Tenant alone`, () =>
+      Effect.gen(function* endsCommand() {
+        const selected = resolvedAt(single, intent, target ?? productRef);
+        const effects = [itemAt(selected, 1), itemAt(selected, 2)];
+        const run = yield* recoverCalls(selected, [
+          { outcome: 'COMPLETED', result: answer },
+          { outcome: 'UNAVAILABLE' },
+        ]);
+        // This release ends the calls it finds and starts none.
+        expect(run.adapter.bulk).toBeUndefined();
+        expect(run.adapter.bulkRecovery?.actionKey).toBe(action);
+        const [settled, open] = answersOf(yield* run.send(effects));
+        expect(settled).toMatchObject({
+          completed: true,
+          effectId: effects[0]?.ref.effectId,
+          outcome: { status: 'accepted_change' },
+          status: 'settled',
+        });
+        expect(settled?.status === 'settled' ? Option.getOrUndefined(settled.receipt) : null).toEqual(receipt);
+        expect(open).toEqual({ effectId: effects[1]?.ref.effectId, status: 'unavailable' });
+        expect(run.sent[0]?.body.items).toEqual(
+          effects.map(({ ref }) => ({
+            itemKey: ref.effectId,
+            payload: step === undefined ? intent.payload : { command: intent.payload, step },
+          })),
+        );
+        const [exchange] = yield* gatewayRequestsFor(run.h.requests);
+        expect(exchange?.legalEntityScope).toBe('tenant');
+        expect(exchange?.subject).not.toHaveProperty('legalEntityId');
+        // Only a creation is told from its call's invocation.
+        expect(run.invocationReads()).toBe(0);
+      }),
+    );
+  }
+
+  suite.effect('keeps a readiness UNIT step in the same Action and refuses a command its Action does not take', () =>
+    Effect.gen(function* refusesOther() {
+      const unit = resolvedAt('commerce.catalog.set-product-unit-target-divisibility', {
+        _tag: 'CatalogReadinessUnit',
+        payload: {
+          ...evidence,
+          divisible: false,
+          expectedSources: sources,
+          sourceProduct,
+          target: { targetId: variantId, targetType: 'commerce.catalog.variant', tenantId, unit: unitRef },
+        },
+      });
+      const refused = yield* recoverCalls(unit, [
+        {
+          outcome: 'REFUSED',
+          refusal: {
+            _tag: 'SourceProductReadinessRefused',
+            code: 'product_unit_stale',
+            kind: 'CONFLICT',
+            reason: 'Moved',
+          },
+        },
+      ]);
+      expect(refused.adapter.bulkRecovery?.actionKey).toBe(readiness);
+      expect(answersOf(yield* refused.send([itemAt(unit, 1)]))).toMatchObject([
+        { completed: false, outcome: { status: 'conflict' }, receipt: Option.none() },
+      ]);
+      // A retirement is an update of the same operation, but no readiness step: it is never sent in the call.
+      const retirement = resolvedAt('commerce.catalog.update-product', {
+        _tag: 'CatalogUpdateProduct',
+        payload: { expectedRevision: 1, productRef, reason: 'Retired by the source', targetLifecycle: 'RETIRED' },
+      });
+      const wrong = yield* recoverCalls(retirement, []);
+      expect(Result.isFailure(yield* Effect.result(wrong.send([itemAt(retirement, 1)])))).toBe(true);
+      expect(wrong.sent).toEqual([]);
+      expect(wrong.pinned).toEqual([]);
+    }),
+  );
+
+  const createdAs = (original: string, rest: Readonly<Record<string, Schema.Json>> = {}) => ({
+    outcome: 'COMPLETED',
+    result: { ...result, businessOriginalCreateInvocationId: original, initialVariantRevision: 1, ...rest },
+  });
+  suite.effect('tells a new Product from an earlier one by the id of its item, never by the shared invocation', () =>
+    Effect.gen(function* tellsCreations() {
+      const effects = [1, 2, 3, 4].map((index) => itemAt(effect, index));
+      const own = bulkOwnerActionItemInvocationId(bulkInvocationId, effects[0]?.ref.effectId ?? '');
+      const original = { ...result.product, description: 'Původní popis', name: 'Původní vrut' };
+      const run = yield* recoverCalls(effect, [
+        createdAs(own),
+        createdAs(invocationId, { product: original }),
+        {
+          outcome: 'REFUSED',
+          refusal: {
+            _tag: 'ProductPersistenceConflict',
+            code: 'product_persistence_conflict',
+            conflict: 'PRODUCT_ID',
+            reason: 'Taken',
+          },
+        },
+        { outcome: 'UNAVAILABLE' },
+      ]);
+      const answers = answersOf(yield* run.send(effects));
+      const receipts = answers.map((answer) =>
+        answer.status === 'settled' ? Option.getOrUndefined(answer.receipt) : answer.status,
+      );
+      const draft = {
+        _tag: 'ProductCreated',
+        initialVariantRef: variantRef,
+        productRef,
+        productRevision: 1,
+        variantRevision: 1,
+      };
+      expect(receipts).toEqual([
+        { ...draft, actionInvocationId: own },
+        // The later readiness of an earlier draft states the text it was created with.
+        {
+          ...draft,
+          actionInvocationId: invocationId,
+          creation: { description: 'Původní popis', name: 'Původní vrut' },
+        },
+        undefined,
+        'unavailable',
+      ]);
+      expect(answers).toMatchObject([
+        { completed: true, outcome: { status: 'accepted_change' } },
+        { completed: true, outcome: { originalStatus: 'accepted_change', status: 'duplicate' } },
+        { completed: false, outcome: { status: 'conflict' } },
+        { status: 'unavailable' },
+      ]);
+      expect(own).not.toBe(bulkInvocationId);
+      expect(run.invocationReads()).toBe(1);
+      // The answer of another item, or the invocation of the call itself, never makes a Product this effect's own.
+      for (const foreign of [bulkInvocationId, bulkOwnerActionItemInvocationId(bulkInvocationId, 'another-effect')]) {
+        const other = yield* recoverCalls(effect, [createdAs(foreign)]);
+        const [answer] = answersOf(
+          Result.getOrElse(yield* Effect.result(other.send([itemAt(effect, 1)])), () => ({
+            status: 'refused' as const,
+          })),
+        );
+        expect(answer?.status === 'settled' ? answer.outcome.status : 'open').not.toBe('accepted_change');
+      }
+    }),
+  );
+
+  suite.effect('settles no creation while Core does not name the invocation of the call', () =>
+    Effect.gen(function* unnamed() {
+      const run = yield* recoverCalls(effect, [createdAs(invocationId)], {
+        invocation: Effect.fail(symmyJobWorkerUnavailable()),
+      });
+      expect(Result.isFailure(yield* Effect.result(run.send([itemAt(effect, 1)])))).toBe(true);
+    }),
+  );
+
+  suite.effect('repeats a creation whose reply was lost exactly, and no other or reordered creations', () =>
+    Effect.gen(function* lostReply() {
+      const effects = [itemAt(effect, 1), itemAt(effect, 2)];
+      const own = effects.map(({ ref }) => createdAs(bulkOwnerActionItemInvocationId(bulkInvocationId, ref.effectId)));
+      const run = yield* recoverCalls(effect, own, { loseFirst: true });
+      expect(Result.isFailure(yield* Effect.result(run.send(effects)))).toBe(true);
+      const [original] = run.pinned;
+      assert.isDefined(original);
+      for (const other of [effects.toReversed(), effects.slice(1), [...effects, itemAt(effect, 3)]]) {
+        expect(Result.isFailure(yield* Effect.result(run.send(other, original)))).toBe(true);
+      }
+      for (const identity of [
+        { ...original, authContextRef: 'job:another:run:1' },
+        { ...original, executorPrincipalId: tenantId },
+      ]) {
+        expect(Result.isFailure(yield* Effect.result(run.send(effects, identity)))).toBe(true);
+      }
+      expect(run.sent).toHaveLength(1);
+      expect(answersOf(yield* run.send(effects, original))).toMatchObject([
+        { outcome: { status: 'accepted_change' } },
+        { outcome: { status: 'accepted_change' } },
+      ]);
+      expect(run.sent).toHaveLength(2);
+      expect(run.sent[1]).toEqual(run.sent[0]);
+    }),
+  );
 });
 
 const priceAssessment = (assessment: Readonly<Record<string, string>>) => () =>

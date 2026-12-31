@@ -2,6 +2,7 @@ import { Effect, Option, Redacted, Result, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 import { BULK_OWNER_ACTION_ITEM_LIMIT } from '@app/shared-contracts/bulk-owner-action';
+import { bulkOwnerActionItemInvocationId } from '@app/shared-contracts/bulk-owner-action-items';
 import type { SymmyBulkOwnerOperation } from '../../shared/domain/symmy-bulk-owner-operations.ts';
 import {
   symmyBulkOwnerCall,
@@ -11,6 +12,7 @@ import {
 import type { SymmyPinnedEffect } from '../../shared/domain/symmy-job-execution.ts';
 import { sendSymmyBulkOwnerCall } from './symmy-bulk-owner-calls.ts';
 import type { SymmyBulkOwnerItemAnswer } from './symmy-bulk-owner-calls.ts';
+import type { SymmyBulkCreatedProduct } from './symmy-catalog-inventory-bulk-answers.ts';
 import { delegatedOwnerContext } from './symmy-delegated-owner-context.ts';
 import type {
   SymmyBulkCallRecovery,
@@ -25,12 +27,22 @@ import { ownerRefused } from './symmy-owner-answer-settles.ts';
 
 type SettledItemAnswer = Extract<SymmyBulkOwnerItemAnswer, { readonly status: 'settled' }>;
 type SettledAnswer = Extract<SymmyBulkOwnerAnswer, { readonly status: 'settled' }>;
+/** The committed call a created Product was answered in, and the id its owner wrote this item under. */
+export interface SymmyBulkCreationCall extends Pick<SymmyBulkOwnerCallInput, 'acceptedPlan' | 'context'> {
+  readonly itemInvocationId: string;
+}
 /** What the adapters of an owner add to a bulk call: what its answer to one effect settles as. */
 export interface SymmyBulkOwnerCommand {
   readonly bulk: SymmyBulkOwnerOperation;
   readonly settle: (
     effect: SymmyPinnedEffect,
     answer: SettledItemAnswer,
+  ) => Effect.Effect<Pick<SettledAnswer, 'outcome' | 'receipt'>, SymmyJobWorkerError>;
+  /** What a Product the call created or found settles as; only the owner of a creation answers with one. */
+  readonly settleCreated?: (
+    effect: SymmyPinnedEffect,
+    created: SymmyBulkCreatedProduct,
+    call: SymmyBulkCreationCall,
   ) => Effect.Effect<Pick<SettledAnswer, 'outcome' | 'receipt'>, SymmyJobWorkerError>;
 }
 
@@ -45,11 +57,15 @@ const bulkCallFailure = (cause: unknown): Effect.Effect<SymmyBulkOwnerReply, Sym
     ? Effect.succeed({ status: 'refused' })
     : Effect.fail(symmyJobWorkerUnavailable(cause));
 
+interface CallInvocation {
+  readonly invocationId: string;
+}
 /** One owner answer as the settled effect the single call would have ended as. */
 const bulkAnswerOf = Effect.fn('SymmyBulkOwnerAdapter.answer')(function* bulkAnswerOf(
   effect: SymmyPinnedEffect,
   answer: SymmyBulkOwnerItemAnswer | undefined,
-  settle: SymmyBulkOwnerCommand['settle'],
+  { settle, settleCreated }: SymmyBulkOwnerCommand,
+  creationCall: Effect.Effect<Omit<SymmyBulkCreationCall, 'itemInvocationId'> & CallInvocation, SymmyJobWorkerError>,
 ): Effect.fn.Return<SymmyBulkOwnerAnswer, SymmyJobWorkerError> {
   const { effectId } = effect.ref;
   if (answer === undefined || answer.itemKey !== effectId) {
@@ -58,16 +74,28 @@ const bulkAnswerOf = Effect.fn('SymmyBulkOwnerAdapter.answer')(function* bulkAns
   if (answer.status === 'unavailable') {
     return { effectId, status: 'unavailable' };
   }
+  if (answer.status === 'created') {
+    if (settleCreated === undefined) {
+      return yield* symmyJobWorkerUnavailable();
+    }
+    const { invocationId, ...call } = yield* creationCall;
+    const itemInvocationId = bulkOwnerActionItemInvocationId(invocationId, effectId);
+    const settled = yield* settleCreated(effect, answer.created, { ...call, itemInvocationId });
+    return { ...settled, completed: true, effectId, status: 'settled' };
+  }
   return { ...(yield* settle(effect, answer)), completed: answer.completed, effectId, status: 'settled' };
 });
 
+const tenantOwners: ReadonlySet<string> = new Set(['commerce.catalog', 'commerce.inventory']);
 const sendBulkCall = Effect.fn('SymmyBulkOwnerAdapter.send')(function* sendBulkCall(
   crypto: SecureRandom.SecureRandom['Service'],
-  bulk: SymmyBulkOwnerOperation,
+  command: SymmyBulkOwnerCommand,
   input: SymmyBulkOwnerCallInput,
-  settle: SymmyBulkOwnerCommand['settle'],
 ): Effect.fn.Return<SymmyBulkOwnerReply, SymmyJobWorkerError> {
-  const { context, effects, idempotencyKey, legalEntityId, original } = input;
+  const { bulk } = command;
+  const { acceptedPlan, context, effects, idempotencyKey, original } = input;
+  // Catalog and Inventory take these commands for the Tenant, with no company, as their single commands are sent.
+  const legalEntityId = tenantOwners.has(bulk.moduleId) ? undefined : input.legalEntityId;
   const items = symmyBulkOwnerItems(bulk, effects);
   if (Option.isNone(items)) {
     return yield* symmyJobWorkerUnavailable();
@@ -96,7 +124,8 @@ const sendBulkCall = Effect.fn('SymmyBulkOwnerAdapter.send')(function* sendBulkC
   ) {
     return yield* symmyJobWorkerUnavailable();
   }
-  yield* input.recordOwnerRequest({ authContextRef, executorPrincipalId: principalId, requestHash });
+  const identity = { authContextRef, executorPrincipalId: principalId, requestHash };
+  yield* input.recordOwnerRequest(identity);
   const sent = yield* Effect.result(
     sendSymmyBulkOwnerCall(bulk, items.value, {
       authorization: Redacted.make(granted.authorization),
@@ -116,10 +145,16 @@ const sendBulkCall = Effect.fn('SymmyBulkOwnerAdapter.send')(function* sendBulkC
   if (answers.value.length !== effects.length) {
     return yield* symmyJobWorkerUnavailable();
   }
+  // Asked once for the call, and only when it answers a creation.
+  const creationCall = yield* Effect.cached(
+    input.readInvocationId(identity).pipe(Effect.map((invocationId) => ({ acceptedPlan, context, invocationId }))),
+  );
   return {
-    answers: yield* Effect.forEach(effects, (effect, index) => bulkAnswerOf(effect, answers.value[index], settle), {
-      concurrency: 1,
-    }),
+    answers: yield* Effect.forEach(
+      effects,
+      (effect, index) => bulkAnswerOf(effect, answers.value[index], command, creationCall),
+      { concurrency: 1 },
+    ),
     status: 'answered',
   };
 });
@@ -127,10 +162,10 @@ const sendBulkCall = Effect.fn('SymmyBulkOwnerAdapter.send')(function* sendBulkC
 /** Sends the bulk calls of an owner operation; enough to recover one that is pinned, and not to start one. */
 export const symmyBulkRecoveryOf = (
   crypto: SecureRandom.SecureRandom['Service'],
-  { bulk, settle }: SymmyBulkOwnerCommand,
+  command: SymmyBulkOwnerCommand,
 ): SymmyBulkCallRecovery => ({
-  actionKey: bulk.actionKey,
-  send: (input) => sendBulkCall(crypto, bulk, input, settle),
+  actionKey: command.bulk.actionKey,
+  send: (input) => sendBulkCall(crypto, command, input),
 });
 
 /** The bulk form of an owner operation: one pinned, recoverable call whose effects each keep their own end. */

@@ -172,7 +172,10 @@ const catalog = contract(
   'catalog',
   'commerce.catalog',
   {
-    actions: receivingAction('commerce.catalog.create-product'),
+    actions: [
+      ...receivingAction('commerce.catalog.create-product'),
+      ...receivingAction('commerce.catalog.create-products-bulk'),
+    ],
     operationContracts: [
       ...receivingRead('commerce.catalog.api.catalog-source-products'),
       ...receivingRead('commerce.catalog.api.create-product-recovery'),
@@ -304,12 +307,18 @@ describe('Symmy route bindings', () => {
 
   it('refuses a route whose calls or reads the active composition does not publish', () => {
     const plan = derive([symmy, priceGroups]);
+    // The creation, its bulk form, its recovery and the source lookup.
     expect(plan.refusals.map(({ code }) => code)).toEqual([
       'operation_not_published',
       'operation_not_published',
       'operation_not_published',
+      'operation_not_published',
     ]);
-    expect(derive([symmy, catalog]).refusals.map(({ code }) => code)).toEqual(plan.refusals.map(({ code }) => code));
+    expect(derive([symmy, catalog]).refusals.map(({ code }) => code)).toEqual([
+      'operation_not_published',
+      'operation_not_published',
+      'operation_not_published',
+    ]);
   });
 
   it("takes Symmy's own workloads from its descriptors, as its deployed reads publish no carrier", () => {

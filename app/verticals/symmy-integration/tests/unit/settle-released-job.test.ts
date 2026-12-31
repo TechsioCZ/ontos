@@ -503,6 +503,13 @@ describe('a released job whose effects left a committed bulk call', () => {
     ).toBe(false);
     expect(mayBeWrittenElsewhere(prices, none, [])).toBe(false);
     // Nothing of an Action without a bulk form was ever in such a call.
-    expect(mayBeWrittenElsewhere([pinnedConfirm(null)], none, answers([answer(null, null)]))).toBe(false);
+    const { actionKey } = SymmyReleasedJobEffectSchema.fields;
+    const gtin = {
+      ...pinnedConfirm(null),
+      actionKey: Schema.decodeUnknownSync(actionKey)('commerce.catalog.confirm-gtin'),
+    };
+    expect(mayBeWrittenElsewhere([gtin], none, answers([answer(null, null)]))).toBe(false);
+    // A readiness step has one, so a call of it that cannot be read keeps the job open.
+    expect(mayBeWrittenElsewhere([pinnedConfirm(null)], none, answers([answer(null, null)]))).toBe(true);
   });
 });

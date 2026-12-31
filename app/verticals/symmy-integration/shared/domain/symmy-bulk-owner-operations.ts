@@ -1,3 +1,10 @@
+const catalog = 'commerce.catalog';
+/** The one Action that carries every readiness step but the name. */
+const readiness = {
+  actionKey: 'commerce.catalog.prepare-source-products-bulk',
+  declarationKey: 'commerce.catalog.source-product.prepare-bulk',
+} as const;
+
 /**
  * The owner operations of an import that have a bulk form, each with the bulk Action that carries
  * several effects in one call. A plan, an effect and a route configuration name the single operation only; which Action carries
@@ -38,6 +45,73 @@ export const symmyBulkOwnerOperations = [
     intentTag: 'PriceDefine',
     moduleId: 'commerce.pricing',
     singleActionKey: 'commerce.pricing.define-price',
+  },
+  {
+    actionKey: 'commerce.catalog.create-products-bulk',
+    declarationKey: 'commerce.catalog.product.create-bulk',
+    intentTag: 'CatalogCreateProduct',
+    moduleId: catalog,
+    singleActionKey: 'commerce.catalog.create-product',
+  },
+  {
+    actionKey: 'commerce.catalog.assign-skus-bulk',
+    declarationKey: 'commerce.catalog.sku.assign-bulk',
+    intentTag: 'CatalogAssignVariantSku',
+    moduleId: catalog,
+    singleActionKey: 'commerce.catalog.assign-sku',
+  },
+  // The readiness NAME step is this same command, under the same operation.
+  {
+    actionKey: 'commerce.catalog.set-product-localized-facts-bulk',
+    declarationKey: 'commerce.catalog.product-localized-facts.set-bulk',
+    intentTag: 'CatalogSetProductLocalizedFacts',
+    moduleId: catalog,
+    singleActionKey: 'commerce.catalog.set-product-localized-facts',
+  },
+  {
+    actionKey: 'commerce.catalog.set-variant-localized-facts-bulk',
+    declarationKey: 'commerce.catalog.variant-localized-facts.set-bulk',
+    intentTag: 'CatalogSetVariantLocalizedFacts',
+    moduleId: catalog,
+    singleActionKey: 'commerce.catalog.set-variant-localized-facts',
+  },
+  // Every other readiness step goes in one Action, though a call carries the steps of one operation only.
+  {
+    ...readiness,
+    intentTag: 'CatalogReadinessAxes',
+    moduleId: catalog,
+    singleActionKey: 'commerce.catalog.govern-variant-axes',
+  },
+  {
+    ...readiness,
+    intentTag: 'CatalogReadinessConfirm',
+    moduleId: catalog,
+    singleActionKey: 'commerce.catalog.confirm-variant-combination',
+  },
+  {
+    ...readiness,
+    intentTag: 'CatalogUpdateProduct',
+    moduleId: catalog,
+    singleActionKey: 'commerce.catalog.update-product',
+  },
+  {
+    ...readiness,
+    intentTag: 'CatalogReadinessUnit',
+    moduleId: catalog,
+    singleActionKey: 'commerce.catalog.set-product-unit-target-divisibility',
+  },
+  {
+    ...readiness,
+    intentTag: 'CatalogReadinessUntyped',
+    moduleId: catalog,
+    singleActionKey: 'commerce.catalog.decide-product-type-unnecessary',
+  },
+  {
+    actionKey: 'commerce.inventory.provision-source-stock-items-bulk',
+    declarationKey: 'commerce.inventory.source-stock-item.provision-bulk',
+    intentTag: 'InventoryProvision',
+    moduleId: 'commerce.inventory',
+    singleActionKey: 'commerce.inventory.provision-source-stock-item',
   },
 ] as const;
 export type SymmyBulkOwnerOperation = (typeof symmyBulkOwnerOperations)[number];

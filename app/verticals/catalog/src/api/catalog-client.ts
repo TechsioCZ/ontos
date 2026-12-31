@@ -51,6 +51,7 @@ export * from './govern-variant-axes-action-client.ts';
 export * from './import-source-assertion-action-client.ts';
 export * from './mark-gtin-unresolved-action-client.ts';
 export * from './move-product-category-action-client.ts';
+export * from './prepare-source-products-bulk-action-client.ts';
 export * from './promote-package-definition-action-client.ts';
 export * from './publish-product-configuration-action-client.ts';
 export * from './reactivate-brand-action-client.ts';

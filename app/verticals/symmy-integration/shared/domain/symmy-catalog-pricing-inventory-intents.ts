@@ -15,6 +15,7 @@ import { DecideProductTypeUnnecessaryPayloadSchema } from '@app/catalog/api/deci
 import {
   ProductActionInvocationIdSchema,
   ProductEvidenceReferenceSchema,
+  ProductDescriptionSchema,
   ProductNameSchema,
   ProductRevisionSchema,
 } from '@app/catalog/domain/product';
@@ -171,6 +172,16 @@ const productDependentRequest = Schema.Union([
 export const SymmyCatalogPricingInventoryReceiptSchema = Schema.Union([
   Schema.TaggedStruct('ProductCreated', {
     actionInvocationId: ProductActionInvocationIdSchema,
+    /**
+     * The text the Product was first created with, kept when a bulk call answers a draft an earlier create left behind:
+     * its readiness states that creation, and the saved reply of a bulk call is not read again for one of its items.
+     */
+    creation: Schema.optionalKey(
+      Schema.Struct({
+        description: Schema.optionalKey(ProductDescriptionSchema),
+        name: Schema.optionalKey(ProductNameSchema),
+      }),
+    ),
     initialVariantRef: VariantRefSchema,
     /**
      * Set when the create settled on a Product Catalog already holds past its draft (a re-import): its readiness has

@@ -3,13 +3,17 @@ import type { Effect, Schema } from 'effect';
 import { randomUUID } from 'node:crypto';
 
 import { assignSkusBulkAction } from '../../src/actions/assign-skus-bulk.action.ts';
+import { prepareSourceProductsBulkAction } from '../../src/actions/prepare-source-products-bulk.action.ts';
 import { createProductsBulkAction } from '../../src/actions/create-products-bulk.action.ts';
 import { setProductLocalizedFactsBulkAction } from '../../src/actions/set-product-localized-facts-bulk.action.ts';
 import { setVariantLocalizedFactsBulkAction } from '../../src/actions/set-variant-localized-facts-bulk.action.ts';
 import type { ImportWorkload } from './import-workload.fixture.ts';
 
+type Payload = typeof Schema.Json.Type;
 /** A Product an earlier import created, for the commands that change one. */
 export interface BulkTarget {
+  /** The payload its creation was sent with, which a readiness step states again. */
+  readonly creation: Payload;
   readonly productRef: ProductRef;
   readonly source: Readonly<
     Record<'issuerId' | 'mappingRevision' | 'recordId' | 'recordNamespace' | 'routeScope', string>
@@ -24,6 +28,10 @@ const textOf = ({ productRef }: BulkTarget, name: string, expectedRevision: numb
   facts: { name },
   locale: 'cs-CZ',
   productRef,
+});
+const nameStepOf = (target: BulkTarget, name: string, expectedRevision: number) => ({
+  command: { ...textOf(target, name, expectedRevision), sourceProduct: target.creation },
+  step: 'NAME',
 });
 const variantTextOf = (target: BulkTarget, name: string, expectedRevision: number) => ({
   ...textOf(target, name, expectedRevision),
@@ -42,7 +50,6 @@ export const skuOf = ({ productRef, source, variantId }: BulkTarget, code: strin
   target: { kind: 'VARIANT', tenantId: productRef.tenantId, variantId },
 });
 
-type Payload = typeof Schema.Json.Type;
 /** A type and not an interface: only that is assignable to JSON. */
 export type BulkItem = Readonly<{ itemKey: string; payload: Payload }>;
 interface BulkReply {
@@ -117,6 +124,21 @@ export const catalogBulkCommands = [
     // It names a revision nobody wrote.
     refused: (target, label) => textOf(target, label, 7),
     send: (run, items, key) => run(setProductLocalizedFactsBulkAction, { items }, sentUnder(key)),
+  }),
+  // Its other steps wait for an earlier one; `catalog-bulk-actions-postgres.test.ts` runs them all in their order.
+  command({
+    actionKey: prepareSourceProductsBulkAction.descriptor.actionKey,
+    lastWrite: { column: 'name', table: 'product_localized_fact_revisions' },
+    payload: (target, label) => nameStepOf(target, label, 0),
+    perItem: {
+      'catalog.catalog_result_snapshots': 1,
+      'catalog.product_localized_fact_revisions': 1,
+      'catalog.product_localized_facts': 1,
+      'core.domain_events': 1,
+      'core.outbox_messages': 1,
+    },
+    refused: (target, label) => nameStepOf(target, label, 7),
+    send: (run, items, key) => run(prepareSourceProductsBulkAction, { items }, sentUnder(key)),
   }),
   command({
     actionKey: setVariantLocalizedFactsBulkAction.descriptor.actionKey,

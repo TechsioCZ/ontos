@@ -10,6 +10,7 @@ import { Layer, Clock, DateTime, Deferred, Duration, Effect, Exit, Fiber, Option
 import type { Context } from 'effect';
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from 'effect/http';
+import { BULK_OWNER_ACTION_ITEM_LIMIT } from '@app/shared-contracts/bulk-owner-action';
 import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
 import { SymmyJobNotification, SymmyJobNotificationError } from '../../src/services/symmy-job-notification.service.ts';
 import { SymmyJobNotificationStore } from '../../src/services/symmy-job-notification-store.ts';
@@ -37,7 +38,7 @@ import { symmyAdmissionUnits, symmyCustomerPlanItems } from '../../shared/domain
 import { symmyBulkOwnerOperationOf } from '../../shared/domain/symmy-bulk-owner-operations.ts';
 import { SymmyCustomerRowsSchema } from '../../shared/domain/symmy-customer-batch.ts';
 import { buildSymmyCustomerPlan, symmyCustomerPlannedOperations } from '../../src/persistence/symmy-customer-plan.ts';
-import type { symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
+import type { SymmyCallClaim, symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
 import {
   SymmyJobExecutionStoreError,
   projectSymmyExecutionJob,
@@ -64,6 +65,9 @@ import type {
   SymmyEffectAdapterInput,
   SymmyOriginalEffectRecovery,
 } from '../../src/services/symmy-job-worker.service.ts';
+
+import { readinessOperations } from '../../src/persistence/symmy-product-plan.ts';
+import { measureProductThroughput } from '../support/symmy-product-throughput.fixture.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const principalId = '10000000-0000-4000-8000-000000000002';
@@ -116,13 +120,13 @@ const priceFixtureRef = (moduleId: string, resourceType: string, resourceId: str
   resourceType,
   tenantId,
 });
-const priceEffect = (id = effectId, key = 'effect') => {
+const priceEffect = (id = effectId, key = 'effect', currencyCode = 'CZK') => {
   const unitRef = priceFixtureRef(
     'commerce.catalog',
     'commerce.catalog.product-unit',
     '10000000-0000-4000-8000-000000000024',
   );
-  const amount = { amount: '25', currencyCode: 'CZK' };
+  const amount = { amount: '25', currencyCode };
   const unitBasis = { quantity: '1', unitRef };
   return {
     ...pinned(id, key),
@@ -148,7 +152,7 @@ const priceEffect = (id = effectId, key = 'effect') => {
             marketId: 'internal-market',
             sellingLegalEntityId: '10000000-0000-4000-8000-000000000023',
           },
-          currencyCode: 'CZK',
+          currencyCode,
           priceGroupSelector: {
             kind: 'PRICE_GROUP',
             priceGroupRef: priceFixtureRef(
@@ -280,7 +284,7 @@ const defaultRecover = (effect: SymmyPinnedEffect): Effect.Effect<SymmyOriginalE
 type OriginalActionInvocationRead = OutboxWorkerTenantScopeView['readOriginalActionInvocation'];
 const noOriginalInvocation = (_query: Parameters<OriginalActionInvocationRead>[0]) => Effect.succeed(Option.none());
 
-const claimMode = (state: string): SymmyEffectClaim['mode'] => {
+const claimMode = (state: string): SymmyCallClaim['mode'] => {
   if (state === 'planned' || state === 'blocked') {
     return 'execute';
   }
@@ -341,7 +345,111 @@ const harness = () => {
         return recover(effect);
       }),
   };
+  const bulkStore: Pick<ReturnType<typeof symmyJobExecutionStore>, 'answerCall' | 'claimCall' | 'pinCall'> = {
+    answerCall: (_job, _token, proof, answers) =>
+      Effect.gen(function* applyAnswers() {
+        statements += 1;
+        if (
+          settleFails ||
+          answers.some((answer) => !answer.release && Option.isSome(answer.receipt) && !receiptAccepted)
+        ) {
+          return yield* new SymmyJobExecutionStoreError({ code: 'unavailable' });
+        }
+        const byId = new Map(answers.map((answer) => [answer.effectId, answer]));
+        job = {
+          ...job,
+          effects: job.effects.map((saved) => {
+            const { effectId: id } = saved.effect.ref;
+            const answer = byId.get(id);
+            if (answer === undefined) {
+              return saved;
+            }
+            expect(Option.getOrThrow(saved.ownerCall ?? Option.none()).idempotencyKey).toBe(proof.idempotencyKey);
+            expect(answer.version).toBe(saved.version);
+            const version = saved.version + 1;
+            if (answer.release) {
+              return {
+                ...saved,
+                outcome: Option.some({
+                  effectId: id,
+                  owner: saved.effect.ref.operation.moduleId,
+                  status: 'unavailable' as const,
+                }),
+                ownerAuthContextRef: Option.none(),
+                ownerCall: Option.none(),
+                ownerExecutorPrincipalId: Option.none(),
+                ownerInvocationId: Option.none(),
+                ownerRequestHash: Option.none(),
+                state: 'indeterminate',
+                version,
+              };
+            }
+            return {
+              ...saved,
+              outcome: Option.some(answer.outcome),
+              ownerInvocationId: answer.invocationId ?? Option.none(),
+              ownerReceipt: answer.receipt,
+              state: 'settled',
+              version,
+            };
+          }),
+        };
+        return yield* Effect.void;
+      }),
+    claimCall: (_job, ids) =>
+      Effect.sync(() => {
+        statements += 1;
+        claimed.push(...ids);
+        const wanted = new Set(ids);
+        const modes = new Map(job.effects.map(({ effect, state }) => [effect.ref.effectId, claimMode(state)]));
+        job = {
+          ...job,
+          effects: job.effects.map((saved) => {
+            const id = saved.effect.ref.effectId;
+            return !wanted.has(id) || lineage.get(id) === 'busy' || saved.state === 'settled'
+              ? saved
+              : { ...saved, outcome: Option.none(), state: 'attempting', version: saved.version + 1 };
+          }),
+        };
+        const rows = new Map<string, SymmyCallClaim>();
+        for (const saved of job.effects.toReversed()) {
+          const id = saved.effect.ref.effectId;
+          if (wanted.has(id)) {
+            const mode = lineage.get(id) === 'busy' ? 'busy' : modes.get(id);
+            rows.set(id, { active: routeEligible, effect_id: id, mode: mode ?? 'blocked', saved: Option.some(saved) });
+          }
+        }
+        return rows;
+      }),
+    pinCall: (_job, _token, identity, pins) =>
+      Effect.sync(() => {
+        statements += 1;
+        expect(pins.map((pin) => pin.effectId)).toEqual(identity.ownerCall.effectIds);
+        const byId = new Map(pins.map((pin) => [pin.effectId, pin]));
+        job = {
+          ...job,
+          effects: job.effects.map((saved) => {
+            const pin = byId.get(saved.effect.ref.effectId);
+            if (pin === undefined) {
+              return saved;
+            }
+            expect(pin.version).toBe(saved.version);
+            return {
+              ...saved,
+              ownerAuthContextRef: Option.some(identity.authContextRef),
+              ownerCall: Option.some(identity.ownerCall),
+              ownerExecutorPrincipalId: Schema.decodeUnknownSync(
+                SymmyExecutionEffectStateSchema.fields.ownerExecutorPrincipalId,
+              )(identity.executorPrincipalId),
+              ownerRequestHash: Option.some(identity.requestHash),
+              resolvedEffect: Option.isSome(pin.resolved) ? pin.resolved : (saved.resolvedEffect ?? Option.none()),
+            };
+          }),
+        };
+      }),
+  };
   const store = {
+    ...bulkStore,
     canExecute: () =>
       Effect.sync(() => {
         authorityReads += 1;
@@ -2744,6 +2852,7 @@ describe('Symmy bulk owner calls', () => {
   /** An owner operation the worker finds an adapter for, with its bulk Action when it has one. */
   interface OwnedOperation {
     readonly bulkActionKey: string | undefined;
+    readonly bulkItemLimit?: number | undefined;
     readonly operation: SymmyEffectAdapter['operation'];
   }
   /**
@@ -2760,6 +2869,8 @@ describe('Symmy bulk owner calls', () => {
     let item = completesEvery;
     let lost = ownerUnreachable;
     let minted = 0;
+    let namesItems = false;
+    const itemInvocations: string[] = [];
     const answer = ({ ref }: SymmyPinnedEffect): SymmyBulkOwnerAnswer => {
       const { effectId: id } = ref;
       const time = (ran.get(id) ?? 0) + 1;
@@ -2805,6 +2916,16 @@ describe('Symmy bulk owner calls', () => {
         const saved = replies.get(key);
         const answers = saved ?? Option.some(input.effects.map(answer));
         replies.set(key, answers);
+        if (namesItems) {
+          // It reads the invocation of exactly this call, which the ids of its items derive from.
+          const identity = input.original ?? {
+            authContextRef: 'fixture-owner-authorization',
+            executorPrincipalId: systemId,
+            requestHash,
+          };
+          itemInvocations.push(yield* input.readInvocationId(identity));
+        }
+        expect(input.acceptedPlan).toEqual(fixture.job().plan);
         if (delivery === 'worker_dies') {
           return yield* Effect.die('The worker stops here');
         }
@@ -2816,7 +2937,7 @@ describe('Symmy bulk owner calls', () => {
           onSome: (value) => Effect.succeed<SymmyBulkOwnerReply>({ answers: value, status: 'answered' }),
         });
       });
-    const bulkFor = (actionKey: string): SymmyBulkEffectAdapter => ({
+    const bulkFor = (actionKey: string, itemLimit: number = BULK_OWNER_ACTION_ITEM_LIMIT): SymmyBulkEffectAdapter => ({
       actionKey,
       call: (claimed) => {
         minted += 1;
@@ -2825,7 +2946,7 @@ describe('Symmy bulk owner calls', () => {
           idempotencyKey: `20000000-0000-4000-8000-${String(minted).padStart(12, '0')}`,
         }).pipe(Effect.mapError(unavailable));
       },
-      itemLimit: 16,
+      itemLimit,
       resolve: ({ effect }) => Effect.succeed(effect),
       send,
     });
@@ -2849,6 +2970,11 @@ describe('Symmy bulk owner calls', () => {
       item: (value: ItemAnswer) => {
         item = value;
       },
+      itemInvocations,
+      /** Makes the owner one whose answers are read under ids of its items, as Catalog's creations are. */
+      nameItems: () => {
+        namesItems = true;
+      },
       /** What a lost request or reply fails as: by default one that may be sent again at once. */
       lostAs: (value: typeof ownerUnreachable) => {
         lost = value;
@@ -2867,7 +2993,9 @@ describe('Symmy bulk owner calls', () => {
       worker: fixture.makeWorker(
         owned.map((each) => {
           const adapter = { ...fixture.adapter, operation: each.operation };
-          return each.bulkActionKey === undefined ? adapter : { ...adapter, bulk: bulkFor(each.bulkActionKey) };
+          return each.bulkActionKey === undefined
+            ? adapter
+            : { ...adapter, bulk: bulkFor(each.bulkActionKey, each.bulkItemLimit) };
         }),
       ),
       writes,
@@ -2887,6 +3015,81 @@ describe('Symmy bulk owner calls', () => {
     ...rawContext,
     attemptNumber: symmyJobRetryPolicy.maxAttempts,
   });
+
+  it.effect(
+    'counts completed products with all four prices across a 150-row import',
+    () =>
+      measureProductThroughput(
+        Effect.fnUntraced(function* run(job, owned) {
+          const fixture = harness();
+          fixture.replaceJob(job);
+          fixture.execute((effect, pin) => pinOriginalRequest(pin).pipe(Effect.andThen(defaultExecute(effect))));
+          const owner = bulkOwner(fixture, owned);
+          yield* (yield* owner.worker).execute({ jobId }, context);
+          return { ...fixture.work(), bulk: owner.calls.length, job: fixture.job(), single: fixture.executed.length };
+        }),
+      ),
+    30_000,
+  );
+
+  it.effect('keeps staggered readiness steps separate when both use the same bulk Action', () =>
+    Effect.gen(function* staggered() {
+      const fixture = harness();
+      const [axes, confirm] = readinessOperations;
+      const steps = [axes, confirm, axes].map((step, index) => {
+        const effect = customer(index, index === 1 ? [{ effectKey: 'step', itemKey: 'customer-0' }] : []);
+        const originalTarget = priceFixtureRef(step.moduleId, 'commerce.catalog.product', customerId(index));
+        return { ...effect, ref: { ...effect.ref, operation: step, originalTarget } };
+      });
+      const job = yield* Schema.encodeEffect(SymmyExecutionJobSchema)(customersJob(steps));
+      fixture.replaceJob(
+        parseJob({
+          ...job,
+          effects: job.effects.map((saved, index) =>
+            index === 0
+              ? {
+                  ...saved,
+                  outcome: { effectId: customerId(0), owner: axes.moduleId, status: 'accepted_change' },
+                  state: 'settled',
+                  version: 2,
+                }
+              : saved,
+          ),
+        }),
+      );
+      const owner = bulkOwner(
+        fixture,
+        [axes, confirm].map((step) => ({ bulkActionKey, operation: step })),
+      );
+      yield* (yield* owner.worker).execute({ jobId }, context);
+      expect(owner.sizes()).toEqual([1, 1]);
+      expect(allAccepted(fixture)).toBe(true);
+    }),
+  );
+
+  it.effect('groups ready prices by currency without splitting a currency by input position', () =>
+    Effect.gen(function* currencies() {
+      const fixture = harness();
+      const prices = ['CZK', 'EUR', 'CZK'].map((currency, index) =>
+        priceEffect(customerId(index), `price-${index}`, currency),
+      );
+      fixture.replaceJob(
+        parseJob({
+          ...(yield* Schema.encodeEffect(SymmyExecutionJobSchema)(initialJob)),
+          effects: prices.map((effect) => ({ effect, outcome: null, state: 'planned', version: 0 })),
+          plan: { items: [{ effects: prices, itemId, itemKey: 'item' }] },
+        }),
+      );
+      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(futureAt)));
+      const owner = bulkOwner(fixture, [{ bulkActionKey, operation: priceOperation }]);
+      yield* (yield* owner.worker).execute({ jobId }, context);
+      expect(owner.calls.map(({ effectIds }) => effectIds)).toEqual(
+        expect.arrayContaining([[customerId(0), customerId(2)], [customerId(1)]]),
+      );
+      expect(owner.calls).toHaveLength(2);
+      expect(allAccepted(fixture)).toBe(true);
+    }),
+  );
 
   it.effect('sends forty ready effects in three calls and one alone in a call of one', () =>
     Effect.gen(function* waves() {
@@ -2966,6 +3169,10 @@ describe('Symmy bulk owner calls', () => {
       yield* (yield* bulkOwner(fixture).worker).execute({ jobId }, context);
       // Claim, pins, and proof with outcomes are three transactions beside the four of every delivery and one system read.
       expect(fixture.work().transactions).toBe(7);
+      const single = harness();
+      single.replaceJob(customersJob(group(1)));
+      yield* (yield* bulkOwner(single).worker).execute({ jobId }, context);
+      expect(fixture.work().statements).toBe(single.work().statements);
     }),
   );
 
@@ -3313,6 +3520,23 @@ describe('Symmy bulk owner calls', () => {
         expect(fixture.recovered).toEqual([]);
         expect(allAccepted(fixture)).toBe(true);
       }
+    }),
+  );
+
+  it.effect('gives an owner that names its items the one committed invocation of the recovered call', () =>
+    Effect.gen(function* namesItems() {
+      const fixture = harness();
+      fixture.replaceJob(customersJob(group(3)));
+      const owner = bulkOwner(fixture);
+      owner.lostAs(undecidable);
+      owner.deliver('reply_lost');
+      yield* Effect.exit((yield* owner.worker).execute({ jobId }, context));
+      expect(owner.itemInvocations).toEqual([]);
+      owner.nameItems();
+      yield* (yield* owner.recoveryWorker).execute({ jobId }, context);
+      expect(owner.itemInvocations).toEqual([invocationId]);
+      expect(owner.calls).toHaveLength(2);
+      expect(allAccepted(fixture)).toBe(true);
     }),
   );
 
