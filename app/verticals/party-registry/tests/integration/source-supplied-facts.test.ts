@@ -1,3 +1,6 @@
+import { evidence } from '../support/abra-ares.ts';
+import { applyRegisterEvidence } from '../../src/services/register-enrichment.service.ts';
+import type { ApplyRegisterEnrichmentPayload } from '../../shared/actions/apply-register-enrichment.ts';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
@@ -62,6 +65,7 @@ const source = {
   recordType: 'customer',
   routeRef: 'internal-supplied-facts-route',
 };
+const abraSource = { ...source, issuer: 'symmy-akros', namespace: 'akros-erp', recordType: 'CUSTOMER' };
 const otherSource = { ...source, issuer: 'internal-other-issuer', routeRef: 'internal-other-issuer-route' };
 const contactSource = { ...source, namespace: 'contact-register', recordType: 'contact' };
 const otherContactSource = { ...otherSource, namespace: 'contact-register', recordType: 'contact' };
@@ -145,6 +149,8 @@ interface PartyNames {
   readonly revision: number;
 }
 interface Harness {
+  readonly enrich: (command: ApplyRegisterEnrichmentPayload) => ReturnType<typeof applyRegisterEvidence>;
+
   /** The states of the tenant's duplicate cases that hold a candidate with this last name. */
   readonly caseStates: (lastName: string) => Effect.Effect<readonly string[]>;
   /** An operator's decision on an open case: it is this existing Party, or a new one is created. */
@@ -276,7 +282,7 @@ const inRolledBackTransaction = <Failure>(
       correlationId: 'internal-supplied-facts',
     };
     const bindings = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))(
-      [source, otherSource, contactSource, otherContactSource].map((bound) => ({
+      [source, otherSource, contactSource, otherContactSource, abraSource].map((bound) => ({
         ...bound,
         tenantId,
         principalId,
@@ -518,6 +524,11 @@ const inRolledBackTransaction = <Failure>(
               Effect.flatMap((decision) => resolveDuplicateCandidateCreate(transaction, decision)),
             );
           yield* run({
+            enrich: (command) =>
+              crypto.uuidV4().pipe(
+                Effect.orDie,
+                Effect.flatMap((id) => applyRegisterEvidence(transaction, scope, command, id)),
+              ),
             caseStates,
             contacts,
             replaceDic,
@@ -945,6 +956,54 @@ it.layer(services, { excludeTestServices: true })((suite) => {
         expect(yield* held()).toEqual(['CZ_DIC:CZ10000001', 'CZ_DIC:CZ30000003', 'CZ_DIC:CZ40000004']);
         expect((yield* replaceDic(partyRef, 'o-1', 'o-1-f')).result.outcome).toBe('ENDED');
         expect(yield* held()).toEqual(['CZ_DIC:CZ10000001', 'CZ_DIC:CZ40000004']);
+      }),
+    ),
+  );
+  suite.effect('commits ARES facts only on the queued ABRA organization and checks revision, tenant and replay', () =>
+    inRolledBackTransaction('ORGANIZATION_BUSINESS_ALLOWED', ({ create, identifiers, enrich }) =>
+      Effect.gen(function* apply() {
+        const created = yield* create(
+          yield* organization(abraSource, 'Registry test', 'a1', 'a1-1', [
+            { identifierType: 'ICO', value: '27082440' },
+          ]),
+        );
+        assert.isOk(created.outcome === 'CREATED');
+        const command = {
+          partyRef: created.partyRef,
+          register: 'ARES',
+          identifier: '27082440',
+          revision: 1,
+          attempts: 0,
+          result: { kind: 'ARES', evidence: yield* evidence('CZ27082440') },
+        } as const;
+        expect(yield* enrich({ ...command, revision: 2 }).pipe(Effect.flip)).toMatchObject({
+          code: 'register_enrichment_rejected',
+        });
+        expect(
+          yield* enrich({ ...command, partyRef: { ...created.partyRef, tenantId: legalEntityId } }).pipe(Effect.flip),
+        ).toMatchObject({ code: 'register_enrichment_rejected' });
+        expect(yield* enrich(command)).toEqual({ status: 'filled' });
+        expect(yield* identifiers(created.partyRef.resourceId)).toContain('CZ_DIC:CZ27082440');
+        expect(yield* enrich(command).pipe(Effect.flip)).toMatchObject({ code: 'register_enrichment_rejected' });
+        expect(
+          yield* enrich({
+            ...command,
+            register: 'VIES',
+            identifier: 'CZ27082440',
+            result: { kind: 'VIES', observation: { status: 'VALID', checkedAt: instant } },
+          }),
+        ).toEqual({ status: 'filled' });
+        const revised = yield* create(
+          yield* organization(abraSource, 'Registry test', 'a1', 'a1-2', [
+            { identifierType: 'ICO', value: '27082440' },
+            ...dic('CZ00000019'),
+          ]),
+        );
+        expect(revised).toMatchObject({ outcome: 'MATCHED_EXISTING', partyRef: created.partyRef });
+        expect((yield* identifiers(created.partyRef.resourceId)).toSorted()).toEqual([
+          'CZ_DIC:CZ00000019',
+          'ICO:27082440',
+        ]);
       }),
     ),
   );

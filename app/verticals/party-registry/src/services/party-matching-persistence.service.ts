@@ -1616,6 +1616,75 @@ const requireSourceIcoAuthority = (
       )
     : Effect.void;
 
+/** Only a DIČ accepted by this Party's recorded ARES invocation yields to a subsequent ABRA assertion. */
+const refreshAbraIdentifiers = Effect.fn('PartyMatching.refreshAbraIdentifiers')(function* refresh(
+  transaction: Parameters<CreateOrMatchPartyOperation>[0],
+  input: Parameters<CreateOrMatchPartyOperation>[1],
+  partyId: string,
+) {
+  if (!hasAbraAssertion(input.candidate)) {
+    return;
+  }
+  const { tenantId } = input;
+  const entries = input.candidate.officialIdentifiers
+    .map(normalizeOfficialIdentifier)
+    .flatMap(({ identifierType, normalizedValue }) => registerInput(identifierType, normalizedValue));
+  const stated = entries.find((item) => item.register === 'VIES');
+  if (stated !== undefined) {
+    const aresJob = and(
+      eq(partyRegisterEnrichment.tenantId, tenantId),
+      eq(partyRegisterEnrichment.partyId, partyId),
+      eq(partyRegisterEnrichment.register, 'ARES'),
+    );
+    const ended = yield* transaction
+      .update(partyOfficialIdentifiers)
+      .set({ state: 'SUPERSEDED', isCurrent: false, validTo: yield* DateTime.nowAsDate })
+      .where(
+        and(
+          eq(partyOfficialIdentifiers.tenantId, tenantId),
+          eq(partyOfficialIdentifiers.partyId, partyId),
+          eq(partyOfficialIdentifiers.isCurrent, true),
+          eq(partyOfficialIdentifiers.identifierTypeKey, 'CZ_DIC'),
+          sql`${partyOfficialIdentifiers.normalizedValue} <> ${stated.identifier}`,
+          inArray(
+            partyOfficialIdentifiers.acceptedByActionInvocationId,
+            transaction
+              .select({ id: partyRegisterEnrichment.evidenceRef })
+              .from(partyRegisterEnrichment)
+              .where(aresJob),
+          ),
+        ),
+      )
+      .returning({ id: partyOfficialIdentifiers.officialIdentifierId })
+      .pipe(Effect.mapError(unavailable));
+    if (ended.length > 0) {
+      yield* transaction
+        .update(partyRegisterEnrichment)
+        .set({ status: 'difference' })
+        .where(aresJob)
+        .pipe(Effect.mapError(unavailable));
+    }
+  }
+  if (entries.length > 0) {
+    yield* transaction
+      .insert(partyRegisterEnrichment)
+      .values(entries.map((item) => ({ ...item, tenantId, partyId })))
+      .onConflictDoUpdate({
+        target: [partyRegisterEnrichment.tenantId, partyRegisterEnrichment.partyId, partyRegisterEnrichment.register],
+        set: {
+          identifier: sql`excluded.identifier`,
+          status: 'pending',
+          attempts: 0,
+          nextAttempt: sql`now()`,
+          observedAt: null,
+          evidenceRef: null,
+        },
+        setWhere: sql`${partyRegisterEnrichment.identifier} <> excluded.identifier`,
+      })
+      .pipe(Effect.mapError(unavailable));
+  }
+});
+
 const createOrganizationSourceParty = Effect.fn('PartyMatchingPersistenceService.createOrganizationSourceParty')(
   function* createOrganization(
     transaction: Parameters<CreateOrMatchPartyOperation>[0],
@@ -1679,6 +1748,7 @@ const createOrganizationSourceParty = Effect.fn('PartyMatchingPersistenceService
       }
       yield* requireOrganizationSourceTarget(transaction, scope, assertion, partyId, 'CREATE');
       differ = yield* organizationFactsDiffer(transaction, input.tenantId, partyId, candidate);
+      yield* refreshAbraIdentifiers(transaction, input, partyId);
       yield* acceptMatchingIdentifiers(
         transaction,
         input,

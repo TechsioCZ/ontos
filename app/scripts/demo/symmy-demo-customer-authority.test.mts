@@ -303,7 +303,7 @@ it('plans exactly seven canonical AKROS company registrations without retiring u
     symmyDemoCustomerInternalWorkloadDeclarations,
     legalEntityId,
   );
-  expect(plan.registered).toBe(7);
+  expect(plan.registered).toBe(8);
   expect(plan.retired).toBe(0);
   for (const unit of plan.units) {
     for (const step of unit.steps) {

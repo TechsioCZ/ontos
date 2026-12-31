@@ -61,7 +61,12 @@ export const INTERNAL_WORKLOAD_OWNERS: ReadonlyMap<string, InternalWorkloadOwner
     'party-registry',
     {
       moduleKey: 'party.registry',
-      workloadKeys: ['party.registry.source-write', 'party.registry.source-read', 'party.registry.customer-export'],
+      workloadKeys: [
+        'party.registry.source-write',
+        'party.registry.source-read',
+        'party.registry.customer-export',
+        'party.registry.register-enrichment',
+      ],
     },
   ],
   [
@@ -103,6 +108,7 @@ export const MODULE_INTERNAL_WORKLOADS: ReadonlyMap<string, readonly string[]> =
 export const INTERNAL_WORKLOAD_LABELS: ReadonlyMap<string, string> = new Map([
   ['demo.crm.party-intake', 'CRM · zakládání klientů'],
   ['party.registry.source-write', 'Party source write'],
+  ['party.registry.register-enrichment', 'Party register enrichment'],
   ['party.registry.source-read', 'Party source read'],
   ['party.registry.customer-export', 'Party customer export'],
   ['privacy.core.source-processing-check', 'Privacy source processing'],

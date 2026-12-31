@@ -112,6 +112,8 @@
         "detail": {
           "cancel": "Close",
           "city": "City",
+          "aresDifference": "ARES differs from the saved customer details.",
+          "registerUnverified": "The register could not verify these details.",
           "companyId": "IČO",
           "conflict": "Someone else changed this record in the meantime. Reload it and repeat the change.",
           "createdAt": "Created",

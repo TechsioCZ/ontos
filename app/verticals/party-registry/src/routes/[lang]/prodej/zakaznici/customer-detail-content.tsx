@@ -244,13 +244,22 @@ const CustomerFacts = ({
                 id={key}
                 label={t(`${CUSTOMER_DETAIL_KEY}.${type === 'ICO' ? 'companyId' : 'vatId'}`)}
               />
-              {type === 'CZ_DIC' && (
-                <ViesStatus
-                  compareIco={compareIco}
-                  saved={existing?.normalizedValue === shown[key] ? existing?.vies : undefined}
-                  value={shown[key] ?? ''}
-                />
+              {existing?.registerStatus === 'difference' && (
+                <StatusText status="warning">{t(`${CUSTOMER_DETAIL_KEY}.aresDifference`)}</StatusText>
               )}
+              {['failed', 'not_found'].includes(existing?.registerStatus ?? '') && (
+                <StatusText status="warning">{t(`${CUSTOMER_DETAIL_KEY}.registerUnverified`)}</StatusText>
+              )}
+              {type === 'CZ_DIC' &&
+                (existing?.registerStatus === undefined ||
+                  existing.vies !== undefined ||
+                  existing.normalizedValue !== shown[key]) && (
+                  <ViesStatus
+                    compareIco={compareIco}
+                    saved={existing?.normalizedValue === shown[key] ? existing?.vies : undefined}
+                    value={shown[key] ?? ''}
+                  />
+                )}
               {existing !== undefined && (
                 <Button
                   appearance="outline"

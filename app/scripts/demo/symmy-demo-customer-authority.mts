@@ -174,6 +174,12 @@ export const symmyDemoCustomerWorkloadRequirements = {
 export const symmyDemoCustomerInternalWorkloadDeclarations = [
   {
     appId: partyApp,
+    label: 'Party register enrichment',
+    moduleKey: partyModule,
+    workloadKey: 'party.registry.register-enrichment',
+  },
+  {
+    appId: partyApp,
     label: 'Party source write',
     moduleKey: partyModule,
     workloadKey: 'party.registry.source-write',
