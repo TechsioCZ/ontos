@@ -1,6 +1,7 @@
+import { sourceProvisioningUnavailable } from '../persistence/source-provisioning-repository.ts';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import type { Effect as EffectType, Option as OptionType } from 'effect';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Schema, Struct } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import type { DefineSourceProvisioningPolicyPayload } from '../../shared/actions/define-source-provisioning-policy.ts';
@@ -50,7 +51,6 @@ import type {
   SourceProvisioningPolicyPersistence,
   SourceStockItemProvisioningReceiptPersistence,
 } from '../persistence/source-provisioning-repository.ts';
-import { sourceProvisioningUnavailable } from '../persistence/source-provisioning-repository.ts';
 import type { ExternalStockCorrelationSetReader } from '../persistence/external-stock-correlation-repository.ts';
 import type { StockLocationPersistenceRejected } from '../persistence/stock-location-persistence-rejected.ts';
 import type { StockLocationPersistence } from '../persistence/stock-location-repository.ts';
@@ -229,6 +229,7 @@ const mapPolicyDefinitionFailure = (
 
 const policyContent = (policy: Omit<SourceProvisioningPolicy, 'definedAt' | 'policyRef'>) => ({
   ...canonicalSourceProvisioningExpectedPolicy(policy),
+  ...Struct.pick(policy, ['additionalUnits']),
   effectiveFrom: policy.effectiveFrom,
   ownerConfigurationRef: policy.ownerConfigurationRef,
 });
@@ -274,6 +275,7 @@ export const recordSourceProvisioningPolicy = Effect.fn('SourceProvisioningPolic
     const { input, tenantId } = request;
     if (
       input.ownerConfigurationRef.tenantId !== tenantId ||
+      (input.additionalUnits ?? []).some((unit) => unit.unitRef.tenantId !== tenantId) ||
       input.unitRef.tenantId !== tenantId ||
       input.locations.some(({ stockLocationRef }) => stockLocationRef.tenantId !== tenantId)
     ) {
@@ -302,6 +304,7 @@ export const recordSourceProvisioningPolicy = Effect.fn('SourceProvisioningPolic
       locations: input.locations,
       namespace: input.namespace,
       ownerConfigurationRef: input.ownerConfigurationRef,
+      ...Struct.pick(input, ['additionalUnits']),
       unitRef: input.unitRef,
     });
     const replayOrConflict = (existing: SourceProvisioningPolicy) =>
@@ -599,6 +602,55 @@ const ensureBinding = Effect.fn('SourceStockItemProvisioning.ensureBinding')(fun
   return { disposition: 'ESTABLISHED', ref: binding.bindingRef };
 });
 
+const pendingSourceCard = Effect.fn('SourceProvisioning.pendingCard')(function* pendingSourceCard(
+  ports: SourceStockItemProvisioningPorts,
+  request: {
+    readonly actionInvocationId: SourceStockItemProvisioningInvocationId;
+    readonly asOf: string;
+    readonly currentItem: readonly ExternalStockCorrelation[];
+    readonly input: ProvisionSourceStockItemInput;
+    readonly policy: SourceProvisioningPolicy;
+  },
+) {
+  // A card can declare a new unit, but only a balance can supersede an existing Item.
+  const { asOf, currentItem, input, policy } = request;
+  if (!sameValue(input.expectedPolicy.unitRef, policy.unitRef)) {
+    const original = yield* ports.receipts.established(input);
+    if (
+      Option.isSome(original) &&
+      sameValue(original.value.input.expectedPolicy.unitRef, policy.unitRef) &&
+      sameValue(original.value.input.catalogSelection, input.catalogSelection) &&
+      sameValue(original.value.input.exactSelectionMeaning, input.exactSelectionMeaning)
+    ) {
+      const previous = original.value.provisioning;
+      const [link] = currentItem;
+      const old = yield* ports.stockItems.findById(policy.policyRef.tenantId, previous.stockItem.ref.resourceId);
+      if (
+        Option.isSome(old) &&
+        old.value.lifecycle === 'CURRENT' &&
+        currentItem.length === 1 &&
+        sameValue(link?.correlationRef, previous.itemCorrelation.ref)
+      ) {
+        const provisioning: SourceStockItemProvisioning = {
+          ...previous,
+          binding: { ...previous.binding, disposition: 'ADOPTED' },
+          itemCorrelation: { ...previous.itemCorrelation, disposition: 'ADOPTED' },
+          positions: previous.positions.map((position) => ({ ...position, disposition: 'ADOPTED' })),
+          stockItem: { ...previous.stockItem, disposition: 'ADOPTED' },
+        };
+        yield* ports.receipts.append({
+          actionInvocationId: request.actionInvocationId,
+          input,
+          provisioning,
+          recordedAt: asOf,
+        });
+        return provisioning;
+      }
+    }
+  }
+  return null;
+});
+
 /**
  * One ERP item under its backend's provisioning policy, in one transaction: the Stock Item of the exact Catalog
  * meaning, one Stock Position per allowed location, the ITEM correlation and the Catalog binding. Each part that
@@ -610,6 +662,7 @@ export const provisionSourceStockItem = Effect.fn('SourceStockItemProvisioning.p
     ports: SourceStockItemProvisioningPorts,
     request: {
       readonly actionInvocationId: SourceStockItemProvisioningInvocationId;
+      readonly correlationStart?: string;
       readonly input: ProvisionSourceStockItemInput;
     },
   ): EffectType.fn.Return<SourceStockItemProvisioning, ProvisioningFailure, SecureRandom.SecureRandom> {
@@ -618,7 +671,15 @@ export const provisionSourceStockItem = Effect.fn('SourceStockItemProvisioning.p
     if (Option.isNone(found)) {
       return yield* provisioningRejected('POLICY_NOT_FOUND', input.policyRef);
     }
-    const policy = found.value;
+    const selected = input.expectedPolicy.unitRef;
+    if (
+      ![found.value.unitRef, ...(found.value.additionalUnits ?? []).map((unit) => unit.unitRef)].some((unit) =>
+        sameValue(unit, selected),
+      )
+    ) {
+      return yield* provisioningRejected('POLICY_TERMS_MISMATCH', input.policyRef);
+    }
+    const policy = { ...found.value, unitRef: selected };
     const configuration = yield* ports.policies.lockItemProvisioning(policy, input.itemKey);
     if (
       !sameValue(
@@ -661,11 +722,15 @@ export const provisionSourceStockItem = Effect.fn('SourceStockItemProvisioning.p
     if (revoked !== undefined) {
       return yield* provisioningRejected('STOCK_LOCATION_NOT_ACTIVE', revoked.stockLocationRef);
     }
+    const pending = yield* pendingSourceCard(ports, { ...request, asOf, currentItem, policy: found.value });
+    if (pending !== null) {
+      return pending;
+    }
     const stockItem = yield* ensureStockItem(ports, { input, policy });
     const positions = yield* ensurePositions(ports, { item: stockItem.item, policy });
     const correlation = yield* ensureCorrelation(ports.correlations.lifecycle, {
       current: currentItem,
-      effectiveFrom: policy.effectiveFrom,
+      effectiveFrom: request.correlationStart ?? policy.effectiveFrom,
       externalKey: itemExternalKey,
       target: { _tag: 'STOCK_ITEM', ref: stockItem.item.stockItemRef },
     });

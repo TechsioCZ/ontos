@@ -144,6 +144,7 @@ const productDependentRequest = Schema.Union([
   Schema.TaggedStruct('ProvisionSourceStockItem', {
     itemKey: ProvisionSourceStockItemPayloadSchema.fields.itemKey,
     source: SymmyInventorySourceSchema,
+    unitRef: SymmyInventorySourceSchema.fields.unitRef,
   }),
   Schema.TaggedStruct('CatalogReadiness', {
     divisible: SetProductUnitTargetDivisibilityPayloadSchema.fields.divisible,

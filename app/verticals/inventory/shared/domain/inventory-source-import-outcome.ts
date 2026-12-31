@@ -97,6 +97,7 @@ export class InventorySourceImportUnavailable extends Schema.TaggedError<Invento
 export interface InventorySourceImportLedgerPersistence {
   readonly append: (
     entry: InventorySourceImportLedgerEntry,
+    authorizationTarget?: InventorySourceAssertionProposal['positionRef'],
   ) => EffectType.Effect<InventorySourceImportLedgerEntry, InventorySourceImportUnavailable>;
   readonly findByInvocationItem: (
     actionInvocationId: InventorySourceImportActionInvocationId,

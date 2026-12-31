@@ -2,8 +2,10 @@ import { BigDecimal, Option } from 'effect';
 import type { OrderQuantityMode } from './merchandise-model.ts';
 
 /** Physical sales units that cannot be split even when a card supplies a smaller step. */
-export const isWholeSalesUnit = (unit: string | undefined): boolean =>
-  unit === 'tab' || unit === 'rol' || unit === 'Pal.';
+const wholeSalesUnits = new Set(['tab', 'rol', 'sada', 'pár', 'bal', 'Pal.']);
+// A native product with no declared unit uses ks as a display default, not an ERP divisibility rule.
+export const isWholeSalesUnit = (unit: string | undefined, declared = true): boolean =>
+  unit === 'ks' ? declared : unit !== undefined && wholeSalesUnits.has(unit);
 
 /** Quantities are stored and compared to six decimal places, independently of money rounding. */
 export const QUANTITY_DECIMAL_PLACES = 6;

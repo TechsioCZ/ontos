@@ -27,7 +27,11 @@ import { inventoryBackendConfigurationPersistenceForScope } from '../persistence
 import { findStockItemsByIds } from '../persistence/stock-item-repository.ts';
 import { findActiveStockLocationIds } from '../persistence/stock-location-repository.ts';
 import { externalStockCorrelationPersistenceForScope } from '../persistence/external-stock-correlation-repository.ts';
-import { sourceProvisioningPolicyPersistenceForScope } from '../persistence/source-provisioning-repository.ts';
+import {
+  latestSourceCards,
+  blockedSourceItems,
+  sourceProvisioningPolicyPersistenceForScope,
+} from '../persistence/source-provisioning-repository.ts';
 import { stockPositionPersistenceForScope } from '../persistence/stock-position-repository.ts';
 
 type RowKeys = Pick<SourceStockPositionResolutionRequest, 'itemKey' | 'locationKey'>;
@@ -57,6 +61,13 @@ export interface SourceStockPositionResolutionServices {
     readonly stockItemIds: readonly string[];
     readonly stockLocationIds: readonly string[];
   }) => Effect.Effect<readonly StockPosition[], ReadHandlerUnavailable>;
+  readonly pendingUnits: (
+    policy: SourceProvisioningPolicy,
+    keys: readonly string[],
+  ) => Effect.Effect<
+    ReadonlyMap<string, { readonly blocked: boolean; readonly id: string; readonly unitRef: StockItem['unitRef'] }>,
+    ReadHandlerUnavailable
+  >;
 }
 
 const unavailable = (cause: unknown) => {
@@ -111,6 +122,30 @@ const services: ReadServiceFactory<SourceStockPositionResolutionServices> = (tra
     }, Effect.mapError(unavailable)),
     findPositions: (input) =>
       stockPositionPersistenceForScope(transaction, scope).findForItems(input).pipe(Effect.mapError(unavailable)),
+    pendingUnits: Effect.fn('SourceStockPositionResolution.pendingUnits')(function* pendingUnits(
+      policy: SourceProvisioningPolicy,
+      keys: readonly string[],
+    ) {
+      const cards = yield* latestSourceCards(transaction, policy, keys);
+      const pending = cards.filter(
+        (card) => card.input.expectedPolicy.unitRef.resourceId !== policy.unitRef.resourceId,
+      );
+      const blocked = yield* blockedSourceItems(
+        transaction,
+        scope.tenantId,
+        pending.map((card) => card.provisioning.stockItem.ref.resourceId),
+      );
+      return new Map(
+        pending.map(({ input, provisioning }) => [
+          input.itemKey,
+          {
+            blocked: blocked.has(provisioning.stockItem.ref.resourceId),
+            id: provisioning.stockItem.ref.resourceId,
+            unitRef: input.expectedPolicy.unitRef,
+          },
+        ]),
+      );
+    }, Effect.mapError(unavailable)),
   });
 
 const unresolved = (reason: UnresolvedReason) => Result.fail(reason);
@@ -171,7 +206,13 @@ const positionResolution = (
   if (item?.lifecycle === 'RETIRED') {
     return unresolved('STOCK_ITEM_RETIRED');
   }
-  if (item === undefined || !sameRecord(item.unitRef, policy.unitRef)) {
+  if (
+    item === undefined ||
+    !(
+      sameRecord(item.unitRef, policy.unitRef) ||
+      (policy.additionalUnits ?? []).some((unit) => sameRecord(item.unitRef, unit.unitRef))
+    )
+  ) {
     return unresolved('POSITION_CONFIGURATION_MISMATCH');
   }
   const key = positionKey(stockItemRef.resourceId, stockLocationRef.resourceId);
@@ -180,8 +221,14 @@ const positionResolution = (
     return unresolved(known.ended.has(key) ? 'POSITION_NOT_CURRENT' : 'POSITION_NOT_FOUND');
   }
   return sameRecord(position.onHand.ownerConfigurationRef, policy.ownerConfigurationRef) &&
-    sameRecord(position.scope.unitRef, policy.unitRef)
-    ? Result.succeed({ policyRef: policy.policyRef, positionRef: position.ref, stockItemRef, stockLocationRef })
+    sameRecord(position.scope.unitRef, item.unitRef)
+    ? Result.succeed({
+        policyRef: policy.policyRef,
+        positionRef: position.ref,
+        stockItemRef,
+        stockLocationRef,
+        unitRef: item.unitRef,
+      })
     : unresolved('POSITION_CONFIGURATION_MISMATCH');
 };
 
@@ -254,15 +301,28 @@ const resolveRows = Effect.fn('SourceStockPositionResolution.resolveRows')(funct
     ended,
     items: new Map(stockItems.map((item) => [item.stockItemRef.resourceId, item])),
   };
+  const cards = (policy.additionalUnits?.length ?? 0) > 0 ? yield* owner.pendingUnits(policy, itemKeys) : undefined;
   return rows.map(({ itemKey, locationKey }) => {
     const stockLocationRef = locations.get(locationKey);
     if (stockLocationRef === undefined) {
       return unresolved('LOCATION_NOT_ALLOWED');
     }
     const item = items.get(itemKey) ?? unresolved('ITEM_NOT_PROVISIONED');
-    return Result.isSuccess(item)
-      ? positionResolution(policy, known, { stockItemRef: item.success, stockLocationRef })
-      : unresolved(item.failure);
+    if (Result.isFailure(item)) {
+      return unresolved(item.failure);
+    }
+    const result = positionResolution(policy, known, { stockItemRef: item.success, stockLocationRef });
+    const card = cards?.get(itemKey);
+    if (
+      Result.isFailure(result) ||
+      !sameRecord(result.success.unitRef, policy.unitRef) ||
+      card?.id !== item.success.resourceId
+    ) {
+      return result;
+    }
+    return card.blocked
+      ? unresolved('STOCK_UNIT_CHANGE_BLOCKED')
+      : Result.succeed({ ...result.success, pendingUnitRef: card.unitRef });
   });
 });
 

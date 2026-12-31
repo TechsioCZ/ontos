@@ -2048,7 +2048,12 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServ
                   intent: {
                     _tag: 'CatalogProductDependentEffect',
                     parent: { effectKey: 'product-create', itemKey: 'product-0' },
-                    request: { _tag: 'ProvisionSourceStockItem', itemKey: 'unseen-SKU', source },
+                    request: {
+                      _tag: 'ProvisionSourceStockItem',
+                      itemKey: 'unseen-SKU',
+                      source,
+                      unitRef: source.unitRef,
+                    },
                   },
                   operation: {
                     entrypointKey: 'commerce.inventory.provision-source-stock-item',
@@ -2490,6 +2495,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServ
               positionRef,
               stockItemRef: inventoryRef('stock-item'),
               stockLocationRef: locationRef,
+              unitRef,
             },
           },
         ]);

@@ -315,6 +315,7 @@ const synchronousKeysScenario = Effect.gen(function* synchronousKeys() {
           positionRef: inventoryRef('stock-position'),
           stockItemRef: inventoryRef('stock-item'),
           stockLocationRef,
+          unitRef,
         },
       })),
     });

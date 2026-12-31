@@ -19,12 +19,18 @@
  * fence, records the change, and lets the database publish its execution gate. Only the stock
  * route retired by the legacy-scope migration is automatically reactivated.
  */
+import { CoreSearchStaffWritersLive } from '../../packages/core-runtime/src/search/structured/persistence-write.ts';
+import { catalogStaffSearchDeployment } from '../../verticals/catalog/src/staff-search.registrations.ts';
+import { productUnitStaffIndexUnit } from '../../verticals/catalog/src/search/product-unit.staff-index.ts';
+import { CreateProductUnitPayloadSchema } from '../../verticals/catalog/shared/actions/create-product-unit.ts';
+import type { ProductUnitMutationOutcome } from '../../verticals/catalog/src/persistence/product-unit-persistence.ts';
+import { productUnitPersistenceForScope } from '../../verticals/catalog/src/persistence/product-unit-persistence.ts';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { isDeepStrictEqual } from 'node:util';
 import { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Cause, Config, Console, Context, DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
+import { Cause, Config, Console, Context, DateTime, Effect, Exit, Layer, Match, Option, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { Reactivity } from 'effect/reactivity';
 
@@ -99,6 +105,8 @@ const RouteSchema = Schema.Struct({
 // Decoding the current plan schema before that upgrade rejects previously enrolled stock routes.
 const RouteConfigurationSchema = Schema.Record(Schema.String, Schema.Unknown);
 const LegacyStockScopeMarkerSchema = Schema.Struct({ stockScope: Schema.OptionFromOptionalKey(Schema.Unknown) });
+const catalogModule = 'commerce.catalog';
+const productUnitType = 'commerce.catalog.product-unit';
 const inventoryModule = 'commerce.inventory';
 const BackendSchema = Schema.Struct({
   backend_id: text,
@@ -410,9 +418,9 @@ export const symmyDemoPricePolicies = (
           unitBasis: {
             quantity: dimension.unit_quantity,
             unitRef: {
-              moduleId: 'commerce.catalog',
+              moduleId: catalogModule,
               resourceId: dimension.unit_id,
-              resourceType: 'commerce.catalog.product-unit',
+              resourceType: productUnitType,
               tenantId: symmyDemoPolicyScope.tenantId,
             },
           },
@@ -438,6 +446,76 @@ interface EnrollmentOwner {
   readonly symmyRouteEnrollmentLockKey: typeof symmyRouteEnrollmentLockKey;
   readonly SymmyRouteEnrollmentRequestSchema: typeof SymmyRouteEnrollmentRequestSchema;
 }
+
+export const symmyCatalogWriters = CoreSearchStaffWritersLive({
+  registrations: catalogStaffSearchDeployment,
+  writerModuleKey: productUnitStaffIndexUnit.writerModuleKey,
+});
+const requireCreated = Match.type<ProductUnitMutationOutcome>().pipe(
+  Match.tag('created', () => Effect.void),
+  Match.orElse(() => fail('Catalog refused a reviewed stock unit')),
+);
+const reviewedUnits = [
+  ['m', true],
+  ['m2', true],
+  ['m3', true],
+  ['kg', true],
+  ['l', true],
+  ['cm', true],
+  ['gr', true],
+  ['tab', false],
+  ['rol', false],
+  ['sada', false],
+  ['pár', false],
+  ['bal', false],
+  ['Pal.', false],
+] as const;
+
+const establishStockUnits = (transaction: CoreTransaction) =>
+  Effect.gen(function* seedStockUnits() {
+    const { principalId, tenantId } = symmyDemoPolicyScope;
+    yield* transaction.execute(sql`set local role ontos_runtime`);
+    const scope = yield* stageScopeOf({ principalId, tenantId });
+    const scoped = yield* installOperationalScope(transaction, scope, enrollment);
+    const catalog = productUnitPersistenceForScope(scoped, scope);
+    const units = yield* Effect.forEach(
+      reviewedUnits,
+      ([code, divisible]) =>
+        Effect.gen(function* establishUnit() {
+          const [existing] = yield* transaction
+            .execute(
+              sql`select unit_id from catalog.product_units where tenant_id=${tenantId}::uuid and code=${code} and lifecycle_state='ACTIVE' for share`,
+              'objects',
+            )
+            .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(UnitSchema))));
+          const payload = yield* Schema.decodeUnknownEffect(CreateProductUnitPayloadSchema)({
+            code,
+            evidenceRefs: [`symmy:akros:stock-unit:${code}`],
+            label: code,
+            reason: 'Reviewed AKROS stock unit',
+            rule: { rounding: 'HALF_UP', step: divisible ? '0.000001' : '1' },
+            unitRef: {
+              moduleId: catalogModule,
+              resourceId: existing?.unit_id ?? stableUuid(`${tenantId}:stock-unit:${code}`),
+              resourceType: productUnitType,
+              tenantId,
+            },
+          });
+          if (existing === undefined) {
+            const created = yield* catalog.create({
+              actionInvocationId: stableUuid(`${tenantId}:create-stock-unit:${code}`),
+              payload,
+              principalId: scope.principalId,
+            });
+            yield* requireCreated(created);
+          }
+          return { code, divisible, unitRef: payload.unitRef };
+        }),
+      { concurrency: 1 },
+    );
+    yield* transaction.execute(sql`reset role`);
+    return units;
+  });
 
 const readDemoSourcePolicyInputs = (transaction: CoreTransaction, enrollmentOwner: EnrollmentOwner) =>
   Effect.gen(function* readPolicyInputs() {
@@ -510,6 +588,18 @@ const readDemoSourcePolicyInputs = (transaction: CoreTransaction, enrollmentOwne
       [...new Set(locations.map((row) => row.external_scope))],
       'Existing source LOCATION correlations must identify one external scope',
     );
+    const additionalUnits = yield* establishStockUnits(transaction);
+    const encodedUnits = yield* Schema.encodeEffect(
+      Schema.fromJsonString(
+        Schema.Array(
+          Schema.Struct({
+            code: text,
+            divisible: Schema.Boolean,
+            unitRef: CreateProductUnitPayloadSchema.fields.unitRef,
+          }),
+        ),
+      ),
+    )(additionalUnits);
     const units = yield* transaction
       .execute(
         sql`select distinct item.stock_unit_resource_id as unit_id from inventory.stock_items item
@@ -520,12 +610,17 @@ const readDemoSourcePolicyInputs = (transaction: CoreTransaction, enrollmentOwne
           and correlation.issuer_backend_kind='external_business_system'
           and correlation.issuer_backend_id=${backendId} and correlation.namespace=${namespace}
           and correlation.external_scope=${externalScope} and correlation.identifier_kind='ITEM'
-          and correlation.lifecycle_state='CURRENT' and correlation.effective_to is null`,
+          and correlation.lifecycle_state='CURRENT' and correlation.effective_to is null
+          and not exists (select 1 from jsonb_array_elements(${encodedUnits}::jsonb) u
+            where u #>> '{unitRef,resourceId}' = item.stock_unit_resource_id::text)
+        union select unit_resource_id from inventory.source_provisioning_policies
+          where tenant_id=${tenantId}::uuid and owner_configuration_id=${backend.configuration_id}::uuid`,
         'objects',
       )
       .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(UnitSchema))));
     const unit = yield* only(units, 'Existing demo stock must have exactly one unit; no default unit is invented');
     const input = yield* Schema.decodeUnknownEffect(DefineSourceProvisioningPolicyPayloadSchema)({
+      additionalUnits,
       customerConfigurationId: backend.customer_configuration_id,
       externalScope,
       locations: locations.map((row) => ({
@@ -545,12 +640,18 @@ const readDemoSourcePolicyInputs = (transaction: CoreTransaction, enrollmentOwne
         tenantId,
       },
       unitRef: {
-        moduleId: 'commerce.catalog',
+        moduleId: catalogModule,
         resourceId: unit.unit_id,
-        resourceType: 'commerce.catalog.product-unit',
+        resourceType: productUnitType,
         tenantId,
       },
     });
+    // Seal the existing singleton policy once under the administrative migration identity. The owner
+    // operation below must still adopt every term exactly or the enclosing transaction rolls back.
+    yield* transaction.execute(sql`update inventory.source_provisioning_policies
+      set additional_units=${encodedUnits}::jsonb
+      where tenant_id=${tenantId}::uuid and owner_configuration_id=${backend.configuration_id}::uuid
+        and unit_resource_id=${unit.unit_id}::uuid and additional_units is null`);
     // Only dimensions, never Product/Variant ids or an enumerated list of external item keys.
     const dimensions = yield* transaction
       .execute(
@@ -1063,7 +1164,7 @@ if (import.meta.main) {
   ).pipe(Command.provide(admin));
   const exit = await Effect.runPromiseExit(
     Command.run(command, { version: '1.0.0' }).pipe(
-      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, symmyCatalogWriters)),
     ),
   );
   process.exitCode = Exit.isFailure(exit) ? 1 : 0;

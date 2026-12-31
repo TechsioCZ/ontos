@@ -1310,7 +1310,7 @@ export const symmyProductIdOf = (catalogProductId: string) => `symmy-${catalogPr
 const symmyVariantIdOf = (catalogVariantId: string) => `symmy-${catalogVariantId}`;
 const isSourceUnit = Schema.is(ProductUnitSchema);
 const sourceUnitOf = (unit: string | undefined, fallback: Product['unit']): Product['unit'] => {
-  const normalized = unit?.trim().toLowerCase();
+  const normalized = unit?.trim();
   return isSourceUnit(normalized) ? normalized : fallback;
 };
 /** The fields a Symmy import owns, compared to tell a replay (no write at all) from a real change. */
@@ -2554,10 +2554,13 @@ const refuseOffErpMultiple = Effect.fn('Merchandise.refuseOffErpMultiple')(funct
   quantity: number,
 ) {
   if (
-    isWholeSalesUnit(unit.sourceUnitOwned === true ? (unit.sourceUnit ?? unit.unit) : unit.unit) &&
+    isWholeSalesUnit(
+      unit.sourceUnitOwned === true ? (unit.sourceUnit ?? unit.unit) : unit.unit,
+      unit.sourceUnitOwned === true,
+    ) &&
     !Number.isInteger(quantity)
   ) {
-    return yield* conflict('Tabule, role a palety lze objednat pouze celé.');
+    return yield* conflict('Tuto jednotku lze objednat pouze v celém množství.');
   }
   const multiple = unit.sourceOrderMultiple;
   if (multiple !== undefined && (quantity <= 0 || !isQuantityMultipleOf(quantity, multiple))) {
@@ -3231,6 +3234,7 @@ interface PricedUnit {
   readonly customerGroupPrice?: CustomerGroupPrice;
   readonly cutting?: ProfileCutting | undefined;
   readonly dealerDiscount?: NonNullable<OrderLine['dealerDiscount']>;
+  readonly declaredUnit: boolean;
   readonly minimumQuantity?: number;
   readonly name: string;
   /** The net unit price this line's quantity is charged at (net first, `order-line-amounts.ts`). */
@@ -3330,6 +3334,7 @@ const sellableVariantOf = (
         line.dealerDiscountBps,
         akros,
       ),
+      declaredUnit: stored?.sourceUnitOwned === true,
       orderQuantityMode: variant.orderQuantityMode,
       packageQuantity: variant.packageQuantity,
       sku: variant.sku,
@@ -3381,6 +3386,7 @@ const sellableUnitOf = (
         line.dealerDiscountBps,
         input.akrosStorefront === true,
       ),
+      declaredUnit: product.sourceUnitOwned === true,
       orderQuantityMode: product.orderQuantityMode,
       packageQuantity: product.packageQuantity,
       sku: product.sku,
@@ -3578,7 +3584,7 @@ const storefrontQuantityIssue = (
   const akros = erpFulfilsLine(input, line);
   if (
     (akros && !isStockQuantity(line.quantity)) ||
-    (isWholeSalesUnit(unit.unitLabel) && !Number.isInteger(line.quantity))
+    (isWholeSalesUnit(unit.unitLabel, unit.declaredUnit) && !Number.isInteger(line.quantity))
   ) {
     return { code: 'PACKAGE_QUANTITY', message: `${label}: neplatné množství.` };
   }

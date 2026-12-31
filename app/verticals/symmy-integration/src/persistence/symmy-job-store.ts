@@ -431,13 +431,29 @@ const inventorySourceAllowed = (
   return Match.value(intent).pipe(
     Match.tag('CatalogProductDependentEffect', ({ request }) =>
       Match.value(request).pipe(
-        Match.tag('ProvisionSourceStockItem', ({ source }) => matches(source)),
+        Match.tag(
+          'ProvisionSourceStockItem',
+          ({ source, unitRef }) =>
+            matches(source) &&
+            [source.unitRef, ...(source.additionalUnits ?? []).map((unit) => unit.unitRef)].some(
+              (ref) => computeCanonicalValueHash(ref) === computeCanonicalValueHash(unitRef),
+            ),
+        ),
         Match.tag(
           'CatalogReadiness',
           ({ divisible, kind, locale, unitRef }) =>
             template.catalogReadiness !== undefined &&
-            computeCanonicalValueHash({ divisible, kind, locale, unitRef }) ===
-              computeCanonicalValueHash(template.catalogReadiness),
+            [
+              template.catalogReadiness,
+              ...(template.inventorySource?.additionalUnits ?? []).map((unit) => ({
+                ...template.catalogReadiness,
+                divisible: unit.divisible,
+                unitRef: unit.unitRef,
+              })),
+            ].some(
+              (rule) =>
+                computeCanonicalValueHash({ divisible, kind, locale, unitRef }) === computeCanonicalValueHash(rule),
+            ),
         ),
         Match.orElse(() => true),
       ),

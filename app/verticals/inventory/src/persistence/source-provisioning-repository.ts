@@ -1,5 +1,8 @@
+import { inventoryObligationRequirements as requirements } from './inventory-obligation-table.ts';
+import { inventoryReservationReleaseEffects as releases } from './reservation-release-effect-table.ts';
+import { inventoryPhysicalStockEffects as movements } from './physical-stock-effect-table.ts';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
 import {
@@ -66,6 +69,9 @@ export interface SourceStockItemProvisioningReceiptPersistence {
   readonly append: (
     receipt: SourceStockItemProvisioningReceipt,
   ) => Effect.Effect<SourceStockItemProvisioningReceipt, Failure>;
+  readonly established: (
+    input: SourceStockItemProvisioningReceipt['input'],
+  ) => Effect.Effect<Option.Option<SourceStockItemProvisioningReceipt>, Failure>;
   readonly findByInvocation: (
     actionInvocationId: SourceStockItemProvisioningInvocationId,
   ) => Effect.Effect<Option.Option<SourceStockItemProvisioningReceipt>, Failure>;
@@ -101,6 +107,10 @@ const decodePolicyRow = (row: PolicyRow) =>
     effectiveFrom: row.effectiveFrom.toISOString(),
     externalScope: row.externalScope,
     issuer: { backendId: row.issuerBackendId, backendKind: row.issuerBackendKind },
+    ...Option.match(Option.fromNullishOr(row.additionalUnits), {
+      onNone: () => ({}),
+      onSome: (additionalUnits) => ({ additionalUnits }),
+    }),
     locations: row.declaredLocations,
     namespace: row.namespace,
     ownerConfigurationRef: {
@@ -204,6 +214,7 @@ export const sourceProvisioningPolicyPersistenceForScope = (
       const [inserted] = yield* transaction
         .insert(inventorySourceProvisioningPolicies)
         .values({
+          additionalUnits: policy.additionalUnits ?? null,
           customerConfigurationId: policy.customerConfigurationId,
           declaredLocations: policy.locations,
           definedAt: instantAsDate(policy.definedAt),
@@ -291,5 +302,85 @@ export const sourceStockItemProvisioningReceiptPersistenceForScope = (
     return yield* decodeReceiptRow(row);
   });
 
-  return Object.freeze({ append, findByInvocation });
+  const established: SourceStockItemProvisioningReceiptPersistence['established'] = (input) => {
+    const t = inventorySourceStockItemProvisionings;
+    return transaction
+      .select()
+      .from(t)
+      .where(
+        and(
+          eq(t.tenantId, scope.tenantId),
+          eq(t.policyId, input.policyRef.resourceId),
+          eq(t.itemKey, input.itemKey),
+          sql`${t.provisioningJson} #>> '{stockItem,disposition}' = 'ESTABLISHED'`,
+        ),
+      )
+      .orderBy(desc(t.recordedAt))
+      .limit(1)
+      .pipe(
+        Effect.mapError(sourceProvisioningUnavailable),
+        Effect.flatMap(([row]) => (row === undefined ? Effect.succeedNone : decodeReceiptRow(row).pipe(Effect.asSome))),
+      );
+  };
+  return Object.freeze({ append, established, findByInvocation });
 };
+
+export const latestSourceCards = (
+  transaction: ScopedTransaction,
+  policy: SourceProvisioningPolicy,
+  keys: readonly string[],
+) => {
+  const t = inventorySourceStockItemProvisionings;
+  return transaction
+    .select()
+    .from(t)
+    .where(
+      and(
+        eq(t.tenantId, policy.policyRef.tenantId),
+        eq(t.policyId, policy.policyRef.resourceId),
+        inArray(t.itemKey, keys),
+        sql`not exists (select 1 from ${t} newer where newer.tenant_id = ${t.tenantId} and newer.policy_id = ${t.policyId} and newer.item_key = ${t.itemKey} and (newer.recorded_at,newer.action_invocation_id) > (${t.recordedAt},${t.actionInvocationId}))`,
+      ),
+    )
+    .pipe(
+      Effect.mapError(sourceProvisioningUnavailable),
+      Effect.flatMap((rows) => Effect.forEach(rows, decodeReceiptRow, { concurrency: 1 })),
+    );
+};
+
+export const blockedSourceItems = Effect.fn('SourceProvisioning.blockedItems')(function* blockedItems(
+  transaction: ScopedTransaction,
+  tenantId: string,
+  ids: readonly string[],
+) {
+  const [claims, pending] = yield* Effect.all(
+    [
+      transaction
+        .select({ id: requirements.stockItemId })
+        .from(requirements)
+        .leftJoin(
+          releases,
+          and(eq(releases.tenantId, requirements.tenantId), eq(releases.reservationId, requirements.obligationId)),
+        )
+        .where(
+          and(
+            eq(requirements.tenantId, tenantId),
+            inArray(requirements.stockItemId, ids),
+            or(isNull(releases.releaseEffectRecordId), ne(releases.currentState, 'RELEASED')),
+          ),
+        ),
+      transaction
+        .select({ id: movements.stockItemId })
+        .from(movements)
+        .where(
+          and(
+            eq(movements.tenantId, tenantId),
+            inArray(movements.stockItemId, ids),
+            inArray(movements.state, ['REQUESTED', 'INDETERMINATE']),
+          ),
+        ),
+    ],
+    { concurrency: 1 },
+  );
+  return new Set([...claims, ...pending].map(({ id }) => id));
+}, Effect.mapError(sourceProvisioningUnavailable));

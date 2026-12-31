@@ -3,7 +3,7 @@ import { Array as EffectArray, DateTime, Effect, Match, Option, Schema } from 'e
 
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-execution.ts';
-import { symmyStockScopeKey } from '../../shared/domain/symmy-stock-batch.ts';
+import { symmyStockScopeKey, symmyStockUnitFailure } from '../../shared/domain/symmy-stock-batch.ts';
 import type {
   SymmyStockRow,
   SymmyStockRows,
@@ -68,6 +68,10 @@ const buildStockItem = Effect.fn('SymmyStockPlan.item')(function* buildStockItem
           _tag: 'InventoryImport',
           payload: {
             authorizationTargetRef: resolution.positionRef,
+            ...Option.match(Option.fromUndefinedOr(resolution.pendingUnitRef), {
+              onNone: () => ({}),
+              onSome: () => ({ correctSourceUnit: true as const }),
+            }),
             items: [
               {
                 assertionId: uuidFromDigest(assertion),
@@ -81,7 +85,7 @@ const buildStockItem = Effect.fn('SymmyStockPlan.item')(function* buildStockItem
                 orderingEvidence: { _tag: 'SOURCE_REVISION', revision: row.revision },
                 ownerEvidenceRef: `symmy-stock:${evidence}`,
                 positionRef: resolution.positionRef,
-                quantity: row.quantity,
+                quantity: { amount: row.quantity.amount, unitRef: resolution.pendingUnitRef ?? resolution.unitRef },
                 receivedAt: DateTime.formatIso(receivedAt),
                 sourceReference: row.sourceReference,
               },
@@ -139,8 +143,8 @@ export const buildSymmyStockPlan = Effect.fn('SymmyStockPlan.build')(function* b
     return Match.value(fact.resolution).pipe(
       Match.tag('UNRESOLVED', () => []),
       Match.tag('RESOLVED', (resolution) =>
-        unitRef.tenantId === inventorySource.policyRef.tenantId &&
-        unitRef.resourceId === inventorySource.unitRef.resourceId &&
+        (unitRef === undefined || unitRef.tenantId === inventorySource.policyRef.tenantId) &&
+        symmyStockUnitFailure(inventorySource, row, resolution.pendingUnitRef ?? resolution.unitRef) === undefined &&
         resolution.positionRef.tenantId === inventorySource.policyRef.tenantId &&
         resolution.policyRef.tenantId === inventorySource.policyRef.tenantId &&
         resolution.policyRef.resourceId === inventorySource.policyRef.resourceId &&

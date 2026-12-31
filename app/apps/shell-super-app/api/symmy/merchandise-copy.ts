@@ -104,6 +104,7 @@ export interface SymmyVariantFigures {
   readonly stockObservations?: Readonly<Record<string, string>>;
   /** Keep Inventory's decimal text until the native Merchandise command boundary validates it. */
   readonly stockOnHand?: string;
+  readonly stockUnit?: string;
   /** The shop unit the ERP's unit code maps to; absent when the ERP states no mapped unit (the shop keeps its own). */
   readonly unit?: string;
 }
@@ -249,6 +250,12 @@ const termNumber = (text: string | null) => (text === null ? null : Number(text)
  * Whether the ERP stated a tier whose amount is not exact hundredths: it is never rounded, the product goes off sale
  * through the base price's PRICE_PRECISION rule and the tiers are cleared.
  */
+const variantFiguresOf = (figures: ReadonlyMap<string, SymmyVariantFigures>, id: string) => {
+  const value = figures.get(id) ?? {};
+  return value.stockUnit !== undefined && value.unit !== undefined && value.stockUnit !== value.unit
+    ? undefined
+    : value;
+};
 const hasImpreciseTier = (priceTiers: readonly SymmyKeptPriceTier[] | undefined): boolean =>
   priceTiers?.some((tier) => tier.priceNetMinor === undefined) === true;
 
@@ -321,7 +328,11 @@ export const symmyUpsertSourceProductCommand = (
       return undefined;
     }
     const catalogVariantId = variant.variantId;
-    const variantFigures = figures.get(catalogVariantId) ?? {};
+    const variantFigures = variantFiguresOf(figures, catalogVariantId);
+    // Never relabel an existing piece balance as metres when the card changes its sales unit.
+    if (variantFigures === undefined) {
+      return undefined;
+    }
     const { priceNetMinor, stockObservations, stockOnHand } = variantFigures;
     const fields = { ...variantFieldsOf(item, variant, name, sku), ...salesTermsFieldsOf(variantFigures) };
     const exactPriceNetMinor = hasImpreciseTier(variantFigures.priceTiers) ? null : priceNetMinor;
@@ -589,7 +600,7 @@ export const symmyStockObservations = (positions: readonly CatalogVariantStockPo
 const readOnHandPage = Effect.fn('SymmyMerchandiseCopy.onHandPage')(function* onHandPage(
   admission: SymmyIngressAdmission,
   legalEntityId: string,
-  customerConfigurationId: string,
+  source: NonNullable<RouteContext['inventorySource']>,
   variantRefs: readonly CatalogRef[],
 ) {
   const assertion = yield* acquireSymmyReadAssertion(admission, 'inventory', legalEntityId);
@@ -603,16 +614,26 @@ const readOnHandPage = Effect.fn('SymmyMerchandiseCopy.onHandPage')(function* on
     { baseUrl: assertion.apiBaseUrl, compositionRevision: assertion.compositionRevision },
   );
   const payload = yield* Schema.decodeUnknownEffect(CatalogVariantOnHandPageRequestSchema)({
-    customerConfigurationId,
+    customerConfigurationId: source.customerConfigurationId,
     variantRefs,
   });
   const answer = yield* client.catalogVariantOnHandPage.execute({ payload });
+  const units = new Map([
+    [source.unitRef.resourceId, 'ks'] as const,
+    ...(source.additionalUnits ?? []).map((unit) => [unit.unitRef.resourceId, unit.code] as const),
+  ]);
   const onHand = new Map<string, SymmyVariantFigures>();
   for (const item of answer.items) {
     if (item.outcome === 'ON_HAND') {
+      const stockUnit = units.get(item.total.unitRef.resourceId);
+      if (stockUnit === undefined || item.total.unitRef.tenantId !== source.policyRef.tenantId) {
+        continue;
+      }
       onHand.set(item.variantRef.resourceId, {
         stockObservations: symmyStockObservations(item.positions),
         stockOnHand: item.total.amount,
+        stockUnit,
+        unit: stockUnit,
       });
     }
   }
@@ -713,7 +734,7 @@ const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* c
             : readOnHandPage(
                 admission,
                 legalEntityId,
-                source.customerConfigurationId,
+                source,
                 page.map(({ variantRef }) => variantRef),
               ).pipe(orLogged('on-hand unreadable, stock kept', null)),
           readSalesTermsPage(

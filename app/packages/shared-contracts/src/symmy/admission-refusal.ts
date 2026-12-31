@@ -55,5 +55,8 @@ export const SymmyRowRefusalReasonSchema = Schema.Literals([
   'POSITION_NOT_CURRENT',
   'POSITION_NOT_FOUND',
   'STOCK_ITEM_RETIRED',
+  'ITEM_UNIT_MISMATCH',
+  'STOCK_UNIT_CHANGE_BLOCKED',
+  'WHOLE_UNIT_REQUIRED',
   'UNIT_NOT_ENROLLED',
 ]);

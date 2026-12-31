@@ -42,10 +42,15 @@ export const SourceProvisioningLocationsSchema = Schema.Array(SourceProvisioning
 
 /**
  * The one-time rule of one external Inventory Backend configuration. Every ERP item provisioned under it gets one
- * Stock Item in `unitRef`, one Stock Position at each allowed location, its ITEM correlation qualified by
+ * Stock Item in one explicitly enrolled unit, one Stock Position at each allowed location, its ITEM correlation qualified by
  * (customer configuration, issuer, namespace, external scope) and its Catalog binding. It is immutable.
  */
 export const SourceProvisioningPolicySchema = Schema.Struct({
+  additionalUnits: Schema.optionalKey(
+    Schema.NonEmptyArray(
+      Schema.Struct({ code: boundedText, divisible: Schema.Boolean, unitRef: ProductUnitRefSchema }),
+    ).check(Schema.isMaxLength(50)),
+  ),
   customerConfigurationId: CustomerConfigurationIdSchema,
   definedAt: instant,
   /** The instant from which the provisioned correlations hold: the selection instant of the backend. */
@@ -58,14 +63,18 @@ export const SourceProvisioningPolicySchema = Schema.Struct({
   policyRef: SourceProvisioningPolicyRefSchema,
   unitRef: ProductUnitRefSchema,
 }).check(
-  Schema.makeFilter(({ locations, ownerConfigurationRef, policyRef, unitRef }) =>
+  Schema.makeFilter(({ additionalUnits = [], locations, ownerConfigurationRef, policyRef, unitRef }) =>
+    new Set(additionalUnits.map((unit) => unit.code)).size === additionalUnits.length &&
+    new Set([unitRef.resourceId, ...additionalUnits.map((unit) => unit.unitRef.resourceId)]).size ===
+      additionalUnits.length + 1 &&
     [
       String(ownerConfigurationRef.tenantId),
       unitRef.tenantId,
+      ...additionalUnits.map((unit) => unit.unitRef.tenantId),
       ...locations.map(({ stockLocationRef }) => stockLocationRef.tenantId),
     ].every((tenantId) => tenantId === policyRef.tenantId)
       ? undefined
-      : 'A Source Provisioning Policy and everything it names must share one Tenant',
+      : 'Policy references must share one Tenant and units must be distinct',
   ),
 );
 export type SourceProvisioningPolicy = typeof SourceProvisioningPolicySchema.Type;

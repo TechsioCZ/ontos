@@ -455,6 +455,7 @@ const resolvedRow = (itemKey: string) => ({
   positionRef: inventoryRef('stock-position', id(Number(itemKey), 'd')),
   stockItemRef: inventoryRef('stock-item', id(Number(itemKey), 'e')),
   stockLocationRef: inventorySource.locations[0]?.stockLocationRef,
+  unitRef,
 });
 
 const groupRow = (index: number) => ({
@@ -594,6 +595,7 @@ describe('owner reads that answer a whole unit per request', () => {
               positionRef: inventoryRef('stock-position', id(1, 'd')),
               stockItemRef: inventoryRef('stock-item', id(1, 'e')),
               stockLocationRef: inventorySource.locations[0]?.stockLocationRef,
+              unitRef,
             }),
           ),
         ),
