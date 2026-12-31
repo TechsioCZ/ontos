@@ -1,4 +1,5 @@
 import "server-only";
+import { isWholeSalesUnit } from "@app/merchandise-storefront-contracts/order-quantity";
 import { getBrandId } from "@/brand/market-policy";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import {
@@ -138,8 +139,9 @@ const adjustmentOf = (line: CartLine, requested: number, quantity: number, backo
 };
 
 const requiresWholePieces = (line: CartLine) =>
-  line.unit.trim().toLowerCase() === "ks" &&
-  Number.isInteger(line.quantityStep ?? line.minimumQuantity);
+  isWholeSalesUnit(line.unit) ||
+  (line.unit.trim().toLowerCase() === "ks" &&
+    Number.isInteger(line.quantityStep ?? line.minimumQuantity));
 
 const summarize = (code: string, entries: readonly CartFileRow[]) => ({
   code,

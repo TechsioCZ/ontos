@@ -214,3 +214,19 @@ it.effect('an ERP metre is ordered in decimals and the order line keeps the ERP 
     expect(placed.state.orders[0]?.lines[0]).toMatchObject({ quantity: 2.5, unit: 'm' });
   }),
 );
+
+it.effect('sheets and rolls are whole, measured stock can be ordered in fractions', () =>
+  Effect.gen(function* salesUnits() {
+    for (const unit of ['tab', 'rol', 'm2', 'kg', 'm'] as const) {
+      const imported = yield* apply(empty, { ...source, variants: [{ ...sourceVariant, unit }] }, 'import');
+      const fractional = yield* apply(imported.state, order(2.5), 'fraction');
+      if (unit === 'tab' || unit === 'rol') {
+        expect(fractional.storefrontOrder?.outcome).toBe('REJECTED');
+        const placed = yield* apply(imported.state, order(3), 'whole');
+        expect(placed.state.orders[0]?.lines[0]).toMatchObject({ quantity: 3, unit });
+      } else {
+        expect(fractional.state.orders[0]?.lines[0]).toMatchObject({ quantity: 2.5, unit });
+      }
+    }
+  }),
+);

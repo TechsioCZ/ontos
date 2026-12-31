@@ -166,6 +166,13 @@ it('preserves persisted line units and payment fees in the Symmy demo order expo
   assert.equal(encoded.totalNetMinor, 25_660 - 4410);
 });
 
+it('exports the stored ABRA code rather than the Czech display form', () => {
+  for (const unit of ['tab', 'rol', 'm2']) {
+    const order = mapSymmyDemoOrder(decodeOrder({ ...stored, lines: [{ ...stored.lines[0], unit }] }));
+    assert.equal(Schema.encodeSync(SymmyDemoOrderSchema)(order).lines[0]?.unit, unit);
+  }
+});
+
 it('exports a net-first order so an integrator can rebuild it: net unit prices, VAT rate per line, VAT per rate', () => {
   const order = mapSymmyDemoOrder(
     decodeOrder({

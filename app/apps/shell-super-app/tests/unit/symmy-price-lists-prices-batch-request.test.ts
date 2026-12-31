@@ -74,8 +74,10 @@ describe('Symmy price list prices batch request', () => {
     expect(accepts(body([{ ...define, operation: 'define' }]))).toBe(false);
   });
 
-  it('requires every DEFINE field', () => {
-    for (const key of Object.keys(define).filter((name) => name !== 'operation')) {
+  it('only the sales unit basis can be omitted from DEFINE', () => {
+    expect(accepts(body([without(define, 'unitBasis')]))).toBe(true);
+    expect(accepts(body([without(define, 'unitBasis'), define]))).toBe(false);
+    for (const key of Object.keys(define).filter((name) => name !== 'operation' && name !== 'unitBasis')) {
       expect(accepts(body([without(define, key)])), key).toBe(false);
     }
   });

@@ -37,6 +37,7 @@ import {
   getPackagePurchaseQuantity,
   normalizeOrderQuantity,
   typedOrderQuantity,
+  salesUnitLabel,
 } from "@/features/cart/cart-state";
 import type { CartItemSnapshot } from "@/features/cart/cart-state";
 import type { CatalogPurchaseProduct, CatalogPurchaseVariant } from "@/ontos/catalog-types";
@@ -908,7 +909,7 @@ const VariantRowQuantityField = ({
               }
             />
             <span aria-hidden="true" className="sf-variant-table__quantity-unit">
-              {item.unit}
+              {salesUnitLabel(item.unit)}
             </span>
           </span>
           <NumericInput.IncrementTrigger
@@ -1194,7 +1195,7 @@ const VariantRow = ({
                     {cs.product.includingVat}
                   </span>
                 )}
-                <span className="sf-variant-table__unit"> / {item.unit}</span>
+                <span className="sf-variant-table__unit"> / {salesUnitLabel(item.unit)}</span>
               </strong>
               {amounts.secondary !== null && (
                 <small className="sf-variant-table__net">{amounts.secondary}</small>

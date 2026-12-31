@@ -98,14 +98,12 @@ export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts
     if (row.quantity.unitRef.tenantId !== source.policyRef.tenantId) {
       return yield* Effect.fail(sourceUnavailable('TENANT_SCOPE_MISMATCH', row));
     }
-    if (row.quantity.unitRef.resourceId !== source.unitRef.resourceId) {
-      return yield* Effect.fail(invalidRow('UNIT_NOT_ENROLLED', row));
-    }
     if (!locations.has(row.locationKey)) {
       return yield* Effect.fail(invalidRow('LOCATION_NOT_ENROLLED', row));
     }
   }
-  const unique = new Map(rows.map((row) => [symmyStockScopeKey(row), row]));
+  const enrolled = (row: SymmyStockRows[number]) => row.quantity.unitRef.resourceId === source.unitRef.resourceId;
+  const unique = new Map(rows.flatMap((row) => (enrolled(row) ? [[symmyStockScopeKey(row), row] as const] : [])));
   const qualification = {
     customerConfigurationId: source.customerConfigurationId,
     externalScope: source.externalScope,
@@ -197,6 +195,9 @@ export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts
     facts: resolved.flat().flatMap((answer) => (Result.isSuccess(answer) ? [answer.success] : [])),
     refused: new Map(
       rows.flatMap((row, index) => {
+        if (!enrolled(row)) {
+          return [[index, { reason: 'UNIT_NOT_ENROLLED', status: 'denied' }] as const];
+        }
         const answer = settled.get(symmyStockScopeKey(row));
         return answer !== undefined && Result.isFailure(answer) ? [[index, answer.failure] as const] : [];
       }),

@@ -18,6 +18,7 @@ export const SymmyPriceGroupRefSchema = pricedGroupSelector.fields.priceGroupRef
 const SymmyPriceBatchDefineSchema = Schema.Struct({
   ...SymmyPriceListPriceSchema.fields,
   operation: Schema.Literal('DEFINE'),
+  unitBasis: Schema.optionalKey(SymmyPriceListPriceSchema.fields.unitBasis),
 });
 
 /** A value-only change of the current revision of an existing Price, fenced by the revision the caller read. */

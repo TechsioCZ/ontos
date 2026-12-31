@@ -115,6 +115,22 @@ const reviseOf = (effect: Effect_ | undefined) =>
   );
 
 describe('Symmy price batch plan from the public body', () => {
+  it.effect('prices one sales unit on the same identity whether the enrolled basis is explicit or omitted', () =>
+    Effect.gen(function* salesBasis() {
+      const { unitBasis, ...implicit } = define('7');
+      const enrolled = decodeTemplate({
+        ...templateInput,
+        priceSource: {
+          ...templateInput.priceSource,
+          defaults: { commercialScope: implicit.commercialScope, unitBasis },
+        },
+      });
+      const actual = Option.getOrThrow(yield* build(batchOf(implicit), { template: enrolled }));
+      expect(actual).toEqual(Option.getOrThrow(yield* build(batchOf(define('7')), { template: enrolled })));
+      expect(Option.isNone(yield* build(batchOf(implicit)))).toBe(true);
+    }),
+  );
+
   it.effect('maps a DEFINE to a Price define that names the list of the request and the route legal entity', () =>
     Effect.gen(function* maps() {
       const plan = Option.getOrThrow(yield* build(batchOf(define('7'))));

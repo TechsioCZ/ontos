@@ -13,7 +13,12 @@ import { useCart } from "./cart-provider";
 
 import type { Dictionary } from "@/i18n";
 import { useDictionary, useMoney } from "@/ontos/market-context";
-import { cartLineKey, formatQuantity, getLineTotal } from "@/features/cart/cart-state";
+import {
+  cartLineKey,
+  formatQuantity,
+  getLineTotal,
+  salesUnitLabel,
+} from "@/features/cart/cart-state";
 import { formatCheckoutPrice } from "@/features/checkout/checkout-format";
 
 const getItemCountLabel = (cs: Dictionary, count: number) => {
@@ -210,7 +215,7 @@ export const MiniCart = () => {
                             </span>
                           </span>
                         ) : (
-                          `${formatQuantity(line.quantity)} ${line.unit}`
+                          `${formatQuantity(line.quantity)} ${salesUnitLabel(line.unit, line.quantity)}`
                         )}
                       </strong>
                       <span className="grid min-w-0 gap-0.5">
