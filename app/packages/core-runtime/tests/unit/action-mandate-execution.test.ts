@@ -25,6 +25,7 @@ import { ActionProposalAcceptedSchema } from '../../src/actions/proposal-accepte
 import { ActionTransportMetadataSchema } from '../../src/actions/context.ts';
 import type { ActionTransportMetadata } from '../../src/actions/context.ts';
 import { defineAction } from '../../src/actions/definition.ts';
+import type { ActionTenantLockPreparation } from '../../src/actions/definition.ts';
 import { ActionPermissionCheckError, ActionPermissionDenied } from '../../src/actions/errors.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { defineSystemModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
@@ -507,6 +508,46 @@ it.effect('parks an explicitly proposed command as a 202 and never runs the owne
     expect(harness.snapshot().committed).toEqual([]);
     expect(harness.snapshot().stages).not.toContain('handler_executed');
     expect(harness.snapshot().stages).not.toContain('invocation_running');
+  }),
+);
+
+const noServices = () => Effect.succeed(Object.freeze({}));
+it.effect('a proposal prepares nothing, even for an owner whose every write prepares before the Tenant lock', () =>
+  Effect.gen(function* proposalPreparesNothing() {
+    let preparations = 0;
+    const beforeTenantLock: ActionTenantLockPreparation<Readonly<Record<string, never>>> = () =>
+      Effect.sync(() => {
+        preparations += 1;
+        return noServices;
+      });
+    const preparing = defineAction(
+      action.descriptor,
+      (payload) => Effect.succeed({ total: payload.amount }),
+      Object.assign(() => noServices(), { beforeTenantLock }),
+    );
+    const { calls, dispatch } = makeRecordingDispatch();
+    const proposing = yield* makeActionTestHarness({
+      accessDecision: gateAnswering('NEEDS_APPROVAL', [requesterEvidence]),
+      mandateDispatch: dispatch,
+      ownerRegistration: shellOwner,
+    });
+    const accepted = yield* proposing.runtime.runAction({
+      ...proposeRequest({ correlationId: 'propose-prepared', idempotencyKey: 'propose-prepared', intent: 'propose' }),
+      registration: preparing,
+    });
+    expect(Schema.is(ActionProposalAcceptedSchema)(accepted)).toBe(true);
+    expect(calls.parks).toHaveLength(1);
+    expect(preparations).toBe(0);
+
+    const running = yield* makeActionTestHarness({ access: 'allowed', ownerRegistration: shellOwner });
+    const result = yield* running.runtime.runAction({
+      payload: proposePayload,
+      principal,
+      registration: preparing,
+      transport: { correlationId: 'run-prepared', idempotencyKey: 'run-prepared' },
+    });
+    expect(result).toEqual({ total: 1 });
+    expect(preparations).toBe(1);
   }),
 );
 

@@ -327,22 +327,15 @@ const replaceBindingTarget = (
     ),
   );
 
-const bindUnboundMeaning = (
-  persistence: Pick<CatalogToStockBindingPersistence, 'findCurrentByStockItem' | 'insertCurrent'>,
+const insertFirstBinding = (
+  persistence: Pick<CatalogToStockBindingPersistence, 'insertCurrent'>,
   options: {
     readonly makeBindingId: () => string;
     readonly now: EffectType.Effect<CatalogToStockBinding['effectiveFrom']>;
   },
   candidate: CatalogToStockBindingCandidate,
 ) =>
-  persistence.findCurrentByStockItem(candidate.stockItem.stockItemRef).pipe(
-    Effect.flatMap(
-      Option.match({
-        onNone: () => options.now,
-        onSome: (existing) =>
-          Effect.fail(rejected('STOCK_ITEM_ALREADY_BOUND', existing.bindingRef, existing.stockItemRef)),
-      }),
-    ),
+  options.now.pipe(
     Effect.flatMap((effectiveFrom) =>
       Schema.decodeEffect(CatalogToStockBindingSchema)({
         bindingRef: {
@@ -360,6 +353,21 @@ const bindUnboundMeaning = (
       }).pipe(Effect.orDie),
     ),
     Effect.flatMap(persistence.insertCurrent),
+  );
+
+const bindUnboundMeaning = (
+  persistence: Pick<CatalogToStockBindingPersistence, 'findCurrentByStockItem' | 'insertCurrent'>,
+  options: Parameters<typeof insertFirstBinding>[1],
+  candidate: CatalogToStockBindingCandidate,
+) =>
+  persistence.findCurrentByStockItem(candidate.stockItem.stockItemRef).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => insertFirstBinding(persistence, options, candidate),
+        onSome: (existing) =>
+          Effect.fail(rejected('STOCK_ITEM_ALREADY_BOUND', existing.bindingRef, existing.stockItemRef)),
+      }),
+    ),
   );
 
 export const makeCatalogToStockBindingLifecycle = (
@@ -392,6 +400,9 @@ export const makeCatalogToStockBindingLifecycle = (
     /** For a caller that has read, in this transaction, that the meaning has no Current binding. */
     establishUnbound: (candidate: CatalogToStockBindingCandidate) =>
       validateCandidate(candidate).pipe(Effect.flatMap(() => bindUnboundMeaning(persistence, options, candidate))),
+    /** The same for a Stock Item registered in this transaction, which nothing can be bound to yet. */
+    establishRegistered: (candidate: CatalogToStockBindingCandidate) =>
+      validateCandidate(candidate).pipe(Effect.flatMap(() => insertFirstBinding(persistence, options, candidate))),
     correct: ({ candidate, evidence }: CatalogToStockBindingCorrectionInput) =>
       validateCandidate(candidate).pipe(
         Effect.flatMap(() =>

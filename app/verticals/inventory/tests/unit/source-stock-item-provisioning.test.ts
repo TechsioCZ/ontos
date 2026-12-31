@@ -263,6 +263,7 @@ const makeOwnerState = (selected: InventoryBackendConfiguration = configuration(
         ),
       ),
     lockItemAndLocations: () => Effect.void,
+    lockLocations: () => Effect.void,
   };
   const effectiveCorrelations = (key: ExternalStockKey, asOf: string) =>
     correlations.filter(

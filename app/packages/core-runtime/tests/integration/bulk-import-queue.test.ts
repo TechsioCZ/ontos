@@ -1,7 +1,8 @@
 /**
  * Bulk imports and everybody else at one Tenant's row, each through the Action runtime against the migrated Core schema:
  * who gets the row next, what happens to an import that waits too long, is interrupted or loses its authority while it
- * waits, and that a Tenant administrator's workload registration beside them neither deadlocks nor is lost.
+ * waits, that a Tenant administrator's workload registration beside them neither deadlocks nor is lost, and that an
+ * import which prepares before it takes the row keeps nobody waiting and writes only on what it prepared from.
  */
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { and, eq, inArray, sql } from 'drizzle-orm';
@@ -28,6 +29,8 @@ import { allowOwnerAuthorizationOverlay } from '../../src/access/enforcement/own
 import { PrincipalIdSchema } from '../../src/access/ids.ts';
 import type { TrustedPrincipalContext } from '../../src/actions/context.ts';
 import { defineAction } from '../../src/actions/definition.ts';
+import type { ActionTenantLockPreparation } from '../../src/actions/definition.ts';
+import { preparedFactsChanged } from '../../src/actions/prepared-facts-changed.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { makeActionRepository } from '../../src/actions/repository.ts';
 import { makeActionRuntime } from '../../src/actions/runtime.ts';
@@ -100,12 +103,23 @@ interface WriteServices {
 
 /** Where a write runs. By default each one runs in the next of the processes, as a first owner. */
 interface Placement {
+  /** The import reads the Tenant's name before the row, runs this, and under the row expects the name unchanged. */
+  readonly beforeRow?: Effect.Effect<void>;
+  /** The import also asks for a row lock while it prepares. */
+  readonly locksBeforeRow?: boolean;
   readonly owner?: 0 | 1;
   readonly prepares?: boolean;
   readonly process?: 0 | 1 | 2;
 }
 
 const services = (transaction: ScopedTransactionExecutor) => Effect.succeed({ transaction });
+/** The Tenant's name as `source` sees it now. */
+const nameIn = (source: Pick<ScopedTransactionExecutor, 'scope' | 'select'>) =>
+  source
+    .select({ name: tenants.name })
+    .from(tenants)
+    .where(eq(tenants.tenantId, source.scope.tenantId))
+    .pipe(Effect.orDie);
 const machine = (principalId: string, machineTenantId: string) =>
   Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
     authContextRef: `job:queue-write:run:${principalId}`,
@@ -276,12 +290,16 @@ const fixture = Effect.gen(function* bulkImportFixture() {
   const started: string[] = [];
   const deadlines = new Map<string, string>();
   let writes = 0;
+  /** The Tenant's name as each preparation before the row read it. */
+  const preparedNames: string[] = [];
+  /** The Tenant's name as an import that found its preparation outdated read it under the row. */
+  const unpreparedNames: string[] = [];
   /** How many preparation snapshots were read. */
   let snapshots = 0;
   const writeAction = (
     writer: Writer,
     gate: { readonly reached: Deferred.Deferred<null>; readonly release: Deferred.Deferred<null> },
-    prepares: boolean,
+    { beforeRow, locksBeforeRow = false, prepares = false }: Placement,
   ) => {
     const descriptor = {
       accessEvidencePolicy: { captureMode: 'metadata_only', policyKey: `${writer.owner}.queue-write.v1` },
@@ -319,6 +337,33 @@ const fixture = Effect.gen(function* bulkImportFixture() {
       yield* Deferred.succeed(gate.reached, null);
       yield* Deferred.await(gate.release);
     });
+    if (beforeRow !== undefined) {
+      const beforeTenantLock: ActionTenantLockPreparation<WriteServices> = Effect.fn(function* readName(reader) {
+        const [prepared] = yield* nameIn(reader);
+        preparedNames.push(prepared?.name ?? 'unread');
+        if (locksBeforeRow) {
+          yield* reader.select({ name: tenants.name }).from(tenants).for('no key update').pipe(Effect.orDie);
+        }
+        yield* beforeRow;
+        return Effect.fn(function* confirmName(transaction: ScopedTransactionExecutor) {
+          const [current] = yield* nameIn(transaction);
+          return current?.name === prepared?.name ? { transaction } : yield* preparedFactsChanged();
+        });
+      });
+      return defineAction(descriptor, handler, services, {
+        prepareServices: () =>
+          Effect.succeed(
+            Object.assign(
+              Effect.fn(function* readNameUnderTheRow(transaction: ScopedTransactionExecutor) {
+                const [current] = yield* nameIn(transaction);
+                unpreparedNames.push(current?.name ?? 'unread');
+                return { transaction };
+              }),
+              { beforeTenantLock },
+            ),
+          ),
+      });
+    }
     return prepares
       ? defineAction(descriptor, handler, services, {
           prepareServices: Effect.fn(function* prepareQueueWrite(_payload, context) {
@@ -343,7 +388,7 @@ const fixture = Effect.gen(function* bulkImportFixture() {
     const process = processes[placement.process ?? ([0, 1, 2] as const)[writes % 3] ?? 0];
     writes += 1;
     const gate = { reached: yield* Deferred.make<null>(), release: yield* Deferred.make<null>() };
-    const registration = writeAction(writer, gate, placement.prepares === true);
+    const registration = writeAction(writer, gate, placement);
     const { ownerRegistration } = makeTestOperationOwner({ actions: [registration], moduleId: writer.owner });
     const run = runtimeWith({ ownerRegistration }, process[placement.owner ?? 0]).runAction({
       payload: { label },
@@ -407,12 +452,14 @@ const fixture = Effect.gen(function* bulkImportFixture() {
     machinePrincipalId,
     observer,
     partnerId,
+    preparedNames,
     prepareWrite,
     register,
     snapshots: () => snapshots,
     start,
     started,
     tenantId,
+    unpreparedNames,
     workloads,
   };
 });
@@ -835,6 +882,169 @@ it.layer(nativeServices, { excludeTestServices: true })('bulk import queue', (su
         .from(accessWorkloadBindings)
         .where(eq(accessWorkloadBindings.principalId, partnerId));
       expect(bindings).toEqual([{ workloadKey: PARTNER_ADMISSION_WORKLOAD }]);
+    }),
+  );
+
+  suite.effect(
+    'an order, a payment and a registration pass an import that prepares; the next import waits for it',
+    () =>
+      Effect.gen(function* preparationHoldsNoRow() {
+        const { awaitWaiting, callers, preparedNames, register, start, started } = yield* fixture;
+        const preparing = yield* Deferred.make<null>();
+        const go = yield* Deferred.make<null>();
+        const beforeRow = Deferred.succeed(preparing, null).pipe(Effect.andThen(Deferred.await(go)), Effect.asVoid);
+        const prepared = yield* start(IMPORT, 'prepared', callers.own, { beforeRow });
+        yield* Deferred.await(preparing);
+        const next = yield* start(IMPORT, 'next');
+        yield* awaitWaiting(1);
+        // Each of them takes the Tenant row and commits while the import still prepares.
+        for (const write of [yield* start(ORDER, 'order'), yield* start(PAYMENT, 'payment', callers.notification)]) {
+          yield* write.reached;
+          yield* write.release;
+          expect(Exit.isSuccess(yield* write.done)).toBe(true);
+        }
+        expect(Exit.isSuccess(yield* Effect.exit(register))).toBe(true);
+        yield* Deferred.succeed(go, null);
+        for (const write of [prepared, next]) {
+          yield* write.reached;
+          yield* write.release;
+          expect(Exit.isSuccess(yield* write.done)).toBe(true);
+        }
+        expect(started).toEqual(['order', 'payment', 'prepared', 'next']);
+        expect(preparedNames).toHaveLength(1);
+      }),
+  );
+
+  suite.effect('an import whose facts keep moving commits on the new ones, before the 14 imports behind it', () =>
+    Effect.gen(function* factsMoved() {
+      const { awaitWaiting, callers, observer, preparedNames, start, started, tenantId, unpreparedNames } =
+        yield* fixture;
+      const preparing = yield* Deferred.make<null>();
+      const queued = yield* Deferred.make<null>();
+      // Another write commits between every preparation and the row.
+      const beforeRow = Deferred.succeed(preparing, null).pipe(
+        Effect.andThen(Deferred.await(queued)),
+        Effect.andThen(
+          Effect.suspend(() =>
+            observer
+              .update(tenants)
+              .set({ name: `Renamed ${preparedNames.length}` })
+              .where(eq(tenants.tenantId, tenantId)),
+          ),
+        ),
+        Effect.orDie,
+        Effect.asVoid,
+      );
+      const moving = yield* start(IMPORT, 'moving', callers.own, { beforeRow, process: 0 });
+      yield* Deferred.await(preparing);
+      const others = yield* Effect.forEach(
+        Array.from({ length: 14 }, (_, index) => index),
+        (index) => start(IMPORT, `other-${index}`, callers.own, { process: ([0, 1, 2] as const)[index % 3] ?? 0 }),
+      );
+      // One import of each other process waits for the turn in PostgreSQL, the rest for a place in their own process.
+      yield* awaitWaiting(2);
+      yield* Effect.forEach([moving, ...others], ({ release }) => release, { discard: true });
+      yield* Deferred.succeed(queued, null);
+      for (const write of [moving, ...others]) {
+        expect(Exit.isSuccess(yield* write.done)).toBe(true);
+      }
+      expect(started[0]).toBe('moving');
+      expect(started).toHaveLength(15);
+      expect(preparedNames).toEqual(['Imports']);
+      expect(unpreparedNames).toEqual(['Renamed 1']);
+      const invocations = yield* observer
+        .select({ status: actionInvocations.status })
+        .from(actionInvocations)
+        .where(and(eq(actionInvocations.tenantId, tenantId), eq(actionInvocations.actionKey, actionKeyOf(IMPORT))));
+      expect(invocations).toEqual(Array.from({ length: 15 }, () => ({ status: 'succeeded' })));
+    }),
+  );
+
+  suite.effect(
+    'an import that waited for the row behind the write that moved its facts sees what that one committed',
+    () =>
+      Effect.gen(function* movedBehindTheRow() {
+        const { awaitWaiting, callers, observer, preparedNames, start, started, tenantId, unpreparedNames } =
+          yield* fixture;
+        const renamed = yield* Deferred.make<null>();
+        const commit = yield* Deferred.make<null>();
+        const renaming = yield* observer
+          .transaction((transaction) =>
+            transaction
+              .update(tenants)
+              .set({ name: 'Renamed' })
+              .where(eq(tenants.tenantId, tenantId))
+              .pipe(Effect.andThen(Deferred.succeed(renamed, null)), Effect.andThen(Deferred.await(commit))),
+          )
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(renamed);
+        const write = yield* start(IMPORT, 'behind', callers.own, { beforeRow: Effect.void });
+        yield* awaitWaiting(1);
+        yield* Deferred.succeed(commit, null);
+        yield* Fiber.join(renaming);
+        yield* write.release;
+        expect(Exit.isSuccess(yield* write.done)).toBe(true);
+        expect(preparedNames).toEqual(['Imports']);
+        expect(unpreparedNames).toEqual(['Renamed']);
+        expect(started).toEqual(['behind']);
+      }),
+  );
+
+  suite.effect(
+    'a slow preparation and a held row share the 15 seconds, and the import answers the retryable refusal',
+    () =>
+      Effect.gen(function* slowPreparation() {
+        const { callers, start, started } = yield* fixture;
+        const preparing = yield* Deferred.make<null>();
+        const prepared = yield* Deferred.make<null>();
+        const startedAt = yield* Clock.currentTimeMillis;
+        const slow = yield* start(IMPORT, 'slow', callers.own, {
+          beforeRow: Deferred.succeed(preparing, null).pipe(Effect.andThen(Deferred.await(prepared)), Effect.asVoid),
+        });
+        yield* Deferred.await(preparing);
+        const order = yield* start(ORDER, 'order');
+        yield* order.reached;
+        yield* Effect.sleep('9 seconds');
+        yield* Deferred.succeed(prepared, null);
+        expect(failsWith(yield* slow.done, 'ModuleStateCheckUnavailableError')).toBe(true);
+        expect((yield* Clock.currentTimeMillis) - startedAt).toBeLessThan(20_000);
+        yield* order.release;
+        expect(Exit.isSuccess(yield* order.done)).toBe(true);
+        expect(started).toEqual(['order']);
+      }),
+    60_000,
+  );
+
+  suite.effect('PostgreSQL refuses a preparation that locks a row, and nothing is written', () =>
+    Effect.gen(function* preparationLocks() {
+      const { callers, start, started } = yield* fixture;
+      const locking = yield* start(IMPORT, 'locking', callers.own, { beforeRow: Effect.void, locksBeforeRow: true });
+      yield* locking.release;
+      expect(Exit.isFailure(yield* locking.done)).toBe(true);
+      expect(started).toEqual([]);
+    }),
+  );
+
+  suite.effect('an import that loses its workload or its module while it prepares writes nothing', () =>
+    Effect.gen(function* authorityLostWhilePreparing() {
+      const { callers, machinePrincipalId, observer, start, started, tenantId, workloads } = yield* fixture;
+      const granted = workloads[machinePrincipalId] ?? [];
+      const unbound = yield* start(IMPORT, 'unbound', callers.own, {
+        beforeRow: Effect.sync(() => {
+          workloads[machinePrincipalId] = [];
+        }),
+      });
+      expect(failsWith(yield* unbound.done, 'ActionPermissionDenied')).toBe(true);
+      workloads[machinePrincipalId] = granted;
+      const suspended = yield* start(IMPORT, 'suspended', callers.own, {
+        beforeRow: observer
+          .update(tenantModuleStates)
+          .set({ state: 'suspended' })
+          .where(and(eq(tenantModuleStates.tenantId, tenantId), eq(tenantModuleStates.moduleKey, IMPORT.owner)))
+          .pipe(Effect.orDie, Effect.asVoid),
+      });
+      expect(failsWith(yield* suspended.done, 'ModuleStateDeniedError')).toBe(true);
+      expect(started).toEqual([]);
     }),
   );
 });

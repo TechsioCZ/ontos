@@ -162,6 +162,12 @@ const makeExternalStockCorrelationLifecycle = (
             : Effect.fail(rejected('OVERLAPPING_EFFECTIVE_PERIOD')),
         ),
       ),
+  /**
+   * For a caller that has read, in this transaction, that the key correlates to nothing now. A period that overlaps an
+   * ended one is refused by the insert itself, with the same reason.
+   */
+  establishUncorrelated: (input: EstablishExternalStockCorrelationInput) =>
+    makeCandidate(options.makeCorrelationId, input).pipe(Effect.flatMap(persistence.insertCurrent)),
 });
 
 /** Owner composition of the same transaction-bound lifecycle used by Inventory actions. */

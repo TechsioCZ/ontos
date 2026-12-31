@@ -1,7 +1,7 @@
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Effect, Layer, Match, Schema } from 'effect';
+import { DateTime, Effect, Layer, Match, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { getActionServiceFactory } from '../../../../packages/core-runtime/src/actions/definition.ts';
@@ -9,7 +9,10 @@ import { getReadServiceFactory } from '../../../../packages/core-runtime/src/rea
 import { SourceStockPositionResolutionRequestSchema } from '../../shared/apis/source-stock-position-resolution.ts';
 import type { SourceStockPositionRowResolution } from '../../shared/apis/source-stock-position-resolution.ts';
 import { importSourceAssertionAction } from '../../src/actions/import-source-assertion.action.ts';
-import { provisionSourceStockItemAction } from '../../src/actions/provision-source-stock-item.action.ts';
+import {
+  prepareSourceProvisioningServices,
+  provisionSourceStockItemAction,
+} from '../../src/actions/provision-source-stock-item.action.ts';
 import {
   sourceStockPositionResolutionHandler,
   sourceStockPositionResolutionRead,
@@ -51,6 +54,27 @@ const provision = (tables: LedgerTables, item: number, locations: number) =>
     ),
   );
 
+/** The same as Core runs it: prepared before the Tenant lock, then the statements under it. */
+const provisionPrepared = Effect.fn('SourceImportStatementCounts.provisionPrepared')(function* provisionPrepared(
+  tables: LedgerTables,
+  item: number,
+  locations: number,
+) {
+  const input = provisionInputOf(item, locations);
+  const actionInvocationId = provisioningInvocationOf(item);
+  const factory = yield* prepareSourceProvisioningServices(input, { actionInvocationId });
+  const prepare = Option.getOrThrow(Option.fromUndefinedOr(factory.beforeTenantLock));
+  const { statements, value } = yield* recordStatements(tables, (transaction) =>
+    Effect.gen(function* attempt() {
+      const reader = { scope: transaction.scope, select: transaction.select };
+      const locked = yield* prepare(reader, ledgerScope, compositionRevision);
+      const ports = yield* locked(transaction, ledgerScope, compositionRevision);
+      return yield* provisionSourceStockItem(ports, { actionInvocationId, input });
+    }),
+  );
+  return { before: statements.slice(0, 3), under: statements.slice(3), value };
+});
+
 const kindsOf = (statements: readonly LedgerStatement[]) => ({
   inserts: statements.filter(({ kind }) => kind === 'insert').length,
   selects: statements.filter(({ kind }) => kind === 'select').length,
@@ -59,9 +83,9 @@ const kindsOf = (statements: readonly LedgerStatement[]) => ({
 });
 
 it.layer(layers, { excludeTestServices: true })('source stock item provisioning', (suite) => {
-  // Before: 30 statements and 10 row locks for one location, 42 and 16 for two.
+  // Before: 30 statements and 10 row locks for one location, 42 and 16 for two; then 18 and 5 for any number.
   for (const locations of [1, 2, 8]) {
-    suite.effect(`provisions a new item at ${locations} locations with 18 statements and 5 row locks`, () =>
+    suite.effect(`provisions a new item at ${locations} locations with 14 statements and 4 row locks`, () =>
       Effect.gen(function* freshItem() {
         const { rowsOf, statements, value } = yield* provision(inventoryTables({ items: 0, locations }), 1, locations);
 
@@ -69,10 +93,9 @@ it.layer(layers, { excludeTestServices: true })('source stock item provisioning'
           Array.from({ length: locations }, (_, index) => [locationKeyOf(index + 1), 'ESTABLISHED']),
         );
         expect(rowsOf('stock_positions')).toHaveLength(locations);
-        expect(kindsOf(statements)).toEqual({ inserts: 5, selects: 13, total: 18, updates: 0 });
+        expect(kindsOf(statements)).toEqual({ inserts: 5, selects: 9, total: 14, updates: 0 });
         expect(lockedRowsOf(statements)).toEqual([
           'backend_configurations key share',
-          'stock_items update',
           'stock_locations share',
           'catalog_to_stock_bindings update',
           'stock_items update',
@@ -80,6 +103,31 @@ it.layer(layers, { excludeTestServices: true })('source stock item provisioning'
       }).pipe(withStandInDatabaseClock),
     );
   }
+
+  suite.effect(
+    'reads the policy, the receipt and the item before the Tenant lock, and sends 11 statements under it',
+    () =>
+      Effect.gen(function* preparedItem() {
+        const { before, under, value } = yield* provisionPrepared(inventoryTables({ items: 0, locations: 2 }), 1, 2);
+        expect(value.stockItem.disposition).toBe('ESTABLISHED');
+        expect(before.map(({ table }) => table).toSorted()).toEqual([
+          'source_provisioning_policies',
+          'source_stock_item_provisionings',
+          'stock_items',
+        ]);
+        expect(lockedRowsOf(before)).toEqual([]);
+        expect(kindsOf(under)).toEqual({ inserts: 5, selects: 6, total: 11, updates: 0 });
+        expect(under[0]).toMatchObject({ lock: 'key share', table: 'backend_configurations' });
+      }).pipe(withStandInDatabaseClock),
+  );
+
+  suite.effect('adopts under the Tenant lock what it met before it', () =>
+    Effect.gen(function* knownItem() {
+      const { value } = yield* provisionPrepared(inventoryTables({ items: 1, locations: 1 }), 1, 1);
+      expect(value.stockItem.disposition).toBe('ADOPTED');
+      expect(value.positions.map(({ disposition }) => disposition)).toEqual(['ADOPTED']);
+    }).pipe(withStandInDatabaseClock),
+  );
 
   suite.effect('serializes one item key under one policy, and never the whole backend configuration', () =>
     Effect.gen(function* narrowLock() {

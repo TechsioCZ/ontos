@@ -1160,6 +1160,43 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
         }),
       )
       .pipe(Effect.provideContext(ownerRuntime));
+  // An ERP item whose link was ended is sent again: its new period would overlap the ended one. No read under the lock
+  // says so any more, the insert itself refuses it, and everything the attempt wrote is rolled back.
+  const endedVariant = yield* nextId;
+  const endedCard = yield* Schema.decodeUnknownEffect(ProvisionSourceStockItemPayloadSchema)({
+    ...input,
+    catalogSelection: {
+      ...input.catalogSelection,
+      variantRef: { ...input.catalogSelection.variantRef, resourceId: endedVariant },
+    },
+    exactSelectionMeaning: { ...input.exactSelectionMeaning, id: `catalog-variant:${endedVariant}` },
+    itemKey: 'SKU-ENDED',
+  });
+  expect((yield* provision(endedCard)).itemCorrelation.disposition).toBe('ESTABLISHED');
+  yield* endCorrelation({
+    endedAt: DateTime.formatIso(yield* DateTime.now),
+    externalValue: endedCard.itemKey,
+    identifierKind: 'ITEM',
+  });
+  const beforeResend = yield* observe();
+  const otherVariant = yield* nextId;
+  for (const resent of [
+    endedCard,
+    // For another variant the attempt has registered an Item and its Positions before it meets the ended link.
+    yield* Schema.decodeUnknownEffect(ProvisionSourceStockItemPayloadSchema)({
+      ...endedCard,
+      catalogSelection: {
+        ...endedCard.catalogSelection,
+        variantRef: { ...endedCard.catalogSelection.variantRef, resourceId: otherVariant },
+      },
+      exactSelectionMeaning: { ...endedCard.exactSelectionMeaning, id: `catalog-variant:${otherVariant}` },
+    }),
+  ]) {
+    const refused = yield* provision(resent).pipe(Effect.flip);
+    assert(Schema.is(ProvisionSourceStockItemActionIneligibleProblemSchema)(refused));
+    expect(refused.reason).toBe('ITEM_CORRELATION_CONFLICT');
+    expect(yield* observe()).toEqual(beforeResend);
+  }
   // Historical correlations still cover policy.effectiveFrom. A current-time lookup must not return them.
   yield* endCorrelation({
     endedAt: DateTime.formatIso(yield* DateTime.now),
