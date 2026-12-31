@@ -71,7 +71,9 @@ settles each Symmy job whose execution delivery went dead with steps unfinished
 released and the job settled as `settle-released-symmy-job.mts --apply` does, so Symmy reads it `completed_partial` or
 `completed_none` (unfinished steps `denied`, those behind them `unsupported`) and sends the customer again. A job whose
 owner calls need reconciliation is left and named in the boot log. A running delivery's last attempt settles every
-step it could not finish, sent or not, as `unavailable`.
+step it could not finish, sent or not, as `unavailable`. A step sent in a call of several that Core holds is the
+exception: it stays open, the job reads `indeterminate`, its delivery goes dead, and the settlement above ends it by
+the reply the owner's call saved.
 
 ## Product, price and stock readiness
 

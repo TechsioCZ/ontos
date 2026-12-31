@@ -233,6 +233,8 @@ export const SymmyReleasedJobInvocationSchema = Schema.Struct({
   actionInvocationId: InvocationIdSchema,
   actionKey: ActionKeySchema,
   authContextRef: Schema.OptionFromNullOr(Schema.String),
+  /** What Pricing's committed reply states a Price definition did; one saved before it stated this has none. */
+  change: Schema.OptionFromNullOr(Schema.String),
   /** What the owner's committed reply states as `changed`, when it states one. */
   changed: Schema.OptionFromNullOr(Schema.Boolean),
   effectId: EffectIdSchema,
@@ -240,13 +242,15 @@ export const SymmyReleasedJobInvocationSchema = Schema.Struct({
   idempotencyKey: CallKeySchema,
   /** The owner stored no result of the effect: no reply, or a bulk reply that refuses its item. */
   noReply: Schema.Boolean,
+  /** The `outcome` the owner's committed reply names, when it names one. */
+  outcome: Schema.OptionFromNullOr(Schema.String),
   principalId: Schema.OptionFromNullOr(uuid),
   requestHash: Schema.OptionFromNullOr(Schema.String),
   status: Schema.String,
   uncompleted: Schema.Boolean,
 });
 export type SymmyReleasedJobInvocation = typeof SymmyReleasedJobInvocationSchema.Type;
-const CommittedStatusSchema = Schema.Literals(['accepted_change', 'accepted_no_change']);
+const CommittedStatusSchema = Schema.Literals(['accepted_change', 'accepted_no_change', 'invalid', 'unresolved']);
 type CommittedStatus = typeof CommittedStatusSchema.Type;
 interface ReleasedJobOwnerCalls {
   /** Per reconciled effect id: the owner invocation that committed it and the result its reply states. */
@@ -255,6 +259,37 @@ interface ReleasedJobOwnerCalls {
   /** Owner invocations still received and uncompleted, which the cancelled admission fence keeps from committing. */
   readonly uncommitted: readonly string[];
 }
+
+/** What each answer of Pricing settles a Price as. One that is not here does not say what became of the Price. */
+const priceOutcomeStatus = new Map<string, CommittedStatus>([
+  ['PRICE_REVISION_CREATED', 'accepted_change'],
+  ['PRICE_REVISION_UNCHANGED', 'accepted_no_change'],
+  ['PRICE_SOURCE_ASSERTION_KNOWN_INVALID', 'invalid'],
+  ['PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD', 'unresolved'],
+]);
+/** An accepted definition states in `change` what it did. */
+const priceChangeStatus = new Map<string, CommittedStatus>([
+  ['CREATED', 'accepted_change'],
+  ['REUSED', 'accepted_no_change'],
+  ['REVISED', 'accepted_change'],
+]);
+
+/**
+ * What a committed reply settles its effect as, the way the worker reads it. Pricing names an outcome where the other
+ * owners state `changed`; a Price it holds or finds invalid is its answer, and no Price was written. None is a reply
+ * that does not say what became of the effect.
+ */
+const committedStatus = (
+  { actionKey }: SymmyReleasedJobEffect,
+  { change, changed, outcome }: SymmyReleasedJobInvocation,
+): Option.Option<CommittedStatus> => {
+  if (actionKey !== 'commerce.pricing.define-price' && actionKey !== 'commerce.pricing.revise-price') {
+    return changed.pipe(Option.map((stated) => (stated ? 'accepted_change' : 'accepted_no_change')));
+  }
+  return Option.contains(outcome, 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED')
+    ? change.pipe(Option.flatMap((stated) => Option.fromUndefinedOr(priceChangeStatus.get(stated))))
+    : outcome.pipe(Option.flatMap((stated) => Option.fromUndefinedOr(priceOutcomeStatus.get(stated))));
+};
 
 /** The Action and the key an effect was sent under, or none when the Action has no bulk form to be sent in. */
 const sentAs = (effect: SymmyReleasedJobEffect) =>
@@ -274,11 +309,17 @@ const sentUnder = (effect: SymmyReleasedJobEffect, invocation: SymmyReleasedJobI
 const sentToAction = (effect: SymmyReleasedJobEffect, invocation: SymmyReleasedJobInvocation) =>
   Option.exists(sentAs(effect), ({ actionKey }) => actionKey === invocation.actionKey);
 
+/**
+ * The commands whose refusal the worker settles as a denial: the pinned Party create, and a Price definition, whose
+ * every refusal says that no Price was written.
+ */
+const isDeniedByRefusal = ({ actionKey, dependsOn, effectKey }: SymmyReleasedJobEffect) =>
+  actionKey === 'commerce.pricing.define-price' ||
+  (actionKey === 'party.registry.create-party' && effectKey === 'party-create' && dependsOn.length === 0);
+
 /** Called only after matching the effect, its call key, executor and request hash in the same tenant. */
-const isTerminalPartyRejection = (effect: SymmyReleasedJobEffect, invocation: SymmyReleasedJobInvocation) =>
-  effect.actionKey === 'party.registry.create-party' &&
-  effect.effectKey === 'party-create' &&
-  effect.dependsOn.length === 0 &&
+const isTerminalRejection = (effect: SymmyReleasedJobEffect, invocation: SymmyReleasedJobInvocation) =>
+  isDeniedByRefusal(effect) &&
   sentToAction(effect, invocation) &&
   invocation.status === 'rejected' &&
   !invocation.uncompleted &&
@@ -294,10 +335,10 @@ const isTerminalPartyRejection = (effect: SymmyReleasedJobEffect, invocation: Sy
 
 /**
  * What the owner invocations of the unfinished effects allow. One made exactly as its effect recorded it (the
- * effect's Action, executor and request) that committed a reply stating `changed` settles the effect as the worker's
- * recovery would have. A terminal refusal of the pinned Party create is a denial, even if the final worker died
+ * effect's Action, executor and request) that committed a reply stating what it did settles the effect as the worker's
+ * recovery would have. A terminal refusal of the pinned Party create or of a Price definition is a denial, even if the final worker died
  * holding its now expired claim. One still received and uncompleted stays behind the cancelled fence. Anything else
- * (a different, failed or second invocation, a committed reply without `changed`, a recorded invocation Core does not
+ * (a different, failed or second invocation, a committed reply that does not state it, a recorded invocation Core does not
  * hold) is none: its receipt must be reconciled by hand.
  */
 export const releasedJobOwnerCalls = (
@@ -327,11 +368,11 @@ export const releasedJobOwnerCalls = (
             }),
         ),
         Option.flatMap((effect) =>
-          invocation.changed.pipe(
-            Option.map((changed) => ({
+          committedStatus(effect, invocation).pipe(
+            Option.map((status) => ({
               effectId: effect.effectId,
               invocationId: invocation.actionInvocationId,
-              status: changed ? ('accepted_change' as const) : ('accepted_no_change' as const),
+              status,
             })),
           ),
         ),
@@ -359,7 +400,7 @@ export const releasedJobOwnerCalls = (
       continue;
     }
     const effect = Option.getOrUndefined(effectOf(invocation));
-    if (effect === undefined || callsUnder(effect.effectId) !== 1 || !isTerminalPartyRejection(effect, invocation)) {
+    if (effect === undefined || callsUnder(effect.effectId) !== 1 || !isTerminalRejection(effect, invocation)) {
       return Option.none();
     }
     rejected.set(effect.effectId, invocation.actionInvocationId);
@@ -379,6 +420,98 @@ export const releasedJobOwnerCalls = (
     : Option.none();
 };
 
+/** What one committed bulk call of the job's delivery says of one effect, or none when its reply names no answer. */
+export const SymmyCommittedBulkAnswerSchema = Schema.Struct({
+  effectId: Schema.OptionFromNullOr(Schema.String.pipe(Schema.brand('SymmyBulkItemKey'))),
+  outcome: Schema.OptionFromNullOr(Schema.String),
+  /** The outcome the owner's result of the item names, when it names one. */
+  resultOutcome: Schema.OptionFromNullOr(Schema.String),
+});
+export type SymmyCommittedBulkAnswer = typeof SymmyCommittedBulkAnswerSchema.Type;
+/** The item answers and the results after which the owner holds nothing of the effect. */
+const wroteNothing = new Set(['REFUSED', 'UNAVAILABLE']);
+const resultWroteNothing = new Set(['PRICE_SOURCE_ASSERTION_KNOWN_INVALID', 'PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD']);
+const saysNothingWritten = ({ outcome, resultOutcome }: SymmyCommittedBulkAnswer) =>
+  Option.exists(outcome, (stated) => wroteNothing.has(stated)) ||
+  (Option.contains(outcome, 'COMPLETED') && Option.exists(resultOutcome, (stated) => resultWroteNothing.has(stated)));
+
+/**
+ * Whether an owner may have written an effect this settlement would report as not accepted. An older worker takes the
+ * effects out of a committed bulk call once Core no longer answers with its saved reply, which is after some days even
+ * while the reply is still stored, and sends them again. The first call stands as committed whatever the later one says:
+ * an owner judges a resend by what holds then, so a Price it wrote can come back as held, invalid or refused. A call
+ * whose reply cannot be read may have written any of them.
+ */
+export const mayBeWrittenElsewhere = (
+  unfinished: readonly SymmyReleasedJobEffect[],
+  reconciled: ReleasedJobOwnerCalls['reconciled'],
+  answers: readonly SymmyCommittedBulkAnswer[],
+): boolean => {
+  const notAccepted = new Set(
+    unfinished.flatMap(({ actionKey, effectId }) =>
+      symmyBulkOwnerOperationOf(actionKey) === undefined || accepted.has(reconciled.get(effectId)?.status ?? '')
+        ? []
+        : [String(effectId)],
+    ),
+  );
+  return (
+    notAccepted.size > 0 &&
+    answers.some((answer) =>
+      Option.match(answer.effectId, {
+        onNone: () => true,
+        onSome: (id) => notAccepted.has(id) && !saysNothingWritten(answer),
+      }),
+    )
+  );
+};
+
+/**
+ * Refuses the settlement when a committed bulk call of the released delivery may have written an effect it would report
+ * as not accepted. A call names the delivery it was sent for, whatever the rows of its effects name now. Core has no
+ * index of that name: the unique index of the keys narrows the read to the bulk Actions of the Tenant.
+ */
+const refuseForgottenCalls = Effect.fn('SymmyAdministration.refuseForgottenCalls')(function* refuseForgottenCalls(
+  transaction: SymmyAdministrationTransaction,
+  input: Settlement,
+  unfinished: readonly SymmyReleasedJobEffect[],
+  reconciled: ReleasedJobOwnerCalls['reconciled'],
+) {
+  const sentInBulk = unfinished.flatMap(({ actionKey, effectId }) => {
+    const bulk = symmyBulkOwnerOperationOf(actionKey);
+    return bulk === undefined ? [] : [{ actionKey: bulk.actionKey, effectId }];
+  });
+  if (sentInBulk.length === 0) {
+    return yield* Effect.void;
+  }
+  const actionKeys = [...new Set(sentInBulk.map(({ actionKey }) => actionKey))];
+  const effectIds = sentInBulk.map(({ effectId }) => effectId);
+  const answers = yield* transaction
+    .execute(
+      sql`
+      select item->>'itemKey' as "effectId", item->>'outcome' as outcome,
+        item#>>'{result,outcome}' as "resultOutcome"
+      from core.outbox_deliveries d
+      join core.action_invocations i on i.tenant_id=${input.tenantId}::uuid
+        and i.auth_context_ref='job:'||d.worker_key||':run:'||d.outbox_delivery_id::text
+      left join lateral jsonb_array_elements(case when i.committed_reply_json->>'kind'='result'
+          and jsonb_typeof(i.committed_reply_json#>'{encoded,items}')='array'
+        then i.committed_reply_json#>'{encoded,items}' else '[]'::jsonb end) item on true
+      where d.outbox_message_id=${input.outboxMessageId}::uuid
+        and d.worker_key='integration.symmy.execute-symmy-job'
+        and i.action_key = any(${`{${actionKeys.join(',')}}`}::text[])
+        and i.idempotency_key is not null and i.status='succeeded'
+        and (item->>'itemKey' is null or item->>'itemKey' = any(${`{${effectIds.join(',')}}`}::text[]))
+    `,
+      'objects',
+    )
+    .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(SymmyCommittedBulkAnswerSchema))));
+  return mayBeWrittenElsewhere(unfinished, reconciled, answers)
+    ? yield* refused(
+        'An owner committed a call of this job that may have written an effect left unaccepted; reconcile what it wrote',
+      )
+    : yield* Effect.void;
+});
+
 /** The outcome the worker would have stored: the owner's committed result, else the withdrawal it settles as. */
 const releasedEffectOutcome = (
   withdrawal: 'denied' | 'unsupported' | undefined,
@@ -397,7 +530,7 @@ const releasedEffectOutcome = (
  * terminal, so the native worker never runs the job again and its unfinished effects would stay open for good. The
  * admission fence is cancelled first, so no owner can commit any of them afterwards. An effect whose owner call
  * committed exactly as the effect recorded it settles from the owner's committed reply, as the worker's recovery would
- * have (`accepted_change` or `accepted_no_change`). Except for a proven Party create rejection, any other ended
+ * have, a Price Pricing held or found invalid included. Except for a proven rejection of a Party create or a Price definition, any other ended
  * or differing call refuses settlement. Each other effect settles as `unsupported` behind a dependency that
  * did not succeed, otherwise `denied`. A bulk call is read item by item, each for its own effect. Accepted work, Core invocations and every Outbox row stay as they are. The
  * caller MUST propagate failure to roll back its transaction.
@@ -425,7 +558,9 @@ export const settleReleasedSymmyJob = Effect.fn('SymmyAdministration.settleRelea
         i.committed_reply_json is null or answer.outcome is not distinct from 'REFUSED' as "noReply",
         i.completed_at is null as uncompleted,
         case when i.committed_reply_json->>'kind' = 'result' and jsonb_typeof(answer.result->'changed') = 'boolean'
-          then (answer.result->>'changed')::boolean end as changed
+          then (answer.result->>'changed')::boolean end as changed,
+        case when i.committed_reply_json->>'kind' = 'result' then answer.result->>'change' end as change,
+        case when i.committed_reply_json->>'kind' = 'result' then answer.result->>'outcome' end as outcome
       from symmy_integration.job_effects e
       join core.action_invocations i on i.tenant_id = e.tenant_id
         and i.idempotency_key in (e.effect_id::text, e.owner_call->>'idempotencyKey')
@@ -452,7 +587,8 @@ export const settleReleasedSymmyJob = Effect.fn('SymmyAdministration.settleRelea
     );
   }
   const { reconciled, rejectedInvocationIds, uncommitted } = ownerCalls;
-  // A reconciled effect counts as the accepted dependency it is.
+  yield* refuseForgottenCalls(transaction, input, unfinished, reconciled);
+  // A reconciled effect counts as the dependency its owner's answer makes it.
   const settlement = releasedJobSettlement(
     effects.map((effect) => {
       const committed = reconciled.get(effect.effectId);

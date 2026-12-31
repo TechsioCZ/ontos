@@ -8,13 +8,14 @@ import {
   createPartiesBulkRequestIdentity,
   onboardCounterpartyCustomersBulkRequestIdentity,
 } from '@app/party-registry/api/native-action-request-identity';
+import { definePricesBulkRequestIdentity } from '@app/pricing/source-request-identity';
 import { Effect, Match, Option, Schema } from 'effect';
 
 import type { SymmyBulkOwnerOperation } from './symmy-bulk-owner-operations.ts';
 import { SymmyOwnerCallSchema } from './symmy-job-execution.ts';
 import type { SymmyExecutionEffectState, SymmyOwnerCall, SymmyPinnedEffect } from './symmy-job-execution.ts';
+import { SymmyCatalogPricingInventoryIntentSchema } from './symmy-catalog-pricing-inventory-intents.ts';
 import { SymmyPartyCommerceIntentSchema } from './symmy-party-commerce-intents.ts';
-import type { SymmyPartyCommerceIntent } from './symmy-party-commerce-intents.ts';
 
 /** One item of a bulk owner call: the command an effect would send alone, under the effect's id. */
 export type SymmyBulkOwnerItem = Readonly<{ itemKey: string; payload: Schema.Json }>;
@@ -23,13 +24,15 @@ interface ResolvedCommand {
   readonly intentTag: SymmyBulkOwnerOperation['intentTag'];
   readonly payload: Schema.Json;
 }
-const commandOf = (intent: SymmyPartyCommerceIntent): Option.Option<ResolvedCommand> =>
+const BulkIntentSchema = Schema.Union([SymmyPartyCommerceIntentSchema, SymmyCatalogPricingInventoryIntentSchema]);
+const commandOf = (intent: typeof BulkIntentSchema.Type): Option.Option<ResolvedCommand> =>
   Match.value(intent).pipe(
     Match.tag(
       'CreateCounterpartyProfile',
       'EnsureRetailProfile',
       'OnboardCounterpartyCustomer',
       'PartyCreate',
+      'PriceDefine',
       ({ _tag, payload }) => Option.some<ResolvedCommand>({ intentTag: _tag, payload }),
     ),
     Match.orElse(() => Option.none<ResolvedCommand>()),
@@ -42,7 +45,7 @@ export const symmyBulkOwnerItems = (
 ): Option.Option<readonly SymmyBulkOwnerItem[]> =>
   Option.all(
     effects.map((effect) =>
-      Schema.decodeUnknownOption(SymmyPartyCommerceIntentSchema, { onExcessProperty: 'error' })(effect.intent).pipe(
+      Schema.decodeUnknownOption(BulkIntentSchema, { onExcessProperty: 'error' })(effect.intent).pipe(
         Option.flatMap(commandOf),
         Option.filter(
           ({ intentTag }) =>
@@ -67,6 +70,7 @@ export const symmyBulkOwnerRequestHash = (
     Match.when('OnboardCounterpartyCustomer', () => onboardCounterpartyCustomersBulkRequestIdentity(payload)),
     Match.when('EnsureRetailProfile', () => ensureRetailCustomerProfilesBulkRequestIdentity(payload)),
     Match.when('CreateCounterpartyProfile', () => createCounterpartyPurchasingProfilesBulkRequestIdentity(payload)),
+    Match.when('PriceDefine', () => definePricesBulkRequestIdentity(payload)),
     Match.exhaustive,
     Effect.map((identity) => computeActionRequestHash({ ...identity, principal })),
     Effect.option,

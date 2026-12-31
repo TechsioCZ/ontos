@@ -7,7 +7,7 @@ import { withTrustedClock } from '@app/core-runtime/testing/reads';
 import { BulkOwnerActionItemKeySchema } from '@app/shared-contracts/bulk-owner-action';
 import { NodeCrypto } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { DateTime, Duration, Effect, Layer, Result, Schema } from 'effect';
+import { DateTime, Deferred, Duration, Effect, Fiber, Layer, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { assert, expect, it } from 'effect-rstest';
 
@@ -40,6 +40,7 @@ import { deletePriceSourceRows } from '../support/price-source-rows.ts';
 import { policyTerms, priceKey, sourceAssertionFor } from '../support/standing-price-source-policy.fixture.ts';
 
 type PricingTestDatabase = TestDatabaseFromClient<typeof coreRelations>;
+type PricingTransaction = Parameters<Parameters<PricingTestDatabase['transaction']>[0]>[0];
 
 const REVISION = 'a'.repeat(64);
 const policyFrom = '2026-11-01T00:00:00.000Z';
@@ -93,7 +94,7 @@ const world = Effect.gen(function* priceWorld() {
     })),
     correlationId: 'define-price-tenant-lock-postgres',
   };
-  const scoped = (transaction: Parameters<Parameters<PricingTestDatabase['transaction']>[0]>[0]) =>
+  const scoped = (transaction: PricingTransaction) =>
     installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([]));
 
   const supportId = yield* nextId;
@@ -255,6 +256,7 @@ const world = Effect.gen(function* priceWorld() {
   const defineBulk = Effect.fn('DefinePriceTenantLockPostgres.defineBulk')(function* defineBulk<Failure>(
     items: Effect.Success<ReturnType<typeof newPrices>>,
     meanwhile: Effect.Effect<void, Failure, SecureRandom.SecureRandom> = Effect.void,
+    takeLock: (transaction: PricingTransaction) => Effect.Effect<void> = () => Effect.void,
   ) {
     const payload = yield* Schema.decodeUnknownEffect(DefinePricesBulkPayloadSchema)({ items });
     const actionInvocationId = yield* nextId;
@@ -306,11 +308,35 @@ const world = Effect.gen(function* priceWorld() {
             factory.beforeTenantLock({ scope: owner.scope, select: owner.select }, scope, REVISION),
           );
           yield* meanwhile.pipe(Effect.orDie);
+          yield* takeLock(transaction);
           const [held, ended] = yield* Effect.timed(underLock(owner, confirmed));
           return { ...ended, heldMs: Duration.toMillis(held) };
         }).pipe(withTrustedClock(transaction)),
       )
       .pipe(Effect.provideContext(savepoints));
+  });
+  /**
+   * How long an order that asks for the company as soon as a bulk call has it waits: until the call has committed. The
+   * lock is one of this test's own, taken where Core takes the company's.
+   */
+  const waitBehindBulk = Effect.fn('DefinePriceTenantLockPostgres.waitBehindBulk')(function* waitBehindBulk(
+    count: number,
+  ) {
+    const items = yield* newPrices(count);
+    const taken = yield* Deferred.make<boolean>();
+    const company = `define-price-tenant-lock:${tenantId}`;
+    const lock = (transaction: PricingTransaction) =>
+      transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${company}, 0))`).pipe(Effect.orDie);
+    const order = yield* Deferred.await(taken).pipe(
+      Effect.andThen(Effect.timed(admin.transaction(lock))),
+      Effect.forkChild,
+    );
+    const { answers } = yield* defineBulk(items, Effect.void, (transaction) =>
+      lock(transaction).pipe(Effect.andThen(Deferred.succeed(taken, true)), Effect.asVoid),
+    );
+    expect(answers.every(({ outcome }) => outcome === 'COMPLETED')).toBe(true);
+    const [waited] = yield* Fiber.join(order);
+    return Duration.toMillis(waited);
   });
   const storedPrices = admin
     .execute<{ readonly count: number }>(
@@ -322,7 +348,7 @@ const world = Effect.gen(function* priceWorld() {
   const withdrawPolicy = admin
     .execute(sql`delete from pricing.external_price_source_policies where tenant_id = ${tenantId}::uuid`)
     .pipe(Effect.asVoid);
-  return { define, defineBulk, newPrices, storedPrices, supportCurrencies, withdrawPolicy };
+  return { define, defineBulk, newPrices, storedPrices, supportCurrencies, waitBehindBulk, withdrawPolicy };
 });
 
 it.layer(Layer.merge(NodeCrypto.layer, ExternalPriceInputBoundaryFactoryLive), { excludeTestServices: true })(
@@ -399,6 +425,28 @@ it.layer(Layer.merge(NodeCrypto.layer, ExternalPriceInputBoundaryFactoryLive), {
       ),
     );
 
+    suite.effect('an order waits less than half a second for the Prices the worker sends in one call', () =>
+      Effect.scoped(
+        Effect.gen(function* contendedBulk() {
+          const { waitBehindBulk } = yield* world;
+          // The first call of a connection also pays for its plans.
+          yield* waitBehindBulk(1);
+          const measured = yield* Effect.forEach(
+            [1, 4, 8, 16],
+            Effect.fnUntraced(function* measure(prices) {
+              const waits = yield* Effect.forEach([1, 2, 3, 4, 5], () => waitBehindBulk(prices), { concurrency: 1 });
+              const sorted = waits.toSorted((left, right) => left - right);
+              return { longestMs: sorted.at(-1), medianMs: sorted[2], prices };
+            }),
+            { concurrency: 1 },
+          );
+          yield* Effect.logInfo('Time an order waits behind a bulk Price call, its commit included', measured);
+          const eight = measured.find(({ prices }) => prices === 8);
+          expect(eight?.medianMs).toBeLessThan(500);
+        }),
+      ),
+    );
+
     suite.effect('a Price of another Tenant is refused alone', () =>
       Effect.scoped(
         Effect.gen(function* partialBulk() {
@@ -410,6 +458,27 @@ it.layer(Layer.merge(NodeCrypto.layer, ExternalPriceInputBoundaryFactoryLive), {
           assert.isDefined(foreign);
           const itemKey = BulkOwnerActionItemKeySchema.make('price-of-another-tenant');
           const { answers } = yield* defineBulk([first, { ...foreign, itemKey }, last]);
+          expect(answers.map(({ outcome }) => outcome)).toEqual(['COMPLETED', 'REFUSED', 'COMPLETED']);
+          expect(yield* storedPrices).toBe(2);
+        }),
+      ),
+    );
+
+    suite.effect('a Price of another company of the Tenant is refused alone', () =>
+      Effect.scoped(
+        Effect.gen(function* anotherCompany() {
+          const { defineBulk, newPrices, storedPrices } = yield* world;
+          const [first, second, third] = yield* newPrices(3);
+          assert.isDefined(first);
+          assert.isDefined(second);
+          assert.isDefined(third);
+          const { identityKey } = second.payload;
+          const commercialScope = { ...identityKey.commercialScope, sellingLegalEntityId: yield* nextId };
+          const foreign = {
+            ...second,
+            payload: { ...second.payload, identityKey: { ...identityKey, commercialScope } },
+          };
+          const { answers } = yield* defineBulk([first, foreign, third]);
           expect(answers.map(({ outcome }) => outcome)).toEqual(['COMPLETED', 'REFUSED', 'COMPLETED']);
           expect(yield* storedPrices).toBe(2);
         }),

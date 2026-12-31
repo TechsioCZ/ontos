@@ -2,8 +2,10 @@ import { Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
+  mayBeWrittenElsewhere,
   releasedJobOwnerCalls,
   releasedJobSettlement,
+  SymmyCommittedBulkAnswerSchema,
   SymmyReleasedJobEffectSchema,
   SymmyReleasedJobInvocationSchema,
   SymmyReleasedJobItemSchema,
@@ -119,10 +121,12 @@ const ownerCall = (overrides: Partial<typeof SymmyReleasedJobInvocationSchema.En
     actionInvocationId: invocationId,
     actionKey: 'commerce.catalog.confirm-variant-combination',
     authContextRef: null,
+    change: null,
     changed: false,
     effectId: id(1),
     idempotencyKey: id(1),
     noReply: false,
+    outcome: null,
     principalId: executor,
     requestHash: ownerRequest,
     status: 'succeeded',
@@ -287,5 +291,164 @@ describe('a released customer import whose owner calls carried several effects',
     ]) {
       expect(Option.isNone(releasedJobOwnerCalls([member(1)], [invocation]))).toBe(true);
     }
+  });
+});
+
+const answerOf = (outcome: string | null, change: string | null = null) => ({ change, changed: null, outcome });
+
+const statusOf = (actionKey: string, answer: ReturnType<typeof answerOf>) => {
+  const price = {
+    ...pinnedConfirm(null),
+    actionKey: Schema.decodeUnknownSync(SymmyReleasedJobEffectSchema.fields.actionKey)(actionKey),
+  };
+  return releasedJobOwnerCalls([price], [ownerCall({ actionKey, ...answer })]).pipe(
+    Option.flatMap(({ reconciled }) => Option.fromUndefinedOr(reconciled.get(id(1)))),
+    Option.map(({ status }) => status),
+    Option.getOrUndefined,
+  );
+};
+
+describe('a released job whose Prices Pricing answered', () => {
+  const ACCEPTED = 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED';
+  it('settles a definition sent alone as what Pricing says it did, held and invalid ones too', () => {
+    const define = 'commerce.pricing.define-price';
+    expect(statusOf(define, answerOf(ACCEPTED, 'CREATED'))).toBe('accepted_change');
+    expect(statusOf(define, answerOf(ACCEPTED, 'REVISED'))).toBe('accepted_change');
+    expect(statusOf(define, answerOf(ACCEPTED, 'REUSED'))).toBe('accepted_no_change');
+    expect(statusOf(define, answerOf('PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD'))).toBe('unresolved');
+    expect(statusOf(define, answerOf('PRICE_SOURCE_ASSERTION_KNOWN_INVALID'))).toBe('invalid');
+  });
+
+  it('settles a revision as what Pricing says it did', () => {
+    const revise = 'commerce.pricing.revise-price';
+    expect(statusOf(revise, answerOf('PRICE_REVISION_CREATED'))).toBe('accepted_change');
+    expect(statusOf(revise, answerOf('PRICE_REVISION_UNCHANGED'))).toBe('accepted_no_change');
+  });
+
+  it('leaves a reply that does not say what became of the Price to a person', () => {
+    const define = 'commerce.pricing.define-price';
+    for (const answer of [
+      // Pricing saved replies before they stated the change.
+      answerOf(ACCEPTED),
+      answerOf(ACCEPTED, 'SOMETHING_ELSE'),
+      answerOf('PRICE_SOURCE_ASSERTION_DEPENDENCY_UNAVAILABLE'),
+      answerOf(null, 'CREATED'),
+      answerOf(null),
+    ]) {
+      expect(statusOf(define, answer), JSON.stringify(answer)).toBeUndefined();
+    }
+    // Only Pricing names what it did this way.
+    expect(statusOf('commerce.catalog.update-product', answerOf(ACCEPTED, 'CREATED'))).toBeUndefined();
+  });
+
+  it('denies a Price that Pricing refused in the exact call it was sent in, and what waited for it', () => {
+    const bulkCallKey = '1fb8ab6d-5c38-5f3e-9d53-4d2f7f7f4c11';
+    const bulkActionKey = 'commerce.pricing.define-prices-bulk';
+    const price = Schema.decodeUnknownSync(SymmyReleasedJobEffectSchema)({
+      ...Schema.encodeSync(SymmyReleasedJobEffectSchema)(pinnedConfirm(null)),
+      actionKey: 'commerce.pricing.define-price',
+      authContextRef: 'pinned-authority',
+      bulkCallKey,
+      effectKey: 'price-define',
+    });
+    const refusedItem = (overrides: Partial<typeof SymmyReleasedJobInvocationSchema.Encoded> = {}) =>
+      ownerCall({
+        actionKey: bulkActionKey,
+        authContextRef: 'pinned-authority',
+        changed: null,
+        idempotencyKey: bulkCallKey,
+        noReply: true,
+        status: 'rejected',
+        ...overrides,
+      });
+    const calls = Option.getOrThrow(releasedJobOwnerCalls([price], [refusedItem()]));
+    expect(calls.rejectedInvocationIds).toEqual([invocationId]);
+    expect(calls.reconciled.size).toBe(0);
+    const waiting = effect(2, customer, 'after', [on('price-define')]);
+    expect(Object.fromEntries(releasedJobSettlement([price, waiting], items))).toEqual({
+      [id(1)]: 'denied',
+      [id(2)]: 'unsupported',
+    });
+    for (const other of [
+      refusedItem({ requestHash: '8'.repeat(64) }),
+      refusedItem({ principalId: invocationId }),
+      refusedItem({ authContextRef: 'another-authority' }),
+      refusedItem({ actionKey: 'commerce.pricing.define-price' }),
+      refusedItem({ idempotencyKey: id(1) }),
+      refusedItem({ status: 'failed' }),
+      refusedItem({ uncompleted: true }),
+      // The call committed and names no answer for this Price.
+      refusedItem({ noReply: false, status: 'succeeded' }),
+    ]) {
+      expect(Option.isNone(releasedJobOwnerCalls([price], [other])), JSON.stringify(other)).toBe(true);
+    }
+  });
+
+  it('keeps what waited for a held Price from counting as accepted', () => {
+    const held = { ...pinnedConfirm(), state: 'settled', status: Option.some('unresolved') };
+    const settlement = releasedJobSettlement([held, effect(2, customer, 'after', [on('readiness-confirm')])], items);
+    expect(Object.fromEntries(settlement)).toEqual({ [id(2)]: 'unsupported' });
+  });
+});
+
+describe('a released job whose effects left a committed bulk call', () => {
+  const answers = Schema.decodeUnknownSync(Schema.Array(SymmyCommittedBulkAnswerSchema));
+  const price = (index: number) =>
+    Schema.decodeUnknownSync(SymmyReleasedJobEffectSchema)({
+      ...Schema.encodeSync(SymmyReleasedJobEffectSchema)(pinnedConfirm(null)),
+      actionKey: 'commerce.pricing.define-price',
+      effectId: id(index),
+      effectKey: 'price-define',
+    });
+  const prices = [price(1), price(2)];
+  const answer = (outcome: string | null, effectId: string | null = id(1), resultOutcome: string | null = null) => ({
+    effectId,
+    outcome,
+    resultOutcome,
+  });
+  const created = answer('COMPLETED', id(1), 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED');
+  const reconciledAs = (status: 'accepted_change' | 'accepted_no_change' | 'invalid' | 'unresolved') =>
+    new Map([[id(1), { invocationId, status }]]);
+  const none = new Map<string, never>();
+
+  it('never withdraws an effect such a call completed, or may have', () => {
+    for (const answered of [created, answer('SOMETHING_ELSE'), answer('COMPLETED'), answer(null), answer(null, null)]) {
+      expect(
+        mayBeWrittenElsewhere(prices, none, answers([answer('REFUSED', id(2)), answered])),
+        answered.outcome ?? 'none',
+      ).toBe(true);
+    }
+  });
+
+  it('never reports a written Price as held, invalid or refused by the call it was sent in again', () => {
+    const again = [
+      {
+        answered: answer('COMPLETED', id(1), 'PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD'),
+        ends: reconciledAs('unresolved'),
+      },
+      { answered: answer('COMPLETED', id(1), 'PRICE_SOURCE_ASSERTION_KNOWN_INVALID'), ends: reconciledAs('invalid') },
+      { answered: answer('REFUSED'), ends: none },
+    ];
+    for (const { answered, ends } of again) {
+      expect(
+        mayBeWrittenElsewhere(prices, ends, answers([created, answered])),
+        answered.resultOutcome ?? 'refused',
+      ).toBe(true);
+      // Alone, that answer is the end of a Price nobody wrote.
+      expect(mayBeWrittenElsewhere(prices, ends, answers([answered]))).toBe(false);
+    }
+  });
+
+  it('keeps a Price the later call accepted, and withdraws one no call wrote', () => {
+    for (const status of ['accepted_change', 'accepted_no_change'] as const) {
+      expect(mayBeWrittenElsewhere([price(1)], reconciledAs(status), answers([created]))).toBe(false);
+    }
+    const settledElsewhere = answer('COMPLETED', id(3));
+    expect(
+      mayBeWrittenElsewhere(prices, none, answers([answer('REFUSED'), answer('UNAVAILABLE', id(2)), settledElsewhere])),
+    ).toBe(false);
+    expect(mayBeWrittenElsewhere(prices, none, [])).toBe(false);
+    // Nothing of an Action without a bulk form was ever in such a call.
+    expect(mayBeWrittenElsewhere([pinnedConfirm(null)], none, answers([answer(null, null)]))).toBe(false);
   });
 });

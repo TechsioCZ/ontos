@@ -5290,7 +5290,8 @@ it.layer(NodeCrypto.layer)((suite) => {
             status: 409,
           }),
         );
-        expect(yield* send).toEqual({ status: 'reply_lost' });
+        // Whatever Core still holds of it, the call stays open: its effects are not sent again under another key.
+        expect(isRetryableOwnerFailure(yield* Effect.flip(send))).toBe(false);
       }).pipe(asSymmyWorker),
     );
   });

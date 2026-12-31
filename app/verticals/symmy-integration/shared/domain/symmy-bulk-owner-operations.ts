@@ -1,6 +1,6 @@
 /**
- * The owner operations of a customer import that have a bulk form, each with the bulk Action the job worker sends
- * several effects in. A plan, an effect and a route configuration name the single operation only; which Action carries
+ * The owner operations of an import that have a bulk form, each with the bulk Action that carries
+ * several effects in one call. A plan, an effect and a route configuration name the single operation only; which Action carries
  * it is this one table's knowledge.
  */
 export const symmyBulkOwnerOperations = [
@@ -31,6 +31,13 @@ export const symmyBulkOwnerOperations = [
     intentTag: 'CreateCounterpartyProfile',
     moduleId: 'commerce.customer-context',
     singleActionKey: 'commerce.customer-context.create-counterparty-purchasing-profile',
+  },
+  {
+    actionKey: 'commerce.pricing.define-prices-bulk',
+    declarationKey: 'commerce.pricing.price.define-bulk',
+    intentTag: 'PriceDefine',
+    moduleId: 'commerce.pricing',
+    singleActionKey: 'commerce.pricing.define-price',
   },
 ] as const;
 export type SymmyBulkOwnerOperation = (typeof symmyBulkOwnerOperations)[number];
