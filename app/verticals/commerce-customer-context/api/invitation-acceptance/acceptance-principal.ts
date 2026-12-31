@@ -21,7 +21,7 @@ const options = { acceptsOperation: INVITATION_ACCEPTANCE_GATEWAY_OPERATION } as
 
 export const authenticateInvitationAcceptancePrincipal = makeMicroverticalHttpPrincipalAuthentication(
   (authorization: Redacted.Redacted<string | undefined>) =>
-    verifier.verifyAssertionClaims(authorization, options).pipe(
+    verifier.readAssertionClaims(authorization, options).pipe(
       Effect.filterOrFail(
         ({ actor, tokenUse }) => actor === undefined && tokenUse === undefined,
         () => ActionPrincipalInvalidErrorSchema.make({ reason: 'This assertion does not authenticate this route' }),

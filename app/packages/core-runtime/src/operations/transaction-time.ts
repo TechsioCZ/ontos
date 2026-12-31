@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
-import { Cause, Context, DateTime, Effect, Exit, Option, Predicate, Schema } from 'effect';
+import { Cause, Clock, Context, DateTime, Duration, Effect, Exit, Option, Predicate, Schema } from 'effect';
 import type { CoreDbExecutor, CoreTransaction } from '../db/types.ts';
 import { OperationContextUnavailable } from './errors.ts';
 
@@ -49,15 +49,110 @@ export const TrustedClock = Context.Reference<Effect.Effect<DateTime.Utc, Operat
 );
 
 /**
+ * One instant the database stated and when, on this process's monotonic clock, it was asked for and had answered. The
+ * database was in it somewhere between the two, so at any later moment its clock is between the instant plus the time
+ * since the answer and the instant plus the time since the question.
+ */
+export interface TrustedInstant {
+  readonly answeredAtNanos: bigint;
+  readonly askedAtNanos: bigint;
+  readonly statedAt: DateTime.Utc;
+}
+
+/** The newest instant one request holds, shared by every step and transaction of it: they all read one database. */
+interface HeldTrustedInstantState {
+  newest: TrustedInstant | null;
+  /** The latest millisecond this request already stated as reached, so its own times never run backwards. */
+  reachedMillis: number;
+}
+const HeldTrustedInstant = Context.Reference<HeldTrustedInstantState | null>(
+  '@app/core-runtime/operations/transaction-time/HeldTrustedInstant',
+  { defaultValue: () => null },
+);
+
+/** Two clocks of the same rate drift apart by less than a statement takes; past this the database is asked again. */
+const TRUSTED_INSTANT_REUSE = Duration.toNanosUnsafe(Duration.seconds(1));
+
+/** Keeps an instant a statement of this request already carried, so nothing asks the database for it again. */
+export const holdTrustedInstant = (instant: TrustedInstant) =>
+  HeldTrustedInstant.pipe(
+    Effect.flatMap((held) =>
+      Effect.sync(() => {
+        if (held !== null) {
+          held.newest = instant;
+          held.reachedMillis = Math.max(held.reachedMillis, DateTime.toEpochMillis(instant.statedAt));
+        }
+      }),
+    ),
+  );
+
+const readTrustedInstant = Effect.gen(function* readTrustedInstant() {
+  const askedAtNanos = yield* Clock.monotonicTimeNanos;
+  const statedAt = yield* Effect.flatten(TrustedClock);
+  const instant: TrustedInstant = { answeredAtNanos: yield* Clock.monotonicTimeNanos, askedAtNanos, statedAt };
+  yield* holdTrustedInstant(instant);
+  return instant;
+});
+
+/**
  * An owner's "now". Every owner asks the one database clock, so an instant asked for later is never earlier than one
  * another owner already put on its proof, and an owner routine never sees one ahead of its own clock. Never compare or
  * mix it with the application clock. Ask once where a computation starts, and again where a proof states its end.
  */
-export const trustedNow = Effect.flatten(TrustedClock);
+export const trustedNow = readTrustedInstant.pipe(Effect.map(({ statedAt }) => statedAt));
+
+const heldTrustedInstant = Effect.gen(function* heldTrustedInstant() {
+  const held = yield* HeldTrustedInstant;
+  const newest = held?.newest ?? null;
+  return newest !== null && (yield* Clock.monotonicTimeNanos) - newest.askedAtNanos < TRUSTED_INSTANT_REUSE
+    ? newest
+    : yield* readTrustedInstant;
+});
+
+const millisBetween = (from: bigint, to: bigint) => Duration.toMillis(Duration.nanos(to - from));
+
+/** The database's clock is at `instant` or earlier than this now. */
+export const latestAfter = ({ askedAtNanos, statedAt }: TrustedInstant) =>
+  Clock.monotonicTimeNanos.pipe(
+    Effect.map((nanos) =>
+      // The database states microseconds and a `Date` keeps the millisecond they began in.
+      DateTime.makeUnsafe(DateTime.toEpochMillis(statedAt) + 1 + Math.ceil(millisBetween(askedAtNanos, nanos))),
+    ),
+  );
+
+/**
+ * "Now" for judging what another owner stated: no database clock is past it. A proof issued during this very request is
+ * never ahead of it, and one that ended is never still current at it. It costs no statement while the request holds an
+ * instant. Never write it, state it on a proof or give it to an owner routine: that is `trustedNowAtEarliest`.
+ */
+export const trustedNowAtLatest = heldTrustedInstant.pipe(Effect.flatMap(latestAfter));
+
+/**
+ * "Now" for what this owner writes, states on a proof or gives to a routine: the database's clock already reached it, so
+ * nobody finds it in the future. It costs no statement while the request holds an instant. It may be behind an instant
+ * another owner stated a moment ago, so never judge a proof with it: that is `trustedNowAtLatest`.
+ */
+export const trustedNowAtEarliest = Effect.gen(function* trustedNowAtEarliest() {
+  const { answeredAtNanos, statedAt } = yield* heldTrustedInstant;
+  const elapsed = Math.floor(millisBetween(answeredAtNanos, yield* Clock.monotonicTimeNanos));
+  const held = yield* HeldTrustedInstant;
+  const reached = Math.max(held?.reachedMillis ?? 0, DateTime.toEpochMillis(statedAt) + elapsed);
+  if (held !== null) {
+    held.reachedMillis = reached;
+  }
+  return DateTime.makeUnsafe(reached);
+});
 
 /** Runs an owner step on the clock of `database`: its open transaction, or the pool where none is open. */
-export const withTrustedClock = (database: Pick<CoreDbExecutor, 'execute'>) =>
-  Effect.updateService(TrustedClock, () => readOperationTime(database, sql`select clock_timestamp() as operation_at`));
+export const withTrustedClock =
+  (database: Pick<CoreDbExecutor, 'execute'>) =>
+  <Value, Failure, Requirements>(step: Effect.Effect<Value, Failure, Requirements>) =>
+    step.pipe(
+      Effect.updateService(TrustedClock, () =>
+        readOperationTime(database, sql`select clock_timestamp() as operation_at`),
+      ),
+      Effect.updateService(HeldTrustedInstant, (held) => held ?? { newest: null, reachedMillis: 0 }),
+    );
 
 /**
  * The clock an owner step could not read. A step with no failure of its own for it dies with it, so the runtime looks

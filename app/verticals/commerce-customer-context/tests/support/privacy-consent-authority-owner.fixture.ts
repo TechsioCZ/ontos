@@ -37,6 +37,7 @@ import { NodeCrypto, NodeHttpServer, NodeRuntime, NodeServices, NodeSocket } fro
 import { HttpApiBuilder, createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import {
   Array as EffectArray,
+  Clock,
   Config,
   Context,
   FileSystem,
@@ -618,6 +619,7 @@ const readDeclaredEnrollmentPhases = Effect.fn('RetainedConsentOwner.readDeclare
   ) {
     const principal = yield* bindGatewayPrincipalVerifier(CUSTOMER_CONTEXT_APP_ID, ultramodernApiMarker).verify(
       command.authorization,
+      { databaseTimeSeconds: Clock.currentTimeMillis.pipe(Effect.map((millis) => millis / 1000)) },
     );
     const input = yield* Schema.decodeUnknownEffect(ReadEnrollmentAttemptInputSchema)({
       portalEnrollmentAttemptId: command.attemptId,
@@ -774,6 +776,7 @@ const readOwnedBinding = Effect.fn('RetainedConsentOwner.readOwnedBinding')(func
   );
   const principal = yield* bindGatewayPrincipalVerifier(CUSTOMER_CONTEXT_APP_ID, ultramodernApiMarker).verify(
     command.authorization,
+    { databaseTimeSeconds: Clock.currentTimeMillis.pipe(Effect.map((millis) => millis / 1000)) },
   );
   if (
     principal.principalId !== expected.managerPrincipalId ||

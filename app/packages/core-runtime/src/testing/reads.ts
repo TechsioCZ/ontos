@@ -201,6 +201,11 @@ const COMPOSITION_FENCE_SUBSCRIPTIONS: ReadonlyMap<string, { readonly subscripti
       'select "phase", "revision", "subscriptions_json", "valid_until" > clock_timestamp() from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1',
       { subscriptionsJson: [] },
     ],
+    // The admission before any transaction also carries the database's own instant.
+    [
+      'select "phase", "revision", null, "valid_until" > clock_timestamp(), clock_timestamp()::text from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1',
+      { subscriptionsJson: null },
+    ],
   ]);
 
 export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* makeReadTestHarness(
@@ -278,6 +283,7 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
             revision: options.compositionRevision,
             subscriptionsJson: fence.subscriptionsJson,
             unexpired: true,
+            witnessedAt: options.operationTime,
           },
         ];
       }

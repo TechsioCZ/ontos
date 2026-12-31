@@ -131,7 +131,7 @@ it.live('refuses an expired assertion and cleans only fully expired evidence', (
       const prune = pruneReplayLedger(
         database.executor,
         'assertions',
-        new Date((now - GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS - 5) * 1000),
+        sql<Date>`to_timestamp(${now - GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS - 5}::double precision)`,
       );
       // While another process cleans, a cleanup returns at once without removing anything, and a redemption still passes.
       const other = yield* makeAuthDatabase(connections.runtime);

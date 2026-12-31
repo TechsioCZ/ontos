@@ -174,6 +174,8 @@ export interface GatewayOriginatorEvidenceService {
    */
   readonly load: (input: {
     readonly actionInvocationId: string;
+    /** The clock the invocation was recorded on, not this process's. */
+    readonly nowSeconds: number;
     readonly originatorActions: readonly string[];
     readonly tenantId: string;
   }) => Effect.Effect<AdmittedOriginator, GatewayDelegationError>;

@@ -2,6 +2,7 @@ import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principa
 import { bindGatewayPrincipalVerifier } from '@app/gateway-principal-verifier/server';
 import type { GatewayPrincipalVerifierConfiguration } from '@app/gateway-principal-verifier/server';
 import { GatewayAssertionRedemptionService } from '@app/core-runtime/auth/gateway-assertion-redemption';
+import { readGatewayReadLease } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { ActiveApplicationCompositionService } from '@app/core-runtime/modules/active-application-composition';
 import { Context, Effect, Layer, Schema } from 'effect';
 import type { Redacted } from 'effect';
@@ -129,7 +130,8 @@ const authorize = Effect.fn('CommercePortalAuthVerificationWorkloadAuthorization
     }),
   );
   const grant = configuration.grants.find((candidate) => matchesGrant(principal, input.request, candidate));
-  if (grant === undefined) {
+  // No read of Core's runs here, so an assertion nothing redeemed would never have its time judged.
+  if (grant === undefined || readGatewayReadLease(principal) !== undefined) {
     return yield* Effect.fail(rejected('The workload principal is not granted for this exact Commerce request'));
   }
   return principal;

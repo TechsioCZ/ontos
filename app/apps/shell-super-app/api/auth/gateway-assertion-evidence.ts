@@ -24,6 +24,7 @@ import { jwtVerify } from 'jose';
 import type { RevalidatedSubjectContext } from './external-identity/delegated-session.ts';
 import { validateDelegationAuthentication } from './gateway-delegation-authentication.service.ts';
 import { GatewayDelegationError, delegationForbidden, delegationUnavailable } from './gateway-delegation-errors.ts';
+import { GatewayIssuer } from './gateway-issuer-service.ts';
 import { isExternalSessionSubject } from './gateway-delegation-external-session.ts';
 import { bindingAttestsSource } from './gateway-delegation-policy.ts';
 import type { GatewayModuleBinding } from './gateway-delegation-policy.ts';
@@ -83,6 +84,12 @@ export const readVerifiedGatewayAssertion = (
   witness: VerifiedGatewayAssertion,
 ): VerifiedAssertionEvidence | undefined =>
   Schema.is(witnessSchema)(witness) ? VerifiedGatewayAssertionValue.read(witness) : undefined;
+
+/** The clock every assertion is issued on, for judging the time of one the Shell is shown. */
+export const gatewayNow = GatewayIssuer.pipe(
+  Effect.flatMap((issuer) => issuer.now()),
+  Effect.mapError(delegationUnavailable('subject_authentication_unavailable')),
+);
 
 interface ModuleSourceAssertionInput {
   readonly assertion: Redacted.Redacted;

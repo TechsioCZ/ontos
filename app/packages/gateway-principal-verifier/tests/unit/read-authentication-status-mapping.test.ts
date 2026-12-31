@@ -105,7 +105,6 @@ const provideComposition = (fixture: ReadAuthenticationFixture) =>
 
 const verifyAndRedeem = (fixture: ReadAuthenticationFixture, redemption: Redemption) =>
   verifier.verifyAndRedeem(Redacted.make(`Bearer ${fixture.token}`), {
-    currentTimeSeconds: Effect.succeed(currentTimeSeconds),
     environment: fixture.environment,
     redemption,
   });
@@ -151,7 +150,7 @@ it.effect('reading an assertion without redeeming it never spends the credential
     const redemption = makeSingleUseRedemption();
     yield* verifier
       .verify(Redacted.make(`Bearer ${fixture.token}`), {
-        currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+        databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
         environment: fixture.environment,
       })
       .pipe(provideComposition(fixture));
@@ -218,7 +217,7 @@ it.effect(
 
       const releaseFailure = yield* verifier
         .verify(Redacted.make(`Bearer ${otherRelease.token}`), {
-          currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+          databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
           environment: otherRelease.environment,
         })
         .pipe(provideComposition(otherRelease), Effect.flip);

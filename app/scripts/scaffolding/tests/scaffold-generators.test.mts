@@ -21,7 +21,7 @@ import {
   Layer,
   Schema,
 } from '@modern-js/bff-effect/effect-edge';
-import { Cause, Clock, ConfigProvider, Duration, Predicate, Redacted } from 'effect';
+import { Cause, ConfigProvider, Duration, Predicate, Redacted } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { SignJWT, exportJWK, generateKeyPair, generateSecret, importJWK } from 'jose';
 import type { JWK } from 'jose';
@@ -34,7 +34,11 @@ import {
 import { scopeGrantRegistrarLayer } from '../../../apps/shell-super-app/tests/support/gateway-issuer-layer.ts';
 import { TrustedPrincipalContextSchema } from '../../../packages/core-runtime/src/actions/principal-context.ts';
 import type { TrustedPrincipalContext } from '../../../packages/core-runtime/src/actions/principal-context.ts';
-import { GatewayAssertionRedemptionService } from '../../../packages/core-runtime/src/auth/gateway-assertion-redemption.ts';
+import {
+  GatewayAssertionRedemptionService,
+  GatewayAssertionReplayError,
+} from '../../../packages/core-runtime/src/auth/gateway-assertion-redemption.ts';
+import type { GatewayAssertionRedemption } from '../../../packages/core-runtime/src/auth/gateway-assertion-redemption.ts';
 import {
   ActiveApplicationCompositionService,
   ActiveApplicationCompositionSnapshotSchema,
@@ -59,6 +63,7 @@ import {
 import { deriveActiveApplicationCompositionSnapshot } from '../../active-application-composition.mts';
 import { createSharedRuntimeConfig, resolveUiKitShare } from '../../../module-federation.shared.ts';
 import type { staffAuthenticationNamespaceRegistryLayer } from '../../../packages/core-runtime/src/auth/staff-authentication-namespace.ts';
+import { assertionTimeHolds } from '../../../packages/gateway-principal-verifier/src/server.ts';
 import type { GatewayPrincipalVerifierLive } from '../../../packages/gateway-principal-verifier/src/server.ts';
 import {
   GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS,
@@ -275,9 +280,8 @@ interface GeneratedPrincipalModule {
   readonly verifyActionPrincipal: (
     authorization: string | undefined,
     options: {
-      readonly currentTimeSeconds: Effect.Effect<number>;
       readonly environment: GeneratedPrincipalEnvironment;
-      readonly redemption: { readonly consume: () => Effect.Effect<void> };
+      readonly redemption: GatewayAssertionRedemption;
     },
   ) => Effect.Effect<TrustedPrincipalContext, { readonly _tag: GeneratedPrincipalErrorTag }>;
 }
@@ -285,6 +289,14 @@ interface GeneratedPrincipalModule {
 interface GeneratedActionHttpRunnerModule {
   readonly bindActionHttpRunner: typeof ActionHttpRunnerBinding;
 }
+
+// The ledger's part: it alone judges the time of an assertion, on its own database's clock.
+const redemptionAt = (databaseSeconds: number): GatewayAssertionRedemption => ({
+  consume: ({ expiresAtEpochSeconds, issuedAtEpochSeconds = expiresAtEpochSeconds - GATEWAY_ASSERTION_TTL_SECONDS }) =>
+    assertionTimeHolds({ expiresAtEpochSeconds, issuedAtEpochSeconds }, databaseSeconds)
+      ? Effect.void
+      : Effect.fail(new GatewayAssertionReplayError({ reason: 'The test assertion is not usable now' })),
+});
 
 const GeneratedPrincipalModuleSchema = Schema.Struct({
   ActionPrincipalVerifierLive: Schema.declare<GeneratedPrincipalModule['ActionPrincipalVerifierLive']>(
@@ -3056,13 +3068,12 @@ export const makeHarness = (applicationComposition) => makeActionTestHarness({
       const currentAssertion = yield* issue(current.configuration, 1_700_000_000);
       const billingAssertion = yield* issue(current.configuration, 1_700_000_000, 'billing');
       const retiringAssertion = yield* issue(retiring.configuration, 1_700_000_000);
-      const testRedemption = { consume: () => Effect.void };
+      const testRedemption = redemptionAt(1_700_000_001);
       const verify = (token: string, override: GeneratedPrincipalEnvironment = environment, now = 1_700_000_001) =>
         generatedModule
           .verifyActionPrincipal(`Bearer ${token}`, {
-            currentTimeSeconds: Effect.succeed(now),
             environment: override,
-            redemption: testRedemption,
+            redemption: redemptionAt(now),
           })
           .pipe(Effect.provideService(ActiveApplicationCompositionService, compositionService));
 
@@ -3070,7 +3081,6 @@ export const makeHarness = (applicationComposition) => makeActionTestHarness({
       expect(
         yield* billingGeneratedModule
           .verifyActionPrincipal(`Bearer ${billingAssertion.token}`, {
-            currentTimeSeconds: Effect.succeed(1_700_000_001),
             environment,
             redemption: testRedemption,
           })
@@ -3078,7 +3088,6 @@ export const makeHarness = (applicationComposition) => makeActionTestHarness({
       ).toEqual(principal);
       yield* expectFailure(
         generatedModule.verifyActionPrincipal(`Bearer ${billingAssertion.token}`, {
-          currentTimeSeconds: Effect.succeed(1_700_000_001),
           environment,
           redemption: testRedemption,
         }),
@@ -3086,7 +3095,6 @@ export const makeHarness = (applicationComposition) => makeActionTestHarness({
       );
       yield* expectFailure(
         billingGeneratedModule.verifyActionPrincipal(`Bearer ${currentAssertion.token}`, {
-          currentTimeSeconds: Effect.succeed(1_700_000_001),
           environment,
           redemption: testRedemption,
         }),
@@ -3160,7 +3168,7 @@ export const makeHarness = (applicationComposition) => makeActionTestHarness({
       );
       const expired = yield* issue(current.configuration, 1_699_999_000);
       yield* expectFailure(verify(expired.token), (error) =>
-        expect(isGeneratedPrincipalError('ActionPrincipalExpiredError')(error)).toBe(true),
+        expect(isGeneratedPrincipalError('ActionPrincipalInvalidError')(error)).toBe(true),
       );
       const future = yield* issue(current.configuration, 1_700_000_032);
       yield* expectFailure(verify(future.token), (error) =>
@@ -3221,7 +3229,6 @@ export const makeHarness = (applicationComposition) => makeActionTestHarness({
       );
       yield* expectFailure(
         generatedModule.verifyActionPrincipal(undefined, {
-          currentTimeSeconds: Effect.succeed(1_700_000_001),
           environment,
           redemption: testRedemption,
         }),
@@ -3229,7 +3236,6 @@ export const makeHarness = (applicationComposition) => makeActionTestHarness({
       );
       yield* expectFailure(
         generatedModule.verifyActionPrincipal('bearer malformed', {
-          currentTimeSeconds: Effect.succeed(1_700_000_001),
           environment,
           redemption: testRedemption,
         }),
@@ -3237,7 +3243,6 @@ export const makeHarness = (applicationComposition) => makeActionTestHarness({
       );
       yield* expectFailure(
         generatedModule.verifyActionPrincipal(`Bearer ${currentAssertion.token}`, {
-          currentTimeSeconds: Effect.succeed(1_700_000_001),
           environment: {},
           redemption: testRedemption,
         }),
@@ -3260,7 +3265,6 @@ export const makeHarness = (applicationComposition) => makeActionTestHarness({
         handlers.handle('invoke', ({ request }) =>
           generatedModule
             .verifyActionPrincipal(request.headers['authorization'], {
-              currentTimeSeconds: Effect.succeed(1_700_000_001),
               environment: endpointEnvironment,
               redemption: testRedemption,
             })
@@ -3359,13 +3363,11 @@ export const makeHarness = (applicationComposition) => makeActionTestHarness({
       });
       const generatedBindingHandler = generatedBindingRuntime.createHandler();
       yield* Effect.addFinalizer(() => Effect.promise(() => generatedBindingHandler.dispose()));
-      const liveIssuedAt = Math.floor((yield* Clock.currentTimeMillis) / 1000);
-      const liveAssertion = yield* issue(current.configuration, liveIssuedAt);
       const generatedBindingResponse = yield* Effect.promise(() =>
         generatedBindingHandler.handler(
           new Request('https://inventory.example.test/actions/generated-runner', {
             headers: {
-              authorization: `Bearer ${liveAssertion.token}`,
+              authorization: `Bearer ${currentAssertion.token}`,
               'idempotency-key': 'generated-owner-binding-fixture',
               'x-correlation-id': 'generated-runner-correlation',
             },

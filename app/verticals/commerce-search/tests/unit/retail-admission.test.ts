@@ -55,10 +55,14 @@ const trusted = trustVerifiedGatewayPrincipalContext(client, 'a'.repeat(64), und
   buildMarker: 'retail-test',
   principalId: id(6),
 });
-const guestScope = trustStorefrontSearchReadPrincipalContext(trusted, {
-  expiresAtEpochSeconds: epoch / 1000 + STOREFRONT_SEARCH_READ_TTL_SECONDS,
-  jti: id(13),
-});
+const guestScope = trustStorefrontSearchReadPrincipalContext(
+  trusted,
+  {
+    expiresAtEpochSeconds: epoch / 1000 + STOREFRONT_SEARCH_READ_TTL_SECONDS,
+    jti: id(13),
+  },
+  { admit: () => Effect.void },
+);
 const selection = { discoveryProof: `ccc:discovery:v1:${'a'.repeat(16)}.${'b'.repeat(32)}`, marketId: id(7) };
 const tuple = { channel: 'B2C', languageTag: 'cs-CZ', marketId: selection.marketId } as const;
 const admitted: SignedInStorefrontDiscoveryContext = {

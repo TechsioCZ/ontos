@@ -1,5 +1,5 @@
 import type { PgClient } from '@effect/sql-pg';
-import { Context, Duration, Effect, Layer, Option, Redacted } from 'effect';
+import { Context, Duration, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import type { Reactivity } from 'effect/reactivity';
 
 import { loadDatabaseConfig } from '../db/config.ts';
@@ -30,6 +30,11 @@ export interface GatewayScopeGrantInput {
 }
 
 export interface GatewayScopeGrantRegistrarService {
+  /**
+   * The clock an assertion is issued on: the second the database of the grants is in now. The same database admits the
+   * grant and every receiver's ledger judges the assertion on it, so the clock of the issuing process never enters it.
+   */
+  readonly databaseTimeSeconds: () => Effect.Effect<number, GatewayScopeGrantUnavailableError>;
   readonly register: (input: GatewayScopeGrantInput) => Effect.Effect<void, GatewayScopeGrantUnavailableError>;
 }
 
@@ -37,6 +42,10 @@ export class GatewayScopeGrantRegistrar extends Context.Service<
   GatewayScopeGrantRegistrar,
   GatewayScopeGrantRegistrarService
 >()('@app/core-runtime/auth/gateway-scope-grant/GatewayScopeGrantRegistrar') {}
+
+const decodeDatabaseTime = Schema.decodeUnknownEffect(
+  Schema.Tuple([Schema.Struct({ database_seconds: Schema.Finite.check(Schema.isInt()) })]),
+);
 
 const REGISTRATION_TIMEOUT = Duration.seconds(5);
 const UNAVAILABLE_REASON = 'Gateway scope grant registration is unavailable';
@@ -67,6 +76,13 @@ export const makeGatewayScopeGrantRegistrar = (
   client: PgClient.PgClient,
   enrollment: DatabaseIdentityEnrollment,
 ): GatewayScopeGrantRegistrarService => ({
+  databaseTimeSeconds: () =>
+    client`select floor(extract(epoch from clock_timestamp()))::double precision as database_seconds`.pipe(
+      Effect.flatMap(decodeDatabaseTime),
+      Effect.mapError(unavailableError),
+      Effect.map(([{ database_seconds: seconds }]) => seconds),
+      Effect.timeoutOrElse({ duration: REGISTRATION_TIMEOUT, orElse: () => Effect.fail(unavailableError()) }),
+    ),
   register: Effect.fn('GatewayScopeGrantRegistrar.register')(function* registerGatewayScopeGrantEffect(
     input: GatewayScopeGrantInput,
   ) {

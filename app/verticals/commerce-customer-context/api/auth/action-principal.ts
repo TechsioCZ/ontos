@@ -2,17 +2,22 @@
 // @ontos-action-boundary-owner commerce-customer-context
 // @ontos-action-boundary-audience commerce-customer-context
 import { GatewayAssertionRedemptionService } from '@app/core-runtime/auth/gateway-assertion-redemption';
+import { readGatewayReadLease } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { makeMicroverticalHttpPrincipalAuthentication } from '@app/core-runtime/http/principal-authentication';
 import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import {
   ActionPrincipalInvalidErrorSchema,
+  ActionPrincipalUnavailableErrorSchema,
   GatewayPrincipalVerifierLive,
   bindGatewayPrincipalVerifier,
 } from '@app/gateway-principal-verifier/server';
-import { Effect, Layer } from 'effect';
+import type { GatewayAssertionClaimsVerification } from '@app/gateway-principal-verifier/server';
+import { sql } from 'drizzle-orm';
+import { Effect, Layer, Schema } from 'effect';
 import type { Redacted } from 'effect';
 
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { CommerceEnrollmentOwnerTransactionRunner } from '../../src/enrollment/orchestration/owner-transition-production.ts';
 
 const ACTION_GATEWAY_AUDIENCE = 'commerce-customer-context' as const;
 // The staff namespace registration the generated boundary merges in here is part of this vertical's
@@ -37,13 +42,41 @@ export const authenticateOperationPrincipal = makeMicroverticalHttpPrincipalAuth
 /** The one module that may relay a storefront to the storefront realm routes (ADR-0039). */
 const STOREFRONT_API_EDGE_APP_ID = 'commerce-storefront-api';
 
+const decodeDatabaseTime = Schema.decodeUnknownEffect(
+  Schema.Tuple([Schema.Struct({ database_seconds: Schema.Finite })]),
+);
+
+/**
+ * Nothing redeems the assertion on these enrollment routes before they spend a budget, so its time is judged here, on
+ * the clock of the owner's database. No Tenant is installed: the statement reads nothing but the clock.
+ */
+const databaseTimeSeconds = CommerceEnrollmentOwnerTransactionRunner.pipe(
+  Effect.flatMap(({ runWorker }) =>
+    runWorker((execute) =>
+      execute(sql`select extract(epoch from clock_timestamp())::double precision as database_seconds`),
+    ),
+  ),
+  Effect.flatMap(decodeDatabaseTime),
+  Effect.mapBoth({
+    onFailure: (cause) =>
+      Object.defineProperty(
+        ActionPrincipalUnavailableErrorSchema.make({ reason: 'The database clock is unavailable' }),
+        'cause',
+        { enumerable: false, value: cause },
+      ),
+    onSuccess: ([{ database_seconds: seconds }]) => seconds,
+  }),
+);
+
 /*
  * A route that reads an assertion itself is not behind Core's gate, so it states its own `accessActor` here: the
  * Storefront client's own assertion, or the Storefront API edge relaying it (ADR-0035, ADR-0039). Any other calling
  * module, least of all one relaying a customer, and a storefront access token are refused.
  */
-const verifyStorefrontRealmCaller = (authorization: Redacted.Redacted<string | undefined>) =>
-  principalVerifier.verifyAssertionClaims(authorization).pipe(
+const requireStorefrontRealmCaller = <Failure, Requirements>(
+  claims: Effect.Effect<GatewayAssertionClaimsVerification, Failure, Requirements>,
+) =>
+  claims.pipe(
     Effect.filterOrFail(
       ({ actor, tokenUse }) =>
         tokenUse === undefined && (actor === undefined || actor.appId === STOREFRONT_API_EDGE_APP_ID),
@@ -55,7 +88,14 @@ const verifyStorefrontRealmCaller = (authorization: Redacted.Redacted<string | u
 /** Redeems an admitted storefront caller's assertion; any other one is refused before it is spent. */
 export const authenticateStorefrontRealmCaller = makeMicroverticalHttpPrincipalAuthentication(
   (authorization: Redacted.Redacted<string | undefined>) =>
-    verifyStorefrontRealmCaller(authorization).pipe(Effect.andThen(verifyOperationPrincipal(authorization))),
+    requireStorefrontRealmCaller(principalVerifier.readAssertionClaims(authorization)).pipe(
+      Effect.andThen(verifyOperationPrincipal(authorization)),
+      Effect.filterOrFail(
+        // These routes run no read of Core's before they answer, so nothing would judge the time of an unredeemed assertion.
+        (principal) => readGatewayReadLease(principal) === undefined,
+        () => ActionPrincipalInvalidErrorSchema.make({ reason: 'This assertion does not authenticate this route' }),
+      ),
+    ),
 );
 
 /**
@@ -65,5 +105,7 @@ export const authenticateStorefrontRealmCaller = makeMicroverticalHttpPrincipalA
  * redeeming here would mark the assertion used and the Action that follows would refuse its own
  * caller as a replay. The governed Action still redeems exactly as it always did.
  */
-export const verifyStorefrontRealmCallerWithoutRedemption =
-  makeMicroverticalHttpPrincipalAuthentication(verifyStorefrontRealmCaller);
+export const verifyStorefrontRealmCallerWithoutRedemption = makeMicroverticalHttpPrincipalAuthentication(
+  (authorization: Redacted.Redacted<string | undefined>) =>
+    requireStorefrontRealmCaller(principalVerifier.verifyAssertionClaims(authorization, { databaseTimeSeconds })),
+);

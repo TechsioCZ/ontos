@@ -60,17 +60,16 @@ it.effect('claims an exchange in one statement that cleans nothing, and refuses 
     const taken = yield* scripted([]);
     const replayed = yield* makeGatewayDelegationExchangeLedger(taken.executor).reserve(exchange).pipe(Effect.flip);
     expect(Schema.is(GatewayDelegationExchangeReplay)(replayed)).toBe(true);
-    // An expired exchange is refused before it reaches the database.
+    // The database alone says whether the exchange expired: a process clock ahead of it refuses nothing.
+    expect(free.statements[0]).toContain('where clock_timestamp() <');
     yield* TestClock.adjust('301 seconds');
-    const expired = yield* ledger.reserve(exchange).pipe(Effect.flip);
-    expect(Schema.is(GatewayDelegationExchangeReplay)(expired)).toBe(true);
-    expect(free.statements).toHaveLength(1);
+    yield* ledger.reserve(exchange);
   }),
 );
 
 it.effect('redeems an assertion in one statement that cleans nothing, and refuses a second redemption', () =>
   Effect.gen(function* assertionClaim() {
-    const free = yield* scripted([{ jti }]);
+    const free = yield* scripted([{ usable: true }]);
     const store = makeShellGatewayAssertionRedemption(free.executor);
     yield* store.consume(redemption);
     expect(free.statements).toHaveLength(1);
@@ -79,10 +78,14 @@ it.effect('redeems an assertion in one statement that cleans nothing, and refuse
     const taken = yield* scripted([]);
     const replayed = yield* makeShellGatewayAssertionRedemption(taken.executor).consume(redemption).pipe(Effect.flip);
     expect(Schema.is(GatewayAssertionReplayError)(replayed)).toBe(true);
+    // One the database accepted and then found ended when the claim was stored is not a pass.
+    const late = yield* scripted([{ usable: false }]);
+    const ended = yield* makeShellGatewayAssertionRedemption(late.executor).consume(redemption).pipe(Effect.flip);
+    expect(Schema.is(GatewayAssertionReplayError)(ended)).toBe(true);
+    // The database alone judges the time, before and after the claim: a process clock ahead of it refuses nothing.
+    expect(free.statements[0]?.match(/clock_timestamp\(\) </gu)).toHaveLength(2);
     yield* TestClock.adjust('10 minutes');
-    const expired = yield* store.consume(redemption).pipe(Effect.flip);
-    expect(Schema.is(GatewayAssertionReplayError)(expired)).toBe(true);
-    expect(free.statements).toHaveLength(1);
+    yield* store.consume(redemption);
   }),
 );
 
@@ -99,7 +102,7 @@ it.effect('keeps claims valid and single-use while the background cleanup fails'
         return Effect.fail(new SqlError({ reason: new UnknownError({ cause: new Error('cleanup refused') }) }));
       }
       const ledger = statement.includes('gateway_relay_exchanges') ? 'exchange' : 'assertion';
-      const rows = claimed.has(ledger) ? [] : [{ jti }];
+      const rows = claimed.has(ledger) ? [] : [{ usable: true }];
       claimed.add(ledger);
       return Effect.succeed(rows);
     });

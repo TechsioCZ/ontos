@@ -839,7 +839,6 @@ it.effect(
           });
           const redeemed = yield* bindGatewayPrincipalVerifier('privacy', privacy.deployment)
             .verifyAndRedeem(Redacted.make(`Bearer ${issued.token}`), {
-              currentTimeSeconds: Effect.succeed(1_700_000_001),
               environment: {
                 ONTOS_GATEWAY_ISSUER: 'https://shell.test',
                 ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
@@ -899,7 +898,6 @@ it.effect(
             }
             const admitted = yield* bindGatewayPrincipalVerifier('privacy', privacy.deployment)
               .verifyAndRedeem(Redacted.make(`Bearer ${delegated.token}`), {
-                currentTimeSeconds: Effect.succeed(1_700_000_001),
                 environment: {
                   ONTOS_GATEWAY_ISSUER: 'https://shell.test',
                   ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
@@ -1359,7 +1357,6 @@ it.effect(
               expect(claims.exp).toBe(decodeJwt(original.token).exp);
               const redeemed = yield* bindGatewayPrincipalVerifier(audience, targetBase.deployment)
                 .verifyAndRedeem(Redacted.make(`Bearer ${issued.token}`), {
-                  currentTimeSeconds: Effect.succeed(1_700_000_001),
                   environment: {
                     ONTOS_GATEWAY_ISSUER: 'https://shell.test',
                     ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
@@ -1442,7 +1439,6 @@ it.effect(
                 expect(onwardClaims.exp).toBe(claims.exp);
                 const onwardRedeemed = yield* bindGatewayPrincipalVerifier(onwardAudience, onwardBase.deployment)
                   .verifyAndRedeem(Redacted.make(`Bearer ${onward.token}`), {
-                    currentTimeSeconds: Effect.succeed(1_700_000_001),
                     environment: {
                       ONTOS_GATEWAY_ISSUER: 'https://shell.test',
                       ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
@@ -1749,7 +1745,6 @@ it.effect(
             const publicJwk = yield* Effect.promise(() => exportJWK(current.publicKey));
             const redeemed = yield* bindGatewayPrincipalVerifier(audience, base.deployment)
               .verifyAndRedeem(Redacted.make(`Bearer ${signed.token}`), {
-                currentTimeSeconds: Effect.succeed(1_700_000_001),
                 environment: {
                   ONTOS_GATEWAY_ISSUER: 'https://shell.test',
                   ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
@@ -2593,7 +2588,6 @@ it.effect(
             const publicJwk = yield* Effect.promise(() => exportJWK(current.publicKey));
             const redeemed = yield* bindGatewayPrincipalVerifier('inventory', base.deployment)
               .verifyAndRedeem(Redacted.make(`Bearer ${assertion.token}`), {
-                currentTimeSeconds: Effect.succeed(1_700_000_001),
                 environment: {
                   ONTOS_GATEWAY_ISSUER: 'https://shell.test',
                   ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({

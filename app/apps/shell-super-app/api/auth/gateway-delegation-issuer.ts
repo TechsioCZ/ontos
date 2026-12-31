@@ -1,4 +1,4 @@
-import { admitAssertionSubject, readVerifiedGatewayAssertion } from './gateway-assertion-evidence.ts';
+import { admitAssertionSubject, gatewayNow, readVerifiedGatewayAssertion } from './gateway-assertion-evidence.ts';
 import type { VerifiedGatewayAssertion } from './gateway-assertion-evidence.ts';
 import { admitRegisteredGatewayRecovery } from './gateway-recovery-evidence.ts';
 import {
@@ -303,6 +303,7 @@ export const admitOriginatorSubject = Effect.fn('GatewayDelegation.admitOriginat
     const evidence = yield* GatewayOriginatorEvidence;
     const recorded = yield* evidence.load({
       actionInvocationId: input.actionInvocationId,
+      nowSeconds: input.now,
       originatorActions: input.originatorActions,
       tenantId: input.tenantId,
     });
@@ -476,6 +477,7 @@ const issueForSubject = Effect.fn('GatewayDelegation.issueForSubject')(function*
       actor,
       audience: payload.audience,
       compositionRevision: payload.compositionRevision,
+      now,
       principal,
       sourceValidity: { expiresAt, issuedAt: now },
     });
@@ -496,6 +498,7 @@ const issueForSubject = Effect.fn('GatewayDelegation.issueForSubject')(function*
     actor,
     audience: payload.audience,
     compositionRevision: payload.compositionRevision,
+    now,
     principal,
     repeatableRead: payload.repeatableRead,
     sourceValidity: subject.sourceValidity,
@@ -626,6 +629,7 @@ const issueRegisteredGatewayAssertion = Effect.fn('GatewayDelegation.issueRegist
   return yield* (yield* GatewayIssuer).issue({
     audience: payload.audience,
     compositionRevision: payload.compositionRevision,
+    now,
     principal: admitted.principal,
     workload: admitted.workload,
   });
@@ -691,6 +695,7 @@ const issueFinitePrivacyDispatch = Effect.fn('GatewayDelegation.issueFinitePriva
       audience: payload.audience,
       binding,
       installed,
+      now,
       subject: payload.subject,
     });
     const admitted = readAdmittedPrivacyDispatch(witness);
@@ -750,13 +755,14 @@ const issueFiniteOrganizationGovernanceRead = Effect.fn('GatewayDelegation.issue
       readonly actor: GatewayActorClaim;
       readonly binding: GatewayModuleBinding;
       readonly installed: ShellInstalledCatalog;
+      readonly now: number;
       readonly payload: GatewayDelegationRequestPayload & {
         readonly subject: typeof GatewayOrganizationGovernanceReadSubjectSchema.Type;
       };
     },
     learned: Ref.Ref<RefusalContext>,
   ) {
-    const { actor, binding, installed, payload } = input;
+    const { actor, binding, installed, now, payload } = input;
     const target = organizationGovernanceReadOperationContract();
     const { destination, source } = yield* requireFiniteTarget({
       binding,
@@ -770,6 +776,7 @@ const issueFiniteOrganizationGovernanceRead = Effect.fn('GatewayDelegation.issue
       audience: payload.audience,
       binding,
       installed,
+      now,
       subject: payload.subject,
     });
     const admitted = readAdmittedOrganizationGovernanceRead(witness);
@@ -835,8 +842,9 @@ const issueForBinding = Effect.fn('GatewayDelegation.issueForBinding')(function*
     principalId: caller.principalId,
   }).pipe(Effect.mapError(delegationUnavailable('caller_principal_unavailable')));
 
-  const currentDate = DateTime.toDateUtc(yield* DateTime.now);
-  const now = Math.floor(currentDate.getTime() / 1000);
+  // One instant of the issuer's clock judges the source and issues the answer.
+  const now = yield* gatewayNow;
+  const currentDate = DateTime.toDateUtc(DateTime.makeUnsafe(now * 1000));
   const catalog = yield* ShellInstalledModuleCatalog;
   const installed = yield* catalog.load.pipe(Effect.mapError(delegationUnavailable('installed_release_unavailable')));
   const sourceContract = installed.contracts.find((contract) => contract.deployment.appId === binding.sourceAppId);
@@ -888,7 +896,7 @@ const issueForBinding = Effect.fn('GatewayDelegation.issueForBinding')(function*
   }
   if (Schema.is(GatewayOrganizationGovernanceReadSubjectSchema)(payload.subject)) {
     return yield* issueFiniteOrganizationGovernanceRead(
-      { actor, binding, installed, payload: { ...payload, subject: payload.subject } },
+      { actor, binding, installed, now, payload: { ...payload, subject: payload.subject } },
       learned,
     );
   }

@@ -290,6 +290,7 @@ it.effect('mints a fresh provider audience assertion for every exact workload ca
       },
       issueDocument: () => Effect.die('Unexpected document issuance in the provider fixture'),
       issueSymmy: () => Effect.die('Unexpected Symmy issuance in the provider fixture'),
+      now: () => Effect.succeed(1_700_000_000),
     };
     const request = makeProviderRequest();
     const acquire = Effect.gen(function* acquireAssertion() {
@@ -358,6 +359,7 @@ it.effect('admits a gateway-context assertion audienced for the provider verific
       },
       issueDocument: () => Effect.die('Unexpected document issuance in the provider fixture'),
       issueSymmy: () => Effect.die('Unexpected Symmy issuance in the provider fixture'),
+      now: () => Effect.succeed(1_700_000_000),
     };
     const acquireFor = (request: ExternalIdentityVerificationRequest) =>
       acquireExternalIdentityWorkloadAssertion(configuration, request, 'example-portal').pipe(
@@ -413,6 +415,7 @@ it.effect('refuses a provider workload assertion when its captured composition r
       },
       issueDocument: () => Effect.die('Unexpected document issuance in the provider fixture'),
       issueSymmy: () => Effect.die('Unexpected Symmy issuance in the provider fixture'),
+      now: () => Effect.succeed(1_700_000_000),
     };
     const result = yield* acquireExternalIdentityWorkloadAssertion(
       configuration,
@@ -646,6 +649,7 @@ it.effect('routes the production deployment client to the verification path the 
       },
       issueDocument: () => Effect.die('Unexpected document issuance in the provider fixture'),
       issueSymmy: () => Effect.die('Unexpected Symmy issuance in the provider fixture'),
+      now: () => Effect.succeed(1_700_000_000),
     };
     const fakeFetch: typeof fetch = (input, init) => {
       const outboundRequest = new Request(input, init);
@@ -923,6 +927,7 @@ it.effect(
             },
             issueDocument: () => Effect.die('Unexpected document issuance in the provider fixture'),
             issueSymmy: () => Effect.die('Unexpected Symmy issuance in the provider fixture'),
+            now: () => Effect.succeed(1_700_000_000),
           }),
           Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
         );

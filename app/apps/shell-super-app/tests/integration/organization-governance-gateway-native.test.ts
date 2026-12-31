@@ -660,6 +660,7 @@ it.layer(
                 audience: 'symmy-integration',
                 binding: unpinnedBinding,
                 installed: unpinnedInstalled,
+                now: yield* issuerService.now(),
                 subject: { ...subject, sourceAssertion: Redacted.make(unpinnedSource.token) },
               }).pipe(
                 Effect.provideContext(admissionContext),

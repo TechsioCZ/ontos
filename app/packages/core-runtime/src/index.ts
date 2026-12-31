@@ -113,6 +113,7 @@ export {
   GatewayAssertionRedemptionService,
   GatewayAssertionRedemptionUnavailableError,
   GatewayAssertionReplayError,
+  gatewayAssertionUsableNow,
 } from './auth/gateway-assertion-redemption.ts';
 export { startGatewayAssertionRedemptionCleanup } from './auth/gateway-assertion-redemption-cleanup.ts';
 export type {
@@ -674,7 +675,13 @@ export type {
   CommittedActionDomainRejection,
   TrustedPrincipalContext,
 } from './actions/context.ts';
-export { TrustedClock, trustedNow, withTrustedClock } from './operations/transaction-time.ts';
+export {
+  TrustedClock,
+  trustedNow,
+  trustedNowAtEarliest,
+  trustedNowAtLatest,
+  withTrustedClock,
+} from './operations/transaction-time.ts';
 export {
   isTrustedSystemPrincipalContext,
   isVerifiedGatewayPrincipalContext,

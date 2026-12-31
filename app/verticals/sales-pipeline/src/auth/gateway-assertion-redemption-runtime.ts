@@ -9,13 +9,14 @@ import {
   GatewayAssertionRedemptionService,
   GatewayAssertionRedemptionUnavailableError,
   GatewayAssertionReplayError,
+  gatewayAssertionUsableNow,
 } from '@app/core-runtime';
 import type { GatewayAssertionRedemptionInput } from '@app/core-runtime';
-import { GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS } from '@app/shared-contracts';
+import { GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS, GATEWAY_ASSERTION_TTL_SECONDS } from '@app/shared-contracts';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { lt } from 'drizzle-orm';
-import { Clock, DateTime, Effect, Layer, Redacted } from 'effect';
+import { DateTime, Effect, Layer, Redacted } from 'effect';
 import { gatewayAssertionRedemptions, salesPipelineRelations } from '../database/schema.ts';
 
 const unavailable = (cause?: unknown) =>
@@ -56,10 +57,6 @@ export const GatewayAssertionRedemptionLive = Layer.effect(
     );
     return {
       consume: Effect.fn('sales-pipeline.redeemAssertion')(function* consume(input: GatewayAssertionRedemptionInput) {
-        const now = yield* Clock.currentTimeMillis;
-        if (input.expiresAtEpochSeconds + GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS <= Math.floor(now / 1000)) {
-          return yield* replay();
-        }
         const inserted = yield* executor
 
           .insert(gatewayAssertionRedemptions)
@@ -70,12 +67,17 @@ export const GatewayAssertionRedemptionLive = Layer.effect(
             jti: input.jti,
           })
           .onConflictDoNothing()
-          .returning({ jti: gatewayAssertionRedemptions.jti })
+          .returning({
+            usable: gatewayAssertionUsableNow(input, {
+              clockSkewSeconds: GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS,
+              lifetimeSeconds: GATEWAY_ASSERTION_TTL_SECONDS,
+            }),
+          })
           .pipe(
             Effect.mapError(unavailable),
             Effect.timeoutOrElse({ duration: '5 seconds', orElse: () => Effect.fail(unavailable()) }),
           );
-        if (inserted.length !== 1) {
+        if (inserted.length !== 1 || inserted[0]?.usable !== true) {
           return yield* replay();
         }
         return yield* Effect.void;

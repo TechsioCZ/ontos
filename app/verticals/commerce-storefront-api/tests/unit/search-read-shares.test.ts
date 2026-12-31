@@ -18,16 +18,16 @@ const makeShares = Scope.make().pipe(Effect.map(makeSearchReadShares));
 /** Lets every fiber that can run do so: a renewal in the background starts and ends within this. */
 const settle = Effect.forEach(Array.from({ length: 20 }), () => Effect.yieldNow, { discard: true });
 
-/** An issuance that counts its mints and answers an assertion expiring `lifeSeconds` after `nowMillis`. */
+/** An issuance that counts its mints and answers an assertion that lives `lifeSeconds`. */
 const issuer = (lifeSeconds: number) => {
   const minted: string[] = [];
   return {
-    issue: (key: string, nowMillis: number) =>
+    issue: (key: string) =>
       Effect.sync(() => {
         minted.push(key);
         return {
           delegation: delegation(`${key}#${minted.length}`),
-          expiresAtEpochSeconds: Math.floor(nowMillis / 1000) + lifeSeconds,
+          lifeSeconds,
         };
       }),
     minted,
@@ -212,23 +212,23 @@ it.effect('mints one storefront search read per client and selling company, and 
     const shares = yield* makeShares;
     const shell = issuer(5);
     const at = (key: string, nowMillis: number) =>
-      shares.searchDelegation(key, nowMillis, shell.issue(key, nowMillis), shell.issue(key, nowMillis));
+      shares.searchDelegation(key, nowMillis, shell.issue(key), shell.issue(key));
 
     const first = yield* at('client-a/seller-1', 10_000);
-    expect(yield* at('client-a/seller-1', 11_400)).toBe(first);
+    expect(yield* at('client-a/seller-1', 10_900)).toBe(first);
     // Another selling company, or another client, never reads with this client's assertion.
-    yield* at('client-a/seller-2', 11_400);
-    yield* at('client-b/seller-1', 11_400);
+    yield* at('client-a/seller-2', 10_900);
+    yield* at('client-b/seller-1', 10_900);
     expect(shell.minted).toEqual(['client-a/seller-1', 'client-a/seller-2', 'client-b/seller-1']);
-    // It is presented until two seconds before it expires; from half of that hold it is renewed in the background.
-    expect(yield* at('client-a/seller-1', 11_500)).toBe(first);
+    // It is presented until two seconds before it can expire; from half of that hold it is renewed in the background.
+    expect(yield* at('client-a/seller-1', 11_000)).toBe(first);
     yield* settle;
     expect(shell.minted).toHaveLength(4);
-    const renewed = yield* at('client-a/seller-1', 12_000);
+    const renewed = yield* at('client-a/seller-1', 11_500);
     expect(renewed).not.toBe(first);
     expect(shell.minted).toHaveLength(4);
     // Past its end no request presents it, so no search outlives a revoked client by more than its five seconds.
-    expect(yield* at('client-a/seller-1', 14_000)).not.toBe(renewed);
+    expect(yield* at('client-a/seller-1', 13_000)).not.toBe(renewed);
     expect(shell.minted).toHaveLength(5);
   }),
 );

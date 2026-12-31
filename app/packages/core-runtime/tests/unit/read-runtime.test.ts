@@ -336,6 +336,7 @@ const makeHarness = Effect.fn(function* makeHarness(
                 revision: authority.revision,
                 subscriptionsJson: [],
                 unexpired: authority.unexpired,
+                witnessedAt: transactionOperationAt,
               },
             ];
       }

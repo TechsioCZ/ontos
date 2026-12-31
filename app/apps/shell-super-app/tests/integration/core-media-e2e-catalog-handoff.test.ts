@@ -1,5 +1,4 @@
 import {
-  GatewayScopeGrantRegistrar,
   OntosModuleRequirementsSchema,
   defineOntosModuleManifest,
   defineRead,
@@ -44,6 +43,7 @@ import {
   reservationPayload,
   rowOf,
 } from '../support/core-media-e2e-steps.ts';
+import { scopeGrantRegistrarLayer } from '../support/gateway-issuer-layer.ts';
 import { observeOutcome, observeOutcomes } from '../../../../scripts/integration/support/core-media-observations.mts';
 
 /*
@@ -189,7 +189,7 @@ const consumerRegistration = defineVerticalRuntimeRegistration({
 // The route: the real SDK module route over the real Shell issuer
 // ---------------------------------------------------------------------------------------------
 
-const noScopeGrants = Layer.succeed(GatewayScopeGrantRegistrar, { register: () => Effect.void });
+const noScopeGrants = scopeGrantRegistrarLayer();
 
 /** One assertion signed by the Shell's real issuer for the audience, on behalf of the requester, relayed by the module. */
 const issueAssertion = (world: MediaE2eWorld, principal: TrustedPrincipalContext, audience: string) =>

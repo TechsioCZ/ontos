@@ -15,8 +15,7 @@ import { Duration, Effect, FileSystem, Path } from 'effect';
  *   `completedAt`, the 7-day saved-reply window) read time. A unit test proves that on a real child process.
  * - It cannot drive a boundary of days across the composed world. Every cross-process proof carries a window stamped by the
  *   ISSUER's clock and read on the receiver's: the external-identity admission (`observedAt <= now < expiresAt`,
- *   `verifier.ts` `isFresh`), the Application Composition lease (`observedAt <= now < validUntil`), the Cart's assertion
- *   redemption (`exp + skew <= now` is a replay). A receiver whose clock is behind by more than seconds refuses every
+ *   `verifier.ts` `isFresh`) and the Application Composition lease (`observedAt <= now < validUntil`). A receiver whose clock is behind by more than seconds refuses every
  *   governed request 401 `unauthenticated` (Cart `verify-purchase-candidate`); one that is ahead refuses as expired. And
  *   the SQL side does not move at all: `trust.register_gateway_scope_grant` and `trust.establish_gateway_scope` compare an
  *   assertion's expiry with `clock_timestamp()` (and require it within 330 s of it), the Cart's redemption statement does

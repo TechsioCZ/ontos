@@ -19,6 +19,7 @@ import {
   isTrustedSupportRecoveryPrincipalContext,
   readVerifiedGatewayCompositionRevision,
   isRepeatableReadPrincipalContext,
+  readGatewayReadLease,
   readVerifiedStorefrontSearchRead,
 } from '../auth/system-principal-context-provenance.ts';
 import type { VerifiedStorefrontSearchRead } from '../auth/system-principal-context-provenance.ts';
@@ -65,7 +66,6 @@ import {
   Context,
   DateTime,
   Deferred,
-  Duration,
   Effect,
   Exit,
   Layer,
@@ -105,7 +105,14 @@ import {
   lockApplicationCompositionReadScope,
   precheckApplicationCompositionAdmission,
 } from '../modules/application-composition-authority.ts';
-import { answerLostClock, trustedTransactionTime, withTrustedClock } from '../operations/transaction-time.ts';
+import {
+  answerLostClock,
+  holdTrustedInstant,
+  latestAfter,
+  trustedTransactionTime,
+  withTrustedClock,
+} from '../operations/transaction-time.ts';
+import type { TrustedInstant } from '../operations/transaction-time.ts';
 import type { ModuleEntrypointGatewayService } from '../modules/module-entrypoint-gateway.ts';
 import { ModuleEntrypointGateway } from '../modules/module-entrypoint-gateway.ts';
 import type { OperationalScope, OperationalScopeResolverService } from '../operations/context.ts';
@@ -1177,30 +1184,34 @@ interface AdmittedRunForm {
  */
 const STOREFRONT_EDGE_APP_ID = 'commerce-storefront-api';
 const STOREFRONT_CLIENT_WORKLOAD = 'commerce.storefront-client';
-/** How many reused admissions one process keeps before it drops the expired ones. */
-const STOREFRONT_SEARCH_READ_ADMISSION_SWEEP_SIZE = 1024;
+/** An admission kept for a storefront search read, with the database instant it was established at. */
+interface HeldAdmission {
+  readonly admitted: AdmittedRunForm;
+  readonly observed: TrustedInstant;
+}
+
+/** How many reused admissions one process keeps before the oldest makes room. */
+const STOREFRONT_SEARCH_READ_ADMISSION_LIMIT = 1024;
 
 /**
- * The admissions of storefront search read assertions in this process: one per assertion and read, used until the
- * assertion expires. The assertion names its Tenant, company and Storefront Client, so an admission never serves
+ * The admissions of storefront search read assertions in this process: one per assertion and read. Every reuse has its
+ * presentation's time judged first, so an entry outlives its assertion only in memory: the oldest one makes room. The assertion names its Tenant, company and Storefront Client, so an admission never serves
  * another of them. A refused or failed admission is never kept.
  */
 const makeStorefrontSearchReadAdmissions = () => {
-  const held = new Map<string, { readonly admitted: AdmittedRunForm; readonly expiresAtMillis: number }>();
-  const admitting = new Map<string, Deferred.Deferred<Option.Option<AdmittedRunForm>>>();
-  const keptAt = (key: string, nowMillis: number): Option.Option<AdmittedRunForm> => {
-    const entry = held.get(key);
-    return entry === undefined || entry.expiresAtMillis <= nowMillis ? Option.none() : Option.some(entry.admitted);
-  };
+  const held = new Map<string, HeldAdmission>();
+  const admitting = new Map<string, Deferred.Deferred<Option.Option<HeldAdmission>>>();
   return {
     /** The admission kept for `key`, or the one under way for it in this process once it ends. */
-    held: (key: string | undefined, nowMillis: number): Effect.Effect<Option.Option<AdmittedRunForm>> => {
+    held: (key: string | undefined): Effect.Effect<Option.Option<HeldAdmission>> => {
       if (key === undefined) {
         return Effect.succeedNone;
       }
-      const kept = keptAt(key, nowMillis);
+      const kept = held.get(key);
       const pending = admitting.get(key);
-      return Option.isSome(kept) || pending === undefined ? Effect.succeed(kept) : Deferred.await(pending);
+      return kept !== undefined || pending === undefined
+        ? Effect.succeed(Option.fromUndefinedOr(kept))
+        : Deferred.await(pending);
     },
     key: (read: VerifiedStorefrontSearchRead, readKey: string) => `${read.jti}\u0000${readKey}`,
     /**
@@ -1211,7 +1222,7 @@ const makeStorefrontSearchReadAdmissions = () => {
       if (key === undefined) {
         return admitAndRun;
       }
-      const answered = Deferred.makeUnsafe<Option.Option<AdmittedRunForm>>();
+      const answered = Deferred.makeUnsafe<Option.Option<HeldAdmission>>();
       admitting.set(key, answered);
       return admitAndRun.pipe(
         Effect.onExit(() =>
@@ -1222,22 +1233,16 @@ const makeStorefrontSearchReadAdmissions = () => {
         ),
       );
     },
-    set: (key: string, read: VerifiedStorefrontSearchRead, admitted: AdmittedRunForm, nowMillis: number) => {
-      if (held.size >= STOREFRONT_SEARCH_READ_ADMISSION_SWEEP_SIZE) {
-        for (const [candidate, entry] of held) {
-          if (entry.expiresAtMillis <= nowMillis) {
-            held.delete(candidate);
-          }
-        }
+    set: (key: string, admission: HeldAdmission) => {
+      const [oldest] = held.keys();
+      if (oldest !== undefined && held.size >= STOREFRONT_SEARCH_READ_ADMISSION_LIMIT) {
+        held.delete(oldest);
       }
-      held.set(key, {
-        admitted,
-        expiresAtMillis: Duration.toMillis(Duration.seconds(read.expiresAtEpochSeconds)),
-      });
+      held.set(key, admission);
       // The reads waiting for this admission run on it now, before its own module code starts.
       const pending = admitting.get(key);
       if (pending !== undefined) {
-        Deferred.doneUnsafe(pending, Effect.succeed(Option.some(admitted)));
+        Deferred.doneUnsafe(pending, Effect.succeed(Option.some(admission)));
       }
     },
   };
@@ -1352,8 +1357,9 @@ export const bindRunFormShellSystemReadAccess = (
  */
 const admitReadRelease = (executor: Pick<CoreDbExecutor, 'select'>, revision: string | undefined) =>
   revision === undefined
-    ? Effect.void
+    ? Effect.succeed(Option.none<DateTime.Utc>())
     : precheckApplicationCompositionAdmission(executor, revision, 'read').pipe(
+        Effect.map((observedAt) => DateTime.make(observedAt)),
         Effect.mapError((cause) =>
           preserveFailureCause(
             new ReadHandlerUnavailable({
@@ -1364,6 +1370,46 @@ const admitReadRelease = (executor: Pick<CoreDbExecutor, 'select'>, revision: st
           ),
         ),
       );
+
+const unavailableLease = (cause?: unknown) =>
+  preserveFailureCause(
+    new ReadPermissionUnavailable({
+      code: 'read_permission_unavailable',
+      reason: 'The time of the read assertion could not be judged',
+    }),
+    cause,
+  );
+
+/**
+ * Has the time of an assertion nothing redeemed judged at `databaseNow`, before anything of the read runs. A context
+ * without a lease was redeemed, or never came from an assertion.
+ */
+const admitReadLease = (
+  principal: TrustedPrincipalContext,
+  databaseNow: DateTime.Utc | undefined,
+): Effect.Effect<void, ReadPermissionDenied | ReadPermissionUnavailable> => {
+  const lease = readGatewayReadLease(principal);
+  if (lease === undefined) {
+    return Effect.void;
+  }
+  return databaseNow === undefined
+    ? Effect.fail(unavailableLease())
+    : lease.admit(databaseNow).pipe(
+        Effect.catchTags({
+          GatewayAssertionRedemptionUnavailableError: (cause) => cause.pipe(unavailableLease, Effect.fail),
+          GatewayAssertionReplayError: (cause) =>
+            Effect.fail(
+              preserveFailureCause(
+                new ReadPermissionDenied({
+                  code: 'read_permission_denied',
+                  reason: 'The read assertion is no longer usable',
+                }),
+                cause,
+              ),
+            ),
+        }),
+      );
+};
 
 /** Each scoped phase reacquires the fence and admits from a fresh statement after the lock wait. */
 const openReadScope = Effect.fn('ReadRuntime.openReadScope')(function* openReadScope(
@@ -2200,19 +2246,18 @@ const readRuntimeFromDependencies = <
           ? undefined
           : storefrontSearchReadAdmissions.key(storefrontSearchRead, descriptor.readKey);
       const admissionKey = reusableAdmission();
-      /** Keeps an admitted run for the assertion's life; a refused admission never reaches here. */
-      const keepAdmission = (admitted: AdmittedRunForm) =>
-        admissionKey === undefined || storefrontSearchRead === undefined
-          ? Effect.void
-          : Clock.currentTimeMillis.pipe(
-              Effect.map((nowMillis) =>
-                storefrontSearchReadAdmissions.set(admissionKey, storefrontSearchRead, admitted, nowMillis),
-              ),
-            );
-      const heldAdmission = yield* storefrontSearchReadAdmissions.held(admissionKey, yield* Clock.currentTimeMillis);
+      /** Keeps an admitted run for its assertion; a refused admission never reaches here. */
+      const keepAdmission = (admitted: AdmittedRunForm, observed: Option.Option<TrustedInstant>) =>
+        Effect.sync(() => {
+          if (admissionKey !== undefined && Option.isSome(observed)) {
+            storefrontSearchReadAdmissions.set(admissionKey, { admitted, observed: observed.value });
+          }
+        });
+      const heldAdmission = yield* storefrontSearchReadAdmissions.held(admissionKey);
 
       const executeTrustedRead = Effect.fn('ReadRuntime.executeTrustedRead')(function* executeTrustedReadEffect(
         executor: CoreDbExecutor,
+        observed: Option.Option<TrustedInstant>,
       ) {
         const scope = yield* scopeResolver.resolve(
           withOptionalProperty(
@@ -2414,7 +2459,7 @@ const readRuntimeFromDependencies = <
             permissionTargetMetadata,
             scope,
           };
-          yield* keepAdmission(admitted);
+          yield* keepAdmission(admitted, observed);
           return yield* executeRunForm(admitted);
         }
 
@@ -2782,14 +2827,24 @@ const readRuntimeFromDependencies = <
         return yield* Effect.failCause(Exit.isFailure(evidenceExit) ? Cause.combine(evidenceExit.cause, cause) : cause);
       });
       if (Option.isSome(heldAdmission)) {
-        return yield* executeRunForm(heldAdmission.value);
+        yield* admitReadLease(principal, yield* latestAfter(heldAdmission.value.observed));
+        return yield* executeRunForm(heldAdmission.value.admitted);
       }
       // The admission asks each Core identity question once (`withReadAdmission`).
       return yield* storefrontSearchReadAdmissions.lead(
         admissionKey,
-        admitReadRelease(database.executor, compositionRevision).pipe(
-          Effect.andThen(withReadAdmission(executeTrustedRead(database.executor))),
-        ),
+        Effect.gen(function* admitAndRun() {
+          const askedAtNanos = yield* Clock.monotonicTimeNanos;
+          const stated = yield* admitReadRelease(database.executor, compositionRevision);
+          const answeredAtNanos = yield* Clock.monotonicTimeNanos;
+          yield* admitReadLease(principal, Option.getOrUndefined(stated));
+          const observed = stated.pipe(Option.map((statedAt) => ({ answeredAtNanos, askedAtNanos, statedAt })));
+          if (Option.isSome(observed)) {
+            // Every owner step of this read judges and states times from the instant this statement already carried.
+            yield* holdTrustedInstant(observed.value);
+          }
+          return yield* withReadAdmission(executeTrustedRead(database.executor, observed));
+        }),
       );
       // Admission and every owner step before or after a transaction ask the same clock; an open transaction names its own.
     },

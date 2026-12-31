@@ -25,6 +25,8 @@ export interface GatewayIssuerService {
   readonly issueSymmy: <Principal>(
     input: IssueSymmyGatewayAssertionInput<Principal>,
   ) => Effect.Effect<GatewayContextResponse, GatewayIssuerError>;
+  /** The clock assertions are issued on, in epoch seconds: the database's, asked afresh (`GatewayIssuerLayerOptions`). */
+  readonly now: () => Effect.Effect<number, GatewayIssuerError>;
 }
 
 export class GatewayIssuer extends Context.Service<GatewayIssuer, GatewayIssuerService>()(

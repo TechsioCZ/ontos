@@ -27,10 +27,15 @@ import { RequestDeadline } from '@app/core-runtime/execution/request-deadline';
 import { ActiveApplicationCompositionService } from '@app/core-runtime/modules/active-application-composition';
 import {
   GatewayPrincipalVerifierConfiguration,
+  assertionTimeHolds,
   bindGatewayPrincipalVerifier,
 } from '@app/gateway-principal-verifier/server';
 import type { GatewayAssertionClaimsVerification } from '@app/gateway-principal-verifier/server';
-import { EXTERNAL_GATEWAY_ASSERTION_VERSION, STOREFRONT_ACCESS_TOKEN_USE } from '@app/shared-contracts';
+import {
+  EXTERNAL_GATEWAY_ASSERTION_VERSION,
+  STOREFRONT_ACCESS_TOKEN_USE,
+  STOREFRONT_SEARCH_READ_TTL_SECONDS,
+} from '@app/shared-contracts';
 import type { GatewayOperation } from '@app/shared-contracts';
 import { ExternalGatewayContextRequestSchema } from '@app/shared-contracts/external-identity';
 import { issueExternalGatewayContext } from '@app/shared-contracts/server/external-identity-client';
@@ -417,7 +422,7 @@ const verifyStorefrontToken = Effect.fn('ChannelGateway.verifyToken')(function* 
   authorization: Redacted.Redacted<string | undefined>,
   refuse: Refuse,
 ) {
-  const claims = yield* principalVerifier.verifyAssertionClaims(authorization).pipe(
+  const claims = yield* principalVerifier.readAssertionClaims(authorization).pipe(
     Effect.catchTags({
       ActionPrincipalConfigurationError: () => refuse(configurationUnavailable),
       ActionPrincipalExpiredError: () => refuse(authenticationFailed),
@@ -427,6 +432,12 @@ const verifyStorefrontToken = Effect.fn('ChannelGateway.verifyToken')(function* 
       ActionPrincipalUnavailableError: () => refuse(authorizationUnavailable),
     }),
   );
+  // This edge has no database. Shell judges the token's time on the database clock at every exchange; an answer shared
+  // from an earlier exchange is given only while the token holds at the latest second that exchange proves.
+  const databaseSecond = yield* (yield* SearchReadShares).latestDatabaseSecond;
+  if (Option.exists(databaseSecond, (second) => !assertionTimeHolds(claims, second))) {
+    return yield* refuse(authenticationFailed);
+  }
   const { authContextRef, legalEntityId, principalId, tenantId, trustedStorefrontId } = claims.principal;
   if (!isStorefrontToken(claims) || legalEntityId === undefined || trustedStorefrontId === undefined) {
     return yield* refuse(authenticationFailed);
@@ -435,6 +446,7 @@ const verifyStorefrontToken = Effect.fn('ChannelGateway.verifyToken')(function* 
     clientPrincipalId: principalId,
     compositionRevision: claims.compositionRevision,
     credentialRef: authContextRef,
+    expiresAtEpochSeconds: claims.expiresAtEpochSeconds,
     sellingLegalEntityId: legalEntityId,
     storefrontAppId: trustedStorefrontId,
     tenantId,
@@ -655,6 +667,7 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
     const issue = Effect.fnUntraced(function* issueDelegation(issuing: DelegationInput, shellRequest: string) {
       const { correlationId } = yield* ChannelRequestIdentity;
       const exchangeId = yield* crypto.uuidV4();
+      const askedAtNanos = yield* Clock.monotonicTimeNanos;
       const decline = (error: { readonly _tag: string }) => refuseExchange(issuing, error);
       const [issued, baseUrl] = yield* withOwnModuleCredential(
         { callingAppId: STOREFRONT_API_APP_ID, requestCorrelation: correlationId },
@@ -673,10 +686,21 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
         Effect.provideContext(credentialTransport(issuing)),
         Effect.catchTag('GatewayDelegationSourceError', () => issuing.refuse(configurationUnavailable)),
       );
-      return {
-        delegation: yield* ownerDelegation(issued, baseUrl, issuing),
-        expiresAtEpochSeconds: issued.expiresAt,
-      };
+      return { askedAtNanos, delegation: yield* ownerDelegation(issued, baseUrl, issuing), endsAt: issued.expiresAt };
+    });
+    /**
+     * Shell issues a storefront search read for exactly `STOREFRONT_SEARCH_READ_TTL_SECONDS` from its database's current
+     * second, unless the access token ends earlier: such a last one is used, never shared.
+     */
+    const issueSearchRead = Effect.fnUntraced(function* issueSearchRead(
+      issuing: DelegationInput,
+      shellRequest: string,
+    ) {
+      const { askedAtNanos, delegation, endsAt } = yield* issue(issuing, shellRequest);
+      const whole = endsAt < token.expiresAtEpochSeconds;
+      const lifeSeconds = whole ? STOREFRONT_SEARCH_READ_TTL_SECONDS : 0;
+      yield* shares.observeDatabaseSecond({ askedAtNanos, latestSecond: endsAt - lifeSeconds + 1 });
+      return { delegation, lifeSeconds };
     });
     // A Guest search route reads Commerce Search with the client's storefront search read assertion, which Shell mints for
     // the client and selling company at most once per its short life in this process, renewed off the request path.
@@ -684,11 +708,11 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
       return yield* shares.searchDelegation(
         admittedClientKey(token),
         yield* Clock.currentTimeMillis,
-        issue(input, storefrontRequest).pipe(Effect.provideContext(identity)),
+        issueSearchRead(input, storefrontRequest).pipe(Effect.provideContext(identity)),
         input.renewal(
           Effect.gen(function* renewSearchDelegation() {
             const { delegation, state } = yield* detachedFrom(input);
-            return yield* issue(delegation, yield* crypto.uuidV4()).pipe(
+            return yield* issueSearchRead(delegation, yield* crypto.uuidV4()).pipe(
               Effect.provideContext(Context.make(ChannelRequestState, state)),
             );
           }),

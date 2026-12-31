@@ -315,8 +315,8 @@ export const sweepExpiredGatewayAssertionRedemptions = Effect.fn('${spanPrefix}.
  * The audience-owned redemption runtime. The request path is exactly one autocommit
  * `INSERT ... ON CONFLICT (issuer, audience, jti) DO NOTHING RETURNING` on the audience's own runtime login and its
  * own ledger table, whose unique nonce identity is the named arbiter: a ledger without it fails the statement, which
- * is redemption unavailability, never acceptance; the database clock admits and confirms the assertion inside the statement and the local
- * clock confirms it after the result was delivered. Expired nonces leave only through a bounded
+ * is redemption unavailability, never acceptance; the database clock alone judges the assertion's time,
+ * inside the statement. Expired nonces leave only through a bounded
  * background sweep that keeps them for the clock skew plus the longest in-flight redemption.
  */
 export const renderGatewayAssertionRedemptionRuntime = (
@@ -340,9 +340,9 @@ import {
 } from '@app/core-runtime';
 import type { GatewayAssertionRedemption, GatewayAssertionRedemptionInput } from '@app/core-runtime';
 import { forkBackgroundWork } from '@app/core-runtime/runtime/background-work';
-import { GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS } from '@app/shared-contracts';
+import { GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS, GATEWAY_ASSERTION_TTL_SECONDS } from '@app/shared-contracts';
 import { PgClient } from '@effect/sql-pg';
-import { Clock, Context, Duration, Effect, Layer, Redacted, Schedule, Schema } from 'effect';
+import { Context, Duration, Effect, Layer, Redacted, Schedule, Schema } from 'effect';
 import type { SqlClient } from 'effect/sql';
 
 const AUDIENCE = '${vertical.appId}';
@@ -373,10 +373,10 @@ const unavailable = (cause?: unknown) => {
 };
 
 /**
- * Redeems one assertion in exactly one autocommit statement. The database clock admits and confirms it
- * inside the statement, so a nonce can never be swept while its redemption is accepted, and the local
- * clock confirms it after the result was delivered; a conflicting nonce, an expired assertion and a late
- * completion are each a replay.
+ * Redeems one assertion in exactly one autocommit statement. The database clock alone judges its time, inside the
+ * statement, so a nonce can never be swept while its redemption is accepted and the clock of this process decides
+ * nothing; a conflicting nonce, an expired assertion, one issued ahead of the database and a late completion are each
+ * a replay.
  *
  * Exported so the owner's redemption tests can drive it against their own ledger.
  *
@@ -385,14 +385,16 @@ const unavailable = (cause?: unknown) => {
 export const makeGatewayAssertionRedemption = (client: SqlClient.SqlClient): GatewayAssertionRedemption => ({
   consume: Effect.fn('${spanPrefix}.consume')(function* consume(input: GatewayAssertionRedemptionInput) {
     const acceptedUntilEpochSeconds = input.expiresAtEpochSeconds + GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS;
-    const now = Duration.millis(yield* Clock.currentTimeMillis);
-    if (input.audience !== AUDIENCE || Duration.isLessThanOrEqualTo(Duration.seconds(acceptedUntilEpochSeconds), now)) {
+    const issuedAtEpochSeconds =
+      input.issuedAtEpochSeconds ?? input.expiresAtEpochSeconds - GATEWAY_ASSERTION_TTL_SECONDS;
+    if (input.audience !== AUDIENCE) {
       return yield* replay();
     }
     const redeemed = yield* client\`
       INSERT INTO ${ledger} (audience, expires_at, issuer, jti)
       SELECT \${input.audience}, to_timestamp(\${input.expiresAtEpochSeconds}::double precision), \${input.issuer}, \${input.jti}::uuid
       WHERE clock_timestamp() < to_timestamp(\${acceptedUntilEpochSeconds}::double precision)
+        AND to_timestamp(\${issuedAtEpochSeconds}::double precision) <= clock_timestamp() + make_interval(secs => \${GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS}::double precision)
       ON CONFLICT (issuer, audience, jti) DO NOTHING
       RETURNING clock_timestamp() < to_timestamp(\${acceptedUntilEpochSeconds}::double precision) AS accepted
     \`.pipe(
@@ -401,10 +403,6 @@ export const makeGatewayAssertionRedemption = (client: SqlClient.SqlClient): Gat
       Effect.timeoutOrElse({ duration: REDEMPTION_TIMEOUT, orElse: () => Effect.fail(unavailable()) }),
     );
     if (redeemed.length !== 1 || redeemed[0]?.accepted !== true) {
-      return yield* replay();
-    }
-    const completedAt = Duration.millis(yield* Clock.currentTimeMillis);
-    if (Duration.isLessThanOrEqualTo(Duration.seconds(acceptedUntilEpochSeconds), completedAt)) {
       return yield* replay();
     }
     return yield* Effect.void;

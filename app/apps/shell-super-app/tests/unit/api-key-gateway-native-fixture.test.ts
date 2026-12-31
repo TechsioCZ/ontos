@@ -400,6 +400,7 @@ it.effect('preserves all production issuer methods, exact Symmy forwarding and o
           symmyInputs.push(input);
           return symmyEffect;
         },
+        now: () => Effect.succeed(0),
       });
       const outcomes = yield* Ref.make<
         readonly (typeof ShellNativeIssuerDiagnosticsResponseSchema.Type.outcomes)[number][]
@@ -472,7 +473,12 @@ it.effect('fails malformed fixture setup with only the closed missing-method dia
     Effect.gen(function* failMalformedIssuerSetup() {
       const stderr = rstest.spyOn(process.stderr, 'write').mockImplementation(() => true);
       yield* Effect.addFinalizer(() => Effect.sync(() => stderr.mockRestore()));
-      const actual = GatewayIssuer.of({ issue: callable, issueDocument: callable, issueSymmy: callable });
+      const actual = GatewayIssuer.of({
+        issue: callable,
+        issueDocument: callable,
+        issueSymmy: callable,
+        now: callable,
+      });
       // Model a runtime-assembled test service with a missing member, without a cast hiding the contract.
       Reflect.deleteProperty(actual, 'issueSymmy');
       const outcomes = yield* Ref.make<

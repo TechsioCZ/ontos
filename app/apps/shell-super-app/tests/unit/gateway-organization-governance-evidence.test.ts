@@ -194,7 +194,7 @@ const fixture = Effect.fn('OrganizationGovernanceTest.fixture')(function* fixtur
     requestHash: hash,
     sourceAssertion: Redacted.make(token.token),
   };
-  const input = { audience: 'symmy-integration', binding, installed, subject };
+  const input = { audience: 'symmy-integration', binding, installed, now, subject };
   return {
     accessDecision,
     context: services,

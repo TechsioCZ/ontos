@@ -109,6 +109,7 @@ const fixture = Effect.fn('OwnerApprovalTransportTest.fixture')(function* ownerA
       },
       issueDocument: () => Effect.die('Approval issues one assertion, not document assertions'),
       issueSymmy: () => Effect.die('Approval must not issue a Symmy route assertion'),
+      now: () => Effect.succeed(1_700_000_000),
     }),
     Effect.provideService(ShellInstalledModuleCatalog, {
       load: makeInstalledModuleCatalogLoader(Effect.succeed(snapshot)),

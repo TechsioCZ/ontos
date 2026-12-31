@@ -1,5 +1,5 @@
 import { Data, Effect, Schema, SchemaIssue } from 'effect';
-import type { Redacted } from 'effect';
+import type { DateTime, Redacted } from 'effect';
 
 import { decodedStringBrand } from '../actions/string-schemas.ts';
 import {
@@ -8,6 +8,7 @@ import {
   JobKeySchema,
   WorkloadKeySchema,
 } from './registered-gateway-workload-keys.ts';
+import type { GatewayAssertionRedemptionError } from './gateway-assertion-redemption.ts';
 import { TrustedPrincipalContextSchema } from '../actions/principal-context.ts';
 import {
   readPrincipalContextProvenanceSeal,
@@ -319,11 +320,22 @@ interface RedeemedGatewayProvenance {
   readonly organizationGovernanceRead?: RegisteredGatewayOrganizationGovernanceRead | undefined;
   readonly originalAdmissionCustody?: GatewayOriginalAdmissionCustody | undefined;
   readonly privacyDispatch?: RegisteredGatewayPrivacyDispatch | undefined;
+  /** Present on a context an assertion accepted more than once admitted; Core has its time judged (`GatewayReadLease`). */
+  readonly readLease?: GatewayReadLease | undefined;
   readonly repeatableRead?: true;
   readonly routeScope?: RegisteredGatewayRouteScope | undefined;
   readonly scopeAssertion?: GatewayScopeAssertion | undefined;
   readonly storefrontSearchRead?: VerifiedStorefrontSearchRead | undefined;
   readonly workload?: RegisteredGatewayWorkload | undefined;
+}
+
+/**
+ * The time of one presentation of an assertion a receiver accepts more than once. Nothing redeems such an assertion, so
+ * no ledger statement judges its time; Core has it judged at the database's own instant before the read it admits runs,
+ * once per presentation. The verifier writes the rule, Core only states the instant.
+ */
+export interface GatewayReadLease {
+  readonly admit: (databaseNow: DateTime.Utc) => Effect.Effect<void, GatewayAssertionRedemptionError>;
 }
 
 /**
@@ -736,6 +748,7 @@ export const readVerifiedGatewayRecovery = <Context>(context: Context): Register
 export const trustStorefrontSearchReadPrincipalContext = <Context extends TrustedPrincipalContext>(
   context: Context,
   read: VerifiedStorefrontSearchRead,
+  lease: GatewayReadLease,
 ): Context => {
   const redeemedGateway = readRedeemedGatewayProvenance(context);
   if (redeemedGateway === undefined || redeemedGateway.actor === undefined) {
@@ -745,6 +758,7 @@ export const trustStorefrontSearchReadPrincipalContext = <Context extends Truste
     attachPrincipalContextProvenance(context, {
       redeemedGateway: Object.freeze({
         ...redeemedGateway,
+        readLease: lease,
         storefrontSearchRead: Object.freeze({ expiresAtEpochSeconds: read.expiresAtEpochSeconds, jti: read.jti }),
       }),
       token: redeemedGatewayProvenance,
@@ -762,6 +776,7 @@ export const readVerifiedStorefrontSearchRead = <Context>(context: Context): Ver
  */
 export const trustRepeatableReadPrincipalContext = <Context extends TrustedPrincipalContext>(
   context: Context,
+  lease: GatewayReadLease,
 ): Context => {
   const redeemedGateway = readRedeemedGatewayProvenance(context);
   if (redeemedGateway === undefined || redeemedGateway.actor === undefined) {
@@ -769,11 +784,15 @@ export const trustRepeatableReadPrincipalContext = <Context extends TrustedPrinc
   }
   return Object.freeze(
     attachPrincipalContextProvenance(context, {
-      redeemedGateway: Object.freeze({ ...redeemedGateway, repeatableRead: true }),
+      redeemedGateway: Object.freeze({ ...redeemedGateway, readLease: lease, repeatableRead: true }),
       token: redeemedGatewayProvenance,
     }),
   );
 };
+
+/** The time judgement this exact verified context still needs before a read runs, if its assertion was not redeemed. */
+export const readGatewayReadLease = <Context>(context: Context): GatewayReadLease | undefined =>
+  readRedeemedGatewayProvenance(context)?.readLease;
 
 /** Whether this exact verified context was admitted by a repeatable read assertion. */
 export const isRepeatableReadPrincipalContext = <Context>(context: Context): boolean =>
@@ -844,12 +863,16 @@ export const preserveSystemPrincipalContextTrust = <Source, Context extends Trus
       redeemedGateway.organizationGovernanceRead,
       redeemedGateway.originalAdmissionCustody,
     );
-    if (redeemedGateway.repeatableRead === true) {
-      return trustRepeatableReadPrincipalContext(trusted);
+    const { readLease, repeatableRead, storefrontSearchRead } = redeemedGateway;
+    if (readLease === undefined) {
+      return trusted;
     }
-    return redeemedGateway.storefrontSearchRead === undefined
+    if (repeatableRead === true) {
+      return trustRepeatableReadPrincipalContext(trusted, readLease);
+    }
+    return storefrontSearchRead === undefined
       ? trusted
-      : trustStorefrontSearchReadPrincipalContext(trusted, redeemedGateway.storefrontSearchRead);
+      : trustStorefrontSearchReadPrincipalContext(trusted, storefrontSearchRead, readLease);
   }
   const recoveryActionRegistration = readSupportRecoveryAction(source);
   if (recoveryActionRegistration !== null) {

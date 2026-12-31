@@ -80,16 +80,16 @@ const verifySource = Effect.fn('OrganizationGovernanceEvidence.verifySource')(fu
   readonly assertion: Redacted.Redacted;
   readonly binding: GatewayModuleBinding;
   readonly installed: ShellInstalledCatalog;
+  readonly now: number;
 }) {
   const configuration = yield* (yield* GatewayDelegationVerification).load;
-  const now = yield* DateTime.now;
   const verified = yield* Effect.tryPromise({
     catch: (cause) => delegationForbidden('subject_assertion_unverified')(cause),
     try: jwtVerify.bind(undefined, Redacted.value(input.assertion), configuration.keys, {
       algorithms: ['EdDSA'],
       audience: privacyApp,
       clockTolerance: 0,
-      currentDate: DateTime.toDateUtc(now),
+      currentDate: DateTime.toDateUtc(DateTime.makeUnsafe(input.now * 1000)),
       issuer: configuration.issuer,
     }),
   }).pipe(
@@ -104,11 +104,10 @@ const verifySource = Effect.fn('OrganizationGovernanceEvidence.verifySource')(fu
   const claims = yield* decodeSupportedGatewayContextClaims(verified.payload).pipe(
     Effect.mapError(delegationForbidden('subject_assertion_malformed')),
   );
-  const nowSeconds = Math.floor(DateTime.toEpochMillis(now) / 1000);
   if (
     (claims.ver !== 2 && claims.ver !== 3) ||
-    claims.iat > nowSeconds ||
-    claims.exp <= nowSeconds ||
+    claims.iat > input.now ||
+    claims.exp <= input.now ||
     !bindingAttestsSource(input.binding, claims, input.installed.composition.revision)
   ) {
     return yield* delegationForbidden('subject_assertion_not_attested')();
@@ -123,7 +122,7 @@ const verifySource = Effect.fn('OrganizationGovernanceEvidence.verifySource')(fu
   ) {
     return yield* delegationForbidden('organization_governance_not_admitted')();
   }
-  yield* validateDelegationAuthentication(principal, nowSeconds);
+  yield* validateDelegationAuthentication(principal, input.now);
   return claims;
 });
 
@@ -188,6 +187,7 @@ export const admitOrganizationGovernanceRead = Effect.fn('GatewayDelegation.admi
     readonly audience: string;
     readonly binding: GatewayModuleBinding;
     readonly installed: ShellInstalledCatalog;
+    readonly now: number;
     readonly subject: Subject;
   }) {
     const { binding, installed, subject } = input;
@@ -217,7 +217,7 @@ export const admitOrganizationGovernanceRead = Effect.fn('GatewayDelegation.admi
     if (target.schemaVersion !== approvedTarget.schemaVersion && !sourcePinsGovernanceVersion(source, target)) {
       return yield* delegationForbidden('finite_target_mismatch')();
     }
-    const sourceProof = yield* verifySource({ assertion: subject.sourceAssertion, binding, installed });
+    const sourceProof = yield* verifySource({ assertion: subject.sourceAssertion, binding, installed, now: input.now });
     yield* validateCurrentHuman(sourceProof.principal);
     yield* requireReadRights(sourceProof.principal, sourceProof.jti, target);
     const metadata = {

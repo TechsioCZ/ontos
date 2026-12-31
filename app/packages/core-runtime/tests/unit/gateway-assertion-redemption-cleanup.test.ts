@@ -1,4 +1,6 @@
 import { GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS } from '@app/shared-contracts';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { Clock, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
@@ -9,26 +11,30 @@ import { GatewayAssertionRedemptionUnavailableError } from '../../src/auth/gatew
 it.effect('prunes once per minute with the full skew window and stops with the owner scope', () =>
   Effect.gen(function* scopedPeriodicCleanup() {
     const clock = yield* TestClock.make();
-    const start = 1_700_000_000_000;
-    yield* clock.setTime(start);
-    const cutoffs: number[] = [];
+    const cutoffs: SQL<Date>[] = [];
     yield* Effect.scoped(
       Effect.gen(function* runOwner() {
         yield* startGatewayAssertionRedemptionCleanup('test-owner', GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS, (cutoff) =>
           Effect.sync(() => {
-            cutoffs.push(cutoff.getTime());
+            cutoffs.push(cutoff);
           }),
         );
         expect(cutoffs).toEqual([]);
         yield* clock.adjust('59999 millis');
         expect(cutoffs).toEqual([]);
         yield* clock.adjust('1 milli');
-        expect(cutoffs).toEqual([start + 60_000 - GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS * 1000]);
+        expect(cutoffs).toHaveLength(1);
         yield* clock.adjust('1 minute');
-        expect(cutoffs).toEqual([
-          start + 60_000 - GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS * 1000,
-          start + 120_000 - GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS * 1000,
-        ]);
+        expect(cutoffs).toHaveLength(2);
+        // The database names the cutoff: this process ahead of it would remove evidence of an assertion still accepted.
+        expect(cutoffs.map((cutoff) => new PgDialect().sqlToQuery(cutoff))).toEqual(
+          cutoffs.map(() =>
+            expect.objectContaining({
+              params: [GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS],
+              sql: 'statement_timestamp() - make_interval(secs => $1::double precision)',
+            }),
+          ),
+        );
       }).pipe(Effect.provideService(Clock.Clock, clock)),
     );
     yield* clock.adjust('5 minutes');

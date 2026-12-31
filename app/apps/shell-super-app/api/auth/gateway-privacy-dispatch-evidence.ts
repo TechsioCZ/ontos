@@ -407,16 +407,16 @@ const verifySource = Effect.fn('PrivacyDispatchEvidence.verifySource')(function*
   readonly assertion: Redacted.Redacted;
   readonly binding: GatewayModuleBinding;
   readonly installed: ShellInstalledCatalog;
+  readonly now: number;
 }) {
   const configuration = yield* (yield* GatewayDelegationVerification).load;
-  const now = yield* DateTime.now;
   const verified = yield* Effect.tryPromise({
     catch: (cause) => delegationForbidden('subject_assertion_unverified')(cause),
     try: jwtVerify.bind(undefined, Redacted.value(input.assertion), configuration.keys, {
       algorithms: ['EdDSA'],
       audience: input.binding.sourceAppId,
       clockTolerance: 0,
-      currentDate: DateTime.toDateUtc(now),
+      currentDate: DateTime.toDateUtc(DateTime.makeUnsafe(input.now * 1000)),
       issuer: configuration.issuer,
     }),
   }).pipe(
@@ -433,7 +433,7 @@ const verifySource = Effect.fn('PrivacyDispatchEvidence.verifySource')(function*
   );
   if (
     !('privacyDispatch' in claims) ||
-    claims.iat > Math.floor(DateTime.toEpochMillis(now) / 1000) ||
+    claims.iat > input.now ||
     !bindingAttestsSource(input.binding, claims, input.installed.composition.revision)
   ) {
     return yield* delegationForbidden('subject_assertion_not_attested')();
@@ -507,6 +507,7 @@ export const admitPrivacyDispatch = Effect.fn('GatewayDelegation.admitPrivacyDis
   readonly audience: string;
   readonly binding: GatewayModuleBinding;
   readonly installed: ShellInstalledCatalog;
+  readonly now: number;
   readonly subject: Subject;
 }) {
   const { binding, installed, subject } = input;
@@ -658,7 +659,7 @@ export const admitPrivacyDispatch = Effect.fn('GatewayDelegation.admitPrivacyDis
       Effect.fn('PrivacyDispatchEvidence.continuation')(function* continuation(
         proof: Extract<Source, { readonly _tag: 'Assertion' }>,
       ) {
-        const claims = yield* verifySource({ assertion: proof.sourceAssertion, binding, installed });
+        const claims = yield* verifySource({ assertion: proof.sourceAssertion, binding, installed, now: input.now });
         const previous = claims.privacyDispatch;
         const previousContract = privacyDispatchOperationContract(previous.operation, previous.target);
         const consumer = privacyDispatchConsumerOfWorker(previous.workerKey);

@@ -8,13 +8,14 @@ import {
   GatewayAssertionRedemptionService,
   GatewayAssertionRedemptionUnavailableError,
   GatewayAssertionReplayError,
+  gatewayAssertionUsableNow,
 } from '@app/core-runtime';
 import type { GatewayAssertionRedemptionInput } from '@app/core-runtime';
-import { GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS } from '@app/shared-contracts';
+import { GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS, GATEWAY_ASSERTION_TTL_SECONDS } from '@app/shared-contracts';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { lt } from 'drizzle-orm';
-import { Clock, DateTime, Effect, Layer, Redacted } from 'effect';
+import { lt, sql } from 'drizzle-orm';
+import { DateTime, Effect, Layer, Redacted } from 'effect';
 import { settleFinanceRedemption } from '../../api/http-error-seam.ts';
 import { gatewayAssertionRedemptions, financeRelations } from '../database/schema.ts';
 
@@ -48,10 +49,6 @@ export const GatewayAssertionRedemptionLive = Layer.effect(
     const executor = yield* makeWithDefaults({ relations: financeRelations });
     return {
       consume: Effect.fn('finance-billing.redeemAssertion')(function* consume(input: GatewayAssertionRedemptionInput) {
-        const now = yield* Clock.currentTimeMillis;
-        if (input.expiresAtEpochSeconds + GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS <= Math.floor(now / 1000)) {
-          return yield* replay();
-        }
         const inserted = yield* executor
           .transaction(
             Effect.fn('finance-billing.redemptionTransaction')(function* redeem(transaction) {
@@ -60,7 +57,7 @@ export const GatewayAssertionRedemptionLive = Layer.effect(
                 .where(
                   lt(
                     gatewayAssertionRedemptions.expiresAt,
-                    DateTime.toDateUtc(DateTime.makeUnsafe(now - GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS * 1000)),
+                    sql`statement_timestamp() - make_interval(secs => ${GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS}::double precision)`,
                   ),
                 );
               return yield* transaction
@@ -72,7 +69,12 @@ export const GatewayAssertionRedemptionLive = Layer.effect(
                   jti: input.jti,
                 })
                 .onConflictDoNothing()
-                .returning({ jti: gatewayAssertionRedemptions.jti });
+                .returning({
+                  usable: gatewayAssertionUsableNow(input, {
+                    clockSkewSeconds: GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS,
+                    lifetimeSeconds: GATEWAY_ASSERTION_TTL_SECONDS,
+                  }),
+                });
             }),
           )
           .pipe(
@@ -81,7 +83,7 @@ export const GatewayAssertionRedemptionLive = Layer.effect(
             settleFinanceRedemption,
             Effect.timeoutOrElse({ duration: '5 seconds', orElse: () => Effect.fail(unavailable()) }),
           );
-        if (inserted.length !== 1) {
+        if (inserted.length !== 1 || inserted[0]?.usable !== true) {
           return yield* replay();
         }
         return yield* Effect.void;

@@ -4,7 +4,7 @@ import { STOREFRONT_API_AUDIENCE } from '@app/shared-contracts';
 import { DateTime, Effect, Redacted } from 'effect';
 
 import { ApiKeyService } from '../api-key-service.ts';
-import { admitStorefrontAccessToken, verifyModuleSourceAssertion } from '../gateway-assertion-evidence.ts';
+import { admitStorefrontAccessToken, gatewayNow, verifyModuleSourceAssertion } from '../gateway-assertion-evidence.ts';
 import {
   bindingsUnavailable,
   delegationForbidden,
@@ -81,10 +81,11 @@ export const admitChannelClient = Effect.fn('ExternalIdentityChannelClient.admit
   GatewayDelegationError,
   | Effect.Services<ReturnType<typeof authenticateEdgeModule>>
   | Effect.Services<ReturnType<typeof verifyModuleSourceAssertion>>
+  | Effect.Services<typeof gatewayNow>
 > {
   const binding = yield* authenticateEdgeModule(input.apiKey, input.compositionRevision);
-  const currentDate = DateTime.toDateUtc(yield* DateTime.now);
-  const now = Math.floor(currentDate.getTime() / 1000);
+  const now = yield* gatewayNow;
+  const currentDate = DateTime.toDateUtc(DateTime.makeUnsafe(now * 1000));
   const source = yield* verifyModuleSourceAssertion({
     assertion: input.channelClient,
     binding,

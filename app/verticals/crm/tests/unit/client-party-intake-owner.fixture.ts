@@ -44,7 +44,6 @@ export const clientIntakeOwnerFixture = Effect.fn('ClientIntakeTest.ownerFixture
   const redeemed = new Set<string>();
   const verifiedPrincipal = yield* bindGatewayPrincipalVerifier('crm', owner.expectedDeployment)
     .verifyAndRedeem(Redacted.make(`Bearer ${token}`), {
-      currentTimeSeconds: Effect.succeed(1_700_000_001),
       environment: { ONTOS_GATEWAY_ISSUER: issuer, ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({ keys: [publicJwk] }) },
       redemption: {
         consume: ({ jti }) =>

@@ -24,10 +24,15 @@ import { Context, Cause, Effect, Exit, Layer, Option, Predicate, Redacted, Schem
 import { expect, it } from 'effect-rstest';
 
 import type { ModuleCredentialEnrolmentSource } from '../../api/auth/gateway-delegation-policy.ts';
+import { GatewayIssuer } from '../../api/auth/gateway-issuer-service.ts';
 import { StorefrontClientAdmission, StorefrontClientUnavailable } from '../../api/auth/storefront-client/admission.ts';
 import type { StorefrontClientAdmissionService } from '../../api/auth/storefront-client/admission.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
-import { makeApiKeyServiceDouble, makePrincipalResolverDouble } from '../support/identity-service-doubles.ts';
+import {
+  makeApiKeyServiceDouble,
+  makeGatewayIssuerDouble,
+  makePrincipalResolverDouble,
+} from '../support/identity-service-doubles.ts';
 import {
   enrolledModuleCredentials,
   noInternalWorkloadPrincipals,
@@ -379,6 +384,7 @@ it.effect('answers a principal store outage under the channel client as unavaila
         }),
         Effect.provideService(StorefrontClientAdmission, makeStorefrontClientAdmissionDouble()),
         Effect.provideService(GatewayDelegationVerification, { load: Effect.die('The caller is refused before this') }),
+        Effect.provideService(GatewayIssuer, makeGatewayIssuerDouble()),
         Effect.provideContext(yield* Layer.build(enrolment)),
         Effect.flip,
       );

@@ -1628,7 +1628,6 @@ const singleTenantAuthentication = Effect.gen(function* runIntegration1() {
   type GeneratedVerifier = (
     authorization: string,
     options: {
-      readonly currentTimeSeconds: Effect.Effect<number>;
       readonly environment: Readonly<Record<string, string>>;
       readonly redemption: {
         readonly consume: () => Effect.Effect<void>;
@@ -1641,7 +1640,6 @@ const singleTenantAuthentication = Effect.gen(function* runIntegration1() {
   expect(Predicate.isFunction(verifyActionPrincipal)).toBe(true);
   const generatedPrincipal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)(
     yield* verifyActionPrincipal(`Bearer ${assertionToken}`, {
-      currentTimeSeconds: Effect.succeed(1_700_000_001),
       environment: {
         ONTOS_GATEWAY_ISSUER: 'https://shell.example.test',
         ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({

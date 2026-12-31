@@ -9,14 +9,15 @@ import {
   GatewayAssertionRedemptionService,
   GatewayAssertionRedemptionUnavailableError,
   GatewayAssertionReplayError,
+  gatewayAssertionUsableNow,
 } from '@app/core-runtime';
 import type { GatewayAssertionRedemption, GatewayAssertionRedemptionInput } from '@app/core-runtime';
-import { GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS } from '@app/shared-contracts';
+import { GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS, GATEWAY_ASSERTION_TTL_SECONDS } from '@app/shared-contracts';
 import { PgClient } from '@effect/sql-pg';
 import { defineRelations, lt } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import type { EffectPgDatabase } from 'drizzle-orm/effect-postgres';
-import { Clock, Context, DateTime, Duration, Effect, Layer, Redacted } from 'effect';
+import { Context, DateTime, Duration, Effect, Layer, Redacted } from 'effect';
 import { gatewayAssertionRedemptions } from '../database/schema.ts';
 
 const gatewayRelations = defineRelations({ gatewayAssertionRedemptions });
@@ -51,22 +52,23 @@ export const GatewayAssertionRedemptionDatabaseLive = Layer.effect(
 );
 const makeGatewayAssertionRedemption = (executor: GatewayDatabase): GatewayAssertionRedemption => ({
   consume: Effect.fn('OccupancyGatewayRedemption.consume')(function* consume(input: GatewayAssertionRedemptionInput) {
-    const now = yield* Clock.currentTimeMillis;
-    if (input.expiresAtEpochSeconds + GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS <= Math.floor(now / 1000)) {
-      return yield* replay();
-    }
     const expiresAt = DateTime.toDateUtc(DateTime.makeUnsafe(input.expiresAtEpochSeconds * 1000));
     const rows = yield* executor
 
       .insert(gatewayAssertionRedemptions)
       .values({ audience: input.audience, expiresAt, issuer: input.issuer, jti: input.jti })
       .onConflictDoNothing()
-      .returning({ jti: gatewayAssertionRedemptions.jti })
+      .returning({
+        usable: gatewayAssertionUsableNow(input, {
+          clockSkewSeconds: GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS,
+          lifetimeSeconds: GATEWAY_ASSERTION_TTL_SECONDS,
+        }),
+      })
       .pipe(
         Effect.mapError(unavailable),
         Effect.timeoutOrElse({ duration: Duration.seconds(5), orElse: () => Effect.fail(unavailable()) }),
       );
-    if (rows.length !== 1) {
+    if (rows.length !== 1 || rows[0]?.usable !== true) {
       return yield* replay();
     }
     return yield* Effect.void;

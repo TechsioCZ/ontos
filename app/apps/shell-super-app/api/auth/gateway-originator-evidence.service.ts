@@ -109,10 +109,11 @@ const selectMessageCompany = (
 const makeGatewayOriginatorEvidence = (core: CoreExecutor, auth: AuthExecutor): GatewayOriginatorEvidenceService => ({
   load: Effect.fn('GatewayOriginatorEvidence.load')(function* loadOriginatorEvidence(input: {
     readonly actionInvocationId: string;
+    readonly nowSeconds: number;
     readonly originatorActions: readonly string[];
     readonly tenantId: string;
   }) {
-    const nowSeconds = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+    const { nowSeconds } = input;
     const rows = yield* selectInvocationRows(core, input.tenantId, input.actionInvocationId);
     const banned = yield* subjectUserBanned(auth, rows[0], nowSeconds);
     return yield* admitInvocationEvidence(rows, {

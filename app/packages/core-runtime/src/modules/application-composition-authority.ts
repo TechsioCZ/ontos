@@ -69,23 +69,25 @@ const lockReadCommitted = Effect.fn('ApplicationCompositionAuthority.lockReadCom
   },
 );
 
-/** Reads the active authority row and applies the admission rules of one operation. */
-const admitAuthority = Effect.fn('ApplicationCompositionAuthority.admit')(function* admitAuthorityEffect(
-  executor: Pick<CoreTransaction, 'select'>,
-  expectedRevision: string,
-  operation: 'match' | 'read' | 'worker' | 'write',
-) {
-  // Only matching consumes the approved subscriptions. Every other admission reads the fence columns alone,
-  // so no request decodes and validates the subscription set while its transaction holds a pooled connection.
-  const [authority] = yield* executor
-    .select({
-      phase: applicationCompositionAuthority.phase,
-      revision: applicationCompositionAuthority.revision,
-      subscriptionsJson: operation === 'match' ? applicationCompositionAuthority.subscriptionsJson : sql<unknown>`null`,
-      unexpired: sql<boolean>`${applicationCompositionAuthority.validUntil} > clock_timestamp()`,
-    })
-    .from(applicationCompositionAuthority)
-    .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
+/**
+ * The operations a composition fence admits. `read` and `write` need the active phase; `worker` and
+ * `match` keep old-release work live while the release drains. Only `match` reads the Outbox
+ * subscription authority.
+ */
+export const CompositionFenceOperationSchema = Schema.Literals(['match', 'read', 'worker', 'write']);
+export type CompositionFenceOperation = typeof CompositionFenceOperationSchema.Type;
+
+const authorityFields = (operation: CompositionFenceOperation) => ({
+  phase: applicationCompositionAuthority.phase,
+  revision: applicationCompositionAuthority.revision,
+  subscriptionsJson: operation === 'match' ? applicationCompositionAuthority.subscriptionsJson : sql<unknown>`null`,
+  unexpired: sql<boolean>`${applicationCompositionAuthority.validUntil} > clock_timestamp()`,
+});
+
+/** Applies the admission rules of one operation to the active authority row it read. */
+const admitRow = Effect.fnUntraced(function* admitRow<
+  Row extends { readonly phase: string; readonly revision: string; readonly unexpired: boolean },
+>(authority: Row | undefined, expectedRevision: string, operation: CompositionFenceOperation) {
   if (authority === undefined || !authority.unexpired || authority.revision !== expectedRevision) {
     return yield* unavailable('The requested Application Composition is missing, expired, or no longer active');
   }
@@ -95,19 +97,47 @@ const admitAuthority = Effect.fn('ApplicationCompositionAuthority.admit')(functi
   if ((operation === 'write' || operation === 'read') && authority.phase !== 'active') {
     return yield* unavailable('Application Composition promotion is draining outstanding work');
   }
-  return authority.subscriptionsJson;
+  return authority;
+});
+
+/** Reads the active authority row and applies the admission rules of one operation. */
+const admitAuthority = Effect.fn('ApplicationCompositionAuthority.admit')(function* admitAuthorityEffect(
+  executor: Pick<CoreTransaction, 'select'>,
+  expectedRevision: string,
+  operation: CompositionFenceOperation,
+) {
+  // Only matching consumes the approved subscriptions. Every other admission reads the fence columns alone,
+  // so no request decodes and validates the subscription set while its transaction holds a pooled connection.
+  const [authority] = yield* executor
+    .select(authorityFields(operation))
+    .from(applicationCompositionAuthority)
+    .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
+  const { subscriptionsJson } = yield* admitRow(authority, expectedRevision, operation);
+  return subscriptionsJson;
 });
 
 /**
  * Rejects a stale, draining, or sealed revision with one statement and no transaction, before a
  * Read spends network round trips on authorization or runs owner callbacks. It is not the fence:
  * owner work still runs under {@link lockApplicationCompositionAuthority} in its own transaction.
+ * Answers the database's own instant of that statement, so its caller asks for no other.
  */
 export const precheckApplicationCompositionAdmission = (
   executor: Pick<CoreTransaction, 'select'>,
   expectedRevision: string,
   operation: 'read' | 'write',
-) => admitAuthority(executor, expectedRevision, operation).pipe(Effect.asVoid);
+) =>
+  executor
+    .select({
+      ...authorityFields(operation),
+      witnessedAt: sql<Date>`clock_timestamp()`.mapWith(applicationCompositionAuthority.validUntil),
+    })
+    .from(applicationCompositionAuthority)
+    .where(eq(applicationCompositionAuthority.authorityKey, 'active'))
+    .pipe(
+      Effect.flatMap(([authority]) => admitRow(authority, expectedRevision, operation)),
+      Effect.map(({ witnessedAt }) => witnessedAt),
+    );
 
 const subscriptionAuthorityEquivalence = Schema.toEquivalence(OutboxSubscriptionAuthoritySchema);
 const decodeStoredSubscriptionEntries = Schema.decodeUnknownEffect(Schema.Array(StoredOutboxSubscriptionSchema), {
@@ -147,7 +177,7 @@ export const lockApplicationCompositionAuthority = Effect.fn('ApplicationComposi
   function* lockApplicationCompositionAuthorityEffect(
     transaction: Pick<CoreTransaction, 'execute' | 'select'>,
     expectedRevision: string,
-    operation: 'match' | 'read' | 'worker' | 'write',
+    operation: CompositionFenceOperation,
   ) {
     yield* lockReadCommitted(
       transaction,
@@ -190,14 +220,6 @@ const requireReadCommittedIsolation = (isolation: string | undefined) =>
 
 /** The one advisory key publication takes exclusively and every admitted transaction takes shared. */
 const compositionFenceKey = sql`hashtextextended('ontos.application-composition-authority', 0)`;
-
-/**
- * The operations a composition fence admits. `read` and `write` need the active phase; `worker` and
- * `match` keep old-release work live while the release drains. Only `match` reads the Outbox
- * subscription authority.
- */
-export const CompositionFenceOperationSchema = Schema.Literals(['match', 'read', 'worker', 'write']);
-export type CompositionFenceOperation = typeof CompositionFenceOperationSchema.Type;
 
 /** The governed transaction kinds: every fenced operation except Outbox matching. */
 export const GovernedTransactionKindSchema = Schema.Literals(['read', 'worker', 'write']);

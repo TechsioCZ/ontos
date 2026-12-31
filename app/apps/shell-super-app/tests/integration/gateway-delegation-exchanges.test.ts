@@ -117,9 +117,7 @@ it.live('retains a consumed slot throughout source clock skew and cleans only fu
       yield* pruneReplayLedger(
         database.executor,
         'exchanges',
-        DateTime.toDateUtc(
-          DateTime.makeUnsafe(now - Duration.toMillis(Duration.seconds(GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS))),
-        ),
+        sql<Date>`statement_timestamp() - make_interval(secs => ${GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS}::double precision)`,
       );
       const rows = yield* database.executor
         .select()

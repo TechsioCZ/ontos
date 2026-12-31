@@ -7,12 +7,14 @@ import {
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type {
   GatewayOriginalAdmissionCustody,
+  GatewayReadLease,
   RegisteredGatewayRouteScope,
   RegisteredGatewayPrivacyDispatch,
   RegisteredGatewayOrganizationGovernanceRead,
   RegisteredGatewayWorkload,
   VerifiedGatewayActor,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { GatewayAssertionReplayError } from '@app/core-runtime/auth/gateway-assertion-redemption';
 import type { GatewayAssertionRedemption } from '@app/core-runtime/auth/gateway-assertion-redemption';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
@@ -48,7 +50,6 @@ import type {
   SupportedGatewayContextClaims,
 } from '@app/shared-contracts';
 import {
-  Clock,
   Config,
   ConfigProvider,
   Context,
@@ -60,6 +61,7 @@ import {
   Redacted,
   Ref,
   Schema,
+  Semaphore,
 } from 'effect';
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from 'jose';
 import type { LocalJWKSet } from 'jose';
@@ -101,8 +103,15 @@ export interface GatewayPrincipalVerificationOptions {
    * amendment of 8 December 2026). Without it, every operation-restricted assertion is refused.
    */
   readonly acceptsOperation?: GatewayOperation;
-  readonly currentTimeSeconds?: Effect.Effect<number>;
   readonly environment?: GatewayPrincipalVerificationEnvironment;
+}
+
+/** For a verification nothing redeems afterwards: the assertion's time is judged here. */
+export interface GatewayPrincipalVerificationWithTimeOptions<
+  Requirements = never,
+> extends GatewayPrincipalVerificationOptions {
+  /** The clock of the database that issues and redeems assertions, never the clock of this process. */
+  readonly databaseTimeSeconds: Effect.Effect<number, ActionPrincipalUnavailableError, Requirements>;
 }
 
 export interface GatewayPrincipalVerificationWithRedemptionOptions extends GatewayPrincipalVerificationOptions {
@@ -152,6 +161,7 @@ const unavailableError = (): ActionPrincipalUnavailableError =>
     reason: 'Action identity verification is unavailable',
   });
 const mapRedemptionReplay = () => Effect.fail(invalidError());
+const notUsableNow = () => new GatewayAssertionReplayError({ reason: 'The Bearer assertion is no longer usable' });
 const mapRedemptionUnavailable = () => Effect.fail(unavailableError());
 const mapConfigurationFailure = () => Effect.fail(configurationError());
 
@@ -207,10 +217,6 @@ const gatewayVerificationEnvironment = Config.all({
   ONTOS_GATEWAY_PUBLIC_JWKS: Config.String('ONTOS_GATEWAY_PUBLIC_JWKS'),
 });
 const VERIFY_ASSERTION_TIMEOUT = Duration.seconds(2);
-
-const currentEpochSeconds = (options: GatewayPrincipalVerificationOptions) =>
-  options.currentTimeSeconds ??
-  Clock.currentTimeMillis.pipe(Effect.map((milliseconds) => Math.floor(milliseconds / 1000)));
 
 interface VerificationConfiguration {
   readonly issuer: string;
@@ -342,6 +348,7 @@ interface VerifiedGatewayPrincipal {
   readonly assertionVersion: SupportedGatewayContextClaims['ver'];
   readonly compositionRevision: string;
   readonly expiresAtEpochSeconds: number;
+  readonly issuedAtEpochSeconds: number;
   readonly issuer: string;
   readonly jti: string;
   /** The one owner operation a customer assertion is restricted to. */
@@ -370,6 +377,8 @@ export interface GatewayAssertionClaimsVerification {
   readonly assertionVersion: SupportedGatewayContextClaims['ver'];
   /** The signed and currently admitted release; a delegated exchange of this assertion must name it. */
   readonly compositionRevision: string;
+  readonly expiresAtEpochSeconds: number;
+  readonly issuedAtEpochSeconds: number;
   readonly principal: TrustedPrincipalContext;
   readonly tokenUse: typeof STOREFRONT_ACCESS_TOKEN_USE | undefined;
   readonly workload: RegisteredGatewayWorkload | undefined;
@@ -529,14 +538,20 @@ const organizationGovernanceSourceIsApproved = (
   signedSourceBuildIsApproved(deployment, sourceBuildMarker) &&
   organizationGovernanceReadOperationContract(read.target).appId === audience;
 
-/** A storefront search read may be presented again within its life, so no clock skew extends that life. */
-const refuseExpiredStorefrontSearchRead = (
-  claims: { readonly exp: number; readonly readUse?: typeof STOREFRONT_SEARCH_READ_USE },
-  now: number,
-): Effect.Effect<void, ActionPrincipalExpiredError> =>
-  claims.readUse === undefined || now < claims.exp
-    ? Effect.void
-    : Effect.fail(ActionPrincipalExpiredErrorSchema.make({ reason: 'The Bearer assertion has expired' }));
+/**
+ * The moment an assertion's signature is checked at. The library compares `exp` with the time it is given; this verifier
+ * has no clock an assertion could be measured with, so it is given one no assertion can have outlived. Whoever admits
+ * the assertion judges its time on the database's clock (`consume`, `GatewayReadLease`, `assertionTimeHolds`).
+ */
+const NO_VERIFIER_CLOCK = DateTime.toDateUtc(DateTime.makeUnsafe(0));
+
+/** The time claims of an authenticated assertion at one instant of the database that issued it. */
+export const assertionTimeHolds = (
+  claims: { readonly expiresAtEpochSeconds: number; readonly issuedAtEpochSeconds: number },
+  databaseSeconds: number,
+): boolean =>
+  claims.issuedAtEpochSeconds <= databaseSeconds + GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS &&
+  databaseSeconds < claims.expiresAtEpochSeconds + GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS;
 
 const makeAuthenticatedTokenVerifier = Effect.fn('GatewayPrincipalVerifier.makeAuthenticatedTokenVerifier')(
   function* makeAuthenticatedTokenVerifierEffect() {
@@ -545,7 +560,6 @@ const makeAuthenticatedTokenVerifier = Effect.fn('GatewayPrincipalVerifier.makeA
       expectedAudience: string,
       expectedDeployment: ReceivingGatewayDeployment,
       token: string,
-      options: GatewayPrincipalVerificationOptions,
       loadComposition: Effect.Effect<
         Effect.Success<ActiveApplicationCompositionLoad>,
         Effect.Error<ActiveApplicationCompositionLoad>,
@@ -560,10 +574,6 @@ const makeAuthenticatedTokenVerifier = Effect.fn('GatewayPrincipalVerifier.makeA
         Effect.catchTag('SchemaError', mapConfigurationFailure),
       );
       const configuration = yield* verifier.configuration;
-      const now = yield* currentEpochSeconds(options);
-      if (!Number.isSafeInteger(now) || now < 0) {
-        return yield* Effect.fail(configurationError());
-      }
       const unverifiedHeader = yield* Effect.try({
         // oxlint-disable-next-line effect-native/no-failure-discarding-error-callback -- Token parser diagnostics are deliberately sanitized at the trust boundary; remove-when: the rule supports security-boundary sanitizers.
         catch: () => invalidError(),
@@ -582,8 +592,7 @@ const makeAuthenticatedTokenVerifier = Effect.fn('GatewayPrincipalVerifier.makeA
         try: jwtVerify.bind(undefined, token, configuration.keySet, {
           algorithms: ['EdDSA'],
           audience,
-          clockTolerance: GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS,
-          currentDate: DateTime.toDateUtc(DateTime.makeUnsafe(now * 1000)),
+          currentDate: NO_VERIFIER_CLOCK,
           issuer: configuration.issuer,
         }),
       }).pipe(
@@ -596,9 +605,6 @@ const makeAuthenticatedTokenVerifier = Effect.fn('GatewayPrincipalVerifier.makeA
         // oxlint-disable-next-line effect-native/no-failure-discarding-error-callback -- Claim diagnostics are deliberately sanitized at the trust boundary; remove-when: the rule supports security-boundary sanitizers.
         Effect.mapError(() => invalidError()),
       );
-      if (claims.iat > now + GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS) {
-        return yield* Effect.fail(invalidError());
-      }
       // The composition is read only after the signature, audience and issuer checks pass, as on main.
       const snapshot = yield* loadComposition.pipe(
         Effect.catchTags({ ActiveApplicationCompositionUnavailableError: mapRedemptionUnavailable }),
@@ -721,7 +727,6 @@ const makeAuthenticatedTokenVerifier = Effect.fn('GatewayPrincipalVerifier.makeA
             }),
           );
         }
-        yield* refuseExpiredStorefrontSearchRead(claims, now);
         principalFromClaims = claims.principal;
         ({ membershipAdmission: prerequisiteRoute, readUse, repeatableReadUntil } = claims);
         actor = {
@@ -738,6 +743,7 @@ const makeAuthenticatedTokenVerifier = Effect.fn('GatewayPrincipalVerifier.makeA
         assertionVersion: claims.ver,
         compositionRevision: claims.compositionRevision,
         expiresAtEpochSeconds: claims.exp,
+        issuedAtEpochSeconds: claims.iat,
         issuer: claims.iss,
         jti: claims.jti,
         operation,
@@ -761,14 +767,12 @@ const verifyAuthenticatedToken = Effect.fn('GatewayPrincipalVerifier.verifyAuthe
     expectedAudience: string,
     expectedDeployment: ReceivingGatewayDeployment,
     token: string,
-    options: GatewayPrincipalVerificationOptions,
   ) {
     const verifyToken = yield* makeAuthenticatedTokenVerifier();
     return yield* verifyToken(
       expectedAudience,
       expectedDeployment,
       token,
-      options,
       ActiveApplicationCompositionService.pipe(Effect.flatMap(loadActiveApplicationComposition)),
     );
   },
@@ -809,43 +813,94 @@ const refuseOperationOutsideItsRoute = (
 interface RememberedVerification {
   readonly compositionRevision: string;
   readonly configuration: VerificationConfiguration;
-  readonly expiresAtMillis: number;
   readonly verified: VerifiedGatewayPrincipal;
 }
-/** How many remembered assertions one verifier keeps before it drops the expired ones. */
-const REMEMBERED_VERIFICATION_SWEEP_SIZE = 1024;
+/** How many remembered assertions one verifier keeps before the oldest makes room. */
+const REMEMBERED_VERIFICATION_LIMIT = 1024;
 
 /**
  * The assertions presented again and again: a storefront's access token at the edge on every request, its search read
  * at Commerce Search for five seconds, and a module's repeatable read for its window. One accepted under the same verifier configuration
- * and the same active composition is the same verification until it expires, so it is not verified again. Every other
- * assertion is verified each time it is presented; nothing refused is kept.
+ * and the same active composition is the same verification, so it is not verified again; its time is judged at every
+ * presentation by whoever admits it. Every other assertion is verified each time it is presented; nothing refused is kept.
  */
 const makeRememberedVerifications = () => {
   const remembered = new Map<string, RememberedVerification>();
   return {
-    get: (token: string, configuration: VerificationConfiguration, compositionRevision: string, nowMillis: number) => {
+    get: (token: string, configuration: VerificationConfiguration, compositionRevision: string) => {
       const kept = remembered.get(token);
       return kept !== undefined &&
         kept.configuration === configuration &&
-        kept.compositionRevision === compositionRevision &&
-        nowMillis < kept.expiresAtMillis
+        kept.compositionRevision === compositionRevision
         ? kept.verified
         : undefined;
     },
     has: (token: string) => remembered.has(token),
-    keep: (token: string, entry: RememberedVerification, nowMillis: number) => {
-      if (remembered.size >= REMEMBERED_VERIFICATION_SWEEP_SIZE) {
-        for (const [candidate, kept] of remembered) {
-          if (kept.expiresAtMillis <= nowMillis) {
-            remembered.delete(candidate);
-          }
-        }
+    keep: (token: string, entry: RememberedVerification) => {
+      const [oldest] = remembered.keys();
+      if (oldest !== undefined && remembered.size >= REMEMBERED_VERIFICATION_LIMIT) {
+        remembered.delete(oldest);
       }
       remembered.set(token, entry);
     },
   };
 };
+
+/**
+ * The time of one presentation of an assertion accepted more than once, judged at the database instant Core states
+ * before its read runs. A storefront search read is accepted within its life, without any skew. A repeatable read is
+ * accepted within its window; after it, it is an ordinary assertion the ledger redeems once. Every step of the read
+ * asks, and the first answer stands for the whole presentation: a long read is not redeemed again half way.
+ */
+const makeReadLease = Effect.fnUntraced(function* makeReadLease(
+  verified: VerifiedGatewayPrincipal,
+  redeem: ReturnType<GatewayAssertionRedemption['consume']>,
+): Effect.fn.Return<GatewayReadLease> {
+  const admitted = yield* Ref.make(false);
+  const judging = yield* Semaphore.make(1);
+  const { expiresAtEpochSeconds, issuedAtEpochSeconds, readUse, repeatableReadUntil } = verified;
+  const repeatedUntil = readUse === undefined ? repeatableReadUntil : expiresAtEpochSeconds;
+  const judge = (databaseSeconds: number) => {
+    if (!assertionTimeHolds({ expiresAtEpochSeconds, issuedAtEpochSeconds }, databaseSeconds)) {
+      return Effect.fail(notUsableNow());
+    }
+    if (repeatedUntil !== undefined && databaseSeconds < repeatedUntil) {
+      return Effect.void;
+    }
+    return readUse === undefined ? redeem : Effect.fail(notUsableNow());
+  };
+  return {
+    admit: (databaseNow) =>
+      Ref.get(admitted).pipe(
+        Effect.flatMap((already) =>
+          already
+            ? Effect.void
+            : judge(DateTime.toEpochMillis(databaseNow) / 1000).pipe(Effect.andThen(Ref.set(admitted, true))),
+        ),
+        (step) => judging.withPermit(step),
+      ),
+  };
+});
+
+const claimsOf = ({
+  actor,
+  assertionVersion,
+  compositionRevision,
+  expiresAtEpochSeconds,
+  issuedAtEpochSeconds,
+  principal,
+  tokenUse,
+  workload,
+}: VerifiedGatewayPrincipal): GatewayAssertionClaimsVerification => ({
+  actor,
+  assertionVersion,
+  compositionRevision,
+  expiresAtEpochSeconds,
+  issuedAtEpochSeconds,
+  principal,
+  tokenUse,
+  workload,
+});
 
 export const bindGatewayPrincipalVerifier = <const Audience extends string>(
   expectedAudience: Audience,
@@ -853,47 +908,30 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
 ) => {
   const receivingDeployment = Object.freeze({ ...expectedDeployment });
   const remembered = makeRememberedVerifications();
-  /** What a remembered or newly verified assertion is checked against: the configuration, release and time now. */
-  const currentBasis = Effect.fnUntraced(function* currentBasis(options: GatewayPrincipalVerificationOptions) {
+  /** What a remembered or newly verified assertion is checked against: the configuration and release now. */
+  const currentBasis = Effect.gen(function* currentBasis() {
     const configuration = yield* (yield* GatewayPrincipalVerifierConfiguration).configuration;
     const snapshot = yield* loadActiveApplicationComposition(yield* ActiveApplicationCompositionService).pipe(
       Effect.catchTags({ ActiveApplicationCompositionUnavailableError: mapRedemptionUnavailable }),
     );
-    const nowMillis =
-      options.currentTimeSeconds === undefined
-        ? yield* Clock.currentTimeMillis
-        : Duration.toMillis(Duration.seconds(yield* options.currentTimeSeconds));
-    return { compositionRevision: snapshot.composition.revision, configuration, nowMillis };
+    return { compositionRevision: snapshot.composition.revision, configuration };
   });
   // Only a token this verifier remembers reads its basis first; any other is verified exactly as before.
-  const verifyRemembering = Effect.fnUntraced(function* verifyRemembering(
-    token: string,
-    options: GatewayPrincipalVerificationOptions,
-  ) {
+  const verifyRemembering = Effect.fnUntraced(function* verifyRemembering(token: string) {
     if (remembered.has(token)) {
-      const basis = yield* currentBasis(options);
-      const kept = remembered.get(token, basis.configuration, basis.compositionRevision, basis.nowMillis);
+      const basis = yield* currentBasis;
+      const kept = remembered.get(token, basis.configuration, basis.compositionRevision);
       if (kept !== undefined) {
         return kept;
       }
     }
-    const verified = yield* verifyAuthenticatedToken(expectedAudience, receivingDeployment, token, options);
-    const repeatedUntil =
-      verified.readUse === undefined && verified.tokenUse === undefined
-        ? verified.repeatableReadUntil
-        : verified.expiresAtEpochSeconds;
-    if (repeatedUntil !== undefined) {
-      const basis = yield* currentBasis(options);
-      remembered.keep(
-        token,
-        {
-          compositionRevision: basis.compositionRevision,
-          configuration: basis.configuration,
-          expiresAtMillis: Duration.toMillis(Duration.seconds(repeatedUntil)),
-          verified,
-        },
-        basis.nowMillis,
-      );
+    const verified = yield* verifyAuthenticatedToken(expectedAudience, receivingDeployment, token);
+    if (
+      verified.readUse !== undefined ||
+      verified.tokenUse !== undefined ||
+      verified.repeatableReadUntil !== undefined
+    ) {
+      remembered.keep(token, { ...(yield* currentBasis), verified });
     }
     return verified;
   });
@@ -918,7 +956,7 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
     GatewayPrincipalVerifierConfiguration | ActiveApplicationCompositionService
   > {
     const verification = readBearer(authorization).pipe(
-      Effect.flatMap((token) => verifyRemembering(token, options)),
+      Effect.flatMap(verifyRemembering),
       Effect.flatMap((verified) => refuseOperationOutsideItsRoute(verified, options.acceptsOperation)),
     );
     return options.environment === undefined
@@ -933,13 +971,26 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
         );
   }
 
+  /** Judges the time of an authenticated assertion on the database clock its caller asked. */
+  const requireTime = Effect.fnUntraced(function* requireTime<Requirements>(
+    verified: VerifiedGatewayPrincipal,
+    { databaseTimeSeconds }: GatewayPrincipalVerificationWithTimeOptions<Requirements>,
+  ): Effect.fn.Return<VerifiedGatewayPrincipal, ActionPrincipalError, Requirements> {
+    if (!assertionTimeHolds(verified, yield* databaseTimeSeconds)) {
+      return yield* Effect.fail(
+        ActionPrincipalExpiredErrorSchema.make({ reason: 'The Bearer assertion is not valid now' }),
+      );
+    }
+    return verified;
+  });
+
   function verify(
     authorization: Redacted.Redacted<string | undefined>,
-    options: GatewayPrincipalVerificationEnvironmentOptions,
+    options: GatewayPrincipalVerificationEnvironmentOptions & GatewayPrincipalVerificationWithTimeOptions,
   ): Effect.Effect<TrustedPrincipalContext, ActionPrincipalError, ActiveApplicationCompositionService>;
   function verify(
     authorization: Redacted.Redacted<string | undefined>,
-    options?: GatewayPrincipalVerificationOptions,
+    options: GatewayPrincipalVerificationWithTimeOptions,
   ): Effect.Effect<
     TrustedPrincipalContext,
     ActionPrincipalError,
@@ -947,51 +998,60 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
   >;
   function verify(
     authorization: Redacted.Redacted<string | undefined>,
-    options: GatewayPrincipalVerificationOptions = {},
+    options: GatewayPrincipalVerificationWithTimeOptions,
   ): Effect.Effect<
     TrustedPrincipalContext,
     ActionPrincipalError,
     GatewayPrincipalVerifierConfiguration | ActiveApplicationCompositionService
   > {
     return verifyPrincipal(authorization, options).pipe(
+      Effect.flatMap((verified) => requireTime(verified, options)),
       Effect.flatMap(refuseStorefrontAccessToken),
       Effect.map(({ principal }) => principal),
     );
   }
 
   /**
+   * What an authenticated assertion states: its version, its actor, workload and token-use claims and its time. It
+   * neither redeems the assertion nor judges its time, so it admits nobody: its caller redeems the assertion next, or
+   * judges its time on the database clock (`assertionTimeHolds`).
+   */
+  const readAssertionClaims = (
+    authorization: Redacted.Redacted<string | undefined>,
+    options: GatewayPrincipalVerificationOptions = {},
+  ) => verifyPrincipal(authorization, options).pipe(Effect.map(claimsOf));
+
+  /**
    * The checks of `verify`, also stating the assertion version and its actor, workload and token-use claims, so a
    * consumer can require one exact assertion shape. It never redeems the assertion.
    */
-  function verifyAssertionClaims(
+  function verifyAssertionClaims<Requirements>(
     authorization: Redacted.Redacted<string | undefined>,
-    options: GatewayPrincipalVerificationEnvironmentOptions,
-  ): Effect.Effect<GatewayAssertionClaimsVerification, ActionPrincipalError, ActiveApplicationCompositionService>;
-  function verifyAssertionClaims(
-    authorization: Redacted.Redacted<string | undefined>,
-    options?: GatewayPrincipalVerificationOptions,
+    options: GatewayPrincipalVerificationEnvironmentOptions & GatewayPrincipalVerificationWithTimeOptions<Requirements>,
   ): Effect.Effect<
     GatewayAssertionClaimsVerification,
     ActionPrincipalError,
-    GatewayPrincipalVerifierConfiguration | ActiveApplicationCompositionService
+    ActiveApplicationCompositionService | Requirements
   >;
-  function verifyAssertionClaims(
+  function verifyAssertionClaims<Requirements>(
     authorization: Redacted.Redacted<string | undefined>,
-    options: GatewayPrincipalVerificationOptions = {},
+    options: GatewayPrincipalVerificationWithTimeOptions<Requirements>,
   ): Effect.Effect<
     GatewayAssertionClaimsVerification,
     ActionPrincipalError,
-    GatewayPrincipalVerifierConfiguration | ActiveApplicationCompositionService
+    GatewayPrincipalVerifierConfiguration | ActiveApplicationCompositionService | Requirements
+  >;
+  function verifyAssertionClaims<Requirements>(
+    authorization: Redacted.Redacted<string | undefined>,
+    options: GatewayPrincipalVerificationWithTimeOptions<Requirements>,
+  ): Effect.Effect<
+    GatewayAssertionClaimsVerification,
+    ActionPrincipalError,
+    GatewayPrincipalVerifierConfiguration | ActiveApplicationCompositionService | Requirements
   > {
     return verifyPrincipal(authorization, options).pipe(
-      Effect.map(({ actor, assertionVersion, compositionRevision, principal, tokenUse, workload }) => ({
-        actor,
-        assertionVersion,
-        compositionRevision,
-        principal,
-        tokenUse,
-        workload,
-      })),
+      Effect.flatMap((verified) => requireTime(verified, options)),
+      Effect.map(claimsOf),
     );
   }
 
@@ -1017,21 +1077,31 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
   > {
     return verifyPrincipal(authorization, options).pipe(
       Effect.flatMap(refuseStorefrontAccessToken),
-      // A storefront search read is accepted again within its life and a repeatable read within its window; every
-      // other presentation redeems the assertion, exactly once.
-      Effect.tap(({ expiresAtEpochSeconds, issuer, jti, readUse, repeatableReadUntil }) =>
-        currentEpochSeconds(options).pipe(
-          Effect.flatMap((now) =>
-            readUse !== undefined || (repeatableReadUntil !== undefined && now < repeatableReadUntil)
-              ? Effect.void
-              : options.redemption.consume({ audience: expectedAudience, expiresAtEpochSeconds, issuer, jti }).pipe(
-                  Effect.catchTags({
-                    GatewayAssertionRedemptionUnavailableError: mapRedemptionUnavailable,
-                    GatewayAssertionReplayError: mapRedemptionReplay,
-                  }),
-                ),
-          ),
-        ),
+      // The ledger redeems an assertion exactly once and judges its time. One accepted more than once is not redeemed
+      // here: Core has its lease judged on the database clock before the read it admits.
+      Effect.flatMap(
+        Effect.fnUntraced(function* redeemOrLease(verified: VerifiedGatewayPrincipal) {
+          const { expiresAtEpochSeconds, issuedAtEpochSeconds, issuer, jti, readUse, repeatableReadUntil } = verified;
+          const redeem = options.redemption.consume({
+            audience: expectedAudience,
+            expiresAtEpochSeconds,
+            issuedAtEpochSeconds,
+            issuer,
+            jti,
+          });
+          let lease: GatewayReadLease | undefined;
+          if (readUse === undefined && repeatableReadUntil === undefined) {
+            yield* redeem.pipe(
+              Effect.catchTags({
+                GatewayAssertionRedemptionUnavailableError: mapRedemptionUnavailable,
+                GatewayAssertionReplayError: mapRedemptionReplay,
+              }),
+            );
+          } else {
+            lease = yield* makeReadLease(verified, redeem);
+          }
+          return { ...verified, lease };
+        }),
       ),
       Effect.map(
         ({
@@ -1040,13 +1110,13 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
           compositionRevision,
           expiresAtEpochSeconds,
           jti,
+          lease,
           organizationGovernanceRead,
           originalAdmissionCustody,
           prerequisiteRoute,
           principal,
           privacyDispatch,
           readUse,
-          repeatableReadUntil,
           routeScope,
           workload,
         }) => {
@@ -1063,12 +1133,12 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
             organizationGovernanceRead,
             originalAdmissionCustody,
           );
-          if (repeatableReadUntil !== undefined) {
-            return trustRepeatableReadPrincipalContext(trusted);
+          if (lease === undefined) {
+            return trusted;
           }
           return readUse === undefined
-            ? trusted
-            : trustStorefrontSearchReadPrincipalContext(trusted, { expiresAtEpochSeconds, jti });
+            ? trustRepeatableReadPrincipalContext(trusted, lease)
+            : trustStorefrontSearchReadPrincipalContext(trusted, { expiresAtEpochSeconds, jti }, lease);
         },
       ),
     );
@@ -1076,6 +1146,7 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
 
   return {
     expectedAudience,
+    readAssertionClaims,
     verify,
     verifyAndRedeem,
     verifyAssertionClaims,
@@ -1115,11 +1186,11 @@ export const makeReferenceGatewayCredentialSource = Effect.fn('GatewayPrincipalV
           return yield* Effect.fail(invalidError());
         }
         const token = yield* readBearer(credential.authorization);
+        // Forwarded, not admitted here: the module it is for redeems it and judges its time.
         const { principal } = yield* verifyToken(
           audience,
           module.deployment,
           token,
-          {},
           loadActiveApplicationComposition(composition),
         );
         if (

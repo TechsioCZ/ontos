@@ -1,6 +1,6 @@
 import { recoverSqlTransactionError } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
-import { Clock, Context, DateTime, Duration, Effect, Layer, Schema } from 'effect';
+import { Context, Effect, Layer, Schema } from 'effect';
 
 import { AuthDatabase } from './db/client.ts';
 import { gatewayRelayExchanges } from './db/schema.ts';
@@ -49,25 +49,15 @@ export const makeGatewayDelegationExchangeLedger = (
     input: GatewayDelegationExchangeInput,
   ) {
     const decoded = yield* Schema.decodeEffect(exchangeInputSchema)(input).pipe(Effect.mapError(unavailable));
-    const now = yield* Clock.currentTimeMillis;
-    yield* Effect.succeed(decoded).pipe(
-      Effect.filterOrFail(
-        (exchange) => Duration.toMillis(Duration.seconds(exchange.expiresAtEpochSeconds)) > now,
-        replay,
-      ),
-    );
-    const expiresAt = Duration.seconds(decoded.expiresAtEpochSeconds).pipe(
-      Duration.toMillis,
-      DateTime.makeUnsafe,
-      DateTime.toDateUtc,
-    );
+    const expiresAt = sql`to_timestamp(${decoded.expiresAtEpochSeconds}::double precision)`;
     // The unique (source_jti, exchange_id) index alone decides the claim. Expired slots are removed in the background
     // (`startReplayLedgerCleanup`), only once no verifier accepts their proof within clock skew any more.
     const inserted = yield* executor
       .execute(
         sql`
         insert into ${gatewayRelayExchanges} (source_jti, exchange_id, request_fingerprint, expires_at)
-        values (${decoded.sourceJti}, ${decoded.exchangeId}, ${decoded.requestFingerprint}, ${expiresAt})
+        select ${decoded.sourceJti}, ${decoded.exchangeId}, ${decoded.requestFingerprint}, ${expiresAt}
+        where clock_timestamp() < ${expiresAt}
         on conflict (source_jti, exchange_id) do nothing
         returning exchange_id
       `,

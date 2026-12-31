@@ -5,11 +5,17 @@ import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
+import { GatewayAssertionReplayError } from '../../src/auth/gateway-assertion-replay-error.ts';
+import {
+  trustRepeatableReadPrincipalContext,
+  trustVerifiedGatewayPrincipalContext,
+} from '../../src/auth/system-principal-context-provenance.ts';
 import { defineOntosModuleManifest } from '../../src/modules/manifest.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import { defineVerticalRuntimeRegistration } from '../../src/modules/runtime-registration.ts';
 import { OperationContextUnavailable } from '../../src/operations/errors.ts';
-import { trustedNow } from '../../src/operations/transaction-time.ts';
+import { trustedNow, trustedNowAtLatest } from '../../src/operations/transaction-time.ts';
+import { ReadPermissionDenied } from '../../src/reads/errors.ts';
 import { defineRead } from '../../src/reads/definition.ts';
 import type { ReadFinishContext, ReadLoadContext } from '../../src/reads/context.ts';
 import { makeModuleContractFixture } from '../../src/testing/module-contract.ts';
@@ -187,6 +193,75 @@ it.layer(NodeCrypto.layer)('the { load } form through the read runtime', (suite)
         expect(yield* nowWith(applicationAhead)).toEqual([databaseTime, databaseTime, databaseTime]);
       }
       expect(yield* Effect.flip(trustedNow)).toBeInstanceOf(OperationContextUnavailable);
+    }),
+  );
+
+  suite.effect('has an assertion nothing redeemed judged at the database instant before any owner step runs', () =>
+    Effect.gen(function* leasedRead() {
+      const stored = DateTime.makeUnsafe('2026-11-18T12:00:00.000Z');
+      const compositionRevision = 'a'.repeat(64);
+      const verified = trustVerifiedGatewayPrincipalContext(loadFormScope, compositionRevision, undefined, {
+        appId: 'pricing',
+        buildMarker: 'pricing@1',
+        principalId: '44444444-4444-4444-8444-444444444444',
+      });
+      let loads = 0;
+      const registration = defineRead(
+        loadFormDescriptor('test.read-load.lease'),
+        {
+          load: Effect.fnUntraced(function* countLoad(
+            _input: { readonly name: string },
+            _context: ReadLoadContext<{ readonly suffix: string }>,
+          ) {
+            loads += 1;
+            return { evidence: { resultCount: 1 }, result: [DateTime.formatIso(yield* trustedNowAtLatest)] };
+          }),
+        },
+        loadFormServices,
+      );
+      const harness = yield* makeReadTestHarness({
+        access: 'allowed',
+        compositionRevision,
+        executeOwnerQuery: () => Effect.die('The read runs no owner SQL'),
+        operationTime: DateTime.toDateUtc(stored),
+        ownerAuthorizationDecision: 'allowed',
+        ownerRegistration: defineVerticalRuntimeRegistration({
+          actions: [],
+          manifest: defineOntosModuleManifest({
+            ...loadFormOwner,
+            publicSurface: { ...loadFormOwner.publicSurface, actions: [], api: {}, components: {} },
+          }),
+          outboxWorkers: [],
+          reads: [registration],
+        }),
+        scope: loadFormScope,
+      });
+      const judged: string[] = [];
+      const present = (usable: boolean) =>
+        harness.runtime.runRead({
+          input: { name: 'lease' },
+          principal: trustRepeatableReadPrincipalContext(verified, {
+            admit: Effect.fnUntraced(function* judge(databaseNow: DateTime.Utc) {
+              judged.push(DateTime.formatIso(databaseNow));
+              if (!usable) {
+                return yield* new GatewayAssertionReplayError({ reason: 'The assertion has ended' });
+              }
+              return yield* Effect.void;
+            }),
+          }),
+          registration,
+          transport: { correlationId: loadFormScope.correlationId },
+        });
+      for (const applicationAhead of [-300_000, -20, 20, 300_000]) {
+        yield* stored.pipe(DateTime.add({ milliseconds: applicationAhead }), DateTime.toEpochMillis, TestClock.setTime);
+        // The owner judges what others stated from the instant the admission already carried.
+        expect(yield* present(true)).toEqual(['2026-11-18T12:00:00.001Z']);
+      }
+      expect(loads).toBe(4);
+      expect(yield* Effect.flip(present(false))).toBeInstanceOf(ReadPermissionDenied);
+      expect(loads).toBe(4);
+      expect(new Set(judged)).toEqual(new Set(['2026-11-18T12:00:00.000Z']));
+      expect(harness.snapshot().statements.filter((sql) => sql.startsWith('select clock_timestamp() as'))).toEqual([]);
     }),
   );
 });

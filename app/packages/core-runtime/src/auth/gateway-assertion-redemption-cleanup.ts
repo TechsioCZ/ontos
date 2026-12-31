@@ -1,4 +1,6 @@
-import { Clock, DateTime, Duration, Effect, Option, Schedule } from 'effect';
+import { sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import { Duration, Effect, Option, Schedule } from 'effect';
 import type { Scope } from 'effect';
 
 import { observeRuntimeJob } from '../observability/runtime-jobs.ts';
@@ -8,18 +10,18 @@ import type { GatewayAssertionRedemptionUnavailableError } from './gateway-asser
 
 /**
  * Replay evidence is pruned by the owner's scoped runtime, not by authentication requests.
- * Failed cleanup retains evidence and retries next minute; it never authorizes a redemption.
+ * The ledger's own database says what expired: the clock of this process ahead of it would remove evidence of an
+ * assertion the database still accepts, and so admit it twice. Failed cleanup retains evidence and retries next minute; it never authorizes a redemption.
  */
 export const startGatewayAssertionRedemptionCleanup = Effect.fn('GatewayAssertionRedemptionCleanup.start')(
   function* startGatewayAssertionRedemptionCleanupEffect(
     owner: string,
     clockSkewSeconds: number,
-    prune: (expiredBefore: Date) => Effect.Effect<void, GatewayAssertionRedemptionUnavailableError>,
+    prune: (expiredBefore: SQL<Date>) => Effect.Effect<void, GatewayAssertionRedemptionUnavailableError>,
   ): Effect.fn.Return<void, never, Scope.Scope> {
-    const tick = Effect.gen(function* pruneExpiredGatewayAssertionEvidence() {
-      const now = yield* Clock.currentTimeMillis;
-      yield* prune(DateTime.toDateUtc(DateTime.makeUnsafe(now - clockSkewSeconds * 1000)));
-    }).pipe(
+    const tick = prune(
+      sql<Date>`statement_timestamp() - make_interval(secs => ${clockSkewSeconds}::double precision)`,
+    ).pipe(
       Effect.timeoutOption(Duration.seconds(5)),
       Effect.flatMap((result) =>
         Option.isNone(result)

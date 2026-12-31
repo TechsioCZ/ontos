@@ -1,5 +1,5 @@
 import type { PgClient } from '@effect/sql-pg';
-import { Clock, Effect, Redacted, Schema } from 'effect';
+import { Effect, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Base64Url } from 'effect/encoding';
 
@@ -76,7 +76,8 @@ export const registerTestGatewayScopeGrant = Effect.fn('GatewayScopeGrantTesting
     SecureRandom.SecureRandom
   > {
     const jti = yield* SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
-    const nowSeconds = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+    const registrar = makeGatewayScopeGrantRegistrar(issuer, enrollment);
+    const nowSeconds = yield* registrar.databaseTimeSeconds();
     const expiresAtEpochSeconds = nowSeconds + (input.ttlSeconds ?? DEFAULT_TTL_SECONDS);
     const tenantScopedInput: SyntheticGatewayAssertionInput = {
       audience: input.audience,
@@ -90,7 +91,7 @@ export const registerTestGatewayScopeGrant = Effect.fn('GatewayScopeGrantTesting
         ? tenantScopedInput
         : { ...tenantScopedInput, legalEntityId: input.legalEntityId };
     const assertion = yield* makeSyntheticGatewayAssertion(assertionInput);
-    yield* makeGatewayScopeGrantRegistrar(issuer, enrollment).register({ ...assertionInput, assertion });
+    yield* registrar.register({ ...assertionInput, assertion });
     return { assertion, expiresAtEpochSeconds, jti };
   },
 );

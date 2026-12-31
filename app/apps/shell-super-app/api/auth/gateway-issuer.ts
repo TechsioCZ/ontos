@@ -10,6 +10,7 @@ import type {
   RegisteredGatewayOrganizationGovernanceRead,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { GatewayScopeGrantRegistrar } from '@app/core-runtime';
+import type { GatewayScopeGrantUnavailableError } from '@app/core-runtime';
 import { moduleReleaseApiBaseUrl } from '@app/core-runtime/unit-service-fetch';
 
 import {
@@ -46,7 +47,6 @@ import type {
 } from '@app/shared-contracts';
 import {
   Cache,
-  Clock,
   Duration,
   Effect,
   Exit,
@@ -146,6 +146,8 @@ export interface IssueGatewayAssertionInput<Principal = GatewayTrustedPrincipalC
   readonly membershipAdmission?: RegisteredGatewayRouteScope;
   readonly [membershipAdmissionIssuance]?: true;
   readonly [nativeReadRouteIssuance]?: true;
+  /** The issuer's clock as this request already read it (`GatewayIssuerService.now`); without it the issuer asks. */
+  readonly now?: number;
   /** The one owner operation a customer assertion is restricted to; only the private wrapper below sets it. */
   readonly operation?: GatewayOperation;
   readonly [operationRestrictedIssuance]?: true;
@@ -169,7 +171,8 @@ export interface IssueGatewayAssertionInput<Principal = GatewayTrustedPrincipalC
 }
 
 export interface GatewayIssuerLayerOptions {
-  readonly currentTimeSeconds: Effect.Effect<number>;
+  /** The clock of the database that admits the grants and judges the assertions, never the clock of this process. */
+  readonly currentTimeSeconds: Effect.Effect<number, GatewayScopeGrantUnavailableError>;
   readonly generateJti: Effect.Effect<string, GatewayIssuerError>;
   readonly loadAdmission: Effect.Effect<
     { readonly audiences: ReadonlyMap<string, string>; readonly revision: string },
@@ -725,6 +728,10 @@ const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssue
   const scopeGrantRegistrar = yield* GatewayScopeGrantRegistrar;
   const { configurationCache, loadSigningKey } = yield* sharedSigningKeys(options.loadConfig);
 
+  const currentTime = options.currentTimeSeconds.pipe(
+    Effect.mapError((failureCause) => unavailable('clock', failureCause)),
+  );
+
   const issueAdmitted = Effect.fn('GatewayIssuer.issueAdmitted')(function* issueAdmittedGatewayAssertion<Principal>(
     input: IssueGatewayAssertionInput<Principal>,
     identity: Effect.Success<ReturnType<typeof decodeIssuanceIdentity<Principal>>>,
@@ -750,7 +757,7 @@ const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssue
     }
 
     const configuration = yield* Cache.get(configurationCache, 'configuration');
-    const now = yield* options.currentTimeSeconds;
+    const now = input.now ?? (yield* currentTime);
     const { expiresAt, issuedAt } = yield* issuanceWindow(now, input.sourceValidity);
     const jti = yield* options.generateJti;
     const preparedSigningMaterial: GatewaySigningMaterial = {
@@ -916,10 +923,16 @@ const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssue
     // document or individual issuance always reads authority again, with fresh tokens. An audience named
     // several times gets several assertions, each checked, signed and registered on its own.
     const approved = yield* admission;
+    const now = yield* currentTime;
     const issued = yield* Effect.forEach(
       input.audiences,
       (audience) => {
-        const audienceInput = { audience, compositionRevision: input.compositionRevision, principal: input.principal };
+        const audienceInput = {
+          audience,
+          compositionRevision: input.compositionRevision,
+          now,
+          principal: input.principal,
+        };
         // Each audience decodes its own issuance identity, so an audience the subject may not hold is skipped.
         return decodeIssuanceIdentity(audienceInput).pipe(
           Effect.flatMap((identity) => issueAdmitted(audienceInput, identity, approved)),
@@ -957,6 +970,7 @@ const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssue
     issue,
     issueDocument,
     issueSymmy,
+    now: () => currentTime,
   } satisfies GatewayIssuerService;
 });
 
@@ -968,10 +982,10 @@ export const makeGatewayIssuerLayer = (options: GatewayIssuerLayerOptions) =>
   );
 
 export const GatewayIssuerLive = Layer.unwrap(
-  ShellInstalledModuleCatalog.pipe(
-    Effect.map((catalog) =>
+  Effect.all([ShellInstalledModuleCatalog, GatewayScopeGrantRegistrar], { concurrency: 1 }).pipe(
+    Effect.map(([catalog, registrar]) =>
       makeGatewayIssuerLayer({
-        currentTimeSeconds: Clock.currentTimeMillis.pipe(Effect.map((milliseconds) => Math.floor(milliseconds / 1000))),
+        currentTimeSeconds: registrar.databaseTimeSeconds(),
         generateJti: gatewayCrypto.uuidV4(),
         loadAdmission: catalog.load.pipe(
           Effect.map(({ composition, contracts }) => ({
@@ -995,7 +1009,7 @@ export const GatewayIssuerLive = Layer.unwrap(
 export const issueStorefrontSearchReadGatewayContextAssertion = (
   input: Pick<
     IssueGatewayAssertionInput,
-    'actor' | 'audience' | 'compositionRevision' | 'principal' | 'sourceValidity'
+    'actor' | 'audience' | 'compositionRevision' | 'now' | 'principal' | 'sourceValidity'
   >,
 ): Effect.Effect<GatewayContextResponse, GatewayIssuerError, GatewayIssuer> =>
   GatewayIssuer.pipe(Effect.flatMap((issuer) => issuer.issue({ ...input, [storefrontSearchReadIssuance]: true })));

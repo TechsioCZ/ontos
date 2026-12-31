@@ -28,6 +28,10 @@ const SEARCH_READ_SHARE_MILLIS = 5000;
  * Shell again for the owners it asks while it answers.
  */
 const SEARCH_READ_ASSERTION_MARGIN_MILLIS = 2000;
+/** An assertion states its times in whole seconds, so it may have begun up to one second before it was asked for. */
+const ISSUE_SECOND_MILLIS = 1000;
+/** How long the database second learned from Shell is carried on: longer than any share of an answer it came with. */
+const DATABASE_SECOND_REUSE_SECONDS = 60;
 /** How many shared answers one process keeps before it drops the expired ones. */
 const SWEEP_SIZE = 1024;
 
@@ -191,7 +195,14 @@ const applicableUntilMillis = (answer: CurrentApplication): number =>
 
 interface IssuedSearchDelegation {
   readonly delegation: StorefrontOwnerDelegation;
-  readonly expiresAtEpochSeconds: number;
+  /** How long the assertion lives from its issue. The edge has no database clock to measure its end with. */
+  readonly lifeSeconds: number;
+}
+
+/** The latest second Shell's database can have been in when it answered an exchange this process started at `askedAtNanos`. */
+interface DatabaseSecondBound {
+  readonly askedAtNanos: bigint;
+  readonly latestSecond: number;
 }
 
 /**
@@ -204,7 +215,30 @@ export const makeSearchReadShares = (renewals: Scope.Scope) => {
   const delegations = makeShelf<IssuedSearchDelegation>(renewals);
   type Admission = CurrentApplication & { readonly storefrontRequest: string };
   const admissions = makeShelf<Admission>(renewals);
+  let databaseSecond: DatabaseSecondBound | undefined;
   return {
+    /** Keeps what the newest search read assertion says about the clock of the database that issued it. */
+    observeDatabaseSecond: (bound: DatabaseSecondBound) =>
+      Effect.sync(() => {
+        databaseSecond = bound;
+      }),
+    /**
+     * The second the database that issues assertions is in at the latest, learned from Shell's own answers and carried
+     * on by the monotonic clock. None before the first shared assertion: until then nothing is answered from a share
+     * of one, so Shell itself judges every token presented here before an owner answers.
+     */
+    latestDatabaseSecond: Clock.monotonicTimeNanos.pipe(
+      Effect.map((nanos) =>
+        Option.fromUndefinedOr(databaseSecond).pipe(
+          Option.map(({ askedAtNanos, latestSecond }) => ({
+            elapsed: Duration.toSeconds(Duration.nanos(nanos - askedAtNanos)),
+            latestSecond,
+          })),
+          Option.filter(({ elapsed }) => elapsed < DATABASE_SECOND_REUSE_SECONDS),
+          Option.map(({ elapsed, latestSecond }) => latestSecond + elapsed),
+        ),
+      ),
+    ),
     /** Publish the Shell binding name only with the Current answer it authorized. */
     admission: <Failure, Requirements, RenewFailure, RenewRequirements>(
       key: string,
@@ -250,7 +284,7 @@ export const makeSearchReadShares = (renewals: Scope.Scope) => {
       ),
     /**
      * The storefront search read assertion of one Storefront Client for one selling company and Storefront, shared
-     * until `SEARCH_READ_ASSERTION_MARGIN_MILLIS` before it expires. Shell mints it at most that often per process.
+     * until `SEARCH_READ_ASSERTION_MARGIN_MILLIS` before it expires, counted from the moment it was asked for. Shell mints it at most that often per process.
      */
     searchDelegation: <Failure, Requirements, RenewFailure, RenewRequirements>(
       key: string,
@@ -264,10 +298,11 @@ export const makeSearchReadShares = (renewals: Scope.Scope) => {
           nowMillis,
           issue,
           renew,
-          ({ expiresAtEpochSeconds }) =>
-            nowMillis +
-            Math.min(SEARCH_READ_SHARE_MILLIS, Duration.toMillis(Duration.seconds(expiresAtEpochSeconds)) - nowMillis) -
-            SEARCH_READ_ASSERTION_MARGIN_MILLIS,
+          ({ lifeSeconds }, startedAtMillis) =>
+            startedAtMillis +
+            Math.min(SEARCH_READ_SHARE_MILLIS, Duration.toMillis(Duration.seconds(lifeSeconds))) -
+            SEARCH_READ_ASSERTION_MARGIN_MILLIS -
+            ISSUE_SECOND_MILLIS,
         )
         .pipe(Effect.map(({ delegation }) => delegation)),
   };

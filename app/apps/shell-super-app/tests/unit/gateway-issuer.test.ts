@@ -12,16 +12,25 @@ import {
   STOREFRONT_ACCESS_TOKEN_USE,
 } from '@app/shared-contracts';
 
-import { GatewayScopeGrantUnavailableError, makeActiveApplicationCompositionLayer } from '@app/core-runtime';
+import {
+  GatewayAssertionReplayError,
+  GatewayScopeGrantUnavailableError,
+  makeActiveApplicationCompositionLayer,
+} from '@app/core-runtime';
 import { RegisteredGatewayWorkloadSchema } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { makeModuleContractFixture } from '../../../../packages/core-runtime/src/testing/module-contract.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
-import { capturingScopeGrantRegistrar, scopeGrantRegistrarLayer } from '../support/gateway-issuer-layer.ts';
+import {
+  capturingScopeGrantRegistrar,
+  noopScopeGrantRegistrar,
+  scopeGrantRegistrarLayer,
+} from '../support/gateway-issuer-layer.ts';
 
 import type { GatewayAssertionRedemption } from '../../../../packages/core-runtime/src/auth/gateway-assertion-redemption.ts';
 import {
   ActionPrincipalInvalidErrorSchema,
   ActionPrincipalScopeErrorSchema,
+  assertionTimeHolds,
   bindGatewayPrincipalVerifier,
   makeGatewayPrincipalVerifierLayer,
 } from '../../../../packages/gateway-principal-verifier/src/server.ts';
@@ -559,7 +568,7 @@ it.effect('issues and verifies v2 assertions for namespaced principals', () =>
           );
           const mappedLegacy = yield* receiver
             .verify(Redacted.make(`Bearer ${legacyResult.token}`), {
-              currentTimeSeconds: Effect.succeed(1_700_000_001),
+              databaseTimeSeconds: Effect.succeed(1_700_000_001),
             })
             .pipe(
               Effect.provideContext(
@@ -581,7 +590,7 @@ it.effect('issues and verifies v2 assertions for namespaced principals', () =>
 
           const verifiedByReceiver = yield* receiver
             .verify(Redacted.make(`Bearer ${result.token}`), {
-              currentTimeSeconds: Effect.succeed(1_700_000_001),
+              databaseTimeSeconds: Effect.succeed(1_700_000_001),
             })
             .pipe(Effect.provideContext(receiverServices));
           expect(verifiedByReceiver).toEqual(namespacedPrincipal);
@@ -590,7 +599,7 @@ it.effect('issues and verifies v2 assertions for namespaced principals', () =>
           const wrongAudienceFailure = yield* Effect.flip(
             bindGatewayPrincipalVerifier('billing', { appId: 'billing', buildMarker: 'billing-build' })
               .verify(Redacted.make(`Bearer ${result.token}`), {
-                currentTimeSeconds: Effect.succeed(1_700_000_001),
+                databaseTimeSeconds: Effect.succeed(1_700_000_001),
               })
               .pipe(Effect.provideContext(receiverServices)),
           );
@@ -599,7 +608,7 @@ it.effect('issues and verifies v2 assertions for namespaced principals', () =>
           const wrongIssuerFailure = yield* Effect.flip(
             receiver
               .verify(Redacted.make(`Bearer ${result.token}`), {
-                currentTimeSeconds: Effect.succeed(1_700_000_001),
+                databaseTimeSeconds: Effect.succeed(1_700_000_001),
               })
               .pipe(
                 Effect.provideContext(
@@ -626,7 +635,7 @@ it.effect('issues and verifies v2 assertions for namespaced principals', () =>
           const tamperedFailure = yield* Effect.flip(
             receiver
               .verify(Redacted.make(`Bearer ${tamperedToken}`), {
-                currentTimeSeconds: Effect.succeed(1_700_000_001),
+                databaseTimeSeconds: Effect.succeed(1_700_000_001),
               })
               .pipe(Effect.provideContext(receiverServices)),
           );
@@ -641,7 +650,6 @@ it.effect('issues and verifies v2 assertions for namespaced principals', () =>
           };
           const redeemed = yield* receiver
             .verifyAndRedeem(Redacted.make(`Bearer ${result.token}`), {
-              currentTimeSeconds: Effect.succeed(1_700_000_001),
               redemption,
             })
             .pipe(Effect.provideContext(receiverServices));
@@ -650,6 +658,7 @@ it.effect('issues and verifies v2 assertions for namespaced principals', () =>
           expect(redemptionInputs[0]).toEqual({
             audience: 'property-registry',
             expiresAtEpochSeconds: 1_700_000_300,
+            issuedAtEpochSeconds: 1_700_000_000,
             issuer,
             jti: '60000000-0000-4000-8000-000000000001',
           });
@@ -1216,6 +1225,7 @@ it.effect('returns no token when the scope grant registration fails', () =>
       }).pipe(
         Effect.provideContext(
           yield* issuerContext(dependencies(configuration), {
+            ...noopScopeGrantRegistrar,
             register: () =>
               Effect.suspend(() => {
                 attempts += 1;
@@ -1258,6 +1268,7 @@ it.effect('fails the whole document batch when one entry cannot register its sco
         }),
       }),
       {
+        ...noopScopeGrantRegistrar,
         register: (input: { readonly audience: string }) =>
           Effect.suspend(() => {
             attempts += 1;
@@ -1744,7 +1755,7 @@ it.effect('restricts a customer assertion to the invitation acceptance, which on
       appId: 'commerce-customer-context',
       buildMarker: 'commerce-customer-context-build',
     });
-    const now = { currentTimeSeconds: Effect.succeed(1_700_000_001) };
+    const now = { databaseTimeSeconds: Effect.succeed(1_700_000_001) };
     const bearer = Redacted.make(`Bearer ${issued.token}`);
     const redemption: GatewayAssertionRedemption = { consume: () => Effect.void };
     const composition = makeActiveApplicationCompositionLayer(makeCompositionSnapshot(contracts));
@@ -1753,21 +1764,104 @@ it.effect('restricts a customer assertion to the invitation acceptance, which on
     const refusals = [
       yield* receiver.verify(bearer, now).pipe(Effect.flip, Effect.provideContext(verification)),
       yield* receiver.verifyAssertionClaims(bearer, now).pipe(Effect.flip, Effect.provideContext(verification)),
-      yield* receiver
-        .verifyAndRedeem(bearer, { ...now, redemption })
-        .pipe(Effect.flip, Effect.provideContext(verification)),
+      yield* receiver.verifyAndRedeem(bearer, { redemption }).pipe(Effect.flip, Effect.provideContext(verification)),
     ];
     for (const failure of refusals) {
       expect(Schema.is(ActionPrincipalScopeErrorSchema)(failure)).toBe(true);
     }
     // The acceptance route accepts it, and an ordinary assertion as before.
     const accepted = yield* receiver
-      .verifyAndRedeem(bearer, { ...now, acceptsOperation: operation, redemption })
+      .verifyAndRedeem(bearer, { acceptsOperation: operation, redemption })
       .pipe(Effect.provideContext(verification));
     expect(accepted).toEqual(customer);
     const ordinaryAccepted = yield* receiver
       .verify(Redacted.make(`Bearer ${ordinary.token}`), { ...now, acceptsOperation: operation })
       .pipe(Effect.provideContext(verification));
     expect(ordinaryAccepted).toEqual(customer);
+  }),
+);
+
+it.effect('issues and accepts on the database clock between two containers whose own clocks disagree', () =>
+  Effect.gen(function* twoContainers() {
+    const { configuration } = yield* makeConfiguration();
+    const release = makeCompositionSnapshot([
+      makeModuleContractFixture({ appId: 'property-registry', moduleId: 'property.registry' }),
+    ]);
+    const { revision } = (yield* release).composition;
+    let databaseMillis = 1_700_000_000_000;
+    const databaseSeconds = Effect.sync(() => Math.floor(databaseMillis / 1000));
+    const receiver = bindGatewayPrincipalVerifier('property-registry', {
+      appId: 'property-registry',
+      buildMarker: 'property-registry-build',
+    });
+    const { d: _private, ...publicJwk } = configuration.privateJwk;
+    const receiverServices = yield* Layer.build(
+      makeGatewayPrincipalVerifierLayer(
+        ConfigProvider.fromUnknown({
+          ONTOS_GATEWAY_ISSUER: issuer,
+          ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({ keys: [publicJwk] }),
+        }),
+      ),
+    );
+    const redeemed = new Set<string>();
+    // The receiver's ledger, a table of the same database: one use, judged on that database's clock.
+    const redemption: GatewayAssertionRedemption = {
+      consume: ({ expiresAtEpochSeconds, issuedAtEpochSeconds = 0, jti }) =>
+        databaseSeconds.pipe(
+          Effect.flatMap((now) =>
+            !redeemed.has(jti) && assertionTimeHolds({ expiresAtEpochSeconds, issuedAtEpochSeconds }, now)
+              ? Effect.sync(() => redeemed.add(jti))
+              : Effect.fail(new GatewayAssertionReplayError({ reason: 'not usable' })),
+          ),
+        ),
+    };
+    let issuedCount = 0;
+    const services = yield* issuerContext(
+      dependencies(configuration, {
+        currentTimeSeconds: databaseSeconds,
+        generateJti: Effect.sync(() => {
+          issuedCount += 1;
+          return `60000000-0000-4000-8000-${issuedCount.toString().padStart(12, '0')}`;
+        }),
+        loadAdmission: Effect.succeed({
+          audiences: new Map([['property-registry', 'property-registry-build']]),
+          revision,
+        }),
+      }),
+    );
+    const issueOn = (processMillis: number) =>
+      TestClock.setTime(processMillis).pipe(
+        Effect.andThen(
+          issueGatewayContextAssertion({
+            audience: 'property-registry',
+            compositionRevision: revision,
+            principal: namespacedPrincipal,
+          }),
+        ),
+        Effect.provideContext(services),
+      );
+    const redeemOn = (processMillis: number, token: string) =>
+      TestClock.setTime(processMillis).pipe(
+        Effect.andThen(Layer.build(makeActiveApplicationCompositionLayer(release))),
+        Effect.flatMap((composition) =>
+          receiver
+            .verifyAndRedeem(Redacted.make(`Bearer ${token}`), { redemption })
+            .pipe(Effect.provideContext(composition)),
+        ),
+        Effect.provideContext(receiverServices),
+        Effect.exit,
+        Effect.map(Exit.isSuccess),
+      );
+    for (const skew of [-300_000, -20, 20, 300_000]) {
+      const { token } = yield* issueOn(databaseMillis + skew);
+      expect(decodeJwt(token)).toMatchObject({ exp: databaseMillis / 1000 + 300, iat: databaseMillis / 1000 });
+      // The other container is off by as much the other way.
+      expect(yield* redeemOn(databaseMillis - skew, token)).toBe(true);
+      expect(yield* redeemOn(databaseMillis - skew, token)).toBe(false);
+      const { token: ended } = yield* issueOn(databaseMillis + skew);
+      databaseMillis += 330_000;
+      // Neither container's clock makes an ended assertion usable.
+      expect(yield* redeemOn(databaseMillis - 330_000, ended)).toBe(false);
+    }
   }),
 );

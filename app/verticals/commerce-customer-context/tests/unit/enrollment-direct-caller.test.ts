@@ -17,6 +17,7 @@ import {
   authenticateStorefrontRealmCaller,
   verifyStorefrontRealmCallerWithoutRedemption,
 } from '../../api/auth/action-principal.ts';
+import { CommerceEnrollmentOwnerTransactionRunner } from '../../src/enrollment/orchestration/owner-transition-production.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 
@@ -98,6 +99,7 @@ it.live('admits the Storefront client and the Storefront API edge relaying it, n
   Effect.gen(function* edgeCallerOnly() {
     const { direct, edge, environment, otherModule } = yield* fixture;
     const consumed: string[] = [];
+    let databaseSeconds = (yield* Clock.currentTimeMillis) / 1000;
     const outcomes = Effect.gen(function* askEveryGate() {
       return {
         directGate: yield* answer(verifyStorefrontRealmCallerWithoutRedemption(bearer(direct), problems)),
@@ -106,6 +108,11 @@ it.live('admits the Storefront client and the Storefront API edge relaying it, n
         edgeRoute: yield* answer(authenticateStorefrontRealmCaller(bearer(edge), problems)),
         otherModuleGate: yield* answer(verifyStorefrontRealmCallerWithoutRedemption(bearer(otherModule), problems)),
         otherModuleRoute: yield* answer(authenticateStorefrontRealmCaller(bearer(otherModule), problems)),
+        // Nothing redeems it here, so this gate itself refuses it once the database says it ended.
+        ...(yield* Effect.suspend(() => {
+          databaseSeconds += 331;
+          return answer(verifyStorefrontRealmCallerWithoutRedemption(bearer(direct), problems));
+        }).pipe(Effect.map((endedGate) => ({ endedGate })))),
       };
     });
     const result = yield* Effect.flatMap(
@@ -113,6 +120,10 @@ it.live('admits the Storefront client and the Storefront API edge relaying it, n
       (context) => Effect.provideContext(outcomes, context),
     ).pipe(
       Effect.provideService(ActiveApplicationCompositionService, makeActiveApplicationCompositionService(composition)),
+      Effect.provideService(CommerceEnrollmentOwnerTransactionRunner, {
+        run: () => Effect.die('No Tenant phase runs while a caller is authenticated'),
+        runWorker: (operation) => operation(() => Effect.sync(() => [{ database_seconds: databaseSeconds }])),
+      }),
       Effect.provideService(GatewayAssertionRedemptionService, {
         consume: ({ jti }) =>
           Effect.sync(() => {
@@ -130,6 +141,7 @@ it.live('admits the Storefront client and the Storefront API edge relaying it, n
       directRoute: 'admitted',
       edgeGate: 'admitted',
       edgeRoute: 'admitted',
+      endedGate: 'refused',
       otherModuleGate: 'refused',
       otherModuleRoute: 'refused',
     });

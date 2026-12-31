@@ -220,6 +220,7 @@ const fixture = (selected: AgentPlatformCaller, privateRecords = false) =>
           }),
         issueDocument: () => Effect.die('Activity does not issue document assertions'),
         issueSymmy: () => Effect.die('Unexpected Symmy issuance in this fixture'),
+        now: () => Effect.succeed(1_700_000_000),
       }),
       Effect.provideService(CompanyDirectory, {
         confirmArchived: () => Effect.die('Activity does not archive agents'),

@@ -162,10 +162,14 @@ it.effect('admits the buyer for the named company with the relayed storefront, t
 it.effect('refuses before asking Customer Context without the edge relay, binding, own person or a fresh relay', () =>
   Effect.gen(function* refusedLocally() {
     const { authBindingId: _binding, ...unbound } = client;
-    const guestAssertion = trustStorefrontSearchReadPrincipalContext(trusted, {
-      expiresAtEpochSeconds: epoch / 1000 + STOREFRONT_SEARCH_READ_TTL_SECONDS,
-      jti: id(30),
-    });
+    const guestAssertion = trustStorefrontSearchReadPrincipalContext(
+      trusted,
+      {
+        expiresAtEpochSeconds: epoch / 1000 + STOREFRONT_SEARCH_READ_TTL_SECONDS,
+        jti: id(30),
+      },
+      { admit: () => Effect.void },
+    );
     for (const scope of [
       client,
       relayed(client, 'commerce-search'),

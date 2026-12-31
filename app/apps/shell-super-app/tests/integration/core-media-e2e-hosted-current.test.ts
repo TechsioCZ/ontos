@@ -1,4 +1,3 @@
-import { GatewayScopeGrantRegistrar } from '@app/core-runtime';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { GatewayActorClaimSchema } from '@app/shared-contracts';
 import { Context, Clock, Config, Effect, Layer, Redacted, Schema } from 'effect';
@@ -17,6 +16,7 @@ import { makeCompositionSnapshot } from '../fixtures/application-composition.ts'
 import { accessAdminTemplateLayer } from '../support/access-admin-real-gate-fixture.ts';
 import { MEDIA_CAPABILITIES, principalOf, withMediaE2eWorld } from '../support/core-media-e2e-fixture.ts';
 import type { E2eActor, MediaE2eWorld } from '../support/core-media-e2e-fixture.ts';
+import { scopeGrantRegistrarLayer } from '../support/gateway-issuer-layer.ts';
 import {
   bytesOf,
   parseJson,
@@ -98,7 +98,7 @@ const AnsweredSchema = Schema.Struct({
 /** The kind and revision of every entry, as the response body states them. */
 const entriesIn = (bytes: Uint8Array) => Schema.decodeUnknownSync(AnsweredSchema)(parseJson(bytes)).entries;
 
-const noScopeGrants = Layer.succeed(GatewayScopeGrantRegistrar, { register: () => Effect.void });
+const noScopeGrants = scopeGrantRegistrarLayer();
 
 /** One assertion signed by the real issuer for the audience, on behalf of the requester, relayed by the module. */
 const issueFor = (world: MediaE2eWorld, requester: E2eActor, audience: string, relayed = true) =>

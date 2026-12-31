@@ -385,6 +385,7 @@ export const observeProductionIssuer = (
         },
         issueDocument: actual.issueDocument,
         issueSymmy: actual.issueSymmy,
+        now: actual.now,
       });
       yield* requireShellNativeIssuerContract(observed, 'observed');
       return observed;

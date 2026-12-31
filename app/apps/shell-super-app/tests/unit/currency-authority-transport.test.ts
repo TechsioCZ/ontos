@@ -51,6 +51,7 @@ const serve = Effect.fn('CurrencyAuthorityTest.serve')(function* serve(scenario:
       issue: () => Effect.die('The currency gate issues no owner assertion'),
       issueDocument: () => Effect.die('The currency gate issues no document assertion'),
       issueSymmy: () => Effect.die('The currency gate issues no Symmy assertion'),
+      now: () => Effect.die('The currency gate asks no issuer clock'),
     }),
     Layer.succeed(AuthenticationService, {
       availableTenants: unexpected,

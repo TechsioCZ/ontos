@@ -2,6 +2,7 @@ import type { PrincipalResolverService } from '@app/core-runtime';
 import { Effect } from 'effect';
 
 import type { ApiKeyServiceContract } from '../../api/auth/api-key-service.ts';
+import type { GatewayIssuerService } from '../../api/auth/gateway-issuer-service.ts';
 
 const unconfigured = (operation: string) => Effect.die(`${operation} is not configured in this test`);
 
@@ -41,3 +42,15 @@ export const makeApiKeyServiceDouble = (overrides: Partial<ApiKeyServiceContract
 export const makePrincipalResolverDouble = (
   overrides: Partial<PrincipalResolverService> = {},
 ): PrincipalResolverService => ({ ...principalResolverDefaults, ...overrides });
+
+const gatewayIssuerDefaults: GatewayIssuerService = {
+  issue: () => unconfigured('issue'),
+  issueDocument: () => unconfigured('issueDocument'),
+  issueSymmy: () => unconfigured('issueSymmy'),
+  now: () => Effect.succeed(1_700_000_000),
+};
+
+export const makeGatewayIssuerDouble = (overrides: Partial<GatewayIssuerService> = {}): GatewayIssuerService => ({
+  ...gatewayIssuerDefaults,
+  ...overrides,
+});

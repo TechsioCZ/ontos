@@ -192,6 +192,7 @@ const signedSearchFixture = Effect.fn('SearchSigningTest.fixture')(function* sig
   }).pipe(
     Layer.provide(
       Layer.succeed(GatewayScopeGrantRegistrar, {
+        databaseTimeSeconds: () => Effect.succeed(signedNow),
         register: (input) =>
           Effect.sync(() => {
             registrations.push(input);
@@ -207,6 +208,7 @@ const signedSearchFixture = Effect.fn('SearchSigningTest.fixture')(function* sig
     },
     issueDocument: realIssuer.issueDocument,
     issueSymmy: realIssuer.issueSymmy,
+    now: realIssuer.now,
   };
   const providerIssuer = {
     issueAssertion: (input: Parameters<typeof issueShellSearchProviderAssertion>[0]) =>
@@ -254,7 +256,7 @@ const signedSearchFixture = Effect.fn('SearchSigningTest.fixture')(function* sig
     expect(claims.principal).not.toHaveProperty('traceId');
     expect(claims.principal).not.toHaveProperty('audience');
     const actual = yield* receiver
-      .verify(Redacted.make(authorization), { currentTimeSeconds: Effect.succeed(signedNow + 1) })
+      .verify(Redacted.make(authorization), { databaseTimeSeconds: Effect.succeed(signedNow + 1) })
       .pipe(Effect.provideContext(verification));
     expect(actual).toEqual(expected);
     return actual;

@@ -1,10 +1,12 @@
 import { HttpServerRequest } from 'effect/http';
+import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
 import {
   isTrustedSystemPrincipalContext,
   readVerifiedGatewayWorkload,
   readVerifiedGatewayRouteScope,
   readVerifiedGatewayRecovery,
   isRepeatableReadPrincipalContext,
+  readGatewayReadLease,
   readVerifiedStorefrontSearchRead,
   RegisteredGatewayWorkloadSchema,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
@@ -208,7 +210,7 @@ it.effect('preserves signed Storefront scope with non-copyable verified provenan
       buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
     });
     const verificationOptions = {
-      currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+      databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
       environment: fixture.environment,
     } as const;
     const signatureOnly = yield* verifier.verify(Redacted.make(`Bearer ${fixture.token}`), verificationOptions);
@@ -240,7 +242,7 @@ it.effect('attaches the redeemed token as the scope assertion only after redempt
       buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
     });
     const verificationOptions = {
-      currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+      databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
       environment: fixture.environment,
     } as const;
     const signatureOnly = yield* verifier.verify(Redacted.make(`Bearer ${fixture.token}`), verificationOptions);
@@ -331,7 +333,6 @@ it.effect('trusts only the keys of its deployment provider and refuses any other
       const present = (token: string) =>
         verifier
           .verifyAndRedeem(Redacted.make(`Bearer ${token}`), {
-            currentTimeSeconds: Effect.succeed(currentTimeSeconds),
             redemption: { consume: ({ jti }) => Effect.sync(() => redeemed.push(jti)) },
           })
           .pipe(
@@ -370,7 +371,7 @@ it.effect('admits the Shell own release and refuses a different local Shell buil
     });
     const redemptions = makeRedemptionCounter();
     const options = {
-      currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+      databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
       environment: fixture.environment,
       redemption: {
         consume: redemptions.consume,
@@ -427,7 +428,6 @@ it.effect('rejects composition and release mismatches before redeeming an assert
         buildMarker: scenario.localBuildMarker,
       })
         .verifyAndRedeem(Redacted.make(`Bearer ${scenario.fixture.token}`), {
-          currentTimeSeconds: Effect.succeed(currentTimeSeconds),
           environment: scenario.fixture.environment,
           redemption: {
             consume: redemptions.consume,
@@ -473,7 +473,6 @@ it.effect('rejects expired authority and invalid full contracts before assertion
         buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
       })
         .verifyAndRedeem(Redacted.make(`Bearer ${fixture.token}`), {
-          currentTimeSeconds: Effect.succeed(currentTimeSeconds),
           environment: fixture.environment,
           redemption: {
             consume: redemptions.consume,
@@ -500,7 +499,7 @@ it.effect('accepts a signed v1 assertion without requiring namespace configurati
       buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
     });
     const verified = yield* verifier.verify(Redacted.make(`Bearer ${fixture.token}`), {
-      currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+      databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
       environment: fixture.environment,
     });
 
@@ -526,7 +525,7 @@ it.effect('accepts v2 principals from arbitrary namespaces for Core registry adm
         appId: index === 0 ? 'party-registry' : 'external-operation',
         buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
       }).verify(Redacted.make(`Bearer ${fixture.token}`), {
-        currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+        databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
         environment: fixture.environment,
       });
       expect(verified).toEqual(expected[index]);
@@ -555,7 +554,7 @@ it.effect('accepts a delegated v3 assertion and exposes the calling module as th
       buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
     });
     const verificationOptions = {
-      currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+      databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
       environment: fixture.environment,
     } as const;
     const subject = yield* verifier.verify(Redacted.make(`Bearer ${fixture.token}`), verificationOptions);
@@ -593,7 +592,7 @@ it.effect('refuses a delegated assertion whose calling module is unknown or on a
     for (const fixture of [unknownApp, wrongBuild]) {
       const failure = yield* Effect.flip(
         verifier.verify(Redacted.make(`Bearer ${fixture.token}`), {
-          currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+          databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
           environment: fixture.environment,
         }),
       );
@@ -617,7 +616,7 @@ it.effect('refuses a v2 assertion that carries a calling module claim', () =>
         appId: 'party-registry',
         buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
       }).verify(Redacted.make(`Bearer ${fixture.token}`), {
-        currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+        databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
         environment: fixture.environment,
       }),
     );
@@ -639,7 +638,7 @@ it.effect('rejects v2 claims with a missing namespace while preserving unknown v
     const missingNamespace = yield* makeFixture('party-registry', EXTERNAL_GATEWAY_ASSERTION_VERSION, principal);
     const failure = yield* Effect.flip(
       verifier.verify(Redacted.make(`Bearer ${missingNamespace.token}`), {
-        currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+        databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
         environment: missingNamespace.environment,
       }),
     );
@@ -672,7 +671,7 @@ it.effect('rejects provider identity and permission fields from signed claims', 
     for (const fixture of fixtures) {
       const failure = yield* Effect.flip(
         verifier.verify(Redacted.make(`Bearer ${fixture.token}`), {
-          currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+          databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
           environment: fixture.environment,
         }),
       );
@@ -696,7 +695,7 @@ it.effect('an audience-bound verifier accepts only its exact topology app ID', (
     });
     const verify = (token: string, environment: typeof partyFixture.environment) =>
       verifier.verify(Redacted.make(`Bearer ${token}`), {
-        currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+        databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
         environment,
       });
 
@@ -722,7 +721,7 @@ it.effect('Bearer scheme matching is case insensitive without changing the signe
       (scheme) =>
         Effect.gen(function* verifyBearerScheme() {
           const verified = yield* verifier.verify(Redacted.make(`${scheme} ${fixture.token}`), {
-            currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+            databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
             environment: fixture.environment,
           });
           expect(verified).toEqual(principal);
@@ -758,7 +757,7 @@ it.effect('case insensitive Bearer matching still rejects malformed authorizatio
         Effect.gen(function* rejectMalformedBearerHeader() {
           const failure = yield* Effect.flip(
             verifier.verify(Redacted.make(authorization), {
-              currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+              databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
               environment: fixture.environment,
             }),
           );
@@ -786,7 +785,7 @@ it.effect('empty and malformed audience bindings fail closed as configuration er
               appId: 'party-registry',
               buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
             }).verify(Redacted.make(`Bearer ${fixture.token}`), {
-              currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+              databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
               environment: fixture.environment,
             }),
           );
@@ -820,7 +819,7 @@ it.effect('redeems every presentation and rejects replay across verifier instanc
       buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
     });
     const options = {
-      currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+      databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
       environment: fixture.environment,
       redemption,
     };
@@ -850,7 +849,6 @@ it.effect('redemption failures remain sanitized and distinguish replay from unav
     });
     const verify = (redemption: Parameters<typeof verifier.verifyAndRedeem>[1]['redemption']) =>
       verifier.verifyAndRedeem(Redacted.make(`Bearer ${fixture.token}`), {
-        currentTimeSeconds: Effect.succeed(currentTimeSeconds),
         environment: fixture.environment,
         redemption,
       });
@@ -900,7 +898,7 @@ it.effect('unsupported assertion versions and unexpected verifier failures fail 
     });
     const versionFailure = yield* Effect.flip(
       verifier.verify(Redacted.make(`Bearer ${unsupportedVersion.token}`), {
-        currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+        databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
         environment: unsupportedVersion.environment,
       }),
     );
@@ -910,7 +908,7 @@ it.effect('unsupported assertion versions and unexpected verifier failures fail 
     const failure = yield* Effect.flip(
       verifier
         .verify(Redacted.make(`Bearer ${fixture.token}`), {
-          currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+          databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
         })
         .pipe(
           Effect.provideService(GatewayPrincipalVerifierConfiguration, {
@@ -944,7 +942,7 @@ it.effect('malformed Ed25519 public keys fail during configuration acquisition',
           keys: [key],
         });
         return yield* verifier.verify(Redacted.make(`Bearer ${fixture.token}`), {
-          currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+          databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
           environment: {
             ONTOS_GATEWAY_ISSUER: issuer,
             ONTOS_GATEWAY_PUBLIC_JWKS: jwks,
@@ -1124,7 +1122,7 @@ it.effect(
         appId: 'party-registry',
         buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
       });
-      const options = { currentTimeSeconds: Effect.succeed(currentTimeSeconds), environment: fixture.environment };
+      const options = { databaseTimeSeconds: Effect.succeed(currentTimeSeconds), environment: fixture.environment };
       const unredeemed = yield* verifier.verify(Redacted.make(`Bearer ${fixture.token}`), options);
       expect(isTrustedSystemPrincipalContext(unredeemed)).toBe(false);
       const verified = yield* verifier.verifyAndRedeem(Redacted.make(`Bearer ${fixture.token}`), {
@@ -1213,7 +1211,7 @@ it.effect('seals an exact signed V2 private route scope only after redemption wi
       appId: 'party-registry',
       buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
     });
-    const options = { currentTimeSeconds: Effect.succeed(currentTimeSeconds), environment: fixture.environment };
+    const options = { databaseTimeSeconds: Effect.succeed(currentTimeSeconds), environment: fixture.environment };
     const signatureOnly = yield* verifier.verify(Redacted.make(`Bearer ${fixture.token}`), options);
     expect(readVerifiedGatewayRouteScope(signatureOnly)).toBeUndefined();
     const verified = yield* verifier.verifyAndRedeem(Redacted.make(`Bearer ${fixture.token}`), {
@@ -1280,7 +1278,6 @@ it.effect('rejects mismatched, non-finite, or non-API-key route scopes and rejec
         Exit.isFailure(
           yield* Effect.exit(
             verifier.verifyAndRedeem(Redacted.make(`Bearer ${fixture.token}`), {
-              currentTimeSeconds: Effect.succeed(currentTimeSeconds),
               environment: fixture.environment,
               redemption: {
                 consume: redemptions.consume,
@@ -1300,7 +1297,7 @@ it.effect('rejects mismatched, non-finite, or non-API-key route scopes and rejec
       Exit.isFailure(
         yield* Effect.exit(
           verifier.verify(Redacted.make(`Bearer ${session.token}`), {
-            currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+            databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
             environment: session.environment,
           }),
         ),
@@ -1349,7 +1346,7 @@ it.effect('rejects mismatched, non-finite, or non-API-key route scopes and rejec
     for (const version of versions) {
       const control = yield* makeFixture('party-registry', version.version, version.context, version.extra);
       yield* verifier.verify(Redacted.make(`Bearer ${control.token}`), {
-        currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+        databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
         environment: control.environment,
       });
       const marked = yield* makeFixture('party-registry', version.version, version.context, {
@@ -1360,7 +1357,6 @@ it.effect('rejects mismatched, non-finite, or non-API-key route scopes and rejec
         Exit.isFailure(
           yield* Effect.exit(
             verifier.verifyAndRedeem(Redacted.make(`Bearer ${marked.token}`), {
-              currentTimeSeconds: Effect.succeed(currentTimeSeconds),
               environment: marked.environment,
               redemption: {
                 consume: redemptions.consume,
@@ -1393,7 +1389,7 @@ const claimsVerifier = bindGatewayPrincipalVerifier('party-registry', {
 });
 
 const claimsOptions = (environment: Effect.Success<ReturnType<typeof makeFixture>>['environment']) => ({
-  currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+  databaseTimeSeconds: Effect.succeed(currentTimeSeconds),
   environment,
 });
 
@@ -1605,7 +1601,7 @@ it.effect('applies the audience, expiry, issuer, signature and release checks of
       },
       {
         authorization: `Bearer ${fixture.token}`,
-        options: { ...claimsOptions(fixture.environment), currentTimeSeconds: Effect.succeed(1_700_000_400) },
+        options: { ...claimsOptions(fixture.environment), databaseTimeSeconds: Effect.succeed(1_700_000_400) },
         refusedAs: isExpiredError,
       },
       {
@@ -1636,58 +1632,28 @@ it.effect('applies the audience, expiry, issuer, signature and release checks of
   }).pipe(withGatewayComposition),
 );
 
+/** What Core does before the read of an assertion nothing redeemed: it states the database's instant. */
+const admitAt = (context: TrustedPrincipalContext, seconds: number) => {
+  const lease = readGatewayReadLease(context);
+  return lease === undefined
+    ? Effect.die('This context carries no lease')
+    : Effect.exit(lease.admit(DateTime.makeUnsafe(seconds * 1000))).pipe(Effect.map(Exit.isSuccess));
+};
+
+const storefrontSearchRead = {
+  act: { ...calledBy, appId: 'commerce-storefront-api' },
+  expiresAt: 1_700_000_005,
+  readUse: STOREFRONT_SEARCH_READ_USE,
+};
+
 it.effect('accepts a storefront search read again within its life without redeeming it, and never after it', () =>
-  Effect.gen(function* verifyStorefrontSearchRead() {
-    const fixture = yield* makeFixture(
-      'commerce-search',
-      DELEGATED_GATEWAY_ASSERTION_VERSION,
-      storefrontApplicationPrincipal,
-      {
-        act: { ...calledBy, appId: 'commerce-storefront-api' },
-        expiresAt: 1_700_000_005,
-        readUse: STOREFRONT_SEARCH_READ_USE,
-      },
-    );
-    const verifier = bindGatewayPrincipalVerifier('commerce-search', {
-      appId: 'commerce-search',
-      buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
-    });
-    const authorization = Redacted.make(`Bearer ${fixture.token}`);
-    const redemptions = makeRedemptionCounter();
-    const at = (seconds: number) => ({
-      currentTimeSeconds: Effect.succeed(seconds),
-      environment: fixture.environment,
-      redemption: { consume: redemptions.consume },
-    });
-
-    const first = yield* verifier.verifyAndRedeem(authorization, at(1_700_000_001));
-    const again = yield* verifier.verifyAndRedeem(authorization, at(1_700_000_004));
-    expect(redemptions.count()).toBe(0);
-    expect(readVerifiedStorefrontSearchRead(first)).toStrictEqual({
-      expiresAtEpochSeconds: 1_700_000_005,
-      jti: '60000000-0000-4000-8000-000000000001',
-    });
-    expect(readVerifiedStorefrontSearchRead(again)).toStrictEqual(readVerifiedStorefrontSearchRead(first));
-    expect(readVerifiedStorefrontSearchRead({ ...first })).toBeUndefined();
-
-    // Every other assertion is accepted within the clock skew after it expires; a storefront search read is not.
-    const expired = yield* verifier.verifyAndRedeem(authorization, at(1_700_000_005)).pipe(Effect.flip);
-    expect(Schema.is(ActionPrincipalExpiredErrorSchema)(expired)).toBe(true);
-  }).pipe(withGatewayComposition),
-);
-
-it.effect('accepts a remembered storefront search read within its life only', () =>
   Effect.scoped(
     Effect.gen(function* rememberStorefrontSearchRead() {
       const fixture = yield* makeFixture(
         'commerce-search',
         DELEGATED_GATEWAY_ASSERTION_VERSION,
         storefrontApplicationPrincipal,
-        {
-          act: { ...calledBy, appId: 'commerce-storefront-api' },
-          expiresAt: 1_700_000_005,
-          readUse: STOREFRONT_SEARCH_READ_USE,
-        },
+        storefrontSearchRead,
       );
       // One cached configuration, as a runtime holds it: the second presentation is answered from the first.
       const context = yield* Layer.build(
@@ -1699,21 +1665,25 @@ it.effect('accepts a remembered storefront search read within its life only', ()
         appId: 'commerce-search',
         buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
       });
-      const authorization = Redacted.make(`Bearer ${fixture.token}`);
       const redemptions = makeRedemptionCounter();
-      const at = (seconds: number) =>
-        verifier
-          .verifyAndRedeem(authorization, {
-            currentTimeSeconds: Effect.succeed(seconds),
-            redemption: { consume: redemptions.consume },
-          })
-          .pipe(Effect.provideContext(context));
-      const first = yield* at(1_700_000_001);
-      const again = yield* at(1_700_000_004);
+      const present = verifier
+        .verifyAndRedeem(Redacted.make(`Bearer ${fixture.token}`), { redemption: { consume: redemptions.consume } })
+        .pipe(Effect.provideContext(context));
+      const first = yield* present;
+      const again = yield* present;
+      expect(readVerifiedStorefrontSearchRead(first)).toStrictEqual({
+        expiresAtEpochSeconds: 1_700_000_005,
+        jti: '60000000-0000-4000-8000-000000000001',
+      });
       expect(readVerifiedStorefrontSearchRead(again)).toStrictEqual(readVerifiedStorefrontSearchRead(first));
+      expect(readVerifiedStorefrontSearchRead({ ...first })).toBeUndefined();
+      expect(yield* admitAt(first, 1_700_000_001)).toBe(true);
+      expect(yield* admitAt(again, 1_700_000_004.999)).toBe(true);
+      // Every other assertion is accepted within the clock skew after it expires; a storefront search read is not.
+      expect(yield* admitAt(yield* present, 1_700_000_005)).toBe(false);
+      // One stated to be issued ahead of the database is refused.
+      expect(yield* admitAt(yield* present, 1_699_999_969)).toBe(false);
       expect(redemptions.count()).toBe(0);
-      const expired = yield* at(1_700_000_005).pipe(Effect.flip);
-      expect(Schema.is(ActionPrincipalExpiredErrorSchema)(expired)).toBe(true);
     }),
   ).pipe(withGatewayComposition),
 );
@@ -1730,24 +1700,89 @@ it.effect('accepts a repeatable read again within its window, then redeems it on
       appId: 'party-registry',
       buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
     });
-    const authorization = Redacted.make(`Bearer ${fixture.token}`);
-    const redemptions = makeRedemptionCounter();
-    const at = (seconds: number) =>
-      verifier.verifyAndRedeem(authorization, {
-        currentTimeSeconds: Effect.succeed(seconds),
-        environment: fixture.environment,
-        redemption: { consume: redemptions.consume },
-      });
-
-    const first = yield* at(1_700_000_001);
-    const again = yield* at(1_700_000_009);
-    expect(redemptions.count()).toBe(0);
+    let redeemed = 0;
+    const present = verifier.verifyAndRedeem(Redacted.make(`Bearer ${fixture.token}`), {
+      environment: fixture.environment,
+      redemption: {
+        consume: () =>
+          Effect.suspend(() => {
+            redeemed += 1;
+            return redeemed === 1
+              ? Effect.void
+              : Effect.fail(new GatewayAssertionReplayError({ reason: 'already redeemed' }));
+          }),
+      },
+    });
+    const first = yield* present;
+    const again = yield* present;
     expect(isRepeatableReadPrincipalContext(first)).toBe(true);
-    expect(isRepeatableReadPrincipalContext(again)).toBe(true);
     expect(isRepeatableReadPrincipalContext({ ...first })).toBe(false);
+    expect(yield* admitAt(first, 1_700_000_001)).toBe(true);
+    expect(yield* admitAt(again, 1_700_000_009)).toBe(true);
+    // Reads made later within the same presentation are not judged, or redeemed, again.
+    expect(yield* admitAt(first, 1_700_000_020)).toBe(true);
+    expect(redeemed).toBe(0);
 
     // Late delivery is still one ordinary use, and it stays a read.
-    expect(isRepeatableReadPrincipalContext(yield* at(1_700_000_010))).toBe(true);
-    expect(redemptions.count()).toBe(1);
+    const late = yield* present;
+    expect(isRepeatableReadPrincipalContext(late)).toBe(true);
+    expect(yield* admitAt(late, 1_700_000_010)).toBe(true);
+    expect(yield* admitAt(late, 1_700_000_011)).toBe(true);
+    expect(redeemed).toBe(1);
+    expect(yield* admitAt(yield* present, 1_700_000_012)).toBe(false);
+    expect(redeemed).toBe(2);
+    expect(yield* admitAt(yield* present, 1_700_000_330)).toBe(false);
+    expect(redeemed).toBe(2);
   }).pipe(withGatewayComposition),
+);
+
+it.effect('judges no assertion with the clock of the process, whatever that clock says', () =>
+  Effect.gen(function* skewedVerifiers() {
+    const oneTime = yield* makeFixture('party-registry');
+    const repeatable = yield* makeFixture(
+      'party-registry',
+      DELEGATED_GATEWAY_ASSERTION_VERSION,
+      storefrontApplicationPrincipal,
+      { act: calledBy, repeatableReadUntil: 1_700_000_010 },
+    );
+    const issuedAtMillis = 1_700_000_000_000;
+    const composition = yield* buildGatewayComposition;
+    // Two containers of one deployment disagree about the time by up to ten minutes and answer the same.
+    for (const skewMillis of [-300_000, -20, 0, 20, 300_000]) {
+      yield* TestClock.setTime(issuedAtMillis + skewMillis);
+      const now = yield* Clock.currentTimeMillis;
+      const authority = Effect.succeed({
+        ...composition,
+        composition: composition.composition,
+        observedAt: DateTime.makeUnsafe(now - 1000),
+        validUntil: DateTime.makeUnsafe(now + 60_000),
+      });
+      const verifier = bindGatewayPrincipalVerifier('party-registry', {
+        appId: 'party-registry',
+        buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
+      });
+      const consumed: object[] = [];
+      const present = (fixture: typeof oneTime) =>
+        verifier
+          .verifyAndRedeem(Redacted.make(`Bearer ${fixture.token}`), {
+            environment: fixture.environment,
+            redemption: { consume: (input) => Effect.sync(() => consumed.push(input)) },
+          })
+          .pipe(
+            Effect.provideService(
+              ActiveApplicationCompositionService,
+              makeActiveApplicationCompositionService(authority),
+            ),
+          );
+      yield* present(oneTime);
+      // The ledger judges the time, so it is told both ends of the assertion's life.
+      expect(consumed).toEqual([
+        expect.objectContaining({ expiresAtEpochSeconds: 1_700_000_300, issuedAtEpochSeconds: 1_700_000_000 }),
+      ]);
+      expect(yield* admitAt(yield* present(repeatable), 1_700_000_009)).toBe(true);
+      expect(yield* admitAt(yield* present(repeatable), 1_700_000_330)).toBe(false);
+      expect(yield* admitAt(yield* present(repeatable), 1_699_999_969)).toBe(false);
+      expect(consumed).toHaveLength(1);
+    }
+  }),
 );

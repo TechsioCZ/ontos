@@ -162,7 +162,7 @@ const verify = (
       appId: 'party-registry',
       buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
     })
-      .verify(Redacted.make(`Bearer ${token}`), { currentTimeSeconds: Effect.succeed(currentTimeSeconds) })
+      .verify(Redacted.make(`Bearer ${token}`), { databaseTimeSeconds: Effect.succeed(currentTimeSeconds) })
       .pipe(Effect.provideContext(configuration));
   });
 

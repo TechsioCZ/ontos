@@ -1,8 +1,12 @@
 import { GatewayScopeGrantRegistrar } from '@app/core-runtime';
 import type { GatewayScopeGrantInput } from '@app/core-runtime';
-import { Effect, Layer } from 'effect';
+import { Clock, Effect, Layer } from 'effect';
+
+/** These doubles have no database: the test clock stands for the one the issuer asks. */
+const processSeconds = () => Clock.currentTimeMillis.pipe(Effect.map((millis) => Math.floor(millis / 1000)));
 
 export const noopScopeGrantRegistrar: GatewayScopeGrantRegistrar['Service'] = {
+  databaseTimeSeconds: processSeconds,
   register: () => Effect.void,
 };
 
@@ -14,6 +18,7 @@ export const scopeGrantRegistrarLayer = (
 export const capturingScopeGrantRegistrar = () => {
   const inputs: GatewayScopeGrantInput[] = [];
   const registrar: GatewayScopeGrantRegistrar['Service'] = {
+    databaseTimeSeconds: processSeconds,
     register: (input) =>
       Effect.sync(() => {
         inputs.push(input);

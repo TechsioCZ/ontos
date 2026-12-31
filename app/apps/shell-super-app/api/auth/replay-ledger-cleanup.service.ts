@@ -5,6 +5,7 @@ import {
 } from '@app/core-runtime';
 import { GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS } from '@app/shared-contracts';
 import { getTableName, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { Duration, Effect } from 'effect';
 
 import { gatewayAssertionRedemptions, gatewayRelayExchanges } from './db/schema.ts';
@@ -34,7 +35,7 @@ export const replayLedgerCleanupLock = (ledger: keyof typeof LEDGERS) =>
 export const pruneReplayLedger = (
   executor: Pick<AuthDatabaseExecutor, 'execute'>,
   ledger: keyof typeof LEDGERS,
-  expiredBefore: Date,
+  expiredBefore: SQL<Date>,
 ) => {
   const { identity, table } = LEDGERS[ledger];
   return executor
