@@ -113,7 +113,14 @@ export const recheckRefusedSession = () => {
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   if (listeners.size === 1) {
-    initialRead = refreshHeaderSession(document.body.dataset.sfCartAdmission !== undefined);
+    if (document.body.dataset.sfGuest === undefined) {
+      initialRead = refreshHeaderSession(document.body.dataset.sfCartAdmission !== undefined);
+    } else {
+      // The document's request carried no session: the account route could only repeat that. It speaks for this first
+      // read alone, never for a later sign-in.
+      delete document.body.dataset.sfGuest;
+      notify("anonymous");
+    }
   }
   return () => {
     listeners.delete(listener);
