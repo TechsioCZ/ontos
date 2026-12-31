@@ -155,6 +155,7 @@ interface PartyNames {
 }
 interface Harness {
   readonly registerHistory: (partyId: string) => ReturnType<typeof listOfficialIdentifierHistory>;
+  readonly viesDelay: (partyId: string) => Effect.Effect<readonly { readonly seconds: number }[]>;
   readonly makeDue: (partyId: string) => Effect.Effect<void>;
   readonly addresses: (partyId: string) => Effect.Effect<readonly { readonly line: string | null }[]>;
 
@@ -543,6 +544,20 @@ const inRolledBackTransaction = <Failure>(
                     eq(partyContactPoints.tenantId, tenantId),
                     eq(partyContactPoints.partyId, partyId),
                     eq(partyContactPoints.contactPointType, 'ADDRESS'),
+                  ),
+                )
+                .pipe(Effect.orDie),
+            viesDelay: (partyId) =>
+              transaction
+                .select({
+                  seconds: sql<number>`extract(epoch from ${partyRegisterEnrichment.nextAttempt} - now())::int`,
+                })
+                .from(partyRegisterEnrichment)
+                .where(
+                  and(
+                    eq(partyRegisterEnrichment.tenantId, tenantId),
+                    eq(partyRegisterEnrichment.partyId, partyId),
+                    eq(partyRegisterEnrichment.register, 'VIES'),
                   ),
                 )
                 .pipe(Effect.orDie),
@@ -1011,10 +1026,10 @@ it.layer(services, { excludeTestServices: true })((suite) => {
       }),
     ),
   );
-  suite.effect(
-    'resumes pending observations after an outage, refuses early retries and stops after five attempts',
-    () =>
-      inRolledBackTransaction('ORGANIZATION_BUSINESS_ALLOWED', ({ create, enrich, makeDue, registerHistory }) =>
+  suite.effect('refuses early retries, backs off up to six hours and fills pending observations after recovery', () =>
+    inRolledBackTransaction(
+      'ORGANIZATION_BUSINESS_ALLOWED',
+      ({ create, enrich, makeDue, registerHistory, viesDelay }) =>
         Effect.gen(function* retry() {
           const created = yield* create(
             yield* organization(abraSource, 'Retry fixture', 'retry', 'retry-1', [
@@ -1040,24 +1055,30 @@ it.layer(services, { excludeTestServices: true })((suite) => {
             yield* enrich({ ...job, attempts: 1, result: { kind: 'ARES', evidence: yield* evidence('CZ27082440') } }),
           ).toEqual({ status: 'difference' });
           const vies = { ...job, register: 'VIES', identifier: 'CZ00000019' } as const;
-          yield* Effect.forEach(
-            [0, 1, 2, 3, 4],
-            Effect.fn('Register.retry')(function* attempt(attempts) {
-              yield* makeDue(created.partyRef.resourceId);
-              expect(yield* enrich({ ...vies, attempts })).toEqual({ status: attempts === 4 ? 'failed' : 'pending' });
+          const minutes = [1, 2, 4, 8, 16, 32, 64, 128, 256, 360, 360];
+          for (const [attempts, delay] of minutes.entries()) {
+            yield* makeDue(created.partyRef.resourceId);
+            expect(yield* enrich({ ...vies, attempts })).toEqual({ status: 'pending' });
+            expect(yield* viesDelay(created.partyRef.resourceId)).toEqual([{ seconds: delay * 60 }]);
+          }
+          expect(yield* enrich({ ...vies, attempts: minutes.length }).pipe(Effect.flip)).toMatchObject({
+            code: 'register_enrichment_rejected',
+          });
+          yield* makeDue(created.partyRef.resourceId);
+          expect(
+            yield* enrich({
+              ...vies,
+              attempts: minutes.length,
+              result: { kind: 'VIES', observation: { status: 'VALID', checkedAt: instant } },
             }),
-            { concurrency: 1, discard: true },
-          );
+          ).toEqual({ status: 'filled' });
           const history = yield* registerHistory(created.partyRef.resourceId);
           expect(history.find((row) => row.identifierType === 'CZ_DIC')).toMatchObject({
             normalizedValue: 'CZ00000019',
-            registerStatus: 'failed',
-          });
-          expect(yield* enrich({ ...vies, attempts: 5 }).pipe(Effect.flip)).toMatchObject({
-            code: 'register_enrichment_rejected',
+            registerStatus: 'filled',
           });
         }),
-      ),
+    ),
   );
   suite.effect('commits ARES facts only on the queued ABRA organization and checks revision, tenant and replay', () =>
     inRolledBackTransaction(

@@ -5,6 +5,10 @@ import { Context, DateTime, Effect, FileSystem, Layer, Path, Schema } from 'effe
 import { expect, it } from 'effect-rstest';
 
 import { CoreDatabase, makeCoreDatabase, DATABASE_POOLS } from '../../packages/core-runtime/src/db/client.ts';
+import {
+  applicationCompositionAuthorityUpsert,
+  releaseOutboxSubscriptions,
+} from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import { applicationCompositionAuthority } from '../../packages/core-runtime/src/db/schema.ts';
 import {
   LegacyCompletionPublication,
@@ -71,7 +75,12 @@ const fixture = Effect.gen(function* baseCoreFixture() {
     }),
   );
   const snapshot = yield* makeApplicationCompositionSnapshotFixture([], 'base-composition-upgrade');
-  yield* isolated.publishInitialComposition(snapshot);
+  // Seed the retiring authority as it existed before expansion. Today's publisher checks
+  // completion debt using columns that this migration is about to install.
+  const subscriptions = yield* releaseOutboxSubscriptions(snapshot);
+  yield* database.executor
+    .insert(applicationCompositionAuthority)
+    .values(applicationCompositionAuthorityUpsert(undefined, snapshot, subscriptions).values);
   const observations: LegacyCompletionPublicationObservation[] = [];
   const [identity] = yield* database.executor.execute<{
     readonly databaseName: string;

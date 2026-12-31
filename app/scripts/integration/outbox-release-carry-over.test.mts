@@ -694,9 +694,17 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
           phase: 'active',
           revision: next.snapshot.composition.revision,
         });
-        // The late claim is refunded immediately, while the reserved row retains its earlier failure.
+        // The retiring handler returned a declared failure, not an interruption. Both rows have one charged attempt.
         const crossed = { attemptsCount: 1, claimedBy: null, status: 'pending' };
-        expect(yield* attemptsOf(yield* Ref.get(written))).toEqual([{ ...crossed, attemptsCount: 0 }]);
+        const lateId = yield* Ref.get(written);
+        expect(yield* attemptsOf(lateId)).toEqual([crossed]);
+        const history = yield* f.admin.executor
+          .select({ error: outboxAttempts.errorMessage, finished: outboxAttempts.finishedAt })
+          .from(outboxAttempts)
+          .innerJoin(outboxDeliveries, eq(outboxAttempts.outboxDeliveryId, outboxDeliveries.outboxDeliveryId))
+          .where(eq(outboxDeliveries.outboxMessageId, lateId));
+        expect(history.map(({ error }) => error)).toEqual(['The Outbox Worker handler returned a declared failure']);
+        expect(history[0]?.finished).toBeInstanceOf(Date);
         expect(yield* f.delivery).toMatchObject({ ...crossed, attemptRows: 1 });
       }),
   );
