@@ -5,7 +5,7 @@
  *
  * Existing product routes keep their enrolled language on boot. Run with --upgrade-product-locale only
  * after outstanding imports and retained admissions are settled, before comparing the new shop sources.
- * Environment: ULTRAMODERN_DEPLOYMENT_ENVIRONMENT=stage and DATABASE_ADMIN_URL only.
+ * Environment: ULTRAMODERN_DEPLOYMENT_ENVIRONMENT=stage, DATABASE_ADMIN_URL and DATABASE_URL.
  * The admin login must read the enrolled routes and SET ROLE ontos_runtime. The latter is the
  * existing session-scoped owner writer, not a new principal, API key or workload. No HTTP services,
  * composition publication, operator cookies, input plans or SKU lists are required.
@@ -474,11 +474,11 @@ const reviewedUnits = [
 const establishStockUnits = (transaction: CoreTransaction) =>
   Effect.gen(function* seedStockUnits() {
     const { principalId, tenantId } = symmyDemoPolicyScope;
-    yield* transaction.execute(sql`set local role ontos_runtime`);
+    yield* transaction.execute(sql`select pg_advisory_xact_lock(hashtext('symmy-stock-units'), hashtext(${tenantId}))`);
     const scope = yield* stageScopeOf({ principalId, tenantId });
     const scoped = yield* installOperationalScope(transaction, scope, enrollment);
     const catalog = productUnitPersistenceForScope(scoped, scope);
-    const units = yield* Effect.forEach(
+    return yield* Effect.forEach(
       reviewedUnits,
       ([code, divisible]) =>
         Effect.gen(function* establishUnit() {
@@ -513,11 +513,18 @@ const establishStockUnits = (transaction: CoreTransaction) =>
         }),
       { concurrency: 1 },
     );
-    yield* transaction.execute(sql`reset role`);
-    return units;
   });
 
-const readDemoSourcePolicyInputs = (transaction: CoreTransaction, enrollmentOwner: EnrollmentOwner) =>
+// Staff search authenticates the session login, not SET ROLE. Commit the reusable Catalog units
+// under the runtime login before the administrator atomically enrolls the policies and routes.
+export const CatalogRuntime = Context.Service<Effect.Success<typeof openDatabase>>('SymmyDemo.CatalogRuntime');
+const seedCatalogUnits = CatalogRuntime.pipe(Effect.flatMap((database) => database.transaction(establishStockUnits)));
+
+const readDemoSourcePolicyInputs = (
+  transaction: CoreTransaction,
+  enrollmentOwner: EnrollmentOwner,
+  additionalUnits: Effect.Success<typeof seedCatalogUnits>,
+) =>
   Effect.gen(function* readPolicyInputs() {
     const { legalEntityId, namespace, principalId, tenantId } = symmyDemoPolicyScope;
     const { symmyRouteEnrollmentLockKey, SymmyRouteEnrollmentRequestSchema } = enrollmentOwner;
@@ -588,7 +595,6 @@ const readDemoSourcePolicyInputs = (transaction: CoreTransaction, enrollmentOwne
       [...new Set(locations.map((row) => row.external_scope))],
       'Existing source LOCATION correlations must identify one external scope',
     );
-    const additionalUnits = yield* establishStockUnits(transaction);
     const encodedUnits = yield* Schema.encodeEffect(
       Schema.fromJsonString(
         Schema.Array(
@@ -1091,12 +1097,14 @@ const applySourcePolicies = (mode: ProductLocaleMode) =>
       catch: () => fail('The native Symmy route enrollment module could not be loaded'),
       try: async () => await import('../../verticals/symmy-integration/src/ops/symmy-route-enrollment.ts'),
     });
+    const additionalUnits = yield* seedCatalogUnits;
     const database = yield* openDatabase;
     return yield* database.transaction((transaction) =>
       Effect.gen(function* bootstrapTransaction() {
         const { enrolled, input, listConfiguration, policies } = yield* readDemoSourcePolicyInputs(
           transaction,
           enrollmentOwner,
+          additionalUnits,
         );
         const { inventory, inventorySource, prices } = yield* establishDemoOwnerPolicies(transaction, input, policies);
         const routeOutcomes = [];
@@ -1151,6 +1159,14 @@ if (import.meta.main) {
   const admin = Layer.unwrap(
     Config.Redacted('DATABASE_ADMIN_URL').pipe(Effect.map((url) => PgClient.layer({ maxConnections: 1, url }))),
   ).pipe(Layer.provide(Reactivity.layer));
+  const runtime = Layer.effect(CatalogRuntime, openDatabase).pipe(
+    Layer.provide(
+      Layer.unwrap(
+        Config.Redacted('DATABASE_URL').pipe(Effect.map((url) => PgClient.layer({ maxConnections: 1, url }))),
+      ),
+    ),
+    Layer.provide(Reactivity.layer),
+  );
   const command = Command.make(
     'symmy-demo-source-policies',
     {
@@ -1161,7 +1177,7 @@ if (import.meta.main) {
         Effect.flatMap((result) => Console.log(result)),
         Effect.tapError((failure) => Console.error(`[symmy-demo-source-policies] failed: ${failure.reason}`)),
       ),
-  ).pipe(Command.provide(admin));
+  ).pipe(Command.provide(Layer.merge(admin, runtime)));
   const exit = await Effect.runPromiseExit(
     Command.run(command, { version: '1.0.0' }).pipe(
       Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, symmyCatalogWriters)),

@@ -345,15 +345,17 @@ const synchronousKeysScenario = Effect.gen(function* synchronousKeys() {
             (action_invocation_id, tenant_id, principal_id, action_key, status, request_hash, auth_context_ref, idempotency_key)
             values (${actionInvocationId}, ${tenantId}, ${scope.principalId}, 'integration.symmy.admit-symmy-sync',
               'running', ${sha256(actionInvocationId)}, ${scope.authContextRef}, ${actionInvocationId})`);
-    const receipt = yield* database.transaction((transaction) =>
+    return yield* database.transaction((transaction) =>
       installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
         Effect.flatMap((installed) => admitIn(installed, unit, actionInvocationId)),
+        // A waiter must see the succeeded invocation and the admission in the same commit, as in Core.
+        Effect.tap(() =>
+          transaction.execute(sql`update core.action_invocations set status = 'succeeded'
+            where action_invocation_id = ${actionInvocationId}`),
+        ),
         Effect.tap(() => beforeCommit),
       ),
     );
-    yield* admin.execute(sql`update core.action_invocations set status = 'succeeded'
-            where action_invocation_id = ${actionInvocationId}`);
-    return receipt;
   });
   yield* expectOneBodyPerKey(
     (unit) =>

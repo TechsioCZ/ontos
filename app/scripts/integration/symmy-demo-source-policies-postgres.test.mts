@@ -1,3 +1,7 @@
+import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { reconcileFixtureStaffSearch } from '@app/core-runtime/testing/actions';
+import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
+import { catalogStaffSearchDeployment } from '../../verticals/catalog/src/staff-search.registrations.ts';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
@@ -7,6 +11,7 @@ import { Reactivity } from 'effect/reactivity';
 
 import {
   bootstrapSymmyDemoSourcePolicies,
+  CatalogRuntime,
   symmyCatalogWriters,
   symmyDemoPolicyScope,
   symmyDemoStockSourceRetention,
@@ -46,18 +51,34 @@ const defaults = {
   commercialScope: { channelId: 'B2C', marketId: 'akros-cz' },
   unitBasis: { quantity: '1', unitRef: unitRefFor({ legalEntityId, tenantId, unitId }) },
 };
+const catalogModule = 'commerce.catalog';
 const productsPlan = {
   inventoryBackendId: namespace,
   items: [
-    item('PRODUCT', 'commerce.catalog', 'commerce.catalog.create-product', '2'),
-    item('VARIANT', 'commerce.catalog', 'commerce.catalog.create-variant', '2'),
+    item('PRODUCT', catalogModule, 'commerce.catalog.create-product', '2'),
+    item('VARIANT', catalogModule, 'commerce.catalog.create-variant', '2'),
     item('PRICE', 'commerce.pricing', 'commerce.pricing.define-price', '2'),
   ],
   priceSource: { ...priceSource, defaults },
   pricingSourceSystem: { ownerModuleId: 'external.symmy', sourceSystemRef: authorityRef },
 };
 const listPlan = {
-  items: productsPlan.items.filter(({ source }) => source.entityKind === 'PRICE'),
+  items: productsPlan.items
+    .filter(({ source }) => source.entityKind === 'PRICE')
+    .map((price) => ({
+      ...price,
+      effects: [
+        ...price.effects,
+        {
+          effectKey: 'list-source-read',
+          operation: {
+            entrypointKey: 'pricing.price-group-catalog.api.price-group-source-associations',
+            moduleId: 'pricing.price-group-catalog',
+            schemaVersion: '1',
+          },
+        },
+      ],
+    })),
   priceSource: {
     ...priceSource,
     mapping: { mappingContractRef: 'price-list-fixture', mappingContractVersion: version },
@@ -69,13 +90,6 @@ const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(symmyCatalogWriters),
 );
-const stage = bootstrapSymmyDemoSourcePolicies.pipe(
-  Effect.provideService(
-    ConfigProvider.ConfigProvider,
-    ConfigProvider.fromUnknown({ ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage' }),
-  ),
-);
-
 type Admin = PgClient.PgClient;
 
 const seedInventory = Effect.fn('SymmyDemoSourcePolicyTest.seedInventory')(function* seedInventory(admin: Admin) {
@@ -97,7 +111,7 @@ const seedInventory = Effect.fn('SymmyDemoSourcePolicyTest.seedInventory')(funct
       (stock_item_id, tenant_id, exact_selection_kind, exact_selection_meaning_id, stock_unit_resource_id,
        stock_unit_module_id, stock_unit_resource_type, stock_unit_tenant_id)
     values (${stockItemId}, ${tenantId}, 'PRODUCT_VARIANT', 'prior-selection', ${unitId},
-      'commerce.catalog', 'commerce.catalog.product-unit', ${tenantId})`;
+      ${catalogModule}, 'commerce.catalog.product-unit', ${tenantId})`;
   yield* admin`
     insert into inventory.external_stock_correlations
       (correlation_id, tenant_id, customer_configuration_id, issuer_backend_kind, issuer_backend_id, namespace,
@@ -152,10 +166,43 @@ const isolatedFixture = Effect.gen(function* makeFixture() {
     purpose: 'demo-symmy-source-policy-bootstrap',
   });
   const admin = yield* PgClient.make({ url: Redacted.make(isolated.connections.admin.connectionString) });
+  const runtime = yield* PgClient.make({ url: Redacted.make(isolated.connections.runtime.connectionString) });
+  yield* admin`insert into core.tenants(tenant_id,name,slug,status,default_locale)
+    values(${tenantId},'Stock fixture','stock-fixture','active','cs')`;
+  yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state)
+    values(${tenantId},${catalogModule},'active')`;
+  const core = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, runtime));
+  yield* reconcileFixtureStaffSearch(core, {
+    composition: {
+      contracts: [
+        {
+          manifest: {
+            module: { id: catalogModule },
+            publicSurface: { staffSearch: catalogStaffSearchDeployment },
+          },
+        },
+      ],
+    },
+    enrollment: defineDatabaseIdentityEnrollment([]),
+    principalId,
+    tenantId,
+  });
   yield* seedInventory(admin);
   yield* seedPricing(admin);
   yield* seedRoutes(admin);
-  return { admin, apply: stage.pipe(Effect.provideService(PgClient.PgClient, admin)) };
+  const provider = ConfigProvider.fromUnknown({
+    ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage',
+  });
+  return {
+    admin,
+    apply: bootstrapSymmyDemoSourcePolicies.pipe(
+      Effect.provideService(PgClient.PgClient, admin),
+      Effect.provideService(CatalogRuntime, core),
+      Effect.provideService(ConfigProvider.ConfigProvider, provider),
+    ),
+    core,
+    provider,
+  };
 });
 
 // Heap versions change even when an UPDATE restores the same values. Check all tables this bootstrap can write,
@@ -232,7 +279,7 @@ it.layer(services, { excludeTestServices: true })((suite) => {
 
   suite.effect('preserves the enrolled product language across boots until an explicit, fenced upgrade', () =>
     Effect.gen(function* separateLocaleUpgrade() {
-      const { admin, apply } = yield* isolatedFixture;
+      const { admin, apply, core, provider } = yield* isolatedFixture;
       yield* apply;
       yield* admin`update symmy_integration.job_routes
       set fixture_plan=jsonb_set(fixture_plan, '{catalogReadiness,locale}', '"en"'::jsonb)
@@ -242,10 +289,8 @@ it.layer(services, { excludeTestServices: true })((suite) => {
       expect(yield* readWrites(admin)).toEqual(before);
       const upgraded = yield* upgradeSymmyDemoProductLocale.pipe(
         Effect.provideService(PgClient.PgClient, admin),
-        Effect.provideService(
-          ConfigProvider.ConfigProvider,
-          ConfigProvider.fromUnknown({ ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage' }),
-        ),
+        Effect.provideService(CatalogRuntime, core),
+        Effect.provideService(ConfigProvider.ConfigProvider, provider),
       );
       expect(upgraded.routes).toContainEqual({ outcome: 'REPLACED', routeId: productRouteId });
       const [product] = yield* readRoute(admin, productRouteId);

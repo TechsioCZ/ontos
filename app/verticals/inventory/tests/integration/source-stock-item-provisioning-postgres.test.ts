@@ -945,35 +945,37 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
       const base = { authorizationTargetRef: target, items: [proposal] };
       const payload =
         unit === unitRef || destination.outlet !== undefined ? base : { ...base, correctSourceUnit: true as const };
-      return fixture
-        .prepareOwner((tx, scope) =>
-          sourceProvisioningPorts(tx, scope, composition.composition.revision).pipe(
-            Effect.flatMap((correction) =>
-              inventorySourceImportService(tx, scope, {
-                conflicts: inventorySourceConflictPersistenceForScope(tx, scope),
-                correction,
-              }).importBatch({
-                actionInvocationId,
-                payload,
-              }),
+      return {
+        run: fixture
+          .prepareOwner((tx, scope) =>
+            sourceProvisioningPorts(tx, scope, composition.composition.revision).pipe(
+              Effect.flatMap((correction) =>
+                inventorySourceImportService(tx, scope, {
+                  conflicts: inventorySourceConflictPersistenceForScope(tx, scope),
+                  correction,
+                }).importBatch({
+                  actionInvocationId,
+                  payload,
+                }),
+              ),
             ),
-          ),
-        )
-        .pipe(Effect.provideContext(ownerRuntime));
+          )
+          .pipe(Effect.provideContext(ownerRuntime)),
+      };
     });
-    expect((yield* yield* observation(initial, unitRef, '1')).summary.accepted).toBe(1);
+    expect((yield* (yield* observation(initial, unitRef, '1')).run).summary.accepted).toBe(1);
     const fractional = { ...card, expectedPolicy: { ...card.expectedPolicy, unitRef: sheet } };
     yield* provision(fractional);
-    expect((yield* yield* observation('0.5', sheet, '2')).summary.rejected).toBe(1);
-    expect((yield* yield* observation('12.5', metre, '2')).summary.rejected).toBe(1);
+    expect((yield* (yield* observation('0.5', sheet, '2')).run).summary.rejected).toBe(1);
+    expect((yield* (yield* observation('12.5', metre, '2')).run).summary.rejected).toBe(1);
     const updated = { ...card, expectedPolicy: { ...card.expectedPolicy, unitRef: metre } };
     expect((yield* provision(updated)).stockItem.ref).toEqual(old.stockItem.ref);
     expect(yield* resolve('WH-MAIN', card.itemKey)).toMatchObject({ pendingUnitRef: metre, positionRef, unitRef });
-    const foreign = yield* observation('12.5', metre, '2', { namespace: 'another-source' });
+    const { run: foreign } = yield* observation('12.5', metre, '2', { namespace: 'another-source' });
     expect((yield* foreign).summary.rejected).toBe(1);
-    const unenrolled = yield* observation('12.5', { ...metre, resourceId: yield* nextId }, '2');
+    const { run: unenrolled } = yield* observation('12.5', { ...metre, resourceId: yield* nextId }, '2');
     expect((yield* unenrolled).summary.rejected).toBe(1);
-    const opening = yield* observation('12.5', metre, '2');
+    const { run: opening } = yield* observation('12.5', metre, '2');
     if (initial === '1') {
       const obligationId = yield* nextId;
       yield* fixture
@@ -1035,7 +1037,7 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
       expect(yield* observe()).toEqual(before);
       continue;
     }
-    const concurrent = yield* observation('12.5', metre, '3');
+    const { run: concurrent } = yield* observation('12.5', metre, '3');
     const [applied, other] = yield* Effect.all([opening, concurrent], { concurrency: 2 });
     expect(other.summary.accepted).toBe(1);
     expect(applied.summary.accepted + applied.summary.stale).toBe(1);
@@ -1046,7 +1048,7 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
     expect(current.stockItemRef).not.toEqual(old.stockItem.ref);
     const otherLocation = yield* resolve('WH-OUTLET', card.itemKey);
     assert(Schema.is(SourceStockPositionResolutionResponseSchema.members[0])(otherLocation));
-    const emptyOutlet = yield* observation('0', metre, '4', { outlet: otherLocation.positionRef });
+    const { run: emptyOutlet } = yield* observation('0', metre, '4', { outlet: otherLocation.positionRef });
     expect((yield* emptyOutlet).summary.accepted).toBe(1);
     const request = yield* Schema.decodeUnknownEffect(CatalogVariantOnHandPageRequestSchema)({
       customerConfigurationId,
