@@ -471,10 +471,6 @@ const boundsEveryRequest = Effect.fn(function* boundsEveryRequest(
   for (const bytes of [maxBodyBytes + 1, 1_048_576]) {
     yield* expectCatalogued(world, yield* sendRaw(padded(bytes)), { code: 'REQUEST_TOO_LARGE', status: 413 });
   }
-  // The declared length is judged first: not even the token is verified, and nothing is called.
-  const unverified = yield* callsOf(world, sendRaw(padded(maxBodyBytes + 1), 'not-a-token'));
-  yield* expectCatalogued(world, unverified.answer, { code: 'REQUEST_TOO_LARGE', status: 413 });
-  expect(unverified.calls).toStrictEqual([]);
   expect(yield* savedAddresses(world, shopper)).toBe(before);
   expect(yield* invocations).toBe(recorded);
 
@@ -488,6 +484,11 @@ const boundsEveryRequest = Effect.fn(function* boundsEveryRequest(
     ['products.list', productRequests(world, shopper.bearer).list()],
   ] as const) {
     yield* nothingShared;
+    // The declared length is judged first: not even the token is verified, and nothing is called. Asked here, where no
+    // earlier read has a renewal left that could be taken for a call of this request.
+    const unverified = yield* callsOf(world, sendRaw(padded(maxBodyBytes + 1), 'not-a-token'));
+    yield* expectCatalogued(world, unverified.answer, { code: 'REQUEST_TOO_LARGE', status: 413 });
+    expect(unverified.calls).toStrictEqual([]);
     const { answer, calls, edgeAttempts } = yield* callsOf(world, request);
     yield* expectStatus(world, answer, routeKey === 'retail-address-book.add' ? 201 : 200);
     expect(edgeAttempts.length, routeKey).toBeGreaterThan(0);

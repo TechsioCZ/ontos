@@ -423,25 +423,26 @@ const medusaBody = {
   region_id: 'reg_01',
 };
 
+const edgePrefix = '/commerce-storefront-api-api';
+/** The headers of a signed-in storefront's own request. */
+const customerHeaders = ({ bearer, cookie }: { readonly bearer: string; readonly cookie: string }) => ({
+  authorization: `Bearer ${bearer}`,
+  'content-type': 'application/json',
+  'ontos-channel': 'B2C',
+  'ontos-customer-session': cookie,
+  'x-correlation-id': 'd24-composed',
+});
+
 /**
- * #1415: no Medusa-compatible route or format exists. A Medusa route, at the edge's root and under its own prefix, and a
- * Medusa-shaped body or header on a published route execute no operation: no owner is asked, no Action is recorded
- * and nothing is answered but the generic refusal.
+ * #1415: no Medusa-compatible route exists. A Medusa route, at the edge's root and under its own prefix, executes no
+ * operation: no owner is asked, no Action is recorded and nothing is answered but the generic refusal.
+ *
+ * These are the first requests the edge gets. A read shares its admission and renews it once in the background up to
+ * 3.5 seconds later, so after a read an owner call could be that renewal; here every owner call is a Medusa route's.
  */
-const executesNothingForMedusa = Effect.fn(function* executesNothingForMedusa(
-  world: World,
-  input: { readonly bearer: string; readonly cookie: string; readonly profile: string },
-) {
-  const { bearer, cookie, profile } = input;
-  const plain = {
-    authorization: `Bearer ${bearer}`,
-    'content-type': 'application/json',
-    'ontos-channel': 'B2C',
-    'ontos-customer-session': cookie,
-    'x-correlation-id': 'd24-composed',
-  };
-  const authorized = { ...plain, ...medusaHeaders };
-  const prefix = '/commerce-storefront-api-api';
+const executesNoMedusaRoute = Effect.fn(function* executesNoMedusaRoute(world: World) {
+  const bearer = yield* world.accessToken(world.storefront);
+  const authorized = { ...customerHeaders({ bearer, cookie: yield* signIn(world) }), ...medusaHeaders };
   const calls: string[] = [];
   const before = yield* world.customerInvocations;
   const answers = yield* Effect.scoped(
@@ -455,8 +456,8 @@ const executesNothingForMedusa = Effect.fn(function* executesNothingForMedusa(
           Effect.forEach(
             medusaRoutes.flatMap(([method, path]) => [
               [method, `${world.edgeOrigin}/${path}`],
-              [method, `${world.edgeOrigin}${prefix}/${path}`],
-              [method, `${world.edgeOrigin}${prefix}/storefront/v1/${path}`],
+              [method, `${world.edgeOrigin}${edgePrefix}/${path}`],
+              [method, `${world.edgeOrigin}${edgePrefix}/storefront/v1/${path}`],
             ]),
             ([method, url]) =>
               method === 'GET'
@@ -478,9 +479,19 @@ const executesNothingForMedusa = Effect.fn(function* executesNothingForMedusa(
   expect(answers[0]?.text).not.toContain('medusa');
   expect(calls.filter((path) => path.includes('/module-api/'))).toStrictEqual([]);
   expect(yield* world.customerInvocations).toBe(before);
+});
 
+/** #1415: a Medusa-shaped body or header on a published route is no format of it. */
+const takesNoMedusaFormat = Effect.fn(function* takesNoMedusaFormat(
+  world: World,
+  input: { readonly bearer: string; readonly cookie: string; readonly profile: string },
+) {
+  const { profile } = input;
+  const plain = customerHeaders(input);
+  const authorized = { ...plain, ...medusaHeaders };
+  const before = yield* world.customerInvocations;
   // A Medusa-shaped body on a published change is refused as an invalid request and records no Action.
-  const refused = yield* send(`${world.edgeOrigin}${prefix}/storefront/v1/${profile}/addresses`, {
+  const refused = yield* send(`${world.edgeOrigin}${edgePrefix}/storefront/v1/${profile}/addresses`, {
     body: JSON.stringify({ ...medusaBody, address: { address_1: 'Dlouhá 1', city: 'Praha', country_code: 'cz' } }),
     headers: { ...authorized, 'idempotency-key': 'composed-medusa' },
     method: 'POST',
@@ -490,7 +501,7 @@ const executesNothingForMedusa = Effect.fn(function* executesNothingForMedusa(
 
   // A Medusa header changes no answer of a published route: the key and token are not credentials here.
   const read = (headers: Readonly<Record<string, string>>) =>
-    send(`${world.edgeOrigin}${prefix}/storefront/v1/${profile}`, { headers });
+    send(`${world.edgeOrigin}${edgePrefix}/storefront/v1/${profile}`, { headers });
   const withMedusa = yield* read(authorized);
   const without = yield* read(plain);
   expect({ status: withMedusa.status, text: withMedusa.text }).toStrictEqual({
@@ -598,7 +609,7 @@ const refusesTheCustomerElsewhere = Effect.fn(function* refusesTheCustomerElsewh
     expect(answer.status, answer.text).toBe(404);
   }
   expect(yield* world.customerInvocations).toBe(before);
-  yield* executesNothingForMedusa(world, { bearer, cookie, profile });
+  yield* takesNoMedusaFormat(world, { bearer, cookie, profile });
 });
 
 /** One revoked atomic Permission stops the next request of the unchanged session; the others stay. */
@@ -1079,6 +1090,8 @@ it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices
               makeInstalledModuleCatalogLoader,
               makeShellAuthenticationApiRuntime,
             });
+            // First of all: it counts owner calls, so no read may have come before it.
+            yield* executesNoMedusaRoute(world);
             yield* answersContext(world);
             yield* namesTheCustomersProfiles(world);
             const session = yield* servesSignedInCustomer(world);

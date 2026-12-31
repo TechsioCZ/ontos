@@ -61,7 +61,7 @@ const guestScope = trustStorefrontSearchReadPrincipalContext(
     expiresAtEpochSeconds: epoch / 1000 + STOREFRONT_SEARCH_READ_TTL_SECONDS,
     jti: id(13),
   },
-  { admit: () => Effect.void },
+  { admit: () => Effect.void, admitted: Effect.succeed(true) },
 );
 const selection = { discoveryProof: `ccc:discovery:v1:${'a'.repeat(16)}.${'b'.repeat(32)}`, marketId: id(7) };
 const tuple = { channel: 'B2C', languageTag: 'cs-CZ', marketId: selection.marketId } as const;
