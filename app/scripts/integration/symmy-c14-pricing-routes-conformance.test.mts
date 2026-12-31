@@ -14,6 +14,7 @@ import { assert, expect, it } from 'effect-rstest';
 import { Array as EffectArray, Cause, DateTime, Duration, Effect, Exit, Order, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
+import { definePricesBulkAction } from './support/symmy-c14-price-call.mts';
 import { bootstrapInternalC14PricingRouteInputs } from './support/symmy-c14-pricing-routes-inputs.mts';
 import {
   decodeInternalC14CapturedPriceGrant,
@@ -131,7 +132,7 @@ const assertPriceBatchRefusals = Effect.fn('InternalC14PricingRoutes.priceBatchR
   const ownerCounts = fixture.admin<{ jobs: number; writes: number }>`select
     (select count(*)::integer from symmy_integration.import_jobs where tenant_id=${fixture.tenantId}) as jobs,
     (select count(*)::integer from core.action_invocations where tenant_id=${fixture.tenantId}
-      and action_key='commerce.pricing.define-price') as writes`;
+      and action_key=${definePricesBulkAction}) as writes`;
   const before = yield* ownerCounts;
   const refusedHeaders = {
     'idempotency-key': 'INTERNAL_C14_REFUSED_PRICE_BATCH',
@@ -685,10 +686,8 @@ const nativePriceListRoutesScenario = Effect.gen(function* nativePriceListRoutes
   );
   currentWorker = restarted;
   const defined = yield* Effect.raceFirst(
-    observe(
-      'The restarted worker did not recover the committed Price receipt',
-      readStatus(deferredJob.jobId),
-      (value) => value.status.startsWith('completed_'),
+    observe('The restarted worker did not recover the committed Price reply', readStatus(deferredJob.jobId), (value) =>
+      value.status.startsWith('completed_'),
     ),
     restarted.child.exitCode.pipe(
       Effect.flatMap((code) =>
@@ -722,9 +721,9 @@ const nativePriceListRoutesScenario = Effect.gen(function* nativePriceListRoutes
                 e.owner_request_hash is not distinct from i.request_hash as request_hash_matches,
                 e.resolved_effect #>> '{intent,_tag}' as resolved_intent,e.state
                 from symmy_integration.job_effects e join core.action_invocations i
-                  on i.tenant_id=e.tenant_id and i.idempotency_key=e.effect_id::text
+                  on i.tenant_id=e.tenant_id and i.idempotency_key=e.owner_call->>'idempotencyKey'
                   and i.principal_id=${fixture.systemId}
-                  and i.action_key='commerce.pricing.define-price' and i.status='succeeded'
+                  and i.action_key=${definePricesBulkAction} and i.status='succeeded'
                 where e.tenant_id=${fixture.tenantId} and e.job_id=${deferredJob.jobId} and e.effect_key='price-define'`;
         return yield* new SymmyC14ProductFixtureUnavailable({
           message: `${failure.message}; status: ${JSON.stringify(retainedStatus)}; commands: ${commands}; receiptReads: ${receiptReads}; facts: ${JSON.stringify(facts)}; pricing: ${pricing}; worker: ${worker}; gateway: ${JSON.stringify(gateway)}; issuer: ${JSON.stringify(issuer)}`,
@@ -740,7 +739,7 @@ const nativePriceListRoutesScenario = Effect.gen(function* nativePriceListRoutes
     const calls = yield* fixture.admin<{
       action_key: string;
       status: string;
-    }>`select action_key,status from core.action_invocations where tenant_id=${fixture.tenantId} and action_key='commerce.pricing.define-price'`;
+    }>`select action_key,status from core.action_invocations where tenant_id=${fixture.tenantId} and action_key=${definePricesBulkAction}`;
     return yield* new SymmyC14ProductFixtureUnavailable({
       message: `Actual deferred Price outcome: ${JSON.stringify(defined)}; native calls: ${JSON.stringify(calls)}; pricing: ${pricing}; proxy: ${proxy}; worker: ${worker}; gateway: ${JSON.stringify(gateway)}`,
     });
@@ -750,8 +749,16 @@ const nativePriceListRoutesScenario = Effect.gen(function* nativePriceListRoutes
     'accepted_change',
     'accepted_change',
   ]);
-  expect(yield* fixture.priceBarrier.armedPriceCommandCount).toBe(1);
-  expect(yield* fixture.priceBarrier.sourceReceiptReads).toBeGreaterThanOrEqual(1);
+  // The restarted worker sent the same call once more and Core answered it from the reply it saved: one invocation, one
+  // Price, and no receipt read.
+  expect(yield* fixture.priceBarrier.armedPriceCommandCount).toBe(2);
+  expect(yield* fixture.priceBarrier.sourceReceiptReads).toBe(0);
+  const [resentCall] = yield* fixture.admin<{ calls: number; prices: number }>`select
+    (select count(*)::integer from core.action_invocations i join symmy_integration.job_effects e
+      on e.tenant_id=i.tenant_id and e.owner_call->>'idempotencyKey'=i.idempotency_key
+      where e.tenant_id=${fixture.tenantId} and e.job_id=${deferredJob.jobId} and e.effect_key='price-define') as calls,
+    (select count(*)::integer from pricing.prices where tenant_id=${fixture.tenantId}) as prices`;
+  expect(resentCall).toEqual({ calls: 1, prices: 1 });
   yield* Effect.logInfo({ phase: 'pricing-committed-price-recovered' });
 
   // An existing business code ends conflict for its list and its price is not accepted, nothing is written.
@@ -1025,9 +1032,7 @@ const nativePriceListRoutesScenario = Effect.gen(function* nativePriceListRoutes
     const settledBeforeRevocation = yield* readSettledEffects();
     expect(settledBeforeRevocation).toHaveLength(4);
     expect(settledBeforeRevocation.every(({ outcome_status }) => outcome_status === 'accepted_change')).toBe(true);
-    expect(
-      settledBeforeRevocation.filter(({ action_key }) => action_key === 'commerce.pricing.define-price'),
-    ).toHaveLength(2);
+    expect(settledBeforeRevocation.filter(({ action_key }) => action_key === definePricesBulkAction)).toHaveLength(2);
     expect(settledBeforeRevocation.filter(({ receipt_kind }) => receipt_kind === 'PriceGroupCreated')).toHaveLength(2);
     yield* waitUntil(revokedGroupEffectiveAt);
     const revocationGrant = yield* decodeInternalC14CapturedPriceGrant(
@@ -1076,7 +1081,7 @@ const nativePriceListRoutesScenario = Effect.gen(function* nativePriceListRoutes
     originalProvenance: lostAck.provenance,
     selectedJobId: selectedJob.jobId,
   });
-  expect(yield* fixture.priceBarrier.armedPriceCommandCount).toBe(1);
+  expect(yield* fixture.priceBarrier.armedPriceCommandCount).toBe(2);
   // Only the all-lists GET depends on the independent controls being Current. Check it
   // after the write worker has stopped and before changing the reader's authority.
   yield* waitUntil(

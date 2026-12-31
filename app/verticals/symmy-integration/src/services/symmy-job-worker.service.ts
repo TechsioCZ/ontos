@@ -1165,7 +1165,9 @@ const resolveMember = Effect.fn('SymmyJobWorker.resolveMember')(function* resolv
   }
   // The resolved command is stored with the pins of the call instead.
   const sent = yield* bulk.resolve({ ...input, recordResolvedEffect: () => Effect.void });
-  return { member: { ...member, sent }, status: 'sending' };
+  return 'ref' in sent
+    ? { member: { ...member, sent }, status: 'sending' }
+    : { member, outcome: sent, status: 'unsent' };
 });
 
 /** A new call of the effects that resolve to a command. Every other one ends alone, before anything is sent. */
@@ -1834,14 +1836,18 @@ interface OpenUnit {
   readonly limit: number;
 }
 /** The bulk call one ready effect goes in, or none when it is sent alone. */
-const callFor = (adapters: readonly SymmyEffectAdapter[], { saved }: ReadyEffect): Option.Option<OpenUnit> => {
+const callFor = (
+  adapters: readonly SymmyEffectAdapter[],
+  { saved }: ReadyEffect,
+  now: number,
+): Option.Option<OpenUnit> => {
   const adapterIndex = adapters.findIndex(({ operation }) => sameOperation(operation, saved.effect.ref.operation));
   const adapter = adapters[adapterIndex];
   const { bulk } = adapter ?? {};
   const recovery = bulk ?? adapter?.bulkRecovery;
   return Option.match(saved.ownerCall ?? Option.none<SymmyOwnerCall>(), {
     onNone: () =>
-      bulk === undefined || hasOwnerRequest(saved)
+      bulk === undefined || hasOwnerRequest(saved) || (futureInitialPrice(saved) ?? now) > now
         ? Option.none()
         : Option.some({
             call: { bulk, members: [], status: 'new' },
@@ -1866,11 +1872,15 @@ const callFor = (adapters: readonly SymmyEffectAdapter[], { saved }: ReadyEffect
  * whether or not new calls of their operation are made. An effect that was sent alone is recovered alone, and one whose
  * parent was rejected is closed without its owner.
  */
-const readyUnits = (adapters: readonly SymmyEffectAdapter[], ready: readonly ReadyEffect[]): readonly ReadyUnit[] => {
+const readyUnits = (
+  adapters: readonly SymmyEffectAdapter[],
+  ready: readonly ReadyEffect[],
+  now: number,
+): readonly ReadyUnit[] => {
   const units: ReadyUnit[] = [];
   const open = new Map<string, ReadyEffect[]>();
   for (const entry of ready) {
-    const unit = entry.dependencies.every(settledDependencyAccepted) ? callFor(adapters, entry) : Option.none();
+    const unit = entry.dependencies.every(settledDependencyAccepted) ? callFor(adapters, entry, now) : Option.none();
     if (Option.isNone(unit)) {
       units.push({ kind: 'effect', ready: entry });
     } else {
@@ -1885,7 +1895,16 @@ const readyUnits = (adapters: readonly SymmyEffectAdapter[], ready: readonly Rea
       }
     }
   }
-  return units;
+  // A Catalog or Inventory command on its own needs no group ledger. Do not split a pinned call on redelivery.
+  return units.map((unit) => {
+    if (unit.kind === 'call' && unit.call.status === 'new' && unit.call.bulk.singleWhenAlone === true) {
+      const [only] = unit.call.members;
+      if (only !== undefined && unit.call.members.length === 1) {
+        return { kind: 'effect', ready: only };
+      }
+    }
+    return unit;
+  });
 };
 const readRefreshedWave = Effect.fn('SymmyJobWorker.readRefreshedWave')(function* refreshedWave(
   store: SymmyJobExecutionStore,
@@ -2007,6 +2026,7 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
   const units = readyUnits(
     adapters,
     ready.map((saved) => ({ dependencies: dependenciesFor(links, savedEffects, saved.effect), saved })),
+    now,
   );
   const results = yield* Effect.forEach(
     units,

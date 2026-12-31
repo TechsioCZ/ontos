@@ -28,7 +28,7 @@ import {
   SymmyC14ProductFixtureUnavailable,
 } from './support/symmy-c14-product-runtime.mts';
 
-const bulkWorkerHost = fileURLToPath(new URL('support/symmy-c14-bulk-price-worker-host.mts', import.meta.url));
+const recoveryWorkerHost = fileURLToPath(new URL('support/symmy-c14-price-recovery-worker-host.mts', import.meta.url));
 const singleAction = 'commerce.pricing.define-price';
 const bulkAction = 'commerce.pricing.define-prices-bulk';
 /** Pricing accepts a Price of these quantities; it holds one of any other, which its source was never granted. */
@@ -60,8 +60,8 @@ const releaseMixScenario = Effect.gen(function* releaseMix() {
   const fixture = yield* makeInternalC14PricingRouteFixture();
   const { admin, priceBarrier, tenantId } = fixture;
   const { priceLoss } = priceBarrier;
-  const nextReleaseArtifact = yield* buildProductWorker(fixture.symmyContract, bulkWorkerHost);
-  const artifacts = { next: nextReleaseArtifact, this: fixture.workerArtifact };
+  const previousArtifact = yield* buildProductWorker(fixture.symmyContract, recoveryWorkerHost);
+  const artifacts = { previous: previousArtifact, this: fixture.workerArtifact };
   const client = yield* HttpClient.HttpClient;
   const headers = { 'x-api-key': Redacted.value(fixture.key.secret) };
   const submit = Effect.fn('SymmyPriceReleaseMix.submit')(function* submit(
@@ -225,7 +225,7 @@ const releaseMixScenario = Effect.gen(function* releaseMix() {
     );
     // Pricing answered the request whose reply is lost, and never saw one lost on its way.
     expect(send, name).toEqual({
-      bulk: release === 'next',
+      bulk: release === 'this',
       status: at === 'reply' ? Option.some(200) : Option.none(),
     });
     yield* crash(worker, jobId);
@@ -245,17 +245,17 @@ const releaseMixScenario = Effect.gen(function* releaseMix() {
     return { before, jobId, left };
   });
 
-  // This release ends the calls of the next one, as after a rollback: a reply that is lost, with one Price Pricing held
+  // The release before this one ends the calls of this one after a rollback: a lost reply, with one Price Pricing held
   // among three it wrote, and a request that never arrived.
   for (const { at, name, quantities } of [
     { at: 'reply', name: 'REPLY', quantities: [1, 2, 3, ungrantedQuantity] },
     { at: 'request', name: 'REQUEST', quantities: [4, 5] },
   ] as const) {
-    const { before, jobId, left } = yield* loseCall('next', name, at, quantities);
+    const { before, jobId, left } = yield* loseCall('this', name, at, quantities);
     const [first] = left;
     assert.isDefined(first);
     expect(first.key, name).not.toBeNull();
-    const worker = yield* start('this', name);
+    const worker = yield* start('previous', name);
     const { status } = yield* finish(jobId, worker);
     yield* stop(worker);
     const accepted = quantities.filter((quantity) => quantity <= grantedQuantities).length;
@@ -332,7 +332,7 @@ const releaseMixScenario = Effect.gen(function* releaseMix() {
 
   // A pin that does not match the request the owner got proves nothing, on the last attempt either: nothing is sent, and
   // nothing ends before the pin is mended. Then the settlement reads what Pricing committed.
-  const wrong = yield* loseCall('next', 'WRONG_HASH', 'reply', [6, 7]);
+  const wrong = yield* loseCall('this', 'WRONG_HASH', 'reply', [6, 7]);
   const [tampered] = wrong.left;
   assert.isDefined(tampered);
   const [pinned] = yield* admin<{ readonly hash: string }>`select owner_request_hash as hash
@@ -346,7 +346,7 @@ const releaseMixScenario = Effect.gen(function* releaseMix() {
   yield* admin`update core.outbox_deliveries set attempts_count=${lastAttempt}
     where outbox_delivery_id=${wrongDelivery}`;
   yield* priceLoss.takeSends;
-  const refusing = yield* start('this', 'WRONG_HASH');
+  const refusing = yield* start('previous', 'WRONG_HASH');
   yield* deliveryOf(wrong.jobId).pipe(
     Effect.repeat({ schedule: Schedule.spaced('100 millis'), until: ({ status }) => status === 'dead' }),
     Effect.timeoutOrElse({
@@ -367,7 +367,7 @@ const releaseMixScenario = Effect.gen(function* releaseMix() {
   yield* expectWritten(wrong.jobId, wrong.before.prices);
 
   // The worker is killed after Pricing committed, and its delivery is given up with the claims still on the Prices.
-  const killed = yield* loseCall('next', 'KILLED', 'reply', [9, 10]);
+  const killed = yield* loseCall('this', 'KILLED', 'reply', [9, 10]);
   const { id: abandoned } = yield* deliveryOf(killed.jobId);
   yield* admin`update core.outbox_attempts set finished_at=clock_timestamp(),error_message='lost claim'
     where outbox_delivery_id=${abandoned} and finished_at is null`;
@@ -385,12 +385,12 @@ const releaseMixScenario = Effect.gen(function* releaseMix() {
   expect((yield* settleDead).settled).toHaveLength(1);
   yield* expectWritten(killed.jobId, killed.before.prices);
 
-  // The other way round: a Price this release sent alone is ended alone by the next one, from the reply Pricing kept.
-  const alone = yield* loseCall('this', 'ALONE', 'reply', [8]);
+  // The other way round: a Price the release before sent alone is ended alone by this one, from the reply Pricing kept.
+  const alone = yield* loseCall('previous', 'ALONE', 'reply', [8]);
   expect(alone.left.map(({ key }) => key)).toEqual([null]);
-  const next = yield* start('next', 'ALONE');
-  expect((yield* finish(alone.jobId, next)).status).toBe('completed_all');
-  yield* stop(next);
+  const later = yield* start('this', 'ALONE');
+  expect((yield* finish(alone.jobId, later)).status).toBe('completed_all');
+  yield* stop(later);
   expect((yield* invocationsOf(alone.jobId)).map(({ action, status }) => [action, status])).toEqual([
     [singleAction, 'succeeded'],
   ]);

@@ -11,13 +11,13 @@ import { Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpBody, HttpClient } from 'effect/http';
 
+import { definePriceAction as originalActionKey, recordPreviousReleasePrice } from './symmy-c14-price-call.mts';
 import type { makeInternalC14PricingRouteFixture } from './symmy-c14-pricing-routes-runtime.mts';
 import { issueSymmyC14RecoveryAssertion } from './symmy-c14-product-recovery.mts';
 import { SymmyC14ProductFixtureUnavailable } from './symmy-c14-product-runtime.mts';
 
 type Fixture = Effect.Success<ReturnType<typeof makeInternalC14PricingRouteFixture>>;
 const workerKey = 'integration.symmy.execute-symmy-job';
-const originalActionKey = 'commerce.pricing.define-price';
 const tupleSchema = Schema.Struct({
   action_invocation_id: PriceSourceResultLookupRequestSchema.fields.actionInvocationId,
   idempotency_key: Schema.String,
@@ -49,6 +49,9 @@ export const assertInternalC14PriceRecovery = Effect.fn('InternalC14PricingRoute
         Effect.flatMap(Schema.decodeUnknownEffect(Schema.Tuple([tupleSchema]))),
         Effect.map(([tuple]) => tuple),
       );
+    for (const jobId of [input.originalJobId, input.selectedJobId]) {
+      yield* recordPreviousReleasePrice(fixture.admin, { jobId, tenantId: fixture.tenantId });
+    }
     const original = yield* invocationFor(input.originalJobId);
     const selected = yield* invocationFor(input.selectedJobId);
     expect(original.action_invocation_id).not.toBe(selected.action_invocation_id);

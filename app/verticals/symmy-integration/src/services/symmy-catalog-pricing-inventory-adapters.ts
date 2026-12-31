@@ -124,7 +124,6 @@ import type {
   SymmyPinnedEffect,
 } from '../../shared/domain/symmy-job-execution.ts';
 import type {
-  SymmyBulkCallRecovery,
   SymmyEffectAdapter,
   SymmyEffectAdapterInput,
   SymmyOriginalEffectRecovery,
@@ -141,7 +140,7 @@ import {
   symmyProductCompletionCommand,
   symmyProductCompletionOperation,
 } from '../../shared/domain/symmy-source-product-completion.ts';
-import { symmyBulkAdapterOf, symmyBulkRecoveryOf } from './symmy-bulk-owner-adapter.ts';
+import { symmyBulkAdapterOf } from './symmy-bulk-owner-adapter.ts';
 import type { SymmyBulkOwnerCommand } from './symmy-bulk-owner-adapter.ts';
 
 const committedEvidence = Schema.Struct({ invocationId: ProductActionInvocationIdSchema });
@@ -536,6 +535,7 @@ const priceGroupAudience = 'price-group-catalog';
 const priceGroupModuleId = 'pricing.price-group-catalog';
 const catalogAudience = 'catalog';
 const catalogModuleId = 'commerce.catalog' as const;
+const pricingModuleId = 'commerce.pricing' as const;
 const symmyCatalogPricingInventoryContracts: readonly AdapterContract[] = [
   ...(
     [
@@ -660,7 +660,7 @@ const symmyCatalogPricingInventoryContracts: readonly AdapterContract[] = [
     audience: 'pricing',
     declarationKey: 'commerce.pricing.price.define',
     entrypointKey: 'commerce.pricing.define-price',
-    moduleId: 'commerce.pricing',
+    moduleId: pricingModuleId,
     recoveryDeclarationKey: 'commerce.pricing.price-source-result-lookup.read',
     recoveryEntrypointKey: 'commerce.pricing.api.price-source-result-lookup',
     schemaVersion: '2',
@@ -670,7 +670,7 @@ const symmyCatalogPricingInventoryContracts: readonly AdapterContract[] = [
     audience: 'pricing',
     declarationKey: 'commerce.pricing.price.revise',
     entrypointKey: 'commerce.pricing.revise-price',
-    moduleId: 'commerce.pricing',
+    moduleId: pricingModuleId,
     recoveryDeclarationKey: 'commerce.pricing.price-source-result-lookup.read',
     recoveryEntrypointKey: 'commerce.pricing.api.price-source-result-lookup',
     schemaVersion: '2',
@@ -3888,153 +3888,160 @@ const settleBulkCreation = (
     };
   });
 
-/** The bulk calls of a contract whose owner has a bulk form: an effect found in one is ended by it. */
-const bulkRecoveryOf = (contract: AdapterContract, runtime: AdapterRuntime): Option.Option<SymmyBulkCallRecovery> =>
-  Option.fromUndefinedOr(symmyBulkOwnerOperationOf(contract.entrypointKey)).pipe(
-    Option.map((bulk) => {
-      const command = { bulk, settle: settleBulkAnswer(bulk) };
-      return symmyBulkRecoveryOf(
-        runtime.crypto,
-        bulk.intentTag === 'CatalogCreateProduct'
-          ? { ...command, settleCreated: settleBulkCreation(contract, runtime) }
-          : command,
-      );
-    }),
-  );
-
 const makeAdapter = (contract: AdapterContract, runtime: AdapterRuntime): SymmyEffectAdapter => {
   const { crypto } = runtime;
   const acceptsIntent = acceptsResolvedIntent(contract);
-  return {
-    ...Option.match(bulkRecoveryOf(contract, runtime), {
-      onNone: () => ({}),
-      onSome: (bulkRecovery) => ({ bulkRecovery }),
-    }),
-    execute: Effect.fn('SymmyOwnerAdapters.execute')(function* execute(originalInput) {
-      const requested = yield* strictIntentOf(originalInput.effect);
-      const invalidCandidate = yield* preflightDependentGtin(originalInput, requested);
-      if (Option.isSome(invalidCandidate)) {
-        return invalidCandidate.value;
+  // Single sends and new bulk calls must decide the same dependencies, scope and target before pinning any request.
+  const prepare = Effect.fn('SymmyOwnerAdapters.prepare')(function* prepare(originalInput: SymmyEffectAdapterInput) {
+    const requested = yield* strictIntentOf(originalInput.effect);
+    const invalidCandidate = yield* preflightDependentGtin(originalInput, requested);
+    if (Option.isSome(invalidCandidate)) {
+      return { outcome: invalidCandidate.value } as const;
+    }
+    const logStage = (stage: typeof preDispatchStage.Type, status: 'succeeded' | 'failed' | 'unresolved') => {
+      const log = status === 'succeeded' ? Effect.logDebug : Effect.logInfo;
+      return log('Symmy owner pre-dispatch stage', {
+        effectId: originalInput.effect.ref.effectId,
+        operation: contract.tag,
+        stage,
+        status,
+      }).pipe(Effect.ignoreCause);
+    };
+    const observe = <A, E, R>(stage: typeof preDispatchStage.Type, effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(Effect.onExit((exit) => logStage(stage, Exit.isSuccess(exit) ? 'succeeded' : 'failed')));
+    const settledReadiness = yield* observe(
+      productDependencyStage,
+      readinessOfSettledProduct(originalInput, requested),
+    );
+    if (Option.isSome(settledReadiness)) {
+      return { outcome: settledReadiness.value } as const;
+    }
+    const { evidence, input: productInput } = yield* observe(
+      productDependencyStage,
+      resolveProductDependency(originalInput, requested, contract, runtime),
+    );
+    const input = yield* observe(
+      'group-dependency',
+      resolveGroupDependency(productInput, requested, contract, runtime),
+    );
+    const pinned = input.effect === originalInput.effect ? requested : yield* strictIntentOf(input.effect);
+    const [readinessProduct, intent] = yield* Effect.all(
+      [
+        observe(
+          'provisioning-validation',
+          validateProvisioningResolution(input, pinned, contract, runtime, evidence.sourceProduct),
+        ),
+        observe('intent-validation', checkedIntent(input, pinned)),
+      ],
+      { concurrency: 1 },
+    );
+    if (!acceptsIntent(intent._tag)) {
+      return yield* symmyJobWorkerInvalid();
+    }
+    if (!input.canExecuteNewEffects) {
+      return yield* symmyJobWorkerInvalid();
+    }
+    if (Predicate.isTagged(intent, 'CatalogConfirmGtin')) {
+      if (!Schema.is(ValidGtinCodeSchema)(intent.payload.code)) {
+        return { outcome: safeOutcome(input, 'invalid') } as const;
       }
-      const logStage = (stage: typeof preDispatchStage.Type, status: 'succeeded' | 'failed' | 'unresolved') => {
-        const log = status === 'succeeded' ? Effect.logDebug : Effect.logInfo;
-        return log('Symmy owner pre-dispatch stage', {
-          effectId: originalInput.effect.ref.effectId,
-          operation: contract.tag,
-          stage,
-          status,
-        }).pipe(Effect.ignoreCause);
-      };
-      const observe = <A, E, R>(stage: typeof preDispatchStage.Type, effect: Effect.Effect<A, E, R>) =>
-        effect.pipe(Effect.onExit((exit) => logStage(stage, Exit.isSuccess(exit) ? 'succeeded' : 'failed')));
-      const settledReadiness = yield* observe(
-        productDependencyStage,
-        readinessOfSettledProduct(originalInput, requested),
-      );
-      if (Option.isSome(settledReadiness)) {
-        return settledReadiness.value;
+      if (input.legalEntityId === undefined) {
+        return { outcome: { owner: catalogModuleId, reason: 'missing_context', status: 'unsupported' } } as const;
       }
-      const { evidence, input: productInput } = yield* observe(
-        productDependencyStage,
-        resolveProductDependency(originalInput, requested, contract, runtime),
-      );
-      const input = yield* observe(
-        'group-dependency',
-        resolveGroupDependency(productInput, requested, contract, runtime),
-      );
-      const pinned = input.effect === originalInput.effect ? requested : yield* strictIntentOf(input.effect);
-      const [readinessProduct, intent] = yield* Effect.all(
-        [
-          observe(
-            'provisioning-validation',
-            validateProvisioningResolution(input, pinned, contract, runtime, evidence.sourceProduct),
-          ),
-          observe('intent-validation', checkedIntent(input, pinned)),
-        ],
-        { concurrency: 1 },
-      );
-      if (!acceptsIntent(intent._tag)) {
-        return yield* symmyJobWorkerInvalid();
-      }
-      if (!input.canExecuteNewEffects) {
-        return yield* symmyJobWorkerInvalid();
-      }
-      if (Predicate.isTagged(intent, 'CatalogConfirmGtin')) {
-        if (!Schema.is(ValidGtinCodeSchema)(intent.payload.code)) {
-          return safeOutcome(input, 'invalid');
-        }
-        if (input.legalEntityId === undefined) {
-          return { owner: catalogModuleId, reason: 'missing_context', status: 'unsupported' } as const;
-        }
-      }
-      const batchGroupMatches = yield* observe(
-        batchPriceGroupStage,
-        verifyBatchPriceGroup(input, intent, contract, runtime),
-      );
-      if (!batchGroupMatches) {
-        yield* logStage(batchPriceGroupStage, 'unresolved');
-        return safeOutcome(input, 'unresolved');
-      }
-      if (
-        !(yield* observe(
-          priceListDependencyStage,
-          verifyPriceListDependency(input, originalInput.effect, intent, contract, runtime),
-        ))
-      ) {
-        yield* logStage(priceListDependencyStage, 'unresolved');
-        return safeOutcome(input, 'unresolved');
-      }
-      const targetOutcome = yield* Match.value(intent).pipe(
-        Match.tag(
-          'CatalogReadinessName',
-          Effect.fnUntraced(function* validateNameTarget({
-            payload: { expectedRevision, facts, locale },
-          }: Extract<SymmyCatalogPricingInventoryIntent, { readonly _tag: 'CatalogReadinessName' }>) {
-            if (readinessProduct === undefined || !Predicate.isNumber(expectedRevision)) {
+    }
+    const batchGroupMatches = yield* observe(
+      batchPriceGroupStage,
+      verifyBatchPriceGroup(input, intent, contract, runtime),
+    );
+    if (!batchGroupMatches) {
+      yield* logStage(batchPriceGroupStage, 'unresolved');
+      return { outcome: safeOutcome(input, 'unresolved') } as const;
+    }
+    if (
+      !(yield* observe(
+        priceListDependencyStage,
+        verifyPriceListDependency(input, originalInput.effect, intent, contract, runtime),
+      ))
+    ) {
+      yield* logStage(priceListDependencyStage, 'unresolved');
+      return { outcome: safeOutcome(input, 'unresolved') } as const;
+    }
+    const targetOutcome = yield* Match.value(intent).pipe(
+      Match.tag(
+        'CatalogReadinessName',
+        Effect.fnUntraced(function* validateNameTarget({
+          payload: { expectedRevision, facts, locale },
+        }: Extract<SymmyCatalogPricingInventoryIntent, { readonly _tag: 'CatalogReadinessName' }>) {
+          if (readinessProduct === undefined || !Predicate.isNumber(expectedRevision)) {
+            return yield* symmyJobWorkerInvalid();
+          }
+          const localized =
+            evidence.nameText ??
+            (yield* observe(
+              targetValidationStage,
+              readinessNameText(input, readinessProduct, locale, contract, crypto),
+            ));
+          const attempted =
+            input.originalExecutorPrincipalId !== undefined ||
+            input.originalRequestHash !== undefined ||
+            input.originalInvocationId !== undefined ||
+            input.originalAuthContextRef !== undefined ||
+            input.originalOwnerReceipt !== undefined;
+          if (localized.revision < expectedRevision) {
+            return yield* symmyJobWorkerInvalid();
+          }
+          if (localized.name !== undefined && !attempted) {
+            return safeOutcome(input, 'accepted_no_change');
+          }
+          if (localized.revision === expectedRevision) {
+            if (localized.name !== undefined || localized.description !== facts.description) {
               return yield* symmyJobWorkerInvalid();
             }
-            const localized =
-              evidence.nameText ??
-              (yield* observe(
-                targetValidationStage,
-                readinessNameText(input, readinessProduct, locale, contract, crypto),
-              ));
-            const attempted =
-              input.originalExecutorPrincipalId !== undefined ||
-              input.originalRequestHash !== undefined ||
-              input.originalInvocationId !== undefined ||
-              input.originalAuthContextRef !== undefined ||
-              input.originalOwnerReceipt !== undefined;
-            if (localized.revision < expectedRevision) {
-              return yield* symmyJobWorkerInvalid();
-            }
-            if (localized.name !== undefined && !attempted) {
-              return safeOutcome(input, 'accepted_no_change');
-            }
-            if (localized.revision === expectedRevision) {
-              if (localized.name !== undefined || localized.description !== facts.description) {
-                return yield* symmyJobWorkerInvalid();
-              }
-            } else if (!attempted) {
-              return safeOutcome(input, 'stale');
-            } else if (input.originalRequestHash === undefined || input.originalAuthContextRef === undefined) {
-              return yield* symmyJobWorkerUnavailable();
-            }
-            // An attempted write must re-enter Core with its original key and hash, never a read-based receipt.
-            // At a newer locale revision even an uncommitted original request cannot overwrite the current text.
-            return yield* Effect.void;
+          } else if (!attempted) {
+            return safeOutcome(input, 'stale');
+          } else if (input.originalRequestHash === undefined || input.originalAuthContextRef === undefined) {
+            return yield* symmyJobWorkerUnavailable();
+          }
+          // An attempted write must re-enter Core with its original key and hash, never a read-based receipt.
+          // At a newer locale revision even an uncommitted original request cannot overwrite the current text.
+          return yield* Effect.void;
+        }),
+      ),
+      Match.orElse((targetIntent) =>
+        observe(targetValidationStage, existingTargetOutcome(input, targetIntent, contract, runtime, evidence)),
+      ),
+    );
+    if (targetOutcome !== undefined) {
+      if (targetOutcome.status === 'unresolved') {
+        yield* logStage(targetValidationStage, 'unresolved');
+      }
+      return { outcome: targetOutcome } as const;
+    }
+    return { input, intent, observe } as const;
+  });
+  const operation = symmyBulkOwnerOperationOf(contract.entrypointKey);
+  const bulk =
+    operation === undefined
+      ? undefined
+      : symmyBulkAdapterOf(crypto, {
+          bulk: operation,
+          resolve: (input) =>
+            prepare(input).pipe(
+              Effect.map((prepared) => ('outcome' in prepared ? prepared.outcome : prepared.input.effect)),
+            ),
+          settle: settleBulkAnswer(operation),
+          ...(operation.intentTag === 'CatalogCreateProduct' && {
+            settleCreated: settleBulkCreation(contract, runtime),
           }),
-        ),
-        Match.orElse((targetIntent) =>
-          observe(targetValidationStage, existingTargetOutcome(input, targetIntent, contract, runtime, evidence)),
-        ),
-      );
-      if (targetOutcome !== undefined) {
-        if (targetOutcome.status === 'unresolved') {
-          yield* logStage(targetValidationStage, 'unresolved');
-        }
-        return targetOutcome;
+        });
+  return {
+    ...(bulk !== undefined && { bulk: { ...bulk, singleWhenAlone: contract.moduleId !== pricingModuleId } }),
+    execute: Effect.fn('SymmyOwnerAdapters.execute')(function* execute(originalInput) {
+      const prepared = yield* prepare(originalInput);
+      if ('outcome' in prepared) {
+        return prepared.outcome;
       }
+      const { input, intent, observe } = prepared;
       const wire = yield* observe('fresh-gateway', freshGateway(input, contract, false, crypto));
       const machineContext = yield* observe(
         'machine-context',
@@ -4143,7 +4150,7 @@ const settleCompletion =
 const neverAlone = () => Effect.fail(symmyJobWorkerUnavailable());
 /**
  * The adapter of a Product completed at once. The owner takes it in a call of up to sixteen and in no other form, so it
- * is the one Catalog operation this worker starts such calls of. Only a job stored with it has one.
+ * never runs as a single command. Only a job stored with it has one.
  */
 const completionAdapterOf = (runtime: AdapterRuntime): readonly SymmyEffectAdapter[] => {
   const bulk = symmyBulkOwnerOperationOf(symmyProductCompletionOperation.entrypointKey);

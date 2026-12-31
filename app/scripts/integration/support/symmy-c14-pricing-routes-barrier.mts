@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 
-import { DefinePricePayloadSchema, DefinePriceResultSchema } from '@app/pricing/actions/define-price';
+import type { DefinePricePayloadSchema, DefinePriceResultSchema } from '@app/pricing/actions/define-price';
+import { DefinePricesBulkPayloadSchema, DefinePricesBulkResultSchema } from '@app/pricing/actions/define-prices-bulk';
 import { PriceSourceAssertionDependencySchema } from '@app/pricing-contracts/domain/price-source-provenance';
 import { NodeHttpServer } from '@effect/platform-node';
 import { Context, Deferred, Effect, Layer, Option, Ref, Schema } from 'effect';
@@ -77,6 +78,34 @@ const makePriceLoss = Effect.gen(function* makePriceLoss() {
   };
 });
 
+type SentPrice = (typeof DefinePricesBulkPayloadSchema.Type)['items'][number];
+/** The armed Price among the Prices of one call. */
+const priceOf = (items: readonly SentPrice[], armed: Option.Option<string>) =>
+  Option.fromUndefinedOr(items.find(({ payload }) => Option.contains(armed, payload.priceRef.resourceId)));
+const PriceAnswersSchema = Schema.Struct({
+  code: Schema.optionalKey(Schema.String),
+  items: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        outcome: Schema.String,
+        result: Schema.optionalKey(
+          Schema.Struct({
+            dependency: Schema.optionalKey(PriceSourceAssertionDependencySchema),
+            outcome: Schema.String,
+          }),
+        ),
+      }),
+    ),
+  ),
+});
+/** The payload-free codes of a reply. */
+const describeAnswers = (status: number, { code, items = [] }: typeof PriceAnswersSchema.Type) => {
+  const answers = items.map(({ outcome, result }) =>
+    [outcome, result?.outcome ?? 'unavailable', result?.dependency ?? 'unavailable'].join(' '),
+  );
+  return `HTTP ${status}; code: ${code ?? 'unavailable'}; Prices: ${answers.join(', ')}`;
+};
+
 // Admission pins the identity before dispatch. Never intercept an unrelated Price by arrival order.
 const arm = (price: Ref.Ref<Option.Option<string>>) => (priceId: string) =>
   Schema.decodeUnknownEffect(Schema.String.check(Schema.isUUID()))(priceId).pipe(
@@ -114,30 +143,31 @@ export const installInternalC14PriceDispatchBarrier = Effect.fn('InternalC14Pric
     const application = Effect.gen(function* forwardActualPricingRequest() {
       const request = yield* HttpServerRequest.toWeb(yield* HttpServerRequest.HttpServerRequest);
       const path = new URL(request.url);
-      let loseAcceptedReply = false;
+      let lostItemKey = Option.none<string>();
       let holdForRevocation = false;
       if (path.pathname.endsWith('/reads/price-source-result-lookup')) {
         yield* Ref.update(sourceReceiptReads, (count) => count + 1);
       }
-      if (path.pathname.endsWith(definePricePath)) {
-        const payload = yield* Effect.tryPromise({
+      if (path.pathname.endsWith(definePricesPath)) {
+        const { items } = yield* Effect.tryPromise({
           catch: unavailable,
-          try: async () => await Schema.decodeUnknownPromise(DefinePricePayloadSchema)(await request.clone().json()),
+          try: async () =>
+            await Schema.decodeUnknownPromise(DefinePricesBulkPayloadSchema)(await request.clone().json()),
         });
-        const armedNow = yield* Ref.get(armedPriceId);
-        const revokeNow = yield* Ref.get(revocationPriceId);
-        if (Option.isSome(armedNow) && payload.priceRef.resourceId === armedNow.value) {
+        const armedPrice = priceOf(items, yield* Ref.get(armedPriceId));
+        const revokedPrice = priceOf(items, yield* Ref.get(revocationPriceId));
+        if (Option.isSome(armedPrice)) {
           yield* Ref.update(armedPriceCommandCount, (count) => count + 1);
           if (!(yield* Ref.getAndSet(intercepted, true))) {
-            loseAcceptedReply = true;
-            yield* Deferred.succeed(arrived, payload);
+            lostItemKey = Option.some(armedPrice.value.itemKey);
+            yield* Deferred.succeed(arrived, armedPrice.value.payload);
             if (!(yield* Deferred.await(released))) {
               return HttpServerResponse.empty({ status: 503 });
             }
           }
         }
-        if (Option.isSome(revokeNow) && payload.priceRef.resourceId === revokeNow.value) {
-          holdForRevocation = yield* Deferred.succeed(revocationArrived, payload);
+        if (Option.isSome(revokedPrice)) {
+          holdForRevocation = yield* Deferred.succeed(revocationArrived, revokedPrice.value.payload);
           if (holdForRevocation && !(yield* Deferred.await(revocationReleased))) {
             return HttpServerResponse.empty({ status: 503 });
           }
@@ -178,24 +208,12 @@ export const installInternalC14PriceDispatchBarrier = Effect.fn('InternalC14Pric
       }).pipe(
         Effect.tapError((error) => Ref.set(diagnostic, error.message)),
         Effect.tap((reply) =>
-          path.pathname.endsWith(definePricePath)
+          path.pathname.endsWith(definePricesPath)
             ? Effect.tryPromise({
                 catch: unavailable,
-                try: async () =>
-                  await Schema.decodeUnknownPromise(
-                    Schema.Struct({
-                      code: Schema.optionalKey(Schema.String),
-                      dependency: Schema.optionalKey(PriceSourceAssertionDependencySchema),
-                      outcome: Schema.optionalKey(Schema.String),
-                    }),
-                  )(await reply.clone().json()),
+                try: async () => await Schema.decodeUnknownPromise(PriceAnswersSchema)(await reply.clone().json()),
               }).pipe(
-                Effect.flatMap((metadata) =>
-                  Ref.set(
-                    diagnostic,
-                    `HTTP ${reply.status}; outcome: ${metadata.outcome ?? 'unavailable'}; dependency: ${metadata.dependency ?? 'unavailable'}; code: ${metadata.code ?? 'unavailable'}`,
-                  ),
-                ),
+                Effect.flatMap((metadata) => Ref.set(diagnostic, describeAnswers(reply.status, metadata))),
                 Effect.catch(() => Ref.set(diagnostic, `The native Price reply HTTP ${reply.status} was not JSON`)),
               )
             : Effect.void,
@@ -216,13 +234,16 @@ export const installInternalC14PriceDispatchBarrier = Effect.fn('InternalC14Pric
         }).pipe(Effect.catch(() => Effect.succeed({})));
         yield* Deferred.succeed(revocationReply, { ...problem, status: response.status });
       }
-      if (loseAcceptedReply && response.status === 200) {
-        const assessment = yield* Effect.tryPromise({
+      if (Option.isSome(lostItemKey) && response.status === 200) {
+        const { items } = yield* Effect.tryPromise({
           catch: unavailable,
-          try: async () => await Schema.decodeUnknownPromise(DefinePriceResultSchema)(await response.clone().json()),
+          try: async () =>
+            await Schema.decodeUnknownPromise(DefinePricesBulkResultSchema)(await response.clone().json()),
         });
-        if (assessment.outcome === 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED') {
-          yield* Deferred.succeed(committedReplyLost, assessment);
+        const { value: armedKey } = lostItemKey;
+        const answer = items.find(({ itemKey }) => itemKey === armedKey);
+        if (answer?.outcome === 'COMPLETED' && answer.result.outcome === 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED') {
+          yield* Deferred.succeed(committedReplyLost, answer.result);
           // Do not expose a retryable response until the test has stopped the original worker.
           // Otherwise that process can recover the receipt before the restart being proved.
           yield* Deferred.await(lostAckReleased);

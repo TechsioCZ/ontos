@@ -156,6 +156,12 @@ Every owner Action runs in a transaction holding Core's tenant-wide write lock (
 512-customer run took 95.4 s at concurrency 8 versus 88.8 s at concurrency 4). Fewer owner calls make an import faster;
 more worker concurrency does not.
 
+The product worker groups ready creations, SKU assignments, localized facts, readiness steps, stock provisioning and
+price definitions by operation, up to 16 per call. Prices also group by currency. Initial prices wait until their effective
+time. A lone new Catalog or Inventory command with a single form uses that form. Existing requests keep their original
+shape on retry. Install the owners and the worker that can recover pinned calls everywhere before deploying the sender.
+The product benchmarks above predate this change and do not measure throughput with four persisted prices.
+
 Every effect of a bulk call holds that call's key and its list of effects in `symmy_integration.job_effects.owner_call`.
 Core records the call once, under that key, so look an invocation up by `owner_call->>'idempotencyKey'`; an effect
 without a call was sent alone, under its effect id. A lost reply is recovered by sending the same call again, which Core

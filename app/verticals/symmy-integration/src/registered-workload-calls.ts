@@ -845,7 +845,7 @@ export const symmyIntegrationRegisteredWorkloadCalls = [
     workloadKey: commercePricingSourceWrite,
   },
   // The bulk forms of the product steps. The job worker recovers a pinned call by the same call: the resend of its
-  // request under its key, which Core answers from the saved reply without a second write. It starts none.
+  // request under its key, which Core answers from the saved reply without a second write. New calls group only ready effects of the same operation.
   {
     audience: 'catalog',
     declarationKey: 'commerce.catalog.product.create-bulk',

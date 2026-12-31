@@ -13,12 +13,9 @@ import { Effect, Layer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 
-import { symmyBulkOwnerOperationOf } from '../../../verticals/symmy-integration/shared/domain/symmy-bulk-owner-operations.ts';
-import { symmyBulkOwnerCall } from '../../../verticals/symmy-integration/shared/domain/symmy-bulk-owner-request.ts';
 import { ultramodernApiMarker } from '../../../verticals/symmy-integration/shared/ultramodern-build.ts';
 import { SymmyCatalogPricingInventoryAdaptersLive } from '../../../verticals/symmy-integration/src/services/symmy-catalog-pricing-inventory-adapters.ts';
 import type { SymmyEffectAdapter } from '../../../verticals/symmy-integration/src/services/symmy-effect-adapters.service.ts';
-import { symmyJobWorkerUnavailable } from '../../../verticals/symmy-integration/src/services/symmy-job-worker-error.ts';
 import {
   SymmyEffectAdapters,
   SymmyEffectAdaptersLive,
@@ -44,31 +41,21 @@ import { outboxWorkers } from '../../../verticals/symmy-integration/src/workers/
 import { symmyIntegrationBackendRegistration } from '../../../verticals/symmy-integration/vertical.runtime-declaration.ts';
 
 /**
- * Symmy's worker host as the release after this one composes it: it starts bulk price calls. This release only ends
- * them, so the one thing substituted is that its price adapter opens such calls as well; every other owner operation
- * stays as this release composes it. The call itself, its delegated context, its pins and its transport are this
- * release's own; the command of a Price for an existing list is sent as admitted.
+ * Symmy's worker host as the release before this one composes it: it ends the bulk price and product creation calls it finds and starts none.
+ * The one thing substituted is that each of those adapters opens no such call. How it ends one is the code both share.
  */
-const startsPriceCalls = (adapter: SymmyEffectAdapter): SymmyEffectAdapter => {
-  const { bulkRecovery, operation } = adapter;
-  const bulk = symmyBulkOwnerOperationOf(operation.entrypointKey);
-  return bulkRecovery === undefined || bulk?.singleActionKey !== 'commerce.pricing.define-price'
+const onlyEndsPriceCalls = (adapter: SymmyEffectAdapter): SymmyEffectAdapter => {
+  const { bulk, ...alone } = adapter;
+  return bulk === undefined ||
+    !['commerce.pricing.define-price', 'commerce.catalog.create-product'].includes(adapter.operation.entrypointKey)
     ? adapter
-    : {
-        ...adapter,
-        bulk: {
-          ...bulkRecovery,
-          call: (claimed) => symmyBulkOwnerCall(bulk, claimed).pipe(Effect.mapError(symmyJobWorkerUnavailable)),
-          itemLimit: 8,
-          resolve: ({ effect }) => Effect.succeed(effect),
-        },
-      };
+    : { ...alone, bulkRecovery: { actionKey: bulk.actionKey, send: bulk.send } };
 };
-const nextReleaseAdaptersLive = Layer.effect(
+const previousReleaseAdaptersLive = Layer.effect(
   SymmyEffectAdapters,
-  Effect.gen(function* startPriceCalls() {
+  Effect.gen(function* endPriceCalls() {
     const { adapters } = yield* SymmyEffectAdapters;
-    return { adapters: adapters.map(startsPriceCalls) };
+    return { adapters: adapters.map(onlyEndsPriceCalls) };
   }),
 ).pipe(Layer.provide(SymmyEffectAdaptersLive));
 
@@ -121,7 +108,7 @@ export const outboxWorkerEntry = defineOutboxWorkerEntry({
   ).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
-        nextReleaseAdaptersLive,
+        previousReleaseAdaptersLive,
         SymmyWorkerIdentityLive,
         SymmyJobExecutionPersistenceLive,
         SymmyJobNotificationLive,

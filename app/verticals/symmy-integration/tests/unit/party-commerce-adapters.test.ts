@@ -4887,7 +4887,20 @@ it.layer(NodeCrypto.layer)((suite) => {
     const adapter = yield* Effect.fromNullishOr(
       adapters.find(({ operation }) => operation.entrypointKey === step.ref.operation.entrypointKey),
     );
-    return { adapter, bulk: yield* Effect.fromNullishOr(adapter.bulk) };
+    const bulk = yield* Effect.fromNullishOr(adapter.bulk);
+    return {
+      adapter,
+      bulk: {
+        ...bulk,
+        resolve: (request: SymmyEffectAdapterInput) =>
+          bulk.resolve(request).pipe(
+            Effect.filterOrFail(
+              (value) => 'ref' in value,
+              () => 'The customer effect was not sent',
+            ),
+          ),
+      },
+    };
   });
   const succeedCustomers = () => {
     peer.create.succeed(createdFor('0001'));

@@ -50,6 +50,7 @@ import {
   bootstrapInternalC14SupportedProductPriceFacts,
   makeInternalC14ProductPriceGrant,
 } from './support/symmy-c14-product-price-plan.mts';
+import { definePricesBulkAction, readPriceCall, recordPreviousReleasePrice } from './support/symmy-c14-price-call.mts';
 import { issueSymmyC14RecoveryAssertion } from './support/symmy-c14-product-recovery.mts';
 import {
   internalProductSource,
@@ -1321,7 +1322,7 @@ const actualProductConformanceScenario = Effect.gen(function* actualProductConfo
           select to_char(due at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as due_at,
             (extract(epoch from due) * 1000)::double precision as due_ms,
             (select count(*)::integer from core.action_invocations where tenant_id=${tenantId}
-              and legal_entity_id=${governanceLegalEntityId} and action_key=${priceOperation.entrypointKey}) as define_calls
+              and legal_entity_id=${governanceLegalEntityId} and action_key=${definePricesBulkAction}) as define_calls
           from deadline`;
   assert.isDefined(future);
   const supportedPayload = readyBody([{ amount: '25', currencyCode: 'CZK', effectiveFrom: future.due_at }]);
@@ -1348,7 +1349,7 @@ const actualProductConformanceScenario = Effect.gen(function* actualProductConfo
               and e.owner_auth_context_ref is null as no_pins,
             (select count(*)::integer from pricing.prices where tenant_id=${tenantId} and legal_entity_id=${governanceLegalEntityId}) as prices,
             (select count(*)::integer from core.action_invocations where tenant_id=${tenantId}
-              and legal_entity_id=${governanceLegalEntityId} and action_key=${priceOperation.entrypointKey}) as define_calls
+              and legal_entity_id=${governanceLegalEntityId} and action_key=${definePricesBulkAction}) as define_calls
           from symmy_integration.job_effects e
           join symmy_integration.import_jobs j on j.tenant_id=e.tenant_id and j.job_id=e.job_id
           left join lateral (
@@ -1564,6 +1565,9 @@ const actualProductConformanceScenario = Effect.gen(function* actualProductConfo
   const replayTuple = yield* invocationTuple(replayInvocationId);
   const replayDeliveryId = yield* deliveryFor(semanticReplay.jobId);
   const supportedPriceInvocationId = Option.getOrThrow(supportedPriceEffect.owner_invocation_id);
+  const supportedPriceCall = yield* readPriceCall(admin, { jobId: supportedJob.jobId, tenantId });
+  expect(supportedPriceCall.actionInvocationId).toBe(supportedPriceInvocationId);
+  yield* recordPreviousReleasePrice(admin, { jobId: supportedJob.jobId, tenantId });
   const supportedPriceTuple = yield* invocationTuple(supportedPriceInvocationId);
   const supportedDeliveryId = yield* deliveryFor(supportedJob.jobId);
   expect(supportedDeliveryId).toBe(futureDeliveryId);
@@ -1659,7 +1663,7 @@ const actualProductConformanceScenario = Effect.gen(function* actualProductConfo
             and r.price_id=entry.price_id and r.price_revision_id=entry.price_revision_id
           join pricing.price_source_assertions source on source.tenant_id=r.tenant_id and source.legal_entity_id=r.legal_entity_id
             and source.price_id=r.price_id and source.price_revision_id=r.price_revision_id
-          join core.action_invocations invocation on invocation.tenant_id=r.tenant_id and invocation.action_invocation_id=r.action_invocation_id
+          join core.action_invocations invocation on invocation.tenant_id=r.tenant_id and invocation.action_invocation_id=${supportedPriceInvocationId}
           where head.tenant_id=${tenantId} and head.legal_entity_id=${governanceLegalEntityId} and head.price_id=${supportedPriceId}
             and entry.effective_from<=clock_timestamp() and (entry.effective_to is null or clock_timestamp()<entry.effective_to)
         `.pipe(
@@ -1686,7 +1690,8 @@ const actualProductConformanceScenario = Effect.gen(function* actualProductConfo
   expect(currentPrice.invocation_started_ms).toBeGreaterThanOrEqual(future.due_ms);
   expect(currentPrice.recorded_ms).toBeGreaterThanOrEqual(future.due_ms);
   expect(currentPrice.observed_ms).toBeGreaterThanOrEqual(future.due_ms);
-  expect(currentPrice.source_invocation).toBe(supportedPriceInvocationId);
+  // The rows of one Price carry an id of their own, made from the call and the item.
+  expect(currentPrice.source_invocation).toBe(supportedPriceCall.itemInvocationId);
   expect(currentPrice.source_input).toEqual(admittedSource);
   yield* Effect.logInfo('Native future Price current schedule, source and immutable original receipt agree', {
     amount: currentPrice.amount,

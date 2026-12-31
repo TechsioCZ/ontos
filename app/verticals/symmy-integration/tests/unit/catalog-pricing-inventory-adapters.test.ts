@@ -59,6 +59,7 @@ import type {
   SymmyBulkOwnerRequestIdentity,
   SymmyEffectAdapterInput,
 } from '../../src/services/symmy-effect-adapters.service.ts';
+import { symmyBulkOwnerOperations } from '../../shared/domain/symmy-bulk-owner-operations.ts';
 import type { SymmyOwnerReceipt, SymmyPinnedEffect } from '../../shared/domain/symmy-job-execution.ts';
 import { isRetryableOwnerFailure, symmyJobWorkerUnavailable } from '../../src/services/symmy-job-worker-error.ts';
 import type { SymmyJobWorkerError } from '../../src/services/symmy-job-worker-error.ts';
@@ -6117,9 +6118,8 @@ it.layer(NodeCrypto.layer)('Prices found in one call', (suite) => {
     };
     return h.provide(
       Effect.gen(function* oneCall() {
-        const bulk = yield* Effect.fromNullishOr((yield* h.adapter).bulkRecovery);
-        // Pricing has no new calls yet: this release ends the ones it finds.
-        expect((yield* h.adapter).bulk).toBeUndefined();
+        const bulk = yield* Effect.fromNullishOr((yield* h.adapter).bulk);
+        expect(bulk.actionKey).toBe('commerce.pricing.define-prices-bulk');
         const effects = cases.map((_case, index) => priceAt(index));
         const hashes: string[] = [];
         const reply = yield* bulk.send({
@@ -6176,7 +6176,7 @@ it.layer(NodeCrypto.layer)('Prices found in one call', (suite) => {
     };
     return h.provide(
       Effect.gen(function* lostReply() {
-        const bulk = yield* Effect.fromNullishOr((yield* h.adapter).bulkRecovery);
+        const bulk = yield* Effect.fromNullishOr((yield* h.adapter).bulk);
         const pinned: Parameters<Parameters<typeof bulk.send>[0]['recordOwnerRequest']>[0][] = [];
         const call = {
           acceptedPlan: readinessCreatePlan(),
@@ -6478,9 +6478,7 @@ it.layer(NodeCrypto.layer)('Catalog and Inventory commands found in one call', (
           { outcome: 'COMPLETED', result: answer },
           { outcome: 'UNAVAILABLE' },
         ]);
-        // This release ends the calls it finds and starts none.
-        expect(run.adapter.bulk).toBeUndefined();
-        expect(run.adapter.bulkRecovery?.actionKey).toBe(action);
+        expect(run.adapter.bulk?.actionKey).toBe(action);
         const [settled, open] = answersOf(yield* run.send(effects));
         expect(settled).toMatchObject({
           completed: true,
@@ -6528,7 +6526,7 @@ it.layer(NodeCrypto.layer)('Catalog and Inventory commands found in one call', (
           },
         },
       ]);
-      expect(refused.adapter.bulkRecovery?.actionKey).toBe(readiness);
+      expect(refused.adapter.bulk?.actionKey).toBe(readiness);
       expect(answersOf(yield* refused.send([itemAt(unit, 1)]))).toMatchObject([
         { completed: false, outcome: { status: 'conflict' }, receipt: Option.none() },
       ]);
@@ -6985,6 +6983,7 @@ const completedAnswer = (changed: boolean, completed: Schema.Json = productRef) 
   result: { changed, lifecycle: 'ACTIVE', productRef: completed, productRevision: 2 },
 });
 
+const bySingleAction = ([left = '']: readonly string[], [right = '']: readonly string[]) => left.localeCompare(right);
 it.layer(NodeCrypto.layer)('Products completed at once', (suite) => {
   const bulkOf = Effect.fnUntraced(function* bulkOf(selected = completion) {
     const h = harness(false, selected);
@@ -6993,12 +6992,19 @@ it.layer(NodeCrypto.layer)('Products completed at once', (suite) => {
     return { adapter, bulk, h, input: { ...h.input, acceptedPlan: planWith(completion) } };
   });
 
-  suite.effect('is the only Catalog operation this worker starts calls of, and it is never sent alone', () =>
+  suite.effect('starts every supported owner operation in bulk and never sends completion alone', () =>
     Effect.gen(function* onlyOperation() {
       const adapters = yield* makeSymmyCatalogPricingInventoryAdapters;
-      expect(adapters.flatMap(({ bulk, operation }) => (bulk === undefined ? [] : [operation]))).toEqual([
-        completionOperation,
-      ]);
+      const expected = symmyBulkOwnerOperations.filter(({ moduleId }) =>
+        ['commerce.catalog', 'commerce.pricing', 'commerce.inventory'].includes(moduleId),
+      );
+      expect(
+        adapters
+          .flatMap(({ bulk, operation }) => (bulk === undefined ? [] : [[operation.entrypointKey, bulk.actionKey]]))
+          .toSorted(bySingleAction),
+      ).toEqual(
+        expected.map(({ actionKey, singleActionKey }) => [singleActionKey, actionKey]).toSorted(bySingleAction),
+      );
       const { adapter, h, input } = yield* bulkOf();
       const waiting = { ...input, dependencies: [creationWith(createdDraft)] };
       expect(Result.isFailure(yield* h.provide(Effect.result(adapter.execute(waiting))))).toBe(true);
@@ -7011,7 +7017,9 @@ it.layer(NodeCrypto.layer)('Products completed at once', (suite) => {
     Effect.gen(function* resolvesDraft() {
       const { bulk, h, input } = yield* bulkOf();
       const dependencies = [creationWith(createdDraft)];
-      const resolved = yield* h.provide(bulk.resolve({ ...input, dependencies }));
+      const resolved = yield* h
+        .provide(bulk.resolve({ ...input, dependencies }))
+        .pipe(Effect.filterOrFail(Schema.is(SymmyPinnedEffectSchema), () => 'A draft must be sent'));
       expect(resolved).toMatchObject({
         intent: { _tag: 'CatalogReadinessComplete', payload: completionPayload },
         ref: { effectId: completion.ref.effectId, originalTarget: productRef },
@@ -7037,7 +7045,7 @@ it.layer(NodeCrypto.layer)('Products completed at once', (suite) => {
       const resolved = yield* h.provide(
         bulk.resolve({ ...input, dependencies: [creationWith({ ...createdDraft, creation }, true)] }),
       );
-      expect(resolved.intent).toMatchObject({ payload: { sourceProduct: { ...creation, sourceCorrelation } } });
+      expect(resolved).toMatchObject({ intent: { payload: { sourceProduct: { ...creation, sourceCorrelation } } } });
       const { variantRevision: _revision, ...unproven } = createdDraft;
       for (const parent of [creationWith(createdDraft, true), creationWith(unproven)]) {
         expect(

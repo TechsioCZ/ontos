@@ -1,3 +1,5 @@
+import { bulkOwnerActionItemInvocationId } from '@app/shared-contracts/bulk-owner-action-items';
+import { definePricesBulkAction, PriceCallSchema } from './symmy-c14-price-call.mts';
 import { executeSourceStockPositionResolutionWithAuthorization } from '@app/inventory/api/client';
 import {
   SourceStockPositionResolutionRequestSchema,
@@ -233,14 +235,16 @@ const preserveProductJobDiagnostics = Effect.fn('InternalC14Sync.productJobDiagn
       select e.effect_id, e.state, e.outcome->>'status' as effect_status,
         e.owner_invocation_id, i.status as owner_invocation_status,
         i.committed_reply_json->>'kind' as owner_reply_kind,
-        i.committed_reply_json#>>'{encoded,outcome}' as owner_native_outcome,
-        case when i.committed_reply_json->>'kind'='result'
-          then i.committed_reply_json#>>'{encoded,reason}' end as owner_native_reason,
-        i.committed_reply_json#>>'{encoded,dependency}' as owner_native_dependency,
-        i.committed_reply_json#>>'{encoded,code}' as owner_native_failure_code
+        answer->>'outcome' as owner_item_outcome,
+        answer#>>'{result,outcome}' as owner_native_outcome,
+        answer#>>'{result,reason}' as owner_native_reason,
+        answer#>>'{result,dependency}' as owner_native_dependency,
+        coalesce(answer#>>'{refusal,code}',i.committed_reply_json#>>'{encoded,code}') as owner_native_failure_code
       from symmy_integration.job_effects e
       left join core.action_invocations i
         on i.tenant_id=e.tenant_id and i.action_invocation_id=e.owner_invocation_id
+      left join lateral jsonb_path_query(i.committed_reply_json,'$.encoded.items[*]') answer
+        on answer->>'itemKey'=e.effect_id::text
       where e.tenant_id=${tenantId} and e.job_id=${jobId} and e.effect_key='price-define'
       order by e.effect_id
     `.pipe(
@@ -1159,11 +1163,17 @@ export const syncConformance = Effect.fn('InternalC14Sync.ownerConformance')(fun
     );
   assert.isDefined(correlations);
   expect(correlations.count).toBe(2);
-  const [provisioned] = yield* admin`select count(*)::integer as count from core.action_invocations
-          where tenant_id=${tenantId} and action_key='commerce.inventory.provision-source-stock-item' and principal_id=${systemPrincipalId} and status='succeeded'`.pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(countSchema))),
-  );
-  expect(provisioned?.count).toBe(4);
+  // Each first job provisioned its one item alone; the adoption provisioned both in one call.
+  const provisioned = yield* admin<{ action_key: string; items: number }>`select action_key,
+            coalesce(jsonb_array_length(committed_reply_json#>'{encoded,items}'),1) as items
+          from core.action_invocations where tenant_id=${tenantId} and principal_id=${systemPrincipalId} and status='succeeded'
+            and action_key in ('commerce.inventory.provision-source-stock-item','commerce.inventory.provision-source-stock-items-bulk')
+          order by action_key`;
+  expect(provisioned).toEqual([
+    { action_key: 'commerce.inventory.provision-source-stock-item', items: 1 },
+    { action_key: 'commerce.inventory.provision-source-stock-item', items: 1 },
+    { action_key: 'commerce.inventory.provision-source-stock-items-bulk', items: 2 },
+  ]);
   const resolutionContext = yield* shell.issueFixtureSetupGateway({ audience: 'inventory' });
   const resolution = yield* executeSourceStockPositionResolutionWithAuthorization(
     yield* Schema.decodeUnknownEffect(SourceStockPositionResolutionRequestSchema)({
@@ -1676,22 +1686,32 @@ export const syncConformance = Effect.fn('InternalC14Sync.ownerConformance')(fun
   assert.isDefined(categoryFreeAssignments);
   expect(categoryFreeAssignments.count).toBe(0);
   expect(yield* sourceAssignments).toEqual(assigned);
-  const categoryFreeReceipts = yield* admin`select p.price_id
+  // Both Prices of the Product went in one call; every owner row carries the id of its own item.
+  const categoryFreeCalls = yield* admin`select i.action_invocation_id as "actionInvocationId",
+            e.effect_id as "effectId"
           from symmy_integration.job_effects e
           join core.action_invocations i on i.tenant_id=e.tenant_id and i.action_invocation_id=e.owner_invocation_id
-            and i.idempotency_key=e.effect_id::text
-          join pricing.price_fee_action_result_receipts r
-            on r.tenant_id=i.tenant_id and r.action_invocation_id=i.action_invocation_id
-          join pricing.prices p on p.tenant_id=r.tenant_id and p.legal_entity_id=r.legal_entity_id
-            and p.created_by_action_invocation_id=i.action_invocation_id
-            and p.price_id::text=r.result_payload#>>'{definition,priceRef,resourceId}'
+            and i.idempotency_key=e.owner_call->>'idempotencyKey'
           where e.tenant_id=${tenantId} and e.job_id=${categoryFreeJobId} and e.effect_key='price-define'
-            and e.state='settled' and i.status='succeeded' and r.action_kind='DEFINE_PRICE'
-            and r.result_payload->>'outcome'='CREATED'
+            and e.state='settled' and i.status='succeeded' and i.action_key=${definePricesBulkAction}
             and exists (select 1 from core.audit_events a
               where a.tenant_id=i.tenant_id and a.action_invocation_id=i.action_invocation_id
                 and a.event_type='action.executed'
-                and a.evidence_json->>'sourceOutcome'='PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED')
+                and a.evidence_json->>'completed'='2' and a.evidence_json->>'itemCount'='2')`.pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(PriceCallSchema))),
+  );
+  expect(categoryFreeCalls).toHaveLength(2);
+  expect(new Set(categoryFreeCalls.map(({ actionInvocationId }) => actionInvocationId)).size).toBe(1);
+  const categoryFreeItemIds = categoryFreeCalls.map(({ actionInvocationId, effectId }) =>
+    bulkOwnerActionItemInvocationId(actionInvocationId, effectId),
+  );
+  const categoryFreeReceipts = yield* admin`select p.price_id
+          from pricing.price_fee_action_result_receipts r
+          join pricing.prices p on p.tenant_id=r.tenant_id and p.legal_entity_id=r.legal_entity_id
+            and p.created_by_action_invocation_id=r.action_invocation_id
+            and p.price_id::text=r.result_payload#>>'{definition,priceRef,resourceId}'
+          where r.tenant_id=${tenantId} and r.action_invocation_id = any(${`{${categoryFreeItemIds.join(',')}}`}::uuid[])
+            and r.action_kind='DEFINE_PRICE' and r.result_payload->>'outcome'='CREATED'
           order by p.price_group_selector->>'kind'`.pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ price_id: Schema.String })))),
   );

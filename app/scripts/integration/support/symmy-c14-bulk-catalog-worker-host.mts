@@ -9,12 +9,10 @@ import {
 } from '@app/core-runtime/outbox/worker';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { NodeCrypto } from '@effect/platform-node';
-import { Config, Context, Effect, Layer, Predicate } from 'effect';
+import { Config, Context, Effect, Layer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 
-import { symmyBulkOwnerOperationOf } from '../../../verticals/symmy-integration/shared/domain/symmy-bulk-owner-operations.ts';
-import { symmyBulkOwnerCall } from '../../../verticals/symmy-integration/shared/domain/symmy-bulk-owner-request.ts';
 import { ultramodernApiMarker } from '../../../verticals/symmy-integration/shared/ultramodern-build.ts';
 import { SymmyCatalogPricingInventoryAdaptersLive } from '../../../verticals/symmy-integration/src/services/symmy-catalog-pricing-inventory-adapters.ts';
 import type { SymmyEffectAdapter } from '../../../verticals/symmy-integration/src/services/symmy-effect-adapters.service.ts';
@@ -37,19 +35,10 @@ import {
 import { outboxWorkers } from '../../../verticals/symmy-integration/src/workers/index.ts';
 import { symmyIntegrationBackendRegistration } from '../../../verticals/symmy-integration/vertical.runtime-declaration.ts';
 
-/** The next worker starts only independent product creations. The current worker can already finish that call. */
+/** The deployed sender with a crash injected at a real request or reply boundary. */
 const startsCatalogCreates = (adapter: SymmyEffectAdapter): SymmyEffectAdapter => {
-  const { bulkRecovery, operation } = adapter;
-  if (
-    operation.moduleId !== 'commerce.catalog' ||
-    operation.entrypointKey !== 'commerce.catalog.create-product' ||
-    operation.schemaVersion !== '2' ||
-    bulkRecovery === undefined
-  ) {
-    return adapter;
-  }
-  const bulk = symmyBulkOwnerOperationOf(operation.entrypointKey);
-  if (bulk?.intentTag !== 'CatalogCreateProduct' || bulk.actionKey !== bulkRecovery.actionKey) {
+  const { bulk, operation } = adapter;
+  if (operation.entrypointKey !== 'commerce.catalog.create-product' || bulk === undefined) {
     return adapter;
   }
   // Hold just after the durable pin (before any HTTP call), or after Catalog answered but before the ledger hears it.
@@ -57,23 +46,17 @@ const startsCatalogCreates = (adapter: SymmyEffectAdapter): SymmyEffectAdapter =
   return {
     ...adapter,
     bulk: {
-      actionKey: bulk.actionKey,
-      call: (claimed) => symmyBulkOwnerCall(bulk, claimed).pipe(Effect.mapError(symmyJobWorkerUnavailable)),
-      itemLimit: 2,
-      resolve: ({ dependencies, effect }) =>
-        dependencies.length === 0 && Predicate.isTagged(effect.intent, 'CatalogCreateProduct')
-          ? Effect.succeed(effect)
-          : Effect.fail(symmyJobWorkerUnavailable()),
+      ...bulk,
       send: (input) =>
         Effect.gen(function* loseCatalogCall() {
           const reply = yield* Config.Boolean('ONTOS_C14_CATALOG_LOSE_REPLY').pipe(
             Effect.mapError(symmyJobWorkerUnavailable),
           );
           if (reply) {
-            yield* bulkRecovery.send(input);
+            yield* bulk.send(input);
             return yield* lost;
           }
-          return yield* bulkRecovery.send({
+          return yield* bulk.send({
             ...input,
             recordOwnerRequest: (identity) => input.recordOwnerRequest(identity).pipe(Effect.andThen(lost)),
           });

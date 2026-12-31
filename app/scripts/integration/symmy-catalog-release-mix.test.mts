@@ -1,4 +1,4 @@
-// A future sender and the recovery-only release use separate processes, the real gateway and one isolated database.
+// The bulk sender and the recovery-only release use separate processes, the real gateway and one isolated database.
 import { fileURLToPath } from 'node:url';
 
 import { CreateProductsBulkResultSchema } from '@app/catalog/actions/create-products-bulk';
@@ -54,6 +54,10 @@ const catalogMix = Effect.gen(function* catalogMix() {
   const stop = ({ child }: Worker) => child.kill().pipe(Effect.andThen(Effect.result(child.exitCode)));
   yield* stop(fixture.worker);
   const sender = yield* buildProductWorker(fixture.symmyContract, senderHost);
+  const recovery = yield* buildProductWorker(
+    fixture.symmyContract,
+    fileURLToPath(new URL('support/symmy-c14-price-recovery-worker-host.mts', import.meta.url)),
+  );
   const client = yield* HttpClient.HttpClient;
   const headers = { 'x-api-key': Redacted.value(fixture.key.secret) };
   const base = `${fixture.shell.baseUrl}/api/symmy/v1`;
@@ -245,7 +249,7 @@ const catalogMix = Effect.gen(function* catalogMix() {
     const [before] = yield* delivery;
     assert.isDefined(before);
     const worker = yield* startProductWorker(
-      fixture.workerArtifact,
+      recovery,
       {
         ...fixture.environment,
         ONTOS_C14_WORKER_CLAIM_OWNER: `CATALOG_RECOVER_${name}`,

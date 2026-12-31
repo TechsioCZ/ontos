@@ -134,12 +134,16 @@ export interface SymmyBulkEffectAdapter extends SymmyBulkCallRecovery {
     claimed: readonly { readonly effectId: string; readonly version: number }[],
   ) => Effect.Effect<SymmyOwnerCall, SymmyJobWorkerError>;
   readonly itemLimit: number;
-  /** The command an effect is sent as, resolved and checked as the single call would. It calls no owner. */
-  readonly resolve: (input: SymmyEffectAdapterInput) => Effect.Effect<SymmyPinnedEffect, SymmyJobWorkerError>;
+  /** The checked command to send, or its outcome when the same checks as a single send settle it locally. */
+  readonly resolve: (
+    input: SymmyEffectAdapterInput,
+  ) => Effect.Effect<SymmyPinnedEffect | SymmyExecutionOutcome, SymmyJobWorkerError>;
   /** What an effect ends as before any call, when what it depends on already settles it. It joins no call then. */
   readonly settleUnsent?: (
     input: SymmyEffectAdapterInput,
   ) => Effect.Effect<Option.Option<SymmyExecutionOutcome>, SymmyJobWorkerError>;
+  /** A lone new command can avoid creating a call record. Never applies to an existing pin. */
+  readonly singleWhenAlone?: boolean;
 }
 export interface SymmyEffectAdapter {
   /** An operation with a bulk form is always sent in it by the job worker; `execute` serves the other callers. */

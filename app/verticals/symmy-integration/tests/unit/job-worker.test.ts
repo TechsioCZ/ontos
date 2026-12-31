@@ -36,6 +36,9 @@ import type {
 } from '../../shared/domain/symmy-job-execution.ts';
 import { symmyAdmissionUnits, symmyCustomerPlanItems } from '../../shared/domain/symmy-admission-units.ts';
 import { symmyBulkOwnerOperationOf } from '../../shared/domain/symmy-bulk-owner-operations.ts';
+import { SymmyPriceBatchSchema } from '../../shared/domain/symmy-price-batch.ts';
+import { SymmyRequestTenantSchema } from '../../shared/domain/symmy-price-list-batch.ts';
+import { buildSymmyPriceBatchPlan } from '../../src/persistence/symmy-price-batch-plan.ts';
 import { SymmyCustomerRowsSchema } from '../../shared/domain/symmy-customer-batch.ts';
 import { buildSymmyCustomerPlan, symmyCustomerPlannedOperations } from '../../src/persistence/symmy-customer-plan.ts';
 import type { SymmyCallClaim, symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
@@ -2902,6 +2905,59 @@ const requestedCustomerJobs = Effect.fnUntraced(function* requestedJobs(
     { concurrency: 1 },
   );
 });
+/** The job of one price list request, with the effects of the plan OntOS really builds for its rows. */
+const requestedPriceJob = Effect.fnUntraced(function* requestedPrices(count: number) {
+  const fixtureRef = priceEffect().intent.payload.identityKey;
+  const mapping = { mappingContractRef: 'SYMMY_PRICE_MAPPING', mappingContractVersion: 'mapping-v1' };
+  const plan = yield* buildSymmyPriceBatchPlan({
+    batch: yield* Schema.decodeUnknownEffect(SymmyPriceBatchSchema)({
+      priceGroupRef: fixtureRef.priceGroupSelector.priceGroupRef,
+      prices: Array.from({ length: count }, (_, index) => ({
+        amount: '25.50',
+        commercialScope: { channelId: 'B2B', marketId: 'cz-market' },
+        currencyCode: 'CZK',
+        effectiveFrom: '2026-01-01T00:00:00.000Z',
+        operation: 'DEFINE',
+        productRef: fixtureRef.catalogSelection.productRef,
+        unitBasis: fixtureRef.unitBasis,
+        variantRef: { ...fixtureRef.catalogSelection.variantRef, resourceId: customerId(index) },
+      })),
+    }),
+    digest: requestDigest,
+    idempotencyKey: 'prices-request',
+    legalEntityId: '10000000-0000-4000-8000-000000000009',
+    receivedAt: DateTime.makeUnsafe('2026-11-16T10:00:00.000Z'),
+    reviseFacts: [],
+    template: yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+      items: [
+        {
+          effects: [{ effectKey: 'enrolled', operation: priceOperation }],
+          itemKey: 'price-enrollment',
+          source: {
+            entityKind: 'PRICE',
+            issuerId: 'route-issuer',
+            sourceNamespace: 'route-namespace',
+            sourceRecordId: 'price-enrollment',
+          },
+        },
+      ],
+      priceSource: { mapping, sourceAuthority: { sourceAuthorityRef: 'SYMMY_PRICES', sourceAuthorityVersion: '1' } },
+      pricingSourceSystem: { ownerModuleId: 'external.symmy', sourceSystemRef: 'SYMMY_PRICES' },
+      sourceMappingVersion: 'mapping-v1',
+      sourceRouteId: routeId,
+    }),
+    tenantId: yield* Schema.decodeUnknownEffect(SymmyRequestTenantSchema)(tenantId),
+  }).pipe(Effect.flatMap(Effect.fromOption));
+  return customersJob(
+    plan.items.flatMap(({ effects }, index) =>
+      effects.map(({ intent, operation: planned }) => {
+        const step = customer(index);
+        const { originalTarget } = priceEffect().ref;
+        return { ...step, intent, ref: { ...step.ref, operation: planned, originalTarget } };
+      }),
+    ),
+  );
+});
 const ownerUnreachable = { _tag: 'FixtureUnavailableProblem', retryable: true, status: 503 };
 const undecidable = { _tag: 'FixtureCommitIndeterminateProblem', retryable: false, status: 503 };
 /** What becomes of one request: answered, committed with its reply lost, or lost before the owner saw it. */
@@ -2921,7 +2977,9 @@ describe('Symmy bulk owner calls', () => {
     readonly bulkActionKey: string | undefined;
     readonly bulkItemLimit?: number | undefined;
     readonly operation: SymmyEffectAdapter['operation'];
+    readonly resolve?: SymmyBulkEffectAdapter['resolve'];
     readonly settleUnsent?: NonNullable<SymmyBulkEffectAdapter['settleUnsent']>;
+    readonly singleWhenAlone?: boolean;
   }
   /**
    * An owner of source records behind Core. Core saves the reply of a committed call and answers it for the same key;
@@ -3066,7 +3124,12 @@ describe('Symmy bulk owner calls', () => {
             ? adapter
             : {
                 ...adapter,
-                bulk: { ...bulkFor(each.bulkActionKey, each.bulkItemLimit), ...unsentOf(each) },
+                bulk: {
+                  ...bulkFor(each.bulkActionKey, each.bulkItemLimit),
+                  ...unsentOf(each),
+                  singleWhenAlone: each.singleWhenAlone === true,
+                  ...(each.resolve !== undefined && { resolve: each.resolve }),
+                },
               };
         }),
       ),
@@ -3185,6 +3248,89 @@ describe('Symmy bulk owner calls', () => {
       );
       yield* (yield* owner.worker).execute({ jobId }, context);
       expect(owner.sizes()).toEqual([1, 1]);
+      expect(allAccepted(fixture)).toBe(true);
+    }),
+  );
+
+  it.effect('sends a lone new command directly but keeps a grouped command together after a local decision', () =>
+    Effect.gen(function* oneOrSeveral() {
+      for (const count of [1, 2]) {
+        const fixture = harness();
+        fixture.replaceJob(customersJob(group(count)));
+        fixture.execute((effect, pin) => pinOriginalRequest(pin).pipe(Effect.andThen(defaultExecute(effect))));
+        const owner = bulkOwner(fixture, [
+          {
+            bulkActionKey,
+            operation,
+            resolve: ({ effect }) =>
+              Effect.succeed(
+                effect.ref.effectId === customerId(1)
+                  ? {
+                      effectId: effect.ref.effectId,
+                      owner: effect.ref.operation.moduleId,
+                      status: 'accepted_no_change' as const,
+                    }
+                  : effect,
+              ),
+            singleWhenAlone: true,
+          },
+        ]);
+        yield* (yield* owner.worker).execute({ jobId }, context);
+        expect(fixture.executed).toHaveLength(count === 1 ? 1 : 0);
+        expect(owner.calls.map(({ effectIds }) => effectIds)).toEqual(count === 1 ? [] : [[customerId(0)]]);
+        if (count === 2) {
+          expect(statusOf(fixture, 1)).toBe('accepted_no_change');
+        }
+      }
+    }),
+  );
+
+  it.effect('sends the prices of a request in calls of sixteen instead of one by one', () =>
+    Effect.gen(function* realPrices() {
+      const fixture = harness();
+      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-11-16T10:00:00.000Z')));
+      fixture.replaceJob(yield* requestedPriceJob(84));
+      const owner = bulkOwner(fixture, [
+        {
+          bulkActionKey: symmyBulkOwnerOperationOf(priceOperation.entrypointKey)?.actionKey,
+          operation: priceOperation,
+        },
+      ]);
+      yield* (yield* owner.worker).execute({ jobId }, context);
+      expect(fixture.executed).toEqual([]);
+      expect(owner.sizes().toSorted((left, right) => left - right)).toEqual([
+        4,
+        ...Array.from({ length: 5 }, () => 16),
+      ]);
+      expect(owner.writes.size).toBe(84);
+      expect(allAccepted(fixture)).toBe(true);
+    }),
+  );
+
+  it.effect('holds a price that is not in force yet out of the call, and sends it when it is', () =>
+    Effect.gen(function* futurePrice() {
+      const fixture = harness();
+      const due = DateTime.toEpochMillis(DateTime.makeUnsafe(futureAt));
+      const later = { ...priceEffect(customerId(1), 'step'), dependsOn: [], itemId: customer(1).itemId };
+      const { payload } = priceEffect().intent;
+      const inForce = {
+        ...priceEffect(customerId(0), 'step'),
+        dependsOn: [],
+        intent: { _tag: 'PriceDefine', payload: { ...payload, effectiveFrom: '2026-11-01T00:00:00.000Z' } },
+        itemId: customer(0).itemId,
+      };
+      fixture.replaceJob(customersJob([inForce, later]));
+      const owner = bulkOwner(fixture, [{ bulkActionKey, operation: priceOperation }]);
+      const worker = yield* owner.worker;
+      yield* TestClock.setTime(due - 60_000);
+      const early = yield* Effect.result(worker.execute({ jobId }, context));
+      expect(Option.getOrThrow(Result.getFailure(early))).toMatchObject({ wakeAtMs: due });
+      expect(owner.calls.map(({ effectIds }) => effectIds)).toEqual([[customerId(0)]]);
+      expect(fixture.claimed).toEqual([customerId(0)]);
+      yield* TestClock.setTime(due);
+      yield* worker.execute({ jobId }, context);
+      expect(owner.calls.map(({ effectIds }) => effectIds)).toEqual([[customerId(0)], [customerId(1)]]);
+      expect(fixture.executed).toEqual([]);
       expect(allAccepted(fixture)).toBe(true);
     }),
   );
