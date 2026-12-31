@@ -224,7 +224,7 @@ export const verifyStageMarkets = async ({
   env = process.env,
   fetchImpl = fetch,
   now = Date.now,
-  pause = sleep,
+  pause = /** @type {(ms: number) => Promise<void>} */ (sleep),
   log = console.warn,
 } = {}) => {
   const deadline = now() + 180_000;

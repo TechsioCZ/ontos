@@ -401,15 +401,17 @@ test('explicit all still verifies all three storefronts', async () => {
   assert.equal(requests.length, 13);
 });
 
+/** @param {(attempt: number) => Response | null | false} answer */
 const ownerProof = (answer, issued = [priced]) => {
   const proof = fixture(issued);
+  /** @type {string[]} */
   const logs = [];
   let elapsed = 0;
   let attempts = 0;
   const run = () => verifyStageMarkets({
     env,
     fetchImpl: async (url, options) => {
-      if (url.endsWith('/market-catalog')) {
+      if (String(url).endsWith('/market-catalog')) {
         const response = answer(++attempts);
         if (response) return response;
       }
@@ -429,7 +431,7 @@ test('cold owner read recovers after a 504 without replaying successful reads', 
   await proof.run();
   assert.equal(proof.attempts(), 2);
   assert.equal(proof.logs.length, 1);
-  assert.match(proof.logs[0], /HTTP 504 \(OWNER_SERVICE_TIMEOUT\)/u);
+  assert.match(proof.logs[0] ?? '', /HTTP 504 \(OWNER_SERVICE_TIMEOUT\)/u);
 });
 
 test('persistent owner timeout reports the last answer at the shared deadline', async () => {
@@ -450,11 +452,12 @@ test('wrong currency and forbidden reads never retry', async () => {
 test('markets GET retries gateway failures and network timeouts within the same budget', async () => {
   const proof = fixture();
   let attempts = 0;
+  /** @type {string[]} */
   const logs = [];
   await verifyStageMarkets({
     env,
     fetchImpl: async (url, options) => {
-      if (url.endsWith('/markets')) {
+      if (String(url).endsWith('/markets')) {
         attempts++;
         if (attempts === 1) throw new DOMException('private', 'TimeoutError');
         if (attempts <= 3) return new Response('private', { status: 500 + attempts });

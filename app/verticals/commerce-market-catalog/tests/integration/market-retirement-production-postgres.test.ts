@@ -1,3 +1,5 @@
+import { executeAssociateStorefrontWithAuthorization } from '../../src/api/associate-storefront-action-client.ts';
+import { executeRemoveStorefrontAssociationWithAuthorization } from '../../src/api/remove-storefront-association-action-client.ts';
 import { DateTime, Effect, Option, Predicate, Redacted } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 
@@ -52,6 +54,25 @@ it.layer(marketRevisionNativeServices, { excludeTestServices: true })((suite) =>
         creation.options,
       );
       assert(!Predicate.isTagged(created, actionProposalAcceptedTag), committedActionRequired);
+      const associationPayload = {
+        associationId: owner.associationRef.resourceId,
+        channel: 'B2C',
+        effectivePeriod: { startsAt: owner.now },
+        expectedMarketDefinitionRevisionRef: created.definitionRevisionRef,
+        marketRef: owner.marketRef,
+        provenance: { kind: 'CONFIGURATION_ACTION', reference: 'native-http' },
+        reason: 'Use actual registered Storefront evidence',
+        sellingLegalEntityRef: owner.sellerRef,
+        storefrontRef: owner.storefrontRef,
+      } as const;
+      const association = yield* admit('reservation-audit-associate');
+      const associated = yield* executeAssociateStorefrontWithAuthorization(
+        associationPayload,
+        association.authorization,
+        association.requestCorrelation,
+        association.options,
+      );
+      assert(!Predicate.isTagged(associated, actionProposalAcceptedTag), committedActionRequired);
       const effectiveAt = DateTime.makeUnsafe(DateTime.toEpochMillis(owner.now) + 1);
       const retirement = yield* admit('reservation-audit-retire');
       const retired = yield* executeRetireMarketWithAuthorization(
@@ -68,6 +89,22 @@ it.layer(marketRevisionNativeServices, { excludeTestServices: true })((suite) =>
       );
       assert(!Predicate.isTagged(retired, actionProposalAcceptedTag), committedActionRequired);
       expect(retired).toMatchObject({ changed: true, lifecycle: 'RETIRED', marketRef: owner.marketRef });
+      const removal = yield* admit('native-remove-association');
+      const removed = yield* executeRemoveStorefrontAssociationWithAuthorization(
+        {
+          associationRef: associated.associationRef,
+          effectiveAt: DateTime.makeUnsafe(DateTime.toEpochMillis(effectiveAt) + 1),
+          expectedRevision: associated.revision,
+          marketRef: owner.marketRef,
+          reason: 'End the owned association',
+          storefrontRef: owner.storefrontRef,
+        },
+        removal.authorization,
+        removal.requestCorrelation,
+        removal.options,
+      );
+      assert(!Predicate.isTagged(removed, actionProposalAcceptedTag), committedActionRequired);
+      expect(removed).toMatchObject({ changed: true, revision: associated.revision + 1 });
       const readback = yield* admit('reservation-audit-current');
       const current = yield* executeCurrentMarketCatalogWithAuthorization(
         { at: DateTime.makeUnsafe(DateTime.toEpochMillis(effectiveAt) + 1) },
@@ -192,6 +229,50 @@ it.layer(marketRevisionNativeServices, { excludeTestServices: true })((suite) =>
       );
       const evidence = yield* owner.evidence();
       expect(evidence.admissions).toEqual([{ status: 'COMMITTED' }]);
+    }).pipe(Effect.scoped),
+  ),
+);
+
+it.layer(marketRevisionNativeServices, { excludeTestServices: true })((suite) =>
+  suite.effect('refuses retirement while a seller default uses the Market without publishing retirement', () =>
+    Effect.gen(function* refuseLiveMarket() {
+      const owner = yield* makeMarketRevisionNativeFixture();
+      const created = yield* owner.createR1();
+      yield* owner.setSellerDefault();
+      const before = yield* owner.evidence();
+      const requestCorrelation = 'retirement-live-default';
+      const admitted = yield* owner.issue({
+        audience: 'commerce-market-catalog',
+        compositionRevision: owner.compositionRevision,
+        legalEntityId: owner.legalEntityId,
+        requestCorrelation,
+      });
+      const refused = yield* executeRetireMarketWithAuthorization(
+        {
+          effectiveAt: owner.now,
+          expectedCurrentDefinitionRevisionRef: created.definitionRevisionRef,
+          expectedRevision: created.revision,
+          marketRef: owner.marketRef,
+          reason: 'Must not retire a seller default',
+        },
+        Redacted.value(admitted.credential),
+        requestCorrelation,
+        {
+          baseUrl: admitted.baseUrl,
+          compositionRevision: owner.compositionRevision,
+          idempotencyKey: requestCorrelation,
+        },
+      ).pipe(Effect.result);
+      expect(refused).toMatchObject({
+        failure: {
+          code: 'market_retirement_impact_assessment_rejected',
+          detail: 'Market retirement is blocked by current Market references',
+          status: 422,
+        },
+      });
+      const after = yield* owner.evidence();
+      expect(after.outboxCount).toBe(before.outboxCount);
+      expect(after.admissions).not.toContainEqual({ status: 'COMMITTED' });
     }).pipe(Effect.scoped),
   ),
 );

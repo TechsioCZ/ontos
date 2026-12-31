@@ -380,7 +380,7 @@ const makeScenario = Effect.fn('MarketRevisionNative.makeScenario')(function* ma
     runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
   };
   yield* registry.migrate(connections);
-  yield* customerContext.migrate(connections);
+  const setSellerDefault = yield* customerContext.migrate(connections);
   if (shell.readerProviderUserId === undefined) {
     return yield* unavailable();
   }
@@ -651,6 +651,12 @@ const makeScenario = Effect.fn('MarketRevisionNative.makeScenario')(function* ma
     sellerRef,
     setCustomerContextState: (state: MarketRevisionNativeCustomerContextState) =>
       fixture.setConfiguredModuleState(customerContextModuleId, state),
+    setSellerDefault: setSellerDefault({
+      legalEntityId: fixture.legalEntityId,
+      marketId,
+      principalId: fixture.manager.principalId,
+      tenantId: fixture.tenantId,
+    }),
     shell,
     snapshot,
   };
@@ -917,6 +923,7 @@ export const marketRevisionNativeBackend = Effect.fn('MarketRevisionNative.backe
       reviseR2,
       sellerRef: scenario.sellerRef,
       setCustomerContextState: scenario.setCustomerContextState,
+      setSellerDefault: () => scenario.setSellerDefault,
       snapshot: scenario.snapshot,
       storefrontRef: { appId: storefrontAppId, tenantId: scenario.principal.tenantId },
       tenantId: scenario.principal.tenantId,
