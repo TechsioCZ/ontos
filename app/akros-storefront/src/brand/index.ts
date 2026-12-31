@@ -38,6 +38,7 @@ export const toClientBrand = (brand: Brand, locale: string | undefined): ClientB
             sidebarLabel: copy.production.sidebarLabel,
           }
         : null,
+    registration: brand.registration,
   };
 };
 

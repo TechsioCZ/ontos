@@ -472,6 +472,74 @@ describe("ProductPurchaseForm", () => {
     expect(row.textContent).toMatch(/100,00\sKč bez DPH.*121,00\sKč s DPH/u);
   });
 
+  it("updates both unit prices and the net-first total at the selected pack's tier", async () => {
+    const user = userEvent.setup();
+    const live = {
+      ...variants[0],
+      minimumQuantity: 1,
+      packageQuantity: 100,
+      priceMinor: 36,
+      priceTiers: [
+        { minimumQuantity: 1, priceExcludingVatMinor: 30, priceMinor: 36 },
+        { minimumQuantity: 100, priceExcludingVatMinor: 20, priceMinor: 24 },
+        { minimumQuantity: 200, priceExcludingVatMinor: 10, priceMinor: 12 },
+      ],
+      quantityStep: 1,
+    };
+    render(
+      <MarketProvider market={{ ...testMarket, brand: "akros" }}>
+        <CartProvider storage={null}>
+          <ProductPurchaseForm product={{ ...product, vatRate: 21 }} variants={[live]} />
+        </CartProvider>
+      </MarketProvider>,
+    );
+    const row = rowFor(live);
+    const input = quantityFor(live);
+    expect(input.value).toBe("10");
+    expect(row.textContent).toMatch(/0,36\sKč s DPH.*0,30\sKč bez DPH/u);
+    expect(within(row).getByText(/3,63\sKč/u)).toBeTruthy();
+    await user.click(within(row).getByRole("button", { name: "Zvolit balení (100 ks)" }));
+    expect(row.textContent).toMatch(/0,24\sKč s DPH.*0,20\sKč bez DPH/u);
+    expect(within(row).getByText(/24,20\sKč/u)).toBeTruthy();
+    await user.clear(input);
+    expect(within(row).queryByText("Celkem s DPH")).toBeNull();
+    await user.type(input, "99");
+    expect(row.textContent).toMatch(/0,36\sKč s DPH.*0,30\sKč bez DPH/u);
+    expect(within(row).getByText(/35,94\sKč/u)).toBeTruthy();
+  });
+
+  it("applies the dealer discount once to the selected tier's whole line", () => {
+    const live = {
+      ...variants[0],
+      customerPrice: {
+        basePriceMinor: 25,
+        catalogVariantId: "item-1",
+        dealerDiscountBps: 1000,
+        netMinor: 19,
+      },
+      priceMinor: 23,
+      priceTiers: [
+        {
+          beforeDiscountMinor: 21,
+          minimumQuantity: 10,
+          priceExcludingVatMinor: 19,
+          priceMinor: 23,
+        },
+      ],
+    };
+    render(
+      <MarketProvider market={{ ...testMarket, brand: "akros", business: true }}>
+        <CartProvider storage={null}>
+          <ProductPurchaseForm product={{ ...product, vatRate: 21 }} variants={[live]} />
+        </CartProvider>
+      </MarketProvider>,
+    );
+    const row = rowFor(live);
+    expect(row.textContent).toMatch(/0,19\sKč bez DPH.*0,23\sKč s DPH/u);
+    // Ten units at 21 haléřů less 10% gives 189 net, not 10 × the rounded 19.
+    expect(within(row).getByText(/2,29\sKč/u)).toBeTruthy();
+  });
+
   it("names the unrounded decimal pack and step in the affected variant's warning", async () => {
     const user = userEvent.setup();
     const live = {
@@ -690,6 +758,42 @@ describe("ProductPurchaseForm", () => {
       unit: "m",
     },
   ];
+
+  it("uses legacy pack counts for input and sales units for pricing and purchase", async () => {
+    await servePurchases();
+    const user = userEvent.setup();
+    const live = {
+      ...variants[0],
+      minimumQuantity: 400,
+      orderQuantityMode: "LEGACY_PACKAGES" as const,
+      packageQuantity: 200,
+      priceMinor: 121,
+      priceTiers: [
+        { minimumQuantity: 400, priceExcludingVatMinor: 100, priceMinor: 121 },
+        { minimumQuantity: 600, priceExcludingVatMinor: 50, priceMinor: 61 },
+      ],
+      quantityStep: 200,
+    };
+    render(
+      <MarketProvider market={{ ...testMarket, brand: "akros" }}>
+        <CartProvider storage={null}>
+          <ProductPurchaseForm product={{ ...product, vatRate: 21 }} variants={[live]} />
+          <CartLines />
+        </CartProvider>
+      </MarketProvider>,
+    );
+    const row = within(rowFor(live));
+    const input = quantityFor(live, "package");
+    expect(row.getByText("balení")).toBeTruthy();
+    await user.clear(input);
+    await user.type(input, "3");
+    expect(row.getByText(/363,00\sKč/u)).toBeTruthy();
+    await user.click(row.getByRole("button", { name: "Zvolit balení (200 ks)" }));
+    await waitFor(() => expect(input.value).toBe("2"));
+    expect(row.getByText(/484,00\sKč/u)).toBeTruthy();
+    await user.click(buyFor(live, "package"));
+    await waitFor(() => expect(cartLines()).toMatchObject([{ priceMinor: 121, quantity: 400 }]));
+  });
 
   it.each(packagedCases)(
     "sells a packaged variant only in whole packages: %j",
@@ -1068,6 +1172,7 @@ describe("ProductPurchaseForm", () => {
     );
     const table = screen.getByRole("table");
     expect(within(table).getAllByRole("row")).toHaveLength(21);
+    expect(screen.getByText("Odpovídající varianty: 45 z 45")).toBeTruthy();
     expect(variantReads).toBe(0);
     await user.click(screen.getByRole("button", { name: "Strana 3 z 3" }));
     await waitFor(() => expect(within(table).getAllByRole("row")).toHaveLength(5 + 1));
@@ -1076,6 +1181,7 @@ describe("ProductPurchaseForm", () => {
     await user.clear(minimum);
     await user.type(minimum, "40");
     await waitFor(() => expect(within(table).getAllByRole("row")).toHaveLength(7 + 1));
+    expect(screen.getByText("Odpovídající varianty: 7 z 45")).toBeTruthy();
     await user.click(buyFor(many[44]));
     await waitFor(() =>
       expect(cartLines()).toEqual([

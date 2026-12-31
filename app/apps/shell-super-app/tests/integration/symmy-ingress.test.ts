@@ -33,10 +33,13 @@ import {
   Fiber,
   Layer,
   Logger,
+  Match,
   Option,
+  Queue,
   Redacted,
   Schema,
 } from 'effect';
+import type { Tracer } from 'effect';
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient } from 'effect/http';
 import {
@@ -1890,32 +1893,51 @@ it.effect('sends no admission for the units of a repeated request that have a jo
   }),
 );
 
+/** Whether the work was started where the units of a request are admitted. Detached work keeps the span it came from. */
+const startedByUnit = (span: Tracer.AnySpan): boolean =>
+  Match.value(span).pipe(
+    Match.tag('Span', ({ name, parent }) => name === 'SymmyIngress.admitUnits' || Option.exists(parent, startedByUnit)),
+    Match.tag('ExternalSpan', () => false),
+    Match.exhaustive,
+  );
+
 it.effect('starts the shop copy of an admitted products unit although another unit fails the request', () =>
   Effect.gen(function* copiesAdmittedProducts() {
     let accepted: readonly number[] = [];
-    let copies = 0;
-    let reachable = false;
-    let copyStarted = yield* Deferred.make<true>();
-    let failSecond = yield* Deferred.make<true>();
+    let failSecond = Option.some(yield* Deferred.make<true>());
+    /** The trace of each request, by its one lookup of saved parts. */
+    const requests: string[] = [];
+    /** The trace of the request each copy of a unit was started by, and the same as they start. */
+    const copies: string[] = [];
+    const started = yield* Queue.unbounded<string>();
     const { dispatched, post } = yield* unitServer(
       (index) =>
         Effect.suspend(() =>
-          index === 1 && !reachable
-            ? Deferred.await(failSecond).pipe(Effect.andThen(Effect.fail(symmyUnavailableProblem)))
+          index === 1 && Option.isSome(failSecond)
+            ? Deferred.await(failSecond.value).pipe(Effect.andThen(Effect.fail(symmyUnavailableProblem)))
             : Effect.void,
         ),
       ({ replayRequest, routeKey }) =>
         Effect.gen(function* answerRoute() {
-          // The repeat of a request is looked up under its key. Only a copy selects the products route without one.
-          if (replayRequest === undefined && routeKey === 'productsBatch') {
-            copies += 1;
-            yield* Deferred.succeed(copyStarted, true);
+          const span = yield* Effect.currentSpan;
+          // Every verified request also selects the products route to catch up on interrupted copies, whatever becomes
+          // of its units. That selection comes from its authentication and is no copy of a unit.
+          if (replayRequest === undefined && routeKey === 'productsBatch' && startedByUnit(span)) {
+            copies.push(span.traceId);
+            yield* Queue.offer(started, span.traceId);
           }
-          // The route enrolls no import into the shop, so the copy ends with its selection.
-          return yield* Schema.decodeUnknownEffect(SymmyRouteContextResponseSchema)({
-            ...internalRoute,
+          if (replayRequest !== undefined) {
+            requests.push(span.traceId);
+          }
+          // As the owner answers: saved parts to a lookup alone. No import into the shop is enrolled, so a copy ends
+          // with its selection.
+          const saved = {
             acceptedParts: accepted.map((index) => ({ index, jobId: unitJobId(index) })),
-          });
+            ...(accepted.length > 0 && { savedParts: 2 }),
+          };
+          return yield* Schema.decodeUnknownEffect(SymmyRouteContextResponseSchema)(
+            replayRequest === undefined ? internalRoute : { ...internalRoute, ...saved },
+          );
         }).pipe(
           Effect.orDie,
           Effect.map((route) => ({
@@ -1926,43 +1948,52 @@ it.effect('starts the shop copy of an admitted products unit although another un
           })),
         ),
     );
-    const send = Effect.fnUntraced(function* send() {
+    /** Sends the request and waits until `expected` copies of its units started; only then may its second unit fail. */
+    const send = Effect.fnUntraced(function* send(expected: number) {
       dispatched.length = 0;
-      copies = 0;
-      copyStarted = yield* Deferred.make<true>();
-      failSecond = yield* Deferred.make<true>();
       const sent = yield* post(SYMMY_ROUTES.productsBatch.path, manyProducts(200)).pipe(Effect.forkScoped);
-      // The second unit fails only after this wait, so a copy that waits for every unit cannot start in it. Such a copy
-      // ends the wait in real time, well within the limit of a test, and `copied` names what is missing.
-      const started = yield* Deferred.await(copyStarted).pipe(Effect.timeoutOption('1 second'), TestClock.withLive);
-      yield* Deferred.succeed(failSecond, true);
+      // A copy that waits for every unit cannot start in this wait. It ends in real time, well within the limit of a
+      // test, and `copied` names what is missing.
+      const copied = yield* Effect.replicateEffect(Queue.take(started), expected, { concurrency: 1 }).pipe(
+        Effect.timeoutOption('1 second'),
+        TestClock.withLive,
+      );
+      yield* Option.match(failSecond, {
+        onNone: () => Effect.void,
+        onSome: (held) => Deferred.succeed(held, true),
+      });
       const response = yield* Fiber.join(sent);
       // Units are admitted side by side, so the order they are sent in says nothing.
       const units = dispatched.toSorted((left, right) => unitIndexOf(left) - unitIndexOf(right));
       const answer = { body: yield* Effect.promise(() => response.json()), status: response.status };
-      return { answer, copied: Option.isSome(started), units };
+      return { answer, copied: Option.isSome(copied), units };
     });
 
-    // One copy: the admitted unit asks for it, and the failed one does not.
-    const failed = yield* send();
+    const failed = yield* send(1);
     expect(failed.copied, 'the copy of the admitted unit started before the other unit failed').toBe(true);
     expect(failed.answer).toEqual({ body: symmyUnavailableProblem, status: 503 });
     expect(admittedUnits(failed.units)).toEqual(expectedUnits(2));
     expect(failed.units.map((unit) => productCodes(unit).length)).toEqual([128, 72]);
-    expect(copies).toBe(1);
 
     // A repeat asks for it again for the unit that has its job, without admitting that unit once more.
     accepted = [0];
-    const repeated = yield* send();
+    failSecond = Option.some(yield* Deferred.make<true>());
+    const repeated = yield* send(1);
     expect(repeated.copied, 'the copy of the saved unit started before the other unit failed').toBe(true);
     expect(repeated.answer).toEqual({ body: symmyUnavailableProblem, status: 503 });
     expect(admittedUnits(repeated.units)).toEqual(expectedUnits(2).slice(1));
-    expect(copies).toBe(1);
 
-    reachable = true;
-    const completed = yield* send();
+    failSecond = Option.none();
+    const completed = yield* send(2);
+    expect(completed.copied, 'the copies of the saved and of the admitted unit started').toBe(true);
     expect(completed.answer).toEqual({ body: { jobId: unitJobId(0), status: 'queued' }, status: 202 });
     expect(admittedUnits(completed.units)).toEqual(expectedUnits(2).slice(1));
+
+    // Each copy counts for the request that started it, however late it did: one of each unit with a job, and none of
+    // the unit that failed.
+    expect(new Set(requests).size).toBe(3);
+    expect(requests.map((request) => copies.filter((copy) => copy === request).length)).toEqual([1, 1, 2]);
+    expect(copies).toHaveLength(4);
   }),
 );
 

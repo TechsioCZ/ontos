@@ -1,4 +1,4 @@
-// AKROS brand (default, `STOREFRONT_BRAND=akros` or unset): Kai Uwe's original content (Czech, unchanged).
+// AKROS brand (default, `STOREFRONT_BRAND=akros` or unset): based on Kai Uwe's Czech content.
 import "server-only";
 import StoreLink from "@/components/store-link";
 import { akrosCopy } from "./akros-copy";
@@ -44,28 +44,6 @@ const productionCs = (
 );
 
 export const akros: Brand = {
-  contact: {
-    email: "akros@akros.cz",
-    inquiryEmail: "poptavky@akros.cz",
-    phone: { display: "737 591 849", href: "tel:+420737591849" },
-  },
-  copy: inCzech(akrosCopy),
-  id: "akros",
-  legalName: "AKROS, s.r.o.",
-  logo: { footer: "/akros/logo-akros.svg", header: "/akros/logo-akros.svg" },
-  metadata: {
-    defaultTitle: inCzech("AKROS | Nerezový a spojovací materiál"),
-    description: inCzech(
-      "E-shop AKROS s nerezovým, hutním a spojovacím materiálem v prezentačním prostředí OntOS.",
-    ),
-    icon: "/akros/icon.svg",
-  },
-  name: "AKROS",
-  production: {
-    externalUrl: "https://www.akroscz.cz/",
-    pages: inCzech({ page: productionCs, title: "AKROS CZ výroba" }),
-  },
-  // Original banners and destinations from https://www.akros.cz/.
   carousel: [
     {
       alt: inCzech(
@@ -94,7 +72,7 @@ export const akros: Brand = {
       alt: inCzech(
         "Nerezový sortiment v černé barvě. Novinka v nabídce: nerezová odolnost A4 v novém designu. Prohlédnout si.",
       ),
-      href: "https://www.akros.cz/nerez-cerny-design-product-37766",
+      href: "/produkt/nerez-cerny-design-product-37766",
       id: "black-stainless-steel",
       src: "/akros/home/carousel/69dde68adb8d0.jpg",
     },
@@ -102,7 +80,7 @@ export const akros: Brand = {
       alt: inCzech(
         "Upevňovací systémy solárních panelů. Kompletní řešení pro všechny střechy, skladem na našich pobočkách.",
       ),
-      href: "https://www.akros.cz/solar-system",
+      href: "/kategorie/solar-system",
       id: "solar-panels",
       src: "/akros/home/carousel/635c34c853149.jpg",
     },
@@ -115,6 +93,23 @@ export const akros: Brand = {
       src: "/akros/home/carousel/6964ae6ccd0bf.jpg",
     },
   ],
+  contact: {
+    email: "akros@akros.cz",
+    inquiryEmail: "poptavky@akros.cz",
+    phone: { display: "737 591 849", href: "tel:+420737591849" },
+  },
+  copy: inCzech(akrosCopy),
+  id: "akros",
+  legalName: "AKROS, s.r.o.",
+  logo: { footer: "/akros/logo-akros.svg", header: "/akros/logo-akros.svg" },
+  metadata: {
+    defaultTitle: inCzech("AKROS | Nerezový a spojovací materiál"),
+    description: inCzech(
+      "AKROS nabízí nerezový spojovací a hutní materiál. Vyberte si šrouby, matice, vruty, plechy, trubky a tyče pro svůj projekt.",
+    ),
+    icon: "/akros/icon.svg",
+  },
+  name: "AKROS",
   pages: {
     newsHero: "/storefront/content/news-hero.webp",
   },
@@ -138,4 +133,9 @@ export const akros: Brand = {
       street: "Droužkovická 399",
     },
   ],
+  production: {
+    externalUrl: "https://www.akroscz.cz/",
+    pages: inCzech({ page: productionCs, title: "AKROS CZ výroba" }),
+  },
+  registration: { companyId: "00536792", vatId: "CZ00536792" },
 };

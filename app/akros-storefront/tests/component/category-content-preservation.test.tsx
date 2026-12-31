@@ -52,6 +52,14 @@ const categories: CatalogCategory[] = [
   },
   {
     hasChildren: false,
+    id: "other",
+    name: "Další šrouby",
+    parentId: "srouby",
+    position: 3,
+    slug: "dalsi-srouby",
+  },
+  {
+    hasChildren: false,
     id: "naradi",
     name: "Nerezový hutní materiál",
     parentId: null,
@@ -287,7 +295,11 @@ it("preserves category content, child images and compact navigation across indep
 
   expect(compact).toEqual(full);
   expect(compact).toMatchObject({
-    children: [{ href: "/cs/kategorie/srouby-a2" }, { href: "/cs/kategorie/srouby-a4" }],
+    children: [
+      { href: "/cs/kategorie/srouby-a2" },
+      { href: "/cs/kategorie/srouby-a4" },
+      { href: "/cs/kategorie/dalsi-srouby" },
+    ],
     images: [
       { src: "/storefront/categories/srouby-a2.jpg" },
       { src: "/storefront/categories/srouby-a4.jpg" },
