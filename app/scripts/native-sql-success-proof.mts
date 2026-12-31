@@ -361,7 +361,7 @@ const coreDatabaseExports = new Map([
  * and equally a reworded comment) fails closed until the guard is reviewed again and its digest updated here.
  */
 const reviewedCoreDatabaseGuardModules = new Map([
-  [databaseClientModule, 'ed55aade3944a13b75510b9b944a9be8a30faaeb53972b78d694d16996cd84ec'],
+  [databaseClientModule, 'ec276fbadf2976934207a4ab575d86f7b704bd32ae53d1a926668969d359811c'],
   ['session-identity.ts', 'ce3f96c2390a56dd536cfa69fa5aeebc5b881326071931185bbcdd72f8602674'],
   [transactionIoGuardModule, '319526bb3668184ccf6d9310540cacd7bd4c71323f283d5db9510cf68e0ae815'],
   [transactionOpeningModule, 'd0795c8a9e784611466c207a2231981af360ec68aab7c7c0d937f65e14da03e3'],

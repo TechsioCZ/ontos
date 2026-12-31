@@ -1,7 +1,8 @@
 import { sql } from 'drizzle-orm';
-import { Clock, Effect, Option, Ref, Semaphore } from 'effect';
+import { Clock, Effect, Option, Ref } from 'effect';
 
 import type { AccessWorkload } from '../authorization/access-declaration.ts';
+import type { BulkImportPlaces } from '../db/bulk-import-places.ts';
 import type { CoreTransaction } from '../db/types.ts';
 import { ModuleStateCheckUnavailableError } from '../modules/module-state-check-unavailable-error.ts';
 import type { OperationalScope } from '../operations/context.ts';
@@ -26,15 +27,18 @@ export const BULK_IMPORT_WORKLOADS: ReadonlySet<string> = new Set([
   'integration.symmy-admit',
   'party.registry.source-write',
   'pricing.price-group-catalog.source-write',
+  'privacy.core.source-processing-intake',
 ]);
 
-/** How long one Action waits for its turn, a connection and the Tenant row together: one statement deadline. */
-export const BULK_IMPORT_WAIT_MS = 30_000;
 /**
- * The connections of an owner's pool of 8 that bulk imports may hold at once in one process: the import whose turn it
- * is and the one after it. More would only wait for the Tenant row while holding a connection a customer needs.
+ * How long one Action waits for its place, its turn and the Tenant row together. The caller must still get the
+ * retryable 503: a Symmy route answers at 25 s and a host cuts a request off at 30 s with an answer nobody may retry.
+ *
+ * Measured on STABLE (2026-12-31, 2,353 import writes): the transaction of a write took at most 4.1 s before it asked
+ * for the row and 2.2 s after it got it, so one that waited 15 s ends about 21.3 s after it began. At most 15 writes
+ * held or awaited the row at once; 14 holds in a row took 5.2 s (p95) and 9.0 s at most, and 24 in a row 12.3 s.
  */
-export const BULK_IMPORT_CONNECTIONS = 2;
+export const BULK_IMPORT_WAIT_MS = 15_000;
 
 /** An Action such a workload may run, called by a machine. A person running the same Action waits for no import. */
 const isBulkImport = (accessWorkload: AccessWorkload | undefined, scope: OperationalScope): boolean =>
@@ -54,7 +58,7 @@ const waitedTooLong = (cause?: unknown) => {
 
 /** What an Action's transactions do around the lock of the Tenant row. */
 export interface TenantWriteTurn {
-  /** Runs a whole transaction, once this process has a connection to spare for it. */
+  /** Runs a whole transaction, once its pool has a place for it. */
   readonly connect: <Value, Failure, Requirements>(
     transaction: Effect.Effect<Value, Failure, Requirements>,
   ) => Effect.Effect<Value, Failure | ModuleStateCheckUnavailableError, Requirements>;
@@ -79,7 +83,7 @@ const straightToTheRow: TenantWriteTurn = {
  * waits for it, so an import waiting here waits for nobody it would not have waited for at the row.
  */
 const makeImportTurn = Effect.fn('BulkImportQueue.makeTurn')(function* makeImportTurn(
-  connections: Semaphore.Semaphore,
+  places: BulkImportPlaces,
   tenantId: string,
 ) {
   // Whole milliseconds left; zero would switch the server's statement deadline off.
@@ -107,8 +111,8 @@ const makeImportTurn = Effect.fn('BulkImportQueue.makeTurn')(function* makeImpor
   const turn: TenantWriteTurn = {
     connect: Effect.fnUntraced(function* connectInTurn(transaction) {
       const limit = yield* remaining;
-      const permit = yield* waiting(connections.takeScoped(1).pipe(Effect.timeoutOption(limit)));
-      return Option.isNone(permit) ? yield* waitedTooLong() : yield* transaction;
+      const place = yield* waiting(places.take(tenantId).pipe(Effect.timeoutOption(limit)));
+      return Option.isNone(place) ? yield* waitedTooLong() : yield* transaction;
     }, Effect.scoped),
     lockTenant: Effect.fnUntraced(function* lockInTurn(transaction, lock) {
       const queueKey = `core.bulk-import:${tenantId}`;
@@ -130,11 +134,8 @@ const makeImportTurn = Effect.fn('BulkImportQueue.makeTurn')(function* makeImpor
   return turn;
 });
 
-/** One per process, beside its connection pool. */
-export const openBulkImportQueue = () => {
-  const connections = Semaphore.makeUnsafe(BULK_IMPORT_CONNECTIONS);
-  return (accessWorkload: AccessWorkload | undefined, scope: OperationalScope): Effect.Effect<TenantWriteTurn> =>
-    isBulkImport(accessWorkload, scope)
-      ? makeImportTurn(connections, scope.tenantId)
-      : Effect.succeed(straightToTheRow);
-};
+/** The queue over the places of one native pool, which every runtime and owner over that pool shares. */
+export const openBulkImportQueue =
+  (places: BulkImportPlaces) =>
+  (accessWorkload: AccessWorkload | undefined, scope: OperationalScope): Effect.Effect<TenantWriteTurn> =>
+    isBulkImport(accessWorkload, scope) ? makeImportTurn(places, scope.tenantId) : Effect.succeed(straightToTheRow);

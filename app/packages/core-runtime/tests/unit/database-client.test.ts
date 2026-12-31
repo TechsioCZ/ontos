@@ -20,7 +20,8 @@ import { Reactivity } from 'effect/reactivity';
 import { SqlClient } from 'effect/sql';
 import { expect, it } from 'effect-rstest';
 
-import { guardedPgClientLayer } from '../../src/db/client.ts';
+import { bulkImportPlacesOf } from '../../src/db/bulk-import-places.ts';
+import { guardedPgClientLayer, makeCoreDatabase } from '../../src/db/client.ts';
 import { DatabasePoolRegistryLive, DatabasePools, openDatabaseClient } from '../../src/db/database-client.ts';
 import { DATABASE_POOLS, configureDatabasePool } from '../../src/db/pool-configuration.ts';
 import {
@@ -350,6 +351,45 @@ it.live('gives two owners asking for the same role one native pool', () =>
     expect(fake.sessions.map(({ statements, user }) => ({ statements, user }))).toStrictEqual([
       { statements: ['select 1 as crm', 'select 1 as pricing'], user: 'ontos_runtime' },
     ]);
+  }).pipe(Effect.scoped, sharedPools),
+);
+
+it.live('two owners over one native pool share its bulk import places, and another pool has its own', () =>
+  Effect.gen(function* placesOfOnePool() {
+    const fake = yield* fakePostgres;
+    /** One owner's Core database: its Action runtimes, however many it builds, read the places from here. */
+    const placesFor = (role: string) =>
+      makeCoreDatabase(
+        { connectionString: Redacted.value(fake.url(role)), expectedRole: role },
+        DATABASE_POOLS.ownerRequest,
+      ).pipe(Effect.map(({ executor }) => bulkImportPlacesOf(executor.$client)));
+    const pool = yield* Scope.make();
+    const [crm, pricing] = yield* Effect.all([placesFor('ontos_runtime'), placesFor('ontos_runtime')], {
+      concurrency: 1,
+    }).pipe(Scope.provide(pool));
+    const party = yield* placesFor('party_registry_runtime');
+    /** Whether an import of this company finds a place at once. */
+    const placed = Effect.fnUntraced(function* placedAtOnce(places: typeof crm, tenantId: string) {
+      const run = yield* places.take(tenantId).pipe(Effect.scoped, Effect.forkChild({ startImmediately: true }));
+      const answer = run.pollUnsafe() !== undefined;
+      yield* Fiber.interrupt(run);
+      return answer;
+    });
+
+    yield* Effect.scoped(
+      Effect.gen(function* holdBothPlaces() {
+        yield* crm.take('a');
+        expect(yield* placed(pricing, 'a')).toBe(false);
+        yield* pricing.take('b');
+        expect(yield* placed(crm, 'c')).toBe(false);
+        expect(yield* placed(party, 'a')).toBe(true);
+      }),
+    );
+    expect(yield* placed(pricing, 'c')).toBe(true);
+
+    // The places end with their pool: the next one starts with its own.
+    yield* Scope.close(pool, Exit.void);
+    expect(yield* placesFor('ontos_runtime')).not.toBe(crm);
   }).pipe(Effect.scoped, sharedPools),
 );
 

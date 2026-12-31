@@ -7,12 +7,12 @@ import { TestClock } from 'effect/testing';
 import authorizationCatalog from '../../../../topology/authorization-catalog.json' with { type: 'json' };
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import {
-  BULK_IMPORT_CONNECTIONS,
   BULK_IMPORT_WAIT_MS,
   BULK_IMPORT_WORKLOADS,
   openBulkImportQueue,
 } from '../../src/actions/bulk-import-queue.ts';
 import { WorkloadKeySchema } from '../../src/authorization/access-declaration.ts';
+import { openBulkImportPlaces } from '../../src/db/bulk-import-places.ts';
 import { makeTestDatabase } from '../support/database.ts';
 
 const accessWorkload = {
@@ -31,7 +31,6 @@ const scope = {
 const timedOut = <Value, Failure>(exit: Exit.Exit<Value, Failure>) =>
   Exit.isFailure(exit) &&
   Option.exists(Cause.findErrorOption(exit.cause), Predicate.isTagged('ModuleStateCheckUnavailableError'));
-const joinAll = <Value, Failure>(fibers: readonly Fiber.Fiber<Value, Failure>[]) => Fiber.joinAll(fibers);
 
 it('every listed workload is a published one', () => {
   const catalog = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(authorizationCatalog);
@@ -40,33 +39,34 @@ it('every listed workload is a published one', () => {
   }
 });
 
-it.effect('imports hold two connections at most, and a customer needs none of their permits', () =>
+it.effect('a company holds one connection, all companies two, and a customer needs none of their places', () =>
   Effect.gen(function* fewConnections() {
-    const turnOf = openBulkImportQueue();
-    const release = yield* Deferred.make<null>();
-    let open = 0;
-    const held = Effect.sync(() => {
-      open += 1;
-    }).pipe(Effect.andThen(Deferred.await(release)));
-    const imports = yield* Effect.forEach(Array.from({ length: 6 }), () =>
-      turnOf(accessWorkload, scope).pipe(
-        Effect.flatMap((turn) => turn.connect(held)),
-        Effect.forkChild({ startImmediately: true }),
-      ),
-    );
-    expect(open).toBe(BULK_IMPORT_CONNECTIONS);
-    const customer = yield* turnOf(
+    const places = openBulkImportPlaces();
+    const open: string[] = [];
+    /** Starts one import, in an Action runtime of its own, that ends with its `release`. */
+    const start = Effect.fnUntraced(function* startImport(tenantId: string) {
+      const release = yield* Deferred.make<null>();
+      const turn = yield* openBulkImportQueue(places)(accessWorkload, { ...scope, tenantId });
+      const run = yield* turn
+        .connect(Effect.sync(() => open.push(tenantId)).pipe(Effect.andThen(Deferred.await(release))))
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      return { release, run };
+    });
+    const imports = yield* Effect.forEach(['a', 'a', 'a', 'b', 'c', 'b'], start);
+    // The first company's queue keeps no place from the second one.
+    expect(open).toEqual(['a', 'b']);
+    const customer = yield* openBulkImportQueue(places)(
       { reason: 'Orders', workloads: [WorkloadKeySchema.make('demo.storefront-client')] },
       scope,
     );
     expect(yield* customer.connect(Effect.succeed('ordered'))).toBe('ordered');
-    yield* Deferred.succeed(release, null);
-    yield* joinAll(imports);
-    expect(open).toBe(6);
+    yield* Effect.forEach(imports, ({ release }) => Deferred.succeed(release, null), { discard: true });
+    yield* Effect.forEach(imports, ({ run }) => Fiber.join(run), { discard: true });
+    expect(open.toSorted()).toEqual(['a', 'a', 'a', 'b', 'b', 'c']);
   }),
 );
 
-it.effect('waiting for a connection, for the turn and for the row shares one limit of 30 seconds', () =>
+it.effect('waiting for a connection, for the turn and for the row shares one limit of 15 seconds', () =>
   Effect.gen(function* oneLimit() {
     const deadlines: string[] = [];
     const database = yield* makeTestDatabase((text, values) => {
@@ -74,31 +74,29 @@ it.effect('waiting for a connection, for the turn and for the row shares one lim
         deadlines.push(String(values[0]));
       }
       return text.includes('pg_advisory_xact_lock')
-        ? Effect.sleep('10 seconds').pipe(Effect.as([]))
+        ? Effect.sleep('5 seconds').pipe(Effect.as([]))
         : Effect.succeed([]);
     });
-    const turnOf = openBulkImportQueue();
-    const busy = yield* Effect.forEach(Array.from({ length: BULK_IMPORT_CONNECTIONS }), () =>
-      turnOf(accessWorkload, scope).pipe(
-        Effect.flatMap((turn) => turn.connect(Effect.sleep('5 seconds'))),
-        Effect.forkChild({ startImmediately: true }),
-      ),
+    const turnOf = openBulkImportQueue(openBulkImportPlaces());
+    const busy = yield* turnOf(accessWorkload, scope).pipe(
+      Effect.flatMap((turn) => turn.connect(Effect.sleep('4 seconds'))),
+      Effect.forkChild({ startImmediately: true }),
     );
     const turn = yield* turnOf(accessWorkload, scope);
     const write = yield* turn
       .connect(database.transaction((transaction) => turn.lockTenant(transaction, Effect.succeed('locked'))))
       .pipe(Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust('4 seconds');
     yield* TestClock.adjust('5 seconds');
-    yield* TestClock.adjust('10 seconds');
     expect(yield* Fiber.join(write)).toBe('locked');
-    yield* joinAll(busy);
-    expect(deadlines).toEqual(['25000', '15000']);
+    yield* Fiber.join(busy);
+    expect(deadlines).toEqual(['11000', '6000']);
   }),
 );
 
 it.effect('an import that waited too long or was interrupted gives its place away and starts nothing', () =>
   Effect.gen(function* givesItsPlaceAway() {
-    const turnOf = openBulkImportQueue();
+    const turnOf = openBulkImportQueue(openBulkImportPlaces());
     const release = yield* Deferred.make<null>();
     const connect = <Value>(work: Effect.Effect<Value>) =>
       turnOf(accessWorkload, scope).pipe(
@@ -106,9 +104,7 @@ it.effect('an import that waited too long or was interrupted gives its place awa
         Effect.exit,
         Effect.forkChild({ startImmediately: true }),
       );
-    const running = yield* Effect.forEach(Array.from({ length: BULK_IMPORT_CONNECTIONS }), () =>
-      connect(release.pipe(Deferred.await)),
-    );
+    const running = yield* connect(release.pipe(Deferred.await));
     let started = 0;
     const work = Effect.sync(() => {
       started += 1;
@@ -120,9 +116,8 @@ it.effect('an import that waited too long or was interrupted gives its place awa
     expect(timedOut(yield* Fiber.join(late))).toBe(true);
     expect(started).toBe(0);
     yield* Deferred.succeed(release, null);
-    yield* joinAll(running);
-    const next = yield* Effect.forEach(Array.from({ length: BULK_IMPORT_CONNECTIONS }), () => connect(work));
-    yield* joinAll(next);
-    expect(started).toBe(BULK_IMPORT_CONNECTIONS);
+    yield* Fiber.join(running);
+    yield* Fiber.join(yield* connect(work));
+    expect(started).toBe(1);
   }),
 );

@@ -90,6 +90,7 @@ import {
 } from '../auth/system-principal-context-provenance.ts';
 import { isDatabaseCommitAcknowledgementAmbiguous } from '../database/driver-failure.ts';
 import { findPostgresFailure } from '../database/postgres-failure.ts';
+import { bulkImportPlacesOf } from '../db/bulk-import-places.ts';
 import { CoreDatabase as CoreDatabaseService } from '../db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../db/database-identities.ts';
 import type { DatabaseIdentityEnrollment } from '../db/database-identity-manifest.ts';
@@ -1457,7 +1458,7 @@ const SOURCE_EXECUTION_REFUSAL_REASON = 'The original source admission no longer
 export const makeActionRuntime = (...construction: ActionRuntimeConstruction): ActionRuntimeService => {
   const [database, repository, permission, operationalScopeResolver, options] = construction;
   const operationAuthority = options.expectedDeployment === undefined ? undefined : options.applicationComposition;
-  const bulkImports = openBulkImportQueue();
+  const bulkImports = openBulkImportQueue(bulkImportPlacesOf(database.executor.$client));
   const {
     accessDecision,
     authorizationPreflight,

@@ -5,8 +5,22 @@
  */
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { and, eq, sql } from 'drizzle-orm';
-import { Cause, Clock, Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Schema } from 'effect';
+import {
+  Cause,
+  Clock,
+  ConfigProvider,
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Option,
+  Predicate,
+  Schema,
+} from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../src/access/enforcement/owner-overlay.ts';
@@ -27,6 +41,7 @@ import {
   trustVerifiedGatewayPrincipalContext,
 } from '../../src/auth/system-principal-context-provenance.ts';
 import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
+import { DatabasePoolRegistryLive, DatabasePools } from '../../src/db/database-client.ts';
 import {
   accessWorkloadBindings,
   legalEntities,
@@ -71,6 +86,13 @@ interface WriteServices {
   readonly transaction: ScopedTransactionExecutor;
 }
 
+/** Where a write runs. By default each one runs in the next of the processes, as a first owner. */
+interface Placement {
+  readonly owner?: 0 | 1;
+  readonly prepares?: boolean;
+  readonly process?: 0 | 1 | 2;
+}
+
 const services = (transaction: ScopedTransactionExecutor) => Effect.succeed({ transaction });
 const machine = (principalId: string, machineTenantId: string) =>
   Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
@@ -89,7 +111,23 @@ const fixture = Effect.gen(function* bulkImportFixture() {
     purpose: 'stabilization-1287-core-operation-fence',
   });
   yield* isolated.migrateCoreSchema();
-  const database = yield* makeCoreDatabase(isolated.connections.runtime, DATABASE_POOLS.ownerRequest);
+  /** One host process: a pool registry of its own and the clients of two owners, which share one native pool. */
+  const hostProcess = Effect.gen(function* startHostProcess() {
+    const registry = Context.get(
+      yield* Layer.build(DatabasePoolRegistryLive.pipe(Layer.provide(Reactivity.layer))),
+      DatabasePools,
+    );
+    const owner = makeCoreDatabase(isolated.connections.runtime, DATABASE_POOLS.ownerRequest).pipe(
+      Effect.provideService(DatabasePools, registry),
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromUnknown({ ONTOS_DATABASE_POOL_SHARED: 'true' }),
+      ),
+    );
+    return [yield* owner, yield* owner] as const;
+  });
+  const processes = [yield* hostProcess, yield* hostProcess, yield* hostProcess] as const;
+  const [[database]] = processes;
   const { executor: observer } = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
   const crypto = yield* SecureRandom.SecureRandom;
 
@@ -212,9 +250,10 @@ const fixture = Effect.gen(function* bulkImportFixture() {
     moduleStateGate,
     ownerAuthorizationOverlay: allowOwnerAuthorizationOverlay,
   };
-  const runtimeWith = (options: Partial<Parameters<typeof makeActionRuntime>[4]>) =>
+  /** Builds one more Action runtime, as an owner does for every request. */
+  const runtimeWith = (options: Partial<Parameters<typeof makeActionRuntime>[4]>, client = database) =>
     makeActionRuntime(
-      database,
+      client,
       makeActionRepository(crypto),
       { checkActionPermission: () => Effect.succeed('allowed' as const) },
       testOperationalScopeResolver,
@@ -224,6 +263,7 @@ const fixture = Effect.gen(function* bulkImportFixture() {
   /** The labels of the writes whose handler ran under the Tenant row, in that order, and their statement deadline. */
   const started: string[] = [];
   const deadlines = new Map<string, string>();
+  let writes = 0;
   /** How many preparation snapshots were read. */
   let snapshots = 0;
   const writeAction = (
@@ -285,12 +325,14 @@ const fixture = Effect.gen(function* bulkImportFixture() {
     writer: Writer,
     label: string,
     principal: TrustedPrincipalContext = callers.own,
-    prepares = false,
+    placement: Placement = {},
   ) {
+    const process = processes[placement.process ?? ([0, 1, 2] as const)[writes % 3] ?? 0];
+    writes += 1;
     const gate = { reached: yield* Deferred.make<null>(), release: yield* Deferred.make<null>() };
-    const registration = writeAction(writer, gate, prepares);
+    const registration = writeAction(writer, gate, placement.prepares === true);
     const { ownerRegistration } = makeTestOperationOwner({ actions: [registration], moduleId: writer.owner });
-    const fiber = yield* runtimeWith({ ownerRegistration })
+    const fiber = yield* runtimeWith({ ownerRegistration }, process[placement.owner ?? 0])
       .runAction({
         payload: { label },
         principal,
@@ -395,12 +437,41 @@ it.layer(nativeServices, { excludeTestServices: true })('bulk import queue', (su
     }),
   );
 
+  suite.effect(
+    'owners that share a pool hold one connection of it for a company, and another company finds a place',
+    () =>
+      Effect.gen(function* onePoolOfTwoOwners() {
+        const { awaitWaiting, callers, start, started } = yield* fixture;
+        const running = yield* start(IMPORT, 'running', callers.own, { owner: 0, process: 0 });
+        yield* running.reached;
+        const queueFrom = (owner: 0 | 1, label: string) => start(IMPORT, label, callers.own, { owner, process: 0 });
+        const queued = [yield* queueFrom(0, 'second'), yield* queueFrom(1, 'third'), yield* queueFrom(1, 'fourth')];
+        const order = yield* start(ORDER, 'order', callers.own, { owner: 1, process: 0 });
+        yield* Effect.sleep('1 second');
+        // The order alone: no queued import keeps a connection to wait for the row.
+        yield* awaitWaiting(1);
+        const other = yield* start(IMPORT, 'other-tenant', callers.other, { owner: 1, process: 0 });
+        yield* other.reached;
+        yield* other.release;
+        yield* running.release;
+        yield* order.reached;
+        for (const write of [order, ...queued]) {
+          yield* write.release;
+        }
+        for (const write of [running, other, order, ...queued]) {
+          expect(Exit.isSuccess(yield* write.done)).toBe(true);
+        }
+        expect(started.slice(0, 3)).toEqual(['running', 'other-tenant', 'order']);
+        expect(started).toHaveLength(6);
+      }),
+  );
+
   suite.effect('an import waits for its turn already in its preparation transaction', () =>
     Effect.gen(function* preparationWaits() {
       const { awaitWaiting, callers, snapshots, start, started } = yield* fixture;
       const running = yield* start(IMPORT, 'running');
       yield* running.reached;
-      const prepared = yield* start(IMPORT, 'prepared', callers.own, true);
+      const prepared = yield* start(IMPORT, 'prepared', callers.own, { prepares: true });
       yield* awaitWaiting(1);
       const order = yield* start(ORDER, 'order');
       yield* awaitWaiting(2);
@@ -462,7 +533,7 @@ it.layer(nativeServices, { excludeTestServices: true })('bulk import queue', (su
   );
 
   suite.effect(
-    'an import waits 30 seconds for its turn and the row together, not for each',
+    'an import waits 15 seconds for its turn and the row together, not for each',
     () =>
       Effect.gen(function* oneLimit() {
         const { awaitWaiting, start, started } = yield* fixture;
@@ -473,12 +544,12 @@ it.layer(nativeServices, { excludeTestServices: true })('bulk import queue', (su
         yield* awaitWaiting(1);
         const order = yield* start(ORDER, 'order');
         yield* awaitWaiting(2);
-        yield* Effect.sleep('15 seconds');
+        yield* Effect.sleep('7 seconds');
         // Its turn comes halfway, but the order has the row and keeps it.
         yield* running.release;
         yield* order.reached;
         expect(failsWith(yield* late.done, 'ModuleStateCheckUnavailableError')).toBe(true);
-        expect((yield* Clock.currentTimeMillis) - startedAt).toBeLessThan(40_000);
+        expect((yield* Clock.currentTimeMillis) - startedAt).toBeLessThan(25_000);
         yield* order.release;
         expect(Exit.isSuccess(yield* order.done)).toBe(true);
         expect(started).toEqual(['running', 'order']);

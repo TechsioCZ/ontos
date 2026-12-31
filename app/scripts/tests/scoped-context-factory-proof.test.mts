@@ -3526,7 +3526,7 @@ it.layer(Path.layer)((suite) => {
 
   const poolGuardDeclaration = 'export const guardPoolAcquisition = ';
   const identityPoolGuard = `${poolGuardDeclaration}(client: PgClient.PgClient): PgClient.PgClient => client;\n`;
-  const sharedPoolAcquisition = '    : PgClient.make(configuration);';
+  const sharedPoolAcquisition = '    : openNativePool(configuration);';
   /**
    * Security fence: guarded Core pool. Each edit changes a Core guard module the proofs trust only as reviewed (a
    * no-op guard, a skipped role query, injected codecs, a foreign URL, a row-rewriting Proxy, a mutated error

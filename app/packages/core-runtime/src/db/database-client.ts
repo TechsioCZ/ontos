@@ -5,14 +5,19 @@ import type { Reactivity } from 'effect/reactivity';
 import { SqlClient, SqlError } from 'effect/sql';
 import type { SqlConnection } from 'effect/sql';
 
+import type { BulkImportPool } from './bulk-import-places.ts';
+import { openBulkImportPlaces } from './bulk-import-places.ts';
 import type { DatabasePoolConfiguration } from './pool-configuration.ts';
 import { rollbackOn, transactionSession, transactionSessionOf } from './transaction-opening.ts';
+
+/** A native client, or an owner's client over one, with the bulk import places of its pool. */
+type PooledClient = PgClient.PgClient & SqlClient.SqlClient & BulkImportPool;
 
 /** The host owns the registry; each owner scope retains only the pool it uses. */
 export interface DatabasePoolRegistry {
   readonly acquire: (
     configuration: DatabasePoolConfiguration,
-  ) => Effect.Effect<PgClient.PgClient & SqlClient.SqlClient, SqlError.SqlError, Scope.Scope>;
+  ) => Effect.Effect<PooledClient, SqlError.SqlError, Scope.Scope>;
 }
 
 declare global {
@@ -40,6 +45,12 @@ export const DatabasePools = Context.Reference<DatabasePoolRegistry>('@app/core-
       }),
   }),
 });
+
+/** Opens a native pool together with its bulk import places, so both end with the same scope. */
+const openNativePool = (configuration: PgClient.PgPoolConfig) =>
+  PgClient.make(configuration).pipe(
+    Effect.map((pool) => Object.assign(pool, { bulkImportPlaces: openBulkImportPlaces() })),
+  );
 
 const durationMillis = (duration: Duration.Input | undefined) =>
   duration === undefined ? undefined : Duration.toMillis(Duration.fromInputUnsafe(duration));
@@ -73,7 +84,7 @@ export const DatabasePoolRegistryLive = Layer.effect(
   Effect.gen(function* makeRegistry() {
     const pools = yield* RcMap.make({
       lookup: (key: DatabasePoolKey) =>
-        PgClient.make({
+        openNativePool({
           connectTimeout: key.connectTimeout,
           idleTimeout: key.idleTimeout,
           maxConnections: key.maxConnections,
@@ -120,7 +131,7 @@ const commitUnlessAborted = (connection: SqlConnection.Connection) =>
  * The COMMIT check is necessary because PostgreSQL reports ROLLBACK, not an error, after an ignored statement error.
  */
 const clientOnSharedPool = Effect.fnUntraced(function* clientOnSharedPool(
-  pool: PgClient.PgClient & SqlClient.SqlClient,
+  pool: PooledClient,
   maxConnections: number | undefined,
 ) {
   const { config } = pool;
@@ -163,7 +174,8 @@ const clientOnSharedPool = Effect.fnUntraced(function* clientOnSharedPool(
     ],
     transactionAcquirer: acquire.pipe(Effect.map((connection) => transactionSession(connection))),
   });
-  const pgClient: PgClient.PgClient & SqlClient.SqlClient = Object.assign(client, {
+  const pgClient: PooledClient = Object.assign(client, {
+    bulkImportPlaces: pool.bulkImportPlaces,
     config,
     json: pool.json,
     listen: pool.listen,
@@ -201,10 +213,10 @@ const clientOnSharedPool = Effect.fnUntraced(function* clientOnSharedPool(
  */
 export const openDatabaseClient = (
   configuration: DatabasePoolConfiguration,
-): Effect.Effect<PgClient.PgClient & SqlClient.SqlClient, SqlError.SqlError, Scope.Scope | Reactivity.Reactivity> =>
+): Effect.Effect<PooledClient, SqlError.SqlError, Scope.Scope | Reactivity.Reactivity> =>
   configuration.processShared
     ? DatabasePools.pipe(
         Effect.flatMap((registry) => registry.acquire(configuration)),
         Effect.flatMap((pool) => clientOnSharedPool(pool, configuration.maxConnections)),
       )
-    : PgClient.make(configuration);
+    : openNativePool(configuration);

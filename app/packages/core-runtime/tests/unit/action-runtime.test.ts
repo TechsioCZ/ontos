@@ -130,6 +130,7 @@ import { checkModuleEntrypoint, makeModuleStateSnapshot } from '../../src/module
 import type { TenantModuleState } from '../../src/modules/tenant-module-state-service.ts';
 import type { ActionPermissionDecision, CheckActionPermissionInput } from '../../src/permissions/service.ts';
 import { testOperationalScopeResolver } from '../fixtures/operational-scope.ts';
+import type { BulkImportPlaces } from '../../src/db/bulk-import-places.ts';
 import { makeTestDatabase } from '../support/database.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
 import { fixtureActionAccess } from '../support/access-declaration-fixtures.ts';
@@ -226,6 +227,8 @@ interface HarnessOptions {
   readonly applicationComposition?: ActiveApplicationCompositionServiceContract;
   readonly authorizationPreflight?: ActionAuthorizationPreflightService;
   readonly beforeInvocationLookup?: Effect.Effect<void>;
+  /** The bulk import places of the harness database's pool. */
+  readonly bulkImportPlaces?: BulkImportPlaces;
   readonly businessPermissionDecision?: PermissionDecision;
   readonly commit?: Effect.Effect<readonly object[], SqlError>;
   readonly commitFailureCode?: string;
@@ -601,6 +604,7 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
     return [];
   });
   const database = { executor: yield* makeTestDatabase(query) };
+  Object.assign(database.executor.$client, { bulkImportPlaces: options.bulkImportPlaces });
 
   const permission = {
     checkActionPermission: (input: CheckActionPermissionInput) => {
@@ -2089,6 +2093,7 @@ it.effect('only a bulk import takes its turn before it locks the Tenant row, nev
         tenantId: principal.tenantId,
       }),
     );
+    const placesTaken: string[] = [];
     const stepsOf = Effect.fn(function* stepsOfWrite(
       writer: typeof TrustedPrincipalContextSchema.Type,
       write: ReturnType<typeof machineWrite>,
@@ -2096,9 +2101,15 @@ it.effect('only a bulk import takes its turn before it locks the Tenant row, nev
       workload?: string,
     ) {
       const options = {
+        bulkImportPlaces: {
+          take: (tenantId) =>
+            Effect.sync(() => {
+              placesTaken.push(tenantId);
+            }),
+        },
         lockedModuleState: 'denied',
         resolvedScope: preserveSystemPrincipalContextTrust(writer, { ...writer, correlationId: key }),
-      } as const;
+      } satisfies HarnessOptions;
       const harness = yield* makeHarness(
         workload === undefined
           ? { ...options, access: 'allowed' }
@@ -2117,9 +2128,9 @@ it.effect('only a bulk import takes its turn before it locks the Tenant row, nev
     });
     const importWrite = machineWrite('commerce.inventory', 'commerce.inventory.source-write');
     expect(yield* stepsOf(machine, importWrite, 'import', 'commerce.inventory.source-write')).toEqual([
-      'deadline:30000',
+      'deadline:15000',
       `import_queued:core.bulk-import:${principal.tenantId}`,
-      'deadline:30000',
+      'deadline:15000',
       'tenant_row_locked',
       'rollback',
     ]);
@@ -2131,6 +2142,8 @@ it.effect('only a bulk import takes its turn before it locks the Tenant row, nev
     );
     const invoices = machineWrite('commerce.order', 'commerce.order.symmy-invoice-import');
     expect(yield* stepsOf(machine, invoices, 'invoices', 'commerce.order.symmy-invoice-import')).toEqual(straight);
+    // The import alone took a place, and it took it from the pool of its database.
+    expect(placesTaken).toEqual([principal.tenantId]);
   }),
 );
 
