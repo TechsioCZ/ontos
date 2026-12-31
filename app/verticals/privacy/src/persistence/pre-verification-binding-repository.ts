@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { Context, DateTime, Effect, Option, Schema } from 'effect';
@@ -117,7 +118,7 @@ export const preVerificationBindingRepositoryFor = (
 
   const bind: PreVerificationBindingRepositoryService['bind'] = Effect.fn('PrivacyPreVerificationBinding.bind')(
     function* bindSubject(input) {
-      const now = DateTime.formatIso(yield* DateTime.now);
+      const now = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
       const sourceSubjectKey = preVerificationSourceSubjectKey(input.source);
       const tenantWide: PreVerificationBindingRecord = {
         bindingRef: PreVerificationBindingRefSchema.make(input.bindingRef),
@@ -208,7 +209,7 @@ export const preVerificationBindingRepositoryFor = (
     if (existing.status === 'WITHDRAWN') {
       return Option.some(existing);
     }
-    const now = DateTime.formatIso(yield* DateTime.now);
+    const now = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
     return Option.some(
       yield* store({
         ...existing,

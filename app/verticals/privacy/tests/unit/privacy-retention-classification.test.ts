@@ -27,6 +27,7 @@ import {
   retentionClassificationCheckWorkload,
 } from '../../src/api/retention-classification.read.ts';
 import { PrivacyOperationPersistenceError } from '../../src/persistence/privacy-operation-repository.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * Which approved Retention Rule covers the records a module keeps (#1734, #1737), and where an approval comes from
@@ -141,7 +142,7 @@ describe('Retention classification (#1734, #1737)', () => {
           status: 'RULE_APPROVED',
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('approves nothing without a current rule and never ranks two of them', () =>
@@ -157,7 +158,7 @@ describe('Retention classification (#1734, #1737)', () => {
       expect(yield* statusOf([rule(), rule({ ruleRef: 'rule:other', ruleVersionId: 'rule-version:other:1' })])).toEqual(
         [{ contentScopeRef: scopeRef, status: 'CONFLICTING_RULES' }],
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reads the latest effective version of one rule, and none once that version ended', () =>
@@ -174,7 +175,7 @@ describe('Retention classification (#1734, #1737)', () => {
       ] as const) {
         expect(yield* statusOf([rule(), rule(later)])).toMatchObject([expected]);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('admits a person and the enrolled builder, about its own records only', () =>
@@ -191,7 +192,7 @@ describe('Retention classification (#1734, #1737)', () => {
       ]) {
         expect(Schema.is(ReadPermissionDenied)(yield* Effect.flip(refused))).toBe(true);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('says it cannot answer, not that there is no rule, when the catalog cannot be read', () =>
@@ -213,7 +214,7 @@ describe('Retention classification (#1734, #1737)', () => {
         },
       );
       expect(result).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 

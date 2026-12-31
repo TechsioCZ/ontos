@@ -1,4 +1,5 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
@@ -576,7 +577,7 @@ export const privacyOwnerCoverageForScope = (
     privacyEvaluatedDue: readonly PrivacyEvaluatedDue[],
   ) {
     const starts = yield* businessStarts();
-    const evaluatedAt = yield* DateTime.now;
+    const evaluatedAt = yield* trustedNow.pipe(Effect.orDie);
     return evaluateCommunicationsRetention({
       businessStarts: starts,
       evaluatedAt,
@@ -620,7 +621,7 @@ export const privacyOwnerCoverageForScope = (
         request.retentionEvaluation === undefined
           ? undefined
           : yield* retentionReport(request.retentionEvaluation.privacyEvaluatedDue);
-      const observedAt = yield* DateTime.now;
+      const observedAt = yield* trustedNow.pipe(Effect.orDie);
       const assessedAt = DateTime.formatIso(observedAt);
       const lookupRefs = request.trustedLookups.map(({ lookupRef }) => lookupRef).toSorted(byText);
       const observations = communicationsOwnDataInventory.map((category) =>

@@ -29,6 +29,7 @@ import { handoffDouble } from '../support/intake-fixtures.ts';
 import { nativePlatform } from '../support/persistence.fixture.ts';
 import { attemptsOf, kindOf, recoveriesOf } from '../support/recovery-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1656, design 2.3] No delivery is ever completed while an attempt is PREPARED without evidence of a presence, whether or
@@ -66,7 +67,7 @@ const unpermitted = Effect.fnUntraced(function* begun(types?: Parameters<typeof 
   return { handoff, intentId, proveNonAcceptance, target, world };
 });
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a permitted attempt whose answer was never saved (#1656 H1)',
   (suite) => {
     suite.effect('is never done and never called again: deferred inside the window, then failed typed', () =>
@@ -97,7 +98,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'stops and halts over a PREPARED attempt never complete a delivery (#1656 L1)',
   (suite) => {
     suite.effect('a halted recovery (no approved rule) is recorded and the delivery still waits for the attempt', () =>
@@ -158,7 +159,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the attempts change while a delivery is deciding to complete (#1656 H1)',
   (suite) => {
     suite.effect(

@@ -26,6 +26,7 @@ import {
   OrganizationBusinessPartyNativeFixtureError,
   seedOrganizationBusinessPartyNativeFixture,
 } from '../support/organization-business-party-native.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -38,7 +39,7 @@ const UpdateIntentSchema = Schema.Struct({
   sourceReference: OrganizationBusinessSourceReferenceSchema,
 });
 
-it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(nativeServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('prepares only Name Export and strict corporate UPDATE policies with exact native input digests', () =>
     Effect.gen(function* nativePartyNameExportPolicyOnly() {
       const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(['privacy']);

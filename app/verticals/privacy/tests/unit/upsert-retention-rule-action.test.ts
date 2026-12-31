@@ -16,6 +16,7 @@ import type { UpsertRetentionRuleServices } from '../../src/actions/upsert-reten
 import { retentionRuleGovernanceAuthorityUnavailable } from '../../src/actions/retention-rule-governance-authority.ts';
 import type { RetentionRuleGovernanceAuthorityService } from '../../src/actions/retention-rule-governance-authority.ts';
 import { PrivacyActionRejected } from '../../src/actions/privacy-operation-action-support.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000002';
@@ -146,7 +147,7 @@ describe('upsert retention rule authority boundary', () => {
 
       expect(result.controllerRef).toBe('controller:techsio');
       expect(persistedRule()).toEqual(result);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails closed when Retention Rule governance is unavailable', () =>
@@ -155,7 +156,7 @@ describe('upsert retention rule authority boundary', () => {
       const error = yield* Effect.flip(handleUpsertRetentionRule(request, context));
 
       expect(Schema.is(PrivacyActionRejected)(error)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a forged authoritative Controller even when the request is prospective-only', () =>
@@ -177,6 +178,6 @@ describe('upsert retention rule authority boundary', () => {
       const error = yield* Effect.flip(handleUpsertRetentionRule(request, context));
 
       expect(Schema.is(PrivacyActionRejected)(error)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

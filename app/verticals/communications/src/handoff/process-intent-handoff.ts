@@ -3,6 +3,7 @@ import { MessageHandoffResultSchema } from '@app/communications-contracts/messag
 import type { CallRefusal, MessageHandoffResult } from '@app/communications-contracts/message-handoff';
 import type { BoundSubmission, CallAuthorization } from '@app/communications-contracts/prepared-submission';
 import type { ScopedRoutineInvoker } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { OutboxWorkerDeferred } from '@app/core-runtime/outbox/worker';
 import { Clock, Data, DateTime, Duration, Effect, Exit, Match, Option, Result, Schema } from 'effect';
 
@@ -642,7 +643,7 @@ const askOwners = Effect.fn('Communications.ownerGates')(function* gates(
     tenantId: input.decisionRequest.tenantId,
     typeId: type.typeId,
   };
-  const now = yield* DateTime.now;
+  const now = yield* trustedNow.pipe(Effect.orDie);
   // The WHOLE approved audience is decided together (#1395 BR-07, #1396 BR-09): the worker's own message first, then the members
   // that are asked again with it. A member that can no longer proceed is not asked, but it keeps the group from completing.
   const members = group.siblings.flatMap((sibling) =>
@@ -1134,7 +1135,7 @@ const recordLateAnswer = Effect.fn('Communications.recordLateAnswer')(function* 
     evidence: { basis: 'PROVIDER_EVENT', kind: 'ACCEPTANCE_PROVEN' },
     intentId: evidence.intentId,
     observationKey: `submission-answer.${evidence.attemptId}`,
-    observedAt: DateTime.formatIso(yield* DateTime.now),
+    observedAt: DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
     providerKey: outcome.providerKey,
     providerRef: outcome.providerRef,
     tenantId: evidence.tenantId,
@@ -1684,7 +1685,13 @@ const withFollowUp = Effect.fnUntraced(function* decideFollowUp(
   const attemptNumber = (latestAttemptOf(loaded.document)?.attemptNumber ?? 0) + 1;
   return {
     ...finished,
-    followUp: followUpOf(loaded.document, { attemptId, attemptNumber }, finished.evidence, policy, yield* DateTime.now),
+    followUp: followUpOf(
+      loaded.document,
+      { attemptId, attemptNumber },
+      finished.evidence,
+      policy,
+      yield* trustedNow.pipe(Effect.orDie),
+    ),
   } satisfies HandoffProcessing;
 });
 

@@ -27,6 +27,7 @@ import { faithfulReleaseOf, handoffDouble } from '../support/intake-fixtures.ts'
 import { nativePlatform } from '../support/persistence.fixture.ts';
 import { answers, attemptsOf } from '../support/recovery-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1656] One case per guard of the call boundary, each failing when its guard is removed. Native PostgreSQL, the real step
@@ -69,29 +70,32 @@ const conflictingScenario = Effect.gen(function* conflicting() {
   expect(handoff.calls).toHaveLength(1);
 });
 
-it.layer(nativePlatform, { excludeTestServices: true })('what blocks a permit (#1656 M3)', (suite) => {
-  suite.effect(
-    'an unresolved conflict of provider evidence between the begin and the permit: zero further calls',
-    () => conflictingScenario,
-  );
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
+  'what blocks a permit (#1656 M3)',
+  (suite) => {
+    suite.effect(
+      'an unresolved conflict of provider evidence between the begin and the permit: zero further calls',
+      () => conflictingScenario,
+    );
 
-  // no routine begins an attempt beside an accepted one, so the second row is a fixture
-  suite.effect('another attempt of the intent is accepted', () =>
-    Effect.gen(function* acceptedSibling() {
-      const world = yield* setup();
-      const attempt = yield* begunAttempt(world);
-      const routines = routinesOf(world, attempt);
-      yield* routines.bind(fixtureBinding);
-      yield* asDatabaseOwner(
-        sql`insert into communications.delivery_attempts
+    // no routine begins an attempt beside an accepted one, so the second row is a fixture
+    suite.effect('another attempt of the intent is accepted', () =>
+      Effect.gen(function* acceptedSibling() {
+        const world = yield* setup();
+        const attempt = yield* begunAttempt(world);
+        const routines = routinesOf(world, attempt);
+        yield* routines.bind(fixtureBinding);
+        yield* asDatabaseOwner(
+          sql`insert into communications.delivery_attempts
           (attempt_id, tenant_id, intent_id, attempt_number, state, evidence, prepared_at, finished_at)
           values (gen_random_uuid(), ${world.tenantId}, ${attempt.intentId}, 2, 'ACCEPTED',
             '{"kind":"ACCEPTED"}'::jsonb, clock_timestamp(), clock_timestamp())`,
-      );
-      expect((yield* routines.authorize(30_000)).outcome).toBe('BLOCKED');
-    }),
-  );
-});
+        );
+        expect((yield* routines.authorize(30_000)).outcome).toBe('BLOCKED');
+      }),
+    );
+  },
+);
 
 /** Long enough for a statement that waits at no lock to have returned, and for the release to take its time. */
 const A_MOMENT = '1500 millis';
@@ -104,7 +108,7 @@ const stillWaiting = <Value, Failure>(fiber: Fiber.Fiber<Value, Failure>, releas
     Effect.ensuring(release),
   );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the intent lock of the permit and of the close (#1656 M3)',
   (suite) => {
     suite.effect('an uncommitted ingest holds the permit back, and the permit then sees what it recorded', () =>
@@ -160,7 +164,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
 /** A provider that never answers, so only the deadline ends the call. */
 const silent = () => handoffDouble(() => Effect.never);
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the call is cut at the smaller of the two deadlines (#1656 M3)',
   (suite) => {
     suite.effect(
@@ -213,7 +217,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'no call starts with less time than the transport may take (#1605, #1656 GOLD F5)',
   (suite) => {
     suite.effect(
@@ -288,7 +292,7 @@ const excessBinding = (handoff: ReturnType<typeof handoffDouble>) => ({
   ).pipe(Layer.provide(handoff.layer)),
 });
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a binding that is not the published shape (#1656 M3)',
   (suite) => {
     suite.effect('is a defect of the adapter at the binding itself: nothing is recorded and nothing is called', () =>

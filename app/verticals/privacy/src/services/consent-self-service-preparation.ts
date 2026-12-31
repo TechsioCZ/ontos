@@ -1,4 +1,5 @@
 import type { ActionServicePreparationContext, OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { Clock, DateTime, Effect, Option, Schema } from 'effect';
 
 import { ConsentSelfServicePayloadSchema } from '../../shared/actions/consent-self-service.ts';
@@ -148,7 +149,7 @@ const checkPartyValidity = Effect.fn('ConsentSelfServicePreparation.checkPartyVa
   if (currentTime >= prepared.deadline || currentTime < prepared.deadline - maximumPreparationLifetimeMilliseconds) {
     return yield* unavailable();
   }
-  const now = DateTime.formatIso(yield* DateTime.now);
+  const now = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
   for (const evidence of prepared.partyEvidence) {
     if (
       !isPrivacyInstantAtOrBefore(evidence.observedAt, now) ||
@@ -223,7 +224,7 @@ export const preparedConsentSelfServicePorts = (
 
 export const checkPreparedConsentAuthorityObservation = Effect.fn('ConsentSelfServicePreparation.checkAuthority')(
   function* checkAuthority(prepared: PreparedConsentAuthorityObservation): Effect.fn.Return<void, PreparationFailure> {
-    const now = DateTime.formatIso(yield* DateTime.now);
+    const now = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
     if (
       prepared.fact.kind === 'OPERATION_SCOPED' &&
       (!isPrivacyInstantAtOrBefore(prepared.fact.verifiedAt, now) ||
@@ -274,7 +275,7 @@ export const observeConsentSelfServicePreparation = Effect.fn('ConsentSelfServic
         scope: context.scope,
         subjects: snapshotSubjects(payload, context, snapshot),
       }) ?? authority.ports;
-    const now = DateTime.formatIso(yield* DateTime.now);
+    const now = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
     const principalRef = { principalId: context.scope.principalId, tenantId: context.scope.tenantId };
     let fact: TrustedConsentSelfServiceAuthorityFact;
     if (payload.path.kind === 'CURRENT_PROFILE_BINDING') {

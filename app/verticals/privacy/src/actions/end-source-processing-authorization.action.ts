@@ -2,7 +2,7 @@
 // @ontos-action-owner privacy.core
 // @ontos-action-slug end-source-processing-authorization
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Option } from 'effect';
 
 import {
@@ -47,7 +47,7 @@ export const handleEndSourceProcessingAuthorization = Effect.fn('EndSourceProces
     const ended = yield* context.services.end(
       {
         ...current.value,
-        endedAt: DateTime.formatIso(yield* DateTime.now),
+        endedAt: DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
         endedBy: { principalId: context.scope.principalId, tenantId: scope.tenantId },
         endReason: payload.reason,
         lifecycle: 'ENDED',

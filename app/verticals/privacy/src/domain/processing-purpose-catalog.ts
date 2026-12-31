@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
@@ -105,7 +106,7 @@ const makeRepository = (crypto: SecureRandom.SecureRandom['Service']): Processin
             reason: validation.reason,
           });
         }
-        const recordedAt = DateTime.formatIso(yield* DateTime.now);
+        const recordedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
         const version: PurposeVersion = {
           effectiveFrom: input.effectiveFrom,
           effectiveTo: null,
@@ -127,7 +128,7 @@ const makeRepository = (crypto: SecureRandom.SecureRandom['Service']): Processin
     create: Effect.fn('makeInMemoryProcessingPurposeRepository.create')(
       function* create(tenantId, legalEntityId, _actionInvocationId, input) {
         const [purposeId, versionId] = yield* Effect.all([crypto.uuidV4(), crypto.uuidV4()], { concurrency: 2 });
-        const createdAt = DateTime.formatIso(yield* DateTime.now);
+        const createdAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
         const purpose: ProcessingPurpose = {
           businessCode: input.businessCode,
           createdAt,

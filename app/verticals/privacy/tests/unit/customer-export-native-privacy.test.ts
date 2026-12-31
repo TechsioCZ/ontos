@@ -36,6 +36,7 @@ import { evaluateNativeOrganizationProfileExport } from '../../src/services/orga
 import type { OrganizationBusinessApplicabilityServices } from '../../src/services/organization-business-applicability.service.ts';
 import { makeOrganizationBusinessApplicabilityFixture } from '../support/organization-business-applicability.fixture.ts';
 import { NativeOrganizationProfileExportIntentSchema } from '../../shared/apis/organization-business-applicability.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '10000000-0000-4000-8000-000000000002';
@@ -420,7 +421,7 @@ it.layer(NodeCrypto.layer)('finite native company customer export Privacy', (sui
         runSourceProcessingEligibility(request, { scope: nativeScope('commerce-customer-context'), services: current }),
       );
       expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 

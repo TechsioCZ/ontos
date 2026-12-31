@@ -32,6 +32,7 @@ import { privacyOperationRepositoryForScope } from '../../src/persistence/privac
 import { processingPurposeRepositoryForScope } from '../../src/persistence/processing-purpose-postgres-repository.ts';
 import { privacySubjectsPartyProviderComposition } from '../support/party-provider-composition.fixture.ts';
 import { makeSourceProcessingFixture } from '../support/source-processing-fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nativeSourceProcessingScenario = Effect.gen(function* nativeSourceProcessing() {
   // PostgreSQL checks the delegated Read's composition expiry against its own clock.
@@ -540,11 +541,11 @@ const nativeSourceProcessingScenario = Effect.gen(function* nativeSourceProcessi
   }).pipe(Effect.provideContext(yield* Layer.build(native.layer)));
 });
 
-it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestClock.layer()), { excludeTestServices: true })(
-  (suite) => {
-    suite.effect(
-      'checks exact current source processing through governed Read and native Privacy ledgers',
-      () => nativeSourceProcessingScenario,
-    );
-  },
-);
+it.layer(Layer.merge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestClock.layer()), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
+  suite.effect(
+    'checks exact current source processing through governed Read and native Privacy ledgers',
+    () => nativeSourceProcessingScenario,
+  );
+});

@@ -8,7 +8,7 @@ import type {
   ActionServicePreparationContext,
   OperationalScope,
 } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { readVerifiedGatewayScopeAssertion } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { DateTime, Effect, Option, Schema } from 'effect';
@@ -201,7 +201,7 @@ export const handleAdmitSourceProcessingSubjects = Effect.fn('AdmitSourceProcess
       return yield* rejected('The owner-bound customer has not been admitted');
     }
     yield* requireMembershipCustomers(resolved, context);
-    const admittedAt = DateTime.formatIso(yield* DateTime.now);
+    const admittedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
     const subjects = yield* Effect.forEach(
       resolved,
       ({ item, known, profileSource }) =>

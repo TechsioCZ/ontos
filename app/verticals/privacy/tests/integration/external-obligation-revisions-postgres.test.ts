@@ -27,6 +27,7 @@ import {
   privacyLedgerDatabaseLive,
 } from '../support/privacy-ledger-scope.ts';
 import type { PrivacyLedgerScope } from '../support/privacy-ledger-scope.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1677 — External Obligations against their REAL table in PostgreSQL as the runtime role with row-level security,
@@ -166,9 +167,12 @@ const world = Effect.fn('PrivacyTests.externalObligationWorld')(function* makeWo
   return { obligation, publishedRefusal, record, scope, stored: storedIn(scope) };
 });
 
-it.layer(Layer.mergeAll(NodeCrypto.layer, DatabaseConfigLive, privacyLedgerDatabaseLive), {
-  excludeTestServices: true,
-})('#1677 an External Obligation keeps its identity and needs evidence for an effect (native PostgreSQL)', (suite) => {
+it.layer(
+  Layer.merge(Layer.mergeAll(NodeCrypto.layer, DatabaseConfigLive, privacyLedgerDatabaseLive), standInDatabaseClock),
+  {
+    excludeTestServices: true,
+  },
+)('#1677 an External Obligation keeps its identity and needs evidence for an effect (native PostgreSQL)', (suite) => {
   suite.effect('stores an acknowledged request as pending, and refuses to call it achieved without evidence', () =>
     Effect.gen(function* acknowledged() {
       const w = yield* world();

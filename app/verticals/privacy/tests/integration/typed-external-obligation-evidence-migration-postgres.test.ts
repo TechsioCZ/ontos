@@ -16,6 +16,7 @@ import {
   inPrivacyLedger,
   privacyLedgerDatabaseLive,
 } from '../support/privacy-ledger-scope.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [AD-6 / review #8a] `20261208203228_typed-external-obligation-evidence` against rows the earlier release wrote. This vertical
@@ -119,7 +120,7 @@ const recorded = Effect.fn('TypedEvidenceMigrationTest.recorded')(function* reco
   return { obligationId, stored };
 });
 
-it.layer(layer, { excludeTestServices: true })(
+it.layer(Layer.merge(layer, standInDatabaseClock), { excludeTestServices: true })(
   'typed External Obligation evidence migration (20261208203228)',
   (suite) => {
     suite.effect("turns a legacy ACHIEVED row and a legacy PENDING row into records today's schema decodes", () =>

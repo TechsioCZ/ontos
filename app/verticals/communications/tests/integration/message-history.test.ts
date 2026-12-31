@@ -1,7 +1,7 @@
 import { findPostgresFailure } from '@app/core-runtime';
 
 import { eq } from 'drizzle-orm';
-import { DateTime, Effect, Exit, Option, Redacted, Schema } from 'effect';
+import { Layer, DateTime, Effect, Exit, Option, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { DeliveryAttemptIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
@@ -44,6 +44,7 @@ import { decided, intakeWorld } from '../support/intake-world.ts';
 import { baseIdentity, seedLanguages } from '../support/language-fixtures.ts';
 import { adminClient, actorWith, makeRuntimeDatabase, nativePlatform, nextId } from '../support/persistence.fixture.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1402] The truthful message history on native PostgreSQL, as the runtime role and through the REAL scoped routines. The
@@ -217,7 +218,7 @@ const insertResendLink = (
       .values({ linkedAt, originalIntentId, reasonCode, resendIntentId, tenantId: world.tenantId }),
   );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'Truthful message history on native PostgreSQL (#1402)',
   (suite) => {
     suite.effect(

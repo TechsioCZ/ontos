@@ -17,6 +17,7 @@ import { dsrSubstantiveDecisionAuthorityUnavailable } from '../../src/actions/pr
 import type { DsrSubstantiveDecisionAuthorityService } from '../../src/actions/privacy-dsr-substantive-decision-authority.ts';
 import { PrivacyActionRejected } from '../../src/actions/privacy-operation-action-support.ts';
 import { PrivacyOperationPersistenceError } from '../../src/persistence/privacy-operation-repository.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000002';
@@ -143,7 +144,7 @@ describe('DSR substantive decision authority boundary', () => {
         return;
       }
       expect(recordedAuthority.decision).toEqual(result);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails closed when the DSR substantive decision authority is unavailable', () =>
@@ -152,7 +153,7 @@ describe('DSR substantive decision authority boundary', () => {
       const error = yield* Effect.flip(handleRecordDsrSubstantiveDecision(request, context));
 
       expect(Schema.is(PrivacyOperationPersistenceError)(error)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a forged authority result outside the exact case and scope', () =>
@@ -176,6 +177,6 @@ describe('DSR substantive decision authority boundary', () => {
       const error = yield* Effect.flip(handleRecordDsrSubstantiveDecision(request, context));
 
       expect(Schema.is(PrivacyActionRejected)(error)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

@@ -16,15 +16,19 @@ import { noticeAcknowledgements } from '../../src/database/schema.ts';
 import { noticeAcknowledgementRepositoryForScope } from '../../src/persistence/notice-provision-postgres-repository.ts';
 import { privacyOperationRepositoryForScope } from '../../src/persistence/privacy-operation-postgres-repository.ts';
 import { processingPurposeRepositoryForScope } from '../../src/persistence/processing-purpose-postgres-repository.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 class AcknowledgementRollback extends Schema.TaggedError<AcknowledgementRollback>()('AcknowledgementRollback', {}) {}
 
 /** Persistence fixtures only: these records establish neither Current authority nor a public acknowledgement. */
 it.layer(
-  Layer.mergeAll(
-    NodeCrypto.layer,
-    NodeServices.layer,
-    NodeChildProcessSpawner.layer.pipe(Layer.provide(NodeServices.layer)),
+  Layer.merge(
+    Layer.mergeAll(
+      NodeCrypto.layer,
+      NodeServices.layer,
+      NodeChildProcessSpawner.layer.pipe(Layer.provide(NodeServices.layer)),
+    ),
+    standInDatabaseClock,
   ),
   { excludeTestServices: true },
 )((suite) => {

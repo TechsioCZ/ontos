@@ -62,6 +62,7 @@ import { updateDsrCaseAction } from '../../src/actions/update-dsr-case.action.ts
 import { upsertDsrOwnerTaskAction } from '../../src/actions/upsert-dsr-owner-task.action.ts';
 import { dsrCasesRead } from '../../src/api/dsr-cases.read.ts';
 import { PrivacyOperationPersistenceError } from '../../src/persistence/privacy-operation-repository.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
@@ -700,9 +701,12 @@ it('rejects mismatched TEST endpoint metadata, elevated native identities and su
   expect(dsrTestStorageGuards.privileges({ ...allowed, select: false })).toBe(false);
 });
 
-it.layer(Layer.mergeAll(UnrecordedStaffWritersLive, nativeServices, FetchHttpClient.layer), {
-  excludeTestServices: true,
-})((suite) => {
+it.layer(
+  Layer.merge(Layer.mergeAll(UnrecordedStaffWritersLive, nativeServices, FetchHttpClient.layer), standInDatabaseClock),
+  {
+    excludeTestServices: true,
+  },
+)((suite) => {
   suite.effect(
     'persists both required owners of one obligation and gates final response, delivery, closure and replay',
     () =>
@@ -881,7 +885,9 @@ it.layer(Layer.mergeAll(UnrecordedStaffWritersLive, nativeServices, FetchHttpCli
   );
 });
 
-it.layer(Layer.mergeAll(nativeServices, FetchHttpClient.layer), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(nativeServices, FetchHttpClient.layer), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     'TEST native redemption serializes duplicates, preserves replay across restart and retains typed store failure',
     () =>

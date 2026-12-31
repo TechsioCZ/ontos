@@ -44,6 +44,7 @@ import { inMemoryIntakePort } from '../support/in-memory-intake-port.ts';
 import { makeInMemoryResendPort } from '../support/in-memory-resend-port.ts';
 import { baseIdentity, makeInMemoryLanguagePolicyPort, seedLanguages } from '../support/language-fixtures.ts';
 import { makeInMemoryTemplatePort } from '../support/in-memory-template-port.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * End to end through the PUBLIC Action boundary of the Core Action runtime (access gate for a registered source workload,
@@ -251,7 +252,7 @@ it.layer(NodeCrypto.layer)('Explicit Resend over the public Action boundary (#14
         expect(t.resend.reads).toEqual([]);
         expect(t.recipients.queries).toEqual([]);
         expect(t.privacy.queries).toEqual([]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect(
@@ -287,7 +288,7 @@ it.layer(NodeCrypto.layer)('Explicit Resend over the public Action boundary (#14
         expect(refused.outcome === 'DECIDED' && refused.decision).toEqual(
           notThere.outcome === 'DECIDED' && notThere.decision,
         );
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -327,7 +328,7 @@ it.layer(NodeCrypto.layer)('Resend admission reads only the named original', (su
         decision: { kind: 'NO_MESSAGE', reason: 'RESEND_ORIGINAL_TYPE_MISMATCH' },
       });
       expect(mismatch.harness.snapshot().preparationQueries).toHaveLength(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -348,7 +349,7 @@ it.layer(NodeCrypto.layer)('Communication Request intake over the public Action 
       expect(t.source.state.reads).toBe(2);
       expect(t.intake.decisions).toHaveLength(1);
       expect(t.harness.snapshot().committed.at(-1)?.evidence.outboxMessages).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   for (const failure of ['existence', 'resend'] as const) {
@@ -375,7 +376,7 @@ it.layer(NodeCrypto.layer)('Communication Request intake over the public Action 
         expect(t.source.state.reads).toBe(sourceReads);
         expect(t.intake.decisions).toHaveLength(1);
         expect(t.harness.snapshot().committed.at(-1)?.evidence.outboxMessages).toEqual([]);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
     suite.effect(`a typed ${failure} snapshot failure without a winner remains unavailable`, () =>
       Effect.gen(function* snapshotNoWinner() {
@@ -393,7 +394,7 @@ it.layer(NodeCrypto.layer)('Communication Request intake over the public Action 
         expect(t.source.state.reads).toBe(0);
         expect(t.intake.stored.size).toBe(0);
         expect(t.harness.snapshot().committed).toEqual([]);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 
@@ -408,7 +409,7 @@ it.layer(NodeCrypto.layer)('Communication Request intake over the public Action 
       ).toMatchObject({ code: 'communication_decision_unavailable' });
       expect(t.intake.stored.size).toBe(0);
       expect(t.harness.snapshot().committed).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   suite.effect('revocation after admission but before the preparation lookup reads no Communications data', () =>
     Effect.gen(function* revokeAfterAdmission() {
@@ -425,7 +426,7 @@ it.layer(NodeCrypto.layer)('Communication Request intake over the public Action 
       expect(t.harness.snapshot().preparationQueries).toEqual([]);
       expect(t.source.state.reads).toBe(0);
       expect(t.harness.snapshot().committed).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   suite.effect('a revoked source execution cannot prepare a decision or queue an intent', () =>
     Effect.gen(function* revokedSourceExecution() {
@@ -436,7 +437,7 @@ it.layer(NodeCrypto.layer)('Communication Request intake over the public Action 
       expect(t.intake.stored.size).toBe(0);
       expect(t.harness.snapshot().preparationQueries).toEqual([]);
       expect(t.harness.snapshot().committed).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   suite.effect(
     '[AC-01 S01 S03] a source request yields 0, 1 and N messages with stable identities; an event alone creates nothing',
@@ -479,7 +480,7 @@ it.layer(NodeCrypto.layer)('Communication Request intake over the public Action 
         expect(oneAgain).toEqual({ ...one, replayed: true });
         // only the three submitted requests exist; a Domain Event without a request created nothing
         expect(t.intake.stored.size).toBe(3);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect(
@@ -512,7 +513,7 @@ it.layer(NodeCrypto.layer)('Communication Request intake over the public Action 
         );
         expect(real).toMatchObject({ decision: { kind: 'MESSAGE_INTENTS' }, outcome: 'DECIDED' });
         expect(t.intake.stored.size).toBe(1);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect(
@@ -543,7 +544,7 @@ it.layer(NodeCrypto.layer)('Communication Request intake over the public Action 
         });
         expect(t.intake.conflicts).toHaveLength(1);
         expect(t.intake.stored.size).toBe(1);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('[trusted scope] a payload claiming another Tenant is refused by the Action and stores nothing', () =>
@@ -560,7 +561,7 @@ it.layer(NodeCrypto.layer)('Communication Request intake over the public Action 
       );
       expect(Schema.is(CommunicationRequestScopeMismatch)(failure)).toBe(true);
       expect(t.intake.stored.size).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect(
@@ -579,7 +580,7 @@ it.layer(NodeCrypto.layer)('Communication Request intake over the public Action 
         expect(
           yield* own.issue(communicationRequest({ bindings: [originalRecipient('customer-1')], tenantId }), 'k-own'),
         ).toMatchObject({ outcome: 'DECIDED' });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it('[AC-02] the public payload is the published contract: an extra field, an address or a language is refused', () => {

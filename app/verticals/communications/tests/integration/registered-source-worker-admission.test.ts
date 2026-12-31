@@ -2,7 +2,7 @@ import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { makeAccessDecisionService } from '@app/core-runtime/access/enforcement';
 import type { AccessDecisionPorts } from '@app/core-runtime/access/enforcement';
-import { Effect, Option, Schema } from 'effect';
+import { Layer, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { CommunicationRequestSourceMismatch } from '../../shared/communication-intake-errors.ts';
@@ -14,6 +14,7 @@ import { makeRuntimeDatabase, nativePlatform } from '../support/persistence.fixt
 import { fixtureType } from '../unit/support/catalog-fixtures.ts';
 import { asSourceWorker } from '../support/source-worker-principal.ts';
 import type { SourceWorkerOverrides } from '../support/source-worker-principal.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1406 D1: the admission of the Portal Auth source worker -> Communications hop. Commerce Customer Context's source worker
@@ -87,7 +88,7 @@ const gateWith = (registry: Readonly<Record<string, readonly string[]>>) => {
     });
 };
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'The Portal Auth source worker -> Communications admission (#1406 D1)',
   (suite) => {
     it.effect(

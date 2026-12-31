@@ -2,7 +2,7 @@
 // @ontos-action-owner privacy.core
 // @ontos-action-slug evaluate-processing-eligibility
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect } from 'effect';
 
 import {
@@ -44,7 +44,7 @@ const handleEvaluateProcessingEligibility = Effect.fn('EvaluateProcessingEligibi
     context: ActionHandlerContext<typeof privacyActionDomainEvents, EvaluateProcessingEligibilityServices>,
   ) {
     const scope = yield* requirePrivacyActionScope(context.scope);
-    const asOf = DateTime.formatIso(yield* DateTime.now);
+    const asOf = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
     const authority = yield* context.services.authority
       .resolveEligibility({
         asOf,

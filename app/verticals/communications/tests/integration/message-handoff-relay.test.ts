@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { relayActionOf } from '../support/handoff-relay.ts';
@@ -15,6 +15,7 @@ import {
   stepWith,
 } from '../support/recovery-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1618] The handoff relay THROUGH the public boundary of the Action runtime, as its integration principal calls it, over
@@ -28,7 +29,7 @@ const setup = makeRuntimeDatabase().pipe(
   Effect.flatMap((database) => intakeWorld(database, { recipients: ['customer-1', 'customer-2'] })),
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the handoff relay asks only for an evaluation that is due (#1618, #1632)',
   (suite) => {
     suite.effect('queues the evaluation of a never-evaluated intent with identities only', () =>

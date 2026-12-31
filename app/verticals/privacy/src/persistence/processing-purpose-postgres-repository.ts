@@ -2,7 +2,7 @@ import { ProcessingPurposeRepository } from './processing-purpose-repository.ts'
 import type { ProcessingPurposeRepositoryService } from './processing-purpose-repository.ts';
 import type { DataAccessEventInput, OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { capturePrivacyRead } from './privacy-read-evidence.ts';
-import { OperationContextUnavailable } from '@app/core-runtime';
+import { OperationContextUnavailable, trustedNow } from '@app/core-runtime';
 import { and, asc, eq } from 'drizzle-orm';
 import { flow, DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -200,7 +200,7 @@ const makeRepository = Effect.fn('ProcessingPurposePostgresRepository.make')(fun
       });
     }
     const previous = current.versions.at(-1);
-    const nowDateTime = yield* DateTime.now;
+    const nowDateTime = yield* trustedNow.pipe(Effect.orDie);
     const now = DateTime.toDateUtc(nowDateTime);
     const version: PurposeVersion = {
       effectiveFrom: input.effectiveFrom,
@@ -335,7 +335,7 @@ const makeRepository = Effect.fn('ProcessingPurposePostgresRepository.make')(fun
     ) {
       const [tenantId, legalEntityId, actionInvocationId, input] = args;
       yield* assertScope(tenantId, legalEntityId);
-      const nowDateTime = yield* DateTime.now;
+      const nowDateTime = yield* trustedNow.pipe(Effect.orDie);
       const now = DateTime.toDateUtc(nowDateTime);
       const [processingPurposeId, versionId] = yield* Effect.all([crypto.uuidV4(), crypto.uuidV4()], {
         concurrency: 2,

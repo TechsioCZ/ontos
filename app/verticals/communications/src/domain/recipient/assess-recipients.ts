@@ -1,4 +1,6 @@
-import { DateTime, Effect, Exit, identity, Option } from 'effect';
+import { trustedNow } from '@app/core-runtime';
+import { Effect, Exit, identity, Option } from 'effect';
+import type { DateTime } from 'effect';
 
 import type { CommunicationDecisionRequest, RecipientFact } from '../catalog/decision-request.ts';
 import type { TransactionalMessageType } from '../catalog/message-type.ts';
@@ -146,7 +148,7 @@ export const evaluatedRecipientOf = (
 export const assessRecipients = Effect.fn('Communications.assessRecipients')(function* assessAll(
   input: RecipientEvaluationInput,
 ) {
-  const evaluatedAt = yield* DateTime.now;
+  const evaluatedAt = yield* trustedNow.pipe(Effect.orDie);
   const stages = bindOriginalRecipients(input.type, input.scope, input.bindings);
   const assessments = yield* Effect.forEach(
     stages,

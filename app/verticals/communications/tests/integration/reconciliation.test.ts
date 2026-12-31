@@ -1,4 +1,4 @@
-import { DateTime, Effect } from 'effect';
+import { Layer, DateTime, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type { MessageHandoff } from '../../src/domain/handoff/message-handoff.ts';
@@ -28,6 +28,7 @@ import {
   stepWith,
 } from '../support/recovery-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const setup = (options: Parameters<typeof intakeWorld>[1] = {}) =>
   makeRuntimeDatabase().pipe(Effect.flatMap((database) => intakeWorld(database, options)));
@@ -61,7 +62,7 @@ const unknownEffect = Effect.fn('ReconciliationTest.unknownEffect')(function* un
   return { first, handoff, intentId, now, requestId, target, world };
 });
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'Reconciliation of an uncertain provider effect (#1403)',
   (suite) => {
     suite.effect(
@@ -317,7 +318,7 @@ type CanSubmit<Program extends (...args: never[]) => object> = [
  * answers are the labelled double's; they stand for the ambiguous results of a provider (a 409, a 5xx, a lost or unreadable
  * answer, a timeout) and for an exhausted rate limit or quota. No lookup of any provider exists.
  */
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'Nothing but qualified evidence ends the doubt (#1657, #1659)',
   (suite) => {
     it('reconciliation cannot submit: its type requires no Messaging Adapter, unlike the evaluation that follows it', () => {

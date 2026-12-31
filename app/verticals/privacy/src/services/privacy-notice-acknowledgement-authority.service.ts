@@ -7,7 +7,7 @@ import type {
   ActionServiceFactory,
   ActionServicePreflight,
 } from '@app/core-runtime';
-import { OperationContextUnavailable } from '@app/core-runtime';
+import { OperationContextUnavailable, trustedNow } from '@app/core-runtime';
 import {
   prepareNoticeSubjectAuthority,
   resolvePreparedNoticeSubject,
@@ -291,7 +291,7 @@ export const makePrivacyNoticeInformationStep = Effect.gen(function* makeInforma
             return yield* invalid();
           }
           const acknowledgementId = yield* crypto.uuidV4();
-          const acknowledgedAt = DateTime.formatIso(yield* DateTime.now);
+          const acknowledgedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
           yield* resolveNoticePresentationScope(notice, claims, acknowledgedAt);
           if ((comparePrivacyNoticeInstants(claims.servedAt, acknowledgedAt) ?? Number.NaN) > 0) {
             return yield* invalid();
@@ -309,7 +309,11 @@ export const makePrivacyNoticeInformationStep = Effect.gen(function* makeInforma
           }).pipe(Effect.mapError(unavailable));
           const retained = yield* acknowledgements.record(acknowledgement);
           // A uniqueness wait can cross the effective end. Core rolls this insertion back on failure.
-          yield* resolveNoticePresentationScope(notice, claims, DateTime.formatIso(yield* DateTime.now));
+          yield* resolveNoticePresentationScope(
+            notice,
+            claims,
+            DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
+          );
           return {
             acknowledgedAt: retained.acknowledgedAt,
             acknowledgementRef: {
@@ -331,12 +335,12 @@ export const makePrivacyNoticeInformationStep = Effect.gen(function* makeInforma
           const notice = yield* exactNotice(repository, scope, target);
           const [material, presentationId] = yield* Effect.all(
             [
-              materialBinding(notice, target, integrity, DateTime.formatIso(yield* DateTime.now)),
+              materialBinding(notice, target, integrity, DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie))),
               Effect.suspend(() => crypto.uuidV4()),
             ],
             { concurrency: 1 },
           );
-          const servedAt = DateTime.formatIso(yield* DateTime.now);
+          const servedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
           yield* resolveNoticePresentationScope(notice, target, servedAt);
           const claims: PrivacyNoticePresentationClaims = {
             ...material,
@@ -349,7 +353,11 @@ export const makePrivacyNoticeInformationStep = Effect.gen(function* makeInforma
           };
           const presentationReceipt = yield* integrity.seal(claims);
           // Signing may block across an end boundary; no protected result is released on an expired version.
-          yield* resolveNoticePresentationScope(notice, target, DateTime.formatIso(yield* DateTime.now));
+          yield* resolveNoticePresentationScope(
+            notice,
+            target,
+            DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
+          );
           return { notice, presentationReceipt };
         }),
       };

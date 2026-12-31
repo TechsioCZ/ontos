@@ -21,6 +21,7 @@ import {
   PrivacySubjectPartyCredentials,
   PrivacySubjectPartyOwnerLive,
 } from '../../src/persistence/privacy-subject-party-owner.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const now = '2026-10-20T12:00:00.000Z';
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -248,7 +249,7 @@ it.effect('proves pre-grant Subject authority without the right to read the prof
     expect(proof.partyCredentials).toBe(2);
     expect(proof.issued).toEqual(Array.from({ length: 4 }, () => scope));
     expect(proof.calls.at(-1)).toContain(consentBindingPath);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('returns a definite typed denial only for the owner permission denial', () =>
@@ -265,7 +266,7 @@ it.effect('returns a definite typed denial only for the owner permission denial'
     expect(failureOf(yield* run({ onBinding: unavailableProblem }))).toMatchObject({
       code: 'privacy_notice_acknowledgement_unavailable',
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('fails closed for a foreign scope, a missing Subject and an inexact or stale binding', () =>
@@ -305,7 +306,7 @@ it.effect('rejects a binding that changed between the two owner observations', (
       const proof = yield* run({ onBinding: (attempt) => (attempt === 2 ? Response.json(changed) : undefined) });
       expect(failureOf(proof)).toMatchObject({ code: 'privacy_notice_acknowledgement_conflict' });
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects unsupported credential kinds before acquiring any foreign-owner authority', () =>
@@ -374,5 +375,5 @@ it.effect('binds prepared Notice authority to the exact Subject, Principal and l
     yield* TestClock.adjust('30 seconds');
     expect(yield* checkPreparedNoticeSubjectValidity(prepared).pipe(Effect.isFailure)).toBe(true);
     expect(calls).toBe(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

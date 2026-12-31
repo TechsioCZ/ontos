@@ -22,6 +22,7 @@ import {
   preparedCommerceConsentExecution,
 } from '../../src/actions/commerce-consent-authority.ts';
 import { consentSelfServiceAction, handleConsentSelfService } from '../../src/actions/consent-self-service.action.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const privacyConsentPostgresAcceptanceScenario = Effect.fn('privacyConsentPostgresAcceptance')(
   function* privacyConsentPostgresAcceptance() {
@@ -540,7 +541,7 @@ const privacyConsentPostgresAcceptanceScenario = Effect.fn('privacyConsentPostgr
   },
 );
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'proves web-collected EMAIL consent, channel isolation, replay, ordering, acknowledged receipt retries, and immutability in PostgreSQL',
     privacyConsentPostgresAcceptanceScenario,

@@ -36,6 +36,7 @@ import {
   privacyLedgerDatabaseLive,
 } from '../support/privacy-ledger-scope.ts';
 import type { PrivacyLedgerScope } from '../support/privacy-ledger-scope.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1396 — the Privacy owner's public source-processing contract, proven against its REAL ledgers in PostgreSQL for the
@@ -355,7 +356,7 @@ const reasonCodesOf = (response: ReturnType<typeof denialOf>): readonly string[]
     ? response.eligibility.evidence.reasonCodes
     : [];
 
-it.layer(layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('proves ALLOWED, NOT_ALLOWED and INDETERMINATE as three distinct owner results for Communications', () =>
     Effect.gen(function* threeOutcomes() {
       const scope = yield* freshPrivacyLedgerScope();

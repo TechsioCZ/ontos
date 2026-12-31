@@ -52,6 +52,7 @@ import { makeInMemoryTemplatePort } from '../support/in-memory-template-port.ts'
 import { baseIdentity, makeInMemoryLanguagePolicyPort, seedLanguages } from '../support/language-fixtures.ts';
 import { adminOne, companyScope, fictionalDraft, identity } from '../support/template-fixtures.ts';
 import { FIXTURE_TENANT_ID } from './support/catalog-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1405, #1665: the invitation message over the PRODUCTION owner ports. The invitation owner and Privacy are LABELLED
@@ -147,7 +148,7 @@ it.layer(NodeCrypto.layer)('The invitation decision over the production owner po
       ]);
       // an intake never releases anything
       expect(owner.released).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect(
@@ -161,7 +162,7 @@ it.layer(NodeCrypto.layer)('The invitation decision over the production owner po
         expect(plan.intents).toMatchObject([
           { reason: Option.some('PRIVACY_CONTEXT_AMBIGUOUS'), status: 'SUPPRESSED' },
         ]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   const STOPS = [
@@ -184,7 +185,7 @@ it.layer(NodeCrypto.layer)('The invitation decision over the production owner po
       const plan = yield* decide(invitationOwnerDouble(state));
       expect(noMessageReasonOf(plan)).toBe(reason);
       expect(plan.intents).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect.each(['UNCONFIRMED', 'OUTAGE'] as const)(
@@ -196,7 +197,7 @@ it.layer(NodeCrypto.layer)('The invitation decision over the production owner po
         expect(Schema.is(CommunicationDecisionUnavailable)(failure)).toBe(true);
         owner.state = 'CURRENT';
         expect((yield* decide(owner)).intents.map(({ status }) => status)).toEqual(['PENDING_HANDOFF']);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect.each([
@@ -229,7 +230,7 @@ it.layer(NodeCrypto.layer)('The invitation decision over the production owner po
           Effect.flip,
         );
         expect(failure).toEqual(new SourceOccurrenceUnavailable({ reason }));
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('sends the request’s own contact to the owner, which refuses a contact of another proof', () =>
@@ -247,7 +248,7 @@ it.layer(NodeCrypto.layer)('The invitation decision over the production owner po
         contactProofReference: '60000000-0000-4000-8000-0000000000ff',
         proofReference: INVITATION_FIXTURE.proofReference,
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -360,7 +361,7 @@ describe('The invitation protected release adapter (#1405 AC-04/AC-05, #1665)', 
       expect(JSON.stringify([...answer.ownerSlots, answer.endpoint, answer.ownerValues])).not.toContain(
         'FICTIONAL-PROOF',
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect.each([
@@ -375,7 +376,7 @@ describe('The invitation protected release adapter (#1405 AC-04/AC-05, #1665)', 
     Effect.gen(function* echoed() {
       const answer = yield* release((question) => Effect.succeed(releaseAnswerOf(question, echo)));
       expect(stopOf(answer)).toMatchObject({ cause });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect.each([
@@ -388,7 +389,7 @@ describe('The invitation protected release adapter (#1405 AC-04/AC-05, #1665)', 
   ] as const)('a refusal %s releases nothing and carries %s', ([state, reason]) =>
     Effect.gen(function* refused() {
       expect(yield* release(invitationOwnerDouble(state).release)).toEqual(ProtectedReleaseAnswer.Refused({ reason }));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect.each([
@@ -398,7 +399,7 @@ describe('The invitation protected release adapter (#1405 AC-04/AC-05, #1665)', 
     Effect.gen(function* unavailable() {
       const failure = yield* Effect.flip(release(invitationOwnerDouble(state).release));
       expect(failure).toEqual(new ProtectedReleaseUnavailable({ reason }));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('asks nothing outside the handoff delivery or for a slot the type does not declare', () =>
@@ -407,7 +408,7 @@ describe('The invitation protected release adapter (#1405 AC-04/AC-05, #1665)', 
       yield* Effect.flip(release(owner.release, releaseRequest(), ownerCall));
       yield* Effect.flip(release(owner.release, { ...releaseRequest(), ownerSlots: ['otp_code'] }));
       expect(owner.released).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -452,7 +453,7 @@ it.layer(NodeCrypto.layer)(
           // the link is the owner's to fill, so no preview holds one
           expect(preview).not.toContain('https://');
           expect(`${copy.subject}\n${copy.body}`).not.toMatch(/permission|oprávněn|role|counterparty/iu);
-        }),
+        }).pipe(withStandInDatabaseClock),
     );
 
     it('pins the digests of the wording the owner approved on 9 December 2026: any reworded text fails until re-approved', () => {
@@ -498,7 +499,7 @@ it.layer(NodeCrypto.layer)(
         );
         expect(memory.state.activations).toEqual([]);
         expect(failure).toBeDefined();
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   },
 );

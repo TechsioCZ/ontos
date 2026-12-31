@@ -36,6 +36,7 @@ import {
   processingScope,
 } from './support/privacy-fixtures.ts';
 import { evaluationInput, gateDouble, TEST_GATE_CHECK_TIMEOUT, usable } from './support/recipient-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1397 S13] Language is never a cause for a new Privacy authorisation. The Privacy question Communications asks (the
@@ -164,7 +165,7 @@ it.layer(NodeCrypto.layer)('[#1397 S13] Language is never a cause for a new Priv
           ['trusted malformed', 'selected:cs'],
           ['absent (not established)', 'selected:cs'],
         ]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect(
@@ -180,7 +181,7 @@ it.layer(NodeCrypto.layer)('[#1397 S13] Language is never a cause for a new Priv
         expect(JSON.stringify(yield* wireOf(onlyQuery(stopped.queries)))).toBe(
           JSON.stringify(yield* wireOf(onlyQuery(sent.queries))),
         );
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect(
@@ -226,7 +227,7 @@ it.layer(NodeCrypto.layer)('[#1397 S13] Language is never a cause for a new Priv
           expect(run.languageReads).toBe(0);
           expect(run.decisions.map((decision) => MessageHandoffDecision.$is('Proceed')(decision))).toEqual([true]);
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect(
@@ -282,7 +283,7 @@ it.layer(NodeCrypto.layer)('[#1397 S13] Language is never a cause for a new Priv
         ]);
         expect(jsonKeysOf(JSON.stringify(declared))).toContain('recipientRef');
         expect(languageKeysOf(JSON.stringify(declared))).toEqual([]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('[#1397 S13] the Privacy question and its wire request carry no language field at any depth', () =>
@@ -315,6 +316,6 @@ it.layer(NodeCrypto.layer)('[#1397 S13] Language is never a cause for a new Priv
         expect(Result.isFailure(decodeScope({ ...query.scope, [field]: 'en' }))).toBe(true);
         expect(Result.isFailure(decodeWire({ ...wire, [field]: 'en' }))).toBe(true);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

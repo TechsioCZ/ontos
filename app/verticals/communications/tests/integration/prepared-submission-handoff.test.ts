@@ -69,6 +69,7 @@ import {
   stepWith,
   stopsOf,
 } from '../support/recovery-world.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1617] The boundary between Communications and the Messaging Adapter on native PostgreSQL as the runtime role, through
@@ -149,7 +150,7 @@ const probingTransport = (handoff: ReturnType<typeof handoffDouble>) => {
   return { altered, authorizations, layer, reachedBeforeAuthorized };
 };
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the prepared transport input of one attempt (#1617 AC1 AC2)',
   (suite) => {
     suite.effect(
@@ -299,7 +300,7 @@ const answeringFor = (other: Partial<CallAuthorization>) => {
   return { authorizations, layer };
 };
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'an answer for another Tenant or intent is no answer of this attempt (#1617 AC3)',
   (suite) => {
     suite.effect.each([
@@ -355,7 +356,7 @@ const notSubmitting = (outcome: Parameters<typeof handoffResultOf>[1], otherAtte
   return { bound, layer };
 };
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a transport that submits nothing is finished in the transaction that began the attempt (#1617)',
   (suite) => {
     suite.effect.each([
@@ -565,7 +566,7 @@ const RELEASE_STOPS: readonly (readonly [string, ReleaseScript, readonly [string
   ],
 ];
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a release that is not exactly the bound attempt stops before the attempt (#1617 AC5, design 2.2)',
   (suite) => {
     suite.effect.each(RELEASE_STOPS)('%s', ([, answer, [category, cause, proven]]) =>
@@ -745,7 +746,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'original identities and pins survive (#1617 AC3 AC4, GOLD I)',
   (suite) => {
     suite.effect('two recipients that share an address keep their own intent, attempt and recipient', () =>
@@ -866,7 +867,7 @@ const movedEndpointScenario = Effect.gen(function* movedEndpoint() {
   yield* nothingSubmitted(world, handoff, intentId);
 });
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'documents travel as pinned link references only, after one final reading (#1617 AC2, design 2.2)',
   (suite) => {
     suite.effect(
@@ -965,7 +966,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
 const revokedAfterBegin = (world: World, revoke: () => void) =>
   around(world, BEGIN, (transaction) => transaction.pipe(Effect.tap(() => Effect.sync(revoke))));
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the final Current reading runs after the begin, right before the call permit (#1608 F, #1598 R5, #1667)',
   (suite) => {
     suite.effect(

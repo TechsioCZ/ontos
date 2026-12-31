@@ -13,6 +13,7 @@ import {
   lookupRequestOf,
 } from '../support/owner-inventory-communications.fixture.ts';
 import { communicationsOwnerDouble, ownerUnavailable } from '../support/communications-owner-double.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1410 AC-14 AC-15 AC-16, E19] Privacy's public owner-inventory Read asks Communications for its OWN data through the
@@ -46,7 +47,7 @@ const communicationsActivity = (activityTenantId: string) =>
 const entryOf = (answer: Effect.Success<ReturnType<typeof runOwnerInventory>>) =>
   answer.result.entries.find(({ moduleId }) => moduleId === 'communications.core');
 
-it.layer(services, { excludeTestServices: true })(
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })(
   'Privacy -> Communications -> Privacy over the published Owner Coverage contract (AC-15)',
   (suite) => {
     suite.effect('finds the existing own data of the subject and evidences it with owner references', () =>

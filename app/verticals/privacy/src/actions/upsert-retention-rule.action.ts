@@ -2,7 +2,7 @@
 // @ontos-action-owner privacy.core
 // @ontos-action-slug upsert-retention-rule
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect } from 'effect';
 
 import {
@@ -38,7 +38,7 @@ export const handleUpsertRetentionRule = Effect.fn('UpsertRetentionRuleAction.ha
     context: ActionHandlerContext<typeof privacyActionDomainEvents, UpsertRetentionRuleServices>,
   ) {
     const scope = yield* requirePrivacyActionScope(context.scope);
-    const asOf = DateTime.formatIso(yield* DateTime.now);
+    const asOf = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
     const resolution = yield* context.services.governanceAuthority.resolveRule({
       actionInvocationId: context.actionInvocationId,
       asOf,

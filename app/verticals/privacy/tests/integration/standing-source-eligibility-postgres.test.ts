@@ -28,6 +28,7 @@ import {
 } from '../support/privacy-ledger-scope.ts';
 import type { PrivacyLedgerScope } from '../support/privacy-ledger-scope.ts';
 import { makeStandingSourceFixture } from '../support/standing-source-fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * The standing source authorization against Privacy's REAL ledgers in PostgreSQL, through the owner's own repositories
@@ -513,7 +514,7 @@ const nativeSourceProcessingScenario = Effect.gen(function* nativeSourceProcessi
   });
 });
 
-it.layer(layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'checks standing source-route authorization against the native Privacy ledgers',
     () => nativeSourceProcessingScenario,

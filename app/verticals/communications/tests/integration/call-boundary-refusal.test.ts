@@ -1,7 +1,7 @@
 import { loadDatabaseConnectionPair, DATABASE_POOLS } from '@app/core-runtime';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { sql } from 'drizzle-orm';
-import { Cause, Deferred, Effect, Exit, Fiber } from 'effect';
+import { Layer, Cause, Deferred, Effect, Exit, Fiber } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { HandoffStoreUnavailable } from '../../src/handoff/process-intent-handoff.ts';
@@ -34,6 +34,7 @@ import type { World } from '../support/history-world.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
 import { nativePlatform } from '../support/persistence.fixture.ts';
 import { answers, attemptsOf, kindOf } from '../support/recovery-world.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1656] What refuses a call and what the holder of a bound message records when it never made it: native PostgreSQL, the
@@ -80,7 +81,7 @@ const notPendingFixture = (world: World, intentId: Intent) =>
       where tenant_id = ${world.tenantId} and intent_id = ${intentId}`,
   );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the permit honours every stop the retry begin honours (#1656 M1)',
   (suite) => {
     suite.effect(
@@ -215,7 +216,7 @@ const shutDownScenario = (permits: number) =>
     expect(yield* permitsOf(world, intentId)).toHaveLength(permits);
   });
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the holder that never called records so, and the intent continues (#1656 M2)',
   (suite) => {
     suite.effect.each([
@@ -306,7 +307,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
 
 const linesOf = (logs: readonly string[], code: string) => logs.filter((line) => line.includes(code));
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a refused call says why, in one closed line (#1656 L3)',
   (suite) => {
     suite.effect.each([

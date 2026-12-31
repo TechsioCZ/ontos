@@ -19,6 +19,7 @@ import {
 } from '../../src/api/source-processing-eligibility.read.ts';
 import type { SourceProcessingEligibilityServices } from '../../src/api/source-processing-eligibility.read.ts';
 import { makeSourceProcessingFixture } from '../support/source-processing-fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1396 — the public shape of the owner contract for the Communications consumer. These are contract tests; the
@@ -312,7 +313,7 @@ describe('#1396 the caller is bound to the consumer it claims, in both direction
               reason: 'AUTHORITY_NOT_CURRENT',
             });
           }
-        }),
+        }).pipe(withStandInDatabaseClock),
     );
   });
 
@@ -325,7 +326,7 @@ describe('#1396 the caller is bound to the consumer it claims, in both direction
           outcome: 'DENIED',
           reason: 'AUTHORITY_NOT_CURRENT',
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   });
 });

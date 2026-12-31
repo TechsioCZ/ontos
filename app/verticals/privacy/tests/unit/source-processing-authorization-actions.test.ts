@@ -20,6 +20,7 @@ import type { PrivacySubjectRecord } from '../../shared/domain/privacy-subject.t
 import type { SourceProcessingAdmissionRow } from '../../src/persistence/source-processing-authorization-repository.ts';
 import { PrivacyActionRejected } from '../../src/actions/privacy-action-rejected.ts';
 import { makeStandingSourceFixture } from '../support/standing-source-fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const ids = {
   legalEntityId: '30000000-0000-4000-8000-000000000002',
@@ -209,7 +210,7 @@ describe('source processing subject admission', () => {
         subjectId: one.subjectRef.resourceId,
       });
       expect([...subjects.values()].every((record) => record.subject.kind === 'SOURCE_ASSERTED')).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('a renewed grant keeps the same root subject, and a membership requires its owner-bound profile', () =>
     Effect.gen(function* renew() {
@@ -333,7 +334,7 @@ describe('source processing subject admission', () => {
       expect(admissions).toEqual(before);
       expect(candidates).toEqual(candidatesBefore);
       expect(subjects.size).toBe(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('refuses an ended authorization, an unlisted principal and a foreign route', () =>
     Effect.gen(function* refuse() {
@@ -409,7 +410,7 @@ describe('admission of the subjects of one unit', () => {
         admitted.items.map(({ subjectRef }) => subjectRef),
       );
       expect(subjects.size).toBe(3);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('binds the commitments of each customer to its own children and subject', () =>
     Effect.gen(function* children() {
@@ -436,7 +437,7 @@ describe('admission of the subjects of one unit', () => {
         ),
       );
       expect(new Set(answers.flatMap(({ bindingCommitments }) => bindingCommitments)).size).toBe(4);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('writes nothing when one item of the set is not covered or not prepared', () =>
     Effect.gen(function* refusedSet() {
@@ -505,6 +506,6 @@ describe('ending a source processing authorization', () => {
       expect(ended.endedAt).not.toBeNull();
       expect(Exit.isFailure(yield* Effect.exit(run(1)))).toBe(true);
       expect(Exit.isFailure(yield* Effect.exit(run(2)))).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

@@ -101,6 +101,7 @@ import { recordDsrDeadlineAction, DsrDeadlineAuthority } from '../../src/actions
 import { dsrCases, dsrDeadlines } from '../../src/database/schema.ts';
 import { privacyOperationRepositoryForScope } from '../../src/persistence/privacy-operation-postgres-repository.ts';
 import { PrivacyOperationPersistenceError } from '../../src/persistence/privacy-operation-repository.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
@@ -589,7 +590,9 @@ const makeDsrHttp = Effect.fn('DsrExactDeadline.makeHttp')(function* makeDsrHttp
   return { create, deadline, deniedDeadline, read, readPermissionTransportCalls };
 });
 
-it.layer(Layer.mergeAll(nativeServices, FetchHttpClient.layer), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(nativeServices, FetchHttpClient.layer), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   for (const reverse of [false, true]) {
     for (const distinctTimes of [false, true]) {
       suite.effect(

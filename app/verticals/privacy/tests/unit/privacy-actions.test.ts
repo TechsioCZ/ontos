@@ -35,6 +35,7 @@ import {
 import { PrivacyApplicabilityBusinessFactAuthorityError } from '../../src/actions/privacy-applicability-business-fact-authority.ts';
 import { makeInMemoryProcessingPurposeRepository } from '../../src/domain/processing-purpose-catalog.ts';
 import { makeInMemoryNoticeProvisionRepository } from '../../src/persistence/notice-provision-repository.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000001';
 const legalEntityId = '00000000-0000-4000-8000-000000000002';
@@ -198,7 +199,7 @@ describe('Privacy Actions', () => {
           );
           expect(Exit.isSuccess(result)).toBe(kind === 'WITHDRAWN');
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   });
 
@@ -272,7 +273,7 @@ describe('Privacy Actions', () => {
           }),
         );
         expect(error.code).toBe('privacy_action_rejected');
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('creates and retains a Processing Purpose through the Action service seam', () =>
@@ -306,7 +307,7 @@ describe('Privacy Actions', () => {
         expect(result.businessCode).toBe('ACCOUNT_SECURITY');
         expect(result.legalEntityId).toBe(legalEntityId);
         expect(collector.snapshot().auditEvidence['purposeId']).toBe(result.purposeRef.resourceId);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   });
 
@@ -335,7 +336,7 @@ describe('Privacy Actions', () => {
       expect(result.channelProof).toEqual(noticeProof);
       expect(result.outcome).toBe('PROVEN_PROVISION');
       expect(collector.snapshot().auditEvidence['provisionId']).toBe(result.provisionId);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   for (const authoritativeOutcome of [
@@ -367,7 +368,7 @@ describe('Privacy Actions', () => {
         expect(result.outcome).toBe(authoritativeOutcome.outcome);
         expect(result.failureReason).toBe(authoritativeOutcome.failureReason);
         expect(result.channelProof).toBeNull();
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 
@@ -492,7 +493,7 @@ describe('Privacy Actions', () => {
         );
 
         expect(Exit.isFailure(result)).toBe(true);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('rejects consent missing a material dimension required by the authoritative Purpose Version', () =>
@@ -557,7 +558,7 @@ describe('Privacy Actions', () => {
         );
 
         expect(Exit.isFailure(result)).toBe(true);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   });
 

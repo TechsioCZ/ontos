@@ -9,7 +9,7 @@ import type {
   OperationalScope,
   ScopedTransactionExecutor,
 } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint, OperationContextUnavailable } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, OperationContextUnavailable, trustedNow } from '@app/core-runtime';
 import { Context, DateTime, Effect, Layer, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
@@ -170,7 +170,8 @@ export const handleRecordNoticeProvision = Effect.fn('RecordNoticeProvisionActio
     }
     const provision = yield* materializePrivacyNoticeProvision(authoritative, {
       authoritativeProof: authoritative.channelProof ?? null,
-      recordedAt: authoritativeFact.retainedProvision?.recordedAt ?? DateTime.formatIso(yield* DateTime.now),
+      recordedAt:
+        authoritativeFact.retainedProvision?.recordedAt ?? DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
     }).pipe(
       Effect.mapError(
         ({ reason }) => new RecordNoticeProvisionError({ code: 'privacy_notice_provision_invalid', reason }),

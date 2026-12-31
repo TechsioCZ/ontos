@@ -10,6 +10,7 @@ import type { RetentionEvaluationWork } from '../../shared/domain/privacy-retent
 import { AuthoritativePrivacyRetentionRuleVersionSchema } from '../../shared/domain/privacy-retention-rule.ts';
 import type { RetentionEvaluationRoutineRow } from '../../src/persistence/retention-evaluation-worker-persistence.ts';
 import { handleRetentionEvaluation, retentionEvaluationWorker } from '../../src/workers/retention-evaluation.worker.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000002';
@@ -188,7 +189,7 @@ it.effect('processes overdue work only in the one verified owner scope that cont
       'Expected the routine processing time as a Date',
     );
     expect(routineEvaluatedAt.toISOString()).toBe(evaluatedAt);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('commits an indeterminate routine result before returning a typed retryable failure', () => {
@@ -206,7 +207,7 @@ it.effect('commits an indeterminate routine result before returning a typed retr
     expect(callbackCompleted.value).toBe(true);
     expect(failure.code).toBe('RETENTION_STATE_AMBIGUOUS');
     expect(failure.retryable).toBe(true);
-  });
+  }).pipe(withStandInDatabaseClock);
 });
 
 it.effect('rejects legacy completed work without authoritative governance evidence', () =>
@@ -228,7 +229,7 @@ it.effect('rejects legacy completed work without authoritative governance eviden
     );
     expect(failure.code).toBe('RETENTION_STATE_AMBIGUOUS');
     expect(failure.retryable).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects routine work whose authoritative business start differs from queued work', () =>
@@ -246,7 +247,7 @@ it.effect('rejects routine work whose authoritative business start differs from 
     );
     expect(failure.code).toBe('RETENTION_STATE_AMBIGUOUS');
     expect(failure.retryable).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('fails retryably when the exact work is absent from every verified Legal Entity', () =>
@@ -255,7 +256,7 @@ it.effect('fails retryably when the exact work is absent from every verified Leg
     const failure = yield* Effect.flip(runWorker({ [legalEntityId]: notFoundRow, [otherLegalEntityId]: notFoundRow }));
     expect(failure.code).toBe('RETENTION_STATE_UNAVAILABLE');
     expect(failure.retryable).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('never accepts COMPLETED without a matching owner execution outcome reference', () =>
@@ -268,7 +269,7 @@ it.effect('never accepts COMPLETED without a matching owner execution outcome re
     yield* runWorker({
       [legalEntityId]: row('COMPLETED', { ownerOutcomeRef: 'owner-outcome:customer-email:1' }),
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('requires Core-attested fan-out before invoking any owner routine', () => {
@@ -290,7 +291,7 @@ it.effect('requires Core-attested fan-out before invoking any owner routine', ()
     expect(listed).toBe(0);
     expect(failure.code).toBe('WORKER_CONTEXT_INVALID');
     expect(failure.retryable).toBe(false);
-  });
+  }).pipe(withStandInDatabaseClock);
 });
 
 it('declares owner-local authorization and the retention worker identity', () => {

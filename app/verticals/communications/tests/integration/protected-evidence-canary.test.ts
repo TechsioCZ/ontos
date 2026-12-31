@@ -58,6 +58,7 @@ import { attemptsOf, stepWith, stopsOf } from '../support/recovery-world.ts';
 import { providerAnswering, resendAdapter, senderOf, sentText, variablesOf } from '../support/resend-adapter-world.ts';
 import type { ProviderSide } from '../support/resend-adapter-world.ts';
 import { adminOne, fictionalDraft } from '../support/template-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1636] The canary suite of the whole preparation-to-provider path (design 2.6). Every protected value of a message (the
@@ -823,7 +824,7 @@ const canaryScenario = Effect.gen(function* canary() {
   expect(leaksIn(PROTECTED, seen.output)).toEqual([]);
 });
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'no address, token or personalized content reaches ordinary evidence (#1636 AC1 AC2 AC4)',
   (suite) => {
     suite.effect(

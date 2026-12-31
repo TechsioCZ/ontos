@@ -18,6 +18,7 @@ import {
   PrivacySubjectPartyOwner,
   PrivacySubjectPartyOwnerLive,
 } from '../../src/persistence/privacy-subject-party-owner.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const partyRef = Schema.decodeUnknownSync(PrivacyPartyRefSchema)({
@@ -252,7 +253,7 @@ it.effect('requires coherent current PERSON owner facts rather than a structural
     );
     expect(attempts).toBe(before);
     expect(issued).toBe(attempts);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('uses a real source-person owner receipt without fabricating raw type assertions', () =>
@@ -327,5 +328,5 @@ it.effect('uses a real source-person owner receipt without fabricating raw type 
     };
     expect((yield* Effect.flip(resolve())).code).toBe('privacy_operation_persistence_unavailable');
     expect(issued).toBe(calls);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

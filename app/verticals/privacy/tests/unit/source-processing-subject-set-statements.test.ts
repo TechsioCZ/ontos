@@ -14,6 +14,7 @@ import {
 } from '../../src/actions/admit-source-processing-subjects.action.ts';
 import { sourceProcessingAuthorizationRepositoryForScope } from '../../src/persistence/source-processing-authorization-postgres-repository.ts';
 import { makeStandingSourceFixture } from '../support/standing-source-fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const id = (suffix: number) => `30000000-0000-4000-8000-${String(suffix).padStart(12, '0')}`;
 const tenantId = id(1);
@@ -200,7 +201,7 @@ describe('database work of a subject set admission', () => {
       ]);
       expect(sixteen.kinds).toEqual(one.kinds);
       expect(new Set(sixteen.result.items.map(({ subjectRef }) => subjectRef.resourceId)).size).toBe(16);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('creates only the subjects it does not know and refreshes the others in one statement', () =>
@@ -221,7 +222,7 @@ describe('database work of a subject set admission', () => {
         'admission-read',
         'admission-update',
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('prepares the children of 1 and of 16 customers in the same statements', () =>
@@ -233,7 +234,7 @@ describe('database work of a subject set admission', () => {
       expect(sixteen.result.items.map(({ bindingCommitments }) => bindingCommitments.length)).toEqual(
         Array.from({ length: 16 }, () => 2),
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('asks for the proof of an earlier child row only when it names another subject', () =>
@@ -244,7 +245,7 @@ describe('database work of a subject set admission', () => {
       const other = yield* admit(1, 1, { customers: 1, foreignChild: subjectOf(500) });
       expect(other.kinds.filter((kind) => kind === 'fence')).toHaveLength(2);
       expect(other.kinds.at(-1)).toBe('admission-insert');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 

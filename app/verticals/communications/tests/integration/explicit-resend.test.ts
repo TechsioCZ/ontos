@@ -1,4 +1,4 @@
-import { DateTime, Effect, Exit } from 'effect';
+import { Layer, DateTime, Effect, Exit } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { CommunicationRequestIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
@@ -27,6 +27,7 @@ import {
   stepWith,
 } from '../support/recovery-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const setup = (options: Parameters<typeof intakeWorld>[1] = {}) =>
   makeRuntimeDatabase().pipe(Effect.flatMap((database) => intakeWorld(database, options)));
@@ -113,7 +114,7 @@ const noMessageReasonOf = (run: Effect.Success<ReturnType<typeof submitResend>>)
   return result.decision.kind === 'NO_MESSAGE' ? result.decision.reason : undefined;
 };
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'Explicit Resend is a new, owner-authorized communication (#1403)',
   (suite) => {
     suite.effect(

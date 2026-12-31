@@ -2,7 +2,7 @@
 // @ontos-action-owner privacy.core
 // @ontos-action-slug record-processing-intervention
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect } from 'effect';
 import {
   RecordProcessingInterventionPayloadSchema,
@@ -31,7 +31,7 @@ const handleRecordProcessingIntervention = Effect.fn('RecordProcessingInterventi
   >,
 ) {
   const scope = yield* requirePrivacyActionScope(context.scope);
-  const asOf = DateTime.formatIso(yield* DateTime.now);
+  const asOf = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
   const authority = yield* context.services.authority.resolve(payload.request, {
     actionInvocationId: context.actionInvocationId,
     asOf,

@@ -5,6 +5,7 @@ import { Effect, Exit } from 'effect';
 import { readProcessingPurposes } from '../../src/api/processing-purposes.read.ts';
 import { resolvePurposeVersionTimeline } from '../../shared/domain/processing-purpose.ts';
 import { makeInMemoryProcessingPurposeRepository } from '../../src/domain/processing-purpose-catalog.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000001';
 const legalEntityId = '00000000-0000-4000-8000-000000000002';
@@ -84,7 +85,7 @@ it.layer(NodeCrypto.layer)('Processing Purpose catalog', (suite) => {
       expect(purpose.purposeRef.tenantId).toBe(tenantId);
       expect(purpose.versions).toHaveLength(1);
       expect(purpose.versions[0]?.versionNumber).toBe(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('closes the former effective period when a material meaning version is added', () =>
@@ -120,7 +121,7 @@ it.layer(NodeCrypto.layer)('Processing Purpose catalog', (suite) => {
       expect(revised.versions[1]?.materialChangeAssessment?.current.meaning).toBe(
         'Protect the account and detect account takeover attempts',
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('resolves historical meaning without rewriting an earlier Purpose Version', () =>
@@ -156,7 +157,7 @@ it.layer(NodeCrypto.layer)('Processing Purpose catalog', (suite) => {
       expect(historical.items[0]?.effectiveVersion?.versionNumber).toBe(1);
       expect(current.items[0]?.effectiveVersion?.versionNumber).toBe(2);
       expect(historical.items[0]?.purpose.versions[0]?.effectiveTo).toBe('2026-06-01T00:00:00Z');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('rejects Purpose Version writes without matching materiality evidence', () =>
@@ -178,7 +179,7 @@ it.layer(NodeCrypto.layer)('Processing Purpose catalog', (suite) => {
       );
 
       expect(Exit.isFailure(invalid)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('rejects non-monotonic versions and makes exact invocation replay idempotent', () =>
@@ -223,6 +224,6 @@ it.layer(NodeCrypto.layer)('Processing Purpose catalog', (suite) => {
 
       expect(replay.versions).toHaveLength(first.versions.length);
       expect(Exit.isFailure(stale)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

@@ -1,4 +1,5 @@
-import { DateTime, Effect } from 'effect';
+import { trustedNow } from '@app/core-runtime';
+import { Effect } from 'effect';
 
 import { isGroupComplete, isGroupMember } from '../catalog/audience.ts';
 import type { AudiencePolicy } from '../catalog/audience.ts';
@@ -79,7 +80,8 @@ const assessFor = (input: MessageHandoffInput, item: MessageHandoffItem) => {
     return assessPrivacyEligibility(query);
   }
   // A scope for a purpose the approved type does not declare is never sent to Privacy as if it were the type's.
-  return DateTime.now.pipe(
+  return trustedNow.pipe(
+    Effect.orDie,
     Effect.map((assessedAt) =>
       PrivacyAssessment.Unavailable({
         assessedAt,
@@ -142,7 +144,7 @@ export const decideMessageHandoffs = Effect.fn('Communications.decideMessageHand
   input: MessageHandoffInput,
   items: readonly MessageHandoffItem[],
 ): Effect.fn.Return<readonly MessageHandoffDecisionCase[], never, ProcessingEligibilityGate | RecipientCurrentGate> {
-  const evaluatedAt = yield* DateTime.now;
+  const evaluatedAt = yield* trustedNow.pipe(Effect.orDie);
   const recheckable = items.filter((item) => !HandoffFact.$is('EffectUnknown')(item.handoff));
   // Position of each item among the rechecked ones, by position and not by identity, so a repeated item keeps its own verdict.
   const recheckPosition = items.map((item, index) =>

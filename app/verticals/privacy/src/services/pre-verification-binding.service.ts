@@ -1,5 +1,5 @@
 import type { OperationalScope } from '@app/core-runtime';
-import { OperationContextUnavailable } from '@app/core-runtime';
+import { OperationContextUnavailable, trustedNow } from '@app/core-runtime';
 import {
   readVerifiedGatewayActor,
   readVerifiedGatewayWorkload,
@@ -138,7 +138,7 @@ export const bindPreVerificationSubject = Effect.fn('PrivacyPreVerification.bind
   ) {
     return yield* rejected('CALLER_NOT_SOURCE');
   }
-  const now = DateTime.formatIso(yield* DateTime.now);
+  const now = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
   if (!isPrivacyInstantAfter(payload.occurrence.validUntil, now)) {
     return yield* rejected('OCCURRENCE_NOT_CURRENT');
   }
@@ -230,7 +230,7 @@ export const evaluatePreVerificationEligibilityRequest = Effect.fn('PrivacyPreVe
     scope: OperationalScope,
     services: PreVerificationEligibilityServices,
   ): Effect.fn.Return<PreVerificationEligibilityResponse, PrivacyOperationPersistenceError> {
-    const evaluatedAt = DateTime.formatIso(yield* DateTime.now);
+    const evaluatedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
     const notEvaluated = (reasonCode: PreVerificationNotEvaluatedCause) =>
       ({
         eligibility: { outcome: 'NOT_EVALUATED', reasonCode },

@@ -17,6 +17,7 @@ import {
   requireModuleOperation,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import {
   readVerifiedGatewayActor,
@@ -2133,7 +2134,7 @@ export const runSourceProcessingEligibility = Effect.fn('Privacy.runSourceProces
     },
   ) {
     yield* traceSourceStage('evaluation-entered');
-    const evaluatedAt = DateTime.formatIso(yield* DateTime.now);
+    const evaluatedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
     const native = readVerifiedGatewayRouteScope(context.scope)?.nativeReadReceiver;
     const workload = readVerifiedGatewayWorkload(context.scope);
     if (

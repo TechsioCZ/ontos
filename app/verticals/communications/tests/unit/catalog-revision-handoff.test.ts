@@ -14,6 +14,7 @@ import {
 import { currentSource, handoffItem, privacyAllowed, privacyGateDouble } from './support/privacy-fixtures.ts';
 import { binding, evaluationInput, gateDouble, usable } from './support/recipient-fixtures.ts';
 import { feedOfHandoff, feedSummary } from './support/required-feed.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [R-D15, #1394 domain review, #1396 BR-14, T3-03] A catalog revision bump never invalidates a decision by itself: the recipient
@@ -73,7 +74,7 @@ describe('a new revision of the type keeps a decided message valid while its rec
       const [decision] = yield* recheck(decided, reworded);
 
       expect(decision === undefined ? undefined : kindOf(decision)).toBe('Proceed');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -88,7 +89,7 @@ describe('a new revision of the type keeps a decided message valid while its rec
         ]);
 
         expect(decisions.map(kindOf)).toEqual(['Proceed', 'Proceed']);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -105,7 +106,7 @@ describe('a change of the recipient rule itself stops the decided message with i
       expect(reasonsOf(decision)).toEqual([
         { category: 'TYPE_RULE_CHANGED', cause: 'RECIPIENT_RULE_CHANGED', proven: true },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('a removed slot, and an audience that is now an approved group, change the rule too', () =>
@@ -127,7 +128,7 @@ describe('a change of the recipient rule itself stops the decided message with i
         'TYPE_RULE_CHANGED',
         'TYPE_RULE_CHANGED',
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -151,7 +152,7 @@ describe('a change of the recipient rule itself stops the decided message with i
         ]);
 
         expect(decisions.map(kindOf)).toEqual(['Proceed', 'Suppressed']);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('the source learns it as a required-message failure of the rule, and a reworded type is not one', () =>
@@ -172,6 +173,6 @@ describe('a change of the recipient rule itself stops the decided message with i
         requiredOutcome: 'FAILED',
         sourceImpact: 'SOURCE_OWNER_DECIDES',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

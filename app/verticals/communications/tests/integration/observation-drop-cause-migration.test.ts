@@ -4,7 +4,7 @@ import { DATABASE_POOLS, loadDatabaseConnectionPair } from '@app/core-runtime';
 
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { eq, sql } from 'drizzle-orm';
-import { Cause, DateTime, Effect, Exit } from 'effect';
+import { Layer, Cause, DateTime, Effect, Exit } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { providerObservations } from '../../src/database/schema.ts';
@@ -14,6 +14,7 @@ import { intakeWorld } from '../support/intake-world.ts';
 import { adminClient, makeRuntimeDatabase, nativePlatform } from '../support/persistence.fixture.ts';
 import { attemptsOf, stepWith } from '../support/recovery-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [AD-5 / T3-27] `20261208220400_drop-observation-drop-cause` against a row the earlier release wrote. This vertical has no
@@ -57,7 +58,7 @@ const evidenceCheck = adminClient.pipe(
   Effect.map(([row]) => row?.definition),
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the drop cause leaves the stored evidence (20261208220400)',
   (suite) => {
     suite.effect(

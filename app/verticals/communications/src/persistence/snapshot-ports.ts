@@ -1,4 +1,5 @@
 import type { ScopedRoutineInvoker } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { Data, DateTime, Effect, Option, Schema } from 'effect';
 
 import { safeCauseOf } from '../domain/intake/safe-cause.ts';
@@ -100,7 +101,7 @@ export const languagePolicyPortOverRoutines = (invoker: ScopedRoutineInvoker): L
   );
   return {
     append: refusedWrite,
-    clockNow: Effect.sync(() => DateTime.nowUnsafe()),
+    clockNow: trustedNow.pipe(Effect.orDie),
     latest,
     lockTenant: Effect.void,
   };

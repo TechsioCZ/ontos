@@ -2,7 +2,7 @@
 // @ontos-action-owner privacy.core
 // @ontos-action-slug create-source-processing-authorization
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
 import {
@@ -70,7 +70,7 @@ export const handleCreateSourceProcessingAuthorization = Effect.fn('CreateSource
     context: ActionHandlerContext<typeof privacyActionDomainEvents, Services>,
   ) {
     const scope = yield* requirePrivacyActionScope(context.scope);
-    const now = DateTime.formatIso(yield* DateTime.now);
+    const now = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
     if (payload.purposeRef.tenantId !== scope.tenantId) {
       return yield* rejected('The Processing Purpose must belong to the trusted Tenant');
     }

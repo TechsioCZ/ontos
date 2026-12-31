@@ -42,6 +42,7 @@ import {
 import type { PrivacyAnswer } from './support/privacy-fixtures.ts';
 import { TEST_GATE_CHECK_TIMEOUT, usable } from './support/recipient-fixtures.ts';
 import { feedOfDecision } from './support/required-feed.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1401 I-07 / #1400 LC-05 (a source owner that states nothing is a durable not-sent outcome), #1399 L-02 (an owner-required
@@ -174,7 +175,7 @@ describe('Refused resends do not disclose recipient facts', () => {
         expect(plan.intents[0]?.status).toBe('PENDING_HANDOFF');
         expect(owner.queries).toHaveLength(1);
         expect(privacy.queries).toHaveLength(1);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   for (const [resend, reason] of [
@@ -191,7 +192,7 @@ describe('Refused resends do not disclose recipient facts', () => {
         expect(plan.intents).toEqual([]);
         expect(owner.queries).toEqual([]);
         expect(privacy.queries).toEqual([]);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 });
@@ -215,7 +216,9 @@ describe('A source owner that states nothing is a durable not-sent outcome (#140
       expect(plan.intents).toHaveLength(1);
       expect(plan.intents[0]?.status).toBe('PENDING_HANDOFF');
       expect(source.state.reads).toBe(1);
-    });
+    })
+      .pipe(withStandInDatabaseClock)
+      .pipe(withStandInDatabaseClock);
   });
 
   it.effect(
@@ -231,7 +234,7 @@ describe('A source owner that states nothing is a durable not-sent outcome (#140
         expect(owner.queries).toHaveLength(0);
         expect(privacy.queries).toHaveLength(0);
         expect(scope.state.declared).toBe(true);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -240,7 +243,7 @@ describe('A source owner that states nothing is a durable not-sent outcome (#140
       Effect.gen(function* outage() {
         const failure = yield* Effect.flip(run({ sourceAuthority: unresolvedSource('OWNER_UNAVAILABLE') }));
         expect(failure).toMatchObject({ code: 'communication_decision_unavailable' });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('a required type reports the source stop to its workflow as a failed outcome, never as prepared', () =>
@@ -254,7 +257,7 @@ describe('A source owner that states nothing is a durable not-sent outcome (#140
         requiredOutcome: 'FAILED',
         sourceImpact: 'SOURCE_OWNER_DECIDES',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('an owner that does state the occurrence still decides it normally', () =>
@@ -262,7 +265,7 @@ describe('A source owner that states nothing is a durable not-sent outcome (#140
       const { plan } = yield* run();
       expect(noMessageReason(plan)).toBe('CANDIDATES');
       expect(plan.intents.map(({ status }) => status)).toEqual(['PENDING_HANDOFF']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -276,7 +279,7 @@ describe('A Privacy question that fails at intake is a retryable failure and dec
     Effect.gen(function* failed() {
       const failure = yield* Effect.flip(run({ privacyAnswer }));
       expect(failure).toMatchObject({ code: 'communication_decision_unavailable' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('the Privacy owner does not answer within its deadline', () =>
@@ -284,7 +287,7 @@ describe('A Privacy question that fails at intake is a retryable failure and dec
       const fiber = yield* Effect.forkChild(Effect.flip(run({ privacyAnswer: privacyHanging })));
       yield* TestClock.adjust(TEST_GATE_CHECK_TIMEOUT);
       expect(yield* Fiber.join(fiber)).toMatchObject({ code: 'communication_decision_unavailable' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   // what Privacy ANSWERS, or a question that could never be asked, is decided as before
@@ -297,7 +300,7 @@ describe('A Privacy question that fails at intake is a retryable failure and dec
       const { plan } = yield* run({ privacyAnswer });
       expect(reasonOf(plan)).toBe(reason);
       expect(plan.intents[0]?.status).toBe('SUPPRESSED');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -306,7 +309,7 @@ describe('An owner-required language is never silently replaced by Czech (#1399 
     Effect.gen(function* none() {
       const { plan } = yield* run();
       expect(languageOf(plan)).toMatchObject({ language: 'cs', outcome: 'selected' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('an owner that requires English sends English even when the recipient context would ask for Czech', () =>
@@ -316,7 +319,7 @@ describe('An owner-required language is never silently replaced by Czech (#1399 
         type: fixtureType({ ownerRequiredLanguage: 'en' }),
       });
       expect(languageOf(plan)).toMatchObject({ basis: 'owner-required-language', language: 'en', outcome: 'selected' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -333,7 +336,7 @@ describe('An owner-required language is never silently replaced by Czech (#1399 
           reason: Option.some('OWNER_REQUIRED_LANGUAGE_UNAVAILABLE'),
           status: 'NOT_SENT',
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('an owner that requires Czech is never sent English because the recipient asks for it', () =>
@@ -343,7 +346,7 @@ describe('An owner-required language is never silently replaced by Czech (#1399 
         type: fixtureType({ ownerRequiredLanguage: 'cs' }),
       });
       expect(languageOf(plan)).toMatchObject({ basis: 'owner-required-language', language: 'cs', outcome: 'selected' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -386,7 +389,7 @@ it.layer(NodeCrypto.layer)('Every stored reason is of the closed stop vocabulary
       );
       expect(reasonOf(plan)).toBe('CHANNEL_NOT_SUPPORTED');
       expect(plan.intents[0]?.status).toBe('SUPPRESSED');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('a language stop is its own closed reason, not a case change of free text', () =>
@@ -394,7 +397,7 @@ it.layer(NodeCrypto.layer)('Every stored reason is of the closed stop vocabulary
       const { plan } = yield* run({ languages: ['en'] });
       expect(reasonOf(plan)).toBe('CZECH_REVISION_UNAVAILABLE');
       expect(plan.intents[0]?.status).toBe('NOT_SENT');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('a recipient whose Privacy scope no producer declared stops as an unresolved Privacy context', () =>
@@ -402,7 +405,7 @@ it.layer(NodeCrypto.layer)('Every stored reason is of the closed stop vocabulary
       const { plan } = yield* run({ scopeDeclared: false });
       expect(reasonOf(plan)).toBe('PRIVACY_CONTEXT_AMBIGUOUS');
       expect(Schema.is(IntentStopReasonSchema)(reasonOf(plan))).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('the vocabulary is closed: a free-form or case-changed text is not a reason', () => {
@@ -429,13 +432,13 @@ describe('An ambiguous slot asks no Privacy owner (T4-02)', () => {
           }),
         ).toEqual(['RECIPIENT_AMBIGUOUS']);
         expect(privacy.queries).toHaveLength(0);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('one recipient of the same slot is asked as before', () =>
     Effect.gen(function* single() {
       const { privacy } = yield* run();
       expect(privacy.queries).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

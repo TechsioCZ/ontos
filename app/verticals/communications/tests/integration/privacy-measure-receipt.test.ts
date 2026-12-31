@@ -5,7 +5,7 @@ import {
 import type { PrivacyMeasureHandoff } from '@app/privacy-contracts/domain/privacy-measure-handoff';
 import type { OperationalScope } from '@app/core-runtime';
 import { getTableName } from 'drizzle-orm';
-import { DateTime, Effect, Array as EffectArray, Option, Schema } from 'effect';
+import { Layer, DateTime, Effect, Array as EffectArray, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type { RecordOwnerExecutionEvidencePayload } from '../../shared/owner-execution-evidence.ts';
@@ -30,6 +30,7 @@ import type { World } from '../support/history-world.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
 import { intakeWorld } from '../support/intake-world.ts';
 import { makeRuntimeDatabase, nativePlatform, nextId } from '../support/persistence.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1410 AC-14 AC-15 AC-16] The owner receipt of a Privacy Measure on native PostgreSQL, as the runtime role, over REAL stored
@@ -224,7 +225,7 @@ const recordedMeasure = (overrides: Partial<typeof PrivacyMeasureHandoffSchema.E
     return { confirm, handoff, invocation, receipt, recorded, targets, world };
   });
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'Communications owner receipt of a Privacy Measure on native PostgreSQL (AC-14 AC-15 AC-16)',
   (suite) => {
     suite.effect(

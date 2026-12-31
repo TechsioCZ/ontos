@@ -7,7 +7,7 @@ import type {
   ActionServicePreparationContext,
   DataAccessEventInput,
 } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint, OperationContextUnavailable } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, OperationContextUnavailable, trustedNow } from '@app/core-runtime';
 import { Clock, DateTime, Effect } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
@@ -48,7 +48,7 @@ export const handleConsentSelfService = Effect.fn('ConsentSelfServiceAction.hand
   context: ActionHandlerContext<typeof privacyConsentDecisionDomainEvents, ConsentSelfServiceServices>,
 ) {
   const scope = yield* requirePrivacyActionScope(context.scope);
-  const now = DateTime.formatIso(yield* DateTime.now);
+  const now = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
   const authorization = yield* resolveAndAuthorizeConsentSelfService({
     now,
     ports: context.services.authority.ports,

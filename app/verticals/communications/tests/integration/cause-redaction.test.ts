@@ -1,4 +1,4 @@
-import { Cause, DateTime, Effect, Schema } from 'effect';
+import { Layer, Cause, DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { inspect } from 'node:util';
 
@@ -8,6 +8,7 @@ import { messageIntents } from '../../src/database/schema.ts';
 import { storeUnavailable } from '../../src/handoff/process-intent-handoff.ts';
 import { postgresCommunicationIntakePort } from '../../src/services/communication-intake.service.ts';
 import { makeRuntimeDatabase, nativePlatform, nextId } from '../support/persistence.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * A failed statement carries its bound parameters: Drizzle's query error holds the SQL text and every value. For an intent
@@ -22,7 +23,7 @@ const FINGERPRINT = 'fingerprint-redaction-probe';
 const printed = (error: Error) =>
   [inspect(error, { depth: 10, showHidden: true }), Cause.pretty(Cause.fail(error)), JSON.stringify(error)].join('\n');
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'Typed unavailable errors never carry the failed statement or its bound values (#1401)',
   (suite) => {
     suite.effect('the worker store failure of a real failed intent insert prints no reference and no mask', () =>

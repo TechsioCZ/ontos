@@ -1,4 +1,5 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { PrivacyOwnerCoverageRequestSchema } from '@app/communications-contracts/privacy-owner-coverage';
 import type {
   PrivacyOwnerExecutionOutcomeRequest,
@@ -161,7 +162,7 @@ export const privacyOwnerExecutionReceiptForScope = (
     }
     const { record } = document;
     const stored = record.value;
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.orDie);
     const common = {
       attempt,
       handoff,

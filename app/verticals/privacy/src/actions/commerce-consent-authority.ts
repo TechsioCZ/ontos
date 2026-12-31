@@ -17,7 +17,7 @@ import {
 } from '@app/consent-authority-contracts/client';
 import type { NoticeChannelDeliveryAuthorityService } from './record-notice-provision.action.ts';
 import { NoticeProvisionPersistenceError } from '../persistence/notice-provision-repository.ts';
-import { ActionPermissionCheckError } from '@app/core-runtime';
+import { ActionPermissionCheckError, trustedNow } from '@app/core-runtime';
 import type { ActionAuthorizationPreflightInput, ActionAuthorizationPreflightService } from '@app/core-runtime';
 import {
   ActiveApplicationCompositionService,
@@ -299,7 +299,7 @@ export const preparedCommerceConsentExecution: Effect.Effect<
         ) {
           return { outcome: 'denied' } as const;
         }
-        const now = DateTime.formatIso(yield* DateTime.now);
+        const now = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
         const decision = yield* resolveAndAuthorizeConsentSelfService({
           now,
           ports: { ...deniedPorts, verifyOperationCredential: () => Effect.succeed(fact) },

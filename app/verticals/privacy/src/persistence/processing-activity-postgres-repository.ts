@@ -2,7 +2,7 @@ import { loadPurposeVersions } from './processing-purpose-postgres-repository.ts
 import { ProcessingActivityRepository } from './processing-activity-repository.ts';
 import type { ProcessingActivityRepositoryService } from './processing-activity-repository.ts';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { OperationContextUnavailable } from '@app/core-runtime';
+import { OperationContextUnavailable, trustedNow } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { flow, DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -286,7 +286,7 @@ const makeRepository = Effect.fn('ProcessingActivityPostgresRepository.make')(fu
           reason: foreignReferenceReason,
         });
       }
-      const nowDateTime = yield* DateTime.now;
+      const nowDateTime = yield* trustedNow.pipe(Effect.orDie);
       const now = DateTime.toDateUtc(nowDateTime);
       const createdAt = DateTime.formatIso(nowDateTime);
       const resourceId = input.activityRef?.resourceId ?? (yield* crypto.uuidV4());
@@ -372,7 +372,7 @@ const makeRepository = Effect.fn('ProcessingActivityPostgresRepository.make')(fu
       if (rejection !== undefined) {
         return yield* rejection;
       }
-      const nowDateTime = yield* DateTime.now;
+      const nowDateTime = yield* trustedNow.pipe(Effect.orDie);
       const now = DateTime.toDateUtc(nowDateTime);
       const updated = applyProcessingActivityTransition(
         current.value,

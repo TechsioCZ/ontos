@@ -44,6 +44,7 @@ import {
 } from '../support/recovery-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
 import { begunAttempt } from '../support/call-boundary-world.spec.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1402 AC-03/04/05, #1403 D1/D5/AC-02, T2-09] The provider observation ingest THROUGH the public boundary of the Action
@@ -139,7 +140,7 @@ const contextOf = (tenantId: string): OutboxWorkerHandlerContext =>
 const decodePayload = Schema.decodeUnknownSync(ProviderObservationRecordedPayloadSchema);
 const at = (minutes: number) => DateTime.makeUnsafe(Date.UTC(2026, 10, 25, 10, minutes));
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the Messaging Adapter hands a provider observation to the public Action (#1402, T2-09)',
   (suite) => {
     suite.effect(
@@ -400,7 +401,7 @@ const deliver = (
   );
 };
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the recorded observation reaches reconciliation through the owner worker (#1403, T2-09)',
   (suite) => {
     suite.effect(
@@ -591,7 +592,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
 const untilPastWindowOf = (preparedAt: Date | undefined, now: DateTime.Utc) =>
   Math.max(0, (preparedAt?.getTime() ?? 0) + PREPARE_MESSAGE_HANDOFF_LEASE_MS + 1000 - DateTime.toEpochMillis(now));
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'duplicate, reordered and conflicting observations through the public Action (#1654)',
   (suite) => {
     suite.effect(
@@ -792,7 +793,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'late provider evidence races the continuation of a proven non-acceptance (#1658)',
   (suite) => {
     const proven = Effect.fn('ObservationIngestTest.proven')(function* provenAbsent(kind: 'acceptance' | 'delivery') {

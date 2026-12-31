@@ -23,6 +23,7 @@ import {
   lookupRequestOf,
   plainRequestOf,
 } from '../support/owner-inventory-communications.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1410 AC-14 AC-15, scenarios "Communications neni dostupna v dotazovane composition" and "Doklad jineho vlastnika
@@ -147,7 +148,7 @@ describe('Privacy owner inventory with Communications coverage', () => {
       expect(unchangedOf(withLookup.result)).toEqual(unchangedOf(baseAnswerForOtherOwners));
       expect(asked).toEqual([]);
       expect(askedCustomerContext).toEqual([{}, {}]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -178,7 +179,7 @@ describe('Privacy owner inventory with Communications coverage', () => {
         expect(reasonOf(yield* answerWith('read_only'))).not.toContain('MODULE_STATE_UNKNOWN');
         expect(entryOf(yield* answerWith('active'))?.status).toBe('NO_DATA');
         expect(entryOf(yield* answerWith('suspended'))?.status).toBe('DISABLED');
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reports Communications as UNCHECKED, never MISSING or NO_DATA, while no subject lookup was asked', () =>
@@ -211,7 +212,7 @@ describe('Privacy owner inventory with Communications coverage', () => {
         trustedLookupRefs: ['lookup-customer-1'],
       });
       expect(new Set(asked[0]?.scope.requestedScopePartRefs)).toEqual(new Set(scopePartRefs));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -254,7 +255,7 @@ describe('Privacy owner inventory with Communications coverage', () => {
         expect(entryOf(partialAnswer)?.status).toBe('PARTIAL');
         expect(reasonOf(partialAnswer)).toContain('BACKUP_AND_RECOVERY_COPIES_NOT_OBSERVABLE_BY_OWNER');
         expect(partialAnswer.result.complete).toBe(false);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('never turns an unavailable, refused, absent or rejected owner into NO_DATA: the part stays explicit', () =>
@@ -272,7 +273,7 @@ describe('Privacy owner inventory with Communications coverage', () => {
         expect(reasonOf(answer)).toBe(reason);
         expect(answer.result.complete).toBe(false);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -295,7 +296,7 @@ describe('Privacy owner inventory with Communications coverage', () => {
           expect(entryOf(answer)?.status).not.toBe('NO_DATA');
           expect(entryOf(answer)?.status).toBe('UNAVAILABLE');
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -313,7 +314,7 @@ describe('Privacy owner inventory with Communications coverage', () => {
         expect(asked).toEqual([]);
         expect(entryOf(answer)?.status).toBe('UNAVAILABLE');
         expect(reasonOf(answer)).toBe('ACTIVITY_SCOPE_IS_NOT_A_QUESTION_THE_OWNER_PUBLISHES');
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -416,7 +417,7 @@ describe('Privacy owner inventory with Communications coverage', () => {
             new Set(['moduleId', 'observedAt', 'reason', 'requiredByCoverageRefs', 'resourceRefs', 'status']),
           );
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps a foreign tenant not found and asks nobody', () =>

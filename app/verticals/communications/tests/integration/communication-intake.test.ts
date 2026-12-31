@@ -1,5 +1,5 @@
 import { CommunicationRecipientPrivacySchema } from '@app/communications-contracts/communication-request';
-import { DateTime, Effect, Exit, Schema } from 'effect';
+import { Layer, DateTime, Effect, Exit, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -33,6 +33,7 @@ import {
   CommunicationRequestSourceMismatch,
 } from '../../shared/communication-intake-errors.ts';
 import { setLanguageMode } from '../../src/services/language-policy-domain.service.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * Integration of the Communication Request intake on native PostgreSQL as the runtime role under forced Row Level
@@ -44,7 +45,7 @@ import { setLanguageMode } from '../../src/services/language-policy-domain.servi
 const setup = (options: Parameters<typeof intakeWorld>[1] = {}) =>
   makeRuntimeDatabase().pipe(Effect.flatMap((database) => intakeWorld(database, options)));
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'Communication Request intake: one stored decision per source identity (#1401)',
   (suite) => {
     suite.effect(

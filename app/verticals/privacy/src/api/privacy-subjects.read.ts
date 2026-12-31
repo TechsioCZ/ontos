@@ -14,6 +14,7 @@ import {
   requireModuleOperation,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import { DateTime, Effect, Option } from 'effect';
 import { PrivacySubjectsRequestSchema, PrivacySubjectsResponseSchema } from '../../shared/apis/privacy-subjects.ts';
@@ -147,7 +148,7 @@ export const privacySubjectsRead = defineRead(
         evidence: { resultCount: items.length },
         result: {
           items,
-          metadata: { observedAt: DateTime.formatIso(yield* DateTime.now) },
+          metadata: { observedAt: DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)) },
           representations: loaded.representations,
         },
       };

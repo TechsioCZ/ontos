@@ -1,5 +1,6 @@
+import { trustedNow } from '@app/core-runtime';
 import type { CommunicationRequest } from '@app/communications-contracts/communication-request';
-import { Array as EffectArray, DateTime, Effect, Option } from 'effect';
+import { Array as EffectArray, Effect, Option } from 'effect';
 
 import { CommunicationDecisionUnavailable } from '../../../shared/communication-intake-errors.ts';
 import { TemplateLegalEntityIdSchema } from '../../../shared/template-revision.ts';
@@ -203,7 +204,8 @@ const askPrivacy = Effect.fn('Communications.assessPrivacyForRecipient')(functio
   const privacy = yield* Option.match(scope, {
     // no scope was declared, so there is none to key the stop by
     onNone: () =>
-      DateTime.now.pipe(
+      trustedNow.pipe(
+        Effect.orDie,
         Effect.map((assessedAt) =>
           PrivacyAssessment.Unavailable({ assessedAt, reason: 'CONTEXT_AMBIGUOUS', scopeKey: '' }),
         ),
@@ -253,7 +255,7 @@ const ambiguousRoles = (type: TransactionalMessageType, evaluated: readonly Eval
 const discardedByAmbiguousSlot = Effect.fn('Communications.discardAmbiguousRecipient')(function* discard(
   evaluated: EvaluatedRecipient,
 ) {
-  const assessedAt = yield* DateTime.now;
+  const assessedAt = yield* trustedNow.pipe(Effect.orDie);
   return {
     evaluated,
     privacy: PrivacyAssessment.Unavailable({ assessedAt, reason: 'CONTEXT_AMBIGUOUS', scopeKey: '' }),

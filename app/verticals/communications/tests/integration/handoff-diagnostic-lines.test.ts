@@ -1,4 +1,4 @@
-import { Deferred, Effect, Exit, Cause, Fiber } from 'effect';
+import { Layer, Deferred, Effect, Exit, Cause, Fiber } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { attemptIdOf } from '../../src/domain/intake/identity.ts';
@@ -11,6 +11,7 @@ import { intakeWorld } from '../support/intake-world.ts';
 import { makeRuntimeDatabase, nativePlatform } from '../support/persistence.fixture.ts';
 import { attemptsOf, stopsOf } from '../support/recovery-world.ts';
 import { ORIGINAL_ADDRESS } from '../unit/support/recipient-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1636] The closed lines the step writes when its answer would otherwise be lost or unreadable, and what a shutdown leaves,
@@ -45,7 +46,7 @@ const hangingAt = (world: World, hanging: number, reached: Deferred.Deferred<nul
     });
 };
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the closed lines of an answer that is lost or unreadable (#1636)',
   (suite) => {
     suite.effect('a shutdown between the provider answer and its save leaves exactly one line naming the attempt', () =>

@@ -47,6 +47,7 @@ import { fixtureRequest, fixtureType } from './support/catalog-fixtures.ts';
 import { communicationRequest } from '../support/intake-fixtures.ts';
 import { FIXTURE_INTENDED_USE, fixtureBindingRef, processingScope } from './support/privacy-fixtures.ts';
 import { binding, fixtureScope } from './support/recipient-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * The production composition fails closed wherever no owner publishes the fact yet, and the pieces that cross an owner
@@ -194,7 +195,7 @@ it.layer(
           typeId: MessageTypeIdSchema.make('fixture.single-message'),
         };
         expect(PrivacyAssessment.$is('Unavailable')(yield* assessPrivacyEligibility(query))).toBe(true);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   for (const [name, composition] of [
@@ -241,7 +242,7 @@ it.layer(
             tenantId,
           },
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 

@@ -4,6 +4,7 @@ import {
   ReadHandlerUnavailable,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
 import type { CallOutcome, TransactionCapability } from '@app/core-runtime/sdk';
@@ -157,7 +158,7 @@ const communicationsEvidence = Effect.fn('PrivacyOwnerInventory.communicationsEv
   if (question.kind === 'NOT_OWNER') {
     return Option.none<CommunicationsObservation>();
   }
-  const observedAt = DateTime.formatIso(yield* DateTime.now);
+  const observedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
   if (question.kind === 'NOT_ASKABLE') {
     return Option.some(refused(observedAt, 'ACTIVITY_SCOPE_IS_NOT_A_QUESTION_THE_OWNER_PUBLISHES'));
   }
@@ -178,7 +179,7 @@ const customerContextEvidence = Effect.fn('PrivacyOwnerInventory.customerContext
     return Option.none<CustomerContextObservation>();
   }
   const outcome = yield* context.customerContextRetention(customerContextRetentionRequest);
-  const observedAt = DateTime.formatIso(yield* DateTime.now);
+  const observedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
   return customerContextObservationOf(context.scope.tenantId, outcome, observedAt);
 });
 

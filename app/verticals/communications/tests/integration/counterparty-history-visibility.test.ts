@@ -10,6 +10,7 @@ import { accessReads, nativeRuntimeClient } from '../support/access-reads.ts';
 import { communicationRequest, originalRecipient } from '../support/intake-fixtures.ts';
 import { decided, intakeWorld } from '../support/intake-world.ts';
 import { makeRuntimeDatabase, nativePlatform } from '../support/persistence.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1405 AC-09, #1409 ACC-02, HR-42] The history of a company-scoped invitation message, read by a person, through Core's
@@ -148,7 +149,7 @@ const failureOf = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Fa
     Effect.map((failure) => (isTagged(failure) ? failure._tag : 'untagged')),
   );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'A person reads the history of a company-scoped invitation message as Customer Context allows (#1405 AC-09)',
   (suite) => {
     suite.effect(

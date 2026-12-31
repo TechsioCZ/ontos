@@ -19,6 +19,7 @@ import {
   RetentionDispositionAuthorityUnavailableLive,
   makeCartRetentionDispositionAuthority,
 } from '../../src/actions/privacy-retention-disposition-authority.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1978 / #1781 part B: the Cart's Record Content Scopes get a governed disposition authority that states what the
@@ -210,7 +211,7 @@ describe('Record disposition decision Action with the production authority', () 
       const { action, recorded } = runAction(early('DELETE', 'READY'));
       expect(yield* action).toMatchObject({ outcome: 'DELETE' });
       expect(recorded).toStrictEqual(['DELETE']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses, with its specific reason, every evaluation the rule cannot decide now', () =>
@@ -225,7 +226,7 @@ describe('Record disposition decision Action with the production authority', () 
       expect(yield* rejectionOf(early('DELETE', 'COMPLETED'))).toMatchObject({
         reason: 'Retention Disposition governance is stale',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails as unavailable for a scope that is not the Cart, mixed scopes included', () =>
@@ -238,6 +239,6 @@ describe('Record disposition decision Action with the production authority', () 
           code: 'privacy_operation_persistence_unavailable',
         });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

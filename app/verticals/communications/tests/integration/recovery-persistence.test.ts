@@ -1,7 +1,7 @@
 import { findPostgresFailure } from '@app/core-runtime';
 
 import { sql } from 'drizzle-orm';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { Layer, DateTime, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
@@ -32,6 +32,7 @@ import {
   stepWith,
 } from '../support/recovery-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1403] The scoped routines and constraints of the recovery lane on native PostgreSQL, as the runtime role: the database
@@ -118,7 +119,7 @@ const resolve = (world: World, intentId: string, conflictId: string, basisId: st
     )
     .pipe(Effect.map((rows) => rows[0]?.result));
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'worker_begin_retry_attempt: a Technical Retry begins only on a proven basis, atomically with its link (#1403)',
   (suite) => {
     suite.effect(
@@ -221,7 +222,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'worker_record_recovery_evaluation and the append-only recovery facts (#1403)',
   (suite) => {
     suite.effect(
@@ -349,7 +350,7 @@ const close = (world: World, attemptId: string, leaseMs: number) =>
     .inTenant(world.tenantId, (tx) => tx.invoke(workerCloseUnansweredAttemptRoutine, [attemptId, leaseMs]))
     .pipe(Effect.map((rows) => rows[0]?.result));
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'worker_close_unanswered_attempt closes only an attempt whose call cannot still be running (#1403 review)',
   (suite) => {
     suite.effect(
@@ -376,7 +377,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'worker_record_stop and the attempts that made no request (#1403 review)',
   (suite) => {
     suite.effect(
@@ -399,7 +400,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'worker_resolve_observation_conflict settles a conflict only by a LATER reconciliation of the same attempt (#1403)',
   (suite) => {
     suite.effect(
@@ -467,7 +468,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the Explicit Resend reason list is closed and extended only by migration (#1403)',
   (suite) => {
     suite.effect('accepts exactly the published business reasons', () =>

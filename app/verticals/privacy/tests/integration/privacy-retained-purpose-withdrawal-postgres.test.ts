@@ -39,6 +39,7 @@ import { PrivacySubjectRecordSchema } from '../../shared/domain/privacy-subject.
 import { noticeProvisionRepositoryForScope } from '../../src/persistence/notice-provision-postgres-repository.ts';
 import { privacyOperationRepositoryForScope } from '../../src/persistence/privacy-operation-postgres-repository.ts';
 import { processingPurposeRepositoryForScope } from '../../src/persistence/processing-purpose-postgres-repository.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const atGrant = '2026-01-02T00:00:00.000Z';
 const atEnd = '2026-02-01T00:00:00.000Z';
@@ -227,7 +228,7 @@ const prepareOriginalConsent = Effect.fn('RetainedWithdrawal.prepareOriginalCons
   return { grant, purpose, versionInput };
 });
 
-it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(nativeServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('rejects ended V1 withdrawal without a retained original grant in the native owner transaction', () =>
     Effect.gen(function* nativeRetainedBasisRed() {
       const native = yield* makeRetainedNative(['privacy.consent.read']);

@@ -13,6 +13,7 @@ import { processingPurposeRepositoryForScope } from '../../src/persistence/proce
 import { legalHolds } from '../../src/database/schema.ts';
 import { privacyIcoNativeContext } from '../support/privacy-ico-native-composition.ts';
 import { makeOrganizationIcoApplicabilityFixture } from '../support/organization-ico-applicability.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /** Real Privacy ledgers and governed Read. Party HTTP contract is an explicit INTERNAL fixture;
  * combined cross-owner acceptance separately exercises the actual Party receiving gate/storage. */
@@ -163,11 +164,11 @@ const nativeOrganizationIcoScenario = Effect.gen(function* nativeOrganizationIco
   }).pipe(Effect.provideContext(yield* Layer.build(native.layer)));
 });
 
-it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestClock.layer()), { excludeTestServices: true })(
-  (suite) => {
-    suite.effect(
-      'checks native organization ICO classification without a dummy person and rechecks current revocation and hold',
-      () => nativeOrganizationIcoScenario,
-    );
-  },
-);
+it.layer(Layer.merge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestClock.layer()), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
+  suite.effect(
+    'checks native organization ICO classification without a dummy person and rechecks current revocation and hold',
+    () => nativeOrganizationIcoScenario,
+  );
+});

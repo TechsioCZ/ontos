@@ -1,4 +1,4 @@
-import { DateTime, Effect } from 'effect';
+import { Layer, DateTime, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { decideOne, historyOf, intentHistoryOf, targetOf } from '../support/history-world.ts';
@@ -15,6 +15,7 @@ import {
   stepWith,
 } from '../support/recovery-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const setup = (options: Parameters<typeof intakeWorld>[1] = {}) =>
   makeRuntimeDatabase().pipe(Effect.flatMap((database) => intakeWorld(database, options)));
@@ -32,7 +33,7 @@ const invalid = () =>
     reason: 'invalid_format',
   } as const);
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a message the adapter proved malformed (#1402 T3-11)',
   (suite) => {
     suite.effect(

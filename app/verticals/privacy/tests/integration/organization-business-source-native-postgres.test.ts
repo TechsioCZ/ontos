@@ -23,13 +23,14 @@ import {
   OrganizationBusinessSourceNativeFixtureError,
   seedOrganizationBusinessSourceNativeFixture,
 } from '../support/organization-business-source-native.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
 );
 
-it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(nativeServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'prepares only exact source organization governance using its real native canonical record revision',
     () =>

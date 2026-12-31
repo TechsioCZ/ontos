@@ -2,7 +2,7 @@
 // fallow-ignore-file code-duplication -- Generated ledger reads intentionally share the governed filtering, evidence, repository-factory, and permission callback protocol.
 /* jscpd:ignore-start -- Generated ledger reads intentionally share the governed filtering, evidence, repository-factory, and permission callback protocol. */
 import type { ReadHandlerContext } from '@app/core-runtime';
-import { ReadHandlerUnavailable, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { ReadHandlerUnavailable, defineRead, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Option } from 'effect';
 import { RetentionRulesRequestSchema, RetentionRulesResponseSchema } from '../../shared/apis/retention-rules.ts';
 import type { PrivacyOperationRepositoryService } from '../persistence/privacy-operation-repository.ts';
@@ -67,7 +67,7 @@ export const retentionRulesRead = defineRead(
       );
       return {
         evidence: { resultCount: items.length },
-        result: { items, metadata: { observedAt: DateTime.formatIso(yield* DateTime.now) } },
+        result: { items, metadata: { observedAt: DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)) } },
       };
     }).pipe(Effect.mapError(unavailable));
   },

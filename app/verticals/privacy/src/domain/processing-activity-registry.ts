@@ -2,6 +2,7 @@ import { DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import type { PrincipalRef } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import {
   latestPrivacyApplicabilityDecisionsForExactAuthorities,
   PrivacyApplicabilityDecisionSchema,
@@ -818,7 +819,7 @@ const makeInMemoryRegistry = (
           reason: foreignReferenceReason,
         });
       }
-      const createdAt = DateTime.formatIso(yield* DateTime.now);
+      const createdAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
       const resourceId = input.activityRef?.resourceId ?? (yield* crypto.uuidV4());
       const activity = buildProcessingActivity({
         actor,
@@ -868,7 +869,7 @@ const makeInMemoryRegistry = (
       if (rejection !== undefined) {
         return yield* rejection;
       }
-      const recordedAt = DateTime.formatIso(yield* DateTime.now);
+      const recordedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
       const updated = applyProcessingActivityTransition(
         current,
         actor,

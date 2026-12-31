@@ -16,6 +16,7 @@ import {
 } from '../../src/database/schema.ts';
 import { privacyRegistration } from '../../vertical.registration.ts';
 import { makeMeasureExecutionFixture } from '../support/measure-execution.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const asDate = (value: string) => DateTime.toDateUtc(DateTime.makeUnsafe(value));
 
@@ -248,7 +249,9 @@ const nativeMeasureExecutionScenario = Effect.gen(function* nativeMeasureExecuti
   }).pipe(Effect.provideContext(yield* Layer.build(native.layer)));
 });
 
-it.layer(Layer.mergeAll(NodeCrypto.layer, TestClock.layer()), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(NodeCrypto.layer, TestClock.layer()), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     'rechecks a real stored exact measure against current native rule, protections and decision ambiguity',
     () => nativeMeasureExecutionScenario,

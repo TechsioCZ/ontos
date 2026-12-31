@@ -41,6 +41,7 @@ import {
   privacyLedgerDatabaseLive,
 } from '../support/privacy-ledger-scope.ts';
 import { makeStandingSourceFixture } from '../support/standing-source-fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * The standing source authorization against Privacy's REAL ledgers in PostgreSQL, through the same owner-local services
@@ -476,7 +477,7 @@ const subjectReferencesScenario = Effect.gen(function* subjectReferences() {
   );
 });
 
-it.layer(layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'keeps a restriction across both subject references and a renewal, and commits no binding by evaluating a use',
     () => subjectReferencesScenario,

@@ -95,6 +95,7 @@ import { ProcessingActivityAuthoritativeCoverageSchema } from '../../shared/doma
 import { responsibilityAssignmentsRead } from '../../src/api/responsibility-assignments.read.ts';
 import { legalBasisAssignmentsRead } from '../../src/api/legal-basis-assignments.read.ts';
 import { processingActivitiesRead } from '../../src/api/processing-activities.read.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const appRoot = new URL('../../../../', import.meta.url).pathname;
 
@@ -1068,7 +1069,9 @@ const proveControllerArrangement = Effect.fn('ControllerOwnerTest.proveArrangeme
   },
 );
 
-it.layer(Layer.mergeAll(UnrecordedStaffWritersLive, publicProofServices), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(UnrecordedStaffWritersLive, publicProofServices), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   for (const arrangement of ['PERSON', 'ORGANIZATION', 'LEGAL_ENTITY', 'MIXED'] as const) {
     suite.effect(
       `keeps ${arrangement} Controller identity across actual Party/Privacy producers, native transition, replay and governed reload`,

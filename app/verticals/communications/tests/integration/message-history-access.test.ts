@@ -2,7 +2,7 @@ import { findPostgresFailure } from '@app/core-runtime';
 import { RecordKeySchema } from '@app/core-runtime/access/ids';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
 import { eq } from 'drizzle-orm';
-import { Effect, Option, Schema } from 'effect';
+import { Layer, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
@@ -48,6 +48,7 @@ import { privacyAllowed, privacyIndeterminate, privacyNotAllowed } from '../unit
 import { makeRuntimeDatabase, nativePlatform } from '../support/persistence.fixture.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
 import { compositionSnapshot } from '../support/production-composition.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1409] The public history Reads through Core's REAL Read lifecycle over REAL owner SQL on native PostgreSQL as the runtime
@@ -185,7 +186,7 @@ const sqlStateOf = (failure: Parameters<typeof findPostgresFailure>[0]) =>
 
 const ADDRESS_LIKE = /[\w.+-]@[a-z\d-]+\.[a-z]|https?:\/\/|<\/?[a-z][^>]*>|token|password|\botp\b/iu;
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'The public history Reads over native PostgreSQL (#1409)',
   (suite) => {
     suite.effect(
@@ -712,7 +713,7 @@ const rowFilterScenario = Effect.gen(function* rowFilter() {
   );
 });
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'The row filter of the list is never applied after the page was read (#1409, AUTHORIZATION: no fetch-then-filter)',
   (suite) => {
     it('declares both Reads scope-wide, so no record selector is offered and only the all-in-scope filter can exist', () => {
@@ -730,7 +731,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'A page of the history is loaded with a bounded number of statements (#1409)',
   (suite) => {
     suite.effect('[N+1] the owner statements of a list do not grow with the number of messages on the page', () =>
@@ -755,7 +756,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'History reads, refusals and permission changes never delete or rewrite (#1409, ACC-12, AC-08)',
   (suite) => {
     suite.effect(
@@ -831,7 +832,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'Operational diagnostics are the same safe history (#1672, #1660)',
   (suite) => {
     suite.effect(
@@ -933,7 +934,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'The history list is the backlog of its exact scope (#1672, #1660)',
   (suite) => {
     suite.effect(
@@ -1065,7 +1066,7 @@ const ALL_ATTENTIONS = [
   'UNKNOWN',
 ] as const;
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'The SQL candidates of the backlog filter lose no message the derivation would list (#1672)',
   (suite) => {
     suite.effect('lists, for every attention value, exactly the messages the unfiltered list derives it for', () =>
@@ -1200,7 +1201,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'A filtered page is bounded by what it scans, and says so when the budget ends (#1672)',
   (suite) => {
     suite.effect('reaches a rare attention value past many old failed messages on its first page', () =>

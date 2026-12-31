@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { HttpClientError } from 'effect/http';
 
@@ -21,6 +21,7 @@ import { nativePlatform } from '../support/persistence.fixture.ts';
 import { attemptsOf, kindOf } from '../support/recovery-world.ts';
 import { providerAnswering, resendAdapter, senderOf, sentText, variablesOf } from '../support/resend-adapter-world.ts';
 import type { ProviderSide } from '../support/resend-adapter-world.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1680, #1606/#1608] What a document-bearing message really puts on the wire: the REAL pre-handoff step, the REAL pin and
@@ -111,7 +112,7 @@ const pinnedAssets = (world: World, intentId: string) =>
 const reasonsOf = (processing: Effect.Success<ReturnType<typeof stepOnWire>>) =>
   processing.kind === 'STOPPED' ? processing.reasons.map(({ category }) => category) : [kindOf(processing)];
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a document message on the wire of the composed Messaging Adapter (#1680)',
   (suite) => {
     suite.effect(

@@ -1,10 +1,11 @@
 import { ReadPermissionDenied } from '@app/core-runtime';
-import { Effect, Option, Schema } from 'effect';
+import { Layer, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { accessReads, nativeRuntimeClient } from '../support/access-reads.ts';
 import { actorWith, makeRuntimeDatabase, nativePlatform, nextId } from '../support/persistence.fixture.ts';
 import { companyA, domainFor, fictionalDraft } from '../support/template-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1398 D.2, T-04, AC-01, AC-02: the Tenant administrator reads which Template Revisions the Tenant has, which one is active
@@ -40,7 +41,7 @@ const setup = Effect.fn('TemplateRevisionListTest.setup')(function* setupWorld()
   return { author, client, database, foreign, seeded, tenant };
 });
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'The template revision list on native PostgreSQL through the Read lifecycle (#1398)',
   (suite) => {
     suite.effect(

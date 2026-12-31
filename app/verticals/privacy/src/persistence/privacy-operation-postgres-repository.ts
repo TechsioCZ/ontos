@@ -12,7 +12,7 @@ import { PrivacyOperationRepository, PrivacyOperationPersistenceError } from './
 import type { PrivacyOperationRepositoryService } from './privacy-operation-repository.ts';
 import type { DataAccessEventInput, OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { capturePrivacyRead } from './privacy-read-evidence.ts';
-import { OperationContextUnavailable } from '@app/core-runtime';
+import { OperationContextUnavailable, trustedNow } from '@app/core-runtime';
 import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { DateTime, Effect, Option, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -1042,8 +1042,8 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
       responseRows.map(({ record }) => record),
       'DSR Response',
     );
-    const trustedNow = DateTime.formatIso(yield* DateTime.now);
-    if (responses.some(({ createdAt }) => !isPrivacyInstantAtOrBefore(createdAt, trustedNow))) {
+    const operationNow = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
+    if (responses.some(({ createdAt }) => !isPrivacyInstantAtOrBefore(createdAt, operationNow))) {
       return yield* persistenceFailure('Stored DSR Response contains a future createdAt timestamp');
     }
     return {
@@ -1679,7 +1679,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
       actionInvocationId: string,
       task: DsrOwnerTask,
     ) {
-      const persistedTask = { ...task, updatedAt: DateTime.formatIso(yield* DateTime.now) };
+      const persistedTask = { ...task, updatedAt: DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)) };
       yield* transaction
         .insert(dsrOwnerTasks)
         .values({
@@ -1713,7 +1713,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
       const persistedTask = {
         ...task,
         exactScopeRefs: current.exactScopeRefs,
-        updatedAt: DateTime.formatIso(yield* DateTime.now),
+        updatedAt: DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
       };
       yield* transaction
         .update(dsrOwnerTasks)
@@ -1750,7 +1750,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
         caseRecord.caseRef,
         tenantId,
         legalEntityId,
-        DateTime.formatIso(yield* DateTime.now),
+        DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
       );
       if (inventoryError !== undefined) {
         return yield* conflict(inventoryError);
@@ -2174,7 +2174,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
           .orderBy(desc(noticeVersions.versionNumber))
           .limit(1)
           .pipe(Effect.mapError((cause) => persistenceFailure('Notice Version history could not be loaded', cause)));
-        const nowDateTime = yield* DateTime.now;
+        const nowDateTime = yield* trustedNow.pipe(Effect.orDie);
         const recordedAt = DateTime.formatIso(nowDateTime);
         const effectiveFrom = input.effectiveFrom ?? recordedAt;
         if (comparePrivacyNoticeInstants(effectiveFrom, effectiveFrom) !== 0) {
@@ -2520,7 +2520,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
           authority,
           enforcementReceipt,
           handoff,
-          protectedAt: DateTime.formatIso(yield* DateTime.now),
+          protectedAt: DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
           protectionId,
         }).pipe(Effect.mapError(({ reason }) => conflict(reason)));
         yield* transaction
@@ -2709,7 +2709,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
     recordDispositionDecision: Effect.fn('PrivacyOperationPostgresRepository.recordDispositionDecision')(
       function* recordDispositionEffect(tenantId, legalEntityId, _actionInvocationId, authority) {
         yield* assertScope(tenantId, legalEntityId);
-        const gateAsOf = DateTime.formatIso(yield* DateTime.now);
+        const gateAsOf = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
         const { decision } = authority;
         const evaluation = yield* resolveRetentionEvaluation(tenantId, legalEntityId, decision.evaluationRef, gateAsOf);
         const authorityError = validateDispositionDecisionAuthorityResult(
@@ -2830,7 +2830,10 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
       // fallow-ignore-next-line complexity -- A DSR response is accepted only after every workflow, decision, owner-task, and replay invariant is checked atomically.
       function* recordDsrResponseEffect(tenantId, legalEntityId, actionInvocationId, responseRequest, ownerInventory) {
         yield* assertScope(tenantId, legalEntityId);
-        const response = materializeDsrResponse(responseRequest, DateTime.formatIso(yield* DateTime.now));
+        const response = materializeDsrResponse(
+          responseRequest,
+          DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
+        );
         const caseRecord = yield* requireOpenDsrCase(tenantId, legalEntityId, response.caseRef);
         const workflow = yield* listDsrWorkflow(tenantId, legalEntityId, response.caseRef);
         if (response.final) {
@@ -3004,7 +3007,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
     recordDsrSubstantiveDecision: Effect.fn('PrivacyOperationPostgresRepository.recordDsrSubstantiveDecision')(
       function* recordDsrSubstantiveDecisionEffect(tenantId, legalEntityId, actionInvocationId, authority) {
         yield* assertScope(tenantId, legalEntityId);
-        const gateAsOf = DateTime.formatIso(yield* DateTime.now);
+        const gateAsOf = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
         const { decision } = authority;
         const authorityError = validateDsrSubstantiveDecisionAuthorityResult(
           {
@@ -3736,7 +3739,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
       ) {
         yield* assertScope(tenantId, legalEntityId);
         const caseRecord = yield* validateDsrCaseUpdate(tenantId, legalEntityId, mutation, ownerInventory);
-        const now = DateTime.toDateUtc(yield* DateTime.now);
+        const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
         const predicate = and(
           eq(dsrCases.tenantId, tenantId),
           eq(dsrCases.legalEntityId, legalEntityId),
@@ -3786,7 +3789,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
       function* upsertRetentionRuleEffect(tenantId, legalEntityId, actionInvocationId, resolution) {
         yield* assertScope(tenantId, legalEntityId);
         const { rule } = resolution;
-        const gateAsOf = DateTime.formatIso(yield* DateTime.now);
+        const gateAsOf = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
         if (
           resolution.status !== 'CURRENT' ||
           resolution.tenantId !== tenantId ||
@@ -3893,7 +3896,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
             actionInvocationId,
             disposedAt: temporaryExport.disposedAt === null ? null : date(temporaryExport.disposedAt),
             exportRecord: encode(TemporaryDsrExportSchema, temporaryExport),
-            updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+            updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
           })
           .where(
             and(

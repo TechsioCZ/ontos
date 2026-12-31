@@ -2,7 +2,7 @@
 // @ontos-action-owner privacy.core
 // @ontos-action-slug record-consent-decision
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect } from 'effect';
 
 import {
@@ -35,7 +35,7 @@ export const handleRecordConsentDecision = Effect.fn('RecordConsentDecisionActio
     context: ActionHandlerContext<typeof privacyConsentDecisionDomainEvents, Services>,
   ) {
     const scope = yield* requirePrivacyActionScope(context.scope);
-    const recordedAt = DateTime.formatIso(yield* DateTime.now);
+    const recordedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
     const decision = {
       ...payload.decision,
       actorEvidence: {

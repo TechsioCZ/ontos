@@ -2,7 +2,7 @@
 // @ontos-action-owner privacy.core
 // @ontos-action-slug record-dsr-substantive-decision
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect } from 'effect';
 import {
   RecordDsrSubstantiveDecisionPayloadSchema,
@@ -35,7 +35,7 @@ export const handleRecordDsrSubstantiveDecision = Effect.fn('RecordDsrSubstantiv
     context: ActionHandlerContext<typeof privacyActionDomainEvents, RecordDsrSubstantiveDecisionServices>,
   ) {
     const scope = yield* requirePrivacyActionScope(context.scope);
-    const asOf = DateTime.formatIso(yield* DateTime.now);
+    const asOf = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
     const authority = yield* context.services.authority.resolve(payload.request, {
       actionInvocationId: context.actionInvocationId,
       asOf,

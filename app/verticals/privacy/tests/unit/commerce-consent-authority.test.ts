@@ -23,6 +23,7 @@ import type {
   CommerceConsentAuthorityLookupService,
   PreparedCommerceConsentExecution,
 } from '../../src/actions/commerce-consent-authority.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const prepareExecution = (lookup: CommerceConsentAuthorityLookupService) =>
   preparedCommerceConsentExecution.pipe(Effect.provideService(CommerceConsentAuthorityLookup, lookup));
@@ -141,7 +142,7 @@ describe('Commerce consent authority preparation', () => {
       expect(yield* execution.authority.ports.verifyOperationCredential(args)).toEqual(fact(now));
       expect(reads).toBe(1);
       expect(Exit.isFailure(yield* Effect.exit(execution.authority.ports.verifyOperationCredential(args)))).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('never shares prepared evidence between concurrent native invocations', () =>
     Effect.gen(function* consentAuthorityCase2() {
@@ -173,7 +174,7 @@ describe('Commerce consent authority preparation', () => {
           ),
         ),
       ).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('rejects changed operation, decision, notice and scope rather than reusing a proof', () =>
     Effect.gen(function* consentAuthorityCase3() {
@@ -200,7 +201,7 @@ describe('Commerce consent authority preparation', () => {
           ),
         ).toBe(true);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('denies unsupported profile/support paths without calling the owner', () =>
     Effect.gen(function* consentAuthorityCase4() {
@@ -257,7 +258,7 @@ describe('Commerce consent authority preparation', () => {
         });
         expect(yield* execution.preflight.prepare(input)).toEqual({ outcome: 'denied' });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('fails closed on owner outage and leaves unrelated native Actions untouched', () =>
     Effect.gen(function* consentAuthorityCase6() {

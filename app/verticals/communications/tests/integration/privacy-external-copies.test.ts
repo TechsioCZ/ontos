@@ -31,6 +31,7 @@ import {
 } from '../unit/support/catalog-fixtures.ts';
 import { processingScope } from '../unit/support/privacy-fixtures.ts';
 import { binding, ORIGINAL_ADDRESS } from '../unit/support/recipient-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1670, #1671] The external copies of one subject, read by the owner coverage from the stored attempts, their bindings and
@@ -124,7 +125,7 @@ const snapshotChanges = (before: readonly string[][], after: readonly string[][]
     return [{ after: current.length, before: previous.length, change, table: getTableName(table) }];
   });
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'each submission answer has its own external fact, on the original binding (#1670 AC-D1)',
   (suite) => {
     suite.effect('an accepted submission: the known scope and correlation, and no claim of a legal holder', () =>
@@ -236,7 +237,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the safe scope references of a disclosure (#1670 GOLD)',
   (suite) => {
     suite.effect('carries the declared data categories and the Legal Entity the request was scoped to, as stored', () =>
@@ -275,7 +276,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'another recipient reached through a shared contact is no holder of this subject (#1670 AC-D2)',
   (suite) => {
     suite.effect("lists neither the other recipient's provider, account nor times, and keeps the part open", () =>
@@ -344,7 +345,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'holders come from the owners that know them (#1670 AC-D2)',
   (suite) => {
     suite.effect('a supplied relationship closes the direct holder; a subprocessor keeps its own open scope', () =>
@@ -383,7 +384,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a linked document stays apart from its Media Asset (#1670 AC-D4, LINK only)',
   (suite) => {
     suite.effect('the copy names the document pin of the message, never the asset or a link', () =>
@@ -417,7 +418,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a provider change keeps the former account and what was owed there (#1671)',
   (suite) => {
     suite.effect(

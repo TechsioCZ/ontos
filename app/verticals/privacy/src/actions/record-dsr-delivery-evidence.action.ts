@@ -2,7 +2,7 @@
 // @ontos-action-owner privacy.core
 // @ontos-action-slug record-dsr-delivery-evidence
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { Context, DateTime, Effect, Layer } from 'effect';
 import {
   RecordDsrDeliveryEvidencePayloadSchema,
@@ -86,7 +86,7 @@ export const handleRecordDsrDeliveryEvidence = Effect.fn('RecordDsrDeliveryEvide
       reason: 'DSR delivery authority returned evidence for a different access or delivery claim',
     });
   }
-  const evidence = { ...authoritativeEvidence, recordedAt: DateTime.formatIso(yield* DateTime.now) };
+  const evidence = { ...authoritativeEvidence, recordedAt: DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)) };
   const result = yield* context.services.recordDsrDeliveryEvidence(
     scope.tenantId,
     scope.legalEntityId,

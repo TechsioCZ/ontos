@@ -15,6 +15,7 @@ import { AuthoritativePrivacyRetentionRuleVersionSchema } from '../../shared/dom
 import { recordDispositionDecisionFromAuthoritativeEvaluation } from '../../src/actions/record-disposition-decision.action.ts';
 import type { RecordDispositionDecisionContext } from '../../src/actions/record-disposition-decision.action.ts';
 import { PrivacyActionRejected } from '../../src/actions/privacy-operation-action-support.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000002';
@@ -189,7 +190,7 @@ describe('record disposition decision Action', () => {
       const { policyRef: _missingPolicy, ...legacyWork } =
         yield* Schema.encodeUnknownEffect(RetentionEvaluationWorkSchema)(storedWork);
       expect(Schema.is(RetentionEvaluationWorkSchema)(legacyWork)).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('records only when the current authoritative evaluation matches the decision', () =>
@@ -200,7 +201,7 @@ describe('record disposition decision Action', () => {
       });
       expect(result.decisionRef).toBe(decision.decisionRef);
       expect(recorded).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('does not retain public payload fields for disposition governance or an outcome', () => {
@@ -228,7 +229,7 @@ describe('record disposition decision Action', () => {
       const failure = yield* Effect.flip(attempt);
       expect(Schema.is(PrivacyActionRejected)(failure)).toBe(true);
       expect(recorded).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a trusted decision recorded by a different Principal', () =>
@@ -245,6 +246,6 @@ describe('record disposition decision Action', () => {
       );
       expect(Schema.is(PrivacyActionRejected)(failure)).toBe(true);
       expect(recorded).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

@@ -1,4 +1,4 @@
-import { Deferred, DateTime, Effect, Exit } from 'effect';
+import { Layer, Deferred, DateTime, Effect, Exit } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { privacyAllowed, privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
@@ -24,6 +24,7 @@ import {
 import { step22Double } from '../support/step22-observation-double.ts';
 import type { World } from '../support/history-world.ts';
 import { PREPARE_MESSAGE_HANDOFF_LEASE_MS } from '../../src/handoff/handoff-lease.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /** When the labelled step 22 double claims its reconciliation happened: informational only, never an order. */
 const OBSERVED_AT = DateTime.makeUnsafe(Date.UTC(2026, 10, 19, 12, 0));
@@ -62,7 +63,7 @@ const reconcilingDuringItsOwnCall = (
     }),
   );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a provider answer that meets a reconciliation (#1403 review)',
   (suite) => {
     suite.effect(
@@ -234,7 +235,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a proven stop of an intent whose attempts made no request (#1403 review)',
   (suite) => {
     suite.effect(

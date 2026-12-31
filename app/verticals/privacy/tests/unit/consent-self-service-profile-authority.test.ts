@@ -20,6 +20,7 @@ import {
   PrivacySubjectPartyCredentials,
   PrivacySubjectPartyOwnerLive,
 } from '../../src/persistence/privacy-subject-party-owner.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const now = '2026-10-20T12:00:00.000Z';
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -287,7 +288,7 @@ it.effect('withdraws Consent for a customer who may manage it but no longer read
       expect.stringContaining(consentBindingPath),
     ]);
     expect(proof.calls.at(-1)).toContain(consentBindingPath);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('reports a revoked Consent permission as a definite denial, not as an unavailable owner', () =>
@@ -300,7 +301,7 @@ it.effect('reports a revoked Consent permission as a definite denial, not as an 
     }
     expect(failureOf(yield* run({ onBinding: notFound }))).toMatchObject({ code: 'AUTHORITY_CONFLICT' });
     expect(failureOf(yield* run({ onBinding: unavailableProblem }))).toMatchObject({ code: 'AUTHORITY_UNAVAILABLE' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('fails closed for a foreign scope, a missing Subject and an inexact or stale binding', () =>
@@ -343,7 +344,7 @@ it.effect('rejects a binding that changed between the two owner observations', (
       const proof = yield* run({ onBinding: (attempt) => (attempt === 2 ? Response.json(changed) : undefined) });
       expect(failureOf(proof)).toMatchObject({ code: 'AUTHORITY_CONFLICT' });
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('does not enable account-free credentials or unrelated operations through the profile adapter', () =>

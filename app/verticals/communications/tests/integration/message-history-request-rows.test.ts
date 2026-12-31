@@ -1,4 +1,4 @@
-import { Effect, Option, Schema } from 'effect';
+import { Layer, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { CommunicationRequestIdSchema } from '../../shared/communication-intake.ts';
@@ -9,6 +9,7 @@ import { communicationRequest, originalRecipient } from '../support/intake-fixtu
 import { decided, intakeWorld } from '../support/intake-world.ts';
 import { makeRuntimeDatabase, nativePlatform } from '../support/persistence.fixture.ts';
 import { fixtureType, noMessageType } from '../unit/support/catalog-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1402 H-01 AC-01, #1398 AC-02] A request the catalog decided NO message for is a readable row of the public history Reads,
@@ -44,7 +45,7 @@ const failureOf = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Fa
     Effect.map((failure) => (isTagged(failure) ? failure._tag : 'untagged')),
   );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'The history shows a request the catalog decided no message for, and the template audit by its own permission',
   (suite) => {
     suite.effect(

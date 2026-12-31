@@ -1,4 +1,4 @@
-import { DateTime, Effect } from 'effect';
+import { Layer, DateTime, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { CommunicationRequestIdSchema } from '../../shared/communication-intake.ts';
@@ -18,6 +18,7 @@ import { attemptsOf, kindOf, stepWith, stopsOf } from '../support/recovery-world
 import { ingest, targetOf } from '../support/history-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
 import { makeRuntimeDatabase, nativePlatform } from '../support/persistence.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1395 BR-07 AC-05, #1396 BR-09 AC-05, #1393 POL-05] An approved indivisible audience is judged at the LAST stoppable handoff
@@ -101,7 +102,7 @@ const THREE = [
   [FIXTURE_APPROVER_ROLE, 'c'],
 ] as const;
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the last stoppable handoff judges an indivisible audience as a whole (T2-01)',
   (suite) => {
     suite.effect('a complete group hands every member off, in any delivery order', () =>

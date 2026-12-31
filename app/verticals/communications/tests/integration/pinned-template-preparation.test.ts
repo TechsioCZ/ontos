@@ -1,4 +1,4 @@
-import { DateTime, Effect, Option, Redacted, Ref } from 'effect';
+import { Layer, DateTime, Effect, Option, Redacted, Ref } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
@@ -29,6 +29,7 @@ import { actorWith, makeRuntimeDatabase, nativePlatform } from '../support/persi
 import { answers, attemptsOf, intentRowOf, recoveriesOf, stepWith, stopsOf } from '../support/recovery-world.ts';
 import { activateText, BODY_MARK, decideSlotIntent, SECRET, SLOT, slotType, slotWorld } from '../support/slot-world.ts';
 import { adminOne, domainFor, fictionalDraft, fixtureTemplateTypes } from '../support/template-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1631] The preparation of the pinned template on native PostgreSQL as the runtime role and through the REAL scoped
@@ -109,7 +110,7 @@ const invalidating = (world: World, revisionId: string) =>
     )
     .pipe(Effect.provideContext(world.crypto));
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the pinned content is held to its digest (#1631 AC1 AC3)',
   (suite) => {
     suite.effect('a revision stored with a digest that does not cover its text is never prepared', () =>
@@ -293,7 +294,7 @@ const tighteningToModeB = (world: World) =>
     )
     .pipe(Effect.provideContext(world.crypto));
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the pin and the language mode are verified again after the owner calls (#1631 AC2 AC3 AC4)',
   (suite) => {
     suite.effect('a revision invalidated as unsafe while the release is asked is never bound', () =>
@@ -471,7 +472,7 @@ const supplies = (world: World, ownerValues: OwnerValues) => {
 
 const readOf = (value: Redacted.Redacted | undefined) => (value === undefined ? undefined : Redacted.value(value));
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the message is complete before the transport binds it (#1631 AC5)',
   (suite) => {
     suite.effect(
@@ -576,7 +577,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a revision that leaves no slot for the secret its type requires is never sent (#1633)',
   (suite) => {
     suite.effect(

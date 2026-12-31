@@ -1,4 +1,6 @@
-import { Data, DateTime, Effect, Exit, identity, Option } from 'effect';
+import { trustedNow } from '@app/core-runtime';
+import { Data, Effect, Exit, identity, Option } from 'effect';
+import type { DateTime } from 'effect';
 
 import { PRIVACY_STOP_OF_FACT } from '../catalog/vocabulary.ts';
 import type { PrivacyFact, PrivacyStopReason } from '../catalog/vocabulary.ts';
@@ -146,7 +148,7 @@ export const assessPrivacyEligibility = Effect.fn('Communications.assessPrivacyE
   query: ProcessingEligibilityQuery,
 ) {
   const gate = yield* Effect.service(ProcessingEligibilityGate);
-  const assessedAt = yield* DateTime.now;
+  const assessedAt = yield* trustedNow.pipe(Effect.orDie);
   const scopeKey = processingScopeKey(query.scope);
   const unavailable = (reason: UnavailableReason) => PrivacyAssessment.Unavailable({ assessedAt, reason, scopeKey });
   return yield* Effect.suspend(() => gate.check(query)).pipe(

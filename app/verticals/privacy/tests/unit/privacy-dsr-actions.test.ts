@@ -57,6 +57,7 @@ import type {
 } from '../../src/actions/record-dsr-verification.action.ts';
 import { PrivacyActionRejected } from '../../src/actions/privacy-operation-action-support.ts';
 import { PrivacyOperationPersistenceError } from '../../src/persistence/privacy-operation-repository.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000001';
 const legalEntityId = '00000000-0000-4000-8000-000000000002';
@@ -390,7 +391,7 @@ describe('DSR authority-bound Actions', () => {
       expect(result.outcome).toBe('SUCCESSFUL_DELIVERY');
       expect(result.providerReference).toBe(deliveryRequest.deliveryClaimRef);
       expect(collector.snapshot().auditEvidence['recordId']).toBe(result.evidenceId);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails closed when the delivery authority is unavailable', () =>

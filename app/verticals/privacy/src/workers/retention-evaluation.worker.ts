@@ -4,7 +4,7 @@
 // @ontos-outbox-worker-producer privacy.core
 // @ontos-outbox-worker-topic privacy.retention.evaluation.requested
 import type { OutboxWorkerHandlerContext, OutboxWorkerLegalEntityScope } from '@app/core-runtime';
-import { defineOutboxWorker, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineOutboxWorker, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import type { OutboxWorkerLegalEntityScopeError } from '@app/core-runtime/outbox/worker';
 import { OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
 import { DateTime, Effect, Option, Predicate, Ref, Schema } from 'effect';
@@ -317,7 +317,7 @@ export const handleRetentionEvaluation = Effect.fn('RetentionEvaluationWorker.ha
         false,
       );
     }
-    const evaluatedAt = yield* DateTime.nowAsDate;
+    const evaluatedAt = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     const matchedScopes = yield* Ref.make(0);
     const deferredFailure = yield* Ref.make<RetentionEvaluationWorkerError | null>(null);
     const fanout = yield* OutboxWorkerLegalEntityScopeFanout;

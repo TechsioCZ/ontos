@@ -10,6 +10,7 @@ import {
 } from '../../shared/domain/privacy-notice-version.ts';
 import { PrivacyIsoTimestampSchema } from '../../shared/domain/privacy-subject.ts';
 import { NoticeVersionsRequestSchema } from '../../shared/privacy-queries.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000001';
 const scope = {
@@ -122,7 +123,7 @@ it.layer(NodeCrypto.layer)('Privacy Notice Version catalog', (suite) => {
       expect(version.language).toBe('cs-CZ');
       expect(version.contentIdentity).toBe('sha256:notice-v1');
       expect(version.applicableScope).toEqual(scope);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('keeps V1 historical after creating an independent V2 artifact-backed version', () =>
@@ -143,7 +144,7 @@ it.layer(NodeCrypto.layer)('Privacy Notice Version catalog', (suite) => {
         expect(historical.value.wording).toBe(input.wording);
         expect(historical.value.evidenceArtifactRef).toBeNull();
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('rejects a version with neither historical wording nor an artifact reference', () =>

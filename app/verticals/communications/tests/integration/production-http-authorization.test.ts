@@ -116,6 +116,7 @@ import { step22Double } from '../support/step22-observation-double.ts';
 import type { SubmitCommunicationRequestPayloadSchema } from '../../shared/communication-intake.ts';
 import { PortalAuthIssuanceRefSchema } from '@app/portal-auth-contracts/portal-auth-issuance';
 import { portalAuthVerificationRequest } from '../support/portal-auth-request.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * Q-AUTHZ (#1408, E01/E10/E12/E17): Communications Actions and Reads through the PRODUCTION HTTP assembly of the module
@@ -379,7 +380,7 @@ const staffSender =
       Effect.flatMap((token) => post(runtime, token, path, body, idempotent)),
     );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'Communications production HTTP with the real authorization engine (SpiceDB) and native PostgreSQL',
   (suite) => {
     suite.effect(
@@ -1500,7 +1501,7 @@ const remainingOperationsScenario = Effect.scoped(
   }),
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'Communications templates, Privacy owner Reads and the owner evidence loop with the real authorization engine',
   (suite) => {
     suite.effect(
@@ -1514,7 +1515,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
 const DEFAULTS_LIST = 'communications.core.template-revision.list';
 const VERIFY_EMAIL = 'commerce.customer-context.portal-auth.verify-email-message';
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'Built-in template defaults with the real authorization engine (SpiceDB) and native PostgreSQL (#1398, #1406)',
   (suite) => {
     suite.effect(
@@ -1853,7 +1854,7 @@ const submitHarness = Effect.fnUntraced(function* submitHarness() {
   };
 });
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'submit-communication-request over real HTTP, the registered workload gate and native PostgreSQL (#1406 D1, T2-17)',
   (suite) => {
     suite.effect(
@@ -2242,7 +2243,7 @@ const ingestScenario = Effect.scoped(
   }),
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'provider observation ingest by the Messaging Adapter workload over real HTTP (#1622)',
   (suite) => {
     suite.effect(

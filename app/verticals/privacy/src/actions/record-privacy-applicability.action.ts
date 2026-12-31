@@ -2,7 +2,7 @@
 // @ontos-action-owner privacy.core
 // @ontos-action-slug record-privacy-applicability
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
 import {
@@ -99,7 +99,7 @@ export const handleRecordPrivacyApplicability = Effect.fn('RecordPrivacyApplicab
   ) {
     const scope = yield* requirePrivacyActionScope(context.scope);
     const authorityService = context.services.authority;
-    const evaluatedAt = DateTime.formatIso(yield* DateTime.now);
+    const evaluatedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
     const authorityResult = yield* authorityService
       .resolve(
         {

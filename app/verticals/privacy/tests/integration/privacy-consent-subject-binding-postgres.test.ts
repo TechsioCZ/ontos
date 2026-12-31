@@ -32,6 +32,7 @@ import { privacyOperationRepositoryForScope } from '../../src/persistence/privac
 import { noticeProvisionRepositoryForScope } from '../../src/persistence/notice-provision-postgres-repository.ts';
 import { processingPurposeRepositoryForScope } from '../../src/persistence/processing-purpose-postgres-repository.ts';
 import { currentConsentRead } from '../../src/api/current-consent.read.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 type NativeConsentContext = Effect.Success<ReturnType<typeof makeNativeReadTestContext>>;
 
@@ -247,7 +248,7 @@ const prepareConsentSubjectFixture = Effect.fn('PrivacyConsentSubjectFixture.pre
   },
 );
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'binds native Consent history to one exact Subject across valid competing writes, replay and races',
     () =>
@@ -460,7 +461,7 @@ const legacyNativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeCrypto.layerSecureRandom),
 );
 
-it.layer(legacyNativeServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(legacyNativeServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'preserves ambiguous legacy Consent history across the actual forward migration without assigning a Subject winner',
     () =>

@@ -21,6 +21,7 @@ import { baseIdentity, makeInMemoryLanguagePolicyPort, seedLanguages } from '../
 import { FIXTURE_TENANT_ID } from './support/catalog-fixtures.ts';
 import { FIXTURE_RESOLVED_SCOPE, sourceProcessingWireAnswer } from './support/privacy-fixtures.ts';
 import { binding } from './support/recipient-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * T1-01 guard: a type registered `ACTIVE` with an `ACTIVE` onboarding must be decidable by the REAL production owner ports.
@@ -178,7 +179,7 @@ it.layer(NodeCrypto.layer)('An ACTIVE type is decided by the real production own
           reason: Option.some('PRIVACY_CONTEXT_AMBIGUOUS'),
           status: 'SUPPRESSED',
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect.each(activeTypes.map((type) => [type.typeId, type] as const))(
@@ -215,6 +216,6 @@ it.layer(NodeCrypto.layer)('An ACTIVE type is decided by the real production own
           intendedUse: published.intendedUse,
           subject: { bindingRef: BINDING, kind: 'PRIVACY_BINDING' },
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });

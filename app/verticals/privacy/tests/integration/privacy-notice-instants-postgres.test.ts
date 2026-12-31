@@ -29,6 +29,7 @@ import { noticeVersions } from '../../src/database/schema.ts';
 import { privacyOperationRepositoryForScope } from '../../src/persistence/privacy-operation-postgres-repository.ts';
 import { PrivacyOperationPersistenceError } from '../../src/persistence/privacy-operation-persistence-error.ts';
 import { makePrivacyDsrCompositionSnapshot } from '../support/dsr-obligation-native.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
@@ -151,7 +152,9 @@ const makeNoticeContext = Effect.fn('NoticeInstants.makeContext')(function* make
   return { context, coreEvidenceExecutor, create, enableRead, fixture, principal, raw, read, setReadPermission };
 });
 
-it.layer(Layer.mergeAll(UnrecordedStaffWritersLive, nativeServices), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(UnrecordedStaffWritersLive, nativeServices), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     'creates retained mixed-precision Notice JSON and reads inclusive starts and exclusive ends through real governed operations',
     () =>

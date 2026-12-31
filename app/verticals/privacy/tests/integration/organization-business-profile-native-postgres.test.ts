@@ -27,6 +27,7 @@ import {
   OrganizationBusinessProfileNativeFixtureError,
   seedOrganizationBusinessProfileNativeFixture,
 } from '../support/organization-business-profile-native.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -51,7 +52,7 @@ const ProfileIntentSchema = Schema.Union([
   ProfileSourceReadIntentSchema,
 ]);
 
-it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(nativeServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'prepares exact current-profile membership/price/source-read policies without owner proofs or decisions',
     () =>

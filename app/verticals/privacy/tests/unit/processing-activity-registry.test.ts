@@ -32,6 +32,7 @@ import {
   PersonalDataCoverageSchema,
   ProcessingRetentionReferenceSchema,
 } from '../../shared/domain/processing-coverage.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000001';
 const createInvocationId = '00000000-0000-4000-8000-000000000006';
@@ -633,7 +634,7 @@ it.layer(NodeCrypto.layer)('Processing Activity registry', (suite) => {
         expect(Exit.isSuccess(result)).toBe(at === '2026-02-01T00:00:00Z');
       }
       expect(first.effectiveTo).toBeNull();
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('keeps a proposed activity distinct until complete approved inputs activate it', () =>
@@ -658,7 +659,7 @@ it.layer(NodeCrypto.layer)('Processing Activity registry', (suite) => {
         ),
       );
       expect(Exit.isFailure(transition)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('rejects a Processing Purpose reference from another tenant before persistence', () =>
@@ -869,7 +870,7 @@ it.layer(NodeCrypto.layer)('Processing Activity registry', (suite) => {
           ),
         ).toBe(false);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect(
@@ -950,7 +951,7 @@ it.layer(NodeCrypto.layer)('Processing Activity registry', (suite) => {
           );
           expect(Exit.isFailure(transition)).toBe(true);
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('does not resurrect an older APPLICABLE decision after a newer exact-scope UNRESOLVED decision', () =>
@@ -986,7 +987,7 @@ it.layer(NodeCrypto.layer)('Processing Activity registry', (suite) => {
         ),
       );
       expect(Exit.isFailure(transition)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('rejects foreign module and resource-type aliases in prerequisite references', () => {
@@ -1054,7 +1055,7 @@ it.layer(NodeCrypto.layer)('Processing Activity registry', (suite) => {
         ),
       );
       expect(Exit.isFailure(resurrection)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('rejects lifecycle jumps outside the governed transition matrix', () =>
@@ -1074,6 +1075,6 @@ it.layer(NodeCrypto.layer)('Processing Activity registry', (suite) => {
         ),
       );
       expect(Exit.isFailure(rejected)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

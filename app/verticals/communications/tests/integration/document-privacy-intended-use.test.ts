@@ -21,6 +21,7 @@ import { attemptsOf } from '../support/recovery-world.ts';
 import { providerAnswering, resendAdapter, senderOf, variablesOf } from '../support/resend-adapter-world.ts';
 import { FIXTURE_INTENDED_USE, sourceProcessingWireAnswer } from '../unit/support/privacy-fixtures.ts';
 import { TEST_GATE_CHECK_TIMEOUT } from '../unit/support/recipient-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1752 AC5] Documents together with the intended-use Privacy flow, on native PostgreSQL. REAL: the request's published
@@ -116,7 +117,7 @@ const setup = Effect.fnUntraced(function* decide() {
 const stopsOfProcessing = (processing: Effect.Success<ReturnType<typeof processIntentHandoff>>) =>
   processing.kind === 'STOPPED' ? [...new Set(processing.reasons.map(({ category }) => category))] : [];
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'documents under the intended-use Privacy flow (#1752 AC5)',
   (suite) => {
     suite.effect('asks Privacy about the declared intended use and each document its own permission and pin', () =>

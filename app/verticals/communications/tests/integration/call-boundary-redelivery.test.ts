@@ -8,6 +8,7 @@ import { intentIdAt } from '../support/history-world.ts';
 import { faithfulReleaseOf, handoffDouble } from '../support/intake-fixtures.ts';
 import { decided, intakeWorld, requestFor } from '../support/intake-world.ts';
 import { attemptsOf, recoverableType } from '../support/recovery-world.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1656] The call boundary under Core's own outbox runtime, at the real time: its claim lease, redelivery and deferral. A
@@ -48,7 +49,7 @@ const PAST_FIRST_BACKOFF = '1500 millis';
 
 const statesOf = (attempts: readonly { readonly state: string }[]) => attempts.map(({ state }) => state);
 
-it.layer(nativePlatform, { concurrent: true, excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { concurrent: true, excludeTestServices: true })(
   'Core redelivery of an attempt that stays PREPARED (#1656)',
   (suite) => {
     suite.effect(

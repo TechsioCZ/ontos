@@ -1,5 +1,5 @@
 import { and, eq } from 'drizzle-orm';
-import { Effect, Redacted } from 'effect';
+import { Layer, Effect, Redacted } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { CommunicationRequestIdSchema } from '../../shared/communication-intake.ts';
@@ -24,6 +24,7 @@ import { decided, ownerAnswers, privacyAnswers } from '../support/intake-world.t
 import { nativePlatform } from '../support/persistence.fixture.ts';
 import { providerAnswering, resendAdapter, senderOf, sentText, variablesOf } from '../support/resend-adapter-world.ts';
 import { answers, attemptsOf, kindOf, recoveriesOf, stepWith, stopsOf } from '../support/recovery-world.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1666 #1667 #1669] The document through the handoff, on native PostgreSQL as the runtime role and through the real step
@@ -90,7 +91,7 @@ const worldWith = Effect.fnUntraced(function* assigned(
   return world;
 });
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the exact document and form travel with the message (#1666)',
   (suite) => {
     suite.effect('a new Asset or a new active text never changes what a pinned message hands off', () =>
@@ -234,7 +235,7 @@ const CHANGES: readonly (readonly [string, (world: World) => Effect.Effect<void>
   ],
 ];
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a disclosure needs every owner now, and each refusal keeps its own reason (#1667)',
   (suite) => {
     suite.effect.each(CHANGES)(
@@ -394,7 +395,7 @@ const twoDocumentsOverProvider = Effect.fnUntraced(function* run(change: Change)
   return { adapter, intentId, processing, world };
 });
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the document owner is asked again at the final boundary (#1667, #1680 AC-D2)',
   (suite) => {
     suite.effect.each(WITHDRAWN)('%s: no provider request, no attempt, no pin', ([, change, stop]) =>
@@ -483,7 +484,7 @@ const RETRY_CHANGES: readonly (readonly [string, (world: World) => Effect.Effect
   ],
 ];
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a Technical Retry keeps the original document and asks everything again (#1669)',
   (suite) => {
     suite.effect(

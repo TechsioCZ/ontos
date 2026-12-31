@@ -1,4 +1,4 @@
-import { Effect, Option, Redacted, Ref } from 'effect';
+import { Layer, Effect, Option, Redacted, Ref } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { CommunicationResourceIdSchema } from '../../src/domain/catalog/vocabulary.ts';
@@ -28,6 +28,7 @@ import { actorWith, makeRuntimeDatabase, nativePlatform } from '../support/persi
 import { answers, attemptsOf, intentRowOf, recoveriesOf, stepWith, stopsOf } from '../support/recovery-world.ts';
 import { decideSlotIntent, SLOT, slotType, slotWorld } from '../support/slot-world.ts';
 import { fixtureTemplateTypes } from '../support/template-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1634] Every way the preparation of a message can stop, on native PostgreSQL as the runtime role and through the REAL
@@ -336,7 +337,7 @@ const readOf = Effect.fn('PreparationStopsTest.read')(function* read(
     : projectMessageHistoryItem(history, intent, { includeEndpointMask: false });
 });
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'every preparation stop is its own safe reason and never a provider outcome (#1634 AC1 AC2)',
   (suite) => {
     suite.effect.each(STOPS)('before any attempt: $name', (stop) =>

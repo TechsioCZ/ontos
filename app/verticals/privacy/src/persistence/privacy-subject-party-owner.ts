@@ -1,5 +1,6 @@
 import { PartyDetailResponseSchema, executePartyDetailWithAuthorization } from '@app/party-registry/api/client';
 import type { OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import {
   readVerifiedGatewayRecovery,
   readVerifiedGatewayRouteScope,
@@ -119,7 +120,7 @@ export const admitCurrentSourcePersonProof = Effect.fn('PrivacySubjectPartyOwner
       return yield* unavailable();
     }
     const evidence = yield* Schema.decodeUnknownEffect(PrivacySubjectOwnerEvidenceSchema)({
-      observedAt: DateTime.formatIso(yield* DateTime.now),
+      observedAt: DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
       ownerRevision: result.partyRevision,
       partyRef,
       sourcePersonAdmission: {
@@ -317,7 +318,7 @@ export const PrivacySubjectPartyOwnerLive = Layer.effect(
           if (!validPersonResolution(detail, { canonicalWrite, partyRef, tenantId: scope.tenantId })) {
             return yield* unavailable();
           }
-          const now = yield* DateTime.now;
+          const now = yield* trustedNow.pipe(Effect.orDie);
           const millis = DateTime.toEpochMillis(now);
           const assertions = detail.currentFactAssertions.filter((assertion) => assertion.factKind === 'PARTY_TYPE');
           if (!currentPersonTypeAssertions(assertions, canonical, millis)) {

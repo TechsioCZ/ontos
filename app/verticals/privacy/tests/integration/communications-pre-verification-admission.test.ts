@@ -61,6 +61,7 @@ import { preVerificationEligibilityRead } from '../../src/api/pre-verification-e
 import { privacyRegistration } from '../../vertical.registration.ts';
 import { derivePrivacyDsrOwnerContract, privacyModuleCallRouteLive } from '../support/dsr-obligation-native.ts';
 import { ActionPermission } from '../../../../packages/core-runtime/src/permissions/service.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1752: WHO can ask Privacy's pre-verification Read and bind a subject as a registered workload. A Shell-only test would
@@ -550,48 +551,51 @@ const refusedCallers = (
   ['a workload bound in another Tenant', asWorkload(tenant, { operation, subject: systemOf(otherTenant, operation) })],
 ];
 
-it.layer(platform, { excludeTestServices: true })('Who may bind and ask as a registered workload (#1752)', (suite) => {
-  // one world: each isolated database clone takes tens of seconds
-  suite.effect(
-    'admits only the registered workloads: the source worker to bind and Communications to ask, at handoff and intake',
-    () =>
-      Effect.gen(function* admission() {
-        const { ask, bind, otherTenant, tenant } = yield* world;
-        const bound = yield* bind(asWorkload(tenant, { operation: 'bind' }));
-        expect(bound.refused).toEqual(Option.none());
-        const { bindingRef } = Option.getOrThrow(bound.answer);
-        for (const mode of ['worker', 'admission'] as const) {
-          const answer = yield* ask(asWorkload(tenant, { mode, operation: 'ask' }), bindingRef);
-          expect(answer.refused).toEqual(Option.none());
-          expect(Option.getOrThrow(answer.answer)).toMatchObject({ outcome: 'ALLOWED' });
-        }
-        for (const [why, principalContext] of refusedCallers(tenant, otherTenant, 'ask')) {
-          const outcome = yield* ask(principalContext, bindingRef);
-          // refused by Core's gate, or answered with no evaluation and no reason by Privacy's own caller check
-          const answered = Option.getOrUndefined(outcome.answer);
-          if (answered === undefined) {
-            expect([why, REFUSAL.test(Option.getOrElse(outcome.refused, () => 'ANSWERED'))]).toEqual([why, true]);
-          } else {
-            expect([why, answered]).toEqual([
+it.layer(Layer.merge(platform, standInDatabaseClock), { excludeTestServices: true })(
+  'Who may bind and ask as a registered workload (#1752)',
+  (suite) => {
+    // one world: each isolated database clone takes tens of seconds
+    suite.effect(
+      'admits only the registered workloads: the source worker to bind and Communications to ask, at handoff and intake',
+      () =>
+        Effect.gen(function* admission() {
+          const { ask, bind, otherTenant, tenant } = yield* world;
+          const bound = yield* bind(asWorkload(tenant, { operation: 'bind' }));
+          expect(bound.refused).toEqual(Option.none());
+          const { bindingRef } = Option.getOrThrow(bound.answer);
+          for (const mode of ['worker', 'admission'] as const) {
+            const answer = yield* ask(asWorkload(tenant, { mode, operation: 'ask' }), bindingRef);
+            expect(answer.refused).toEqual(Option.none());
+            expect(Option.getOrThrow(answer.answer)).toMatchObject({ outcome: 'ALLOWED' });
+          }
+          for (const [why, principalContext] of refusedCallers(tenant, otherTenant, 'ask')) {
+            const outcome = yield* ask(principalContext, bindingRef);
+            // refused by Core's gate, or answered with no evaluation and no reason by Privacy's own caller check
+            const answered = Option.getOrUndefined(outcome.answer);
+            if (answered === undefined) {
+              expect([why, REFUSAL.test(Option.getOrElse(outcome.refused, () => 'ANSWERED'))]).toEqual([why, true]);
+            } else {
+              expect([why, answered]).toEqual([
+                why,
+                { evaluatedAt: expect.any(String), outcome: 'DENIED', reason: 'AUTHORITY_NOT_CURRENT' },
+              ]);
+            }
+          }
+          for (const [why, principalContext] of refusedCallers(tenant, otherTenant, 'bind')) {
+            const outcome = yield* bind(principalContext);
+            expect([why, Option.isNone(outcome.answer)]).toEqual([why, true]);
+            expect([why, Option.getOrElse(outcome.refused, () => 'ANSWERED')]).toEqual([
               why,
-              { evaluatedAt: expect.any(String), outcome: 'DENIED', reason: 'AUTHORITY_NOT_CURRENT' },
+              expect.stringMatching(/PermissionDenied|AccessDenied|ContextDenied|PreVerificationBindingRejected/u),
             ]);
           }
-        }
-        for (const [why, principalContext] of refusedCallers(tenant, otherTenant, 'bind')) {
-          const outcome = yield* bind(principalContext);
-          expect([why, Option.isNone(outcome.answer)]).toEqual([why, true]);
-          expect([why, Option.getOrElse(outcome.refused, () => 'ANSWERED')]).toEqual([
-            why,
-            expect.stringMatching(/PermissionDenied|AccessDenied|ContextDenied|PreVerificationBindingRejected/u),
-          ]);
-        }
-      }),
-    240_000,
-  );
-});
+        }),
+      240_000,
+    );
+  },
+);
 
-it.layer(platform, { excludeTestServices: true })(
+it.layer(Layer.merge(platform, standInDatabaseClock), { excludeTestServices: true })(
   'A repeated obligation write through the Action runtime (#1790)',
   (suite) => {
     suite.effect(

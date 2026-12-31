@@ -5,6 +5,7 @@ import {
   ReadPermissionDenied,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import type { ReadLoadContext, ReadPrepareContext } from '@app/core-runtime';
 import { DateTime, Effect, Match, Option, Redacted } from 'effect';
@@ -94,7 +95,7 @@ export const ownConsentsRead = defineRead(
       input: typeof OwnConsentsRequestSchema.Type,
       context: ReadLoadContext<OwnConsentServices, ConsentBinding>,
     ) {
-      const now = DateTime.formatIso(yield* DateTime.now);
+      const now = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
       const result = yield* listOwnConsents(context.scope, input, context.prepared, context.services, now).pipe(
         Effect.mapError(readFailure),
       );

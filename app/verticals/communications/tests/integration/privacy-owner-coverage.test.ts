@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { DateTime, Effect, Exit, Option, Schema } from 'effect';
+import { Layer, DateTime, Effect, Exit, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { scopePartRefs } from '../../shared/privacy-owner/inventory.ts';
@@ -36,6 +36,7 @@ import { decided, intakeWorld, requestFor } from '../support/intake-world.ts';
 import { adminClient, makeRuntimeDatabase, nativePlatform, nextId } from '../support/persistence.fixture.ts';
 import { coverageOf, decodeRequest, operationalScope, subject } from '../support/privacy-coverage-world.ts';
 import { measureOf, ownerScope } from '../unit/support/privacy-owner-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1410 AC-01 AC-05 AC-08 AC-10 AC-12 AC-15 AC-16] Communications' Owner Coverage, contribution, outcome evidence and
@@ -154,7 +155,7 @@ const legalEntitiesScenario = Effect.gen(function* legalEntities() {
   }
 });
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'Communications Owner Coverage on native PostgreSQL (AC-08 AC-15)',
   (suite) => {
     suite.effect('finds the own data of an existing subject, complete per part, and never claims NO_DATA', () =>
@@ -497,7 +498,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'Observing, evaluating and handing over change nothing (AC-05 AC-12 AC-16, PRIV-COM-05/16)',
   (suite) => {
     suite.effect(
@@ -693,7 +694,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
 );
 
 /** The tables of the recovery, reconciliation and document lanes are read by the same owner coverage (#1403, #1409). */
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'Communications Owner Coverage finds the recovery, reconciliation and document records (#1403 #1409 #1410)',
   (suite) => {
     suite.effect(

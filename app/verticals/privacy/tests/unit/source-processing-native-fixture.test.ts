@@ -7,6 +7,7 @@ import {
   seedCommittedProfileSourceProcessingNativeFixture,
   seedSourceProcessingNativeFixture,
 } from '../support/source-processing-native.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const database = 'ontos_test_party_gateway_00000000000000000000000000000001';
 const input = {
@@ -181,7 +182,10 @@ it.layer(NodeCrypto.layer)('native source fixture isolation boundary', (suite) =
         return yield* Effect.fail(error);
       }
       return yield* Effect.void;
-    }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({}))),
+    }).pipe(
+      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
+      withStandInDatabaseClock,
+    ),
   );
   suite.effect('refuses deployed execution before opening either database connection', () =>
     Effect.gen(function* deployedFixtureRefusal() {

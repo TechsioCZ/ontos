@@ -10,6 +10,7 @@ import { processingPurposeRepositoryForScope } from '../../src/persistence/proce
 import { legalHolds } from '../../src/database/schema.ts';
 import { privacyIcoNativeContext } from '../support/privacy-ico-native-composition.ts';
 import { makeOrganizationProfileIcoApplicabilityFixture } from '../support/organization-profile-ico-applicability.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /** Real Privacy ledgers and governed Read; the two owner facts are an explicit INTERNAL contract seam.
  * Actual cross-owner receiving/persistence belongs to the combined conformance proof. */
@@ -131,11 +132,11 @@ const nativeProfileIcoScenario = Effect.gen(function* nativeProfileIco() {
   }).pipe(Effect.provideContext(yield* Layer.build(native.layer)));
 });
 
-it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestClock.layer()), { excludeTestServices: true })(
-  (suite) => {
-    suite.effect(
-      'requires current native profile ICO classification and rechecks exact role revision, configuration and hold',
-      () => nativeProfileIcoScenario,
-    );
-  },
-);
+it.layer(Layer.merge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestClock.layer()), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
+  suite.effect(
+    'requires current native profile ICO classification and rechecks exact role revision, configuration and hold',
+    () => nativeProfileIcoScenario,
+  );
+});

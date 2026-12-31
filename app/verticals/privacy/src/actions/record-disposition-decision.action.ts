@@ -2,7 +2,7 @@
 // @ontos-action-owner privacy.core
 // @ontos-action-slug record-disposition-decision
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect } from 'effect';
 
 import {
@@ -40,7 +40,7 @@ export const recordDispositionDecisionFromAuthoritativeEvaluation = Effect.fn(
   context: RecordDispositionDecisionContext,
 ) {
   const scope = yield* requirePrivacyActionScope(context.scope);
-  const asOf = DateTime.formatIso(yield* DateTime.now);
+  const asOf = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
   const evaluation = yield* context.services.resolveRetentionEvaluation(
     scope.tenantId,
     scope.legalEntityId,

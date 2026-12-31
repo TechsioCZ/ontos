@@ -82,6 +82,7 @@ import {
   permitsOf,
   routinesOf,
 } from '../support/call-boundary-world.spec.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1651, #1652, #1653, #1655, #1622] A submission of the REAL Messaging Adapter and its signed callbacks, sent over
@@ -394,7 +395,7 @@ const lostResponse = () =>
 
 const ACCOUNT = 'resend:account-x:production';
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a signed callback over HTTP reaches the history through the protected ingest (#1655, #1652, #1653)',
   (suite) => {
     suite.effect(

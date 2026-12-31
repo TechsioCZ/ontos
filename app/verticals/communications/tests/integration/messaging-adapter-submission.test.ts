@@ -1,6 +1,6 @@
 import { PROVIDER_SENDERS_VARIABLE } from '@app/messaging-adapter/configuration';
 import { eq } from 'drizzle-orm';
-import { DateTime, Deferred, Effect, Exit, Fiber, Option, Result, Schema } from 'effect';
+import { Layer, DateTime, Deferred, Effect, Exit, Fiber, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { HttpClientError } from 'effect/http';
 
@@ -20,6 +20,7 @@ import { providerAnswering, resendAdapter, senderOf, sentText, variablesOf } fro
 import type { ProviderSide } from '../support/resend-adapter-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
 import { ORIGINAL_ADDRESS } from '../unit/support/recipient-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1638, #1641, #1643, #1649, #1650] The REAL pre-handoff step and the REAL Messaging Adapter on native PostgreSQL as the
@@ -88,7 +89,7 @@ const recordingStore =
       return Response.json({ id: 'provider-message-1' });
     }).pipe(Effect.orDie);
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the binding is committed before the provider is asked (#1641 AC1, AC5)',
   (suite) => {
     suite.effect('the request finds its attempt bound and permitted, under the very key it carries', () =>
@@ -145,7 +146,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a lost answer keeps the original account through every configuration change (#1641 AC2 AC3 AC4)',
   (suite) => {
     suite.effect('rotation, another account, no sender at all: no second request and the same binding', () =>
@@ -190,7 +191,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'one provider id in two accounts stays two submissions (#1641 AC3, #1650 AC4)',
   (suite) => {
     suite.effect('each attempt keeps its own account, and evidence of one never reaches the other', () =>
@@ -238,7 +239,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'two Tenants of one approved shared account (#1638 AC2)',
   (suite) => {
     suite.effect('each submission keeps its own Tenant, attempt, sender and key', () =>
@@ -274,7 +275,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'an id the safe reference cannot hold keeps the acceptance (#1650 AC1 AC2 AC5)',
   (suite) => {
     const ids = [
@@ -315,7 +316,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'an answer that proves no refusal stays unknown (#1649 AC3 AC4)',
   (suite) => {
     const answers = [
@@ -347,7 +348,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'without a usable configuration no request is made (#1638 AC3)',
   (suite) => {
     suite.effect('a deployment without the sender variable: not attempted', () =>
@@ -441,7 +442,7 @@ const overlappingScenario = Effect.gen(function* overlapping() {
   expect(yield* permitsOf(world, intentId)).toHaveLength(1);
 });
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'two workers of one intent over the real adapter (#1679)',
   (suite) => {
     suite.effect(
@@ -451,7 +452,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a worker dies after the provider got the message, before the answer is stored (#1679)',
   (suite) => {
     suite.effect('a restart on another account sends nothing; the stored binding decides whose evidence counts', () =>
@@ -490,42 +491,47 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })('an invalid or revoked credential (#1679)', (suite) => {
-  const answers = [
-    [401, 'restricted_api_key'],
-    [403, 'invalid_api_key'],
-  ] as const;
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
+  'an invalid or revoked credential (#1679)',
+  (suite) => {
+    const answers = [
+      [401, 'restricted_api_key'],
+      [403, 'invalid_api_key'],
+    ] as const;
 
-  suite.effect.each(answers)(
-    '%i %s: a typed refusal, nothing resent after the key is replaced, no key kept',
-    ([status, name]) =>
-      Effect.gen(function* refusedKey() {
-        const { adapter, intentId, requestId, world } = yield* decidedWith(providerAnswering(status, { name }));
-        const sink = diagnostics();
-        const refused = yield* sink.capture(
-          stepOver(world, adapter.deployed(variablesOf(senderOf(world.tenantId))), intentId),
-        );
-        // Core is told the delivery is done, so there is nothing a redrive could take up
-        expect(yield* deliveryAfter(refused)).toBe('done');
-        const replaced = adapter.deployed(variablesOf(senderOf(world.tenantId, { apiKey: 're_fictional_x_replaced' })));
-        yield* sink.capture(stepOver(world, replaced, intentId));
+    suite.effect.each(answers)(
+      '%i %s: a typed refusal, nothing resent after the key is replaced, no key kept',
+      ([status, name]) =>
+        Effect.gen(function* refusedKey() {
+          const { adapter, intentId, requestId, world } = yield* decidedWith(providerAnswering(status, { name }));
+          const sink = diagnostics();
+          const refused = yield* sink.capture(
+            stepOver(world, adapter.deployed(variablesOf(senderOf(world.tenantId))), intentId),
+          );
+          // Core is told the delivery is done, so there is nothing a redrive could take up
+          expect(yield* deliveryAfter(refused)).toBe('done');
+          const replaced = adapter.deployed(
+            variablesOf(senderOf(world.tenantId, { apiKey: 're_fictional_x_replaced' })),
+          );
+          yield* sink.capture(stepOver(world, replaced, intentId));
 
-        expect(yield* stored(world, intentId)).toStrictEqual([
-          { evidence: expect.objectContaining({ kind: 'REJECTED', reason: 'provider_rejected' }), state: 'REJECTED' },
-        ]);
-        expect((yield* intentHistoryOf(world, requestId)).history.summary.status).toBe('FAILED');
-        expect(adapter.requests).toHaveLength(1);
+          expect(yield* stored(world, intentId)).toStrictEqual([
+            { evidence: expect.objectContaining({ kind: 'REJECTED', reason: 'provider_rejected' }), state: 'REJECTED' },
+          ]);
+          expect((yield* intentHistoryOf(world, requestId)).history.summary.status).toBe('FAILED');
+          expect(adapter.requests).toHaveLength(1);
 
-        expect(sink.logs.join('\n')).toContain('PROVIDER_SUBMISSION_REFUSED');
-        const rows = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
-          yield* world.database.everyRowOf(world.tenantId, {
-            schemas: ['communications'],
-            tables: ['core.outbox_messages', 'core.outbox_deliveries'],
-          }),
-        );
-        expect(
-          leaksIn(['re_fictional_x', ORIGINAL_ADDRESS], [...sink.logs, ...sink.spans, ...sink.output, rows]),
-        ).toStrictEqual([]);
-      }),
-  );
-});
+          expect(sink.logs.join('\n')).toContain('PROVIDER_SUBMISSION_REFUSED');
+          const rows = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
+            yield* world.database.everyRowOf(world.tenantId, {
+              schemas: ['communications'],
+              tables: ['core.outbox_messages', 'core.outbox_deliveries'],
+            }),
+          );
+          expect(
+            leaksIn(['re_fictional_x', ORIGINAL_ADDRESS], [...sink.logs, ...sink.spans, ...sink.output, rows]),
+          ).toStrictEqual([]);
+        }),
+    );
+  },
+);

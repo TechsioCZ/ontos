@@ -37,6 +37,7 @@ import {
   PRE_VERIFICATION_BINDING_POLICIES_KEY,
   preVerificationBindingPolicies,
 } from '../../src/services/pre-verification-binding.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1406 D.8 — the Privacy pre-verification binding contract: the pure owner rules and the service bodies over an
@@ -462,7 +463,7 @@ describe('#1406 D.8 only the source owner binds, and only Communications asks', 
       expect(result.status).toBe('ACTIVE');
       expect(result.scope.subjectRef.resourceId).toBe(result.bindingRef);
       expect(result.scope.operation).toBe('FICTIONAL_SEND');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.live('refuses every other caller, a missing policy and a spent occurrence with a typed reason', () =>
@@ -480,7 +481,7 @@ describe('#1406 D.8 only the source owner binds, and only Communications asks', 
       expect(yield* Effect.flip(bindAs('commerce-customer-context', spent))).toEqual(
         rejectedFor('OCCURRENCE_NOT_CURRENT'),
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.live('answers only the verified Communications module, in the published answer shape', () =>
@@ -505,7 +506,7 @@ describe('#1406 D.8 only the source owner binds, and only Communications asks', 
         eligibility: { outcome: 'NOT_EVALUATED', reasonCode: 'SUBJECT_NOT_FOUND' },
         outcome: 'DENIED',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -520,7 +521,7 @@ describe('#1406 D.8 a recorded intervention reaches the published answer (P1)', 
         outcome: 'DENIED',
         reason: 'PROCESSING_NOT_ALLOWED',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -545,7 +546,7 @@ describe('#1752 Privacy resolves the intended use by its reference from the dyna
         subjectRef: { resourceId: bindingRef },
       });
       expect(Exit.isSuccess(Schema.encodeExit(PreVerificationEligibilityResponseSchema)(answer))).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.live('evaluates the same reference for two subjects as their own scopes and never shares an ALLOWED', () =>
@@ -576,7 +577,7 @@ describe('#1752 Privacy resolves the intended use by its reference from the dyna
         const swapped = yield* askOver(scopeFrom('communications'), requestOf({ recipientRef }), { bindings });
         expect(swapped).toMatchObject(notEvaluatedFor('RECIPIENT_MISMATCH'));
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('refuses a subject locator where the reference belongs, and the reverse', () => {
@@ -620,7 +621,7 @@ describe('#1752 Privacy resolves the intended use by its reference from the dyna
       expect(yield* askAs('communications', requestOf({ sourcePurposeRef: 'fictional.source.another' }))).toMatchObject(
         notEvaluatedFor('INTENDED_USE_NOT_CURRENT'),
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.live('evaluates nothing for a data category outside the intended use', () =>
@@ -630,7 +631,7 @@ describe('#1752 Privacy resolves the intended use by its reference from the dyna
         requestOf({ dataCategoryRefs: ['fictional:contact', 'fictional:health'] }),
       );
       expect(answer).toMatchObject(notEvaluatedFor('DATA_CATEGORY_OUTSIDE_USE'));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.live('evaluates the channel against the intended use: another channel is never covered (T3-41)', () =>
@@ -649,7 +650,7 @@ describe('#1752 Privacy resolves the intended use by its reference from the dyna
       expect(
         yield* askOver(scopeFrom('communications'), requestOf({ channel: 'sms' }), { policies: both }),
       ).toMatchObject({ facts: { channel: 'sms' }, outcome: 'ALLOWED' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('refuses a policy that names no channel: a channel is configured, never defaulted', () => {
@@ -676,7 +677,7 @@ describe('#1752 a registered workload, not the holder of its key, calls the pre-
         { newBindingRef: Effect.succeed(bindingRef), policies: farPolicies, repository: memoryRepository() },
       );
       expect(bound.status).toBe('ACTIVE');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.live('refuses another module, another workload key and a principal calling as itself', () =>
@@ -709,7 +710,7 @@ describe('#1752 a registered workload, not the holder of its key, calls the pre-
       ]) {
         expect(yield* bindAsWorkload(overrides)).toEqual(rejectedFor('CALLER_NOT_SOURCE'));
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 

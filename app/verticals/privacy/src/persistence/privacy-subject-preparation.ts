@@ -1,5 +1,5 @@
 import type { OperationalScope } from '@app/core-runtime';
-import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { TrustedPrincipalContextSchema, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Result, Schema } from 'effect';
 
 import { CreatePrivacySubjectPayloadSchema } from '../../shared/actions/create-privacy-subject.ts';
@@ -46,7 +46,7 @@ export const checkPreparedSubjectValidity = Effect.fn('PrivacySubjectPreparation
       return yield* Effect.void;
     }
     const evidence = yield* Result.match(observation, { onFailure: Effect.fail, onSuccess: Effect.succeed });
-    const now = DateTime.formatIso(yield* DateTime.now);
+    const now = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
     if (
       !isPrivacyInstantAtOrBefore(evidence.observedAt, now) ||
       evidence.typeAssertions.some(

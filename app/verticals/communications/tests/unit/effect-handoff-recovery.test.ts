@@ -31,6 +31,7 @@ import { baseIdentity, makeInMemoryLanguagePolicyPort, seedLanguages } from '../
 import { FIXTURE_TENANT_ID, fixtureRecovery, fixtureType } from './support/catalog-fixtures.ts';
 import { privacyAllowed } from './support/privacy-fixtures.ts';
 import { usable } from './support/recipient-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const lease = 30_000;
 const startAt = Date.parse('2026-11-19T11:00:00Z');
@@ -369,7 +370,7 @@ const checkScenario = (before: number, after: number) =>
   });
 
 it.effect('recovers the lost begin acknowledgement at the exact expiry without a native database', () =>
-  checkScenario(lease - 1, 0),
+  checkScenario(lease - 1, 0).pipe(withStandInDatabaseClock),
 );
 
 it.effect('a contender sees the committed permit while the provider is paused and never submits a second call', () =>
@@ -407,7 +408,7 @@ it.effect('a contender sees the committed permit while the provider is paused an
     expect(competing).toBe(startAt + 2 * lease);
     expect(subject.calls).toHaveLength(1);
     expect(subject.attempts()).toMatchObject([{ state: 'NOT_ATTEMPTED' }, { state: 'ACCEPTED' }]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 // Reproducible, fixed-seed fuzzing of both sides of the production lease duration. Each case has a fresh world.
@@ -417,5 +418,5 @@ const samples = Array.from({ length: 16 }, () => {
   return [seed % lease, Math.floor(seed / 65_536) % lease] as const;
 });
 it.effect.each(samples)('recovers once with virtual offsets %d and %d under competing delivery', ([before, after]) =>
-  checkScenario(before, after),
+  checkScenario(before, after).pipe(withStandInDatabaseClock),
 );

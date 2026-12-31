@@ -35,6 +35,7 @@ import {
 import type { SourceProcessingEligibilityServices } from '../../src/api/source-processing-eligibility.read.ts';
 import { sourceProcessingEligibilitySetRead } from '../../src/api/source-processing-eligibility-set.read.ts';
 import { makeSourceSyncProcessingFixture } from '../support/source-sync-processing.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const policy = Schema.decodeUnknownSync(SourceSyncProcessingPolicySchema)({
   active: true,
@@ -480,7 +481,7 @@ it.effect(
       expect(yield* setCheck(authorized)).toEqual(['DENIED']);
       expect(yield* checked(authorized, 'party.registry', 'EVIDENCE_READ')).toBe('DENIED');
       expect(yield* checked(receiver, 'commerce.customer-context', 'customer-profile-source.read')).toBe('DENIED');
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 const intakePrincipalId = Schema.decodeUnknownSync(PrincipalIdSchema)('72000000-0000-4000-8000-000000000027');
@@ -601,7 +602,7 @@ it.effect('requires sealed intake actor, original admission, enrolled receiver a
       ),
     ).toBe('DENIED');
     expect(yield* outcome(caller)).toBe('DENIED');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it('uses the enrolled logical group source and refuses the physical transport route as authority', () => {
@@ -856,7 +857,7 @@ it.effect(
       });
       expect(yield* decide(personMembership)).toBe('ALLOWED');
       expect(yield* decide(personMembership, policy)).toBe('DENIED');
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 const enrolledPolicy: SourceSyncProcessingPolicy = {
@@ -962,7 +963,7 @@ it.effect(
       ] as const) {
         expect(yield* allowedUses(route, original)).toEqual({ set: [], single: [] });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('answers each request of a set under both routes for itself and binds the whole set to its credential', () =>
@@ -1002,5 +1003,5 @@ it.effect('answers each request of a set under both routes for itself and binds 
         expect(yield* runSourceSyncSet(other, enrolledPolicy, [first])).toEqual(['DENIED']);
       }
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

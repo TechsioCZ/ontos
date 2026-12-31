@@ -20,6 +20,7 @@ import { PrivacyResponsibilityAssignmentSchema } from '../../shared/domain/priva
 import { AntiResurrectionProtectionSchema } from '../../shared/domain/anti-resurrection.ts';
 import { privacyOrganizationBusinessNativeContext } from '../support/privacy-ico-native-composition.ts';
 import { makeOrganizationBusinessApplicabilityFixture } from '../support/organization-business-applicability.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 type Native = Effect.Success<ReturnType<typeof privacyOrganizationBusinessNativeContext>>;
 
@@ -221,7 +222,9 @@ const nativeOrganizationBusinessScenario = (currentTime: DateTime.Utc) =>
     return yield* governedOperations(native).pipe(Effect.provideContext(yield* Layer.build(native.layer)));
   });
 
-it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect('rechecks native organization classification, source protection, exact holds and policy revisions', () =>
     Effect.gen(function* observeFromLiveTime() {
       const currentTime = yield* DateTime.now;

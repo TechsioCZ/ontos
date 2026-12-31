@@ -13,6 +13,7 @@ import {
 } from '../support/pre-verification-binding-native.ts';
 import type { PreVerificationCall } from '../support/pre-verification-binding-native.ts';
 import { freshPrivacyLedgerScope, inPrivacyLedger } from '../support/privacy-ledger-scope.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1406 D.8 — the Privacy pre-verification binding contract against its REAL table in PostgreSQL, as the runtime role
@@ -95,7 +96,7 @@ const world = Effect.fn('PrivacyTests.preVerificationWorld')(function* makeWorld
   return { account, ask, bindPayload, factsOf, inEntity, ledger, privacy, tenantId, tenantWide };
 });
 
-it.layer(layer, { excludeTestServices: true })(
+it.layer(Layer.merge(layer, standInDatabaseClock), { excludeTestServices: true })(
   '#1406 D.8 Privacy binds an unverified Portal Auth account and answers for it (native PostgreSQL)',
   (suite) => {
     suite.effect('binds Tenant-wide without a Legal Entity, then answers ALLOWED for exactly the policy scope', () =>

@@ -1,4 +1,5 @@
-import { Data, DateTime, Effect, Schema } from 'effect';
+import { trustedNow } from '@app/core-runtime';
+import { Data, Effect, Schema } from 'effect';
 
 import { AudiencePolicySchema, isGroupComplete, isGroupMember } from '../catalog/audience.ts';
 import type { AudiencePolicy, GroupMember } from '../catalog/audience.ts';
@@ -236,7 +237,7 @@ export const recheckBeforeHandoff = Effect.fn('Communications.recheckBeforeHando
   input: RecipientEvaluationInput,
   candidates: readonly HandoffCandidate[],
 ) {
-  const evaluatedAt = yield* DateTime.now;
+  const evaluatedAt = yield* trustedNow.pipe(Effect.orDie);
   const copies = Object.groupBy(candidates, candidateKey);
   const evaluations = yield* Effect.forEach(
     candidates,

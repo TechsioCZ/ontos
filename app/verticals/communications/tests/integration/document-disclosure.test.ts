@@ -1,7 +1,7 @@
 import { findPostgresFailure } from '@app/core-runtime';
 
 import { and, eq, sql } from 'drizzle-orm';
-import { DateTime, Effect, Option, Redacted } from 'effect';
+import { Layer, DateTime, Effect, Option, Redacted } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { CommunicationRequestIdSchema } from '../../shared/communication-intake.ts';
@@ -25,6 +25,7 @@ import { communicationRequest, handoffDouble, originalRecipient } from '../suppo
 import { decided, intakeWorld } from '../support/intake-world.ts';
 import { adminClient, makeRuntimeDatabase, nativePlatform } from '../support/persistence.fixture.ts';
 import { answers, attemptsOf, kindOf, recoveriesOf, stepWith, stopsOf } from '../support/recovery-world.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1409] The document disclosure of the pre-handoff step, on native PostgreSQL as the runtime role and through the REAL scoped
@@ -90,7 +91,7 @@ const stoppedReasons = (processing: Effect.Success<ReturnType<typeof stepWith>>)
 const sqlStateOf = (failure: Parameters<typeof findPostgresFailure>[0]) =>
   Option.match(findPostgresFailure(failure), { onNone: () => 'none', onSome: ({ code }) => code });
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a message type without documents is exactly what it always was (#1409)',
   (suite) => {
     suite.effect('a request that names no document never asks the owner, pins nothing and hands off no document', () =>
@@ -122,7 +123,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a document-bearing type end to end through the worker (#1409)',
   (suite) => {
     suite.effect(
@@ -298,7 +299,7 @@ const STOP_CASES: readonly StopCase[] = [
   },
 ];
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'every document stop reason is truthful, closed and visible to the source (#1409)',
   (suite) => {
     it('lists the vocabulary: a policy mismatch is proven; an omitted link slot or a silent media or owner is not', () => {
@@ -376,7 +377,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'two first evaluations that resolved different Assets never both go on (#1409)',
   (suite) => {
     suite.effect(
@@ -448,7 +449,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a Technical Retry hands off the SAME pinned Asset (#1409)',
   (suite) => {
     suite.effect('the owner confirms the pin again and the retry carries the very same link', () =>
@@ -513,7 +514,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the pin table and its routine on PostgreSQL (#1409)',
   (suite) => {
     suite.effect('the first writer wins, nothing edits or removes a pin, and the runtime role can only read it', () =>

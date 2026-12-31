@@ -15,6 +15,7 @@ import type { PrivacyOwnerQuestion, PrivacyOwnerTransport } from '../../src/inte
 import { fixtureRequest } from './support/catalog-fixtures.ts';
 import { processingScope, sourceProcessingWireAnswer } from './support/privacy-fixtures.ts';
 import { binding, TEST_GATE_CHECK_TIMEOUT } from './support/recipient-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * T2-5 / AD-1 — a located source record and a Party target are asked of Privacy's source-processing Read again, with the
@@ -142,7 +143,7 @@ describe('T2-5 each source-processing subject kind can be ALLOWED and DENIED', (
           Effect.provideContext(yield* Layer.build(gateOver(privacy.transport))),
         );
         expect(PrivacyAssessment.$is('Allowed')(assessed)).toBe(true);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     it.effect(`${kind}: NOT_ALLOWED is an evaluated prohibition`, () =>
@@ -154,7 +155,7 @@ describe('T2-5 each source-processing subject kind can be ALLOWED and DENIED', (
           Effect.provideContext(yield* Layer.build(gateOver(owner('NOT_ALLOWED').transport))),
         );
         expect(PrivacyAssessment.$is('NotAllowed')(assessed)).toBe(true);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     it.effect(`${kind}: an ALLOWED about another Processing Activity is never ALLOWED`, () =>
@@ -164,7 +165,7 @@ describe('T2-5 each source-processing subject kind can be ALLOWED and DENIED', (
           Effect.provideContext(yield* Layer.build(gateOver(owner('ALLOWED', 'FIXTURE_OTHER_ACTIVITY').transport))),
         );
         expect(PrivacyAssessment.$is('Indeterminate')(assessed) && assessed.cause).toBe('EVIDENCE_SCOPE_MISMATCH');
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 
@@ -206,7 +207,7 @@ describe('T2-5 the source-processing Read that cannot be answered is never a Pri
           expect((yield* Effect.flip(checkWith(() => Effect.succeed({ outcome: 'ALLOWED' }), scope))).reason).toBe(
             'OWNER_UNAVAILABLE',
           );
-        }),
+        }).pipe(withStandInDatabaseClock),
     );
   }
 
@@ -246,7 +247,7 @@ describe('T2-5 the source-processing Read that cannot be answered is never a Pri
             sourceScope,
           );
           expect(verdict).toEqual(ProcessingEligibilityVerdict.Indeterminate({ cause: 'CONTEXT_NOT_SUPPORTED' }));
-        }),
+        }).pipe(withStandInDatabaseClock),
     );
   }
 });

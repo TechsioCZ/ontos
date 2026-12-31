@@ -54,6 +54,7 @@ import { answers, attemptsOf, intentRowOf, kindOf, observationsOf, stopsOf } fro
 import { decideSlotIntent, SECRET, slotType, slotWorld } from '../support/slot-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
 import { fixtureTemplateTypes } from '../support/template-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1656] The durable, exclusive call boundary on native PostgreSQL, through the real scoped routines and the real step, with
@@ -63,97 +64,100 @@ import { fixtureTemplateTypes } from '../support/template-fixtures.ts';
  * provider evidence are LABELLED doubles; nothing here is live provider evidence.
  */
 
-it.layer(nativePlatform, { excludeTestServices: true })('two workers deliver the same intent (#1656 AC2)', (suite) => {
-  suite.effect('exactly one attempt, one permit and one call, whichever worker wins', () =>
-    Effect.gen(function* twoWorkers() {
-      const world = yield* setup();
-      const handoff = handoffDouble();
-      for (let occurrence = 1; occurrence <= 8; occurrence += 1) {
-        const { intentId } = yield* decideOne(world, 'customer-1', `occurrence-${String(occurrence)}`);
-        const outcomes = yield* Effect.all(
-          [stepOf(world, handoff, intentId), stepOf(world, handoff, intentId), stepOf(world, handoff, intentId)].map(
-            Effect.exit,
-          ),
-          { concurrency: 'unbounded' },
-        );
-        expect(handoff.calls.filter((call) => call.intentId === intentId)).toHaveLength(1);
-        expect(yield* statesOf(world, intentId)).toEqual(['ACCEPTED']);
-        expect(yield* permitsOf(world, intentId)).toHaveLength(1);
-        expect(yield* bindingsOf(world, intentId)).toHaveLength(1);
-        // no loser ever reads the attempt of the winner as its own work
-        const handedOff = outcomes.filter((exit) => Exit.isSuccess(exit) && exit.value.kind === 'HANDED_OFF');
-        expect(handedOff).toHaveLength(1);
-      }
-      expect(handoff.calls).toHaveLength(8);
-    }),
-  );
-
-  suite.effect('a worker that learns of the attempt only from the begin answer does not read it as handled', () =>
-    Effect.gen(function* lostTheBegin() {
-      const world = yield* setup();
-      const handoff = handoffDouble();
-      const { intentId } = yield* decideOne(world);
-      const second = yield* makeStall();
-      const first = yield* makeStall();
-      // the second worker reads the history before the first began, then meets the first's attempt at its own begin
-      const behind = yield* Effect.forkChild(
-        stepOf(world, handoff, intentId, {
-          scoped: around(world, BEGIN, (transaction) => second.here.pipe(Effect.andThen(transaction))),
-        }),
-      );
-      yield* second.arrived;
-      const ahead = yield* Effect.forkChild(
-        stepOf(world, handoff, intentId, {
-          scoped: around(world, PERMIT, (transaction) => first.here.pipe(Effect.andThen(transaction))),
-        }),
-      );
-      const outcome = yield* first.arrived.pipe(
-        Effect.andThen(second.release),
-        Effect.andThen(Fiber.join(behind)),
-        Effect.ensuring(Effect.all([first.release, second.release])),
-      );
-      expect(outcome.kind).toBe('PREPARED_WITHOUT_PERMIT');
-      expect(yield* deliveryAfter(outcome)).toBe('OutboxWorkerDeferred');
-      expect(kindOf(yield* Fiber.join(ahead))).toBe('HANDED_OFF');
-      expect(handoff.calls).toHaveLength(1);
-      expect(yield* statesOf(world, intentId)).toEqual(['ACCEPTED']);
-    }),
-  );
-
-  suite.effect('the provider binding is committed before the call is asked, and the permit before the provider', () =>
-    Effect.gen(function* committedFirst() {
-      const world = yield* setup();
-      const seenAtCall: number[] = [];
-      const handoff = handoffDouble((message) =>
-        Effect.gen(function* atTheProvider() {
-          // read through another connection: only committed rows are there
-          seenAtCall.push(
-            (yield* bindingsOf(world, message.intentId)).length,
-            (yield* permitsOf(world, message.intentId)).length,
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
+  'two workers deliver the same intent (#1656 AC2)',
+  (suite) => {
+    suite.effect('exactly one attempt, one permit and one call, whichever worker wins', () =>
+      Effect.gen(function* twoWorkers() {
+        const world = yield* setup();
+        const handoff = handoffDouble();
+        for (let occurrence = 1; occurrence <= 8; occurrence += 1) {
+          const { intentId } = yield* decideOne(world, 'customer-1', `occurrence-${String(occurrence)}`);
+          const outcomes = yield* Effect.all(
+            [stepOf(world, handoff, intentId), stepOf(world, handoff, intentId), stepOf(world, handoff, intentId)].map(
+              Effect.exit,
+            ),
+            { concurrency: 'unbounded' },
           );
-          return { kind: 'ACCEPTED', providerKey: 'fixture-provider', providerRef: 'ref-1' } as const;
-        }).pipe(Effect.orDie),
-      );
-      const { intentId } = yield* decideOne(world);
-      yield* stepOf(world, handoff, intentId);
-      expect(seenAtCall).toEqual([1, 1]);
-      const [binding] = yield* bindingsOf(world, intentId);
-      expect(binding).toMatchObject({
-        accountRef: 'fixture-account',
-        idempotencyKey: `ontos-fixture-attempt-${handoff.calls[0]?.attemptId ?? ''}`,
-        providerKey: 'fixture-provider',
-      });
-      const [stored] = yield* world.database.inTenant(world.tenantId, (invoker) =>
-        invoker.invoke(workerReadIntentRoutine, [intentId]),
-      );
-      const facts = yield* Schema.decodeUnknownEffect(StoredIntentFactsSchema)(stored?.result);
-      expect(facts.attempts[0]?.binding?.providerKey).toBe('fixture-provider');
-      expect(facts.attempts[0]?.authorizedAt).toBeDefined();
-    }),
-  );
-});
+          expect(handoff.calls.filter((call) => call.intentId === intentId)).toHaveLength(1);
+          expect(yield* statesOf(world, intentId)).toEqual(['ACCEPTED']);
+          expect(yield* permitsOf(world, intentId)).toHaveLength(1);
+          expect(yield* bindingsOf(world, intentId)).toHaveLength(1);
+          // no loser ever reads the attempt of the winner as its own work
+          const handedOff = outcomes.filter((exit) => Exit.isSuccess(exit) && exit.value.kind === 'HANDED_OFF');
+          expect(handedOff).toHaveLength(1);
+        }
+        expect(handoff.calls).toHaveLength(8);
+      }),
+    );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+    suite.effect('a worker that learns of the attempt only from the begin answer does not read it as handled', () =>
+      Effect.gen(function* lostTheBegin() {
+        const world = yield* setup();
+        const handoff = handoffDouble();
+        const { intentId } = yield* decideOne(world);
+        const second = yield* makeStall();
+        const first = yield* makeStall();
+        // the second worker reads the history before the first began, then meets the first's attempt at its own begin
+        const behind = yield* Effect.forkChild(
+          stepOf(world, handoff, intentId, {
+            scoped: around(world, BEGIN, (transaction) => second.here.pipe(Effect.andThen(transaction))),
+          }),
+        );
+        yield* second.arrived;
+        const ahead = yield* Effect.forkChild(
+          stepOf(world, handoff, intentId, {
+            scoped: around(world, PERMIT, (transaction) => first.here.pipe(Effect.andThen(transaction))),
+          }),
+        );
+        const outcome = yield* first.arrived.pipe(
+          Effect.andThen(second.release),
+          Effect.andThen(Fiber.join(behind)),
+          Effect.ensuring(Effect.all([first.release, second.release])),
+        );
+        expect(outcome.kind).toBe('PREPARED_WITHOUT_PERMIT');
+        expect(yield* deliveryAfter(outcome)).toBe('OutboxWorkerDeferred');
+        expect(kindOf(yield* Fiber.join(ahead))).toBe('HANDED_OFF');
+        expect(handoff.calls).toHaveLength(1);
+        expect(yield* statesOf(world, intentId)).toEqual(['ACCEPTED']);
+      }),
+    );
+
+    suite.effect('the provider binding is committed before the call is asked, and the permit before the provider', () =>
+      Effect.gen(function* committedFirst() {
+        const world = yield* setup();
+        const seenAtCall: number[] = [];
+        const handoff = handoffDouble((message) =>
+          Effect.gen(function* atTheProvider() {
+            // read through another connection: only committed rows are there
+            seenAtCall.push(
+              (yield* bindingsOf(world, message.intentId)).length,
+              (yield* permitsOf(world, message.intentId)).length,
+            );
+            return { kind: 'ACCEPTED', providerKey: 'fixture-provider', providerRef: 'ref-1' } as const;
+          }).pipe(Effect.orDie),
+        );
+        const { intentId } = yield* decideOne(world);
+        yield* stepOf(world, handoff, intentId);
+        expect(seenAtCall).toEqual([1, 1]);
+        const [binding] = yield* bindingsOf(world, intentId);
+        expect(binding).toMatchObject({
+          accountRef: 'fixture-account',
+          idempotencyKey: `ontos-fixture-attempt-${handoff.calls[0]?.attemptId ?? ''}`,
+          providerKey: 'fixture-provider',
+        });
+        const [stored] = yield* world.database.inTenant(world.tenantId, (invoker) =>
+          invoker.invoke(workerReadIntentRoutine, [intentId]),
+        );
+        const facts = yield* Schema.decodeUnknownEffect(StoredIntentFactsSchema)(stored?.result);
+        expect(facts.attempts[0]?.binding?.providerKey).toBe('fixture-provider');
+        expect(facts.attempts[0]?.authorizedAt).toBeDefined();
+      }),
+    );
+  },
+);
+
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a stalled owner (#1656 AC3: a stale worker never starts a call)',
   (suite) => {
     suite.effect(
@@ -251,7 +255,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a lost acknowledgement, a crash and an interrupt (#1656 AC2 AC3)',
   (suite) => {
     suite.effect.each([
@@ -369,7 +373,7 @@ const refusedOnce = Effect.fnUntraced(function* refused() {
   return { acceptance, handoff, intentId, world };
 });
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'evidence arrives while a retry is being considered (#1656 AC4, GOLD I)',
   (suite) => {
     suite.effect('between the begin and the permit: the permit is refused and nothing more is ever sent', () =>
@@ -503,7 +507,7 @@ const invalidatePinnedRevision = (world: World, intentId: string) =>
     Effect.asVoid,
   );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'the pinned template and the language mode are checked again at the permit (#1631 M1, design 2.3)',
   (suite) => {
     suite.effect.each([
@@ -539,81 +543,86 @@ const sqlStateOf = (failure: Parameters<typeof findPostgresFailure>[0]) =>
     { onNone: () => 'none', onSome: ({ code }) => code },
   );
 
-it.layer(nativePlatform, { excludeTestServices: true })('the routines of the call boundary (#1656 AC1)', (suite) => {
-  suite.effect('bind and permit answer closed outcomes, never overwrite, and give one permit only', () =>
-    Effect.gen(function* routineAnswers() {
-      const world = yield* setup();
-      const attempt = yield* begunAttempt(world);
-      const routines = routinesOf(world, attempt);
-      const unknown = yield* unknownAttemptOf(world, attempt.intentId);
-      expect((yield* unknown.authorize(30_000)).outcome).toBe('MISSING');
-      expect((yield* unknown.bind(fixtureBinding)).outcome).toBe('MISSING');
-      expect((yield* routines.authorize(30_000)).outcome).toBe('UNBOUND');
-      expect((yield* routines.bind(fixtureBinding)).outcome).toBe('BOUND');
-      expect((yield* routines.bind(fixtureBinding)).outcome).toBe('BOUND');
-      for (const changed of [{ contentDigest: 'other-digest' }, { providerKey: 'other-provider' }]) {
-        expect((yield* routines.bind({ ...fixtureBinding, ...changed })).outcome).toBe('BINDING_CONFLICT');
-      }
-      // a field the binding does not have is refused by the routine
-      expect(Exit.isFailure(yield* Effect.exit(routines.bind({ ...fixtureBinding, apiKey: 'never-stored' })))).toBe(
-        true,
-      );
-      expect((yield* bindingsOf(world, attempt.intentId)).map(({ contentDigest }) => contentDigest)).toEqual([
-        'fixture-content-digest',
-      ]);
-      expect((yield* routines.authorize(0)).outcome).toBe('WINDOW_CLOSED');
-      const permitted = yield* routines.authorize(30_000);
-      expect(permitted.outcome).toBe('AUTHORIZED');
-      expect(permitted.remainingMs).toBeGreaterThan(0);
-      expect(permitted.remainingMs).toBeLessThanOrEqual(30_000);
-      expect((yield* routines.authorize(30_000)).outcome).toBe('ALREADY_AUTHORIZED');
-      yield* routines.finish;
-      expect((yield* routines.bind(fixtureBinding)).outcome).toBe('NOT_PREPARED');
-      const finished = routinesOf(world, yield* begunAttempt(world, 'another-occurrence'));
-      yield* finished.finish;
-      expect((yield* finished.authorize(30_000)).outcome).toBe('NOT_PREPARED');
-    }),
-  );
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
+  'the routines of the call boundary (#1656 AC1)',
+  (suite) => {
+    suite.effect('bind and permit answer closed outcomes, never overwrite, and give one permit only', () =>
+      Effect.gen(function* routineAnswers() {
+        const world = yield* setup();
+        const attempt = yield* begunAttempt(world);
+        const routines = routinesOf(world, attempt);
+        const unknown = yield* unknownAttemptOf(world, attempt.intentId);
+        expect((yield* unknown.authorize(30_000)).outcome).toBe('MISSING');
+        expect((yield* unknown.bind(fixtureBinding)).outcome).toBe('MISSING');
+        expect((yield* routines.authorize(30_000)).outcome).toBe('UNBOUND');
+        expect((yield* routines.bind(fixtureBinding)).outcome).toBe('BOUND');
+        expect((yield* routines.bind(fixtureBinding)).outcome).toBe('BOUND');
+        for (const changed of [{ contentDigest: 'other-digest' }, { providerKey: 'other-provider' }]) {
+          expect((yield* routines.bind({ ...fixtureBinding, ...changed })).outcome).toBe('BINDING_CONFLICT');
+        }
+        // a field the binding does not have is refused by the routine
+        expect(Exit.isFailure(yield* Effect.exit(routines.bind({ ...fixtureBinding, apiKey: 'never-stored' })))).toBe(
+          true,
+        );
+        expect((yield* bindingsOf(world, attempt.intentId)).map(({ contentDigest }) => contentDigest)).toEqual([
+          'fixture-content-digest',
+        ]);
+        expect((yield* routines.authorize(0)).outcome).toBe('WINDOW_CLOSED');
+        const permitted = yield* routines.authorize(30_000);
+        expect(permitted.outcome).toBe('AUTHORIZED');
+        expect(permitted.remainingMs).toBeGreaterThan(0);
+        expect(permitted.remainingMs).toBeLessThanOrEqual(30_000);
+        expect((yield* routines.authorize(30_000)).outcome).toBe('ALREADY_AUTHORIZED');
+        yield* routines.finish;
+        expect((yield* routines.bind(fixtureBinding)).outcome).toBe('NOT_PREPARED');
+        const finished = routinesOf(world, yield* begunAttempt(world, 'another-occurrence'));
+        yield* finished.finish;
+        expect((yield* finished.authorize(30_000)).outcome).toBe('NOT_PREPARED');
+      }),
+    );
 
-  suite.effect('only the routines write the two tables, and another provider cannot speak of a bound attempt', () =>
-    Effect.gen(function* guarded() {
-      const world = yield* setup();
-      const attempt = yield* begunAttempt(world);
-      const routines = routinesOf(world, attempt);
-      yield* routines.bind(fixtureBinding);
-      const where = and(eq(deliveryAttemptCalls.tenantId, world.tenantId));
-      const writes = yield* Effect.all(
-        [
-          world.database.inTenant(world.tenantId, (tx) =>
-            tx.insert(deliveryAttemptCalls).values({
-              attemptId: attempt.attemptId,
-              authorizedAt: new Date(0),
-              intentId: attempt.intentId,
-              tenantId: world.tenantId,
-            }),
-          ),
-          world.database.inTenant(world.tenantId, (tx) =>
-            tx
-              .update(deliveryAttemptCalls)
-              .set({ authorizedAt: new Date(0) })
-              .where(where),
-          ),
-          world.database.inTenant(world.tenantId, (tx) => tx.delete(deliveryAttemptBindings)),
-        ].map(Effect.flip),
-        { concurrency: 1 },
-      );
-      expect(writes.map(sqlStateOf)).toEqual(['42501', '42501', '42501']);
-      const target = targetOf(world, attempt.intentId, attempt.attemptId);
-      const observedAt = yield* DateTime.now;
-      expect(
-        yield* ingest(world, step22Double.acceptanceProven(target, { key: 'o-1', observedAt, providerKey: 'other' })),
-      ).toBe('PROVIDER_MISMATCH');
-      expect(yield* ingest(world, step22Double.acceptanceProven(target, { key: 'o-2', observedAt }))).toBe('RECORDED');
-      // an observation of a presence blocks every later permit of the intent
-      expect((yield* routines.authorize(30_000)).outcome).toBe('BLOCKED');
-    }),
-  );
-});
+    suite.effect('only the routines write the two tables, and another provider cannot speak of a bound attempt', () =>
+      Effect.gen(function* guarded() {
+        const world = yield* setup();
+        const attempt = yield* begunAttempt(world);
+        const routines = routinesOf(world, attempt);
+        yield* routines.bind(fixtureBinding);
+        const where = and(eq(deliveryAttemptCalls.tenantId, world.tenantId));
+        const writes = yield* Effect.all(
+          [
+            world.database.inTenant(world.tenantId, (tx) =>
+              tx.insert(deliveryAttemptCalls).values({
+                attemptId: attempt.attemptId,
+                authorizedAt: new Date(0),
+                intentId: attempt.intentId,
+                tenantId: world.tenantId,
+              }),
+            ),
+            world.database.inTenant(world.tenantId, (tx) =>
+              tx
+                .update(deliveryAttemptCalls)
+                .set({ authorizedAt: new Date(0) })
+                .where(where),
+            ),
+            world.database.inTenant(world.tenantId, (tx) => tx.delete(deliveryAttemptBindings)),
+          ].map(Effect.flip),
+          { concurrency: 1 },
+        );
+        expect(writes.map(sqlStateOf)).toEqual(['42501', '42501', '42501']);
+        const target = targetOf(world, attempt.intentId, attempt.attemptId);
+        const observedAt = yield* DateTime.now;
+        expect(
+          yield* ingest(world, step22Double.acceptanceProven(target, { key: 'o-1', observedAt, providerKey: 'other' })),
+        ).toBe('PROVIDER_MISMATCH');
+        expect(yield* ingest(world, step22Double.acceptanceProven(target, { key: 'o-2', observedAt }))).toBe(
+          'RECORDED',
+        );
+        // an observation of a presence blocks every later permit of the intent
+        expect((yield* routines.authorize(30_000)).outcome).toBe('BLOCKED');
+      }),
+    );
+  },
+);
 
 /** The failure as text, or nothing: only whether it failed matters. */
 const failureOf = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
@@ -622,7 +631,7 @@ const failureOf = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Fa
     Effect.map((exit) => (Exit.isFailure(exit) ? [Cause.pretty(exit.cause)] : [])),
   );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'one lock order under concurrency (#1656, design 2.3)',
   (suite) => {
     suite.effect(

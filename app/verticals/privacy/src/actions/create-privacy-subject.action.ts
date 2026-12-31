@@ -2,7 +2,7 @@
 // @ontos-action-owner privacy.core
 // @ontos-action-slug create-privacy-subject
 import type { ActionHandlerContext, ActionServicePreparationContext, ActionServiceFactory } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint, requireModuleOperation } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, requireModuleOperation, trustedNow } from '@app/core-runtime';
 import { Effect, DateTime, Option } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import type { PreparedPrivacySubject } from '../persistence/privacy-subject-preparation.ts';
@@ -73,7 +73,7 @@ const handleCreatePrivacySubject = Effect.fn('CreatePrivacySubjectAction.handle'
       ),
     );
   }
-  const now = DateTime.formatIso(yield* DateTime.now);
+  const now = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
   const record = { createdAt: now, subject: payload.subject, subjectRef: payload.subjectRef, updatedAt: now };
   const result = yield* context.services.createSubject(
     { legalEntityId: scope.legalEntityId, tenantId: scope.tenantId },

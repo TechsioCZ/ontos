@@ -40,6 +40,7 @@ import {
 } from '../../src/services/consent-self-service-preparation.ts';
 import { PrivacySubjectRecordSchema, PrivacySubjectOwnerEvidenceSchema } from '../../shared/domain/privacy-subject.ts';
 import type { ConsentSelfServicePayload } from '../../shared/actions/consent-self-service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000101';
 const principalId = '00000000-0000-4000-8000-000000000102';
@@ -364,7 +365,7 @@ describe('Consent self-service governed Action', () => {
           expect(error.code).toBe('privacy_operation_persistence_unavailable');
           expect(during.recorded).toHaveLength(1);
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('copies selectors and owner facts instead of retaining mutable caller or provider references', () =>
@@ -392,7 +393,7 @@ describe('Consent self-service governed Action', () => {
       expect((yield* handleConsentSelfService(request, { ...unit.context, services }).pipe(Effect.flip)).code).toBe(
         'privacy_action_rejected',
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -440,7 +441,7 @@ describe('Consent self-service governed Action', () => {
         expect(unit.recorded).toEqual([result.decision]);
         expect(unit.subjectReads()).toBe(2);
         expect(authorityCalls).toBe(1);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses changed Subject, current Consent or Purpose facts before the prepared write', () =>
@@ -495,7 +496,7 @@ describe('Consent self-service governed Action', () => {
         expect(error.code).toBe('privacy_action_rejected');
         expect(unit.recorded).toHaveLength(0);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('binds prepared authority to the exact request, principal and credential without live fallback', () =>
@@ -556,7 +557,7 @@ describe('Consent self-service governed Action', () => {
         false,
       );
       expect(unit.recorded).toHaveLength(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rechecks the actual operation expiry before and after the original persistence call', () =>
@@ -585,7 +586,7 @@ describe('Consent self-service governed Action', () => {
       expect(afterError.code).toBe('privacy_action_rejected');
       // The in-memory port records the attempted write. Core's SQL rollback is a native proof.
       expect(expiredAfter.recorded).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('retains actual Party validity from the configured owner and refuses expiry after persistence', () =>
@@ -622,7 +623,7 @@ describe('Consent self-service governed Action', () => {
       }).pipe(Effect.flip);
       expect(error.code).toBe('privacy_operation_persistence_unavailable');
       expect(unit.recorded).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('does not turn an acknowledged grant into a newer decision when retried after withdrawal', () =>
@@ -668,7 +669,7 @@ describe('Consent self-service governed Action', () => {
       expect(retried.decision.effectiveAt).toBe(acknowledgedAt);
       expect(recorded[0]?.effectiveAt).toBe(withdrawnAt);
       expect(retried.decision.recordedAt).toBe(DateTime.formatIso(yield* DateTime.now));
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -706,7 +707,7 @@ describe('Consent self-service governed Action', () => {
             Effect.provideService(ConsentSelfServiceAuthority, consentSelfServiceAuthorityUnavailable),
           )).ports,
         ).toBe(consentSelfServiceAuthorityUnavailable.ports);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps configured authority failure closed before any Consent write', () =>
@@ -731,7 +732,7 @@ describe('Consent self-service governed Action', () => {
       }).pipe(Effect.flip);
       expect(error.code).toBe('privacy_operation_persistence_unavailable');
       expect(recorded).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('retains the real self-service withdrawal time after its original V1 period ends', () =>
@@ -768,7 +769,7 @@ describe('Consent self-service governed Action', () => {
       expect(result.decision.recordedAt).toBe(at);
       expect(result.decision.scope).toEqual(consentScope);
       expect(recorded).toEqual([result.decision]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('runs portal authority resolution through the public Action handler', () =>
@@ -783,7 +784,7 @@ describe('Consent self-service governed Action', () => {
         flowEvidenceTrust: 'TRUSTED_OPERATION_CONTEXT',
         noticeEvidenceRefs: ['notice:action-test'],
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('runs non-account operation proof resolution through the public Action handler', () =>
@@ -795,7 +796,7 @@ describe('Consent self-service governed Action', () => {
 
       expect(result.authorization).toMatchObject({ allowed: true, authority: 'CONSENT_ONLY' });
       expect(result.decision.flowEvidenceRefs).toEqual(['evidence:operation-action-test']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('records the authorized Consent Decision through the owner repository', () =>
@@ -809,7 +810,7 @@ describe('Consent self-service governed Action', () => {
       expect(recorded).toHaveLength(1);
       expect(recorded[0]).toEqual(result.decision);
       expect(result.decision.decisionId).toBe(`consent-self-service:${operationPath.requestRef}`);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('does not persist or emit success evidence when authoritative authorization is denied', () =>
@@ -829,7 +830,7 @@ describe('Consent self-service governed Action', () => {
 
       expect(error.code).toBe('privacy_action_rejected');
       expect(recorded).toHaveLength(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails closed through the Action handler when authority is unavailable', () =>
@@ -843,7 +844,7 @@ describe('Consent self-service governed Action', () => {
 
       expect(error).toBeInstanceOf(PrivacyOperationPersistenceError);
       expect(error.code).toBe('privacy_operation_persistence_unavailable');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a self-service Purpose reference from another tenant', () =>
@@ -866,7 +867,7 @@ describe('Consent self-service governed Action', () => {
         code: 'privacy_action_rejected',
         reason: 'Consent self-service authorization denied: OPERATION_CONTEXT_REQUIRED',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects an omitted authoritative required consent dimension', () =>
@@ -882,6 +883,6 @@ describe('Consent self-service governed Action', () => {
         code: 'privacy_action_rejected',
         reason: 'Missing material consent dimension: COMMUNICATION_CHANNEL',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

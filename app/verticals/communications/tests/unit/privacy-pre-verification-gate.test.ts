@@ -16,6 +16,7 @@ import type { PrivacyOwnerTransport } from '../../src/integrations/privacy-eligi
 import { fixtureRequest } from './support/catalog-fixtures.ts';
 import { FIXTURE_RESOLVED_SCOPE, processingScope } from './support/privacy-fixtures.ts';
 import { binding, TEST_GATE_CHECK_TIMEOUT } from './support/recipient-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1406 D.8 — a subject Privacy bound before the address was verified is asked through Privacy's pre-verification Read,
@@ -204,6 +205,6 @@ describe('#1406 D.8 the answer for a bound subject keeps three outcomes and ever
         ),
       );
       expect(PrivacyAssessment.$is('Indeterminate')(assessed) && assessed.cause).toBe('EVIDENCE_SCOPE_MISMATCH');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

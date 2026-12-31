@@ -12,13 +12,14 @@ import {
   retireSourceProcessingNativePurpose,
 } from '../support/source-processing-governance-native.ts';
 import { ProcessingPurposeRefSchema } from '../../shared/resources/processing-purpose.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
 );
 
-it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(nativeServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'retires only the genuine exact source fixture purpose without modifying its version, basis, or decisions',
     () =>

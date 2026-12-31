@@ -13,6 +13,7 @@ import { handoffDouble } from '../support/intake-fixtures.ts';
 import { compositionSnapshot } from '../support/production-composition.fixture.ts';
 import { decided, intakeWorld, requestFor } from '../support/intake-world.ts';
 import { recoverableType } from '../support/recovery-world.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1660, #1672] A message whose pre-handoff delivery died in Core's REAL Outbox is a fact of its history and an entry of the
@@ -103,7 +104,7 @@ const failureOf = <A, E extends { readonly _tag: string }, R>(effect: Effect.Eff
     Effect.map((failure) => failure._tag),
   );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'A delivery that died in Core in the message history (#1660, #1672)',
   (suite) => {
     suite.effect(

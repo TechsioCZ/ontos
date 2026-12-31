@@ -49,6 +49,7 @@ import {
 } from './support/recipient-fixtures.ts';
 import type { OwnerAnswer } from './support/recipient-fixtures.ts';
 import { feedOfHandoff, feedSummary } from './support/required-feed.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const owner = (response: typeof PrivacySourceEligibilityResponseSchema.Encoded) =>
   Schema.decodeUnknownSync(PrivacySourceEligibilityResponseSchema)(response);
@@ -130,7 +131,7 @@ describe('#1396 Rule: eligibility is exact and Current for every recipient', () 
         // The endpoint stays protected; the decision names no provider acceptance, delivery or verification.
         expect(JSON.stringify(decision)).not.toContain(ORIGINAL_ADDRESS);
         expect(Object.keys(decision).toSorted()).toEqual(['_tag', 'endpoint', 'evidence', 'identity']);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: Current Privacy NOT_ALLOWED blocks the message and records the proven prohibition', () =>
@@ -147,7 +148,7 @@ describe('#1396 Rule: eligibility is exact and Current for every recipient', () 
         recipient: 'recipient-a',
       });
       expect(blockingFactsOf(decision)).toEqual(['fixture_current_restriction:r1']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: Current Privacy INDETERMINATE stops the message as uncertainty, never as a prohibition', () =>
@@ -160,7 +161,7 @@ describe('#1396 Rule: eligibility is exact and Current for every recipient', () 
       expect(view(yield* first)).toMatchObject({
         reasons: ['PRIVACY_INDETERMINATE:INPUTS_NOT_EVIDENCED'],
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -177,7 +178,7 @@ describe('#1396 Rule: eligibility is exact and Current for every recipient', () 
           kind: 'Suppressed',
           reasons: ['PRIVACY_CONTEXT_AMBIGUOUS:CONTEXT_AMBIGUOUS'],
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -209,7 +210,7 @@ describe('#1396 Rule: eligibility is exact and Current for every recipient', () 
         expect(
           keys.filter((key) => /notif|prefer|opt[-_]?in|opt[-_]?out|subscri|switch|toggle|enabled/iu.test(key)),
         ).toEqual([]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: a historical ALLOWED for another purpose is not applied and a Current result is required', () =>
@@ -227,7 +228,7 @@ describe('#1396 Rule: eligibility is exact and Current for every recipient', () 
       expect(view(yield* first)).toMatchObject({
         reasons: ['PRIVACY_INDETERMINATE:EVIDENCE_SCOPE_MISMATCH'],
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: a purpose the approved type does not declare is never sent to Privacy as the type purpose', () =>
@@ -243,7 +244,7 @@ describe('#1396 Rule: eligibility is exact and Current for every recipient', () 
 
       expect(view(decision)).toMatchObject({ reasons: ['PRIVACY_CONTEXT_AMBIGUOUS:CONTEXT_AMBIGUOUS'] });
       expect(prepared.privacyQueries).toHaveLength(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -261,7 +262,7 @@ describe('#1396 Rule: eligibility is exact and Current for every recipient', () 
           reasons: ['RECIPIENT_INVALID:PERMISSION_ABSENT'],
           recipient: 'recipient-a',
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: a proven prohibition stays the primary reason when another owner is unavailable (BR-04)', () =>
@@ -274,7 +275,7 @@ describe('#1396 Rule: eligibility is exact and Current for every recipient', () 
       expect(view(yield* first)).toMatchObject({
         reasons: ['PRIVACY_NOT_ALLOWED:EVALUATED_PROHIBITION', 'RECIPIENT_AUTHORITY_UNAVAILABLE:AUTHORITY_UNAVAILABLE'],
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -289,7 +290,7 @@ describe('#1396 Rule: eligibility is exact and Current for every recipient', () 
 
         expect(view(decision)).toMatchObject({ reasons: ['PRIVACY_AUTHORITY_UNAVAILABLE:OWNER_UNAVAILABLE'] });
         expect(JSON.stringify(view(decision))).not.toContain('PRIVACY_NOT_ALLOWED');
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -315,7 +316,7 @@ describe('#1396 Rule: a retired purpose and protected material stop under their 
         recipient: 'recipient-a',
       });
       expect(JSON.stringify(view(decision))).not.toMatch(/EVIDENCE_MISSING|PRIVACY_NOT_ALLOWED/u);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: protected material stops as a source protection and is never a Privacy prohibition', () =>
@@ -338,7 +339,7 @@ describe('#1396 Rule: a retired purpose and protected material stop under their 
         recipient: 'recipient-a',
       });
       expect(MessageHandoffDecision.$is('Suppressed')(decision) && decision.primary.proven).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: an owner outage on the recipient side is not labelled an invalid recipient', () =>
@@ -351,7 +352,7 @@ describe('#1396 Rule: a retired purpose and protected material stop under their 
       expect(view(yield* first)).toMatchObject({
         reasons: ['RECIPIENT_AUTHORITY_UNAVAILABLE:AUTHORITY_UNAVAILABLE'],
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -376,7 +377,7 @@ describe('#1396 Rule: a change before the last handoff stops the work, and a pro
         expect(rechecked).not.toBe(queued);
         expect(JSON.stringify(queued)).toBe(queuedBefore);
         expect(JSON.stringify(rechecked)).not.toBe(queuedBefore);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -411,7 +412,7 @@ describe('#1396 Rule: a change before the last handoff stops the work, and a pro
         expect(JSON.stringify(view(rechecked))).not.toContain('PRIVACY_NOT_ALLOWED');
         // An outage of the same Read is another fact, so the two are never reported as one another.
         expect(view(outage)).toMatchObject({ reasons: ['PRIVACY_AUTHORITY_UNAVAILABLE:OWNER_UNAVAILABLE'] });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: a stale ALLOWED never authorizes queued or retried work, every handoff asks Privacy again', () =>
@@ -427,7 +428,7 @@ describe('#1396 Rule: a change before the last handoff stops the work, and a pro
 
       expect(prepared.privacyQueries).toHaveLength(2);
       expect(prepared.recipientQueries).toHaveLength(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -442,7 +443,7 @@ describe('#1396 Rule: a change before the last handoff stops the work, and a pro
 
         expect(view(decision).kind).toBe('Suppressed');
         expect(blockingFactsOf(decision)).toEqual(['fixture_current_restriction:restriction-9']);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -465,7 +466,7 @@ describe('#1396 Rule: a change before the last handoff stops the work, and a pro
         });
         expect(prepared.privacyQueries).toHaveLength(0);
         expect(prepared.recipientQueries).toHaveLength(0);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -481,7 +482,7 @@ describe('#1396 Rule: a change before the last handoff stops the work, and a pro
 
         expect(view(decision)).toEqual({ kind: 'ReconciliationRequired', recipient: 'recipient-a' });
         expect(prepared.privacyQueries).toHaveLength(0);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -497,7 +498,7 @@ describe('#1396 Rule: channel and source state are independent reasons for suppr
 
       expect(view(decision)).toMatchObject({ reasons: ['CHANNEL_UNUSABLE:ORIGINAL_ENDPOINT_UNUSABLE'] });
       expect(prepared.recipientQueries.map(({ contact }) => contact.contactRef.resourceId)).toEqual(['contact-a']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: a provider-evidenced block is a provider suppression, distinct from Privacy NOT_ALLOWED', () =>
@@ -508,7 +509,7 @@ describe('#1396 Rule: channel and source state are independent reasons for suppr
       );
 
       expect(view(yield* first)).toMatchObject({ reasons: ['PROVIDER_SUPPRESSED:PROVIDER_BLOCKED'] });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -521,7 +522,7 @@ describe('#1396 Rule: channel and source state are independent reasons for suppr
         );
 
         expect(view(yield* first)).toMatchObject({ reasons: ['CHANNEL_UNUSABLE:PROVIDER_FACT_UNAVAILABLE'] });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: an ALLOWED for the approved channel is not reused for another channel of the endpoint', () =>
@@ -532,7 +533,7 @@ describe('#1396 Rule: channel and source state are independent reasons for suppr
       );
 
       expect(view(yield* first)).toMatchObject({ reasons: ['CHANNEL_UNUSABLE:CHANNEL_MISMATCH'] });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -546,7 +547,7 @@ describe('#1396 Rule: channel and source state are independent reasons for suppr
         );
 
         expect(view(yield* first)).toMatchObject({ reasons: ['SOURCE_STALE:SOURCE_NO_LONGER_VALID'] });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -562,7 +563,7 @@ describe('#1396 Rule: a marketing unsubscribe does not suppress an independent s
 
       expect(view(decision).kind).toBe('Proceed');
       expect(prepared.privacyQueries.map(({ scope }) => scope.catalogPurposeRef)).toEqual(['fixture.privacy.purpose']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -578,7 +579,7 @@ describe('#1396 Rule: a marketing unsubscribe does not suppress an independent s
           kind: 'Suppressed',
           reasons: ['PRIVACY_NOT_ALLOWED:EVALUATED_PROHIBITION'],
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -620,7 +621,7 @@ describe('#1396 Rule: every recipient has its own outcome (BR-09)', () => {
           requiredOutcome: 'FAILED',
           sourceImpact: 'SOURCE_OWNER_DECIDES',
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: one recipient owner outage never changes the decision of another recipient', () =>
@@ -636,7 +637,7 @@ describe('#1396 Rule: every recipient has its own outcome (BR-09)', () => {
       }).run;
 
       expect(decisions.map((decision) => view(decision).kind)).toEqual(['Suppressed', 'Proceed', 'Proceed']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: each recipient is asked for its own scope, never for a scope shared with another subject', () =>
@@ -649,7 +650,7 @@ describe('#1396 Rule: every recipient has its own outcome (BR-09)', () => {
       yield* prepared.run;
 
       expect(new Set(prepared.privacyQueries.map(({ scope }) => JSON.stringify(scope.subject))).size).toBe(3);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   const indivisible = {
@@ -685,7 +686,7 @@ describe('#1396 Rule: every recipient has its own outcome (BR-09)', () => {
           },
           { kind: 'Suppressed', reasons: ['PRIVACY_NOT_ALLOWED:EVALUATED_PROHIBITION'], recipient: 'recipient-b' },
         ]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -703,7 +704,7 @@ describe('#1396 Rule: every recipient has its own outcome (BR-09)', () => {
           later: ['AUDIENCE_GROUP_INCOMPLETE'],
           recipient: 'recipient-a',
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -744,7 +745,7 @@ describe('#1396 Rule: a required message never bypasses a gate and its stop reac
           'sourceImpact',
           'unresolvedSlots',
         ]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -758,7 +759,7 @@ describe('#1396 Rule: a required message never bypasses a gate and its stop reac
           attentions: ['UNKNOWN'],
           requiredOutcome: 'UNKNOWN',
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: the owner own source change is truthful but is not reported as a Communications failure', () =>
@@ -774,7 +775,7 @@ describe('#1396 Rule: a required message never bypasses a gate and its stop reac
         reasons: ['SOURCE_REVISION_NOT_CURRENT'],
         requiredOutcome: 'SOURCE_STALE',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -789,7 +790,7 @@ describe('#1396 Rule: a required message never bypasses a gate and its stop reac
 
         expect(feedOfHandoff('OPTIONAL', decisions).requiredOutcome).toBe('NOT_REQUIRED');
         expect(view(only(decisions)).kind).toBe('Suppressed');
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: everything allowed is ready for step 22, which is not a delivery claim', () =>
@@ -801,6 +802,6 @@ describe('#1396 Rule: a required message never bypasses a gate and its stop reac
       }).run;
 
       expect(feedOfHandoff('REQUIRED', decisions).requiredOutcome).toBe('IN_PROGRESS');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

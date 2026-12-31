@@ -1,4 +1,4 @@
-import { DateTime, Effect, Exit, Redacted, Ref } from 'effect';
+import { Layer, DateTime, Effect, Exit, Redacted, Ref } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { communicationRequests } from '../../src/database/schema.ts';
@@ -38,6 +38,7 @@ import {
   stepWith,
   stopsOf,
 } from '../support/recovery-world.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const setup = (options: Parameters<typeof intakeWorld>[1] = {}) =>
   makeRuntimeDatabase().pipe(Effect.flatMap((database) => intakeWorld(database, options)));
@@ -60,7 +61,7 @@ const sequence = (...scripted: readonly (() => Effect.Effect<ProviderEvidenceCas
   });
 };
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'Technical Retry of the same Message Intent (#1403)',
   (suite) => {
     suite.effect(
@@ -263,50 +264,53 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })('what triggers a Technical Retry (#1403 review)', (suite) => {
-  suite.effect(
-    '[AC-01 R-13] a provable, recoverable refusal ends the step with a retry due, which asks CORE to redeliver; every other end is final for the delivery',
-    () =>
-      Effect.gen(function* trigger() {
-        const world = yield* setup({ types: [recoverableType(2)] });
-        const handoff = sequence(answers.rateLimited);
-        const { intentId } = yield* decideOne(world);
-        const first = yield* stepWith(world, handoff, intentId);
-        expect(first).toMatchObject({ followUp: 'RETRY_DUE', kind: 'HANDED_OFF' });
-        const redelivery = yield* Effect.exit(requireRedeliveryWhenRetryDue(first));
-        expect(Exit.isFailure(redelivery)).toBe(true);
-        expect(JSON.stringify(redelivery)).toContain('NonAcceptanceRetryDue');
-        // Core redelivers: the second delivery is the evaluation that begins the next attempt; the owner's limit (2) is then reached
-        const second = yield* stepWith(world, handoff, intentId);
-        expect(second).toMatchObject({ followUp: 'NONE', kind: 'HANDED_OFF' });
-        expect(Exit.isSuccess(yield* Effect.exit(requireRedeliveryWhenRetryDue(second)))).toBe(true);
-        expect(handoff.calls).toHaveLength(2);
-      }),
-  );
-
-  suite.effect(
-    '[AC-07 R-05] no retry is due after an acceptance, an unknown effect, an unclassified refusal, no approved rule or a deployment that made no request',
-    () =>
-      Effect.gen(function* notDue() {
-        const cases: readonly [string, Parameters<typeof setup>[0], () => Effect.Effect<ProviderEvidenceCase>][] = [
-          ['accepted', { types: [recoverableType()] }, answers.accepted],
-          ['timeout', { types: [recoverableType()] }, answers.timeout],
-          ['unavailable', { types: [recoverableType()] }, answers.unavailable],
-          ['unclassified', { types: [recoverableType()] }, answers.refused],
-          ['no rule', {}, answers.rateLimited],
-        ];
-        for (const [, options, answer] of cases) {
-          const world = yield* setup(options);
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
+  'what triggers a Technical Retry (#1403 review)',
+  (suite) => {
+    suite.effect(
+      '[AC-01 R-13] a provable, recoverable refusal ends the step with a retry due, which asks CORE to redeliver; every other end is final for the delivery',
+      () =>
+        Effect.gen(function* trigger() {
+          const world = yield* setup({ types: [recoverableType(2)] });
+          const handoff = sequence(answers.rateLimited);
           const { intentId } = yield* decideOne(world);
-          const processing = yield* stepWith(world, handoffDouble(answer), intentId);
-          expect(processing).toMatchObject({ followUp: 'NONE', kind: 'HANDED_OFF' });
-          expect(Exit.isSuccess(yield* Effect.exit(requireRedeliveryWhenRetryDue(processing)))).toBe(true);
-        }
-      }),
-  );
-});
+          const first = yield* stepWith(world, handoff, intentId);
+          expect(first).toMatchObject({ followUp: 'RETRY_DUE', kind: 'HANDED_OFF' });
+          const redelivery = yield* Effect.exit(requireRedeliveryWhenRetryDue(first));
+          expect(Exit.isFailure(redelivery)).toBe(true);
+          expect(JSON.stringify(redelivery)).toContain('NonAcceptanceRetryDue');
+          // Core redelivers: the second delivery is the evaluation that begins the next attempt; the owner's limit (2) is then reached
+          const second = yield* stepWith(world, handoff, intentId);
+          expect(second).toMatchObject({ followUp: 'NONE', kind: 'HANDED_OFF' });
+          expect(Exit.isSuccess(yield* Effect.exit(requireRedeliveryWhenRetryDue(second)))).toBe(true);
+          expect(handoff.calls).toHaveLength(2);
+        }),
+    );
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+    suite.effect(
+      '[AC-07 R-05] no retry is due after an acceptance, an unknown effect, an unclassified refusal, no approved rule or a deployment that made no request',
+      () =>
+        Effect.gen(function* notDue() {
+          const cases: readonly [string, Parameters<typeof setup>[0], () => Effect.Effect<ProviderEvidenceCase>][] = [
+            ['accepted', { types: [recoverableType()] }, answers.accepted],
+            ['timeout', { types: [recoverableType()] }, answers.timeout],
+            ['unavailable', { types: [recoverableType()] }, answers.unavailable],
+            ['unclassified', { types: [recoverableType()] }, answers.refused],
+            ['no rule', {}, answers.rateLimited],
+          ];
+          for (const [, options, answer] of cases) {
+            const world = yield* setup(options);
+            const { intentId } = yield* decideOne(world);
+            const processing = yield* stepWith(world, handoffDouble(answer), intentId);
+            expect(processing).toMatchObject({ followUp: 'NONE', kind: 'HANDED_OFF' });
+            expect(Exit.isSuccess(yield* Effect.exit(requireRedeliveryWhenRetryDue(processing)))).toBe(true);
+          }
+        }),
+    );
+  },
+);
+
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'an owner that could not be asked is redelivered by Core, never stranded (#1403 D10, #1396 BR-14)',
   (suite) => {
     /** Each Current owner the last stoppable handoff asks, with how a test takes it down and brings it back. */
@@ -466,295 +470,303 @@ it.layer(nativePlatform, { excludeTestServices: true })(
   },
 );
 
-it.layer(nativePlatform, { excludeTestServices: true })('Current gates during recovery (#1403 R-06 AC-03)', (suite) => {
-  const refusedOnce = Effect.fn('RetryTest.refusedOnce')(function* refused(types = [recoverableType()]) {
-    const world = yield* setup({ types });
-    const handoff = sequence(answers.rateLimited, answers.accepted);
-    const { intentId, requestId } = yield* decideOne(world);
-    yield* stepWith(world, handoff, intentId);
-    return { handoff, intentId, requestId, world };
-  });
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
+  'Current gates during recovery (#1403 R-06 AC-03)',
+  (suite) => {
+    const refusedOnce = Effect.fn('RetryTest.refusedOnce')(function* refused(types = [recoverableType()]) {
+      const world = yield* setup({ types });
+      const handoff = sequence(answers.rateLimited, answers.accepted);
+      const { intentId, requestId } = yield* decideOne(world);
+      yield* stepWith(world, handoff, intentId);
+      return { handoff, intentId, requestId, world };
+    });
 
-  suite.effect(
-    '[S12 AC-03] Privacy NOT_ALLOWED before the next attempt stops it with the proven reason, finally; nothing is handed off',
-    () =>
-      Effect.gen(function* privacyNotAllowedDuringRecovery() {
-        const { handoff, intentId, requestId, world } = yield* refusedOnce();
-        world.privacy.answers.set('customer-1', privacyNotAllowed());
-        expect(yield* stepWith(world, handoff, intentId)).toMatchObject({
-          kind: 'STOPPED',
-          reasons: [{ category: 'PRIVACY_NOT_ALLOWED', proven: true }],
-        });
-        world.privacy.answers.set('customer-1', privacyAllowed);
-        expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('SKIPPED:ALREADY_STOPPED');
-        expect(handoff.calls).toHaveLength(1);
-        expect(yield* recoveriesOf(world, intentId)).toMatchObject([
-          { code: 'PRIVACY_NOT_ALLOWED', outcome: 'STOPPED', proven: true },
-        ]);
-        expect((yield* historyOf(world, requestId)).feed.messages[0]).toMatchObject({
-          attention: 'FAILURE',
-          reason: 'PRIVACY_NOT_ALLOWED',
-        });
-      }),
-  );
-
-  suite.effect(
-    '[S13 AC-03] Privacy INDETERMINATE is neither a prohibition nor a permission: nothing is handed off, the stop proves nothing, and the next Current evaluation supersedes it',
-    () =>
-      Effect.gen(function* privacyIndeterminateDuringRecovery() {
-        const { handoff, intentId, requestId, world } = yield* refusedOnce();
-        world.privacy.answers.set('customer-1', privacyIndeterminate);
-        expect(yield* stepWith(world, handoff, intentId)).toMatchObject({
-          kind: 'STOPPED',
-          reasons: [{ category: 'PRIVACY_INDETERMINATE', proven: false }],
-        });
-        expect(handoff.calls).toHaveLength(1);
-        // not a final failure: the source is told it must be re-evaluated
-        expect((yield* historyOf(world, requestId)).feed.messages[0]).toMatchObject({
-          attention: 'NEEDS_REEVALUATION',
-          reason: 'PRIVACY_INDETERMINATE',
-        });
-        // the owner answers again: the same intent continues as a new attempt, the earlier evaluation stays
-        world.privacy.answers.set('customer-1', privacyAllowed);
-        expect((yield* stepWith(world, handoff, intentId)).kind).toBe('HANDED_OFF');
-        expect(handoff.calls).toHaveLength(2);
-        expect(yield* recoveriesOf(world, intentId)).toMatchObject([{ outcome: 'STOPPED', proven: false }]);
-        expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual(['REJECTED', 'ACCEPTED']);
-      }),
-  );
-
-  suite.effect(
-    '[review] the same unproven recovery stop is recorded ONCE per attempt and reason, like a halt: a redelivery cannot flood the history',
-    () =>
-      Effect.gen(function* dedupedStop() {
-        const { handoff, intentId, world } = yield* refusedOnce();
-        world.privacy.answers.set('customer-1', privacyIndeterminate);
-        for (let delivery = 0; delivery < 3; delivery += 1) {
-          expect(yield* stepWith(world, handoff, intentId)).toMatchObject({ kind: 'STOPPED' });
-        }
-        expect(yield* recoveriesOf(world, intentId)).toMatchObject([
-          { evaluationSeq: 1, outcome: 'STOPPED', proven: false },
-        ]);
-        // a DIFFERENT fact is the next evaluation: the proven prohibition is appended and final
-        world.privacy.answers.set('customer-1', privacyNotAllowed());
-        expect(yield* stepWith(world, handoff, intentId)).toMatchObject({ kind: 'STOPPED' });
-        expect(
-          (yield* recoveriesOf(world, intentId)).map(
-            ({ evaluationSeq, proven }) => `${String(evaluationSeq)}:${String(proven)}`,
-          ),
-        ).toEqual(['1:false', '2:true']);
-      }),
-  );
-
-  suite.effect(
-    '[S10 AC-03] an ended ORIGINAL endpoint stops the retry; the message is never redirected to a Current contact',
-    () =>
-      Effect.gen(function* endpointEnded() {
-        const { handoff, intentId, world } = yield* refusedOnce();
-        world.recipientAuthority.answers.set('contact-customer-1', unusable('ORIGINAL_ENDPOINT_UNUSABLE'));
-        expect(yield* stepWith(world, handoff, intentId)).toMatchObject({
-          kind: 'STOPPED',
-          reasons: [{ category: 'CHANNEL_UNUSABLE', cause: 'ORIGINAL_ENDPOINT_UNUSABLE', proven: true }],
-        });
-        expect(handoff.calls).toHaveLength(1);
-        expect(
-          world.recipientAuthority.queries.every(
-            ({ contact }) => contact.contactRef.resourceId === 'contact-customer-1',
-          ),
-        ).toBe(true);
-      }),
-  );
-
-  suite.effect(
-    "[S14 S15 R-08 AC-03] a revoked invitation, an expired token and a consumed OTP are source facts: the old proof is never sent, a new one is only the source owner's",
-    () =>
-      Effect.gen(function* sourceLifecycle() {
-        for (const state of [
-          'fixture.state.invitation-revoked',
-          'fixture.state.token-expired',
-          'fixture.state.otp-consumed',
-        ]) {
+    suite.effect(
+      '[S12 AC-03] Privacy NOT_ALLOWED before the next attempt stops it with the proven reason, finally; nothing is handed off',
+      () =>
+        Effect.gen(function* privacyNotAllowedDuringRecovery() {
           const { handoff, intentId, requestId, world } = yield* refusedOnce();
-          world.source.state.state = state;
+          world.privacy.answers.set('customer-1', privacyNotAllowed());
           expect(yield* stepWith(world, handoff, intentId)).toMatchObject({
             kind: 'STOPPED',
-            reasons: [{ category: 'SOURCE_STALE', cause: 'SOURCE_STATE_INELIGIBLE', proven: true }],
+            reasons: [{ category: 'PRIVACY_NOT_ALLOWED', proven: true }],
+          });
+          world.privacy.answers.set('customer-1', privacyAllowed);
+          expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('SKIPPED:ALREADY_STOPPED');
+          expect(handoff.calls).toHaveLength(1);
+          expect(yield* recoveriesOf(world, intentId)).toMatchObject([
+            { code: 'PRIVACY_NOT_ALLOWED', outcome: 'STOPPED', proven: true },
+          ]);
+          expect((yield* historyOf(world, requestId)).feed.messages[0]).toMatchObject({
+            attention: 'FAILURE',
+            reason: 'PRIVACY_NOT_ALLOWED',
+          });
+        }),
+    );
+
+    suite.effect(
+      '[S13 AC-03] Privacy INDETERMINATE is neither a prohibition nor a permission: nothing is handed off, the stop proves nothing, and the next Current evaluation supersedes it',
+      () =>
+        Effect.gen(function* privacyIndeterminateDuringRecovery() {
+          const { handoff, intentId, requestId, world } = yield* refusedOnce();
+          world.privacy.answers.set('customer-1', privacyIndeterminate);
+          expect(yield* stepWith(world, handoff, intentId)).toMatchObject({
+            kind: 'STOPPED',
+            reasons: [{ category: 'PRIVACY_INDETERMINATE', proven: false }],
           });
           expect(handoff.calls).toHaveLength(1);
-          // the source owner moved on itself: the source is told so, and Communications changes none of its business state
-          const { feed } = yield* historyOf(world, requestId);
-          expect(feed.messages[0]).toMatchObject({ attention: 'FAILURE', reason: 'SOURCE_STATE_INELIGIBLE' });
-          expect(feed.sourceImpact).toBe('SOURCE_OWNER_DECIDES');
-        }
-      }),
-  );
+          // not a final failure: the source is told it must be re-evaluated
+          expect((yield* historyOf(world, requestId)).feed.messages[0]).toMatchObject({
+            attention: 'NEEDS_REEVALUATION',
+            reason: 'PRIVACY_INDETERMINATE',
+          });
+          // the owner answers again: the same intent continues as a new attempt, the earlier evaluation stays
+          world.privacy.answers.set('customer-1', privacyAllowed);
+          expect((yield* stepWith(world, handoff, intentId)).kind).toBe('HANDED_OFF');
+          expect(handoff.calls).toHaveLength(2);
+          expect(yield* recoveriesOf(world, intentId)).toMatchObject([{ outcome: 'STOPPED', proven: false }]);
+          expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual(['REJECTED', 'ACCEPTED']);
+        }),
+    );
 
-  suite.effect(
-    '[R-10 AC-03] a source owner that cannot be asked is a missing authority, not a proven stop: re-evaluated, never guessed',
-    () =>
-      Effect.gen(function* missingAuthority() {
-        const { handoff, intentId, requestId, world } = yield* refusedOnce();
-        world.source.state.available = false;
-        expect(yield* stepWith(world, handoff, intentId)).toMatchObject({
+    suite.effect(
+      '[review] the same unproven recovery stop is recorded ONCE per attempt and reason, like a halt: a redelivery cannot flood the history',
+      () =>
+        Effect.gen(function* dedupedStop() {
+          const { handoff, intentId, world } = yield* refusedOnce();
+          world.privacy.answers.set('customer-1', privacyIndeterminate);
+          for (let delivery = 0; delivery < 3; delivery += 1) {
+            expect(yield* stepWith(world, handoff, intentId)).toMatchObject({ kind: 'STOPPED' });
+          }
+          expect(yield* recoveriesOf(world, intentId)).toMatchObject([
+            { evaluationSeq: 1, outcome: 'STOPPED', proven: false },
+          ]);
+          // a DIFFERENT fact is the next evaluation: the proven prohibition is appended and final
+          world.privacy.answers.set('customer-1', privacyNotAllowed());
+          expect(yield* stepWith(world, handoff, intentId)).toMatchObject({ kind: 'STOPPED' });
+          expect(
+            (yield* recoveriesOf(world, intentId)).map(
+              ({ evaluationSeq, proven }) => `${String(evaluationSeq)}:${String(proven)}`,
+            ),
+          ).toEqual(['1:false', '2:true']);
+        }),
+    );
+
+    suite.effect(
+      '[S10 AC-03] an ended ORIGINAL endpoint stops the retry; the message is never redirected to a Current contact',
+      () =>
+        Effect.gen(function* endpointEnded() {
+          const { handoff, intentId, world } = yield* refusedOnce();
+          world.recipientAuthority.answers.set('contact-customer-1', unusable('ORIGINAL_ENDPOINT_UNUSABLE'));
+          expect(yield* stepWith(world, handoff, intentId)).toMatchObject({
+            kind: 'STOPPED',
+            reasons: [{ category: 'CHANNEL_UNUSABLE', cause: 'ORIGINAL_ENDPOINT_UNUSABLE', proven: true }],
+          });
+          expect(handoff.calls).toHaveLength(1);
+          expect(
+            world.recipientAuthority.queries.every(
+              ({ contact }) => contact.contactRef.resourceId === 'contact-customer-1',
+            ),
+          ).toBe(true);
+        }),
+    );
+
+    suite.effect(
+      "[S14 S15 R-08 AC-03] a revoked invitation, an expired token and a consumed OTP are source facts: the old proof is never sent, a new one is only the source owner's",
+      () =>
+        Effect.gen(function* sourceLifecycle() {
+          for (const state of [
+            'fixture.state.invitation-revoked',
+            'fixture.state.token-expired',
+            'fixture.state.otp-consumed',
+          ]) {
+            const { handoff, intentId, requestId, world } = yield* refusedOnce();
+            world.source.state.state = state;
+            expect(yield* stepWith(world, handoff, intentId)).toMatchObject({
+              kind: 'STOPPED',
+              reasons: [{ category: 'SOURCE_STALE', cause: 'SOURCE_STATE_INELIGIBLE', proven: true }],
+            });
+            expect(handoff.calls).toHaveLength(1);
+            // the source owner moved on itself: the source is told so, and Communications changes none of its business state
+            const { feed } = yield* historyOf(world, requestId);
+            expect(feed.messages[0]).toMatchObject({ attention: 'FAILURE', reason: 'SOURCE_STATE_INELIGIBLE' });
+            expect(feed.sourceImpact).toBe('SOURCE_OWNER_DECIDES');
+          }
+        }),
+    );
+
+    suite.effect(
+      '[R-10 AC-03] a source owner that cannot be asked is a missing authority, not a proven stop: re-evaluated, never guessed',
+      () =>
+        Effect.gen(function* missingAuthority() {
+          const { handoff, intentId, requestId, world } = yield* refusedOnce();
+          world.source.state.available = false;
+          expect(yield* stepWith(world, handoff, intentId)).toMatchObject({
+            kind: 'STOPPED',
+            reasons: [{ category: 'SOURCE_AUTHORITY_UNAVAILABLE', proven: false }],
+          });
+          expect((yield* historyOf(world, requestId)).feed.messages[0]).toMatchObject({
+            attention: 'NEEDS_REEVALUATION',
+          });
+          world.source.state.available = true;
+          expect((yield* stepWith(world, handoff, intentId)).kind).toBe('HANDED_OFF');
+          expect(handoff.calls).toHaveLength(2);
+        }),
+    );
+
+    suite.effect('[R-10] a retired purpose (a deactivated type) stops the retry with that reason', () =>
+      Effect.gen(function* retiredPurpose() {
+        const { handoff, intentId, world } = yield* refusedOnce();
+        const retired = fixtureType({
+          recovery: { kind: 'RETRY_ON_PROVEN_NON_ACCEPTANCE', maxAttempts: 3 },
+          status: 'DEACTIVATED',
+        });
+        expect(yield* stepWith(world, handoff, intentId, [retired])).toMatchObject({
           kind: 'STOPPED',
-          reasons: [{ category: 'SOURCE_AUTHORITY_UNAVAILABLE', proven: false }],
-        });
-        expect((yield* historyOf(world, requestId)).feed.messages[0]).toMatchObject({
-          attention: 'NEEDS_REEVALUATION',
-        });
-        world.source.state.available = true;
-        expect((yield* stepWith(world, handoff, intentId)).kind).toBe('HANDED_OFF');
-        expect(handoff.calls).toHaveLength(2);
-      }),
-  );
-
-  suite.effect('[R-10] a retired purpose (a deactivated type) stops the retry with that reason', () =>
-    Effect.gen(function* retiredPurpose() {
-      const { handoff, intentId, world } = yield* refusedOnce();
-      const retired = fixtureType({
-        recovery: { kind: 'RETRY_ON_PROVEN_NON_ACCEPTANCE', maxAttempts: 3 },
-        status: 'DEACTIVATED',
-      });
-      expect(yield* stepWith(world, handoff, intentId, [retired])).toMatchObject({
-        kind: 'STOPPED',
-        reasons: [{ category: 'TYPE_UNAVAILABLE', cause: 'TYPE_DEACTIVATED', proven: true }],
-      });
-      expect(handoff.calls).toHaveLength(1);
-    }),
-  );
-
-  suite.effect('[R-07 AC-06] an unsafe pinned template revision is never bypassed and never upgraded by a retry', () =>
-    Effect.gen(function* unsafeRevision() {
-      const { handoff, intentId, world } = yield* refusedOnce();
-      const [stored] = yield* intentRowOf(world, intentId);
-      yield* world.database.withPorts(world.tenantId, (templates) =>
-        invalidateRevisionAsUnsafe(
-          templates,
-          { reason: 'Fictional unsafe wording', revisionId: stored?.templateRevisionId ?? '' },
-          actorWith('00000000-0000-4000-8000-0000000000a5'),
-          fixtureTemplateTypes,
-        ),
-      );
-      expect(yield* stepWith(world, handoff, intentId)).toMatchObject({
-        kind: 'STOPPED',
-        reasons: [{ category: 'TEMPLATE_PIN', cause: 'pinned_template_revision_invalidated_unsafe' }],
-      });
-      expect(handoff.calls).toHaveLength(1);
-      expect(yield* intentRowOf(world, intentId)).toEqual([stored]);
-    }),
-  );
-
-  suite.effect(
-    '[Final GOLD] tightening the Tenant mode to B respects the block before a still-stoppable retry, without swapping the pinned language or revision',
-    () =>
-      Effect.gen(function* tightening() {
-        const world = yield* setup({ types: [recoverableType()] });
-        const handoff = sequence(answers.rateLimited, answers.accepted);
-        yield* world.database.withPorts(world.tenantId, (_templates, policies) =>
-          setLanguageMode(policies, 'A', actorWith('00000000-0000-4000-8000-0000000000a4')),
-        );
-        yield* Ref.set(world.language.ref, { kind: 'trusted', language: 'en' });
-        const { intentId } = yield* decideOne(world);
-        const [stored] = yield* intentRowOf(world, intentId);
-        expect(stored).toMatchObject({ language: 'en', tenantMode: 'A' });
-        yield* stepWith(world, handoff, intentId);
-        const czech = yield* world.database.withPorts(world.tenantId, (templates) =>
-          resolveTemplatePin(templates, { ...templateBase, language: 'cs' }),
-        );
-        yield* world.database.withPorts(world.tenantId, (templates) =>
-          deactivateRevision(
-            templates,
-            { reason: 'Fictional retirement', revisionId: czech.revisionId },
-            actorWith('00000000-0000-4000-8000-0000000000a6'),
-            fixtureTemplateTypes,
-          ),
-        );
-        yield* world.database.withPorts(world.tenantId, (_templates, policies) =>
-          setLanguageMode(policies, 'B', actorWith('00000000-0000-4000-8000-0000000000a7')),
-        );
-        expect(yield* stepWith(world, handoff, intentId)).toMatchObject({
-          kind: 'STOPPED',
-          reasons: [{ category: 'LANGUAGE_GATE', cause: 'czech_revision_required_by_mode_b' }],
+          reasons: [{ category: 'TYPE_UNAVAILABLE', cause: 'TYPE_DEACTIVATED', proven: true }],
         });
         expect(handoff.calls).toHaveLength(1);
-        // the mode change created no request, no intent and no resend: the pinned decision is exactly as it was
-        expect(yield* intentRowOf(world, intentId)).toEqual([stored]);
-        expect(yield* world.read((tx) => tx.select().from(communicationRequests))).toHaveLength(1);
       }),
-  );
-});
+    );
 
-it.layer(nativePlatform, { excludeTestServices: true })('Two workers racing a retry (#1403)', (suite) => {
-  suite.effect('[AC-08 S10] make at most ONE further external attempt, with one link and one attempt row', () =>
-    Effect.gen(function* racingRetry() {
-      const world = yield* setup({ types: [recoverableType()] });
-      let call = 0;
-      const handoff = handoffDouble(() => {
-        call += 1;
-        return call === 1 ? answers.rateLimited() : Effect.yieldNow.pipe(Effect.andThen(answers.accepted));
-      });
-      const { intentId } = yield* decideOne(world);
-      yield* stepWith(world, handoff, intentId);
-      const outcomes = yield* Effect.all([stepWith(world, handoff, intentId), stepWith(world, handoff, intentId)], {
-        concurrency: 2,
-      });
-      expect(handoff.calls).toHaveLength(2);
-      // the other worker skips, or finds the new attempt still PREPARED and keeps its delivery (#1656)
-      expect(outcomes.filter(({ kind }) => kind === 'HANDED_OFF')).toHaveLength(1);
-      expect(['PREPARED_CALL_UNRESOLVED', 'PREPARED_WITHOUT_PERMIT', 'SKIPPED']).toContain(
-        outcomes.find(({ kind }) => kind !== 'HANDED_OFF')?.kind,
-      );
-      const attempts = yield* attemptsOf(world, intentId);
-      expect(attempts.map(({ attemptNumber }) => attemptNumber)).toEqual([1, 2]);
-      expect(yield* retryLinksOf(world, intentId)).toHaveLength(1);
-      expect(handoff.calls[1]?.attemptId).toBe(yield* attemptIdOf(intentId, 2));
-    }),
-  );
+    suite.effect(
+      '[R-07 AC-06] an unsafe pinned template revision is never bypassed and never upgraded by a retry',
+      () =>
+        Effect.gen(function* unsafeRevision() {
+          const { handoff, intentId, world } = yield* refusedOnce();
+          const [stored] = yield* intentRowOf(world, intentId);
+          yield* world.database.withPorts(world.tenantId, (templates) =>
+            invalidateRevisionAsUnsafe(
+              templates,
+              { reason: 'Fictional unsafe wording', revisionId: stored?.templateRevisionId ?? '' },
+              actorWith('00000000-0000-4000-8000-0000000000a5'),
+              fixtureTemplateTypes,
+            ),
+          );
+          expect(yield* stepWith(world, handoff, intentId)).toMatchObject({
+            kind: 'STOPPED',
+            reasons: [{ category: 'TEMPLATE_PIN', cause: 'pinned_template_revision_invalidated_unsafe' }],
+          });
+          expect(handoff.calls).toHaveLength(1);
+          expect(yield* intentRowOf(world, intentId)).toEqual([stored]);
+        }),
+    );
 
-  suite.effect(
-    '[race] an acceptance of the earlier attempt proven between the read and the begin of the retry: the retry is not begun and nothing is sent again',
-    () =>
-      Effect.gen(function* acceptanceBeforeRetryBegins() {
+    suite.effect(
+      '[Final GOLD] tightening the Tenant mode to B respects the block before a still-stoppable retry, without swapping the pinned language or revision',
+      () =>
+        Effect.gen(function* tightening() {
+          const world = yield* setup({ types: [recoverableType()] });
+          const handoff = sequence(answers.rateLimited, answers.accepted);
+          yield* world.database.withPorts(world.tenantId, (_templates, policies) =>
+            setLanguageMode(policies, 'A', actorWith('00000000-0000-4000-8000-0000000000a4')),
+          );
+          yield* Ref.set(world.language.ref, { kind: 'trusted', language: 'en' });
+          const { intentId } = yield* decideOne(world);
+          const [stored] = yield* intentRowOf(world, intentId);
+          expect(stored).toMatchObject({ language: 'en', tenantMode: 'A' });
+          yield* stepWith(world, handoff, intentId);
+          const czech = yield* world.database.withPorts(world.tenantId, (templates) =>
+            resolveTemplatePin(templates, { ...templateBase, language: 'cs' }),
+          );
+          yield* world.database.withPorts(world.tenantId, (templates) =>
+            deactivateRevision(
+              templates,
+              { reason: 'Fictional retirement', revisionId: czech.revisionId },
+              actorWith('00000000-0000-4000-8000-0000000000a6'),
+              fixtureTemplateTypes,
+            ),
+          );
+          yield* world.database.withPorts(world.tenantId, (_templates, policies) =>
+            setLanguageMode(policies, 'B', actorWith('00000000-0000-4000-8000-0000000000a7')),
+          );
+          expect(yield* stepWith(world, handoff, intentId)).toMatchObject({
+            kind: 'STOPPED',
+            reasons: [{ category: 'LANGUAGE_GATE', cause: 'czech_revision_required_by_mode_b' }],
+          });
+          expect(handoff.calls).toHaveLength(1);
+          // the mode change created no request, no intent and no resend: the pinned decision is exactly as it was
+          expect(yield* intentRowOf(world, intentId)).toEqual([stored]);
+          expect(yield* world.read((tx) => tx.select().from(communicationRequests))).toHaveLength(1);
+        }),
+    );
+  },
+);
+
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
+  'Two workers racing a retry (#1403)',
+  (suite) => {
+    suite.effect('[AC-08 S10] make at most ONE further external attempt, with one link and one attempt row', () =>
+      Effect.gen(function* racingRetry() {
         const world = yield* setup({ types: [recoverableType()] });
-        const handoff = sequence(answers.rateLimited, answers.accepted);
+        let call = 0;
+        const handoff = handoffDouble(() => {
+          call += 1;
+          return call === 1 ? answers.rateLimited() : Effect.yieldNow.pipe(Effect.andThen(answers.accepted));
+        });
         const { intentId } = yield* decideOne(world);
         yield* stepWith(world, handoff, intentId);
-        const [first] = yield* attemptsOf(world, intentId);
-        expect(first?.state).toBe('REJECTED');
-        // the provider had in fact taken the first submission: its acceptance is proven after the worker decided to retry
-        const lateAcceptance = around(world, BEGIN, (transaction) =>
-          ingest(
-            world,
-            step22Double.acceptanceProven(targetOf(world, intentId, first?.attemptId ?? ''), {
-              key: 'late-acceptance-1',
-              observedAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 25, 12, 0)),
-            }),
-          ).pipe(Effect.orDie, Effect.andThen(transaction)),
+        const outcomes = yield* Effect.all([stepWith(world, handoff, intentId), stepWith(world, handoff, intentId)], {
+          concurrency: 2,
+        });
+        expect(handoff.calls).toHaveLength(2);
+        // the other worker skips, or finds the new attempt still PREPARED and keeps its delivery (#1656)
+        expect(outcomes.filter(({ kind }) => kind === 'HANDED_OFF')).toHaveLength(1);
+        expect(['PREPARED_CALL_UNRESOLVED', 'PREPARED_WITHOUT_PERMIT', 'SKIPPED']).toContain(
+          outcomes.find(({ kind }) => kind !== 'HANDED_OFF')?.kind,
         );
-        const processing = yield* stepWith(world, handoff, intentId, world.types, undefined, lateAcceptance);
-        expect(kindOf(processing)).toBe('SKIPPED:RECONCILIATION_REQUIRED');
-        expect(handoff.calls).toHaveLength(1);
-        expect(yield* attemptsOf(world, intentId)).toHaveLength(1);
-        expect(yield* retryLinksOf(world, intentId)).toEqual([]);
-        // every later delivery keeps it so
-        expect(kindOf(yield* stepWith(world, handoff, intentId))).not.toBe('HANDED_OFF');
-        expect(handoff.calls).toHaveLength(1);
+        const attempts = yield* attemptsOf(world, intentId);
+        expect(attempts.map(({ attemptNumber }) => attemptNumber)).toEqual([1, 2]);
+        expect(yield* retryLinksOf(world, intentId)).toHaveLength(1);
+        expect(handoff.calls[1]?.attemptId).toBe(yield* attemptIdOf(intentId, 2));
       }),
-  );
+    );
 
-  suite.effect(
-    "[R-14] a crash after the retry's provider call leaves the new attempt PREPARED: redelivery reconciles and never resends",
-    () =>
-      Effect.gen(function* crashDuringRetry() {
-        const world = yield* setup({ types: [recoverableType()] });
-        const handoff = sequence(answers.rateLimited, answers.accepted);
-        const { intentId } = yield* decideOne(world);
-        yield* stepWith(world, handoff, intentId);
-        yield* crashAfterProviderCall(world, handoff, intentId);
-        expect(handoff.calls).toHaveLength(2);
-        expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual(['REJECTED', 'PREPARED']);
-        expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('PREPARED_CALL_UNRESOLVED');
-        expect(handoff.calls).toHaveLength(2);
-      }),
-  );
-});
+    suite.effect(
+      '[race] an acceptance of the earlier attempt proven between the read and the begin of the retry: the retry is not begun and nothing is sent again',
+      () =>
+        Effect.gen(function* acceptanceBeforeRetryBegins() {
+          const world = yield* setup({ types: [recoverableType()] });
+          const handoff = sequence(answers.rateLimited, answers.accepted);
+          const { intentId } = yield* decideOne(world);
+          yield* stepWith(world, handoff, intentId);
+          const [first] = yield* attemptsOf(world, intentId);
+          expect(first?.state).toBe('REJECTED');
+          // the provider had in fact taken the first submission: its acceptance is proven after the worker decided to retry
+          const lateAcceptance = around(world, BEGIN, (transaction) =>
+            ingest(
+              world,
+              step22Double.acceptanceProven(targetOf(world, intentId, first?.attemptId ?? ''), {
+                key: 'late-acceptance-1',
+                observedAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 25, 12, 0)),
+              }),
+            ).pipe(Effect.orDie, Effect.andThen(transaction)),
+          );
+          const processing = yield* stepWith(world, handoff, intentId, world.types, undefined, lateAcceptance);
+          expect(kindOf(processing)).toBe('SKIPPED:RECONCILIATION_REQUIRED');
+          expect(handoff.calls).toHaveLength(1);
+          expect(yield* attemptsOf(world, intentId)).toHaveLength(1);
+          expect(yield* retryLinksOf(world, intentId)).toEqual([]);
+          // every later delivery keeps it so
+          expect(kindOf(yield* stepWith(world, handoff, intentId))).not.toBe('HANDED_OFF');
+          expect(handoff.calls).toHaveLength(1);
+        }),
+    );
+
+    suite.effect(
+      "[R-14] a crash after the retry's provider call leaves the new attempt PREPARED: redelivery reconciles and never resends",
+      () =>
+        Effect.gen(function* crashDuringRetry() {
+          const world = yield* setup({ types: [recoverableType()] });
+          const handoff = sequence(answers.rateLimited, answers.accepted);
+          const { intentId } = yield* decideOne(world);
+          yield* stepWith(world, handoff, intentId);
+          yield* crashAfterProviderCall(world, handoff, intentId);
+          expect(handoff.calls).toHaveLength(2);
+          expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual(['REJECTED', 'PREPARED']);
+          expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('PREPARED_CALL_UNRESOLVED');
+          expect(handoff.calls).toHaveLength(2);
+        }),
+    );
+  },
+);

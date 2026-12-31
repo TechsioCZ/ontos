@@ -1,6 +1,6 @@
 import { inspect } from 'node:util';
 
-import { Effect, Option, Redacted } from 'effect';
+import { Layer, Effect, Option, Redacted } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { OwnerUnavailableRetryDue, requireRedeliveryWhenRetryDue } from '../../src/handoff/process-intent-handoff.ts';
@@ -18,6 +18,7 @@ import { handoffDouble } from '../support/intake-fixtures.ts';
 import { decided } from '../support/intake-world.ts';
 import { makeRuntimeDatabase, nativePlatform } from '../support/persistence.fixture.ts';
 import { makeSourceOwnerWorld } from '../support/source-owner-world.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1405, #1664, #1665] The invitation message through the REAL intake and pre-handoff step on native PostgreSQL as the
@@ -79,7 +80,7 @@ const invitationWorld = Effect.fn('CounterpartyInvitationHandoffTest.world')(fun
 
 const proof = (suffix: string) => `60000000-0000-4000-8000-0000000001${suffix}`;
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'The invitation message from the committed request to one provider call (#1405)',
   (suite) => {
     suite.effect(

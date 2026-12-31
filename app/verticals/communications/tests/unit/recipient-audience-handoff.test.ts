@@ -36,6 +36,7 @@ import {
 import type { OwnerAnswer } from './support/recipient-fixtures.ts';
 import { feedOfDecision, feedSummary } from './support/required-feed.ts';
 import { outcomeSummary, verdictSummaries } from './support/summaries.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const indivisible = {
   approvalRuleKey: 'fixture.rule.indivisible',
@@ -95,7 +96,7 @@ describe('#1395 Rule: an indivisible audience group is an explicit per-type exce
           partial: false,
           requiredOutcome: 'FAILED',
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('the same facts in the default individual audience stay partial: nothing is atomic unless approved', () =>
@@ -110,7 +111,7 @@ describe('#1395 Rule: an indivisible audience group is an explicit per-type exce
         ],
       });
       expect(feedSummary(feedOfDecision(decision))).toMatchObject({ partial: true, requiredOutcome: 'FAILED' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('a complete indivisible group prepares every member', () =>
@@ -121,7 +122,7 @@ describe('#1395 Rule: an indivisible audience group is an explicit per-type exce
       });
 
       expect(feedSummary(feedOfDecision(decision))).toMatchObject({ partial: false, requiredOutcome: 'IN_PROGRESS' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('a required member with no recipient at all holds the whole group back, not just its own slot', () =>
@@ -132,7 +133,7 @@ describe('#1395 Rule: an indivisible audience group is an explicit per-type exce
         candidates: [{ kind: 'Suppressed', reason: 'AUDIENCE_GROUP_INCOMPLETE', resourceId: 'recipient-a' }],
         unresolvedSlots: [{ reason: 'RECIPIENT_AUTHORITY_MISSING', slotKey: 'secondary' }],
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('a member keeps its own, more specific stop reason instead of the group reason', () =>
@@ -148,7 +149,7 @@ describe('#1395 Rule: an indivisible audience group is an explicit per-type exce
           { kind: 'Suppressed', reason: 'AUDIENCE_GROUP_INCOMPLETE', resourceId: 'recipient-b' },
         ],
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -177,7 +178,7 @@ describe('#1395 Rule: the original recipient is re-checked before the last stopp
 
         expect(verdictSummaries(verdicts)).toEqual([{ contact: 'contact-a', kind: 'Proceed' }]);
         expect(gate.queries.map(({ contact }) => contact.contactRef.resourceId)).toEqual(['contact-a']);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -196,7 +197,7 @@ describe('#1395 Rule: the original recipient is re-checked before the last stopp
         expect(kinds(verdicts)).toEqual(['Stopped']);
         expect(JSON.stringify(verdicts)).not.toContain(NEW_ADDRESS);
         expect(gate.queries).toHaveLength(1);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('AC-08 an unreachable authority stops the handoff: a stale earlier permission is never a substitute', () =>
@@ -212,7 +213,7 @@ describe('#1395 Rule: the original recipient is re-checked before the last stopp
           kind: 'Stopped',
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -241,7 +242,7 @@ describe('#1395 Rule: the original recipient is re-checked before the last stopp
           },
         ]);
         expect(JSON.stringify(verdicts)).not.toContain(NEW_ADDRESS);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('an intent of another occurrence, tenant or type is stopped, never re-addressed', () =>
@@ -257,7 +258,7 @@ describe('#1395 Rule: the original recipient is re-checked before the last stopp
         assessment: { reason: 'RECIPIENT_IDENTITY_CHANGED' },
       });
       expect(gate.queries).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('an intent for a slot the pinned type does not have is stopped before any owner is asked', () =>
@@ -270,7 +271,7 @@ describe('#1395 Rule: the original recipient is re-checked before the last stopp
 
       expect(kinds(verdicts)).toEqual(['Stopped']);
       expect(gate.queries).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -295,7 +296,7 @@ describe('#1395 Rule: an indivisible group at handoff holds together and never u
       expect(verdicts[0]).toMatchObject({
         evidence: { authorization: 'RECIPIENT_ALLOWED', reason: 'AUDIENCE_GROUP_INCOMPLETE' },
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: a member already proven handed off is preserved for reconciliation, nothing else proceeds', () =>
@@ -313,7 +314,7 @@ describe('#1395 Rule: an indivisible group at handoff holds together and never u
       expect(kinds(verdicts)).toEqual(['AlreadyHandedOff', 'Stopped']);
       // The effect that already happened is not asked about, re-evaluated or rewritten.
       expect(gate.queries.map(({ contact }) => contact.contactRef.resourceId)).toEqual(['contact-b']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('a handed-off member of a complete group needs no reconciliation, and the rest proceed', () =>
@@ -330,7 +331,7 @@ describe('#1395 Rule: an indivisible group at handoff holds together and never u
         { kind: 'AlreadyHandedOff', reconciliationRequired: false },
         { contact: 'contact-b', kind: 'Proceed' },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('PO 2A: the default individual audience hands off the allowed member and stops only the other', () =>
@@ -347,7 +348,7 @@ describe('#1395 Rule: an indivisible group at handoff holds together and never u
       );
 
       expect(kinds(verdicts)).toEqual(['Proceed', 'Stopped']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -374,7 +375,7 @@ describe('#1395 Rule: only the members of an incomplete group are held back by i
           { kind: 'Eligible', resourceId: 'recipient-c' },
         ],
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('recheck: the non-member third slot still proceeds while the group members are stopped', () =>
@@ -390,7 +391,7 @@ describe('#1395 Rule: only the members of an incomplete group are held back by i
       );
 
       expect(kinds(verdicts)).toEqual(['GroupStopped', 'Stopped', 'Proceed']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('recheck: a non-member that is stopped on its own never holds the complete group back', () =>
@@ -406,7 +407,7 @@ describe('#1395 Rule: only the members of an incomplete group are held back by i
       );
 
       expect(kinds(verdicts)).toEqual(['Proceed', 'Proceed', 'Stopped']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('recheck: only a handed-off group member needs reconciliation, a handed-off non-member does not', () =>
@@ -425,7 +426,7 @@ describe('#1395 Rule: only the members of an incomplete group are held back by i
         { kind: 'Stopped' },
         { kind: 'AlreadyHandedOff', reconciliationRequired: false },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -476,7 +477,7 @@ describe('#1395 Rule: a handoff candidate is judged against the original binding
         ]);
         expect(gate.queries).toEqual([]);
         expect(JSON.stringify(verdicts)).not.toMatch(/contact-swapped|nova@/u);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -491,7 +492,7 @@ describe('#1395 Rule: a handoff candidate is judged against the original binding
 
         expect(kinds(verdicts)).toEqual(['Stopped']);
         expect(gate.queries).toEqual([]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('an original ambiguity is never dropped by a retry that carries one of the contacts', () =>
@@ -506,7 +507,7 @@ describe('#1395 Rule: a handoff candidate is judged against the original binding
         { assessment: { outcome: 'recipient-unresolved', reason: 'ORIGINAL_CONTACT_AMBIGUOUS' }, kind: 'Stopped' },
       ]);
       expect(gate.queries).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('a candidate for a recipient the source never bound is stopped as a changed identity', () =>
@@ -519,7 +520,7 @@ describe('#1395 Rule: a handoff candidate is judged against the original binding
       expect(verdictSummaries(verdicts)).toMatchObject([
         { assessment: { reason: 'RECIPIENT_IDENTITY_CHANGED' }, kind: 'Stopped' },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('an intent listed twice is stopped in every stoppable copy and the owner is never asked', () =>
@@ -538,7 +539,7 @@ describe('#1395 Rule: a handoff candidate is judged against the original binding
         { assessment: { reason: 'DUPLICATE_CANDIDATE' }, kind: 'Stopped' },
       ]);
       expect(gate.queries).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -563,7 +564,7 @@ describe('#1395 Rule: a change of the audience rule between decision and handoff
         // not a recipient fact: its own verdict, so it is never reported as an invalid recipient
         expect(verdictSummaries(verdicts)).toEqual([{ kind: 'RuleChanged' }, { kind: 'RuleChanged' }]);
         expect(gate.queries).toEqual([]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('the same revision keeps proceeding', () =>
@@ -577,6 +578,6 @@ describe('#1395 Rule: a change of the audience rule between decision and handoff
       ).pipe(Effect.provideContext(gateFor({ 'contact-a': usable(), 'contact-b': usable('b@example.test') }).context));
 
       expect(kinds(verdicts)).toEqual(['Proceed', 'Proceed']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

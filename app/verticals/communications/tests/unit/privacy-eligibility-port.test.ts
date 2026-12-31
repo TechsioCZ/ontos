@@ -57,6 +57,7 @@ import {
 import type { PrivacyAnswer } from './support/privacy-fixtures.ts';
 import { assessmentSummary, verdictSummary } from './support/privacy-summaries.ts';
 import { binding, evaluationInput, gateDouble, TEST_GATE_CHECK_TIMEOUT, usable } from './support/recipient-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /** Whether a retained assessment covers this exact question. It never does for any other scope. */
 const assessmentCoversScope = (assessment: PrivacyAssessmentCase, scope: ProcessingScope) =>
@@ -111,7 +112,7 @@ describe('#1396 Rule: Privacy ALLOWED, NOT_ALLOWED and INDETERMINATE are three d
         expect(privacyEvidenceOf(assessment)).toBe('ALLOWED');
         // The assessment is a Privacy fact only: it has no send, delivery, Permission or provider field.
         expect(Object.keys(assessment).toSorted()).toEqual(['_tag', 'assessedAt', 'evidence', 'scopeKey']);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -128,7 +129,7 @@ describe('#1396 Rule: Privacy ALLOWED, NOT_ALLOWED and INDETERMINATE are three d
           reasonCodes: ['fixture_current_restriction:restriction-1'],
         });
         expect(privacyEvidenceOf(assessment)).toBe('NOT_ALLOWED');
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: a Current INDETERMINATE is uncertainty and is never reported as a proven prohibition', () =>
@@ -137,7 +138,7 @@ describe('#1396 Rule: Privacy ALLOWED, NOT_ALLOWED and INDETERMINATE are three d
 
       expect(assessmentSummary(assessment)).toEqual({ cause: 'INPUTS_NOT_EVIDENCED', kind: 'Indeterminate' });
       expect(privacyEvidenceOf(assessment)).toBe('INDETERMINATE');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -153,7 +154,7 @@ describe('#1396 Rule: Privacy ALLOWED, NOT_ALLOWED and INDETERMINATE are three d
         );
 
         expect(assessmentSummary(assessment)).toEqual({ cause: 'EVIDENCE_MISSING', kind: 'Indeterminate' });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -171,7 +172,7 @@ describe('#1396 Rule: no decision is not a Privacy decision (authorization, outa
       expect(privacyEvidenceOf(assessment)).toBe(fact);
       expect(privacySuppressionReasons(assessment)).toEqual([{ category, cause: reason, proven: false }]);
       expect(category).not.toBe('PRIVACY_NOT_ALLOWED');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('Scenario: the owner problem status maps to a denied access or an unavailable owner, and nothing else', () => {
@@ -193,7 +194,7 @@ describe('#1396 Rule: no decision is not a Privacy decision (authorization, outa
         const assessment = yield* assess({ 'recipient-a': answer, 'recipient-b': privacyAllowed }).run;
 
         expect(assessmentSummary(assessment)).toEqual({ kind: 'Unavailable', reason: 'OWNER_UNAVAILABLE' });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: an owner that never answers fails closed after its deadline', () =>
@@ -202,7 +203,7 @@ describe('#1396 Rule: no decision is not a Privacy decision (authorization, outa
       yield* TestClock.adjust(TEST_GATE_CHECK_TIMEOUT);
 
       expect(assessmentSummary(yield* Fiber.join(fiber))).toEqual({ kind: 'Unavailable', reason: 'OWNER_UNAVAILABLE' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: the production default before the real client is wired allows nothing', () =>
@@ -214,7 +215,7 @@ describe('#1396 Rule: no decision is not a Privacy decision (authorization, outa
       );
 
       expect(assessmentSummary(assessment)).toEqual({ kind: 'Unavailable', reason: 'OWNER_UNAVAILABLE' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -227,7 +228,7 @@ describe('#1396 Rule: an ALLOWED is never reused across purpose, controller, cha
 
       expect(assessmentSummary(assessment)).toEqual({ cause: 'EVIDENCE_SCOPE_MISMATCH', kind: 'Indeterminate' });
       expect(privacyEvidenceOf(assessment)).not.toBe('ALLOWED');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: a defect carrying a secret is logged by its safe kind only, never by its raw cause', () =>
@@ -246,7 +247,7 @@ describe('#1396 Rule: an ALLOWED is never reused across purpose, controller, cha
       expect(logged).toHaveLength(1);
       expect(text).not.toContain('customer-secret-9');
       expect(text).not.toContain('Bearer-token-xyz');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: a prohibition of an unrelated purpose (a marketing unsubscribe) does not block this one', () =>
@@ -255,7 +256,7 @@ describe('#1396 Rule: an ALLOWED is never reused across purpose, controller, cha
 
       // It is neither applied as a prohibition of this scope nor allowed: it is simply not evidence about it.
       expect(assessmentSummary(assessment)).toEqual({ cause: 'EVIDENCE_SCOPE_MISMATCH', kind: 'Indeterminate' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.each([
@@ -295,7 +296,7 @@ describe('#1396 Rule: an ALLOWED is never reused across purpose, controller, cha
         expect(assessmentCoversScope(first, processingScope('recipient-a'))).toBe(true);
         expect(assessmentCoversScope(first, processingScope('recipient-a', { channel: 'sms' }))).toBe(false);
         expect(assessmentCoversScope(first, processingScope('recipient-b'))).toBe(false);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it('Scenario: crafted references can never make two different scopes share one key', () => {
@@ -343,7 +344,7 @@ describe('#1396 Rule: an ALLOWED is never reused across purpose, controller, cha
         expect(assessmentSummary(assessment)).toEqual({ cause: 'EVIDENCE_SCOPE_MISMATCH', kind: 'Indeterminate' });
         expect(privacyEvidenceOf(assessment)).toBe('INDETERMINATE');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -362,7 +363,7 @@ describe('#1396 Rule: an ALLOWED is never reused across purpose, controller, cha
           Effect.provideContext(privacyGateDouble({ 'recipient-a': privacyAllowed }).context),
         );
         expect(assessmentSummary(mismatch)).toEqual({ cause: 'EVIDENCE_SCOPE_MISMATCH', kind: 'Indeterminate' });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it('Scenario: the scope cannot carry an e-mail address or any field that would identify a subject by address', () => {
@@ -400,7 +401,7 @@ describe('#1396 Rule: an Auth occurrence has a Privacy scope without any usable 
         expect(Result.isFailure(decode({ ...scope, resetToken: 'fixture-token', verificationLink: 'https://x' }))).toBe(
           true,
         );
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -582,7 +583,7 @@ describe('#1396 Rule: the Privacy owner public response maps to the three outcom
         { category: 'PRIVACY_INDETERMINATE', cause: 'PURPOSE_NOT_CURRENT', proven: false },
       ]);
       expect(privacyEvidenceOf(retired)).toBe('INDETERMINATE');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -605,7 +606,7 @@ describe('#1396 Rule: the Privacy owner public response maps to the three outcom
         );
 
         expect(assessmentSummary(assessment)).toEqual({ cause: 'EVIDENCE_SCOPE_MISMATCH', kind: 'Indeterminate' });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -627,7 +628,7 @@ describe('#1396 Rule: two Auth identities with one address stay two subjects (pr
       expect(assessmentSummary(yield* run('identity-two'))).toEqual({ kind: 'Allowed' });
       // Nothing that was asked carries an address: subjects are located by owner-qualified records only.
       expect(JSON.stringify(double.queries)).not.toContain('@');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -662,7 +663,7 @@ describe('#1396 Rule: Privacy evidence feeds the Communication Decision without 
   it.effect('Scenario: only an evidenced ALLOWED makes the candidate eligible', () =>
     Effect.gen(function* onlyAllowed() {
       expect(yield* decisionWith({ 'recipient-a': privacyAllowed })).toEqual(['ELIGIBLE']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect.each([
@@ -676,6 +677,6 @@ describe('#1396 Rule: Privacy evidence feeds the Communication Decision without 
     ([, answer, reason]) =>
       Effect.gen(function* stops() {
         expect(yield* decisionWith({ 'recipient-a': answer })).toEqual([reason]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });

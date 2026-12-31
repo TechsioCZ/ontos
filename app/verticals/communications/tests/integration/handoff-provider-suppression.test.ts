@@ -1,4 +1,4 @@
-import { DateTime, Effect } from 'effect';
+import { Layer, DateTime, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { around, PERMIT, permitsOf, refusedBy, statesOf } from '../support/call-boundary-world.spec.ts';
@@ -11,6 +11,7 @@ import { attemptsOf, stepWith } from '../support/recovery-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
 import type { ObservationDetails } from '../support/step22-observation-double.ts';
 import { binding } from '../unit/support/recipient-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1396 BR-10 D.5, BDD "Provider eviduje blokovaný kontakt"] A provider block of the ORIGINAL endpoint stops the message with its
@@ -104,7 +105,7 @@ const stoppedAsProviderBounce = {
   reasons: [{ category: 'PROVIDER_SUPPRESSED', cause: 'PROVIDER_BOUNCED', proven: true }],
 } as const;
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a provider block of the original endpoint is fed into the last stoppable handoff (T3-01)',
   (suite) => {
     suite.effect(

@@ -20,6 +20,7 @@ import {
   plainRequestOf,
 } from '../support/owner-inventory-communications.fixture.ts';
 import type { CustomerContextRetentionAnswer } from '../support/owner-inventory-communications.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [AD-12, T3-32; #1661, #1664] commerce-customer-context owns the sealed invitation proof material and hands its retention
@@ -106,7 +107,7 @@ describe('Privacy owner inventory with the commerce-customer-context retention o
       expect(answer.result.complete).toBe(false);
       // a tenant-level question: nothing about any subject is sent, the request is empty
       expect(askedCustomerContext).toEqual([{}]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('asks the same tenant-level question with a subject lookup and passes no subject to the owner', () =>
@@ -117,7 +118,7 @@ describe('Privacy owner inventory with the commerce-customer-context retention o
       );
       expect(entry?.status).toBe('INDETERMINATE');
       expect(askedCustomerContext).toEqual([{}]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('never shows the entry complete when the owner Read is unavailable, refused, not found or rejected', () =>
@@ -134,7 +135,7 @@ describe('Privacy owner inventory with the commerce-customer-context retention o
         expect(entry?.configuration).toBeUndefined();
         expect(answer.result.complete).toBe(false);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('does not accept an answer for another Tenant as the owner obligation', () =>
@@ -144,7 +145,7 @@ describe('Privacy owner inventory with the commerce-customer-context retention o
       expect(entry?.reason).toContain('OWNER_ANSWER_IS_FOR_ANOTHER_TENANT');
       expect(entry?.configuration).toBeUndefined();
       expect(answer.result.complete).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('leaves the entry UNCHECKED when the owner states no retention obligation: nothing is invented', () =>
@@ -152,7 +153,7 @@ describe('Privacy owner inventory with the commerce-customer-context retention o
       const { entry } = yield* inventoryWith(answered({ ...obligationsFor(tenantId), obligations: [] }));
       expect(entry?.status).toBe('UNCHECKED');
       expect(entry?.configuration).toBeUndefined();
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('asks nobody for an activity that declares commerce-customer-context as no system of record', () =>
@@ -184,7 +185,7 @@ describe('Privacy owner inventory with the commerce-customer-context retention o
       expect(answer.result.entries.find(({ moduleId }) => moduleId === 'communications.core')?.status).toBe(
         'UNCHECKED',
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 

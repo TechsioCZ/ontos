@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Option } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
@@ -88,7 +89,7 @@ const makeCatalog = (crypto: SecureRandom.SecureRandom['Service']): PrivacyNotic
         });
       }
       const valid = yield* validateContent(input);
-      const recordedAt = DateTime.formatIso(yield* DateTime.now);
+      const recordedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
       const versionId = yield* crypto.uuidV4();
       const version = createVersion({
         input: valid,
@@ -104,7 +105,7 @@ const makeCatalog = (crypto: SecureRandom.SecureRandom['Service']): PrivacyNotic
     create: Effect.fn('makeInMemoryPrivacyNoticeVersionCatalog.create')(function* create(tenantId, input) {
       const valid = yield* validateContent(input);
       const [noticeId, versionId] = yield* Effect.all([crypto.uuidV4(), crypto.uuidV4()], { concurrency: 2 });
-      const recordedAt = DateTime.formatIso(yield* DateTime.now);
+      const recordedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
       const version = createVersion({ input: valid, noticeId, recordedAt, tenantId, versionId, versionNumber: 1 });
       notices.set(noticeId, [version]);
       return version;

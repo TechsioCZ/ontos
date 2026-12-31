@@ -2,7 +2,7 @@
 // @ontos-action-owner privacy.core
 // @ontos-action-slug record-dsr-response
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect } from 'effect';
 import {
   RecordDsrResponsePayloadSchema,
@@ -31,7 +31,7 @@ const handleRecordDsrResponse = Effect.fn('RecordDsrResponseAction.handle')(func
   context: ActionHandlerContext<typeof privacyActionDomainEvents, RecordDsrResponseServices>,
 ) {
   const scope = yield* requirePrivacyActionScope(context.scope);
-  const trustedAsOf = DateTime.formatIso(yield* DateTime.now);
+  const trustedAsOf = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
   const ownerInventory = yield* context.services.authority.resolve(payload.response.caseRef, {
     actionInvocationId: context.actionInvocationId,
     legalEntityId: scope.legalEntityId,

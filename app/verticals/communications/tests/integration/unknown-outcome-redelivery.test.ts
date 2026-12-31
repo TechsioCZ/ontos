@@ -18,6 +18,7 @@ import { attemptsOf, recoverableType, resendableType, resendLinksOf, retryLinksO
 import { compositionSnapshot } from '../support/production-composition.fixture.ts';
 import { CommunicationRequestIdSchema } from '../../shared/communication-intake.ts';
 import { UNRESOLVED_PERMITTED_NEXT_STEP } from '../../shared/message-history-read.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * [#1616] Neither Core redelivering a message nor an operator redriving a dead delivery turns an unknown outcome into a
@@ -109,7 +110,7 @@ const unknownAnswers: readonly {
   },
 ];
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'Core redelivery and operator redrive after an unknown submission outcome (#1616)',
   (suite) => {
     suite.effect(
@@ -210,7 +211,7 @@ it.layer(nativePlatform, { excludeTestServices: true })(
  * provider's 24 hour idempotency window is long past and the delivery was given up. The effect stays unresolved, is shown
  * as such with the one permitted next step, and nothing sends the message again.
  */
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'an unknown outcome for which no evidence ever comes (#1679)',
   (suite) => {
     suite.effect(
@@ -318,7 +319,7 @@ const brokenConfiguration = () => {
   return { over, state };
 };
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'a broken provider configuration keeps the message redrivable (#1634)',
   (suite) => {
     suite.effect(

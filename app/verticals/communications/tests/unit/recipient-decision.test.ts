@@ -45,6 +45,7 @@ import {
 import type { OwnerAnswer } from './support/recipient-fixtures.ts';
 import { feedOfDecision, feedSummary } from './support/required-feed.ts';
 import { assessmentSummary, outcomeSummary, boundContacts, verdictSummaries } from './support/summaries.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const single = fixtureType();
 
@@ -108,7 +109,7 @@ describe('#1395 Rule: the historical recipient is binding, but Current eligibili
         typeRevision: 1,
       });
       expect(gate.queries).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -127,7 +128,7 @@ describe('#1395 Rule: the historical recipient is binding, but Current eligibili
         // The gate was only ever asked about the original contact; the newer one was never offered or read.
         expect(gate.queries.map(({ contact }) => contact.contactRef.resourceId)).toEqual(['contact-original']);
         expect(JSON.stringify(gate.queries)).not.toContain('contact-new');
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -151,7 +152,7 @@ describe('#1395 Rule: the historical recipient is binding, but Current eligibili
         });
         expect(gate.queries.map(({ contact }) => contact.contactRef.resourceId)).toEqual(['contact-original']);
         expect(JSON.stringify(evaluated)).not.toContain(NEW_ADDRESS);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: the original historical contact cannot be proven: not guessed from the current profile', () =>
@@ -170,7 +171,7 @@ describe('#1395 Rule: the historical recipient is binding, but Current eligibili
       });
       expect(gate.queries).toEqual([]);
       expect(evaluated[0]?.evidence.originalContact).toBeUndefined();
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: the original recipient lost its Current authorization: not handed off, history untouched', () =>
@@ -187,7 +188,7 @@ describe('#1395 Rule: the historical recipient is binding, but Current eligibili
       expect(after[0]?.evidence).toMatchObject({ authorization: 'RECIPIENT_NOT_ALLOWED', reason: 'PERMISSION_ABSENT' });
       expect(after[0]?.evidence.recipientRef).toEqual(before[0]?.evidence.recipientRef);
       expect(after[0]?.evidence.originalContact).toEqual(before[0]?.evidence.originalContact);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect.each([
@@ -202,7 +203,7 @@ describe('#1395 Rule: the historical recipient is binding, but Current eligibili
       expect(evaluated.map(({ assessment }) => assessmentSummary(assessment))).toEqual([
         { outcome: 'recipient-not-allowed', reason, recipient: 'recipient-a' },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -246,7 +247,7 @@ describe('#1395 Rule: every recipient of an approved audience is evaluated indiv
           ['approver-b', 'RECIPIENT_ALLOWED', undefined],
           ['approver-c', 'RECIPIENT_NOT_ALLOWED', 'PERMISSION_ABSENT'],
         ]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('one recipient that fails never changes the outcome of the others, whatever the input order', () =>
@@ -267,7 +268,7 @@ describe('#1395 Rule: every recipient of an approved audience is evaluated indiv
       expect(reversed.map(({ assessment }) => assessmentSummary(assessment))).toEqual(
         forward.map(({ assessment }) => assessmentSummary(assessment)),
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -285,7 +286,7 @@ describe('#1395 Rule: every recipient of an approved audience is evaluated indiv
 
         expect(evaluated).toHaveLength(60);
         expect(gate.queries).toHaveLength(60);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -312,7 +313,7 @@ describe('#1395 Rule: every recipient of an approved audience is evaluated indiv
         // Profile B was never asked about and nothing of B reaches the evidence.
         expect(gate.queries.map(({ contact }) => contact.contactRef.resourceId)).toEqual(['contact-shared-a']);
         expect(JSON.stringify(evaluated[1]?.evidence)).not.toMatch(/contact-shared-b|profile-b/u);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('Scenario: several contacts without a recipient rule are no broadcast: nothing is chosen at random', () =>
@@ -330,7 +331,7 @@ describe('#1395 Rule: every recipient of an approved audience is evaluated indiv
         reason: 'RECIPIENT_AUTHORITY_MISSING',
         unresolvedSlots: [{ reason: 'RECIPIENT_AMBIGUOUS', slotKey: 'primary' }],
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -353,7 +354,7 @@ describe('#1395 Rule: two recipients may share one contact reference without sha
         'approver-b',
       ]);
       expect(evaluated.map(({ evidence }) => evidence.recipientRef.resourceId)).toEqual(['approver-a', 'approver-b']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -377,7 +378,7 @@ describe('#1395 Rule: nothing is handed off on error, unavailable authority or a
           authorization: 'SOURCE_UNAVAILABLE',
           reason: 'AUTHORITY_UNAVAILABLE',
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('the production composition has no recipient authority yet, so it fails closed for every recipient', () =>
@@ -392,7 +393,7 @@ describe('#1395 Rule: nothing is handed off on error, unavailable authority or a
       expect(evaluated.map(({ assessment }) => assessmentSummary(assessment))).toEqual([
         { authority: 'SOURCE_OWNER', outcome: 'source-unavailable', recipient: 'recipient-a' },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -407,7 +408,7 @@ describe('#1395 Rule: nothing is handed off on error, unavailable authority or a
         expect(evaluated.map(({ assessment }) => assessmentSummary(assessment))).toEqual([
           { outcome: 'recipient-not-allowed', reason: 'ENDPOINT_IDENTITY_CHANGED', recipient: 'recipient-a' },
         ]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect.each([
@@ -436,7 +437,7 @@ describe('#1395 Rule: nothing is handed off on error, unavailable authority or a
             { outcome: 'recipient-not-allowed', reason: 'ENDPOINT_IDENTITY_CHANGED', recipient: 'recipient-a' },
           ]);
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -457,7 +458,7 @@ describe('#1395 Rule: nothing is handed off on error, unavailable authority or a
         expect(other.map(({ assessment }) => assessmentSummary(assessment))).toEqual([
           { outcome: 'recipient-not-allowed', reason: 'ENDPOINT_IDENTITY_CHANGED', recipient: 'recipient-a' },
         ]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect.each([
@@ -476,7 +477,7 @@ describe('#1395 Rule: nothing is handed off on error, unavailable authority or a
           { outcome: 'recipient-allowed', recipient: 'recipient-a' },
         ]);
         expect(outcomeSummary(decision)).toMatchObject({ candidates: [{ kind: 'Suppressed', reason }] });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it('a recipient stop never hides a Privacy stop and an unavailable authority never reads as a prohibition', () => {
@@ -516,7 +517,7 @@ describe('#1395 Rule: one failing owner check never takes the other recipients d
         authorization: 'SOURCE_UNAVAILABLE',
         reason: 'AUTHORITY_UNAVAILABLE',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('a defect carrying a secret is logged by its safe kind only, never by its raw cause', () =>
@@ -538,7 +539,7 @@ describe('#1395 Rule: one failing owner check never takes the other recipients d
       expect(logged).toHaveLength(1);
       expect(text).not.toContain('customer-secret-9');
       expect(text).not.toContain('Bearer-token-xyz');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('a gate that never answers fails closed after its deadline for that recipient only', () =>
@@ -552,7 +553,7 @@ describe('#1395 Rule: one failing owner check never takes the other recipients d
       yield* TestClock.adjust(TEST_GATE_CHECK_TIMEOUT);
 
       expect(summaries(yield* Fiber.join(fiber))).toEqual(othersStillEvaluated);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -584,7 +585,7 @@ describe('#1395 Rule: a recorded endpoint mask never exposes the protected addre
         recipient: 'recipient-a',
       });
       expect(JSON.stringify(evaluated?.evidence)).not.toMatch(/example\.test/iu);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect.each(['p***@e***.test', 'j***n@example.test', 'Holder [p***@example.test]', '***n@example.test'])(
@@ -594,7 +595,7 @@ describe('#1395 Rule: a recorded endpoint mask never exposes the protected addre
         const [evaluated] = yield* evaluateWithMask(mask);
 
         expect(evaluated?.evidence).toMatchObject({ authorization: 'RECIPIENT_ALLOWED', endpointMask: mask });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -628,7 +629,7 @@ describe('#1395 Rule: Auth and invitation owner bindings cannot be overwritten (
       expect(gate.queries).toHaveLength(1);
       expect(gate.queries[0]?.recipient.recipientRef.resourceId).toBe('account-a');
       expect(gate.queries[0]?.contact.contactRef.resourceId).toBe('contact-reset');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -646,7 +647,7 @@ describe('#1395 Rule: Auth and invitation owner bindings cannot be overwritten (
         // A refusal carries no endpoint at all: there is nothing to retarget and nothing to resend.
         expect(boundContacts(first === undefined ? [] : [first])).toEqual([]);
         expect(first?.evidence.recipientRef.resourceId).toBe('account-a');
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('no secret, proof, address or free personal copy is representable in a binding or in evidence', () =>
@@ -665,7 +666,7 @@ describe('#1395 Rule: Auth and invitation owner bindings cannot be overwritten (
           /address|email|token|otp|secret|proof|url|value/iu.test(field),
         ),
       ).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -694,7 +695,7 @@ describe('#1395 Rule: recipient evidence is minimal, safe and immutable (BR-10, 
       // The usable value exists only as a protected value on the allowed assessment; evidence holds only the mask.
       expect(encoded).not.toContain(ORIGINAL_ADDRESS);
       expect(encoded).not.toContain('puvodni');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -727,7 +728,7 @@ describe('#1395 Rule: recipient evidence is minimal, safe and immutable (BR-10, 
         expect(gate.queries.map(({ contact }) => contact.contactRef.resourceId)).toEqual(['contact-original']);
         expect(JSON.stringify(stoppedVerdicts)).not.toContain(NEW_ADDRESS);
         expect(first[0]?.evidence.originalContact).toEqual(original.originalContact);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -752,6 +753,6 @@ describe('#1395 Rule: recipient evidence is minimal, safe and immutable (BR-10, 
           occurrence: { occurrenceId: 'fixture-occurrence-1' },
           recipientRef: { resourceId: 'recipient-a' },
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });

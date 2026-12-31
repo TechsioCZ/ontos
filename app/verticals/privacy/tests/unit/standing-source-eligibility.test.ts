@@ -70,6 +70,7 @@ import {
 } from '../../shared/domain/privacy-applicability.ts';
 import { makeSourceProcessingFixture } from '../support/source-processing-fixture.ts';
 import { makeStandingSourceFixture } from '../support/standing-source-fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const ids = {
   legalEntityId: '10000000-0000-4000-8000-000000000002',
@@ -664,7 +665,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
       for (const unproven of [{ ...caller }, worker('symmy-integration'), delegated('symmy-integration')]) {
         expect((yield* check([intakeAuthorization], unproven)).outcome).toBe('DENIED');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   suite.effect('binds customer list, search and export to both principals and the signed customer source', () =>
     Effect.gen(function* customerPage() {
@@ -776,7 +777,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
           services: services([grant]),
         })).result.outcome,
       ).toBe('DENIED');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   suite.effect('requires a separate customer grant for both owner reads on the selected membership route', () =>
     Effect.gen(function* membershipPrerequisites() {
@@ -862,7 +863,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
           expect((yield* checkSet(carrier, actor, [body]).pipe(Effect.flip)).code).toBe('read_handler_unavailable');
         }
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   suite.effect(
     'distinguishes selected CUSTOMER records, described children and profile memberships from their group selector',
@@ -965,7 +966,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
             nativeIntakeScope(membership, { routeKey: 'customersBatch' }),
           )).outcome,
         ).toBe('DENIED');
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
   suite.effect(
     'requires the exact original API context and current owner proof for a selected organization customer',
@@ -1060,7 +1061,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
             expect(yield* check({ ...current, contexts })).toBe('DENIED');
           }
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
   suite.effect('checks both verified owner transports, rejecting ambiguous, missing or wrong provenance', () =>
     Effect.gen(function* callerCases() {

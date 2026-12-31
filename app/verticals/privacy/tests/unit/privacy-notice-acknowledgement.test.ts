@@ -61,6 +61,7 @@ import type { NoticeAcknowledgementRepository } from '../../src/persistence/noti
 
 import { privacyRegistration } from '../../vertical.registration.ts';
 import { noticeSubjectOwnerFixture } from '../support/notice-subject-owner.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const now = '2026-10-20T12:00:00.000Z';
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -363,9 +364,8 @@ const preparedReadEvidenceScenario = Effect.gen(function* preparedReadEvidence()
 });
 
 it.layer(NodeCrypto.layer)((suite) => {
-  suite.effect(
-    'retains both preparation and commit Subject observations without repeating remote authority',
-    () => preparedReadEvidenceScenario,
+  suite.effect('retains both preparation and commit Subject observations without repeating remote authority', () =>
+    preparedReadEvidenceScenario.pipe(withStandInDatabaseClock),
   );
 });
 
@@ -409,7 +409,7 @@ it.layer(NodeCrypto.layer)((suite) => {
         expect(retained?.recordedAt).toBe(now);
         expect(JSON.stringify(retained)).not.toContain(Redacted.value(presentation.presentationReceipt));
         expect(JSON.stringify(retained)).not.toContain(scope.authContextRef);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -442,7 +442,7 @@ it.layer(NodeCrypto.layer)((suite) => {
       expect(failure.code).toBe('privacy_notice_acknowledgement_invalid');
       expect(unit.authorityCalls()).toBe(1);
       expect(unit.records.size).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -466,7 +466,7 @@ it.layer(NodeCrypto.layer)((suite) => {
         expect(Result.isFailure(result)).toBe(true);
       }
       expect(unit.records.size).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -542,7 +542,7 @@ it.layer(NodeCrypto.layer)((suite) => {
         Result.isFailure(yield* (yield* operations(unit, scope, signingDelayed)).present(target).pipe(Effect.result)),
       ).toBe(true);
       expect(unit.records.size).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -581,7 +581,7 @@ it.layer(NodeCrypto.layer)((suite) => {
         // The unit port records the attempted insert; real transaction rollback is a separate PostgreSQL proof.
         expect(unit.records.size).toBe(1);
         expect(DateTime.formatIso(yield* DateTime.now)).toBe('2026-10-20T12:00:00.001Z');
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -770,6 +770,7 @@ const durableChannelScenario = Effect.gen(function* durableChannel() {
         record: provisions.record,
       }),
     ],
+    transactionTime: () => new Date(now),
   });
   const preparationProbe = makeActionPreparationProbe(recordNoticeProvisionAction);
   const retained = yield* harness.runtime
@@ -852,7 +853,7 @@ const durableChannelScenario = Effect.gen(function* durableChannel() {
 it.layer(Layer.mergeAll(NodeCrypto.layer, noticeUnitNamespaceLive))((suite) => {
   suite.effect(
     'derives one stable Provision only from a retained acknowledgement and preserves its original recording time',
-    () => durableChannelScenario,
+    () => durableChannelScenario.pipe(withStandInDatabaseClock),
   );
 });
 
@@ -921,6 +922,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, noticeUnitNamespaceLive))((suite) => {
                   ),
               }),
             ],
+            transactionTime: () => new Date(now),
           });
           const failed = yield* harness.runtime
             .runAction(
@@ -940,7 +942,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, noticeUnitNamespaceLive))((suite) => {
           expect(unit.records.size).toBe(0);
           expect(writes).toBe(0);
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -958,6 +960,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, noticeUnitNamespaceLive))((suite) => {
         ownerRegistration: privacyRegistration,
         preparationReads: lifecycle.preparationReads,
         services: [bindActionTestServices(acknowledgePrivacyNoticeAction, services)],
+        transactionTime: () => new Date(now),
       });
       const payload = {
         acknowledged: true as const,
@@ -1089,6 +1092,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, noticeUnitNamespaceLive))((suite) => {
               ),
           }),
         ],
+        transactionTime: () => new Date(now),
       });
       const rejected = yield* rejectingHarness.runtime
         .runAction({
@@ -1102,7 +1106,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, noticeUnitNamespaceLive))((suite) => {
       expect(Result.isFailure(rejected)).toBe(true);
       expect(rejectingHarness.snapshot().committed.length).toBe(0);
       expect(rejectingHarness.snapshot().invocations.some(({ status }) => status === 'succeeded')).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 

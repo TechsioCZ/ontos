@@ -21,6 +21,10 @@ import {
 import { PrivacySubjectOwnerEvidenceSchema, PrivacySubjectRecordSchema } from '../../shared/domain/privacy-subject.ts';
 import { PrivacyNoticeVersionSchema } from '../../shared/domain/privacy-notice-version.ts';
 import { privacyRegistration } from '../../vertical.registration.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
+
+/** Every statement but the reading of the database clock, which an owner step asks at any point. */
+const isOwnerStatement = (statement: string) => !statement.includes('clock_timestamp()');
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '10000000-0000-4000-8000-000000000004';
@@ -138,7 +142,7 @@ const nativeNotice = Effect.fn('PrivacyNotice.nativeWiringTest')(function* nativ
     forScope: (input) => ({
       resolve: (requested) =>
         Effect.gen(function* currentOwnerAuthority() {
-          const last = harness.snapshot().statements.at(-1) ?? '';
+          const last = harness.snapshot().statements.findLast(isOwnerStatement) ?? '';
           const parsed = parseSync(last);
           expect(parsed.stmts).toMatchObject([{ stmt: { TransactionStmt: { kind: 'TRANS_STMT_COMMIT' } } }]);
           expect(input.compositionRevision).toBe(compositionRevision);
@@ -158,7 +162,7 @@ const nativeNotice = Effect.fn('PrivacyNotice.nativeWiringTest')(function* nativ
       ...integrity,
       seal: (claims) =>
         Effect.suspend(() => {
-          const last = harness.snapshot().statements.at(-1) ?? '';
+          const last = harness.snapshot().statements.findLast(isOwnerStatement) ?? '';
           const parsed = parseSync(last);
           expect(parsed.stmts).toMatchObject([{ stmt: { TransactionStmt: { kind: 'TRANS_STMT_COMMIT' } } }]);
           return integrity.seal(claims);
@@ -213,6 +217,6 @@ const nativeNotice = Effect.fn('PrivacyNotice.nativeWiringTest')(function* nativ
 it.layer(Layer.mergeAll(NodeCrypto.layer, namespaceLive))('native Notice production service wiring', (suite) => {
   suite.effect(
     'loads exact owner state before current subject authority and signs outside SQL without foreign-scope reuse',
-    () => nativeNotice(),
+    () => nativeNotice().pipe(withStandInDatabaseClock),
   );
 });
