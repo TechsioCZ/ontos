@@ -4,7 +4,7 @@
  * waits, and that a Tenant administrator's workload registration beside them neither deadlocks nor is lost.
  */
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
   Cause,
   Clock,
@@ -17,6 +17,7 @@ import {
   Layer,
   Option,
   Predicate,
+  Ref,
   Schema,
 } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -44,7 +45,13 @@ import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { DatabasePoolRegistryLive, DatabasePools } from '../../src/db/database-client.ts';
 import {
   accessWorkloadBindings,
+  actionInvocations,
+  applicationCompositionAuthority,
+  domainEvents,
   legalEntities,
+  outboxAttempts,
+  outboxDeliveries,
+  outboxMessages,
   principalAuthBindings,
   principals,
   tenantModuleStates,
@@ -57,6 +64,10 @@ import { makeModuleEntrypointGateway } from '../../src/modules/module-entrypoint
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import { makeModuleStateGate } from '../../src/modules/module-state-gate.ts';
 import { makeTenantModuleStateService } from '../../src/modules/tenant-module-state-service.ts';
+import { defineOutboxWorker, extractOutboxWorkerSubscriptions } from '../../src/outbox/definition.ts';
+import { OutboxStopping } from '../../src/outbox/interruption.ts';
+import { makeOutboxRepository } from '../../src/outbox/repository.ts';
+import { makeOutboxRuntime } from '../../src/outbox/runtime.ts';
 import { makeIsolatedNativeDatabaseFixture } from '../../src/testing/isolated-native-database.ts';
 import { writeTestTenantScopes } from '../../src/testing/tenant-access.ts';
 import { testOperationalScopeResolver } from '../fixtures/operational-scope.ts';
@@ -71,6 +82,7 @@ import {
   PARTNER_MODULE,
   integrationWorkloadCatalog,
 } from '../support/integration-workload-catalog.ts';
+import { makeNativeOutboxWorkerFixture } from '../support/outbox-worker-native-fixture.ts';
 import { cell, makeAuthority, makeCheck, principalHolder } from '../unit/access-decision-support.ts';
 
 const REVISION = 'a'.repeat(64);
@@ -320,33 +332,38 @@ const fixture = Effect.gen(function* bulkImportFixture() {
         })
       : defineAction(descriptor, handler, services);
   };
-  /** Starts one write; it keeps the Tenant row from its handler on until `release`. */
-  const start = Effect.fn(function* startWrite(
+  /** One write that has not begun; it keeps the Tenant row from its handler on until `release`. */
+  const prepareWrite = Effect.fn(function* prepareWrite(
     writer: Writer,
     label: string,
-    principal: TrustedPrincipalContext = callers.own,
-    placement: Placement = {},
+    principal: TrustedPrincipalContext,
+    placement: Placement,
+    idempotencyKey: string,
   ) {
     const process = processes[placement.process ?? ([0, 1, 2] as const)[writes % 3] ?? 0];
     writes += 1;
     const gate = { reached: yield* Deferred.make<null>(), release: yield* Deferred.make<null>() };
     const registration = writeAction(writer, gate, placement.prepares === true);
     const { ownerRegistration } = makeTestOperationOwner({ actions: [registration], moduleId: writer.owner });
-    const fiber = yield* runtimeWith({ ownerRegistration }, process[placement.owner ?? 0])
-      .runAction({
-        payload: { label },
-        principal,
-        registration,
-        transport: { correlationId: label, idempotencyKey: `${label}-${yield* crypto.uuidV4()}` },
-      })
-      .pipe(Effect.exit, Effect.forkScoped);
-    yield* Effect.addFinalizer(() => Deferred.succeed(gate.release, null));
-    return {
-      done: Fiber.join(fiber),
-      interrupt: Fiber.interrupt(fiber),
-      reached: Deferred.await(gate.reached),
-      release: Deferred.succeed(gate.release, null),
-    };
+    const run = runtimeWith({ ownerRegistration }, process[placement.owner ?? 0]).runAction({
+      payload: { label },
+      principal,
+      registration,
+      transport: { correlationId: label, idempotencyKey },
+    });
+    return { reached: Deferred.await(gate.reached), release: Deferred.succeed(gate.release, null), run };
+  });
+  const start = Effect.fn(function* startWrite(
+    writer: Writer,
+    label: string,
+    principal: TrustedPrincipalContext = callers.own,
+    placement: Placement = {},
+  ) {
+    const key = `${label}-${yield* crypto.uuidV4()}`;
+    const { reached, release, run } = yield* prepareWrite(writer, label, principal, placement, key);
+    const fiber = yield* run.pipe(Effect.exit, Effect.forkScoped);
+    yield* Effect.addFinalizer(() => release);
+    return { done: Fiber.join(fiber), interrupt: Fiber.interrupt(fiber), reached, release };
   });
   /** Waits until exactly `count` sessions of this database wait for another one. */
   const awaitWaiting = Effect.fn(function* awaitWaiting(count: number) {
@@ -385,10 +402,12 @@ const fixture = Effect.gen(function* bulkImportFixture() {
   return {
     awaitWaiting,
     callers,
+    connections: isolated.connections,
     deadlines,
     machinePrincipalId,
     observer,
     partnerId,
+    prepareWrite,
     register,
     snapshots: () => snapshots,
     start,
@@ -396,6 +415,142 @@ const fixture = Effect.gen(function* bulkImportFixture() {
     tenantId,
     workloads,
   };
+});
+
+const JOB_TOPIC = 'producer.fixture.import-admitted';
+const JobSchema = Schema.Struct({ label: Schema.String });
+const importJobs = defineOutboxWorker(
+  {
+    consumerModuleKey: IMPORT.owner,
+    entrypoint: defineTenantModuleEntrypoint({
+      access: 'background',
+      authorization: { kind: 'owner_local_background' },
+      entrypointKey: `${IMPORT.owner}.import-job`,
+      moduleKey: IMPORT.owner,
+      role: 'worker',
+    }),
+    leaseDurationMs: 60_000,
+    // As an import job declares it: a stopped one is continued after its lease, not at once.
+    maxClaimDurationMs: 600_000,
+    payloadSchema: JobSchema,
+    producerModuleKey: 'producer.fixture',
+    retryPolicy: { initialBackoffMs: 0, maxAttempts: 3, maxBackoffMs: 0, multiplier: 1 },
+    topic: JOB_TOPIC,
+    workerKey: `${IMPORT.owner}.import-job`,
+  },
+  () => Effect.void,
+);
+
+/** Import jobs a release's worker runs from the outbox; each sends one import write under a key it keeps for good. */
+const jobFixture = Effect.gen(function* importJobFixture() {
+  const base = yield* fixture;
+  const { callers, connections, observer, prepareWrite, tenantId } = base;
+  const composition = makeNativeOutboxWorkerFixture([importJobs]);
+  const { revision } = composition;
+  yield* observer.insert(applicationCompositionAuthority).values({
+    authorityKey: 'active',
+    phase: 'active',
+    revision,
+    subscriptionsJson: extractOutboxWorkerSubscriptions([importJobs]),
+    validUntil: sql`now() + interval '1 hour'`,
+  });
+  const { executor } = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.worker);
+  const native = makeOutboxRepository(executor, yield* SecureRandom.SecureRandom);
+  const jobs = makeOutboxRuntime({
+    ...native,
+    claimNext: (registrations, ...rest) => composition.bind(registrations, native.claimNext(registrations, ...rest)),
+  });
+  const admit = Effect.fn(function* admitJob(label: string) {
+    const [event] = yield* executor
+      .insert(domainEvents)
+      .values({
+        eventType: JOB_TOPIC,
+        payloadJson: { label },
+        producerModuleKey: 'producer.fixture',
+        subjectModuleKey: 'producer.fixture',
+        subjectResourceId: label,
+        subjectResourceType: 'import-job',
+        tenantId,
+      })
+      .returning({ domainEventId: domainEvents.domainEventId });
+    const { domainEventId } = Option.getOrThrow(Option.fromUndefinedOr(event));
+    yield* executor.insert(outboxMessages).values({
+      domainEventId,
+      payloadJson: { label },
+      producerModuleKey: 'producer.fixture',
+      tenantId,
+      topic: JOB_TOPIC,
+    });
+    yield* jobs.matchMessages({ compositionRevision: revision });
+  });
+  /** A release's worker takes the one job that is due and calls the owner in `process`. */
+  const work = Effect.fn(function* workOnJob(label: string, process: 0 | 1 | 2) {
+    const stopping = yield* Ref.make(false);
+    const entered = yield* Deferred.make<null>();
+    const write = yield* prepareWrite(IMPORT, label, callers.own, { process }, `job-${label}`);
+    yield* Effect.addFinalizer(() => write.release);
+    const worker = defineOutboxWorker(importJobs.descriptor, (payload) => {
+      expect(payload.label).toBe(label);
+      return Deferred.succeed(entered, null).pipe(Effect.andThen(write.run), Effect.asVoid);
+    });
+    const cycle = yield* jobs
+      .runCycle({
+        claimOwner: `worker-${label}`,
+        compositionRevision: revision,
+        maxDeliveries: 1,
+        registrations: [worker],
+        subscriptions: [worker.descriptor],
+      })
+      .pipe(Effect.provideService(OutboxStopping, Ref.get(stopping)), Effect.forkScoped);
+    yield* Deferred.await(entered);
+    return {
+      done: Fiber.join(cycle),
+      reached: write.reached,
+      release: write.release,
+      /** What the worker host does when its release is replaced. */
+      stop: Ref.set(stopping, true).pipe(Effect.andThen(Fiber.interrupt(cycle))),
+    };
+  });
+  const deliveryOf = (label: string) =>
+    observer
+      .select({
+        attemptsCount: outboxDeliveries.attemptsCount,
+        claimedBy: outboxDeliveries.claimedBy,
+        deliveryId: outboxDeliveries.outboxDeliveryId,
+        status: outboxDeliveries.status,
+      })
+      .from(outboxDeliveries)
+      .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
+      .where(sql`${outboxMessages.payloadJson}->>'label' = ${label}`)
+      .pipe(Effect.map(([row]) => Option.getOrThrow(Option.fromUndefinedOr(row))));
+  /** Lets the time pass that a continued job waits for its old lease. */
+  const letLeasePass = Effect.fn(function* letLeasePass(label: string) {
+    const { deliveryId } = yield* deliveryOf(label);
+    yield* observer
+      .update(outboxDeliveries)
+      .set({ availableAt: sql`now() - interval '1 second'` })
+      .where(eq(outboxDeliveries.outboxDeliveryId, deliveryId));
+  });
+  const claimsOf = Effect.fn(function* claimsOf(label: string) {
+    const { deliveryId } = yield* deliveryOf(label);
+    return yield* observer
+      .select({ finishedAt: outboxAttempts.finishedAt })
+      .from(outboxAttempts)
+      .where(eq(outboxAttempts.outboxDeliveryId, deliveryId));
+  });
+  /** The recorded state of the writes these jobs sent, one row for each. */
+  const writesOf = (labels: readonly string[]) =>
+    observer
+      .select({ key: actionInvocations.idempotencyKey, status: actionInvocations.status })
+      .from(actionInvocations)
+      .where(
+        inArray(
+          actionInvocations.idempotencyKey,
+          labels.map((label) => `job-${label}`),
+        ),
+      )
+      .orderBy(actionInvocations.idempotencyKey);
+  return { ...base, admit, claimsOf, deliveryOf, letLeasePass, work, writesOf };
 });
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
@@ -553,6 +708,108 @@ it.layer(nativeServices, { excludeTestServices: true })('bulk import queue', (su
         yield* order.release;
         expect(Exit.isSuccess(yield* order.done)).toBe(true);
         expect(started).toEqual(['running', 'order']);
+      }),
+    90_000,
+  );
+
+  suite.effect(
+    'a release that takes over continues the import with the turn and those waiting for one, and an order goes first',
+    () =>
+      Effect.gen(function* releaseTakesOver() {
+        const { admit, awaitWaiting, claimsOf, deliveryOf, letLeasePass, start, started, work, writesOf } =
+          yield* jobFixture;
+        yield* admit('holder');
+        const holder = yield* work('holder', 0);
+        yield* holder.reached;
+        yield* admit('turn');
+        const turn = yield* work('turn', 1);
+        yield* awaitWaiting(1);
+        // This one waits for the place in its pool that the holder has, without a connection.
+        yield* admit('place');
+        const place = yield* work('place', 0);
+        const order = yield* start(ORDER, 'order');
+        yield* awaitWaiting(2);
+
+        for (const { stop } of [place, turn, holder]) {
+          yield* stop;
+        }
+        yield* order.reached;
+        yield* awaitWaiting(0);
+        for (const label of ['holder', 'turn', 'place']) {
+          expect(yield* deliveryOf(label)).toMatchObject({ attemptsCount: 0, claimedBy: null, status: 'pending' });
+        }
+
+        // The next release meets the order at the row. Swapped processes prove that both places came back.
+        yield* letLeasePass('holder');
+        const nextHolder = yield* work('holder', 1);
+        yield* awaitWaiting(1);
+        yield* letLeasePass('turn');
+        const nextTurn = yield* work('turn', 0);
+        yield* awaitWaiting(2);
+        yield* letLeasePass('place');
+        const nextPlace = yield* work('place', 2);
+        yield* awaitWaiting(3);
+        const secondOrder = yield* start(ORDER, 'second-order');
+        yield* awaitWaiting(4);
+        for (const write of [order, nextHolder, secondOrder]) {
+          yield* write.reached;
+          yield* write.release;
+        }
+        yield* nextTurn.release;
+        yield* nextPlace.release;
+        for (const job of [nextHolder, nextTurn, nextPlace]) {
+          expect(yield* job.done).toMatchObject({ claimed: 1, dead: 0, failed: 0, succeeded: 1 });
+        }
+        expect(Exit.isSuccess(yield* order.done)).toBe(true);
+        expect(Exit.isSuccess(yield* secondOrder.done)).toBe(true);
+
+        // The holder's first run was rolled back with its turn; the two that waited had not begun.
+        expect(started.slice(0, 4)).toEqual(['holder', 'order', 'holder', 'second-order']);
+        expect(started.slice(4).toSorted()).toEqual(['place', 'turn']);
+        expect(yield* writesOf(['holder', 'place', 'turn'])).toEqual([
+          { key: 'job-holder', status: 'succeeded' },
+          { key: 'job-place', status: 'succeeded' },
+          { key: 'job-turn', status: 'succeeded' },
+        ]);
+        for (const label of ['holder', 'turn', 'place']) {
+          expect(yield* deliveryOf(label)).toMatchObject({ attemptsCount: 1, claimedBy: null, status: 'done' });
+          const claims = yield* claimsOf(label);
+          expect(claims).toHaveLength(2);
+          expect(claims.every(({ finishedAt }) => finishedAt !== null)).toBe(true);
+        }
+      }),
+    90_000,
+  );
+
+  suite.effect(
+    'an import that waited 15 seconds stays due, and a takeover during its next wait costs it nothing more',
+    () =>
+      Effect.gen(function* limitThenTakeover() {
+        const { admit, awaitWaiting, deliveryOf, letLeasePass, start, started, work, writesOf } = yield* jobFixture;
+        const order = yield* start(ORDER, 'order');
+        yield* order.reached;
+        yield* admit('late');
+        const late = yield* work('late', 0);
+        expect(yield* late.done).toMatchObject({ claimed: 1, dead: 0, failed: 1, succeeded: 0 });
+        yield* awaitWaiting(0);
+        expect(yield* deliveryOf('late')).toMatchObject({ attemptsCount: 1, claimedBy: null, status: 'pending' });
+
+        yield* letLeasePass('late');
+        const again = yield* work('late', 0);
+        yield* awaitWaiting(1);
+        yield* again.stop;
+        yield* awaitWaiting(0);
+        expect(yield* deliveryOf('late')).toMatchObject({ attemptsCount: 1, claimedBy: null, status: 'pending' });
+
+        yield* order.release;
+        expect(Exit.isSuccess(yield* order.done)).toBe(true);
+        yield* letLeasePass('late');
+        const next = yield* work('late', 0);
+        yield* next.release;
+        expect(yield* next.done).toMatchObject({ claimed: 1, dead: 0, failed: 0, succeeded: 1 });
+        expect(started).toEqual(['order', 'late']);
+        expect(yield* writesOf(['late'])).toEqual([{ key: 'job-late', status: 'succeeded' }]);
+        expect(yield* deliveryOf('late')).toMatchObject({ attemptsCount: 2, claimedBy: null, status: 'done' });
       }),
     90_000,
   );
