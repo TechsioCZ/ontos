@@ -1,9 +1,9 @@
 import { Effect } from 'effect';
 
 import {
-  SymmyC14ProductFixtureUnavailable,
+  NativeFixturePortsUnavailable,
   nativePortList,
-} from '../../../../scripts/integration/support/symmy-c14-product-runtime.mts';
+} from '../../../../scripts/integration/support/native-fixture-ports.mts';
 
 /**
  * A port for a Shell whose own address is part of its configuration, so it is needed before the Shell starts. It comes
@@ -12,5 +12,5 @@ import {
  */
 export const allocateLoopbackPort = Effect.fn('LoopbackPort.allocateLoopbackPort')(function* allocateLoopbackPort() {
   const [port] = yield* nativePortList(1);
-  return port ?? (yield* new SymmyC14ProductFixtureUnavailable({ message: 'No fixture port is free' }));
+  return port ?? (yield* new NativeFixturePortsUnavailable({ message: 'No fixture port is free' }));
 });

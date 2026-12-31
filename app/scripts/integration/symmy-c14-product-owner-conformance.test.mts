@@ -59,13 +59,13 @@ import {
   productRecordId,
   variantRecordId,
 } from './support/symmy-c14-product-plan.mts';
+import { nativePortList } from './support/native-fixture-ports.mts';
 import {
   SymmyC14ProductFixtureUnavailable,
   buildProductOwner,
   buildProductWorker,
   encodeProductComposition,
   expireCrashedWorkerLeases,
-  nativePortList,
   productComposition,
   startProductOwner,
   startProductWorker,

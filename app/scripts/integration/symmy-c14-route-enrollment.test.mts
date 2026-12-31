@@ -28,12 +28,12 @@ import {
   makeInternalC14ReplayBody,
   productRecordId,
 } from './support/symmy-c14-product-plan.mts';
+import { nativePortList } from './support/native-fixture-ports.mts';
 import {
   SymmyC14ProductFixtureUnavailable,
   buildProductOwner,
   buildProductWorker,
   encodeProductComposition,
-  nativePortList,
   productComposition,
   startProductOwner,
   startProductWorker,

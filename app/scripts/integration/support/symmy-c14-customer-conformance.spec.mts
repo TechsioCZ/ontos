@@ -67,13 +67,13 @@ import {
   symmyRouteIdentityWorkloads,
   validateFixtureRoute,
 } from './symmy-c14-route-identities.mts';
+import { nativePorts } from './native-fixture-ports.mts';
 import {
   SymmyC14ProductFixtureUnavailable,
   buildProductOwner,
   buildProductWorker,
   encodeProductComposition,
   logOwnerDiagnostics,
-  nativePorts,
   productComposition,
   startProductOwner,
   startProductWorker,

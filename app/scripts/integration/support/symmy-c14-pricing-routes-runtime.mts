@@ -23,11 +23,11 @@ import {
   seedCustomerFixtureProviderPrincipal,
 } from './symmy-c14-customer-native-authority.mts';
 import { bindFixtureWorkloads, symmyRouteIdentityWorkloads } from './symmy-c14-route-identities.mts';
+import { nativePortList } from './native-fixture-ports.mts';
 import {
   buildProductOwner,
   buildProductWorker,
   encodeProductComposition,
-  nativePortList,
   productComposition,
   startProductOwner,
   startProductWorker,

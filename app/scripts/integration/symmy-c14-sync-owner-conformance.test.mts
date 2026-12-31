@@ -61,13 +61,13 @@ import {
   decodeInternalSyncProblem,
   syncNegativeResponseSchemas,
 } from './support/symmy-c14-sync-response-contracts.mts';
+import { nativePortList } from './support/native-fixture-ports.mts';
 import {
   SymmyC14ProductFixtureUnavailable,
   awaitDeliveryAttemptSettled,
   buildProductOwner,
   buildProductWorker,
   expireCrashedWorkerLeases,
-  nativePortList,
   productComposition,
   startProductOwner,
   startProductWorker,

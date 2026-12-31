@@ -34,12 +34,12 @@ import { internalCustomerSource } from './symmy-c14-customer-plan.mts';
 import { issueCustomerProfileFixtureRecovery, recordPreviousReleaseEnsure } from './symmy-c14-customer-recovery.mts';
 import { customerRouteConfiguration, customerIntakeContext, customerWorkerKey } from './symmy-c14-customer-rules.mts';
 import { recordSymmyRetentionPolicies } from './symmy-route-data-fixture.mts';
+import { nativePorts } from './native-fixture-ports.mts';
 import {
   SymmyC14ProductFixtureUnavailable,
   buildProductOwner,
   buildProductWorker,
   encodeProductComposition,
-  nativePorts,
   productComposition,
   startProductOwner,
   startProductWorker,

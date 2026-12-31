@@ -57,10 +57,10 @@ import {
   lockApplicationCompositionPublication,
   publishApplicationCompositionAuthority,
 } from '../../../../packages/core-runtime/src/modules/application-composition-authority.ts';
+import { nativePorts } from '../../../../scripts/integration/support/native-fixture-ports.mts';
 import {
   buildProductOwner,
   c14AppRoot,
-  nativePorts,
   publishedOwnerContracts,
   startProductOwner,
 } from '../../../../scripts/integration/support/symmy-c14-product-runtime.mts';

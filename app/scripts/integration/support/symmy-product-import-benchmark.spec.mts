@@ -26,11 +26,11 @@ import {
 } from '../../../apps/shell-super-app/api/symmy/contract.ts';
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../../database/identity-enrollment.ts';
 import { symmyManagedRouteConfiguration } from '../../../verticals/symmy-integration/src/ops/symmy-route-templates.ts';
+import { nativePorts } from './native-fixture-ports.mts';
 import {
   buildProductOwner,
   buildProductWorker,
   encodeProductComposition,
-  nativePorts,
   productComposition,
   startProductOwner,
   startProductWorker,

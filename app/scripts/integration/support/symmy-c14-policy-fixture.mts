@@ -15,10 +15,10 @@ import { assert } from 'effect-rstest';
 import { Duration, Effect, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
+import { nativePortList } from './native-fixture-ports.mts';
 import {
   SymmyC14ProductFixtureUnavailable,
   encodeProductComposition,
-  nativePortList,
   productComposition,
 } from './symmy-c14-product-runtime.mts';
 import type { C14PolicyFixtureOwner } from './symmy-c14-product-runtime.mts';

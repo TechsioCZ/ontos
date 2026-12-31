@@ -62,11 +62,11 @@ import {
   customerFixtureUuid,
   seedCustomerFixtureProviderPrincipal,
 } from '../../../../scripts/integration/support/symmy-c14-customer-native-authority.mts';
+import { nativePorts } from '../../../../scripts/integration/support/native-fixture-ports.mts';
 import {
   buildProductOwner,
   c14AppRoot,
   encodeProductComposition,
-  nativePorts,
   productComposition,
   startProductOwner,
 } from '../../../../scripts/integration/support/symmy-c14-product-runtime.mts';

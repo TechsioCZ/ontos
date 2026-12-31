@@ -12,11 +12,11 @@ import { PgClient } from '@effect/sql-pg';
 import { Duration, Effect, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
+import { nativePorts } from './native-fixture-ports.mts';
 import {
   buildProductOwner,
   buildProductWorker,
   encodeProductComposition,
-  nativePorts,
   productComposition,
   startProductOwner,
   startProductWorker,

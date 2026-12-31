@@ -32,12 +32,8 @@ import { startCoreMediaGatewayRelay } from './support/core-media-gateway-relay.m
 import type { CurrentFault } from './support/core-media-gateway-relay.mts';
 import { observeOutcome, observeOutcomes } from './support/core-media-observations.mts';
 
-import {
-  buildProductOwner,
-  c14AppRoot,
-  nativePortList,
-  startProductOwner,
-} from './support/symmy-c14-product-runtime.mts';
+import { nativePortList } from './support/native-fixture-ports.mts';
+import { buildProductOwner, c14AppRoot, startProductOwner } from './support/symmy-c14-product-runtime.mts';
 
 /*
  * D20 acceptance statement 7 of #1428 (#1446 D.12): Catalog's existing document Current read gets its answer from Core.
