@@ -1,6 +1,6 @@
 import { loadDatabaseConnectionPair, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
-import { Effect, Option, Result, Schema } from 'effect';
+import { Layer, Effect, Option, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -15,6 +15,7 @@ import { makeEnrollmentContinuationHarness } from '../support/enrollment-continu
 import { commerceCustomerContextRelations } from '../../src/database/schema.ts';
 import { installEnrollmentTestAuthority } from '../support/enrollment-composition-authority.ts';
 import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const randomId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
@@ -181,9 +182,11 @@ const terminalFailureAcceptanceScenario = Effect.gen(function* terminalFailureAc
     .pipe(Effect.catch((error) => (error === rollback ? Effect.void : Effect.fail(error))));
 });
 
-it.layer(commercePortalAuthPlatformCryptoLive, { excludeTestServices: true })((suite) => {
-  suite.effect(
-    'fails only a proven required rejection and tracks original in-flight operation markers atomically',
-    () => terminalFailureAcceptanceScenario,
-  );
-});
+it.layer(Layer.merge(commercePortalAuthPlatformCryptoLive, standInDatabaseClock), { excludeTestServices: true })(
+  (suite) => {
+    suite.effect(
+      'fails only a proven required rejection and tracks original in-flight operation markers atomically',
+      () => terminalFailureAcceptanceScenario,
+    );
+  },
+);

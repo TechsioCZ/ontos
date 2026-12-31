@@ -1,4 +1,5 @@
 import type { OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import type { SourceProcessingEligibilityResponse } from '@app/privacy-contracts/source-processing-eligibility';
 import { Config, DateTime, Effect, Option, Predicate } from 'effect';
@@ -97,6 +98,24 @@ export const acquireSourceSyncProcessingPermit = Effect.fn('Commerce.acquireSour
       });
     }
     const authority = yield* decision;
-    return yield* requireSourceSyncProcessingPermit(scope, request, authority, DateTime.formatIso(yield* DateTime.now));
+    return yield* requireSourceSyncProcessingPermit(
+      scope,
+      request,
+      authority,
+      DateTime.formatIso(
+        yield* trustedNow.pipe(
+          Effect.mapError((cause) =>
+            Object.defineProperty(
+              new CommerceSourceProcessingRejected({
+                code: 'UNAVAILABLE',
+                reason: 'Source processing has no trusted time',
+              }),
+              'cause',
+              { configurable: true, value: cause },
+            ),
+          ),
+        ),
+      ),
+    );
   },
 );

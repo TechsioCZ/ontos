@@ -11,6 +11,7 @@ import {
   ConsumePurchaseApprovalPayloadSchema,
   ConsumePurchaseApprovalRejected,
 } from '../../shared/actions/consume-purchase-approval.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000001';
@@ -114,7 +115,7 @@ it.effect('observes the exact final owner before SQL and keeps legacy replay fre
         .pipe(Effect.provideService(PurchaseApprovalFinalBindingAuthority, authority)),
     ).toBeDefined();
     expect(calls).toBe(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects missing authority, untrusted actors and wrong or expired owner proof without opening SQL', () =>
@@ -168,5 +169,5 @@ it.effect('rejects missing authority, untrusted actors and wrong or expired owne
       expect(Schema.is(ConsumePurchaseApprovalRejected)(failure)).toBe(true);
       expect(failure.code).toBe(index < 3 ? 'PERMISSION_DENIED' : 'CURRENT_STATE_INDETERMINATE');
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

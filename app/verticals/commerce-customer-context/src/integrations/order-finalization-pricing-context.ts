@@ -4,7 +4,7 @@ import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-regis
 import { executeEligibleMarketTuplesWithAuthorization } from '@app/commerce-market-catalog/api/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { PrincipalIdSchema, TenantIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
-import { isVerifiedGatewayPrincipalContext, readVerifiedGatewayActor } from '@app/core-runtime';
+import { isVerifiedGatewayPrincipalContext, readVerifiedGatewayActor, trustedNow } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { DateTime, Effect, Match, Option, Schema, Predicate } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -293,7 +293,7 @@ export const resolvePurchasePricingContextFromSnapshot = Effect.fn('OrderFinaliz
     const { contextIdentity, expiry } = basis;
     const { legalEntityId } = scope;
     const at = DateTime.toEpochMillis(DateTime.makeUnsafe(operationTime));
-    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const now = DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     if (
       legalEntityId === undefined ||
       at > now ||
@@ -440,7 +440,7 @@ export const resolvePurchasePricingContextFromSnapshot = Effect.fn('OrderFinaliz
       ...boundaries.map((value) => DateTime.toEpochMillis(DateTime.makeUnsafe(value))),
     );
     yield* assertPreparedCounterpartyRoleCurrent(role).pipe(Effect.mapError(unavailable));
-    if (DateTime.toEpochMillis(yield* DateTime.now) >= validUntil) {
+    if (DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.mapError(unavailable))) >= validUntil) {
       return yield* unavailable('The purchase context observation expired during remote resolution');
     }
     const subjectContext = yield* Schema.decodeUnknownEffect(PurchaseCurrencySubjectSchema)(context.subject).pipe(
@@ -546,7 +546,7 @@ export const finishOrderFinalizationPricingAuthority = Effect.fn('OrderFinalizat
     }
     const validFrom = request.operationTime;
     const validTo = DateTime.formatIso(DateTime.makeUnsafe(observation.validUntil));
-    const observedAt = DateTime.formatIso(yield* DateTime.now);
+    const observedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     const actorPrincipalId = yield* Schema.decodeUnknownEffect(PrincipalIdSchema)(
       approved.proposal.identity.buyer.principalId,
     ).pipe(Effect.mapError(unavailable));

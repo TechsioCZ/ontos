@@ -4,6 +4,7 @@ import {
   ReadPermissionDenied,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import type { OwnerAccessFacts, ReadLoadContext } from '@app/core-runtime';
 import { MarketRestrictionSubjectSchema } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
@@ -105,7 +106,7 @@ const loadCustomerPurchasingContext = Effect.fn('CustomerPurchasingContextRead.l
   const key = yield* purchasingContextKey.pipe(Effect.mapError(unavailable));
   const binding = { sellingLegalEntityId: legalEntityId, storefrontAppId: trustedStorefrontId, tenantId };
   const source = yield* openPurchasingContextReference(key, binding, input.marketContextRef);
-  const issuedAt = yield* DateTime.now;
+  const issuedAt = yield* trustedNow;
   const issuedAtMillis = DateTime.toEpochMillis(issuedAt);
   const retail = input.subject.kind === 'RETAIL';
   if (

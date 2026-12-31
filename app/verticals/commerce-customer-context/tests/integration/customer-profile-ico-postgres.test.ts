@@ -54,6 +54,7 @@ import {
 } from '../../src/integrations/profile-reactivation-eligibility.ts';
 import { partyRegistryGuestResolverFactoryLive } from '../../src/integrations/party-registry-guest-resolver.ts';
 import { partyRegistryRetailPartyResolverFactoryLive } from '../../src/integrations/party-registry-retail-party-resolver.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const platform = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -372,7 +373,7 @@ const nativeFixture = Effect.fn('ProfileIcoTests.nativeFixture')(function* nativ
   };
 });
 
-it.layer(platform, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(platform, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'enforces one Current independent profile IČO with atomic history, CAS, effect recovery and current Privacy',
     () =>

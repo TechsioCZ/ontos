@@ -12,6 +12,7 @@ import {
   ReadPermissionDenied,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import { DateTime, Effect, Match, Option, Result, Schema } from 'effect';
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
@@ -102,6 +103,17 @@ const quantityResolutionUnavailable = (
   return Object.defineProperty(failure, 'cause', { configurable: true, value: cause });
 };
 
+const policyUnavailable = (cause: unknown): CommerceQuantityPolicyUnavailable =>
+  Object.defineProperty(
+    {
+      _tag: 'CommerceQuantityPolicyUnavailable',
+      reason: 'The Current Commerce Quantity policy of Customer Context cannot be read',
+      retryable: true,
+    } as const,
+    'cause',
+    { configurable: true, value: cause },
+  );
+
 export const handleCommerceQuantityResolution = Effect.fn(
   'CommerceQuantityResolutionRead.handleCommerceQuantityResolution',
 )(function* commerceQuantityResolutionReadEffect(
@@ -164,7 +176,11 @@ export const handleCommerceQuantityResolution = Effect.fn(
       };
     }
   }
-  const observedAt = yield* DateTime.now.pipe(Effect.map(DateTime.formatIso), Effect.map(decodePolicyInstant));
+  const observedAt = yield* trustedNow.pipe(
+    Effect.mapError((cause) => cause.pipe(policyUnavailable, quantityResolutionUnavailable)),
+    Effect.map(DateTime.formatIso),
+    Effect.map(decodePolicyInstant),
+  );
   const asked = { ...input, at: observedAt };
   const { services } = context;
   const resolved =
@@ -266,7 +282,11 @@ export const commerceQuantityResolutionServicesFromPorts = (
     request: CommerceQuantityResolutionRequest,
   ) {
     const readOwners = Effect.fn('CommerceQuantityResolutionRead.readOwners')(function* readOwners() {
-      const at = yield* DateTime.now.pipe(Effect.map(DateTime.formatIso), Effect.map(decodePolicyInstant));
+      const at = yield* trustedNow.pipe(
+        Effect.mapError(policyUnavailable),
+        Effect.map(DateTime.formatIso),
+        Effect.map(decodePolicyInstant),
+      );
       return yield* Effect.all(
         [
           catalog.resolveCurrentSelections({
@@ -288,7 +308,11 @@ export const commerceQuantityResolutionServicesFromPorts = (
       const [beforeCatalog, beforePolicy] = before;
       // Revalidate the first observation; the two passes are deliberately sequential.
       const [catalogLines, currentPolicy] = yield* readOwners();
-      const at = yield* DateTime.now.pipe(Effect.map(DateTime.formatIso), Effect.map(decodePolicyInstant));
+      const at = yield* trustedNow.pipe(
+        Effect.mapError(policyUnavailable),
+        Effect.map(DateTime.formatIso),
+        Effect.map(decodePolicyInstant),
+      );
       if (sameCatalogState(beforeCatalog, catalogLines)) {
         if (samePolicyState(beforePolicy, currentPolicy)) {
           return {
@@ -323,17 +347,6 @@ export const commerceQuantityResolutionServicesFromPorts = (
   return issueEvidence === undefined ? services : { ...services, issueEvidence };
 };
 /* oxlint-enable effect-native/no-dependency-parameters */
-
-const policyUnavailable = (cause: unknown): CommerceQuantityPolicyUnavailable =>
-  Object.defineProperty(
-    {
-      _tag: 'CommerceQuantityPolicyUnavailable',
-      reason: 'The Current Commerce Quantity policy of Customer Context cannot be read',
-      retryable: true,
-    } as const,
-    'cause',
-    { configurable: true, value: cause },
-  );
 
 /** The Current Commerce Quantity policy as the resolution reads it: this owner's own repository, in the transaction. */
 export const commerceQuantityPolicyReadOf =

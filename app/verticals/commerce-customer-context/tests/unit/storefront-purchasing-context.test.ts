@@ -52,6 +52,7 @@ import {
 import type { PurchasingContextRightsServices } from '../../src/services/storefront-purchasing-context.service.ts';
 import { storefrontPurchasingContextOperation } from '../../shared/apis/storefront-purchasing-context.ts';
 import { customerPurchasingContextOperation } from '../../shared/apis/customer-purchasing-context.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -278,6 +279,7 @@ describe('storefront purchasing context (ADR-0036)', () => {
           );
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -308,6 +310,7 @@ describe('storefront purchasing context (ADR-0036)', () => {
           });
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -334,6 +337,7 @@ describe('storefront purchasing context (ADR-0036)', () => {
           }
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -402,6 +406,7 @@ describe('storefront purchasing context (ADR-0036)', () => {
           });
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -426,6 +431,7 @@ describe('storefront purchasing context (ADR-0036)', () => {
           expect((yield* verify(rights(), scope(), fresh.request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -461,6 +467,7 @@ describe('storefront purchasing context (ADR-0036)', () => {
             ).toEqual({ displayOnlyContext: 'DISPLAY_PRICE_ONLY', ownerBackedGuestReader: 'BLOCKED' });
           }).pipe(Effect.provideContext(services)),
         ),
+        withStandInDatabaseClock,
       ),
   );
 
@@ -473,6 +480,7 @@ describe('storefront purchasing context (ADR-0036)', () => {
           expect((yield* verify(rights('SUSPENDED'), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -498,6 +506,7 @@ describe('storefront purchasing context (ADR-0036)', () => {
             }
           }).pipe(Effect.provideContext(services)),
         ),
+        withStandInDatabaseClock,
       ),
   );
 
@@ -528,6 +537,7 @@ describe('storefront purchasing context (ADR-0036)', () => {
           ).toBe('PURCHASE_CONTEXT_UNAVAILABLE');
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -570,6 +580,7 @@ describe('storefront purchasing context (ADR-0036)', () => {
           expect((yield* verify(representative(partyId), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -811,6 +822,7 @@ it.effect('keeps each Market’s configured default through Guest issuance and r
         }
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 

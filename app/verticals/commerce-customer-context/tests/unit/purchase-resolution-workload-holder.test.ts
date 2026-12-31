@@ -17,6 +17,7 @@ import {
   requireStorefrontClientForSignedIn,
 } from '../../src/services/storefront-candidate-required.ts';
 import { asStorefrontClientCaller } from '../support/storefront-client-scope.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const NOW = 1_800_000_000_000;
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -115,6 +116,7 @@ it.effect('verifies a signed-in holder for the Principal the sealed context stat
         expect(seen).toStrictEqual([holderA]);
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -131,6 +133,7 @@ it.effect("fails another customer's reference, a foreign or missing one, and a h
         );
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 

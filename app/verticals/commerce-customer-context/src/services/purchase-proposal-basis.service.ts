@@ -6,6 +6,7 @@ import {
   OperationContextUnavailable,
   readVerifiedGatewayActor,
   TrustedPrincipalContextSchema,
+  trustedNow,
 } from '@app/core-runtime';
 import type {
   ActionServiceFactory,
@@ -494,7 +495,10 @@ export const purchaseProposalBasisService = Effect.fn('PurchaseProposalBasis.pur
             if (stableRevision(currentSnapshot) !== stableRevision(prepared.snapshot)) {
               return yield* missing();
             }
-            yield* verifyPreparedBasisMutationWindow(prepared.validUntil, DateTime.toEpochMillis(yield* DateTime.now));
+            yield* verifyPreparedBasisMutationWindow(
+              prepared.validUntil,
+              DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.mapError(unavailable))),
+            );
             yield* state({
               actionInvocationId: invocation,
               actorPrincipalId: scope.principalId,
@@ -506,7 +510,10 @@ export const purchaseProposalBasisService = Effect.fn('PurchaseProposalBasis.pur
               intentKey: payload.idempotencyKey,
               operation: 'PREPARE',
             });
-            yield* verifyPreparedBasisMutationWindow(prepared.validUntil, DateTime.toEpochMillis(yield* DateTime.now));
+            yield* verifyPreparedBasisMutationWindow(
+              prepared.validUntil,
+              DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.mapError(unavailable))),
+            );
             return basis;
           }),
       );
@@ -548,7 +555,10 @@ export const purchaseProposalBasisService = Effect.fn('PurchaseProposalBasis.pur
             if (stableRevision(currentSnapshot) !== stableRevision(prepared.snapshot)) {
               return yield* missing();
             }
-            yield* verifyPreparedBasisMutationWindow(prepared.validUntil, DateTime.toEpochMillis(yield* DateTime.now));
+            yield* verifyPreparedBasisMutationWindow(
+              prepared.validUntil,
+              DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.mapError(unavailable))),
+            );
             const ready = prepared.basis;
             yield* state({
               actionInvocationId: invocation,
@@ -562,7 +572,10 @@ export const purchaseProposalBasisService = Effect.fn('PurchaseProposalBasis.pur
               operation: 'COMPLETE',
               sourceRef: payload.sourceRef,
             });
-            yield* verifyPreparedBasisMutationWindow(prepared.validUntil, DateTime.toEpochMillis(yield* DateTime.now));
+            yield* verifyPreparedBasisMutationWindow(
+              prepared.validUntil,
+              DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.mapError(unavailable))),
+            );
             return ready;
           }),
       );
@@ -577,7 +590,7 @@ export const purchaseProposalBasisService = Effect.fn('PurchaseProposalBasis.pur
         ) {
           return yield* missing();
         }
-        const operationTime = at ?? DateTime.formatIso(yield* DateTime.now);
+        const operationTime = at ?? DateTime.formatIso(yield* trustedNow.pipe(Effect.mapError(unavailable)));
         const snapshot = yield* loadPurchasePricingContextSnapshot(
           transaction,
           scope,
@@ -684,7 +697,7 @@ export const finishPurchaseProposalBasisRead = Effect.fn('PurchaseProposalBasis.
     return yield* missing();
   }
   yield* revalidate;
-  const now = yield* DateTime.now;
+  const now = yield* trustedNow.pipe(Effect.mapError(unavailable));
   const validUntil = DateTime.makeUnsafe(
     Math.min(
       observed.validUntil,
@@ -857,7 +870,7 @@ const observeBasisPreparation = Effect.fn('PurchaseProposalBasis.observePreparat
   }
   const crypto = yield* SecureRandom.SecureRandom;
   const basisId = yield* crypto.uuidV4();
-  const now = yield* DateTime.now;
+  const now = yield* trustedNow.pipe(Effect.mapError(unavailable));
   const revisionRef = yield* Schema.decodeUnknownEffect(PurchaseProposalRevisionSchema.fields.proposalRevisionRef)({
     moduleId: MODULE_KEY,
     resourceId: basisId,
@@ -1094,7 +1107,7 @@ const preparedBasisCurrentnessForTransaction = Effect.fn('PurchaseProposalBasis.
         const current = yield* owner
           .loadRead(request, loaded.operationTime)
           .pipe(Effect.mapError(basisCurrentnessUnavailable));
-        const now = yield* DateTime.now;
+        const now = yield* trustedNow.pipe(Effect.mapError(basisCurrentnessUnavailable));
         const preparedAt = DateTime.toEpochMillis(observation.observedAt);
         if (
           !purchaseProposalBasisReadSnapshotMatches(loaded, current) ||
@@ -1113,7 +1126,7 @@ const preparedBasisCurrentnessForTransaction = Effect.fn('PurchaseProposalBasis.
       yield* revalidate();
       const observedAt = DateTime.toEpochMillis(input.observedAt);
       const preparedAt = DateTime.toEpochMillis(observation.observedAt);
-      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const now = DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.mapError(basisCurrentnessUnavailable)));
       if (
         !preparedBasisCurrentnessWindowOpen(
           preparedAt,

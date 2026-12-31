@@ -22,6 +22,7 @@ import {
   marketRetirementReservationServiceFromAuthorities,
 } from '../../src/services/market-retirement-reservation.service.ts';
 import type { MarketRetirementReservationRecoveryRepository } from '../../src/services/market-retirement-reservation-recovery.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '22222222-2222-4222-8222-222222222222';
@@ -339,7 +340,7 @@ it.effect('rejects a changed independently assessed digest before persisting an 
       .pipe(Effect.flip);
     expect(Schema.is(MarketRetirementAssessmentStaleError)(failure)).toBe(true);
     expect(persisted).toBe(false);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it('declares the Commerce Market Catalog recovery caller under the retiring user rights', () => {

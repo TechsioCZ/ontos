@@ -55,6 +55,7 @@ import {
 import { ProfilePersistenceDependencyFailure } from '../../src/persistence/profile-persistence.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const platform = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -817,7 +818,7 @@ const sourceProfileNativeScenario = Effect.gen(function* sourceProfileNative() {
   expect(yield* profileSubject(null)).toEqual([]);
 });
 
-it.layer(platform, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(platform, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'atomically recovers source Profile effects and pages only current authorized source bindings',
     () => sourceProfileNativeScenario,

@@ -28,6 +28,7 @@ import { revokeCounterpartyCommerceAccessAction } from '../../src/actions/revoke
 import { commerceCustomerContextOwnerAuthorizationOverlayLive } from '../../src/persistence/owner-authorization-overlay.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 import { enrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * DEV, 2026-12-12: the seller's owner, bootstrapped as a Counterparty's access administrator, could not give
@@ -92,7 +93,9 @@ const transport = () => ({
   targetModuleKey: 'commerce.customer-context',
 });
 
-it.layer(Layer.mergeAll(services, UnrecordedStaffWritersLive), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(services, UnrecordedStaffWritersLive), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     "lets the seller's access administrator grant the address book's management through the grant Action, which then admits a Saved Address",
     () =>

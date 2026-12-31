@@ -8,12 +8,13 @@ import {
 } from '../../shared/domain/purchasing-approval.ts';
 import { randomUUID } from 'node:crypto';
 import { ReadHandlerNotFound, ReadPolicyDenied, ReadRuntime } from '@app/core-runtime';
-import { Context, DateTime, Effect, Schema } from 'effect';
+import { Layer, Context, DateTime, Effect, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 import { extendedObservationSeconds, scenario, services } from './purchase-approval-fresh-proof-postgres.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 for (const scope of ['TENANT', 'STOREFRONT'] as const) {
-  it.layer(services, { excludeTestServices: true })((suite) => {
+  it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
     suite.effect.concurrent(`rejects wrong ${scope} scope before Current authority and preserves existing P1`, () =>
       Effect.gen(function* wrongRegisteredScope() {
         const test = yield* scenario();
@@ -344,7 +345,7 @@ const exactBuyerIntentRecoveryScenario = Effect.gen(function* exactBuyerIntentRe
   expect(after.outbox).toEqual(before.outbox);
 });
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect.concurrent(
     'rolls back a genuinely inserted fresh owner proof when its enclosing transaction fails',
     () => nativeFreshProofRollbackScenario,

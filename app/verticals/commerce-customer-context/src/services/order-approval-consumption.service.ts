@@ -4,6 +4,7 @@ import {
   OperationContextUnavailable,
   readVerifiedGatewayActor,
   TrustedPrincipalContextSchema,
+  trustedNow,
 } from '@app/core-runtime';
 import type {
   ActionServiceFactory,
@@ -171,7 +172,14 @@ const commitPreparedOrderConsumption = Effect.fn('OrderApprovalConsumption.commi
   actionInvocationId: string,
   verified: CommittedOrderEvidence,
 ) {
-  if (!committedEvidenceMatches({ now: yield* Clock.currentTimeMillis, payload, scope, verified })) {
+  if (
+    !committedEvidenceMatches({
+      now: yield* trustedNow.pipe(Effect.mapError(unavailable), Effect.map(DateTime.toEpochMillis)),
+      payload,
+      scope,
+      verified,
+    })
+  ) {
     return yield* conflict();
   }
   const [row] = yield* transaction
@@ -213,7 +221,14 @@ const commitPreparedOrderConsumption = Effect.fn('OrderApprovalConsumption.commi
     revalidationRef: payload.revalidationRef,
   });
 
-  if (!committedEvidenceMatches({ now: yield* Clock.currentTimeMillis, payload, scope, verified })) {
+  if (
+    !committedEvidenceMatches({
+      now: yield* trustedNow.pipe(Effect.mapError(unavailable), Effect.map(DateTime.toEpochMillis)),
+      payload,
+      scope,
+      verified,
+    })
+  ) {
     return yield* unavailable('The committed Order observation expired while its SQL write was waiting');
   }
   return { buyerPrincipalId: verified.buyerPrincipalId, input, result };
@@ -274,7 +289,7 @@ export const prepareOrderApprovalConsumptionService = Effect.fn('OrderApprovalCo
     const verified = yield* Schema.decodeUnknownEffect(Schema.toType(CommittedOrderApprovalEvidenceResponseSchema))(
       response,
     ).pipe(Effect.mapError(unavailable));
-    const now = yield* Clock.currentTimeMillis;
+    const now = yield* trustedNow.pipe(Effect.mapError(unavailable), Effect.map(DateTime.toEpochMillis));
     if (!committedEvidenceMatches({ now, payload, scope, verified })) {
       return yield* conflict();
     }

@@ -30,6 +30,7 @@ import { purchasePurposeContextAuthority } from '../../src/services/purchase-pur
 import type { PurchasePurposeMarketEligibility } from '../../src/services/purchase-purpose-context.service.ts';
 import { marketResolved } from '../support/purchase-purpose-market-fixtures.ts';
 import { subjectRestrictionsFixture } from '../support/subject-restrictions-fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const NOW = 1_800_000_000_000;
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -307,6 +308,7 @@ it.effect('reads the memberships of the profile the verified context is held by,
         expect(observed.memberships).toBe(2);
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -341,6 +343,7 @@ it.effect(
           expect(observed.memberships).toBe(0);
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
 );
 
@@ -392,6 +395,7 @@ it.effect('resolves the Price Group of the profile the verified context is held 
         expect(observed.priceGroups).toBe(2);
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 

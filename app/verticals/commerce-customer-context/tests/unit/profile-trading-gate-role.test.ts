@@ -23,6 +23,7 @@ import { customerProfileTradingGateRead } from '../../src/api/customer-profile-t
 import { ProfileCounterpartyRoleEligibilityResolverFactory } from '../../src/profile-counterparty-role-eligibility.ts';
 import type { ProfileCounterpartyRoleEligibilityScope } from '../../src/profile-counterparty-role-eligibility.ts';
 import { profilePersistenceServicesForTransaction } from '../../src/persistence/profile-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000002';
@@ -130,6 +131,7 @@ it.effect('requires a current seller-matching CUSTOMER Role in addition to Activ
         });
       }),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -150,6 +152,7 @@ it.effect('denies a non-eligible Role instead of treating global profile uniquen
         );
       }),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -176,6 +179,7 @@ it.effect('fails closed when an eligible Role belongs to another seller', () =>
         });
       }),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -248,6 +252,8 @@ const nativeTradingRoleLifecycleScenario = Effect.gen(function* nativeTradingRol
       yield* TestClock.setTime(Date.parse(observedAt));
       let preparations = 0;
       let ownerLoads = 0;
+      const databaseTime = new Date(observedAt);
+      const expireDuringLoad = Effect.sync(() => databaseTime.setTime(Date.parse(validUntil)));
       const harness = yield* makeReadTestHarness({
         access: scenario === 'GATE_DENIED' ? 'denied' : 'allowed',
         compositionRevision: 'a'.repeat(64),
@@ -257,12 +263,10 @@ const nativeTradingRoleLifecycleScenario = Effect.gen(function* nativeTradingRol
           }
           ownerLoads += 1;
           return Effect.succeed(tradingRows).pipe(
-            Effect.tap(() =>
-              scenario === 'EXPIRED_DURING_LOAD' ? TestClock.setTime(Date.parse(validUntil)) : Effect.void,
-            ),
+            Effect.tap(() => (scenario === 'EXPIRED_DURING_LOAD' ? expireDuringLoad : Effect.void)),
           );
         },
-        operationTime: new Date(observedAt),
+        operationTime: databaseTime,
         ownerAuthorizationDecision: 'allowed',
         ownerRegistration: commerceCustomerContextRegistration,
         scope: { ...principal, correlationId: 'trading-native' },
@@ -305,5 +309,5 @@ it.effect(
   () =>
     Effect.flatMap(Layer.build(NodeCrypto.layer), (cryptoServices) =>
       nativeTradingRoleLifecycleScenario.pipe(Effect.provideContext(cryptoServices)),
-    ),
+    ).pipe(withStandInDatabaseClock),
 );

@@ -53,17 +53,11 @@ const handle = Effect.fn('CreateCounterpartyAccessInvitation.handle')(function* 
       })
     : Option.getOrElse(invitationContactRuleOf(context.scope), () => 'COMPANY_TIE' as const);
   const result = yield* context.services.create({
+    ...payload,
     actionInvocationId: context.actionInvocationId,
     actor,
     contactRule,
-    counterpartyRef: payload.counterpartyRef,
-    deliveryMethod: payload.deliveryMethod,
-    deliveryReference: payload.deliveryReference,
-    expiresAt: payload.expiresAt,
-    intendedPermissions: payload.intendedPermissions,
     legalEntityId,
-    reason: payload.reason,
-    scope: payload.scope,
   });
   const { invitation } = result;
   yield* recordAccessRead(context, payload.counterpartyRef, 'counterparty-access-invitation-create');

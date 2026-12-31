@@ -6,7 +6,7 @@ import {
 import type { TrustedRevalidatePurchaseApprovalInput } from '../../shared/domain/purchasing-approval.ts';
 import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
-import { DateTime, Effect, Schema } from 'effect';
+import { Layer, DateTime, Effect, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 import {
   extendedObservationSeconds,
@@ -14,9 +14,10 @@ import {
   scenario,
   services,
 } from './purchase-approval-fresh-proof-postgres.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 // These native clone/migration scenarios measured 31–32s with 20–31 assertions completed under shard load.
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect.concurrent(
     'commits distinct immutable same-Attempt proofs after expiry and refuses expired intent replay',
     () =>

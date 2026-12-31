@@ -4,6 +4,7 @@ import {
   ReadPermissionDenied,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import type { NoAccessQuestions, NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
@@ -60,7 +61,7 @@ export const runPublicMinimumQuantity = Effect.fn('PublicMinimumQuantityRead.run
       reason: 'Public minimum quantity admits no other workload',
     });
   }
-  const at = DateTime.formatIso(yield* DateTime.now);
+  const at = DateTime.formatIso(yield* trustedNow);
   const rules = yield* transaction((services) => services.readCurrentCommerceQuantityRules(at)).pipe(
     Effect.catchTag('CustomerCommercePolicyAdministrationRejected', (cause) => {
       const failure = new ReadHandlerUnavailable({

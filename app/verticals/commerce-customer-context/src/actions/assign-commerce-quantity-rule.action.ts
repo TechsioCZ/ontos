@@ -3,7 +3,7 @@
 // @ontos-action-slug assign-commerce-quantity-rule
 /* oxlint-disable effect-native/no-manual-tag-comparison, effect-native/no-unbranded-identifier-schema -- Generated Action adapter mirrors domain-owned assignment payload identifiers; tracked in: #333; remove-when: Codesmith emits shared audit-subject projections. */
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 import {
   CommerceQuantityAssignmentPayloadSchema,
@@ -55,7 +55,7 @@ const handleAssignCommerceQuantityRule = Effect.fn('AssignCommerceQuantityRuleAc
   ) {
     return yield* failScope('Assignment references do not match the trusted scope');
   }
-  const observedAt = DateTime.formatIso(yield* DateTime.now);
+  const observedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
   const assignmentId = payload._tag === 'ASSIGN' ? payload.assignment.assignmentId : payload.assignmentId;
   const reasonText = payload._tag === 'ASSIGN' ? payload.assignment.reason : payload.reason;
   const command = toTrustedCommerceQuantityAssignmentCommand(

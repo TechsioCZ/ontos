@@ -1,4 +1,4 @@
-import { defineScopedRoutine } from '@app/core-runtime';
+import { defineScopedRoutine, trustedNow } from '@app/core-runtime';
 import type { OperationalScope, ScopedRoutineInvocationError, ScopedTransactionExecutor } from '@app/core-runtime';
 import { DateTime, Effect, Layer, Match, Option, Schema } from 'effect';
 
@@ -861,7 +861,15 @@ const purchaseLimitEvaluationSourceForBusinessSubject = (
       }
 
       return Effect.gen(function* loadCurrentPurchaseLimitEvaluation() {
-        const decidedAt = yield* DateTime.now;
+        const decidedAt = yield* trustedNow.pipe(
+          Effect.mapError((cause) =>
+            dependencyUnavailableFromCause(
+              PURCHASE_LIMIT_EVALUATION_SCOPE,
+              'The Purchase Limit decision has no trusted time',
+              cause,
+            ),
+          ),
+        );
         const [facts, policyState] = yield* Effect.all(
           [
             currentnessForTransaction
@@ -1070,7 +1078,15 @@ export const purchaseApprovalTriggerEvidenceSourceForTransaction = (
       ) => Effect.Effect<PurchaseLimitEvaluationCurrentFacts, PurchaseLimitDependencyUnavailable>,
       evidenceKind: ApprovalEvidenceKind,
     ) {
-      const evaluatedAt = yield* DateTime.now;
+      const evaluatedAt = yield* trustedNow.pipe(
+        Effect.mapError((cause) =>
+          approvalDependencyUnavailable(
+            'PURCHASE_LIMIT_EVALUATION',
+            'The approval evidence has no trusted time',
+            cause,
+          ),
+        ),
+      );
       const profileServices = profilePersistenceServicesForTransaction(
         transaction,
         {

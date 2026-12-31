@@ -13,6 +13,7 @@
  * itself, in process, from the holder's own profile, and applies exactly the rule the Market owner applies with them
  * (an active profile, the claimed Channel, seller and Market).
  */
+import { trustedNow } from '@app/core-runtime';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { callAnswer } from '@app/core-runtime/sdk';
 import type {
@@ -260,7 +261,7 @@ export const purchasePurposeMarketEligibility = Effect.fn('PurchasePurposeMarket
     }
     const marketQuestion = {
       channel: claim.channelId,
-      effectiveAt: DateTime.formatIso(yield* DateTime.now),
+      effectiveAt: DateTime.formatIso(yield* trustedNow.pipe(Effect.mapError(marketUnverifiableBecause))),
       explicitSelection: {
         marketRef: {
           moduleId: 'commerce.market-catalog',
@@ -334,7 +335,7 @@ export const purchasePurposeMarketEligibilityFromReference = Effect.fn('Purchase
       },
       marketContextRef,
     );
-    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const now = DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.mapError(marketUnverifiableBecause)));
     // The storefront seals its B2C reference for the `GUEST` audience (the display context Pricing prices), as the customer's
     // own display context accepts it; only the display-only one (no Guest session) is a Market fact, never a Guest's own.
     const isMarketPart =

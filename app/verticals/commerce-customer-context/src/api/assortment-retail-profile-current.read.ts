@@ -4,6 +4,7 @@ import {
   defineTenantModuleEntrypoint,
   readVerifiedGatewayActor,
   ReadPermissionDenied,
+  trustedNow,
 } from '@app/core-runtime';
 import type { OperationalScope, ReadHandlerContext } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
@@ -16,7 +17,7 @@ import type {
   AssortmentRetailProfileCurrentRequest,
   AssortmentRetailProfileCurrentResponse,
 } from '@app/commerce-customer-context-contracts/assortment-retail-profile-current';
-import { DateTime, Effect } from 'effect';
+import { Effect } from 'effect';
 import { profileServicesForVerifiedScope } from '../profile-service-factory.ts';
 import type { MarketSubjectRestrictionsCurrentServices } from './market-subject-restrictions-current.read.ts';
 
@@ -62,7 +63,7 @@ export const currentRetailProfile = Effect.fn('Commerce.currentRetailProfile')(f
     return notCurrent;
   }
   return {
-    observedAt: yield* DateTime.now,
+    observedAt: yield* trustedNow,
     profileId,
     revision,
     sellingLegalEntityId,

@@ -89,6 +89,7 @@ import { purchasePurposeAuthorityForTransaction } from '../../src/services/purch
 import { PurchaseCurrencyResolutionRequestSchema } from '../../shared/domain/purchase-currency-resolution.ts';
 import { unavailablePurchaseCurrencyDependency } from '../../shared/domain/purchase-currency-dependency.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * #325 on real PostgreSQL: the registered grant and revoke Actions, the governed reads with the owner's
@@ -1084,7 +1085,9 @@ const retailPortalPermissionGrantsScenario = Effect.gen(function* retailPortalPe
   expect(yield* subjectsOf(administrator)).toStrictEqual(listed());
 });
 
-it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     'grants and revokes one Retail Portal Permission through one Binding, on the next request',
     () => retailPortalPermissionGrantsScenario,

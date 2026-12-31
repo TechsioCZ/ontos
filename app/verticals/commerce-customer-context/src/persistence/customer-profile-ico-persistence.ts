@@ -3,6 +3,7 @@ import {
   ReadHandlerUnavailable,
   ReadHandlerNotFound,
   requireModuleOperation,
+  trustedNow,
 } from '@app/core-runtime';
 import type { ReadServiceFactory } from '@app/core-runtime';
 import { normalizeOfficialIdentifier } from '@app/party-registry/domain/identifier-contracts';
@@ -121,7 +122,7 @@ export const customerProfileIcoServices: ReadServiceFactory<
           ),
         ),
       );
-      const recordedAt = DateTime.formatIso(yield* DateTime.now);
+      const recordedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.mapError(unavailable)));
       const intent =
         input.operation === 'END'
           ? input

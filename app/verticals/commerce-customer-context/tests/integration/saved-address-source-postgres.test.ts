@@ -50,6 +50,7 @@ import { commerceCustomerContextRegistration } from '../../vertical.registration
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
 import { observedEligibleCounterpartyRole } from '../support/observed-counterparty-role.ts';
 import { allowFixtureSourceProcessing } from '../support/source-processing-allowance.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const platform = Layer.merge(NodeServices.layer, NodeCrypto.layer);
 const transport = () => ({
@@ -665,7 +666,9 @@ const nativeSourceAddressesScenario = Effect.gen(function* nativeSourceAddresses
   expect(yield* Effect.flip(read(receiptInput))).toMatchObject({ code: 'read_permission_denied' });
 });
 
-it.layer(Layer.merge(platform, UnrecordedStaffWritersLive), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.merge(platform, UnrecordedStaffWritersLive), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     'applies qualified native address effects and recovers only immutable minimal original evidence',
     () => nativeSourceAddressesScenario,

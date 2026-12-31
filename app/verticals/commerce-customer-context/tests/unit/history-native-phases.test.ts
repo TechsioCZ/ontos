@@ -9,6 +9,7 @@ import { customerHistoryPortsAfterCommit } from '../../src/history-production-se
 import { HistoryOwnerUnavailable } from '../../shared/domain/history-errors.ts';
 import { CustomerHistoryPortsService, unavailableCustomerHistoryPorts } from '../../shared/domain/history-ports.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -41,6 +42,8 @@ const input = {
     tenantId,
   },
 } as const;
+
+const opensTransactionWork = (sql: string) => !sql.includes('clock_timestamp() as');
 
 it.layer(NodeCrypto.layer)('registered history load/finish', (test) => {
   for (const scenario of ['CURRENT', 'OTHER_COUNTERPARTY', 'OTHER_COMPANY', 'GATE_DENIED'] as const) {
@@ -89,7 +92,9 @@ it.layer(NodeCrypto.layer)('registered history load/finish', (test) => {
         const outside = refuseInsideDatabaseTransaction('module-transport', 'history-owner').pipe(
           Effect.tap(() =>
             Effect.sync(() => {
-              expect(harness.snapshot().statements.at(-1)?.trim().toLowerCase()).toBe('commit');
+              // The step after the commit may ask the database's time, which opens no transaction.
+              const statements = harness.snapshot().statements.filter(opensTransactionWork);
+              expect(statements.at(-1)?.trim().toLowerCase()).toBe('commit');
               externalReads += 1;
             }),
           ),
@@ -143,7 +148,7 @@ it.layer(NodeCrypto.layer)('registered history load/finish', (test) => {
           expect(externalReads).toBe(0);
           expect(harness.snapshot().ownerQueries).toEqual([]);
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 });

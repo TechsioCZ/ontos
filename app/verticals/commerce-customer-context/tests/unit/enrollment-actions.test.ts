@@ -74,6 +74,7 @@ import type { StartPortalEnrollmentPayload } from '../../shared/actions/start-po
 import { StartPortalEnrollmentPayloadSchema } from '../../shared/actions/start-portal-enrollment.ts';
 import type { TerminatePortalEnrollmentPayload } from '../../shared/actions/terminate-portal-enrollment.ts';
 import { TerminatePortalEnrollmentPayloadSchema } from '../../shared/actions/terminate-portal-enrollment.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = Schema.decodeSync(EnrollmentTenantIdSchema)('10000000-0000-4000-8000-000000000001');
 const actorPrincipalId = Schema.decodeSync(EnrollmentPrincipalIdSchema)('20000000-0000-4000-8000-000000000001');
@@ -291,7 +292,7 @@ it.effect('start in the tenant context admits only a target company the caller i
     yield* prepareStartPortalEnrollment(startPayload, preparationContext(scope)).pipe(
       Effect.provideService(AccessDecisionGate, selectionGate('unavailable')),
     );
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('start derives Actor, Tenant and Action invocation from trusted Core context', () =>
@@ -376,7 +377,7 @@ for (const targetLegalEntityId of [otherLegalEntityId, undefined]) {
         }),
       );
       expect(failure.code).toBe('attempt_invalid');
-    }).pipe(Effect.provideService(AccessDecisionGate, selectionGate('unavailable'))),
+    }).pipe(Effect.provideService(AccessDecisionGate, selectionGate('unavailable')), withStandInDatabaseClock),
   );
 }
 
@@ -459,7 +460,7 @@ for (const targetLegalEntityId of [otherLegalEntityId, undefined]) {
         );
         expect(failure.code).toBe('attempt_invalid');
         expect(taken).toBe(false);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 }
 

@@ -10,6 +10,7 @@ import {
   toTrustedCommerceQuantityAssignmentCommand,
 } from '../../shared/domain/customer-commerce-policy-administration.ts';
 import type { CommerceQuantityAssignmentCommand } from '../../shared/domain/customer-commerce-policy-administration.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const foreignTenantId = '22222222-2222-4222-8222-222222222222';
@@ -152,7 +153,7 @@ it.effect('keeps same-Tenant assignment and UNASSIGN delegation on the original 
       });
       expect(received[0]).toMatchObject(payload);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it('retains the strict trusted-command cross-reference Tenant invariant', () => {

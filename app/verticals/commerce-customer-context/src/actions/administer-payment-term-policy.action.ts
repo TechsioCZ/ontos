@@ -3,7 +3,7 @@
 // @ontos-action-slug administer-payment-term-policy
 /* oxlint-disable effect-native/no-manual-tag-comparison, effect-native/no-unbranded-identifier-schema, eslint/prefer-destructuring -- Generated Action adapter mirrors domain-owned tagged payloads and identifiers; tracked in: #333; remove-when: Codesmith emits shared audit-subject projections. */
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 import {
   CustomerCommercePolicyAdministrationRejected,
@@ -40,7 +40,10 @@ const domainEvents = { [EVENT_TYPE]: PaymentTermPolicyChangedEventSchema } as co
 
 const failScope = (reasonText: string) =>
   new CustomerCommercePolicyAdministrationRejected({ code: 'SCOPE_MISMATCH', reason: reasonText, retryable: false });
-const observedAt = DateTime.now.pipe(Effect.map((instant) => DateTime.formatIso(instant)));
+const observedAt = trustedNow.pipe(
+  Effect.orDie,
+  Effect.map((instant) => DateTime.formatIso(instant)),
+);
 
 const handleAdministerPaymentTermPolicy = Effect.fn('AdministerPaymentTermPolicyAction.handle')(function* handle(
   payload: AdministerPaymentTermPolicyPayload,

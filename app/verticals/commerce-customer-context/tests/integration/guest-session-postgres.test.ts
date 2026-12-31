@@ -18,6 +18,7 @@ import { currentGuestSession, verifyPresentedGuestSession } from '../../src/serv
 import { guestSessionRefOf } from '../../shared/domain/guest-session.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -152,7 +153,7 @@ const guestSessionRecordsScenario = Effect.gen(function* guestSessionRecords() {
   expect(privileges).toEqual({ raw: false });
 });
 
-it.layer(platform, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(platform, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'records a Guest session, keeps it to its Storefront and ends it on expiry and revocation',
     () => guestSessionRecordsScenario,

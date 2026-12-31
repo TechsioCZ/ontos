@@ -42,6 +42,7 @@ import { revokeCounterpartyAccessInvitationAction } from '../../src/actions/revo
 import { revokeCounterpartyCommerceAccessAction } from '../../src/actions/revoke-counterparty-commerce-access.action.ts';
 import type { BootstrapCounterpartyAccessAdministratorResultSchema } from '../../shared/actions/bootstrap-counterparty-access-administrator.ts';
 import type { GrantCounterpartyAccessInput } from '../../shared/domain/access-port.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const compositionRevision = 'a'.repeat(64);
 
@@ -588,7 +589,7 @@ it.layer(unusedAccessDependencies)((suite) => {
       const replay = yield* run('ALREADY_PENDING');
       expect(replay.domainEvents).toHaveLength(0);
       expect(replay.outboxMessages).toHaveLength(0);
-    }).pipe(atInvitationCreation),
+    }).pipe(atInvitationCreation, withStandInDatabaseClock),
   );
 
   suite.effect('attaches invitation-resent outbox only for an actual resend', () =>
@@ -726,7 +727,7 @@ it.layer(unusedAccessDependencies)((suite) => {
         expect(stops).toStrictEqual([
           { invitationId: invitation.invitationRef.resourceId, proofReference: sealedProof.proofReference },
         ]);
-      }).pipe(atInvitationCreation),
+      }).pipe(atInvitationCreation, withStandInDatabaseClock),
   );
 
   const deliveryRequest = { issuedAt: grantedAt, proofReference: 'sealed-proof-ref-1' } as const;
@@ -787,7 +788,7 @@ it.layer(unusedAccessDependencies)((suite) => {
         expect(material.outboxMessages).toHaveLength(0);
         expect(material.domainEvents).toHaveLength(0);
       }
-    }).pipe(atInvitationCreation),
+    }).pipe(atInvitationCreation, withStandInDatabaseClock),
   );
 
   const deliveryTopic = 'commerce.customer-context.counterparty-invitation-delivery-requested.v1';
@@ -854,7 +855,7 @@ it.layer(unusedAccessDependencies)((suite) => {
         expect(delivery?.domainEventIndex).toBe(0);
         expect(material.outboxMessages).toHaveLength(2);
       }
-    }).pipe(atInvitationCreation),
+    }).pipe(atInvitationCreation, withStandInDatabaseClock),
   );
 
   suite.effect('attaches invitation-revoked outbox only for an actual revocation', () =>

@@ -11,6 +11,7 @@ import {
   ReadPermissionDenied,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
 import { readAnswer } from '@app/core-runtime/sdk/read';
@@ -201,7 +202,7 @@ export const runPaymentTermsResolution = Effect.fn('PaymentTermsResolutionRead.r
       });
     }
   }
-  const input = { ...request, at: DateTime.formatIso(yield* DateTime.now) };
+  const input = { ...request, at: DateTime.formatIso(yield* trustedNow) };
   const read = yield* context.transaction((services) => services.readSnapshot(input));
   const answered = (outcome: PaymentTermsResolutionResponse, definitions: readonly PaymentTermDefinition[]) =>
     withPaymentTermsEvidence({

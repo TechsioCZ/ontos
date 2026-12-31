@@ -48,6 +48,7 @@ import {
 } from '../../src/persistence/address-persistence.ts';
 import { commerceCustomerContextOwnerAuthorizationOverlayLive } from '../../src/persistence/owner-authorization-overlay.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -659,14 +660,13 @@ const nativePurchasePermissionPlans = Effect.gen(function* nativePurchasePermiss
   return yield* Effect.void;
 });
 
-it.layer(Layer.merge(nativeServices, UnrecordedStaffWritersLive), { excludeTestServices: true })(
-  'native purchase permission plans',
-  (suite) => {
-    suite.effect(
-      'guards the native purchase Reads and returns declared invoice identifiers with current owner evidence',
-      () => nativePurchasePermissionPlans,
-      // Two receiver processes and the Tenant's v2 access bootstrap and projection.
-      120_000,
-    );
-  },
-);
+it.layer(Layer.merge(Layer.merge(nativeServices, UnrecordedStaffWritersLive), standInDatabaseClock), {
+  excludeTestServices: true,
+})('native purchase permission plans', (suite) => {
+  suite.effect(
+    'guards the native purchase Reads and returns declared invoice identifiers with current owner evidence',
+    () => nativePurchasePermissionPlans,
+    // Two receiver processes and the Tenant's v2 access bootstrap and projection.
+    120_000,
+  );
+});

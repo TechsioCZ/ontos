@@ -8,6 +8,7 @@ import {
 } from '../../shared/domain/customer-group-membership-snapshot.ts';
 import { admitCustomerGroupMembershipSnapshotAction } from '../../src/actions/admit-customer-group-membership-snapshot.action.ts';
 import { CommerceSourceProcessingEligibility } from '../../src/integrations/source-processing-eligibility.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const owner = 'commerce.customer-context';
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -104,7 +105,7 @@ it.effect('records each exact Group whose Current facts admitted the source snap
       expect(group).not.toHaveProperty('evidencePayloadJson');
     }
     expect(evidence.domainEvents).toEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('does not claim fresh Group reads when returning an existing snapshot proof', () =>
@@ -138,5 +139,5 @@ it.effect('does not claim fresh Group reads when returning an existing snapshot 
         expect(event.targetResourceId).toBeUndefined();
       }
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

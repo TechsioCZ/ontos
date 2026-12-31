@@ -3,7 +3,7 @@
 // @ontos-action-slug administer-purchase-currency-policy
 /* oxlint-disable effect-native/no-manual-tag-comparison, effect-native/no-unbranded-identifier-schema, eslint/prefer-destructuring -- Generated Action adapter mirrors domain-owned tagged payloads and identifiers; tracked in: #333; remove-when: Codesmith emits shared audit-subject projections. */
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 import {
   PurchaseCurrencyPolicyAdministrationPayloadSchema,
@@ -44,7 +44,10 @@ const failScope = (reasonText: string) =>
     reason: reasonText,
     retryable: false,
   });
-const observedAt = DateTime.now.pipe(Effect.map((instant) => DateTime.formatIso(instant)));
+const observedAt = trustedNow.pipe(
+  Effect.orDie,
+  Effect.map((instant) => DateTime.formatIso(instant)),
+);
 
 const handleAdministerPurchaseCurrencyPolicy = Effect.fn('AdministerPurchaseCurrencyPolicyAction.handle')(
   function* handle(

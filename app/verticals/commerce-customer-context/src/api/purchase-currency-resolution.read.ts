@@ -10,6 +10,7 @@ import {
   ReadPermissionDenied,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import type {
   OperationalScope,
@@ -230,6 +231,17 @@ const completePurchaseCurrencyResolutionRead = (
     ? Effect.succeed({ evidence: { resultCount: 1 }, result })
     : Effect.fail(result);
 
+const currencyOwnerUnavailable = (cause: unknown) =>
+  Object.defineProperty(
+    new PurchaseCurrencyDependencyUnavailable({
+      code: 'currency_policy_unavailable',
+      reason: 'The Purchase Currency owner transaction is unavailable',
+      retryable: true,
+    }),
+    'cause',
+    { configurable: true, value: cause },
+  );
+
 export const handlePurchaseCurrencyResolution = Effect.fn(
   'PurchaseCurrencyResolutionRead.handlePurchaseCurrencyResolution',
 )(function* purchaseCurrencyResolutionReadEffect(
@@ -268,7 +280,7 @@ export const handlePurchaseCurrencyResolution = Effect.fn(
       reason: 'The requested Storefront differs from the trusted operational context',
     });
   }
-  const observedAt = yield* DateTime.now.pipe(Effect.map(DateTime.formatIso));
+  const observedAt = yield* trustedNow.pipe(Effect.mapError(currencyOwnerUnavailable), Effect.map(DateTime.formatIso));
   const current = yield* context.services.loadCurrent(input, observedAt);
   const outcome = resolvePurchaseCurrencyReadOutcome(input, current, observedAt);
   const { issueEvidence } = context.services;
@@ -348,17 +360,6 @@ const currencyTrust = Effect.fn('PurchaseCurrencyResolutionRead.serviceFactory')
 });
 
 type CurrencyTrust = Effect.Success<ReturnType<typeof currencyTrust>>;
-
-const currencyOwnerUnavailable = (cause: unknown) =>
-  Object.defineProperty(
-    new PurchaseCurrencyDependencyUnavailable({
-      code: 'currency_policy_unavailable',
-      reason: 'The Purchase Currency owner transaction is unavailable',
-      retryable: true,
-    }),
-    'cause',
-    { configurable: true, value: cause },
-  );
 
 const finishCurrency = Effect.fn('PurchaseCurrencyResolutionRead.finish')(function* finishCurrency(
   input: PurchaseCurrencyResolutionRequest,

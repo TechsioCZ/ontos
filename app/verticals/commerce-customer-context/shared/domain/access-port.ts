@@ -78,7 +78,8 @@ export interface CreateCounterpartyAccessInvitationInput extends AccessOperation
   readonly counterpartyRef: CounterpartyRef;
   readonly deliveryMethod: 'VERIFIED_CONTACT_POINT' | 'APPROVED_RECIPIENT_DISCOVERY';
   readonly deliveryReference: string;
-  readonly expiresAt: AccessInstant;
+  /** Omitted, the owner's database gives the full lifetime. */
+  readonly expiresAt?: AccessInstant | undefined;
   readonly intendedPermissions: readonly CounterpartyPermissionCode[];
   readonly reason: string;
   readonly scope: CounterpartyPermissionScope;

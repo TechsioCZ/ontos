@@ -39,6 +39,7 @@ import {
   retailSelfEnrollmentRequestDigest,
 } from '../../src/enrollment/journeys/retail-self-enrollment-contracts.ts';
 import { RETAIN_RETAIL_RESULTS_TRANSITION } from '../../src/enrollment/journeys/retail-enrollment-restart.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const uid = (value: number) => `77000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
 const tenantId = uid(1);
@@ -504,7 +505,7 @@ for (const restart of [false, true]) {
           expect(test.identityReads()).toBe(1);
           expect(test.identityLocks()).toBe(1);
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 }
@@ -531,7 +532,7 @@ it.effect('consumes prepared target once and refuses another actual Action or co
       .run((transaction) => prepared(transaction, test.scope, revision, payload, invocationId))
       .pipe(Effect.result);
     expect(Result.isFailure(replay)).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('the actual binding registration rechecks target identity before the native mutation and portal grant', () =>
@@ -579,5 +580,5 @@ it.effect('the actual binding registration rechecks target identity before the n
       expect(test.statements.some((statement) => statement.startsWith('insert'))).toBe(false);
       return yield* Effect.void;
     }).pipe(Effect.provideContext(testServices)),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

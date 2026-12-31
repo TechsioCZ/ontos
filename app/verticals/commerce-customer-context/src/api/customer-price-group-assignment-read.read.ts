@@ -6,6 +6,7 @@ import {
   OperationContextUnavailable,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import type { ReadLoadContext } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
@@ -152,7 +153,7 @@ export const customerPriceGroupAssignmentReadRead = defineRead(
     }
     const trustedScope = { ...scope, legalEntityId: scope.legalEntityId };
     return Effect.succeed({
-      now: DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+      now: trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso)),
       profileValidation: customerPriceGroupProfileValidationForTransaction(transaction, trustedScope),
       store: customerPriceGroupAssignmentStoreForTransaction(transaction, trustedScope),
     });

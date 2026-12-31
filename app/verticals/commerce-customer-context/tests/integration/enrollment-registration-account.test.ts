@@ -95,6 +95,7 @@ import {
 import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
 import { environmentTestAccessTarget, grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
 import { seedCommercePortalCoreRealm } from '../support/counterparty-invitation-core-realm.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const issuedFixtureExpiry = Effect.fn('EnrollmentAccountFixture.issuedExpiry')(function* issuedExpiry(
   assertion: string,
@@ -302,12 +303,14 @@ const registrationAccountAcceptanceScenario = Effect.gen(function* registrationA
     );
 });
 
-it.layer(commercePortalAuthPlatformCryptoLive, { excludeTestServices: true })((suite) => {
-  suite.effect(
-    'persists immutable credential-free registration and admits only exact live scoped account bindings',
-    () => registrationAccountAcceptanceScenario,
-  );
-});
+it.layer(Layer.merge(commercePortalAuthPlatformCryptoLive, standInDatabaseClock), { excludeTestServices: true })(
+  (suite) => {
+    suite.effect(
+      'persists immutable credential-free registration and admits only exact live scoped account bindings',
+      () => registrationAccountAcceptanceScenario,
+    );
+  },
+);
 
 const unusedAccountMutation = () => Effect.die('Account admission may only resolve the presented provider session');
 
@@ -714,9 +717,11 @@ const immediatelyAdmitsVerifiedEnrollmentScenario = Effect.gen(function* immedia
   return yield* Effect.void;
 });
 
-it.layer(commercePortalAuthPlatformCryptoLive, { excludeTestServices: true })((suite) => {
-  suite.effect(
-    'admits the new provider account immediately after verification and one parked enrollment resume',
-    () => immediatelyAdmitsVerifiedEnrollmentScenario,
-  );
-});
+it.layer(Layer.merge(commercePortalAuthPlatformCryptoLive, standInDatabaseClock), { excludeTestServices: true })(
+  (suite) => {
+    suite.effect(
+      'admits the new provider account immediately after verification and one parked enrollment resume',
+      () => immediatelyAdmitsVerifiedEnrollmentScenario,
+    );
+  },
+);

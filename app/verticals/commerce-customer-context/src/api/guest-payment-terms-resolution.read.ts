@@ -7,6 +7,7 @@ import {
   ReadPermissionDenied,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
 import { readAnswer } from '@app/core-runtime/sdk/read';
@@ -165,7 +166,7 @@ export const runGuestPaymentTermsResolution = Effect.fn('GuestPaymentTermsResolu
     }
   }
   // Server-observed Current instant. Request timestamps are never trusted as policy authority.
-  const currentAt = DateTime.formatIso(yield* DateTime.now);
+  const currentAt = DateTime.formatIso(yield* trustedNow);
   const currentInput = { ...input, at: currentAt };
   const answered = (outcome: PaymentTermsResolutionOutcome, definitions: readonly PaymentTermDefinition[]) =>
     withPaymentTermsEvidence({

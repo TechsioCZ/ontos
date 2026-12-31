@@ -131,6 +131,7 @@ import {
 import { nativeTestDatabaseContainer } from '../support/native-test-database.ts';
 import { observedEligibleCounterpartyRole } from '../support/observed-counterparty-role.ts';
 import { allowFixtureSourceProcessing } from '../support/source-processing-allowance.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -1067,7 +1068,7 @@ const nativeFixture = Effect.fn('GroupArchive.nativeFixture')(function* nativeFi
   };
 });
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('ends a genuinely scheduled membership at Archive and never restores it through Reactivate', () =>
     Effect.gen(function* scheduledArchive() {
       const test = yield* nativeFixture();
@@ -1594,7 +1595,7 @@ const serialization = Effect.fn('GroupArchive.serialization')(function* serializ
   expect((yield* test.read((yield* test.now()).at)).items).toEqual([]);
 });
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('serializes committed future Remove before waiting Archive without skipping ENDED', () =>
     serialization('REMOVE'),
   );

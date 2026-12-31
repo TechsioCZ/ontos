@@ -148,6 +148,7 @@ import {
 import { makeCapturingCounterpartyInvitationProofSealer } from '../support/counterparty-invitation-proof-capture.ts';
 import { acquireOutlivingCleanup } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { fixturePreflightDatabaseLive } from '../support/database-identities.ts';
+import { standInDatabaseClock, withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const TEST_STOREFRONT_ORIGIN = 'https://storefront.example.test';
 
@@ -362,7 +363,7 @@ it.live('installs the two-party account-creation capability, not a fail-closed l
 
     // The provider effect is reachable only through an authorized claim: no account exists.
     expect(yield* portalAccountsFor(email)).toStrictEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('installs an owner preparation port for every declared Retail self-enrollment transition', () =>
@@ -389,7 +390,7 @@ it.live('installs an owner preparation port for every declared Retail self-enrol
     );
 
     expect(outcomes.map((outcome) => outcome.outcome)).toStrictEqual(['denied', 'denied', 'denied', 'denied']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('still fails closed for an owner transition no installed port declares', () =>
@@ -405,7 +406,7 @@ it.live('still fails closed for an owner transition no installed port declares',
     const outcome = yield* authority.prepare(bindingFor('some.other.module', 'some.other.transition'));
 
     expect(outcome.outcome).toBe('unavailable');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 /**
@@ -484,7 +485,7 @@ it.live('installs the enrollment continuation, not the fail-closed leaf', () =>
     );
 
     expect(Schema.is(CommerceEnrollmentAttemptNotFound)(failure)).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 /** One start request from a trusted origin, carrying a gateway assertion only when given one. */
@@ -535,7 +536,7 @@ it.live(
         status: 401,
       });
       expect(yield* portalAccountsFor(email)).toStrictEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.live('refuses a Retail self-enrollment that names an invitation at the transport boundary', () =>
@@ -562,7 +563,7 @@ it.live('refuses a Retail self-enrollment that names an invitation at the transp
     // every journey reaches the governed Action instead and answers 401 here.
     expect(response.status).toBe(400);
     expect(yield* portalAccountsFor(email)).toStrictEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('refuses an Existing-account start that names an invitation at the transport boundary', () =>
@@ -589,7 +590,7 @@ it.live('refuses an Existing-account start that names an invitation at the trans
     // from the governed Action instead, and this assertion fails.
     expect(response.status).toBe(400);
     expect(yield* portalAccountsFor(email)).toStrictEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('refuses an Existing-account start that carries a password at the transport boundary', () =>
@@ -617,7 +618,7 @@ it.live('refuses an Existing-account start that carries a password at the transp
     // reached.
     expect(response.status).toBe(400);
     expect(yield* portalAccountsFor(email)).toStrictEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 /**
@@ -800,7 +801,7 @@ it.live('records the created portal account on the transition the start route cl
         ),
       ),
     ).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('replays the owner claim of a start retried under the same Idempotency-Key', () =>
@@ -853,7 +854,7 @@ it.live('replays the owner claim of a start retried under the same Idempotency-K
     expect(retry).toStrictEqual(first);
     // One owner operation, not two: the retry claimed nothing new and dispatched nothing.
     expect(yield* readEnrollmentAcceptanceOperations(fixture, attempt.portalEnrollmentAttemptId)).toHaveLength(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 /**
@@ -944,7 +945,7 @@ it.live('serves the enrollment start route from the installed realm under ordina
     // The refusal happened before any provider effect: an unauthenticated caller creates no
     // account. Removing the governance gate would leave a row here.
     expect(yield* portalAccountsFor(email)).toStrictEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 /**
@@ -1138,7 +1139,7 @@ it.live(
         revision: attempt.revision,
         state: 'VERIFICATION_REQUIRED',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   180_000,
 );
 
@@ -1309,7 +1310,7 @@ it.live(
         state: 'IN_PROGRESS',
       });
       return yield* Effect.void;
-    }),
+    }).pipe(withStandInDatabaseClock),
   180_000,
 );
 
@@ -1433,7 +1434,7 @@ it.live(
         }),
       );
       expect(halted.reason).not.toContain('provider account subject');
-    }),
+    }).pipe(withStandInDatabaseClock),
   180_000,
 );
 
@@ -1502,7 +1503,7 @@ it.live(
       expect(response.status).toBe(503);
       expect(response.headers.get('content-type')).toContain('application/problem+json');
       expect(yield* enrollmentAttemptCount(fixture)).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   180_000,
 );
 
@@ -1580,7 +1581,7 @@ it.live(
       );
       expect(authenticated.status).not.toBe(429);
       expect(yield* enrollmentStartBudgetKeys(email)).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   180_000,
 );
 
@@ -1642,7 +1643,7 @@ it.live(
       // Two durable rows for this address, one per Principal, which is what makes the refusal
       // above one caller's own limit rather than the address'. A client-keyed budget writes one.
       expect(yield* enrollmentStartBudgetKeys(email)).toHaveLength(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
   180_000,
 );
 
@@ -1699,7 +1700,7 @@ it.live(
       // accounts by varying only the address.
       expect((yield* startAs()).status).toBe(429);
       expect(yield* enrollmentStartBudgetKeys(email)).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   180_000,
 );
 
@@ -1741,7 +1742,7 @@ it.live(
         status: 401,
       });
       expect(yield* enrollmentAttemptCount(fixture)).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   180_000,
 );
 
@@ -1839,7 +1840,7 @@ it.live(
       // No Attempt exists for any of this: the ownership probe never persists one, and neither
       // does a budget refusal.
       expect(yield* enrollmentAttemptCount(fixture)).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   180_000,
 );
 
@@ -1892,7 +1893,7 @@ it.live(
       // different address, is not refused by address A's exhaustion.
       const addressB = `enrollment-http-${randomUUID()}@example.test`;
       expect((yield* startAs(addressB)).status).not.toBe(429);
-    }),
+    }).pipe(withStandInDatabaseClock),
   180_000,
 );
 
@@ -1951,7 +1952,7 @@ it.live(
       // A second customer's session, behind the very same shared Storefront Principal, is still
       // admitted: this is the P1 fix — a route-wide, Principal-only budget would answer 429 here.
       expect((yield* probeAs(second)).status).not.toBe(429);
-    }),
+    }).pipe(withStandInDatabaseClock),
   180_000,
 );
 
@@ -2163,7 +2164,7 @@ const governedStartRequest = (
   });
 };
 
-it.layer(tenantAccessServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(tenantAccessServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'spends one caller assertion once for the whole composed start and refuses its replay',
     () =>
@@ -2315,7 +2316,7 @@ const STOREFRONT_EDGE_BUILD = 'enrollment-journeys-http-edge';
  * session's own: the Storefront client is the subject and the edge the calling module. The edge asks for its
  * Tenant and names the registered seller in the payload. Relaying the token's company is refused before start.
  */
-it.layer(tenantAccessServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(tenantAccessServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'starts the Retail enrollment the Storefront API edge relays for its Tenant, and refuses it relayed for a company',
     () =>
@@ -3260,7 +3261,7 @@ it.live(
         .where(eq(user.email, email))
         .pipe(Effect.orDie);
       expect(verified?.emailVerified).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   180_000,
 );
 
@@ -3414,7 +3415,7 @@ const storefrontClientStartsOnlyInItsCompanyScenario = Effect.gen(function* stor
   expect(yield* enrollmentAttemptCount(fixture)).toBe(1);
 });
 
-it.layer(tenantAccessServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(tenantAccessServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'admits a registered Storefront client only in its registered company, through the start and its transition claim',
     () => storefrontClientStartsOnlyInItsCompanyScenario,
@@ -3482,6 +3483,6 @@ it.live(
         code: 'enrollment_rejected',
       });
       expect(yield* enrollmentAttemptCount(fixture)).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   180_000,
 );

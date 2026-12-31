@@ -18,6 +18,7 @@ import {
   makeCommerceQuantityResolutionServices,
   handleCommerceQuantityResolution,
 } from '../../src/api/commerce-quantity-resolution.read.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const sellingLegalEntityId = '20000000-0000-4000-8000-000000000001';
@@ -103,7 +104,7 @@ it.effect('uses server observation time and retains the typed domain outcome', (
         lineIds: ['line-1'],
       },
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects claimed purchasing scope before invoking dependencies', () =>

@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.customer-context
 // @ontos-action-slug change-retail-payment-term-preference
 import type { ActionHandlerContext, ActionServiceFactory, ActionServicePreparationContext } from '@app/core-runtime';
-import { OperationContextUnavailable, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { OperationContextUnavailable, defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Match, Schema } from 'effect';
 import { PaymentTermReferenceSchema, PaymentTermsTimestampSchema } from '../../shared/domain/payment-term-contracts.ts';
 import { isEffectiveAt, settlePreferenceChange } from '../../shared/domain/payment-terms.ts';
@@ -235,7 +235,7 @@ const handleChangeRetailPaymentTermPreference = Effect.fn('ChangeRetailPaymentTe
     }
 
     // An instant the caller left out is this commit's own, so a repeat under the same key states the same content.
-    const committedAt = DateTime.formatIso(yield* DateTime.now);
+    const committedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
     const result = yield* context.services.changePreference(payload, {
       actionInvocationId: context.actionInvocationId,
       committedAt,

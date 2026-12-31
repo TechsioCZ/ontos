@@ -37,6 +37,7 @@ import {
 } from '../../src/portal-auth/storefront-discovery-proof.ts';
 import { counterpartyDiscoveryServices } from '../../src/services/counterparty-discovery-subject.ts';
 import { retailDiscoveryServices } from '../../src/services/retail-discovery-subject.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -448,7 +449,7 @@ it.effect('issues only for the original channel portal person and never accepts 
     ]) {
       expect(Option.isNone(decode(attempt))).toBe(true);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect(
@@ -494,7 +495,7 @@ it.effect(
       }
       expect(DateTime.toEpochMillis(bounded.context.nextApplicabilityBoundary)).toBe(state.expiresAt);
       return yield* Effect.void;
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect(
@@ -531,7 +532,7 @@ it.effect(
       yield* TestClock.adjust('30 seconds');
       expect(yield* verify(token)).toEqual({ outcome: 'DENIED' });
       expect(state.coreReads).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('asks each owner once and together, and still catches a grant revoked before the last one answers', () =>
@@ -551,7 +552,7 @@ it.effect('asks each owner once and together, and still catches a grant revoked 
     expect(yield* Fiber.join(pending)).toEqual({ outcome: 'DENIED' });
     expect(calls).toEqual(['currentStorefront', 'resolveMarket']);
     expect(state.coreReads).toBe(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 /*
@@ -588,7 +589,7 @@ it.effect('refuses at the next admission of the same request whatever changed af
       expect(revised.context.evidenceRef).not.toEqual(first.context.evidenceRef);
     }
     return yield* Effect.void;
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('refuses an application or session that ends while the owners answer, and never outlives either', () =>
@@ -608,7 +609,7 @@ it.effect('refuses an application or session that ends while the owners answer, 
       yield* TestClock.adjust('1 second');
       expect(yield* Fiber.join(pending)).toEqual({ outcome: 'DENIED' });
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('answers the Registry refusal first, then Market, then the person, whichever owner refuses', () =>
@@ -618,7 +619,7 @@ it.effect('answers the Registry refusal first, then Market, then the person, whi
     expect(yield* verify(token)).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
     state.registryGone = 'RETIRED';
     expect(yield* verify(token)).toEqual({ outcome: 'DENIED' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('loses admission on session, Core, binding, grant, profile or either commercial owner changing', () =>
@@ -645,7 +646,7 @@ it.effect('loses admission on session, Core, binding, grant, profile or either c
     }
     Object.assign(state, original, { marketUncertified: true });
     expect(yield* verify(token)).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('denies the next signed-in admission once the Market or the Storefront application stops admitting it', () =>
@@ -662,5 +663,5 @@ it.effect('denies the next signed-in admission once the Market or the Storefront
       Object.assign(state, original, change);
       expect(yield* verify(token)).toEqual({ outcome: 'DENIED' });
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

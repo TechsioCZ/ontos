@@ -43,6 +43,7 @@ import {
   makeEnrollmentProfileReconciliationFixture,
 } from '../support/enrollment-profile-reconciliation.fixture.ts';
 import { everyTenantTestCredentials } from '../support/tenant-workload-credentials.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 type NativeProfileFixture = Effect.Success<ReturnType<typeof makeEnrollmentProfileReconciliationFixture>>;
 
@@ -318,174 +319,178 @@ const expectNativeRecovery = (
   });
 };
 
-it.layer(enrollmentProfileReconciliationLayer, { excludeTestServices: true })((nativeIt) => {
-  nativeIt.effect('reconciles a committed Retail Customer Profile ensure whose response was lost', () =>
-    Effect.scoped(
-      Effect.gen(function* lostEnsureResponse() {
-        const native = yield* makeEnrollmentProfileReconciliationFixture();
-        native.loseNextAcknowledgement();
-        const lost = yield* Effect.flip(native.ensure());
-        expect(Schema.is(ActionCommitIndeterminate)(lost)).toBe(true);
-        if (!Schema.is(ActionCommitIndeterminate)(lost)) {
-          return yield* Effect.die('The registered ensure did not reach the controlled lost acknowledgement');
-        }
-        const profile = yield* native.readProfile();
-        expect(Option.isSome(profile)).toBe(true);
-        if (Option.isNone(profile)) {
-          return yield* Effect.die('The native ensure committed no Retail Customer Profile');
-        }
-        const resolution = yield* reconcileThrough(
-          native,
-          ensureTransition,
-          contextFor(native, [indeterminateEnsure(native)]),
-          reconciliationFor(native, ensureTransition, native.ensureInvocationId),
-        );
-
-        expectNativeRecovery(native, ensureTransition, native.ensureInvocationId);
-        expect(native.recoveries[0]?.result).toMatchObject({
-          invocationId: lost.invocationId,
-          retryCommand: false,
-          state: 'COMMITTED',
-        });
-        expect(resolution.status).toBe('SUCCEEDED');
-        expect(String(resolution.outcomeCode)).toBe('retail_customer_profile_ensured');
-        expect(String(resolution.resultReference)).toBe(profile.value.profileRef.resourceId);
-        return yield* Effect.void;
-      }),
-    ),
-  );
-
-  nativeIt.effect('retries an uncommitted Retail Customer Profile ensure only under its original command key', () =>
-    Effect.scoped(
-      Effect.gen(function* ensureNeverCommitted() {
-        const native = yield* makeEnrollmentProfileReconciliationFixture();
-        // A real profile exists, but another command created it. Its existence cannot prove that
-        // the original key committed. Native recovery must answer NOT_STARTED before a real retry.
-        const differentKey = randomUUID();
-        const differentCommand = yield* native.ensure(differentKey);
-        expect(differentCommand.outcome).toBe('PROFILE_CREATED');
-        const differentExecution = yield* native.resolveCommand(ensureTransition.transitionKey, differentKey);
-        const resolution = yield* reconcileThrough(
-          native,
-          ensureTransition,
-          contextFor(native, [indeterminateEnsure(native)]),
-          reconciliationFor(native, ensureTransition, native.ensureInvocationId),
-        );
-        expectNativeRecovery(native, ensureTransition, native.ensureInvocationId, 200);
-        expect(native.recoveries[0]?.result).toEqual({ retryCommand: true, state: 'NOT_STARTED' });
-        expect(resolution.status).toBe('SUCCEEDED');
-        expect(String(resolution.resultReference)).toBe(differentCommand.profileRef.resourceId);
-        const execution = yield* native.resolveCommand(ensureTransition.transitionKey, native.ensureInvocationId);
-        expect(execution).toMatchObject({
-          actionKey: ensureTransition.transitionKey,
-          retryCommand: false,
-          state: 'COMMITTED',
-        });
-        if (execution.state !== 'COMMITTED' || differentExecution.state !== 'COMMITTED') {
-          return yield* Effect.die('The exact ensure commands did not commit separately');
-        }
-        // The redispatch committed its own command and left the other command's result alone.
-        expect(execution.invocationId).not.toBe(differentExecution.invocationId);
-        return yield* Effect.void;
-      }),
-    ),
-  );
-
-  nativeIt.effect(
-    'settles a committed Retail Portal Profile Binding whose response was lost, with its grants already Current',
-    () =>
+it.layer(Layer.merge(enrollmentProfileReconciliationLayer, standInDatabaseClock), { excludeTestServices: true })(
+  (nativeIt) => {
+    nativeIt.effect('reconciles a committed Retail Customer Profile ensure whose response was lost', () =>
       Effect.scoped(
-        Effect.gen(function* lostBindResponse() {
+        Effect.gen(function* lostEnsureResponse() {
           const native = yield* makeEnrollmentProfileReconciliationFixture();
-          const ensured = yield* native.ensure();
-          expect(ensured.outcome).toBe('PROFILE_CREATED');
           native.loseNextAcknowledgement();
-          const lost = yield* Effect.flip(native.bind(ensured.profileRef));
+          const lost = yield* Effect.flip(native.ensure());
           expect(Schema.is(ActionCommitIndeterminate)(lost)).toBe(true);
           if (!Schema.is(ActionCommitIndeterminate)(lost)) {
-            return yield* Effect.die('The registered binding did not reach the controlled lost acknowledgement');
+            return yield* Effect.die('The registered ensure did not reach the controlled lost acknowledgement');
           }
-          const binding = yield* native.readBinding(ensured.profileRef);
-          expect(Option.isSome(binding)).toBe(true);
-          if (Option.isNone(binding)) {
-            return yield* Effect.die('The native binding committed no Retail Portal Profile Binding');
+          const profile = yield* native.readProfile();
+          expect(Option.isSome(profile)).toBe(true);
+          if (Option.isNone(profile)) {
+            return yield* Effect.die('The native ensure committed no Retail Customer Profile');
           }
           const resolution = yield* reconcileThrough(
             native,
-            bindTransition,
-            contextFor(native, [succeededEnsure(native, ensured.profileRef.resourceId), indeterminateBind(native)]),
-            reconciliationFor(native, bindTransition, native.bindInvocationId),
+            ensureTransition,
+            contextFor(native, [indeterminateEnsure(native)]),
+            reconciliationFor(native, ensureTransition, native.ensureInvocationId),
           );
 
-          expectNativeRecovery(native, bindTransition, native.bindInvocationId);
+          expectNativeRecovery(native, ensureTransition, native.ensureInvocationId);
           expect(native.recoveries[0]?.result).toMatchObject({
             invocationId: lost.invocationId,
             retryCommand: false,
             state: 'COMMITTED',
           });
-          // The binding commits with its ACTIVE grant in one transaction, so the lost answer
-          // settles from the durable owner row and the live baseline it carries.
-          expect(resolution).toMatchObject({
-            actorPrincipalId: native.actorPrincipalId,
-            outcomeCode: 'retail_portal_profile_bound',
-            status: 'SUCCEEDED',
-          });
-          expect(String(resolution.resultReference)).toBe(binding.value.bindingRef.resourceId);
+          expect(resolution.status).toBe('SUCCEEDED');
+          expect(String(resolution.outcomeCode)).toBe('retail_customer_profile_ensured');
+          expect(String(resolution.resultReference)).toBe(profile.value.profileRef.resourceId);
           return yield* Effect.void;
         }),
       ),
-  );
+    );
 
-  nativeIt.effect('preserves the binding owned by a different command when the original-key retry conflicts', () =>
-    Effect.scoped(
-      Effect.gen(function* bindNeverCommitted() {
-        const native = yield* makeEnrollmentProfileReconciliationFixture();
-        const ensured = yield* native.ensure();
-        expect(ensured.outcome).toBe('PROFILE_CREATED');
-        // Even an exact owner binding created under another key is not this command's result.
-        const differentKey = randomUUID();
-        const differentCommand = yield* native.bind(ensured.profileRef, differentKey);
-        expect(differentCommand.outcome).toBe('BINDING_ACTIVATED');
-        const differentExecution = yield* native.resolveCommand(bindTransition.transitionKey, differentKey);
-        const bindingBefore = yield* native.readBinding(ensured.profileRef);
-        expect(Option.isSome(bindingBefore)).toBe(true);
-        if (Option.isNone(bindingBefore)) {
-          return yield* Effect.die('The different command committed no binding to preserve');
-        }
-        expect(bindingBefore.value.bindingRef).toEqual(differentCommand.bindingRef);
-        const failure = yield* Effect.flip(
-          reconcileThrough(
+    nativeIt.effect('retries an uncommitted Retail Customer Profile ensure only under its original command key', () =>
+      Effect.scoped(
+        Effect.gen(function* ensureNeverCommitted() {
+          const native = yield* makeEnrollmentProfileReconciliationFixture();
+          // A real profile exists, but another command created it. Its existence cannot prove that
+          // the original key committed. Native recovery must answer NOT_STARTED before a real retry.
+          const differentKey = randomUUID();
+          const differentCommand = yield* native.ensure(differentKey);
+          expect(differentCommand.outcome).toBe('PROFILE_CREATED');
+          const differentExecution = yield* native.resolveCommand(ensureTransition.transitionKey, differentKey);
+          const resolution = yield* reconcileThrough(
             native,
-            bindTransition,
-            contextFor(native, [succeededEnsure(native, ensured.profileRef.resourceId), indeterminateBind(native)]),
-            reconciliationFor(native, bindTransition, native.bindInvocationId),
-          ),
-        );
-        expectNativeRecovery(native, bindTransition, native.bindInvocationId, 409);
-        expect(native.recoveries[0]?.result).toEqual({ retryCommand: true, state: 'NOT_STARTED' });
-        const unavailable = yield* Schema.decodeUnknownEffect(CommerceEnrollmentOwnerEffectUnavailable)(failure);
-        expect(unavailable.code).toBe('commerce_profile_unavailable');
-        const conflict = yield* Schema.decodeUnknownEffect(
-          Schema.Struct({ cause: BindRetailPortalProfileActionConflictProblemSchema }),
-        )(failure);
-        expect(conflict.cause).toMatchObject({
-          code: 'BINDING_CONFLICT',
-          status: 409,
-        });
-        const execution = yield* native.resolveCommand(bindTransition.transitionKey, native.bindInvocationId);
-        expect(execution).toMatchObject({
-          retryCommand: true,
-          state: 'RETRYABLE',
-        });
-        if (execution.state !== 'RETRYABLE' || differentExecution.state !== 'COMMITTED') {
-          return yield* Effect.die('Core did not retain the distinct retryable original and committed binding command');
-        }
-        expect(execution.invocationId).not.toBe(differentExecution.invocationId);
-        expect(yield* native.resolveCommand(bindTransition.transitionKey, differentKey)).toEqual(differentExecution);
-        // The refused redispatch created no duplicate effect: the other command's binding is intact.
-        expect(yield* native.readBinding(ensured.profileRef)).toEqual(bindingBefore);
-        return yield* Effect.void;
-      }),
-    ),
-  );
-});
+            ensureTransition,
+            contextFor(native, [indeterminateEnsure(native)]),
+            reconciliationFor(native, ensureTransition, native.ensureInvocationId),
+          );
+          expectNativeRecovery(native, ensureTransition, native.ensureInvocationId, 200);
+          expect(native.recoveries[0]?.result).toEqual({ retryCommand: true, state: 'NOT_STARTED' });
+          expect(resolution.status).toBe('SUCCEEDED');
+          expect(String(resolution.resultReference)).toBe(differentCommand.profileRef.resourceId);
+          const execution = yield* native.resolveCommand(ensureTransition.transitionKey, native.ensureInvocationId);
+          expect(execution).toMatchObject({
+            actionKey: ensureTransition.transitionKey,
+            retryCommand: false,
+            state: 'COMMITTED',
+          });
+          if (execution.state !== 'COMMITTED' || differentExecution.state !== 'COMMITTED') {
+            return yield* Effect.die('The exact ensure commands did not commit separately');
+          }
+          // The redispatch committed its own command and left the other command's result alone.
+          expect(execution.invocationId).not.toBe(differentExecution.invocationId);
+          return yield* Effect.void;
+        }),
+      ),
+    );
+
+    nativeIt.effect(
+      'settles a committed Retail Portal Profile Binding whose response was lost, with its grants already Current',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* lostBindResponse() {
+            const native = yield* makeEnrollmentProfileReconciliationFixture();
+            const ensured = yield* native.ensure();
+            expect(ensured.outcome).toBe('PROFILE_CREATED');
+            native.loseNextAcknowledgement();
+            const lost = yield* Effect.flip(native.bind(ensured.profileRef));
+            expect(Schema.is(ActionCommitIndeterminate)(lost)).toBe(true);
+            if (!Schema.is(ActionCommitIndeterminate)(lost)) {
+              return yield* Effect.die('The registered binding did not reach the controlled lost acknowledgement');
+            }
+            const binding = yield* native.readBinding(ensured.profileRef);
+            expect(Option.isSome(binding)).toBe(true);
+            if (Option.isNone(binding)) {
+              return yield* Effect.die('The native binding committed no Retail Portal Profile Binding');
+            }
+            const resolution = yield* reconcileThrough(
+              native,
+              bindTransition,
+              contextFor(native, [succeededEnsure(native, ensured.profileRef.resourceId), indeterminateBind(native)]),
+              reconciliationFor(native, bindTransition, native.bindInvocationId),
+            );
+
+            expectNativeRecovery(native, bindTransition, native.bindInvocationId);
+            expect(native.recoveries[0]?.result).toMatchObject({
+              invocationId: lost.invocationId,
+              retryCommand: false,
+              state: 'COMMITTED',
+            });
+            // The binding commits with its ACTIVE grant in one transaction, so the lost answer
+            // settles from the durable owner row and the live baseline it carries.
+            expect(resolution).toMatchObject({
+              actorPrincipalId: native.actorPrincipalId,
+              outcomeCode: 'retail_portal_profile_bound',
+              status: 'SUCCEEDED',
+            });
+            expect(String(resolution.resultReference)).toBe(binding.value.bindingRef.resourceId);
+            return yield* Effect.void;
+          }),
+        ),
+    );
+
+    nativeIt.effect('preserves the binding owned by a different command when the original-key retry conflicts', () =>
+      Effect.scoped(
+        Effect.gen(function* bindNeverCommitted() {
+          const native = yield* makeEnrollmentProfileReconciliationFixture();
+          const ensured = yield* native.ensure();
+          expect(ensured.outcome).toBe('PROFILE_CREATED');
+          // Even an exact owner binding created under another key is not this command's result.
+          const differentKey = randomUUID();
+          const differentCommand = yield* native.bind(ensured.profileRef, differentKey);
+          expect(differentCommand.outcome).toBe('BINDING_ACTIVATED');
+          const differentExecution = yield* native.resolveCommand(bindTransition.transitionKey, differentKey);
+          const bindingBefore = yield* native.readBinding(ensured.profileRef);
+          expect(Option.isSome(bindingBefore)).toBe(true);
+          if (Option.isNone(bindingBefore)) {
+            return yield* Effect.die('The different command committed no binding to preserve');
+          }
+          expect(bindingBefore.value.bindingRef).toEqual(differentCommand.bindingRef);
+          const failure = yield* Effect.flip(
+            reconcileThrough(
+              native,
+              bindTransition,
+              contextFor(native, [succeededEnsure(native, ensured.profileRef.resourceId), indeterminateBind(native)]),
+              reconciliationFor(native, bindTransition, native.bindInvocationId),
+            ),
+          );
+          expectNativeRecovery(native, bindTransition, native.bindInvocationId, 409);
+          expect(native.recoveries[0]?.result).toEqual({ retryCommand: true, state: 'NOT_STARTED' });
+          const unavailable = yield* Schema.decodeUnknownEffect(CommerceEnrollmentOwnerEffectUnavailable)(failure);
+          expect(unavailable.code).toBe('commerce_profile_unavailable');
+          const conflict = yield* Schema.decodeUnknownEffect(
+            Schema.Struct({ cause: BindRetailPortalProfileActionConflictProblemSchema }),
+          )(failure);
+          expect(conflict.cause).toMatchObject({
+            code: 'BINDING_CONFLICT',
+            status: 409,
+          });
+          const execution = yield* native.resolveCommand(bindTransition.transitionKey, native.bindInvocationId);
+          expect(execution).toMatchObject({
+            retryCommand: true,
+            state: 'RETRYABLE',
+          });
+          if (execution.state !== 'RETRYABLE' || differentExecution.state !== 'COMMITTED') {
+            return yield* Effect.die(
+              'Core did not retain the distinct retryable original and committed binding command',
+            );
+          }
+          expect(execution.invocationId).not.toBe(differentExecution.invocationId);
+          expect(yield* native.resolveCommand(bindTransition.transitionKey, differentKey)).toEqual(differentExecution);
+          // The refused redispatch created no duplicate effect: the other command's binding is intact.
+          expect(yield* native.readBinding(ensured.profileRef)).toEqual(bindingBefore);
+          return yield* Effect.void;
+        }),
+      ),
+    );
+  },
+);

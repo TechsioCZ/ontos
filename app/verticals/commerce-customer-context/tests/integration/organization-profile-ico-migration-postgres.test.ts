@@ -38,6 +38,7 @@ import { changeOrganizationCustomerProfileIcoAction } from '../../src/actions/ch
 import { organizationCustomerProfileIcoMigrationRead } from '../../src/api/organization-customer-profile-ico-migration.read.ts';
 import { organizationCustomerProfileIcoRead } from '../../src/api/organization-customer-profile-ico.read.ts';
 import type { MigrateOrganizationCustomerProfileIcoPayload } from '../../shared/domain/organization-profile-ico-migration.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const platform = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -587,7 +588,7 @@ const organizationMigrationNativeScenario = Effect.gen(function* organizationMig
   expect(observedProjections.every((projection) => projection === 'ORGANIZATION_ICO_FIELDS_V1')).toBe(true);
 });
 
-it.layer(platform, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(platform, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'stages and cuts over a bounded complete organization inventory while rejecting stale correlations and mixed authority',
     () => organizationMigrationNativeScenario,

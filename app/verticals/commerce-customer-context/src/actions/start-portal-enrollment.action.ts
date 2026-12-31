@@ -7,6 +7,7 @@ import {
   ActionPermissionDenied,
   defineAction,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import { DateTime, Effect, Schema } from 'effect';
@@ -99,7 +100,10 @@ export const prepareStartPortalEnrollment = Effect.fn('StartPortalEnrollmentActi
     if (context.scope.legalEntityId === undefined && target !== undefined) {
       const gate = yield* AccessDecisionGate;
       const selectable = yield* gate
-        .selectableLegalEntities({ now: DateTime.toDateUtc(yield* DateTime.now), scope: context.scope })
+        .selectableLegalEntities({
+          now: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
+          scope: context.scope,
+        })
         .pipe(
           Effect.catchTag('AccessDecisionUnavailable', () =>
             Effect.fail(

@@ -46,6 +46,7 @@ import {
   samePreparedPriceGroupProfile,
 } from '../../src/actions/price-group-action-preparation.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const scope: OperationalScope = {
   audience: 'commerce-customer-context',
@@ -378,7 +379,7 @@ describe('Price Group Action owner phase', () => {
           subject: { _tag: 'Assertion', sourceAssertion: 'test-only-source-assertion' },
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('pins immediate writes to the handler clock but refuses explicit starts that elapsed before SQL', () =>
@@ -390,7 +391,7 @@ describe('Price Group Action owner phase', () => {
       const explicit = yield* ownerPhase({ start: 'explicit-now' });
       expect(explicit.writes).toEqual([]);
       expect(Predicate.isTagged(explicit.failure, 'CustomerPriceGroupRetroactiveScheduleRejected')).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps a missing Catalog operation unavailable, without any delegated call, until the handler', () =>
@@ -404,7 +405,7 @@ describe('Price Group Action owner phase', () => {
         'sql:inspect_price_group_profile',
         'sql:inspect_price_group_profile',
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps a Catalog rejection a rejection inside the transaction', () =>
@@ -413,7 +414,7 @@ describe('Price Group Action owner phase', () => {
       expect(Predicate.isTagged(failure, 'CustomerPriceGroupCatalogRejected')).toBe(true);
       expect(failure).toMatchObject({ reasonCode: 'MISSING' });
       expect(events).not.toContain('sql:assign_price_group');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses to commit when the profile changed after preparation', () =>

@@ -19,10 +19,11 @@ import {
 import { commerceCustomerContextOwnerAuthorizationOverlayLive } from '../../src/persistence/owner-authorization-overlay.ts';
 import { profileCounterpartyRoleEligibilityResolverFactoryLive } from '../../src/profile-counterparty-role-eligibility.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const unitId = '66666666-6666-4666-8666-666666666666';
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect("states the smallest public quantity from the owner's own SHARED rules and from no profile rule", () =>
     Effect.gen(function* publicMinimumQuantity() {
       const connections = yield* loadDatabaseConnectionPair();

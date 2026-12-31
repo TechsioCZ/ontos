@@ -23,6 +23,7 @@ import type {
   PurchasePurposeRights,
   PurchasePurposeRightsAnswer,
 } from '../../src/services/purchase-purpose-context.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * The Checkout authority a `READ` purchase-purpose context states (E33 #2111–#2115): read freshly from the owner facts
@@ -180,6 +181,7 @@ describe('Checkout authority of a READ purchase-purpose context (E33 #2111–#21
           expect(evidenceOf(yield* authority.issue(retailRequest()))?.checkoutAuthority).toBe('PREPARE');
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -209,6 +211,7 @@ describe('Checkout authority of a READ purchase-purpose context (E33 #2111–#21
           expect(code(yield* verify())).toBe('PURCHASE_CONTEXT_NOT_AUTHORIZED:PROFILE_NOT_CURRENT');
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -228,6 +231,7 @@ describe('Checkout authority of a READ purchase-purpose context (E33 #2111–#21
           );
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -259,6 +263,7 @@ describe('Checkout authority of a READ purchase-purpose context (E33 #2111–#21
           );
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -277,6 +282,7 @@ describe('Checkout authority of a READ purchase-purpose context (E33 #2111–#21
           );
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -298,6 +304,7 @@ describe('Checkout authority of a READ purchase-purpose context (E33 #2111–#21
           expect(guest !== undefined && 'checkoutAuthority' in guest).toBe(false);
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -319,6 +326,7 @@ describe('Checkout authority of a READ purchase-purpose context (E33 #2111–#21
           expect(evidenceOf(yield* authority.issue(retailRequest()))?.checkoutAuthority).toBe('SUBMIT');
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 });

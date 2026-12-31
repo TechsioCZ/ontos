@@ -27,6 +27,7 @@ import {
   guestMaterialBasisKey,
 } from '../../src/services/guest-projection-basis.ts';
 import type { GuestProjectionBasisFacts } from '../../src/services/guest-projection-basis.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const search = 'commerce.search.discovery-projection';
 const assortment = 'commerce.assortment.discovery-build-facts';
@@ -327,7 +328,7 @@ it.effect('refuses the basis for a storefront the Registry does not enrol for B2
       // A storefront without a B2B slice never asks Market about one.
       expect(marketRequests).toEqual([]);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('B2B-registered storefront -> basis', () =>
@@ -380,7 +381,7 @@ it.effect('B2B-registered storefront -> basis', () =>
       underRequirement('commerce.customer-context.requirement.b2b-projection-market-tuple'),
       underRequirement('commerce.customer-context.requirement.b2b-projection-storefront'),
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('answers not applicable when Market records no B2B association, and unavailable when unverifiable', () =>
@@ -395,7 +396,7 @@ it.effect('answers not applicable when Market records no B2B association, and un
     ] as const) {
       expect((yield* runWith(registry, market)).result).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const declarations = (requirements: readonly { readonly callers: readonly { readonly declarationKey: string }[] }[]) =>
@@ -488,5 +489,5 @@ it.effect(
       expect((yield* runWith('UNAVAILABLE')).result).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
       expect((yield* runWith('NOT_YET_VALID')).result).toEqual({ outcome: 'NOT_APPLICABLE' });
       expect((yield* runWith('CURRENT')).result).toMatchObject({ outcome: 'ELIGIBLE_PROJECTION_BASIS' });
-    }),
+    }).pipe(withStandInDatabaseClock),
 );

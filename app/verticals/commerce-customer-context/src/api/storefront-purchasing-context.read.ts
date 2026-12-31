@@ -4,6 +4,7 @@ import {
   ReadPermissionDenied,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { CallUnavailableSchema, callAnswer, declaredCall } from '@app/core-runtime/sdk';
@@ -262,7 +263,7 @@ const runStorefrontPurchasingContext = Effect.fn('StorefrontPurchasingContextRea
   if (sellingLegalEntityRef.resourceId !== legalEntityId) {
     return yield* unavailable();
   }
-  const issuedAt = yield* DateTime.now;
+  const issuedAt = yield* trustedNow;
   const decision = yield* decideCurrency(
     input,
     context,

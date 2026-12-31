@@ -3,6 +3,7 @@ import {
   CurrentExternalIdentityBindingSchema,
   readVerifiedGatewayActor,
   readVerifiedGatewayCompositionRevision,
+  trustedNow,
 } from '@app/core-runtime';
 import type { ActionServicePreparationContext, OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { Context, DateTime, Effect, Option, Schema } from 'effect';
@@ -263,7 +264,7 @@ export const loadRetailEnrollmentBindingSnapshot = Effect.fn('RetailEnrollmentBi
   ) {
     return yield* rejected('The target must belong to the current open enrollment and Active Retail profile');
   }
-  const now = yield* DateTime.now;
+  const now = yield* trustedNow.pipe(Effect.mapError(unavailable));
   if (
     (attempt.lease !== undefined &&
       DateTime.toEpochMillis(attempt.lease.leaseExpiresAt) <= DateTime.toEpochMillis(now)) ||

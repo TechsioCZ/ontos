@@ -5,11 +5,12 @@ import {
 import type { ConsumePurchaseApprovalInput } from '../../shared/domain/purchasing-approval.ts';
 import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
-import { DateTime, Effect, Schema } from 'effect';
+import { Layer, DateTime, Effect, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 import { extendedObservationSeconds, scenario, services } from './purchase-approval-fresh-proof-postgres.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect.concurrent(
     'component consumption selects exact P2 once, retains P1 and rejects competing proof and Order claims',
     () =>

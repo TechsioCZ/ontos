@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { loadDatabaseConnectionPair, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { ConfigProvider, DateTime, Duration, Effect, Option, Schema } from 'effect';
+import { Layer, ConfigProvider, DateTime, Duration, Effect, Option, Schema } from 'effect';
 import { Base64 } from 'effect/encoding';
 import { expect, it } from 'effect-rstest';
 
@@ -21,6 +21,7 @@ import {
   purchasePurposeContextAuthority,
 } from '../../src/services/purchase-purpose-context.service.ts';
 import type { PurchasePurposeTrustedScope } from '../../src/services/purchase-purpose-context.service.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const envPath = new URL('../../../../.env', import.meta.url).pathname;
 const SESSION_LIFETIME_SECONDS = 5;
@@ -95,7 +96,7 @@ const refOf = (outcome: { readonly _tag: string }) => ('contextRef' in outcome ?
  * Current, and a presented ended session is not continuity (the issue Action replaces it). The Cart's own inactivity
  * clock is not an input of that decision.
  */
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'accepts a Guest purchase just before the session ends and refuses it once the session has ended, context still unexpired',
     () =>

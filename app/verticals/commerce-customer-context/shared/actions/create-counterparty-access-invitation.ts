@@ -15,7 +15,8 @@ export const CreateCounterpartyAccessInvitationPayloadSchema = Schema.Struct({
   counterpartyRef: CounterpartyRefSchema,
   deliveryMethod: CounterpartyAccessInvitationDeliveryMethodSchema,
   deliveryReference: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
-  expiresAt: AccessInstantSchema,
+  /** A chosen end, at most 7 days ahead. Without it the owner's database gives the full 7 days on its own clock. */
+  expiresAt: Schema.optionalKey(AccessInstantSchema),
   intendedPermissions: Schema.Array(CounterpartyPermissionCodeSchema),
   reason: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
   scope: CounterpartyPermissionScopeSchema,

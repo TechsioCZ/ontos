@@ -19,6 +19,7 @@ import { approvalRevalidations } from '../../src/database/schema.ts';
 import { readCurrentPurchaseApprovalRevalidationRoutine } from '../../src/persistence/purchasing-approval-persistence.ts';
 import { enrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
 import { makePurchasingApprovalNativeFixture } from '../support/purchasing-approval-native.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -156,7 +157,7 @@ const scenario = Effect.fn('ApprovalCurrentness.nativeScenario')(function* nativ
   return { approved, externalCalls: () => externalCurrentCalls, readProofs, resolve };
 });
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'reads genuine registered Approval snapshots through the actual factory and keeps later Current failure and wrong targets proof-free',
     () =>

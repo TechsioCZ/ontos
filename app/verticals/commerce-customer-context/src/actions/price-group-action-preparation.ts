@@ -1,4 +1,9 @@
-import { OperationContextUnavailable, TrustedPrincipalContextSchema, requireModuleOperation } from '@app/core-runtime';
+import {
+  OperationContextUnavailable,
+  TrustedPrincipalContextSchema,
+  requireModuleOperation,
+  trustedNow,
+} from '@app/core-runtime';
 import type {
   ActionServiceFactory,
   ActionServicePreparationContext,
@@ -120,6 +125,8 @@ const persistenceUnavailable = () =>
     code: 'customer_price_group_persistence_unavailable',
     reason: 'Prepared PriceGroup evidence does not authorize this exact current mutation',
   });
+const withClockCause = <Failure extends object>(failure: Failure, cause: OperationContextUnavailable) =>
+  Object.defineProperty(failure, 'cause', { configurable: true, value: cause });
 const instantMillis = (instant: string) => DateTime.toEpochMillis(DateTime.makeUnsafe(instant));
 const usableOutcome = (outcome: PriceGroupCatalogOutcome | undefined) =>
   outcome === undefined
@@ -340,7 +347,9 @@ const resolvePreparedCatalog = Effect.fn('PriceGroupAction.preparedCatalogRead')
   operationAt: string,
   expected: PriceGroupCompatibilityEvidence | undefined,
 ) {
-  const now = DateTime.toEpochMillis(yield* DateTime.now);
+  const now = DateTime.toEpochMillis(
+    yield* trustedNow.pipe(Effect.mapError((cause) => withClockCause(catalogUnavailable(), cause))),
+  );
   const sameRequest =
     samePriceGroupRef(requestedRef, catalogRefForMutation(prepared.intent)) &&
     contract === CUSTOMER_PRICE_GROUP_COMPATIBILITY_CONTRACT &&
@@ -366,7 +375,9 @@ const assignPrepared = Effect.fn('PriceGroupAction.assignPrepared')(function* as
   services: Omit<PriceGroupActionServices, 'catalog'>,
   input: AssignCustomerPriceGroupStoreInput,
 ) {
-  const now = DateTime.toEpochMillis(yield* DateTime.now);
+  const now = DateTime.toEpochMillis(
+    yield* trustedNow.pipe(Effect.mapError((cause) => withClockCause(persistenceUnavailable(), cause))),
+  );
   const usable = usableOutcome(prepared.outcome);
   if (
     usable === undefined ||
@@ -391,7 +402,9 @@ const assignPrepared = Effect.fn('PriceGroupAction.assignPrepared')(function* as
     return { _tag: 'retroactive_schedule' } as const;
   }
   const result = yield* services.store.assign(input);
-  const settledAt = DateTime.toEpochMillis(yield* DateTime.now);
+  const settledAt = DateTime.toEpochMillis(
+    yield* trustedNow.pipe(Effect.mapError((cause) => withClockCause(persistenceUnavailable(), cause))),
+  );
   if (!windowOpen(prepared, settledAt)) {
     return yield* persistenceUnavailable();
   }
@@ -405,7 +418,7 @@ const migratePrepared = Effect.fn('PriceGroupAction.migratePrepared')(function* 
   services: Omit<PriceGroupActionServices, 'catalog'>,
   input: MigrateCustomerPriceGroupStoreInput,
 ) {
-  const now = yield* DateTime.now;
+  const now = yield* trustedNow.pipe(Effect.mapError((cause) => withClockCause(persistenceUnavailable(), cause)));
   const usable = usableOutcome(prepared.outcome);
   if (
     usable === undefined ||
@@ -424,7 +437,9 @@ const migratePrepared = Effect.fn('PriceGroupAction.migratePrepared')(function* 
     return { _tag: 'retroactive_schedule' } as const;
   }
   const result = yield* services.store.migrate({ ...input, recordedAt: DateTime.formatIso(now) });
-  const settledAt = DateTime.toEpochMillis(yield* DateTime.now);
+  const settledAt = DateTime.toEpochMillis(
+    yield* trustedNow.pipe(Effect.mapError((cause) => withClockCause(persistenceUnavailable(), cause))),
+  );
   if (!windowOpen(prepared, settledAt)) {
     return yield* persistenceUnavailable();
   }
@@ -525,7 +540,7 @@ const preparePriceGroupMutation = (requirement: PriceGroupCatalogRequirement) =>
     }
     // A foreign reference reaches no Catalog; the handler rejects it after the owner decision.
     const tenantScoped = refs.every((ref) => ref.tenantId === scope.tenantId);
-    const trustedOperationAt = DateTime.formatIso(yield* DateTime.now);
+    const trustedOperationAt = DateTime.formatIso(yield* trustedNow);
     const { catalog, snapshot } = yield* Effect.all(
       {
         catalog: priceGroupCatalogPortFromEnvironment({
@@ -546,7 +561,7 @@ const preparePriceGroupMutation = (requirement: PriceGroupCatalogRequirement) =>
     // Adapter construction above issues no credential. HTTP starts only after the snapshot releases.
     // Already-retroactive intent reaches no Catalog: the handler's fresh-time check rejects it in SQL.
     const reachable =
-      tenantScoped && priceGroupMutationCanReachCatalog(intent, snapshot, DateTime.toEpochMillis(yield* DateTime.now));
+      tenantScoped && priceGroupMutationCanReachCatalog(intent, snapshot, DateTime.toEpochMillis(yield* trustedNow));
     const resolved = reachable
       ? yield* withRequiredCatalogOperation(catalog, requirement)
           .resolveCurrent(
@@ -556,7 +571,8 @@ const preparePriceGroupMutation = (requirement: PriceGroupCatalogRequirement) =>
           )
           .pipe(
             Effect.flatMap((outcome) =>
-              DateTime.now.pipe(
+              trustedNow.pipe(
+                Effect.mapError((cause) => withClockCause(catalogUnavailable(), cause)),
                 Effect.flatMap((now) => {
                   const usable = usableOutcome(outcome);
                   return usable === undefined ||

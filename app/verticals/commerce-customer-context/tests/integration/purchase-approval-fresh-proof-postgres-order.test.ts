@@ -26,6 +26,7 @@ import {
   services,
   waitForExactBlock,
 } from './purchase-approval-fresh-proof-postgres.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * Order and Shell replies are transport fixtures; all clients, Action gates and SQL are real. The buyer is the
@@ -242,7 +243,7 @@ const consumeApprovedProof = Effect.scoped(
   }),
 );
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'consumes an approved proof through the registered Order Action and rejects conflicting evidence',
     () => consumeApprovedProof,

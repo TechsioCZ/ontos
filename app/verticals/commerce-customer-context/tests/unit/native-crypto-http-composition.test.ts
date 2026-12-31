@@ -24,6 +24,7 @@ import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 import { enrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
 import { makeRootOwnerApprovals } from '../support/root-owner-approvals.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const origin = 'http://localhost:3020';
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -179,5 +180,5 @@ it.live('projects the actual enrollment owner into a closed composition with a s
     expect(contract.manifest.requirements).toEqual(authored.requirements);
     expect(contract.manifest.publicSurface.operationContracts).toEqual(authored.operationContracts);
     expect(first.composition.revision).toBe(second.composition.revision);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

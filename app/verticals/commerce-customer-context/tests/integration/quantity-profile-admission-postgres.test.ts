@@ -81,6 +81,7 @@ import {
   makePriceGroupTemporalComposition,
 } from '../support/price-group-temporal-protocol.ts';
 import { observedEligibleCounterpartyRole } from '../support/observed-counterparty-role.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -402,7 +403,7 @@ const current = (owner: Effect.Success<ReturnType<typeof makeQuantityProfileFixt
     })
     .pipe(Effect.provideContext(owner.context));
 
-it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(nativeServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'admits concrete Retail and tenant-global Counterparty profiles and rejects missing, wrong-kind and wrong-seller targets',
     () =>
@@ -647,7 +648,7 @@ const withProfileLock = <Value, Failure, Requirements>(
     );
   });
 
-it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(nativeServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'distinguishes NOWAIT contention and owner reconciliation from absence and refuses stale Current positives',
     () =>
@@ -953,7 +954,7 @@ const startQuantityPublicReceiver = Effect.fn('QuantityProfileAdmissionTests.pub
   return { freshAssertion, read, readIco };
 });
 
-it.layer(quantityHttpServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(quantityHttpServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'reports IČO migration required only for the exact authorized Commerce profile over production HTTP',
     () =>
@@ -1056,7 +1057,7 @@ it.layer(quantityHttpServices, { excludeTestServices: true })((suite) => {
   );
 });
 
-it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(nativeServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'refuses an actual owner database transport outage without stale Quantity Current and recovers unchanged state',
     () =>

@@ -41,6 +41,7 @@ import { createCounterpartyAccessInvitationAction as create } from '../../src/ac
 import { resendCounterpartyAccessInvitationAction as resend } from '../../src/actions/resend-counterparty-access-invitation.action.ts';
 import { commerceAuthSha256Live } from '../../src/portal-auth/sha256.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '20000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000002';
@@ -356,33 +357,47 @@ const runResend = Effect.fn('InvitationTest.runResend')(function* runResend(
   return { material: collector.snapshot(), result };
 });
 
+const runCreate = Effect.fn('InvitationTest.runCreate')(function* runCreate(
+  test: Effect.Success<ReturnType<typeof scenario>>,
+  factory: Effect.Success<ReturnType<typeof test.createWith>>,
+  payload: Parameters<typeof test.createWith>[0],
+) {
+  const collector = createActionCollector(
+    create.descriptor.domainEvents,
+    'commerce.customer-context',
+    create.descriptor.accessEvidencePolicy,
+    create.descriptor.auditEvidenceSchema,
+    test.context.compositionRevision,
+  );
+  const result = yield* test.context.transaction((tx) =>
+    Effect.gen(function* commit() {
+      const services = yield* factory(tx, test.verified, test.context.compositionRevision);
+      return yield* getActionHandler(create)(payload, { ...test.context, ...collector, services });
+    }),
+  );
+  return { material: collector.snapshot(), result };
+});
+
+const { expiresAt: _chosenEnd, ...openEndedPayload } = createPayload;
+
 const prepareInvitationTest = holdTestModuleCredentials({
   'commerce-customer-context': 'test-only-customer-context-module-key',
 });
 
 it.layer(dependencies)((suite) => {
-  suite.effect(
-    'prepares the staff Read between transactions and stages only its exact Create proof under the guard',
-    () =>
+  suite.effect.each([
+    ['a chosen end', createPayload],
+    ['the owner lifetime', openEndedPayload],
+  ] as const)(
+    'prepares the staff Read between transactions and stages only its exact Create proof under the guard, with %s',
+    ([, payload]) =>
       Effect.gen(function* staffCreate() {
         yield* prepareInvitationTest;
         const test = yield* scenario(create);
-        const factory = yield* test.create;
+        const factory = yield* test.createWith(payload);
         expect(test.calls).toEqual(['list_access_grants', delegate, read]);
         expect(test.questions).toEqual([{ contactPointRef }]);
-        const collector = createActionCollector(
-          create.descriptor.domainEvents,
-          'commerce.customer-context',
-          create.descriptor.accessEvidencePolicy,
-          create.descriptor.auditEvidenceSchema,
-          test.context.compositionRevision,
-        );
-        const result = yield* test.context.transaction((tx) =>
-          Effect.gen(function* commit() {
-            const services = yield* factory(tx, test.verified, test.context.compositionRevision);
-            return yield* getActionHandler(create)(createPayload, { ...test.context, ...collector, services });
-          }),
-        );
+        const { material, result } = yield* runCreate(test, factory, payload);
         expect(result).toMatchObject({ outcome: 'CREATED' });
         expect(test.rules).toEqual(['PARTY_READ']);
         expect(test.calls.slice(3)).toEqual([
@@ -391,8 +406,8 @@ it.layer(dependencies)((suite) => {
           'register_invitation_claim_proof',
           'stage_invitation_claim_proof_delivery',
         ]);
-        expect(collector.snapshot().outboxMessages).toHaveLength(2);
-      }),
+        expect(material.outboxMessages).toHaveLength(2);
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect(
@@ -416,7 +431,7 @@ it.layer(dependencies)((suite) => {
           'read_invitation_claim_redemptions',
         ]);
         expect(material.outboxMessages).toHaveLength(2);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('the same delegated call still dies if preparation is moved under the transaction guard', () =>
@@ -426,7 +441,7 @@ it.layer(dependencies)((suite) => {
       const exit = yield* test.guarded.pipe(Effect.exit);
       expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).toContain('IoInsideDatabaseTransaction');
       expect(test.calls).toEqual(['list_access_grants']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect(
@@ -452,7 +467,7 @@ it.layer(dependencies)((suite) => {
             .pipe(Effect.flip),
         ).toMatchObject({ code: 'counterparty_scope_mismatch' });
         expect(otherStore.calls).toEqual([]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('a changed Party revision or the other Action’s operation lease cannot authorize issuance', () =>
@@ -465,7 +480,7 @@ it.layer(dependencies)((suite) => {
       const wrongAction = yield* scenario(create);
       expect(yield* wrongAction.resend.pipe(Effect.flip)).toMatchObject({ code: 'counterparty_access_unavailable' });
       expect(wrongAction.calls).toEqual(['list_access_grants', 'read_access_invitation']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('rejects a changed company, composition, or grant revision before binding a write', () =>
@@ -494,7 +509,7 @@ it.layer(dependencies)((suite) => {
         }),
       );
       expect(test.calls).toEqual(['list_access_grants', delegate, read, 'list_access_grants']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('binds the whole Create command and refuses a contact that ended while waiting for the owner lock', () =>
@@ -532,7 +547,7 @@ it.layer(dependencies)((suite) => {
         }),
       );
       expect(test.calls).not.toContain('create_access_invitation');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses a changed stored contact even at the same invitation revision, before rotation', () =>
@@ -551,7 +566,7 @@ it.layer(dependencies)((suite) => {
         'list_access_grants',
         'read_access_invitation',
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect(
@@ -569,7 +584,7 @@ it.layer(dependencies)((suite) => {
         expect(yield* runResend(test).pipe(Effect.flip)).toMatchObject({ code: 'invitation_revision_conflict' });
         expect(test.calls).not.toContain(delegate);
         expect(test.rules).toEqual([]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('a non-messageable stored binding rotates but records only the message stop', () =>
@@ -584,6 +599,6 @@ it.layer(dependencies)((suite) => {
       expect(resent.material.outboxMessages.map(({ message }) => message.topic)).toEqual([
         'commerce.customer-context.counterparty-access-invitation-resent.v1',
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

@@ -10,6 +10,7 @@ import {
   preparedOrderCurrentness,
 } from '../../src/services/order-approval-finalization.service.ts';
 import { orderFinalizationSnapshotFixture } from './order-finalization-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const before = orderFinalizationSnapshotFixture;
 const now = DateTime.toEpochMillis(before.request.submittedAt);
@@ -119,5 +120,5 @@ it.effect(
       expect((yield* currentness.resolveCurrent(input).pipe(Effect.flip)).code).toBe(
         'purchase_limit_dependency_unavailable',
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
 );

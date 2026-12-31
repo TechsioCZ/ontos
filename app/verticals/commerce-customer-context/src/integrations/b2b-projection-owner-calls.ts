@@ -6,6 +6,7 @@ import {
   B2bProjectionMarketTupleRequestSchema,
 } from '@app/commerce-market-catalog/api/b2b-projection-market-tuple';
 import type { OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 import type { GuestProjectionBasisFacts, GuestProjectionRequestedTuple } from '../services/guest-projection-basis.ts';
 import {
@@ -95,7 +96,7 @@ export const readB2bProjectionOwnerFacts = Effect.fn('B2bProjectionOwnerFacts.re
     storefrontAppId: tuple.storefrontAppId,
     tenantId,
   });
-  const before = yield* readRegistry(yield* DateTime.now);
+  const before = yield* readRegistry(yield* trustedNow);
   if (registryNotApplicable.has(before.outcome)) {
     return {
       evaluatedAt: DateTime.makeUnsafe(before.effectiveAt),

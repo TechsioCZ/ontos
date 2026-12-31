@@ -13,6 +13,7 @@ import {
 import { purchaseCurrencyPortForCandidates } from '../../src/services/purchase-currency-purchase-purpose-context.ts';
 import { purchasePurposeContextAuthority } from '../../src/services/purchase-purpose-context.service.ts';
 import type { PurchasePurposeRights } from '../../src/services/purchase-purpose-context.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const isRefusal = Schema.is(InconsistentPurchaseCurrencyPolicy);
 const NOW = 1_800_000_000_000;
@@ -149,6 +150,7 @@ describe('Purchase Currency context for a pre-write candidate (#1959)', () => {
           expect(facts.purchasingContext).toStrictEqual(request.purchasingContext);
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -172,6 +174,7 @@ describe('Purchase Currency context for a pre-write candidate (#1959)', () => {
             expect(isRefusal(yield* refusal(candidateRequest(contextRef), ended))).toBe(true);
           }).pipe(Effect.provideContext(services)),
         ),
+        withStandInDatabaseClock,
       ),
   );
 
@@ -207,6 +210,7 @@ describe('Purchase Currency context for a pre-write candidate (#1959)', () => {
           expect(isRefusal(failure)).toBe(true);
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 

@@ -35,6 +35,7 @@ import { getVerticalRuntimeReads } from '../../../../packages/core-runtime/src/m
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 import { marketResolved } from '../support/purchase-purpose-market-fixtures.ts';
 import { subjectRestrictionsFixture } from '../support/subject-restrictions-fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const NOW = 1_800_000_000_000;
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -330,6 +331,7 @@ for (const name of holders) {
           });
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 }
@@ -363,6 +365,7 @@ for (const name of holders) {
           expect(refusedStorefront).toMatchObject({ code: 'read_permission_denied' });
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 }
@@ -388,6 +391,7 @@ it.effect('refuses a holder whose profile is no longer ACTIVE and one that canno
         expect(noProfile.result).toStrictEqual({ outcome: 'PURCHASE_CONTEXT_NOT_CURRENT', reason: 'NOT_AUTHORIZED' });
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -404,6 +408,7 @@ it.effect('answers the same shape for the three holders, so the decision rests o
         expect(keys[1]).toStrictEqual(keys[2]);
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 

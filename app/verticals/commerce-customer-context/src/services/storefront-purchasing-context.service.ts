@@ -7,7 +7,7 @@
  * rights and profile record are read at every verification, so revoking a binding or a grant ends the context;
  * nothing here calls another owner.
  */
-import { readVerifiedGatewayActor } from '@app/core-runtime';
+import { readVerifiedGatewayActor, trustedNow } from '@app/core-runtime';
 import type { OperationalScope, ReadHandlerUnavailable } from '@app/core-runtime';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import type { IssuedPurchasingContextView } from '@app/commerce-customer-context-contracts/purchasing-context';
@@ -416,7 +416,7 @@ export const storefrontPurchasingContextAuthority = (
       return Option.none();
     }
     const facts = opened.value;
-    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const now = DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     if (now >= facts.expiresAt || facts.principalId !== scope.principalId) {
       return Option.none();
     }

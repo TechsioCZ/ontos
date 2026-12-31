@@ -15,6 +15,7 @@ import { purchasePurposeContextAuthority } from '../../src/services/purchase-pur
 import type { PurchasePurposeMarketEligibility } from '../../src/services/purchase-purpose-context.service.ts';
 import { noSubjectRestrictions } from '../../src/services/purchase-purpose-market.ts';
 import { marketResolved } from '../support/purchase-purpose-market-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const labelOf = (outcome: { readonly _tag: string }): string =>
   'reason' in outcome ? [outcome._tag, String(outcome.reason)].join(':') : outcome._tag;
@@ -181,6 +182,7 @@ it.effect(
           expect(asked).toEqual([configurationId]);
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
 );
 
@@ -197,6 +199,7 @@ it.effect('is unavailable, never positive, for unanswered, foreign, conflicting 
         }
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -227,6 +230,7 @@ it.effect(
           expect(asked).toEqual([]);
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
 );
 
@@ -241,6 +245,7 @@ it.effect('refuses a context that is not the verified one and never states a pos
         expect(labelOf(foreign.result)).toBe('INVENTORY_QUALIFIED_CONTEXT_REFUSED:CONTEXT_MISMATCH');
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -252,6 +257,7 @@ it.effect('is unavailable, never verified, while the Market owner cannot answer'
         expect(labelOf(result.result)).toBe('INVENTORY_QUALIFIED_CONTEXT_UNAVAILABLE:PURCHASE_CONTEXT_UNAVAILABLE');
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -273,5 +279,6 @@ it.effect('refuses a context reference past its lifetime and never states a posi
         }
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );

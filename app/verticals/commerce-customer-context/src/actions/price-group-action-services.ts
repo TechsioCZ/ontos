@@ -1,4 +1,4 @@
-import { OperationContextUnavailable } from '@app/core-runtime';
+import { OperationContextUnavailable, trustedNow } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { DateTime, Effect } from 'effect';
 import type {
@@ -55,7 +55,7 @@ export const priceGroupActionServicesForTransaction = (
   const trustedScope = { ...scope, legalEntityId };
   return Effect.succeed({
     catalog: catalogOutsidePreparation,
-    now: DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+    now: trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso)),
     profileValidation: customerPriceGroupProfileValidationForTransaction(invoker, trustedScope),
     store: customerPriceGroupAssignmentStoreForTransaction(invoker, trustedScope),
   });

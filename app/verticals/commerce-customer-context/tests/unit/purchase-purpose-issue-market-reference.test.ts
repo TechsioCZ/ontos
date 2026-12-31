@@ -28,6 +28,7 @@ import {
 import type { PurchasingContextFacts } from '../../src/services/purchasing-context-reference.service.ts';
 import { marketResolved } from '../support/purchase-purpose-market-fixtures.ts';
 import { subjectRestrictionsFixture } from '../support/subject-restrictions-fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const labelOf = (outcome: { readonly _tag: string }): string =>
   'reason' in outcome ? [outcome._tag, String(outcome.reason)].join(':') : outcome._tag;
@@ -200,6 +201,7 @@ it.effect(
           expect(validTo).toBe(NOW + 120_000);
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
 );
 
@@ -249,6 +251,7 @@ it.effect('is unavailable, never issued, without a Market reference this owner s
         ).toBe(unavailable);
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -275,6 +278,7 @@ it.effect('refuses a claim for another Market or Channel than the reference stat
         ).toBe(notEligible);
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -292,6 +296,7 @@ it.effect('still refuses a workload that names a person as the holder, with or w
         }
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -305,6 +310,7 @@ it.effect('still asks the Market owner for a Guest and needs no reference there'
         expect(seen.map(({ subject }) => subject?.kind)).toStrictEqual(['GUEST']);
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -343,5 +349,6 @@ it.effect(
           ).toBe('PURCHASE_CONTEXT_ISSUED');
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
 );

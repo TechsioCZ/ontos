@@ -16,7 +16,7 @@ import type {
   PurchasePurposeContextRequest,
   PurchasePurposeScope,
 } from '@app/commerce-customer-context-contracts/domain/purchase-purpose-context';
-import { ReadPermissionDenied } from '@app/core-runtime';
+import { ReadPermissionDenied, trustedNow } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { readVerifiedGatewayActor } from '@app/core-runtime/auth/system-principal-context-provenance';
@@ -88,7 +88,11 @@ export const issueCandidateEvidence = Effect.fn('PurchaseCandidateEvidence.issue
   store: CandidateEvidenceStore,
   facts: CandidateEvidenceIssue,
 ): Effect.fn.Return<Option.Option<CandidateEvidence>> {
-  const issuedAt = yield* DateTime.now;
+  const clock = yield* trustedNow.pipe(Effect.option);
+  if (Option.isNone(clock)) {
+    return Option.none();
+  }
+  const issuedAt = clock.value;
   const endOfLife = DateTime.toEpochMillis(issuedAt) + CANDIDATE_EVIDENCE_LIFETIME_MILLIS;
   const contextEnd =
     facts.contextValidTo === undefined ? endOfLife : DateTime.toEpochMillis(DateTime.makeUnsafe(facts.contextValidTo));
@@ -223,8 +227,11 @@ export const verifyCandidateEvidence = Effect.fn('PurchaseCandidateEvidence.veri
   if (row.holderKind !== holder.kind || row.holderRef !== holder.ref) {
     return { reason: 'SUBJECT', status: 'MISMATCH' };
   }
-  const now = yield* DateTime.now;
-  if (DateTime.isGreaterThanOrEqualTo(now, row.validUntil)) {
+  const now = yield* trustedNow.pipe(Effect.option);
+  if (Option.isNone(now)) {
+    return UNAVAILABLE;
+  }
+  if (DateTime.isGreaterThanOrEqualTo(now.value, row.validUntil)) {
     return { status: 'STALE' };
   }
   const current = yield* input.redecide(row.basis).pipe(Effect.option);

@@ -25,6 +25,7 @@ import {
 } from '../../src/integrations/guest-projection-requirements.ts';
 
 import { assessGuestProjectionBasis } from '../../src/services/guest-projection-basis.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const searchWorkload = 'commerce.search.discovery-projection';
 const assortmentWorkload = 'commerce.assortment.discovery-build-facts';
@@ -344,10 +345,10 @@ const testPermittedSource = (app: SourceApp, workload: string) =>
   });
 
 it.effect('binds a fresh assertion to each owner request from Search', () =>
-  testPermittedSource('commerce-search', searchWorkload),
+  testPermittedSource('commerce-search', searchWorkload).pipe(withStandInDatabaseClock),
 );
 it.effect('binds a fresh assertion to each owner request from Assortment', () =>
-  testPermittedSource('assortment', assortmentWorkload),
+  testPermittedSource('assortment', assortmentWorkload).pipe(withStandInDatabaseClock),
 );
 
 it.effect('fails the read if the Registry revision changes around Market', () =>
@@ -358,7 +359,7 @@ it.effect('fails the read if the Registry revision changes around Market', () =>
     expect(Result.isFailure(result)).toBe(true);
     expect(result).toMatchObject({ failure: { reason: expect.any(String) } });
     expect(calls.at(-1)).toBe('registry:Bearer assertion-3');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('fails the read unless Registry returns one Storefront application identity around Market', () =>
@@ -374,7 +375,7 @@ it.effect('fails the read unless Registry returns one Storefront application ide
         expect(calls.at(-1)).toBe('registry:Bearer assertion-3');
       }),
     );
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('refuses interactive people and a workload presented by the wrong source', () =>
@@ -440,7 +441,7 @@ it.effect('checks both exclusive ends at completion without moving the owner ins
         reason: `${expiry} projection facts expired before the answer`,
       });
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.effect(
@@ -458,7 +459,7 @@ it.effect(
           outcome: 'ELIGIBLE_PROJECTION_BASIS',
         });
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
 );
 
 it.effect('keys the slice on the application end, not on an earlier Registry recheck boundary', () =>
@@ -474,7 +475,7 @@ it.effect('keys the slice on the application end, not on an earlier Registry rec
       basis: { interval: { validUntil: DateTime.makeUnsafe(laterBoundary) } },
       outcome: 'ELIGIBLE_PROJECTION_BASIS',
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('accepts an earlier atomic Market instant but still fences Registry revision and horizon', () =>
@@ -496,7 +497,7 @@ it.effect('accepts an earlier atomic Market instant but still fences Registry re
       Effect.flip(readGuestProjectionOwnerFacts(searchSource(), tuple, horizon.ports)),
     ]);
     expect(outcomes).toMatchObject([{ reason: expect.any(String) }, { reason: expect.any(String) }]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('requires exact Market scope even when broader evidence names the correct predicate', () =>
@@ -509,7 +510,7 @@ it.effect('requires exact Market scope even when broader evidence names the corr
     const exact = harness();
     const facts = yield* readGuestProjectionOwnerFacts(searchSource(), tuple, exact.ports);
     expect(facts.market).toMatchObject({ kind: 'ELIGIBLE', unchangedUntil: atBoundary });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects wrong Market predicates and contradictory optional boundaries', () =>
@@ -532,7 +533,7 @@ it.effect('rejects wrong Market predicates and contradictory optional boundaries
     const matching = harness({ negative: true });
     const facts = yield* readGuestProjectionOwnerFacts(searchSource(), tuple, matching.ports);
     expect(facts.market).toEqual({ kind: 'NOT_APPLICABLE' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('treats a negative swapped in any bound coordinate as unavailable, never as absence', () =>
@@ -575,7 +576,7 @@ it.effect('treats a negative swapped in any bound coordinate as unavailable, nev
     expect(negative.market).toEqual({ kind: 'NOT_APPLICABLE' });
     const positive = yield* readGuestProjectionOwnerFacts(searchSource(), tuple, harness().ports);
     expect(positive.market).toMatchObject({ kind: 'ELIGIBLE', marketId: tuple.marketId });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('classifies seller refusal and noncanonical input distinctly before acquiring credentials', () =>
@@ -609,7 +610,7 @@ it.effect('preserves the Market fact when Registry denies the channel and reject
     expect(Schema.is(GuestProjectionOwnerFactsUnavailable)(failure)).toBe(true);
     expect(failure).toMatchObject({ reason: expect.any(String) });
     expect(mismatched.calls.at(-1)).toBe('market:Bearer assertion-2');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('classifies Market transport failures as owner facts unavailable', () =>
@@ -626,7 +627,7 @@ it.effect('classifies Market transport failures as owner facts unavailable', () 
     );
     expect(Schema.is(GuestProjectionOwnerFactsUnavailable)(failure)).toBe(true);
     expect(failure).toMatchObject({ cause: transportFailure });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('settles a storefront not yet valid or ended as no Guest slice, and keeps an outage unavailable', () =>
@@ -640,7 +641,7 @@ it.effect('settles a storefront not yet valid or ended as no Guest slice, and ke
       readGuestProjectionOwnerFacts(searchSource(), tuple, harness({ registryAnswer: 'UNAVAILABLE' }).ports),
     );
     expect(Schema.is(GuestProjectionOwnerFactsUnavailable)(outage)).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('makes a storefront a Guest slice on the first pass after it becomes valid', () =>
@@ -650,5 +651,5 @@ it.effect('makes a storefront a Guest slice on the first pass after it becomes v
     expect(yield* assessGuestProjectionBasis(before)).toEqual({ outcome: 'NOT_APPLICABLE' });
     const later = yield* readGuestProjectionOwnerFacts(searchSource(), tuple, harness().ports);
     expect(yield* assessGuestProjectionBasis(later)).toMatchObject({ outcome: 'ELIGIBLE_PROJECTION_BASIS' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

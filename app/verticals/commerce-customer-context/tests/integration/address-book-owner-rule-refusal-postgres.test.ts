@@ -21,6 +21,7 @@ import { addSavedAddressAction } from '../../src/actions/add-saved-address.actio
 import { commerceCustomerContextOwnerAuthorizationOverlayLive } from '../../src/persistence/owner-authorization-overlay.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 import { enrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * Stage, 2026-11-12: the tenant owner holds "Plný přístup" and "Proč?" answers ALLOWED for
@@ -96,7 +97,9 @@ const ProfileSchema = Schema.Struct({
 });
 const ownerRuleReasons = ['deny.owner.counterparty_grant_missing', 'requires.counterparty.address_book.manage'];
 
-it.layer(Layer.mergeAll(services, UnrecordedStaffWritersLive), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(services, UnrecordedStaffWritersLive), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     'refuses a Counterparty address for the full-access owner by the owner grant rule and says why; another company, tenant or person is refused at the operation context before that rule',
     () =>

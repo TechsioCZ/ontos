@@ -30,6 +30,7 @@ import {
   purchasingContextKey,
   sealPurchasingContextReference,
 } from '../../src/services/purchasing-context-reference.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const NOW = 1_800_000_000_000;
 const TENANT = '20000000-0000-4000-8000-000000000001';
@@ -181,6 +182,7 @@ describe('purchase-purpose Commerce Purchasing Context (#1930)', () => {
             expect(tag(verified)).toBe('PURCHASE_CONTEXT_VERIFIED');
           }).pipe(Effect.provideContext(services)),
         ),
+        withStandInDatabaseClock,
       ),
   );
 
@@ -205,6 +207,7 @@ describe('purchase-purpose Commerce Purchasing Context (#1930)', () => {
             );
           }).pipe(Effect.provideContext(services)),
         ),
+        withStandInDatabaseClock,
       ),
   );
 
@@ -231,6 +234,7 @@ describe('purchase-purpose Commerce Purchasing Context (#1930)', () => {
           );
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -256,6 +260,7 @@ describe('purchase-purpose Commerce Purchasing Context (#1930)', () => {
             expect(code(yield* authority.issue(crossed))).toBe('PURCHASE_CONTEXT_MISMATCH:SCOPE_MISMATCH');
           }).pipe(Effect.provideContext(services)),
         ),
+        withStandInDatabaseClock,
       ),
   );
 
@@ -301,6 +306,7 @@ describe('purchase-purpose Commerce Purchasing Context (#1930)', () => {
           expect(code(yield* authority.issue(foreign))).toBe('PURCHASE_CONTEXT_MISMATCH:ACTOR_MISMATCH');
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -364,6 +370,7 @@ describe('purchase-purpose Commerce Purchasing Context (#1930)', () => {
           ).toBe('PURCHASE_CONTEXT_MISMATCH:SCOPE_MISMATCH');
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -409,6 +416,7 @@ describe('purchase-purpose Commerce Purchasing Context (#1930)', () => {
           );
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -496,6 +504,7 @@ describe('purchase-purpose Commerce Purchasing Context (#1930)', () => {
             );
           }).pipe(Effect.provideContext(services)),
         ),
+        withStandInDatabaseClock,
       ),
   );
 
@@ -527,6 +536,7 @@ describe('purchase-purpose Commerce Purchasing Context (#1930)', () => {
           }
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -542,6 +552,7 @@ describe('purchase-purpose Commerce Purchasing Context (#1930)', () => {
           expect(tag(yield* authorityOf(rights).issue(guestRequest()))).toBe('PURCHASE_CONTEXT_ISSUED');
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -574,6 +585,7 @@ describe('purchase-purpose Commerce Purchasing Context (#1930)', () => {
           );
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 

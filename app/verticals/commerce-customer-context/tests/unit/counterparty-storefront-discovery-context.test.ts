@@ -34,6 +34,7 @@ import {
 import { counterpartyDiscoveryServices } from '../../src/services/counterparty-discovery-subject.ts';
 import { assessB2bDiscoveryBasis } from '../../src/services/guest-projection-basis.ts';
 import { retailDiscoveryServices } from '../../src/services/retail-discovery-subject.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -440,7 +441,7 @@ it.effect('admits the person for exactly the company they hold the profile permi
       },
     });
     return yield* Effect.void;
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect(
@@ -498,7 +499,7 @@ it.effect(
       const revised = yield* admittedOn();
       expect(revised.revisions.marketAssociationRevision).toBe(2);
       expect(revised.basisKey).not.toBe(first.basisKey);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('refuses a foreign company, a grant for another storefront, another permission and another Tenant', () =>
@@ -523,7 +524,7 @@ it.effect('refuses a foreign company, a grant for another storefront, another pe
     ]) {
       expect(Option.isNone(decode(attempt))).toBe(true);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('refuses on the next call after revocation, and an old proof after a regrant', () =>
@@ -540,7 +541,7 @@ it.effect('refuses on the next call after revocation, and an old proof after a r
     ];
     expect(yield* verify(token)).toEqual(denied);
     expect((yield* verify(yield* issueToken(companyA))).outcome).toBe('ADMITTED');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('refuses when the company binding cannot be verified, and is unavailable when it cannot be read', () =>
@@ -565,7 +566,7 @@ it.effect('refuses when the company binding cannot be verified, and is unavailab
     // Market certifies the subject-free B2B predicate; without that certificate nothing is admitted.
     Object.assign(state, original, { marketCoverage: false });
     expect(yield* verify(token)).toEqual(unavailable);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('switching company admits only the company the new proof names, and never across Channels', () =>
@@ -590,5 +591,5 @@ it.effect('switching company admits only the company the new proof names, and ne
     // A B2B proof opens only on B2B.
     expect(yield* verify(tokenA, { ...requested, channel: 'B2C', discoveryProof: tokenA })).toEqual(denied);
     return yield* Effect.void;
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

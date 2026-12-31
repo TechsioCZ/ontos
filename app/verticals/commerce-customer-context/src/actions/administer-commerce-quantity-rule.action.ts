@@ -3,7 +3,7 @@
 // @ontos-action-slug administer-commerce-quantity-rule
 /* oxlint-disable effect-native/no-manual-tag-comparison, effect-native/no-unbranded-identifier-schema, eslint/prefer-destructuring -- Generated Action adapter mirrors domain-owned tagged payloads and identifiers; tracked in: #333; remove-when: Codesmith emits shared audit-subject projections. */
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Match, Schema } from 'effect';
 import {
   CommerceQuantityRuleAdministrationPayloadSchema,
@@ -40,7 +40,10 @@ const domainEvents = { [EVENT_TYPE]: CommerceQuantityRuleChangedEventSchema } as
 
 const failScope = (reasonText: string) =>
   new CustomerCommercePolicyAdministrationRejected({ code: 'SCOPE_MISMATCH', reason: reasonText, retryable: false });
-const observedAt = DateTime.now.pipe(Effect.map((instant) => DateTime.formatIso(instant)));
+const observedAt = trustedNow.pipe(
+  Effect.orDie,
+  Effect.map((instant) => DateTime.formatIso(instant)),
+);
 
 const handleAdministerCommerceQuantityRule = Effect.fn('AdministerCommerceQuantityRuleAction.handle')(function* handle(
   payload: AdministerCommerceQuantityRulePayload,

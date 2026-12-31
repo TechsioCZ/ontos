@@ -7,6 +7,7 @@
  * The Customer Configuration asked about is this deployment's setting, one per Tenant: none or two for a Tenant is no
  * configuration, never a guess. It is never taken from the request.
  */
+import { trustedNow } from '@app/core-runtime';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { callAnswer } from '@app/core-runtime/sdk';
 import type {
@@ -98,6 +99,10 @@ const evidenceOfAnswer = Effect.fn('InventoryCustomerConfiguration.evidence')(fu
   if (Option.isNone(answer) || Option.isNone(selectedAt)) {
     return Option.none<CurrentCustomerConfiguration>();
   }
+  const observedAt = yield* trustedNow.pipe(Effect.option);
+  if (Option.isNone(observedAt)) {
+    return Option.none<CurrentCustomerConfiguration>();
+  }
   const { configuration } = answer.value;
   return customerConfigurationEvidence(
     asked,
@@ -108,7 +113,7 @@ const evidenceOfAnswer = Effect.fn('InventoryCustomerConfiguration.evidence')(fu
       selectedAt: DateTime.toUtc(selectedAt.value),
       tenantId: configuration.tenantId,
     },
-    yield* DateTime.now,
+    observedAt.value,
   );
 });
 

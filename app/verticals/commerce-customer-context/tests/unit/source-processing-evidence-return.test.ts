@@ -23,6 +23,7 @@ import {
 } from '../../src/integrations/source-processing-eligibility.ts';
 
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const operationRequirementKey = 'commerce.customer-context.requirement.create-counterparty-profile-source-privacy';
 const sourceAssertion = 'unit-only-source-assertion';
@@ -181,6 +182,7 @@ it.effect('returns the real fresh Privacy evidence instead of discarding the own
         expect(reads).toHaveLength(1);
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 it.effect('selected source-sync path fails closed on native denial without another authority call', () =>
@@ -205,5 +207,6 @@ it.effect('rejects an ALLOWED decision for a different target', () =>
         expect(reads).toHaveLength(1);
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );

@@ -58,6 +58,7 @@ import {
 } from '../support/enrollment-continuation-harness.ts';
 import type { EnrollmentContinuationScript } from '../support/enrollment-continuation-harness.ts';
 import { enrollmentApplicationCompositionRevision } from '../support/enrollment-application-composition.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * Retail self-enrollment through the server-side continuation, on real PostgreSQL.
@@ -308,7 +309,7 @@ it.live('parks signup without a Party claim, then immediately completes on one v
         harness.owner.log.dispatched.filter((key) => key === PARTY_CANDIDATE_SUBMISSION_TRANSITION_KEY),
       ).toHaveLength(1);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('advances a started Attempt to derived COMPLETE through every declared transition', () =>
@@ -344,7 +345,7 @@ it.live('advances a started Attempt to derived COMPLETE through every declared t
         [BIND_RETAIL_PORTAL_PROFILE_TRANSITION_KEY, 'SUCCEEDED', RETAIL_PORTAL_PROFILE_BOUND_OUTCOME_CODE],
       ]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('a crash after the Party step re-runs onto the same Party without duplicating an effect', () =>
@@ -406,7 +407,7 @@ it.live('a crash after the Party step re-runs onto the same Party without duplic
       expect(profile?.status).toBe('SUCCEEDED');
       expect(profile?.reconciliation_ref).not.toBeNull();
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('an owner answer that never arrives is reconciled once, never dispatched twice', () =>
@@ -467,7 +468,7 @@ it.live('an owner answer that never arrives is reconciled once, never dispatched
       expect(party?.result_reference).toBe(PARTY_RESOURCE_ID);
       expect(party?.reconciliation_ref).not.toBeNull();
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('equal-email Party candidates halt into reconciliation instead of choosing a Party', () =>
@@ -508,7 +509,7 @@ it.live('equal-email Party candidates halt into reconciliation instead of choosi
       const attempt = yield* readEnrollmentAcceptanceAttempt(fixture, portalEnrollmentAttemptId);
       expect(attempt.state).not.toBe('COMPLETE');
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('a Party created before a failing profile ensure keeps its committed partial state', () =>
@@ -545,7 +546,7 @@ it.live('a Party created before a failing profile ensure keeps its committed par
       expect(profile?.outcome_code).toBe('retail_profile_precondition_failed');
       expect(operations.some((row) => row.transition_key === BIND_RETAIL_PORTAL_PROFILE_TRANSITION_KEY)).toBe(false);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('a retail binding that commits without its grant baseline halts as RECONCILIATION_REQUIRED', () =>
@@ -588,7 +589,7 @@ it.live('a retail binding that commits without its grant baseline halts as RECON
       const attempt = yield* readEnrollmentAcceptanceAttempt(fixture, portalEnrollmentAttemptId);
       expect(attempt.state).not.toBe('COMPLETE');
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('authority revoked mid-flight is a typed halt, never a completed journey', () =>
@@ -622,7 +623,7 @@ it.live('authority revoked mid-flight is a typed halt, never a completed journey
       const attempt = yield* readEnrollmentAcceptanceAttempt(fixture, portalEnrollmentAttemptId);
       expect(attempt.state).toBe('FAILED');
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('a refused journey subject fails the Attempt visibly instead of leaving it IN_PROGRESS', () =>
@@ -657,7 +658,7 @@ it.live('a refused journey subject fails the Attempt visibly instead of leaving 
         [PARTY_CANDIDATE_SUBMISSION_TRANSITION_KEY, 'FAILED', JOURNEY_SUBJECT_REFUSED_CODE],
       ]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('a transition no owner effect is registered for halts with the Attempt untouched', () =>
@@ -689,7 +690,7 @@ it.live('a transition no owner effect is registered for halts with the Attempt u
       expect(after.revision).toBe(before.revision);
       expect(yield* readEnrollmentAcceptanceOperations(fixture, portalEnrollmentAttemptId)).toHaveLength(1);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('a second advance of a COMPLETE Attempt dispatches nothing at all', () =>
@@ -715,7 +716,7 @@ it.live('a second advance of a COMPLETE Attempt dispatches nothing at all', () =
       // Byte-identical journal: a re-run of a settled Attempt must change nothing.
       expect(yield* readEnrollmentAcceptanceOperations(fixture, portalEnrollmentAttemptId)).toStrictEqual(settled);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 /**
@@ -783,7 +784,7 @@ it.live('a read resumes a halted Attempt once its lease has lapsed, and never be
       expect(Option.isNone(settled)).toBe(true);
       expect(harness.owner.log.reconciled).toStrictEqual([PARTY_CANDIDATE_SUBMISSION_TRANSITION_KEY]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('the sweeper re-advances a stale halted Attempt nobody ever reads', () =>
@@ -818,7 +819,7 @@ it.live('the sweeper re-advances a stale halted Attempt nobody ever reads', () =
       expect(sweep.tracked).toBe(0);
       expect((yield* sweeper.sweep).swept).toBe(0);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('a sweeper with no Tenant knowledge finishes an Attempt abandoned in a Tenant it never served', () =>
@@ -859,7 +860,7 @@ it.live('a sweeper with no Tenant knowledge finishes an Attempt abandoned in a T
       // The settled Attempt drops out of the journal, so the next tick has nothing to advance.
       expect((yield* freshSweeper.sweep).swept).toBe(0);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('the durable listing skips a settled Attempt and one a live lease still owns', () =>
@@ -898,7 +899,7 @@ it.live('the durable listing skips a settled Attempt and one a live lease still 
       });
       expect(ofScenario(yield* journal.listDue(query))).toStrictEqual([]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 /** One owner claim of the Party transition, exactly as a continuation pass makes it. */
@@ -987,5 +988,5 @@ it.live('the sweeper reconciles a fenced Attempt exactly once and then stops lis
       expect((yield* sweeper.sweep).swept).toBe(0);
       expect(harness.owner.log.reconciled).toStrictEqual([PARTY_CANDIDATE_SUBMISSION_TRANSITION_KEY]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

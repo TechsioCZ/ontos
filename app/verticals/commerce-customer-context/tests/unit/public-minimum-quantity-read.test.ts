@@ -6,6 +6,7 @@ import { expect, it } from 'effect-rstest';
 
 import { CustomerCommercePolicyAdministrationRejected } from '../../shared/domain/customer-commerce-policy-administration.ts';
 import { runPublicMinimumQuantity } from '../../src/api/public-minimum-quantity.read.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const id = (digit: number) => `${String(digit).repeat(8)}-1111-4111-8111-111111111111`;
 const input: PublicMinimumQuantityRequest = {
@@ -53,5 +54,5 @@ it.effect('admits a person with a session, and no key or system principal withou
     }
     const { legalEntityId: _seller, ...tenantWide } = person;
     expect(yield* readFailure(tenantWide)).toBe('ReadPermissionDenied');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

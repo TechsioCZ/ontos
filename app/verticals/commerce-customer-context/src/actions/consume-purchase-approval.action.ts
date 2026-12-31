@@ -9,6 +9,7 @@ import {
   OperationContextUnavailable,
   readVerifiedGatewayActor,
   TrustedPrincipalContextSchema,
+  trustedNow,
 } from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import {
@@ -277,7 +278,7 @@ export const prepareConsumptionServices: ActionServicePreflight<
             ),
           ),
         );
-  const observedAt = yield* DateTime.now;
+  const observedAt = yield* trustedNow.pipe(Effect.mapError(consumptionEvidenceUnavailable));
   if (
     commitment !== undefined &&
     (payload.finalBinding === undefined ||
@@ -326,7 +327,7 @@ export const prepareConsumptionServices: ActionServicePreflight<
             return yield* port.consume(input, invocation);
           }
           const assertLive = Effect.fn('ConsumePurchaseApproval.assertLive')(function* assertLive() {
-            const now = yield* DateTime.now;
+            const now = yield* trustedNow.pipe(Effect.mapError(consumptionEvidenceUnavailable));
             if (
               DateTime.isGreaterThan(commitment.bindingEvidence.observedAt, now) ||
               !DateTime.isGreaterThan(commitment.bindingEvidence.validUntil, now)

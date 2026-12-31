@@ -49,6 +49,7 @@ import {
   tenantId as fixtureTenantId,
   uuids,
 } from '../support/commerce-quantity-fixtures.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1950, #1959, #1960 on a real PostgreSQL under the request role: the append-only binding of Customer Context's
@@ -447,7 +448,7 @@ const candidateEvidenceScenario = Effect.gen(function* candidateEvidence() {
   expect(yield* Effect.flip(rewrite)).toBeDefined();
 });
 
-it.layer(platform, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(platform, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'keeps candidate-bound evidence append-only and verifies it only for its candidate, operation, holder and rules (#1950, #1959, #1960)',
     () => candidateEvidenceScenario,

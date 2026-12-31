@@ -4,7 +4,7 @@ import {
   VerifyPaymentTermsEvidenceResponseSchema,
 } from '@app/commerce-customer-context-contracts/verify-payment-terms-evidence';
 import type { VerifyPaymentTermsEvidenceRequest } from '@app/commerce-customer-context-contracts/verify-payment-terms-evidence';
-import { OperationContextUnavailable, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { OperationContextUnavailable, defineRead, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import type { ReadHandlerContext, ReadServiceFactory } from '@app/core-runtime';
 import { DateTime, Effect } from 'effect';
 import type { Schema } from 'effect';
@@ -15,6 +15,7 @@ import { paymentTermsResolutionSnapshotReader } from '../persistence/payment-ter
 import { customerCommercePolicyAdministrationServiceFactory } from '../services/customer-commerce-policy-administration.service.ts';
 import { redecidePaymentTerms } from '../services/payment-terms-candidate-evidence.ts';
 import { verifyCandidateEvidenceFor } from '../services/verify-candidate-evidence-handler.ts';
+import { undecidable } from '../services/purchase-candidate-evidence.service.ts';
 import type { VerifyCandidateEvidenceServices } from '../services/verify-candidate-evidence-handler.ts';
 
 const verifyPaymentTermsEvidenceEntrypoint = defineTenantModuleEntrypoint({
@@ -51,7 +52,8 @@ const verifyPaymentTermsEvidenceServicesForTransaction: ReadServiceFactory<
       const guestPolicy = customerCommercePaymentTermsPolicyResolver('GUEST', scoped, policyService);
       return {
         redecide: (basis: Schema.Json) =>
-          DateTime.now.pipe(
+          trustedNow.pipe(
+            Effect.mapError(undecidable),
             Effect.map(DateTime.formatIso),
             Effect.flatMap((at) => redecidePaymentTerms(basis, readSnapshot, guestPolicy.resolve, at)),
           ),

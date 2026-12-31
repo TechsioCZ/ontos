@@ -31,6 +31,7 @@ import { asStorefrontClientCaller } from '../support/storefront-client-scope.ts'
 import type { PaymentTermsResolutionRunContext } from '../../src/api/payment-terms-resolution.read.ts';
 import { paymentTermsResolutionSnapshotReader } from '../../src/persistence/payment-term-persistence.ts';
 import type { CustomerPaymentTermsScopedRoutineInvoker } from '../../src/persistence/payment-term-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -200,7 +201,7 @@ it.effect('resolves the policy fallback against the Catalog outside a transactio
     }
     expect(handled.evidence).toEqual({ resultCount: 1 });
     expect(fixture.calledWith()).toEqual([{ at, limit: 1, references: [{ paymentTermRef }] }]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it('publishes no owner record of a person for the storefront client on a candidate, and keeps it for any other caller', () => {
@@ -222,7 +223,7 @@ it.effect('answers an unresolved policy from the snapshot without calling the Ca
     const handled = yield* runPaymentTermsResolution(request, fixture.context);
     // The policy's own outcome is the answer, unchanged.
     expect(Equal.equals(handled.result, outcome)).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('answers unavailable, never a fallback, for every Catalog outcome other than its answer', () =>
@@ -241,7 +242,7 @@ it.effect('answers unavailable, never a fallback, for every Catalog outcome othe
         reason: expect.any(String),
       });
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('refuses to release an answer when the state or the policy changed during the Catalog call', () =>
@@ -260,7 +261,7 @@ it.effect('refuses to release an answer when the state or the policy changed dur
         reason: expect.any(String),
       });
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('denies a purchasing context outside the trusted scope before any transaction or call', () =>

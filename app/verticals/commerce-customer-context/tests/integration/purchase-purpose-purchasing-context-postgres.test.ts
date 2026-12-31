@@ -21,6 +21,7 @@ import { commerceCustomerContextRelations } from '../../src/database/schema.ts';
 import type { CommerceCustomerContextTransaction } from '../../src/database/types.ts';
 import { purchasingContextOfVerifiedPurchase } from '../../src/services/purchase-purpose-purchasing-context.service.ts';
 import { purchasingContextRightsForTransaction } from '../../src/services/storefront-purchasing-context.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const schemaName = 'commerce_customer_context';
 
@@ -214,5 +215,5 @@ it.live('states a Retail holder and a Counterparty Buyer from their own profile 
       } as const;
       expect(yield* stateIn(verified(other, 'B2B'))).toMatchObject({ outcome: 'PURCHASE_CONTEXT_NOT_CURRENT' });
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

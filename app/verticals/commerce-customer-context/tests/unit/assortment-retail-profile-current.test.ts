@@ -11,6 +11,7 @@ import type {
   MarketSubjectRestrictionProfileObservation,
   MarketSubjectRestrictionsCurrentServices,
 } from '../../src/api/market-subject-restrictions-current.read.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000001';
 const sellingLegalEntityId = '00000000-0000-4000-8000-000000000002';
@@ -85,7 +86,7 @@ describe('Assortment Retail DENY owner proof', () => {
         );
         expect(refusal.code).toBe('read_permission_denied');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('rejects direct staff without a verified Assortment delegation before lookup', () =>
     Effect.gen(function* direct() {
@@ -111,7 +112,7 @@ describe('Assortment Retail DENY owner proof', () => {
       }
       expect(DateTime.isUtc(result.observedAt)).toBe(true);
       expect(result).toStrictEqual({ ...input, observedAt: result.observedAt, revision: 3, status: 'CURRENT' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('discloses no details for absent, inactive, invalid or mismatched profiles', () =>
     Effect.gen(function* denied() {

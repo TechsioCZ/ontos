@@ -87,6 +87,7 @@ import {
   describePriceGroupTemporalOwner,
   makePriceGroupTemporalComposition,
 } from '../support/price-group-temporal-protocol.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 type PartyActorAttestation = Extract<
   NonNullable<Parameters<typeof createPartyWithAuthorization>[0]['candidate']['subjectEvidence']>[number],
@@ -1303,7 +1304,10 @@ const publicOwnerUnavailable = Effect.fn('GuestEvidenceTest.publicOwnerUnavailab
 
 // Each fixture builds an isolated native database and starts real Party processes; on a loaded CI runner
 // that took about 28 s, so each hook gets 120 s. Test bodies keep their own 30 s bound.
-it.layer(guestAuthorityFixtureLayer, { excludeTestServices: true, timeout: 120_000 })((testIt) => {
+it.layer(Layer.merge(guestAuthorityFixtureLayer, standInDatabaseClock), {
+  excludeTestServices: true,
+  timeout: 120_000,
+})((testIt) => {
   testIt.effect(
     'public Party evidence authority governs a real native CCC Guest attribution without granting Portal access',
     publicGuestAttributionAuthority,
@@ -1311,7 +1315,10 @@ it.layer(guestAuthorityFixtureLayer, { excludeTestServices: true, timeout: 120_0
   );
 });
 
-it.layer(guestAuthorityFixtureLayer, { excludeTestServices: true, timeout: 120_000 })((testIt) => {
+it.layer(Layer.merge(guestAuthorityFixtureLayer, standInDatabaseClock), {
+  excludeTestServices: true,
+  timeout: 120_000,
+})((testIt) => {
   testIt.effect(
     'weak and VERIFIED-only public contact evidence stays insufficient at the exact End boundary',
     publicWeakContactEnd,
@@ -1319,7 +1326,10 @@ it.layer(guestAuthorityFixtureLayer, { excludeTestServices: true, timeout: 120_0
   );
 });
 
-it.layer(guestAuthorityFixtureLayer, { excludeTestServices: true, timeout: 120_000 })((testIt) => {
+it.layer(Layer.merge(guestAuthorityFixtureLayer, standInDatabaseClock), {
+  excludeTestServices: true,
+  timeout: 120_000,
+})((testIt) => {
   testIt.effect(
     'public retained REVIEW_MATCH authority reaches the actual native CCC attribution',
     publicReviewedGuest,
@@ -1327,7 +1337,10 @@ it.layer(guestAuthorityFixtureLayer, { excludeTestServices: true, timeout: 120_0
   );
 });
 
-it.layer(guestAuthorityFixtureLayer, { excludeTestServices: true, timeout: 120_000 })((testIt) => {
+it.layer(Layer.merge(guestAuthorityFixtureLayer, standInDatabaseClock), {
+  excludeTestServices: true,
+  timeout: 120_000,
+})((testIt) => {
   testIt.effect(
     'actual foreign Tenant and selected LE cannot reuse proof and archived canonical identity stays invalid',
     publicScopeAndArchive,
@@ -1335,7 +1348,10 @@ it.layer(guestAuthorityFixtureLayer, { excludeTestServices: true, timeout: 120_0
   );
 });
 
-it.layer(guestAuthorityFixtureLayer, { excludeTestServices: true, timeout: 120_000 })((testIt) => {
+it.layer(Layer.merge(guestAuthorityFixtureLayer, standInDatabaseClock), {
+  excludeTestServices: true,
+  timeout: 120_000,
+})((testIt) => {
   testIt.effect(
     'concurrent exact attribution retry and changed native intent preserve the durable correlation',
     publicConcurrentRetry,
@@ -1343,7 +1359,10 @@ it.layer(guestAuthorityFixtureLayer, { excludeTestServices: true, timeout: 120_0
   );
 });
 
-it.layer(guestAuthorityFixtureLayer, { excludeTestServices: true, timeout: 120_000 })((testIt) => {
+it.layer(Layer.merge(guestAuthorityFixtureLayer, standInDatabaseClock), {
+  excludeTestServices: true,
+  timeout: 120_000,
+})((testIt) => {
   testIt.effect(
     'actual Party receiver process outage fails native CCC attribution without writing identity',
     publicOwnerUnavailable,

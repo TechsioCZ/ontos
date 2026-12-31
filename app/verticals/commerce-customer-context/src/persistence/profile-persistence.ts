@@ -5,8 +5,9 @@ import type {
   CustomerProfileSourceAssertion,
 } from '../../shared/domain/customer-profile-source.ts';
 /* oxlint-disable effect-native/no-dependency-parameters effect-native/no-nullable-schema-field effect-native/no-string-timestamp-schema effect-native/no-unbranded-identifier-schema effect-native/no-duplicate-literal-vocabulary anti-slop/no-known-value-widening sonarjs/no-duplicate-string -- This adapter decodes nullable database wire rows and accepts optional owner-port composition inputs without exporting database capability; expires: 2027-03-31. */
-import { ReadHandlerNotFound, ReadHandlerUnavailable, defineScopedRoutine } from '@app/core-runtime';
+import { ReadHandlerNotFound, ReadHandlerUnavailable, defineScopedRoutine, trustedNow } from '@app/core-runtime';
 import type {
+  OperationContextUnavailable,
   ScopedRoutineDefinition,
   ScopedRoutineInputValues,
   ScopedRoutineInvocationError,
@@ -847,6 +848,8 @@ const preserveFailureCause = <Failure extends object>(failure: Failure, cause: u
 };
 
 const readUnavailable = (reason: string) => new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason });
+const gateTimeUnavailable = (cause: OperationContextUnavailable) =>
+  readUnavailable(`Customer profile eligibility has no trusted time (${cause.reason})`);
 const readNotFound = (reason: string) => new ReadHandlerNotFound({ code: 'read_handler_not_found', reason });
 const readUnavailableFromRoutineFailure = (failure: ScopedRoutineInvocationError) => {
   const reason = routineFailureReason(failure);
@@ -1500,7 +1503,7 @@ const ensureServices = (
                 const rows = yield* transaction.invoke(ensureSourceProfileRoutine, [
                   scope.principalId,
                   context.actionInvocationId,
-                  DateTime.formatIso(yield* DateTime.now),
+                  DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
                   {
                     payload,
                     profileKind: 'RETAIL',
@@ -1680,7 +1683,7 @@ const counterpartyServices = (
                 const rows = yield* transaction.invoke(ensureSourceProfileRoutine, [
                   scope.principalId,
                   context.actionInvocationId,
-                  DateTime.formatIso(yield* DateTime.now),
+                  DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
                   {
                     payload,
                     profileKind: 'COUNTERPARTY',
@@ -2797,7 +2800,8 @@ const readServices = (
                     readUnavailable(`Current Counterparty Role evidence is unavailable (${String(cause)})`),
                   ),
                   Effect.flatMap((eligibility) =>
-                    DateTime.now.pipe(
+                    trustedNow.pipe(
+                      Effect.mapError(gateTimeUnavailable),
                       // oxlint-disable-next-line sonarjs/no-nested-functions -- The timestamp mapper intentionally captures the resolved eligibility and scoped profile evidence inside this read transaction.
                       Effect.map((now) => {
                         const evaluatedAt = DateTime.formatIso(now);

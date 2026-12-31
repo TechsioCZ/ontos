@@ -1,4 +1,4 @@
-import { requireModuleOperation } from '@app/core-runtime';
+import { requireModuleOperation, trustedNow } from '@app/core-runtime';
 import type { ModuleOperationRequirementError, OperationalScope } from '@app/core-runtime';
 import type { SecureRandom } from 'effect/crypto';
 import type { executePartyContactPointDetail } from '@app/party-registry/api/client';
@@ -15,7 +15,7 @@ import {
   PartyContactPointDetailPolicyProblemSchema,
   executePartyContactPointDetailWithAuthorization,
 } from '@app/party-registry/api/client';
-import { Clock, Context, DateTime, Effect, Function as EffectFunction, Schema } from 'effect';
+import { Context, DateTime, Effect, Function as EffectFunction, Schema } from 'effect';
 
 import type { AddSavedAddressPayload, UpdateSavedAddressPayload } from '../../shared/domain/address-actions.ts';
 import type { PostalAddress, SavedAddress } from '../../shared/domain/address-book.ts';
@@ -216,7 +216,9 @@ export const assertPreparedPartyAddressCurrent = (evidence: {
   readonly validFrom: number;
   readonly validUntil: number | null;
 }) =>
-  Clock.currentTimeMillis.pipe(
+  trustedNow.pipe(
+    Effect.mapError(unavailable),
+    Effect.map(DateTime.toEpochMillis),
     Effect.flatMap((now) =>
       now >= evidence.validFrom && (evidence.validUntil === null || now < evidence.validUntil)
         ? Effect.void

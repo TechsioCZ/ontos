@@ -72,6 +72,7 @@ import {
 import type { OwnerReadName, ReaderPrincipal } from '../support/communications-owner-read-caller.spec.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
 import { invitationReaderDecisions, registerInvitationReader } from '../support/invitation-reader-access.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * #1632, #1633, #1663: WHO can read Auth's two owner answers about an issuance and the invitation owner's two answers. A Shell-only test would not prove this: a principal
@@ -497,7 +498,7 @@ const expectRefused = (
   ).toMatch(REFUSAL);
 };
 
-it.layer(platform, { excludeTestServices: true })(
+it.layer(Layer.merge(platform, standInDatabaseClock), { excludeTestServices: true })(
   "Who can read Portal Auth's owner answers (#1632, #1633)",
   (suite) => {
     suite.effect(
@@ -568,113 +569,116 @@ it.layer(platform, { excludeTestServices: true })(
   },
 );
 
-it.layer(platform, { excludeTestServices: true })("Who can read the invitation owner's answers (#1663)", (suite) => {
-  suite.effect(
-    'admits the Communications workload in the company: the assessment at the handoff and at intake, the release only at the handoff',
-    () =>
-      Effect.gen(function* admitted() {
-        const { committedInvitation, coreRows, read, tenant } = yield* world;
-        const invitation = yield* committedInvitation;
-        const assessed = yield* read('invitationAssessment', asWorkload(tenant, { read: 'invitationAssessment' }));
-        expect(assessed.refused).toEqual(Option.none());
-        expect(Option.getOrThrow(assessed.answer)).toMatchObject({
-          endpointMask: 'i***@example.test',
-          invitingCompanyName: { kind: 'APPROVED', name: INVITING_COMPANY },
-          kind: 'CURRENT',
-        });
-        const safe = JSON.stringify(Option.getOrThrow(assessed.answer));
-        for (const secret of [INVITEE_ADDRESS, invitation.secret, CLAIM_LINK, 'counterparty.']) {
-          expect(safe).not.toContain(secret);
-        }
-        const intake = yield* read(
-          'invitationAssessment',
-          asWorkload(tenant, { mode: 'admission', read: 'invitationAssessment' }),
-        );
-        expect(intake.refused).toEqual(Option.none());
-        expect(Option.getOrThrow(intake.answer)).toMatchObject({ kind: 'CURRENT' });
-
-        const released = yield* read('invitationRelease', asWorkload(tenant, { read: 'invitationRelease' }));
-        expect(released.refused).toEqual(Option.none());
-        expect(Option.getOrThrow(released.answer)).toMatchObject({
-          binding: invitation.release.binding,
-          invitationId: invitation.release.invitationId,
-          kind: 'RELEASED',
-          proofReference: invitation.release.proofReference,
-        });
-        // a Read result is never stored: no Core row of the Tenant holds the address, the proof or the link
-        const stored = yield* coreRows;
-        expect(stored).toContain('counterparty-invitation-release');
-        for (const secret of [INVITEE_ADDRESS, invitation.secret, CLAIM_LINK]) {
-          expect(stored).not.toContain(secret);
-        }
-      }),
-    120_000,
-  );
-
-  suite.effect(
-    'refuses a person, any own API key, another app, key or principal and every act call',
-    () =>
-      Effect.gen(function* refused() {
-        const { otherTenant, read, tenant } = yield* world;
-        const company = tenant.legalEntityId;
-        for (const name of ['invitationAssessment', 'invitationRelease'] as const) {
-          const cases: readonly (readonly [string, TrustedPrincipalContext])[] = [
-            ['a person holding the grant', asThemselves(tenant, tenant.person, 'session', company)],
-            ["a person's API key", asThemselves(tenant, tenant.personWithKey, 'api_key', company)],
-            [
-              "the handoff relay's own API key, which holds the receiver key",
-              asThemselves(tenant, tenant.handoffRelay, 'api_key', company),
-            ],
-            ['another calling app', asWorkload(tenant, { overrides: { sourceAppId: 'privacy' }, read: name })],
-            ['another workload key', asWorkload(tenant, { overrides: { workloadKey: ORIGIN_KEY }, read: name })],
-            ['a stale delivery claim', asWorkload(tenant, { overrides: { claimId: randomUUID() }, read: name })],
-            [
-              'a stale original admission',
-              asWorkload(tenant, { overrides: { originalWorkloadBindingIncarnation: randomUUID() }, read: name }),
-            ],
-            [
-              'another receiver incarnation',
-              asWorkload(tenant, { overrides: { originalOwnerBindingIncarnation: randomUUID() }, read: name }),
-            ],
-            ['a principal without the binding', asWorkload(tenant, { read: name, subject: tenant.unbound })],
-            ['a call made on behalf of a person', asActFor(tenant, tenant.person, company)],
-            [
-              "this Tenant's principal in another Tenant",
-              asWorkload(otherTenant, { read: name, subject: tenant.handoffSystem }),
-            ],
-          ];
-          for (const [why, principalContext] of cases) {
-            const label = [name, why].join(': ');
-            expectRefused(yield* read(name, principalContext), label);
+it.layer(Layer.merge(platform, standInDatabaseClock), { excludeTestServices: true })(
+  "Who can read the invitation owner's answers (#1663)",
+  (suite) => {
+    suite.effect(
+      'admits the Communications workload in the company: the assessment at the handoff and at intake, the release only at the handoff',
+      () =>
+        Effect.gen(function* admitted() {
+          const { committedInvitation, coreRows, read, tenant } = yield* world;
+          const invitation = yield* committedInvitation;
+          const assessed = yield* read('invitationAssessment', asWorkload(tenant, { read: 'invitationAssessment' }));
+          expect(assessed.refused).toEqual(Option.none());
+          expect(Option.getOrThrow(assessed.answer)).toMatchObject({
+            endpointMask: 'i***@example.test',
+            invitingCompanyName: { kind: 'APPROVED', name: INVITING_COMPANY },
+            kind: 'CURRENT',
+          });
+          const safe = JSON.stringify(Option.getOrThrow(assessed.answer));
+          for (const secret of [INVITEE_ADDRESS, invitation.secret, CLAIM_LINK, 'counterparty.']) {
+            expect(safe).not.toContain(secret);
           }
-        }
-        // The owner serves every Tenant: another Tenant's admitted workload is answered about its own company only, where no
-        // such invitation was ever committed, and learns nothing of this one
-        for (const name of ['invitationAssessment', 'invitationRelease'] as const) {
-          const foreign = yield* read(name, asWorkload(otherTenant, { read: name }));
-          expect(Option.getOrThrow(foreign.answer)).toEqual({ kind: 'UNCONFIRMED' });
-          // Changing the company on the original binding must fail at the gate. Only a reader registered
-          // in the other company reaches the owner and learns nothing about this company's invitation.
-          const overrides = { legalEntityId: tenant.otherLegalEntityId };
-          expectRefused(yield* read(name, asWorkload(tenant, { overrides, read: name })), 'unregistered company');
-          const otherCompany = yield* read(
-            name,
-            asWorkload(tenant, { overrides, read: name, subject: tenant.otherCompanySystem }),
+          const intake = yield* read(
+            'invitationAssessment',
+            asWorkload(tenant, { mode: 'admission', read: 'invitationAssessment' }),
           );
-          expect(Option.getOrThrow(otherCompany.answer)).toEqual({ kind: 'UNCONFIRMED' });
-        }
-        expectRefused(
-          yield* read('invitationRelease', asWorkload(tenant, { mode: 'admission', read: 'invitationRelease' })),
-          'an intake-time context',
-        );
-        expectRefused(
-          yield* read(
-            'invitationRelease',
-            asWorkload(tenant, { delivery: tenant.reconcile, read: 'invitationRelease' }),
-          ),
-          'the reconcile worker',
-        );
-      }),
-    120_000,
-  );
-});
+          expect(intake.refused).toEqual(Option.none());
+          expect(Option.getOrThrow(intake.answer)).toMatchObject({ kind: 'CURRENT' });
+
+          const released = yield* read('invitationRelease', asWorkload(tenant, { read: 'invitationRelease' }));
+          expect(released.refused).toEqual(Option.none());
+          expect(Option.getOrThrow(released.answer)).toMatchObject({
+            binding: invitation.release.binding,
+            invitationId: invitation.release.invitationId,
+            kind: 'RELEASED',
+            proofReference: invitation.release.proofReference,
+          });
+          // a Read result is never stored: no Core row of the Tenant holds the address, the proof or the link
+          const stored = yield* coreRows;
+          expect(stored).toContain('counterparty-invitation-release');
+          for (const secret of [INVITEE_ADDRESS, invitation.secret, CLAIM_LINK]) {
+            expect(stored).not.toContain(secret);
+          }
+        }),
+      120_000,
+    );
+
+    suite.effect(
+      'refuses a person, any own API key, another app, key or principal and every act call',
+      () =>
+        Effect.gen(function* refused() {
+          const { otherTenant, read, tenant } = yield* world;
+          const company = tenant.legalEntityId;
+          for (const name of ['invitationAssessment', 'invitationRelease'] as const) {
+            const cases: readonly (readonly [string, TrustedPrincipalContext])[] = [
+              ['a person holding the grant', asThemselves(tenant, tenant.person, 'session', company)],
+              ["a person's API key", asThemselves(tenant, tenant.personWithKey, 'api_key', company)],
+              [
+                "the handoff relay's own API key, which holds the receiver key",
+                asThemselves(tenant, tenant.handoffRelay, 'api_key', company),
+              ],
+              ['another calling app', asWorkload(tenant, { overrides: { sourceAppId: 'privacy' }, read: name })],
+              ['another workload key', asWorkload(tenant, { overrides: { workloadKey: ORIGIN_KEY }, read: name })],
+              ['a stale delivery claim', asWorkload(tenant, { overrides: { claimId: randomUUID() }, read: name })],
+              [
+                'a stale original admission',
+                asWorkload(tenant, { overrides: { originalWorkloadBindingIncarnation: randomUUID() }, read: name }),
+              ],
+              [
+                'another receiver incarnation',
+                asWorkload(tenant, { overrides: { originalOwnerBindingIncarnation: randomUUID() }, read: name }),
+              ],
+              ['a principal without the binding', asWorkload(tenant, { read: name, subject: tenant.unbound })],
+              ['a call made on behalf of a person', asActFor(tenant, tenant.person, company)],
+              [
+                "this Tenant's principal in another Tenant",
+                asWorkload(otherTenant, { read: name, subject: tenant.handoffSystem }),
+              ],
+            ];
+            for (const [why, principalContext] of cases) {
+              const label = [name, why].join(': ');
+              expectRefused(yield* read(name, principalContext), label);
+            }
+          }
+          // The owner serves every Tenant: another Tenant's admitted workload is answered about its own company only, where no
+          // such invitation was ever committed, and learns nothing of this one
+          for (const name of ['invitationAssessment', 'invitationRelease'] as const) {
+            const foreign = yield* read(name, asWorkload(otherTenant, { read: name }));
+            expect(Option.getOrThrow(foreign.answer)).toEqual({ kind: 'UNCONFIRMED' });
+            // Changing the company on the original binding must fail at the gate. Only a reader registered
+            // in the other company reaches the owner and learns nothing about this company's invitation.
+            const overrides = { legalEntityId: tenant.otherLegalEntityId };
+            expectRefused(yield* read(name, asWorkload(tenant, { overrides, read: name })), 'unregistered company');
+            const otherCompany = yield* read(
+              name,
+              asWorkload(tenant, { overrides, read: name, subject: tenant.otherCompanySystem }),
+            );
+            expect(Option.getOrThrow(otherCompany.answer)).toEqual({ kind: 'UNCONFIRMED' });
+          }
+          expectRefused(
+            yield* read('invitationRelease', asWorkload(tenant, { mode: 'admission', read: 'invitationRelease' })),
+            'an intake-time context',
+          );
+          expectRefused(
+            yield* read(
+              'invitationRelease',
+              asWorkload(tenant, { delivery: tenant.reconcile, read: 'invitationRelease' }),
+            ),
+            'the reconcile worker',
+          );
+        }),
+      120_000,
+    );
+  },
+);

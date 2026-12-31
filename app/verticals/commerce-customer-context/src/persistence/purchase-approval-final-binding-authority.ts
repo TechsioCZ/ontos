@@ -1,4 +1,5 @@
 import type { CoreSearchResourceRefSchema, OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import type { PurchaseApprovalFinalBinding } from '../../shared/domain/purchasing-approval.ts';
 import {
   ActiveApplicationCompositionService,
@@ -188,7 +189,7 @@ export const PurchaseApprovalFinalBindingAuthorityLive = Layer.effect(
         ).pipe(Effect.mapError(unavailable));
         const observed = DateTime.toEpochMillis(committed.observedAt);
         const until = DateTime.toEpochMillis(committed.validUntil);
-        const now = yield* Clock.currentTimeMillis;
+        const now = yield* trustedNow.pipe(Effect.mapError(unavailable), Effect.map(DateTime.toEpochMillis));
         if (
           committedBindingConflicts({
             committed,
@@ -219,7 +220,7 @@ export const PurchaseApprovalFinalBindingAuthorityLive = Layer.effect(
         correlation,
         { baseUrl: configured.value.orderBaseUrl, compositionRevision: active.composition.revision },
       ).pipe(Effect.mapError(unavailable));
-      const now = yield* Clock.currentTimeMillis;
+      const now = yield* trustedNow.pipe(Effect.mapError(unavailable), Effect.map(DateTime.toEpochMillis));
       const observed = DateTime.toEpochMillis(verified.observedAt);
       const until = DateTime.toEpochMillis(verified.validUntil);
       if (

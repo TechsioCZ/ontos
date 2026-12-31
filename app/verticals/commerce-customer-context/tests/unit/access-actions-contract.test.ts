@@ -28,6 +28,7 @@ import {
 import type { CounterpartyPermissionCode } from '../../shared/domain/permission-catalog.ts';
 import { InvitationClaimRejectionSchema } from '../../shared/domain/access-port.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const actions = [
   grantCounterpartyCommerceAccessAction,
@@ -259,7 +260,7 @@ describe('Counterparty delegation rules (#328)', () => {
         });
       }
       yield* intent('2026-12-08T10:00:00.001Z');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps an invitation at most 7 days: exactly 7 days is accepted, a millisecond more is refused', () =>
@@ -273,7 +274,11 @@ describe('Counterparty delegation rules (#328)', () => {
           reason: expect.any(String),
         });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
+  );
+
+  it.effect('asks no clock for an invitation without a chosen end: the owner database gives its lifetime', () =>
+    validateInvitationIntent({ intendedPermissions: ['counterparty.profile.read'], scope: { kind: 'counterparty' } }),
   );
 
   it('keeps Approval Request management a Storefront permission no group, administrator or support grants', () => {

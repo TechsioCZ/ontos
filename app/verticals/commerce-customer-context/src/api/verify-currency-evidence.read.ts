@@ -4,7 +4,7 @@ import {
   VerifyCurrencyEvidenceResponseSchema,
 } from '@app/commerce-customer-context-contracts/verify-currency-evidence';
 import type { VerifyCurrencyEvidenceRequest } from '@app/commerce-customer-context-contracts/verify-currency-evidence';
-import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineRead, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import type { ReadHandlerContext, ReadServiceFactory } from '@app/core-runtime';
 import { DateTime, Effect } from 'effect';
 import type { Schema } from 'effect';
@@ -14,6 +14,7 @@ import { candidateEvidenceStoreForTransaction } from '../persistence/purchase-ca
 import { customerCommercePolicyRepositoryForScope } from '../persistence/customer-commerce-policy-persistence.ts';
 import { redecideCurrency } from '../services/currency-candidate-evidence.ts';
 import { verifyCandidateEvidenceFor } from '../services/verify-candidate-evidence-handler.ts';
+import { undecidable } from '../services/purchase-candidate-evidence.service.ts';
 import type { VerifyCandidateEvidenceServices } from '../services/verify-candidate-evidence-handler.ts';
 
 const verifyCurrencyEvidenceEntrypoint = defineTenantModuleEntrypoint({
@@ -32,7 +33,8 @@ const verifyCurrencyEvidenceServicesForTransaction: ReadServiceFactory<VerifyCan
   customerCommercePolicyRepositoryForScope(transaction, scope).pipe(
     Effect.map((repository) => ({
       redecide: (basis: Schema.Json) =>
-        DateTime.now.pipe(
+        trustedNow.pipe(
+          Effect.mapError(undecidable),
           Effect.map(DateTime.formatIso),
           Effect.flatMap((observedAt) =>
             redecideCurrency(basis, purchaseCurrencyPolicyPortForRepository(repository).resolveCurrent, observedAt),

@@ -44,6 +44,7 @@ import {
   temporalArtifactsLayer,
   temporalCaseLayer,
 } from './price-group-effective-period-postgres.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 it.effect('forwards only exact fixed Price Group child diagnostic stages', () =>
   Effect.sync(() => {
@@ -355,41 +356,52 @@ it.effect('waits for the observed Price Group boundary after an early timer comp
 
 const temporalArtifactMemoMap = Layer.makeMemoMapUnsafe();
 
-it.layer(temporalArtifactsLayer, { excludeTestServices: true, memoMap: temporalArtifactMemoMap, timeout: 120_000 })(
-  () => {
-    it.layer(temporalCaseLayer('current').pipe(Layer.provideMerge(temporalArtifactsLayer)), {
+it.layer(Layer.merge(temporalArtifactsLayer, standInDatabaseClock), {
+  excludeTestServices: true,
+  memoMap: temporalArtifactMemoMap,
+  timeout: 120_000,
+})(() => {
+  it.layer(
+    Layer.merge(temporalCaseLayer('current').pipe(Layer.provideMerge(temporalArtifactsLayer)), standInDatabaseClock),
+    {
       excludeTestServices: true,
       memoMap: temporalArtifactMemoMap,
       timeout: 120_000,
-    })((caseIt) => {
-      caseIt.effect(
-        'recovers an explicit original Price Group Assignment through real public owner receivers without replaying its mutation',
-        () => Effect.scoped(assignmentReceiptScenario()),
-        120_000,
-      );
-      // The native runner's AbortSignal interrupts the Effect Scope and cleans up both real children.
-      // This is one 20-second case budget, distinct from the owned fixture's setup-hook budget.
-      caseIt.effect(
-        'accepts the exact actual Price Group bootstrap byte budget and rejects the next byte',
-        () => Effect.scoped(bootstrapByteBudgetScenario()),
-        20_000,
-      );
-    });
+    },
+  )((caseIt) => {
+    caseIt.effect(
+      'recovers an explicit original Price Group Assignment through real public owner receivers without replaying its mutation',
+      () => Effect.scoped(assignmentReceiptScenario()),
+      120_000,
+    );
+    // The native runner's AbortSignal interrupts the Effect Scope and cleans up both real children.
+    // This is one 20-second case budget, distinct from the owned fixture's setup-hook budget.
+    caseIt.effect(
+      'accepts the exact actual Price Group bootstrap byte budget and rejects the next byte',
+      () => Effect.scoped(bootstrapByteBudgetScenario()),
+      20_000,
+    );
+  });
 
-    it.layer(temporalCaseLayer('current', 'without-catalog-create').pipe(Layer.provideMerge(temporalArtifactsLayer)), {
+  it.layer(
+    Layer.merge(
+      temporalCaseLayer('current', 'without-catalog-create').pipe(Layer.provideMerge(temporalArtifactsLayer)),
+      standInDatabaseClock,
+    ),
+    {
       excludeTestServices: true,
       memoMap: temporalArtifactMemoMap,
       timeout: 120_000,
-    })((caseIt) => {
-      caseIt.effect(
-        'keeps the real Price Group create executor gate independent of its granted business Permission',
-        () => Effect.scoped(executorDeniedScenario()),
-      );
-    });
-  },
-);
+    },
+  )((caseIt) => {
+    caseIt.effect(
+      'keeps the real Price Group create executor gate independent of its granted business Permission',
+      () => Effect.scoped(executorDeniedScenario()),
+    );
+  });
+});
 
-it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeServices.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('executes public Price Group process modes without receiver database startup', () =>
     Effect.gen(function* processModeControls() {
       const fs = yield* FileSystem.FileSystem;

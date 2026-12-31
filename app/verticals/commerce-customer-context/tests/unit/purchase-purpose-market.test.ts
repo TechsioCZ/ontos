@@ -22,6 +22,7 @@ import {
   marketSelectionRequired,
   marketUnavailableResponse,
 } from '../support/purchase-purpose-market-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '20000000-0000-4000-8000-000000000001';
 const sellingLegalEntityId = '30000000-0000-4000-8000-000000000001';
@@ -105,7 +106,7 @@ it.effect('asks the Market owner for an explicit selection of the claimed Market
     expect(seen).toHaveLength(1);
     expect(seen[0]?.explicitSelection?.marketRef.resourceId).toBe(marketId);
     expect(seen[0]?.explicitSelection?.sellingLegalEntityRef.resourceId).toBe(sellingLegalEntityId);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('never lets an owner that cannot answer pass as eligible', () =>
@@ -115,7 +116,7 @@ it.effect('never lets an owner that cannot answer pass as eligible', () =>
     );
     expect(yield* verdictOf(callOf({ _tag: 'Forbidden', reason: 'not admitted' }))).toBe('MARKET_UNVERIFIABLE');
     expect(yield* verdictOf(callOf(answer(unavailableResponse)))).toBe('MARKET_UNVERIFIABLE');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('puts no claim outside the Tenant, company and Storefront of the operation to the Market owner', () =>
@@ -170,7 +171,7 @@ it.effect(
       ).toBe('ELIGIBLE');
       expect(seen.map(({ subject }) => subject?.kind)).toStrictEqual(['GUEST', undefined, undefined]);
       expect(seen[0]?.subject).toMatchObject({ subjectRef: claim.holder.continuity.guestSessionRef });
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect(
@@ -211,7 +212,7 @@ it.effect(
           restrictionsFor('ACTIVE'),
         ),
       ).toBe('NOT_ELIGIBLE');
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('never lets a signed-in holder pass without restrictions that could be read', () =>
@@ -232,7 +233,7 @@ it.effect('never lets a signed-in holder pass without restrictions that could be
     expect(
       yield* verdictOf(callOf(answer(unavailableResponse)), retailClaim, undefined, restrictionsFor('ACTIVE')),
     ).toBe('MARKET_UNVERIFIABLE');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('asks nothing and is unverifiable when the Counterparty profile of the holder cannot be named', () =>
@@ -262,5 +263,5 @@ it.effect(
       expect(yield* verdictOf(callOf(answer(marketSelectionRequired(owner, [marketId, otherMarketId]))))).toBe(
         'SELECTION_REQUIRED',
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
 );

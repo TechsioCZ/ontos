@@ -8,6 +8,7 @@ import {
   OperationContextUnavailable,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
@@ -371,7 +372,7 @@ export const customerPriceGroupResolutionServicesForTransaction = (
   }
   const trustedScope = { ...scope, legalEntityId };
   const services = {
-    now: DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+    now: trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso)),
     profileValidation: customerPriceGroupProfileValidationForTransaction(transaction, trustedScope),
     store: customerPriceGroupAssignmentStoreForTransaction(transaction, trustedScope),
   };

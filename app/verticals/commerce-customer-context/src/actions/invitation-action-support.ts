@@ -1,6 +1,8 @@
+import { trustedNow } from '@app/core-runtime';
 import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import { DateTime, Effect } from 'effect';
 import type { Option } from 'effect';
+import type { CreateCounterpartyAccessInvitationPayload } from '../../shared/actions/create-counterparty-access-invitation.ts';
 import type { CounterpartyAccessInvitation } from '../../shared/domain/invitation-contract.ts';
 import { invitationHasUniquePermissions } from '../../shared/domain/invitation-contract.ts';
 import { invitationContactPointOf } from '../../shared/domain/invitation-contact-reference.ts';
@@ -20,21 +22,29 @@ const invalidExpiry = (reason: string) =>
   Effect.fail(new CounterpartyAccessContractViolation({ code: 'invitation_invalid', reason }));
 
 /**
- * An invitation lapses after now and no later than 7 days from now. Any other expiry is refused as invalid input,
- * never as unavailable.
+ * A chosen end lies after now and no later than 7 days from now. Any other expiry is refused as invalid input, never as
+ * unavailable. The now is the database's own, the clock the owner routine judges the end by again.
  */
-const requireExpiryWithinLifetime = (expiresAt: string): Effect.Effect<void, CounterpartyAccessContractViolation> =>
-  DateTime.now.pipe(
-    Effect.flatMap((now) => {
-      // all are canonical UTC instants (`2026-12-15T10:00:00.000Z`), so they order as strings, as the owner's own checks do
-      if (expiresAt <= DateTime.formatIso(now)) {
-        return invalidExpiry('An invitation must expire in the future');
-      }
-      return expiresAt > now.pipe(DateTime.add(INVITATION_MAX_LIFETIME), DateTime.formatIso)
-        ? invalidExpiry('An invitation must expire no later than 7 days from now')
-        : Effect.void;
-    }),
+const requireExpiryWithinLifetime = Effect.fnUntraced(function* requireExpiryWithinLifetime(expiresAt: string) {
+  const now = yield* trustedNow.pipe(
+    Effect.mapError((cause) =>
+      withSafeCause(
+        new CounterpartyAccessUnavailable({
+          code: 'counterparty_access_unavailable',
+          reason: 'The invitation lifetime could not be checked',
+        }),
+        cause,
+      ),
+    ),
   );
+  // all are canonical UTC instants (`2026-12-15T10:00:00.000Z`), so they order as strings, as the owner's own checks do
+  if (expiresAt <= DateTime.formatIso(now)) {
+    return yield* invalidExpiry('An invitation must expire in the future');
+  }
+  return expiresAt > now.pipe(DateTime.add(INVITATION_MAX_LIFETIME), DateTime.formatIso)
+    ? yield* invalidExpiry('An invitation must expire no later than 7 days from now')
+    : yield* Effect.void;
+});
 
 const validatePermissionIntent = (
   invitation: Pick<CounterpartyAccessInvitation, 'intendedPermissions' | 'scope'>,
@@ -65,9 +75,13 @@ const validatePermissionIntent = (
 };
 
 export const validateInvitationIntent = (
-  invitation: Pick<CounterpartyAccessInvitation, 'expiresAt' | 'intendedPermissions' | 'scope'>,
-): Effect.Effect<void, CounterpartyAccessContractViolation> =>
-  validatePermissionIntent(invitation).pipe(Effect.andThen(requireExpiryWithinLifetime(invitation.expiresAt)));
+  invitation: Pick<CreateCounterpartyAccessInvitationPayload, 'expiresAt' | 'intendedPermissions' | 'scope'>,
+): Effect.Effect<void, CounterpartyAccessContractViolation | CounterpartyAccessUnavailable> =>
+  validatePermissionIntent(invitation).pipe(
+    Effect.andThen(
+      invitation.expiresAt === undefined ? Effect.void : requireExpiryWithinLifetime(invitation.expiresAt),
+    ),
+  );
 
 /**
  * The contact an invitation MESSAGE can be sent to, when the delivery binding names one (#1405). Create and Resend accept

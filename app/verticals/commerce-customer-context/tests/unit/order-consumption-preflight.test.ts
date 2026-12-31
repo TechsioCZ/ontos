@@ -22,6 +22,7 @@ import {
 import { consumeOrderPurchaseApprovalAction } from '../../src/actions/consume-order-purchase-approval.action.ts';
 import { ConsumeOrderPurchaseApprovalPayloadSchema } from '../../shared/actions/consume-order-purchase-approval.ts';
 import { orderFinalizationSnapshotFixture } from './order-finalization-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000001';
@@ -191,7 +192,7 @@ it.effect('prepares committed Order evidence through real clients with SQL relea
       revalidationRef: test.payload.revalidationRef,
     });
     expect(ownerRequest.headers.get('authorization')).toBe('Bearer test-only-gateway-assertion');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects wrong owner bindings and expired observations before opening SQL', () =>
@@ -216,7 +217,7 @@ it.effect('rejects wrong owner bindings and expired observations before opening 
       expect(failure.code).toBe('COMMIT_CONFLICT');
     }
     expect(test.requests).toHaveLength(invalid.length * 2);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('admits only the verified Order module acting for an unimpersonated subject', () =>

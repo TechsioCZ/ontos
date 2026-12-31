@@ -1,5 +1,5 @@
 import { lockProfileIcoCorrelation } from './profile-ico-correlation-fence.ts';
-import { defineScopedRoutine, requireModuleOperation } from '@app/core-runtime';
+import { defineScopedRoutine, requireModuleOperation, trustedNow } from '@app/core-runtime';
 import type { ReadServiceFactory } from '@app/core-runtime';
 import { CounterpartyMigrationCorrelationResponseSchema } from '@app/party-registry/apis/counterparty-migration-correlation';
 import type { LegacyIcoInventoryAssertion } from '@app/party-registry/apis/legacy-ico-inventory';
@@ -250,7 +250,7 @@ export const customerProfileIcoMigrationServices: ReadServiceFactory<
       (target) => correlateTarget(target, operation, requireWitness),
       { concurrency: 1 },
     );
-    const now = DateTime.formatIso(yield* DateTime.now);
+    const now = DateTime.formatIso(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     if (input.asOf > now) {
       return yield* new CustomerProfileIcoMigrationRejected({
         code: 'STALE_PLAN',
@@ -354,7 +354,7 @@ export const customerProfileIcoMigrationServices: ReadServiceFactory<
         .invoke(applyRoutine, [
           scope.principalId,
           invocationId,
-          DateTime.formatIso(yield* DateTime.now),
+          DateTime.formatIso(yield* trustedNow.pipe(Effect.mapError(unavailable))),
           {
             commitFenceChallenge: commitFence?.challenge ?? null,
             expectedAuthorityRevision: input.expectedAuthorityRevision ?? null,

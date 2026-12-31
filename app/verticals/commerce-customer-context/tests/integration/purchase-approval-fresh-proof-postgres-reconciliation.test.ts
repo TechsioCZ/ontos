@@ -1,7 +1,7 @@
 import { PurchaseProposalRevisionSchema, PurchasingApprovalRejected } from '../../shared/domain/purchasing-approval.ts';
 import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
-import { DateTime, Deferred, Effect, Fiber, Result, Schema } from 'effect';
+import { Layer, DateTime, Deferred, Effect, Fiber, Result, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 import {
   assertNoOpenActionTransaction,
@@ -12,8 +12,9 @@ import {
   services,
   waitForExactBlock,
 } from './purchase-approval-fresh-proof-postgres.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect.concurrent(
     'rejects fresh intent at actual request expiry without replacing P1 or extending the request',
     () =>

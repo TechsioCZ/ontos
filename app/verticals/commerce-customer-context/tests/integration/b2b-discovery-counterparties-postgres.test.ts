@@ -17,6 +17,7 @@ import { readPrincipalCounterpartySubjects } from '../../src/persistence/counter
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -257,7 +258,7 @@ const enrolmentScenario = Effect.gen(function* enrolment() {
   expect(privileges).toEqual({ raw: false });
 });
 
-it.layer(platform, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(platform, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'lists exactly the enrolled Counterparties of one storefront and moves the generation with enrolment',
     () => enrolmentScenario,

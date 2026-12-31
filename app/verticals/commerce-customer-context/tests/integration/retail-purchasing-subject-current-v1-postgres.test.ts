@@ -17,6 +17,7 @@ import type { VerifyRetailPurchasingSubjectCurrentV1Response } from '../../share
 import { readRetailPurchasingSubjectCurrentV1 } from '../../src/api/retail-purchasing-subject-current-v1.read.ts';
 import { verifyRetailPurchasingSubjectCurrentV1 } from '../../src/api/verify-retail-purchasing-subject-current-v1.read.ts';
 import { profilePersistenceServicesForTransaction } from '../../src/persistence/profile-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const schemaName = 'commerce_customer_context';
 
@@ -181,5 +182,5 @@ it.live('verifies a Retail purchasing subject against committed owner binding ro
       );
       expect(outcome(absentPrincipal)).toBe('STALE');
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

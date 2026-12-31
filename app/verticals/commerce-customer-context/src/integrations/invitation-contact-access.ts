@@ -1,4 +1,4 @@
-import { requireModuleOperation } from '@app/core-runtime';
+import { requireModuleOperation, trustedNow } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import {
   PartyContactPointDetailForbiddenProblemSchema,
@@ -19,7 +19,7 @@ import {
 import type { ContactPointCounterpartyLinkRequest } from '@app/party-registry/apis/contact-point-counterparty-link';
 import { executeContactPointCounterpartyLinkWithAuthorization } from '@app/party-registry/apis/contact-point-counterparty-link/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Clock, DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 import { withSafeCause } from '../../api/portal-auth/provider/safe-failure.ts';
@@ -251,7 +251,9 @@ export const requireInvitationContactUsing =
 
 /** A Current answer must not outlive a known End while the Action waits for its write locks. */
 export const currentInvitationContactRule = (evidence: ContactEvidence) =>
-  Clock.currentTimeMillis.pipe(
+  trustedNow.pipe(
+    Effect.mapError(unavailable),
+    Effect.map(DateTime.toEpochMillis),
     Effect.flatMap((now) =>
       evidence.rule === 'COMPANY_TIE' || (now >= evidence.validFrom && now < evidence.validUntil)
         ? Effect.succeed(evidence.rule)

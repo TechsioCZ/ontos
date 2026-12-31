@@ -37,6 +37,7 @@ import type {
   EnrollmentOwnerOperationStatusSchema,
 } from '../../shared/enrollment-contracts.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const appId = 'commerce-customer-context';
 const buildMarker = 'continuation-release-a';
@@ -379,7 +380,7 @@ it.effect('rejects the wrong compiled owner before work and recovers when its ow
       expect(yield* pass.listDue(dueInput)).toStrictEqual([]);
       expect(scripted.calls.worker).toHaveLength(1);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('boots lazily and recovers from missing and invalid observations', () =>
@@ -399,7 +400,7 @@ it.effect('boots lazily and recovers from missing and invalid observations', () 
       expect(scripted.calls.loads).toBe(3);
       expect(scripted.calls.worker).toHaveLength(1);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('opens a new composition for the same owner while each existing pass retains its captured revision', () =>
@@ -454,7 +455,7 @@ it.effect('opens a new composition for the same owner while each existing pass r
       ]);
       expect(scripted.calls.loads).toBe(2);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('expires captured callbacks even when the source renews that same release', () =>
@@ -484,7 +485,7 @@ it.effect('expires captured callbacks even when the source renews that same rele
       expect(scripted.calls.loads).toBe(2);
       expect(scripted.calls.worker).toHaveLength(2);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects public contract drift under the same compiled build marker', () =>
@@ -502,7 +503,7 @@ it.effect('rejects public contract drift under the same compiled build marker', 
       expect(yield* originalPass.listDue(dueInput)).toStrictEqual([]);
       expect(scripted.calls.loads).toBe(2);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('preserves a durable pending claim without owner effects when the captured lease expires during SQL', () =>
@@ -541,7 +542,7 @@ it.effect('preserves a durable pending claim without owner effects when the capt
       expect(scripted.calls.owner).toBe(0);
       expect(scripted.calls.loads).toBe(1);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('requires native readmission before resolving a parked Attempt from an earlier release', () =>
@@ -572,7 +573,7 @@ it.effect('requires native readmission before resolving a parked Attempt from an
       expect(scripted.calls.claimRevisions).toStrictEqual([release.composition.revision]);
       expect(scripted.calls.loads).toBe(1);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('re-reads native admitted authority before any owner preparation under the new release', () =>
@@ -596,7 +597,7 @@ it.effect('re-reads native admitted authority before any owner preparation under
     ]);
     expect(scripted.calls.durableClaims[0]).toMatchObject({ composition_revision: release.composition.revision });
     expect(scripted.calls.owner).toBe(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('an unverified signup halts before subject resolution, Party claim or any owner lease', () =>
@@ -615,7 +616,7 @@ it.effect('an unverified signup halts before subject resolution, Party claim or 
     expect(scripted.calls.owner).toBe(0);
     expect(scripted.calls.routines).not.toContain('claim_portal_enrollment_transition');
     expect(scripted.calls.routines).not.toContain('set_portal_enrollment_verification_state');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('verified HTTP continuation commits the native wake and yields before downstream owner preparation', () =>
@@ -642,7 +643,7 @@ it.effect('verified HTTP continuation commits the native wake and yields before 
     expect(scripted.calls.registry).toBe(0);
     expect(scripted.calls.owner).toBe(0);
     expect(scripted.calls.routines).not.toContain('claim_portal_enrollment_transition');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('the HTTP yield policy cannot wake an unverified provider subject', () =>
@@ -660,7 +661,7 @@ it.effect('the HTTP yield policy cannot wake an unverified provider subject', ()
     expect(scripted.calls.verificationWrites).toStrictEqual([]);
     expect(scripted.calls.subject).toBe(0);
     expect(scripted.calls.owner).toBe(0);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('already-running explicit recovery still advances without any background discovery budget', () =>
@@ -678,7 +679,7 @@ it.effect('already-running explicit recovery still advances without any backgrou
     expect(scripted.calls.durableClaims).toHaveLength(1);
     expect(scripted.calls.verificationWrites).toStrictEqual([]);
     expect(scripted.calls.worker).toStrictEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('reconciles admitted owner work without treating current verification as a new claim gate', () =>
@@ -865,5 +866,5 @@ it.effect('reconciles admitted owner work without treating current verification 
       expect(calls.ownerReads).toBe(expectedOwnerReads);
       expect(calls.records).toBe(initial === 'FAILED' || initial === 'LEASED' ? 0 : 1);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

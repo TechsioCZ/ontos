@@ -4,7 +4,7 @@ import {
   TrustedRevalidatePurchaseApprovalInputSchema,
 } from '../../shared/domain/purchasing-approval.ts';
 import { randomUUID } from 'node:crypto';
-import { DateTime, Deferred, Effect, Fiber, Result, Schema } from 'effect';
+import { Layer, DateTime, Deferred, Effect, Fiber, Result, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 import {
   extendedObservationSeconds,
@@ -13,9 +13,10 @@ import {
   services,
   waitForExactBlock,
 } from './purchase-approval-fresh-proof-postgres.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 for (const state of ['OLD_CLOCK', 'CURRENT'] as const) {
-  it.layer(services, { excludeTestServices: true })((suite) => {
+  it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
     suite.effect.concurrent(
       state === 'OLD_CLOCK'
         ? 'OLD clock accepts an exact genuine P1 component replay after forced expiry with fresh incoming evidence'
@@ -71,7 +72,7 @@ for (const state of ['OLD_CLOCK', 'CURRENT'] as const) {
   });
 }
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect.concurrent(
     'rejects fresh proof after actual buyer revocation and retains committed P1 history',
     () =>
@@ -100,7 +101,7 @@ it.layer(services, { excludeTestServices: true })((suite) => {
 });
 
 for (const change of ['POLICY', 'PROFILE'] as const) {
-  it.layer(services, { excludeTestServices: true })((suite) => {
+  it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
     suite.effect.concurrent(
       `rejects fresh proof after actual ${change} change without rewriting P1 or request history`,
       () =>

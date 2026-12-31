@@ -136,6 +136,31 @@ describe('the invitation owner release', () => {
   );
 
   it.live(
+    'gives an invitation without a chosen end the full 7 days on the database clock',
+    () =>
+      Effect.gen(function* databaseLifetime() {
+        const { capture, owner, realm } = yield* world();
+        const { invitation } = yield* owner.run((transaction) =>
+          withCounterpartyAccessPort(realm, transaction, capture.live, (port) =>
+            port.createInvitation({
+              ...counterpartyInvitationOwnerRequest(realm),
+              actionInvocationId: randomUUID(),
+              deliveryMethod: 'VERIFIED_CONTACT_POINT',
+              deliveryReference: `contact-point-${randomUUID()}`,
+              intendedPermissions: ['counterparty.purchase.submit'],
+              reason: 'FICTIONAL database lifetime',
+            }),
+          ).pipe(Effect.orDie),
+        );
+        const lifetime = Date.parse(invitation.expiresAt) - Date.parse(invitation.createdAt);
+        // `created_at` is the start of the transaction and the lifetime runs from the statement after it.
+        expect(lifetime).toBeGreaterThanOrEqual(7 * 86_400_000);
+        expect(lifetime).toBeLessThan(7 * 86_400_000 + 60_000);
+      }),
+    120_000,
+  );
+
+  it.live(
     'keeps work that is not committed unconfirmed, releases it once committed and never after a rollback',
     () =>
       Effect.gen(function* committedOnly() {

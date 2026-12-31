@@ -1,4 +1,5 @@
 import type { OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import {
   readVerifiedGatewayCompositionRevision,
   readVerifiedGatewayRecovery,
@@ -13,7 +14,7 @@ import {
 } from '@app/core-runtime/auth/external-identity-contracts';
 import { ExternalIdentityClient } from '@app/shared-contracts/server/external-identity-client';
 import type { IssueStorefrontDiscoveryProofRequest } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
-import { Clock, Context, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
+import { DateTime, Clock, Context, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Base64Url } from 'effect/encoding';
 import { CommercePortalAuthConfig } from '../../api/portal-auth/provider/config-service.ts';
@@ -181,7 +182,7 @@ export const makeDiscoveryCipher = Effect.fn('StorefrontDiscovery.makeCipher')(f
     if (Option.isNone(plain)) {
       return Option.none();
     }
-    const now = yield* Clock.currentTimeMillis;
+    const now = yield* trustedNow.pipe(Effect.map(DateTime.toEpochMillis));
     return Schema.decodeUnknownOption(Proof)(new TextDecoder().decode(plain.value)).pipe(
       Option.filter(
         ({ expiresAt, issuedAt }) =>

@@ -3,6 +3,8 @@
  * only for the Tenant, company and Storefront that recorded it, before its expiry and unless revoked. An unreadable
  * record is a failure, never an unknown session.
  */
+import { trustedNow } from '@app/core-runtime';
+import type { OperationContextUnavailable } from '@app/core-runtime';
 import { Config, DateTime, Duration, Effect, Option, Schema } from 'effect';
 
 import { GuestSessionRefSchema, guestSessionIdOf } from '../../shared/domain/guest-session.ts';
@@ -27,7 +29,7 @@ export const isCurrentGuestSession = (record: GuestSessionRecord, nowMillis: num
 
 /** What the owner's record holds, kept only while it is Current: `none` is no Current session of that identity. */
 export const currentGuestSession = <Failure>(read: Effect.Effect<Option.Option<GuestSessionRecord>, Failure>) =>
-  Effect.all([read, DateTime.now], { concurrency: 1 }).pipe(
+  Effect.all([read, trustedNow], { concurrency: 1 }).pipe(
     Effect.map(([record, now]) =>
       record.pipe(Option.filter((found) => isCurrentGuestSession(found, DateTime.toEpochMillis(now)))),
     ),
@@ -54,7 +56,7 @@ export const verifyPresentedGuestSession = <Failure>(input: {
     readonly storefrontAppId: string;
   }) => Effect.Effect<Option.Option<GuestSessionRecord>, Failure>;
   readonly storefrontAppId: string;
-}): Effect.Effect<GuestContinuityVerification, Failure> => {
+}): Effect.Effect<GuestContinuityVerification, Failure | OperationContextUnavailable> => {
   const { presentedGuestSessionRef, read, storefrontAppId } = input;
   if (presentedGuestSessionRef === undefined) {
     return Effect.succeed({ outcome: 'NONE_PRESENTED' });

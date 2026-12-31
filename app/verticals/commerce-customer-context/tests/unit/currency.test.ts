@@ -38,6 +38,7 @@ import {
   purchaseCurrencyResolutionRead,
 } from '../../src/api/purchase-currency-resolution.read.ts';
 import { composeCurrentPurchaseCurrencyPolicy } from '../../src/integrations/purchase-currency-policy.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '20000000-0000-4000-8000-000000000001';
 const sellingLegalEntityId = '40000000-0000-4000-8000-000000000001';
@@ -501,7 +502,7 @@ it.effect('resolves only from Current injected facts and server observation time
       evidence: { requestedAt: suppliedObservedAt },
       source: 'POLICY_DEFAULT',
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('preserves stale Current context as a typed conflict', () =>
@@ -529,7 +530,7 @@ it.effect('preserves stale Current context as a typed conflict', () =>
       },
     }).pipe(Effect.flip);
     expect(Schema.is(InconsistentPurchaseCurrencyPolicy)(failure)).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('binds Guest resolution to the exact Current cart session and evidence', () =>
@@ -557,7 +558,7 @@ it.effect('binds Guest resolution to the exact Current cart session and evidence
       },
     }).pipe(Effect.flip);
     expect(Schema.is(InconsistentPurchaseCurrencyPolicy)(failure)).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects a Current profile subject with a different Counterparty', () =>
@@ -601,7 +602,7 @@ it.effect('rejects a Current profile subject with a different Counterparty', () 
       },
     }).pipe(Effect.flip);
     expect(Schema.is(InconsistentPurchaseCurrencyPolicy)(failure)).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it('declares one scope-wide capability and names the subject record for the owner rule', () => {

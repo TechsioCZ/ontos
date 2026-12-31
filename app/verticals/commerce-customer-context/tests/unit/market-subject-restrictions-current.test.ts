@@ -9,6 +9,7 @@ import {
   readCurrentMarketSubjectRestrictionsFromServices,
   marketSubjectRestrictionsCurrentRead,
 } from '../../src/api/market-subject-restrictions-current.read.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const sellerId = '22222222-2222-4222-8222-222222222222';
@@ -78,7 +79,7 @@ describe('Current Market subject restrictions owner read', () => {
         expect(result.completenessEvidence.ownerRevision).toBe(result.ownerRevision);
         expect(JSON.stringify(result)).not.toContain(operationalScope.principalId);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('issues the Counterparty seller set only after durable Counterparty identity matches', () =>
@@ -121,7 +122,7 @@ describe('Current Market subject restrictions owner read', () => {
           }),
       });
       expect(mismatch.outcome).toBe('SUBJECT_RESTRICTIONS_UNVERIFIABLE');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps owner unavailability separate from a known denied lifecycle', () =>
@@ -143,7 +144,7 @@ describe('Current Market subject restrictions owner read', () => {
           }),
       });
       expect(denied).toMatchObject({ decision: 'DENIED', outcome: 'SUBJECT_RESTRICTIONS_CURRENT' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 

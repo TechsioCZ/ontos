@@ -89,6 +89,7 @@ import {
   makeAcceptanceGatewayIssuer,
 } from '../support/enrollment-acceptance-identity-gateway-assertion.ts';
 import type { AcceptanceGatewayIssuer } from '../support/enrollment-acceptance-identity-gateway-assertion.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * Two refusals on the deployed composition root, one per authority.
@@ -459,7 +460,9 @@ const configuredRuntime = Effect.fn('PermissionAcceptance.configuredRuntime')(fu
   );
 });
 
-it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     'a legacy authenticated-principal selection without its business Permission is 403 and writes nothing',
     () =>

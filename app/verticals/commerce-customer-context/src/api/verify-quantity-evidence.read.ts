@@ -4,7 +4,7 @@ import {
   VerifyQuantityEvidenceResponseSchema,
 } from '@app/commerce-customer-context-contracts/verify-quantity-evidence';
 import type { VerifyQuantityEvidenceRequest } from '@app/commerce-customer-context-contracts/verify-quantity-evidence';
-import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineRead, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import type { ReadHandlerContext, ReadServiceFactory } from '@app/core-runtime';
 import { DateTime, Effect, Result, Schema } from 'effect';
 
@@ -14,6 +14,7 @@ import { redecideQuantity } from '../services/quantity-candidate-evidence.ts';
 import { customerCommercePolicyAdministrationServiceFactory } from '../services/customer-commerce-policy-administration.service.ts';
 import { verifyCandidateEvidenceFor } from '../services/verify-candidate-evidence-handler.ts';
 import type { VerifyCandidateEvidenceServices } from '../services/verify-candidate-evidence-handler.ts';
+import { undecidable } from '../services/purchase-candidate-evidence.service.ts';
 import { commerceQuantityPolicyReadOf } from './commerce-quantity-resolution.read.ts';
 
 const verifyQuantityEvidenceEntrypoint = defineTenantModuleEntrypoint({
@@ -36,7 +37,8 @@ const verifyQuantityEvidenceServicesForTransaction: ReadServiceFactory<VerifyCan
   customerCommercePolicyAdministrationServiceFactory(transaction, scope, compositionRevision).pipe(
     Effect.map((administration) => ({
       redecide: (basis: Schema.Json) =>
-        DateTime.now.pipe(
+        trustedNow.pipe(
+          Effect.mapError(undecidable),
           Effect.map(DateTime.formatIso),
           Effect.map(decodeInstant),
           Effect.flatMap((at) =>

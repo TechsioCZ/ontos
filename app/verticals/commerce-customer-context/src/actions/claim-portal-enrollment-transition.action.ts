@@ -8,6 +8,7 @@ import {
   commitActionThenReject,
   defineAction,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import { DateTime, Effect, Schema } from 'effect';
@@ -193,7 +194,10 @@ export const prepareClaimPortalEnrollmentTransition: ActionServicePreflight<
       if (target !== undefined) {
         const gate = yield* AccessDecisionGate;
         const selectable = yield* gate
-          .selectableLegalEntities({ now: DateTime.toDateUtc(yield* DateTime.now), scope: context.scope })
+          .selectableLegalEntities({
+            now: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
+            scope: context.scope,
+          })
           .pipe(
             Effect.catchTag('AccessDecisionUnavailable', () =>
               Effect.fail(

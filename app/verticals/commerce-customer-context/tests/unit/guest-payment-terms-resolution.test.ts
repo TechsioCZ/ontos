@@ -24,6 +24,7 @@ import type {
   GuestPaymentTermsResolutionRunContext,
 } from '../../src/api/guest-payment-terms-resolution.read.ts';
 import { customerCommercePaymentTermsPolicyResolver } from '../../src/integrations/customer-commerce-payment-terms-policy.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -236,7 +237,7 @@ it.effect('uses the authoritative Guest fallback with exact policy and context p
       expect(handled.result.purchasingContextRevision).toBe('context-7');
     }
     expect(handled.evidence).toEqual({ resultCount: 1 });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('calls the Catalog only between the policy transaction and its recheck, never inside one', () =>
@@ -252,7 +253,7 @@ it.effect('calls the Catalog only between the policy transaction and its recheck
         references: [{ paymentTermRef }, { paymentTermRef: fallbackRef }],
       },
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('never falls back after an invalid explicit Guest choice', () =>
@@ -261,7 +262,7 @@ it.effect('never falls back after an invalid explicit Guest choice', () =>
     const fixture = harness(() => Effect.succeed(policy()), usableCatalog);
     const handled = yield* runGuestPaymentTermsResolution({ ...request, explicitChoice: fallbackRef }, fixture.context);
     expect(Predicate.isTagged(handled.result, 'EXPLICIT_CHOICE_INVALID')).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('answers an unresolved Guest policy without calling the Catalog', () =>
@@ -272,7 +273,7 @@ it.effect('answers an unresolved Guest policy without calling the Catalog', () =
     // The policy's own outcome is the answer, unchanged.
     expect(Equal.equals(handled.result, outcome)).toBe(true);
     expect(fixture.steps()).toEqual(['begin', 'end']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('fails closed when the authoritative Guest policy is unavailable', () =>
@@ -289,7 +290,7 @@ it.effect('fails closed when the authoritative Guest policy is unavailable', () 
     const failure = yield* runGuestPaymentTermsResolution(request, fixture.context).pipe(Effect.flip);
     expect(failure.reason).toEqual(expect.any(String));
     expect(fixture.steps()).toEqual(['begin', 'end']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('answers unavailable, never a fallback, when the Catalog gives no answer or the policy changed', () =>
@@ -314,5 +315,5 @@ it.effect('answers unavailable, never a fallback, when the Catalog gives no answ
     const changedFailure = yield* runGuestPaymentTermsResolution(request, changed.context).pipe(Effect.flip);
     expect(changedFailure).toMatchObject({ code: 'read_handler_unavailable' });
     expect(changed.steps()).toEqual(['begin', 'end', 'call', 'begin', 'end']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

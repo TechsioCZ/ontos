@@ -9,6 +9,7 @@
  * fact; a display reference of ADR-0036 never opens here, and a reference of this kind never opens as a display one,
  * because the two authenticate under different domain labels.
  */
+import { trustedNow } from '@app/core-runtime';
 import {
   CHECKOUT_SUBMIT_PERMISSIONS,
   decideCheckoutAuthority,
@@ -310,6 +311,11 @@ const notAuthorized = (
   reason: Extract<Refusal, { readonly _tag: 'PURCHASE_CONTEXT_NOT_AUTHORIZED' }>['reason'],
 ): OwnerCheck => refuse({ _tag: 'PURCHASE_CONTEXT_NOT_AUTHORIZED', reason });
 
+const ownerUnavailable = (cause: unknown) =>
+  Object.defineProperty(new PurchasePurposeOwnerUnavailable({ reason: 'OWNER_UNAVAILABLE' }), 'cause', {
+    value: cause,
+  });
+
 /**
  * The Guest session behind a claimed continuity, read now. A Guest holds no permission: the verified continuity of this
  * purchase is what lets it submit (#2112), so a `READ` context states `SUBMIT`.
@@ -322,7 +328,10 @@ const checkGuest = Effect.fn('PurchasePurposeContext.checkGuest')(function* chec
 ) {
   const guestSessionId = guestSessionIdOf(continuity.guestSessionRef);
   const [record, now] = yield* Effect.all(
-    [rights.guestSession({ guestSessionId, storefrontAppId: trusted.storefrontId }), DateTime.now],
+    [
+      rights.guestSession({ guestSessionId, storefrontAppId: trusted.storefrontId }),
+      trustedNow.pipe(Effect.mapError(ownerUnavailable)),
+    ],
     { concurrency: 1 },
   );
   if (Option.isNone(record) || !isCurrentGuestSession(record.value, DateTime.toEpochMillis(now))) {
@@ -547,7 +556,9 @@ const issueWithKey = Effect.fn('PurchasePurposeContext.issueWithKey')(function* 
     return decided.failure;
   }
   const windowMillis = Duration.toMillis(PURCHASE_PURPOSE_CONTEXT_WINDOW);
-  const issuedAt = Math.floor(DateTime.toEpochMillis(yield* DateTime.now) / windowMillis) * windowMillis;
+  const issuedAt =
+    Math.floor(DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.mapError(ownerUnavailable))) / windowMillis) *
+    windowMillis;
   const { notAfter } = ports.market;
   const draft = yield* seal(key, trusted, factsOf(request, issuedAt, NONCE_PLACEHOLDER, notAfter));
   const nonce = Base64Url.encode(sha256(utf8ToBytes(`${NONCE_DOMAIN}\u0000${draft}`)).slice(0, NONCE_BYTES));
@@ -556,7 +567,13 @@ const issueWithKey = Effect.fn('PurchasePurposeContext.issueWithKey')(function* 
   return {
     _tag: 'PURCHASE_CONTEXT_ISSUED',
     contextRef,
-    evidence: evidenceOf(request, contextRef, facts, DateTime.toEpochMillis(yield* DateTime.now), decided.success),
+    evidence: evidenceOf(
+      request,
+      contextRef,
+      facts,
+      DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.mapError(ownerUnavailable))),
+      decided.success,
+    ),
   } as const;
 });
 
@@ -602,7 +619,7 @@ const verifyWithKey = Effect.fn('PurchasePurposeContext.verifyWithKey')(function
   if (Option.isSome(inconsistent)) {
     return inconsistent.value;
   }
-  const now = DateTime.toEpochMillis(yield* DateTime.now);
+  const now = DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.mapError(ownerUnavailable)));
   if (now < facts.issuedAt || now >= facts.expiresAt) {
     return { _tag: 'PURCHASE_CONTEXT_NOT_AUTHORIZED', reason: 'CONTEXT_EXPIRED' } as const;
   }
@@ -658,7 +675,11 @@ export const purchasePurposeContextAuthority = (
     }
     return yield* purchasingContextKey.pipe(
       Effect.flatMap((key) => issueWithKey(ports, trusted, key, request)),
-      Effect.catchTag('PurchasingContextKeyUnavailable', () => Effect.succeed(keyUnavailable)),
+      Effect.catchTags({
+        PurchasePurposeOwnerUnavailable: ({ reason }) =>
+          Effect.succeed({ _tag: 'PURCHASE_CONTEXT_UNAVAILABLE', reason, retryable: true } as const),
+        PurchasingContextKeyUnavailable: () => Effect.succeed(keyUnavailable),
+      }),
     );
   }),
   verify: Effect.fn('PurchasePurposeContext.verify')(function* verify(input) {
@@ -668,7 +689,11 @@ export const purchasePurposeContextAuthority = (
     }
     return yield* purchasingContextKey.pipe(
       Effect.flatMap((key) => verifyWithKey(ports, trusted, key, input)),
-      Effect.catchTag('PurchasingContextKeyUnavailable', () => Effect.succeed(keyUnavailable)),
+      Effect.catchTags({
+        PurchasePurposeOwnerUnavailable: ({ reason }) =>
+          Effect.succeed({ _tag: 'PURCHASE_CONTEXT_UNAVAILABLE', reason, retryable: true } as const),
+        PurchasingContextKeyUnavailable: () => Effect.succeed(keyUnavailable),
+      }),
     );
   }),
 });
@@ -679,11 +704,6 @@ export interface PurchasePurposeRightsServices extends PurchasingContextRightsSe
   /** The Current Binding and Retail Portal Permission grant of the verified Principal. */
   readonly retailAccess: RetailAccessDecisionServices;
 }
-
-const ownerUnavailable = (cause: unknown) =>
-  Object.defineProperty(new PurchasePurposeOwnerUnavailable({ reason: 'OWNER_UNAVAILABLE' }), 'cause', {
-    value: cause,
-  });
 
 const profileNotCurrent: PurchasePurposeRightsAnswer = 'PROFILE_NOT_CURRENT';
 

@@ -28,6 +28,7 @@ import { guestSessionPersistenceForTransaction } from '../../src/persistence/gue
 import { commerceCustomerContextOwnerAuthorizationOverlayLive } from '../../src/persistence/owner-authorization-overlay.ts';
 import { purchasePurposeContextAuthority } from '../../src/services/purchase-purpose-context.service.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -370,10 +371,13 @@ const purchasePurposeReads = Effect.gen(function* purchasePurposeReadsEffect() {
   return yield* Effect.void;
 });
 
-it.layer(nativeServices, { excludeTestServices: true })('native purchase-purpose Reads', (suite) => {
-  suite.effect(
-    'reaches both Reads for the authorized caller, refuses any other, and is UNAVAILABLE without a Market adapter',
-    () => purchasePurposeReads,
-    120_000,
-  );
-});
+it.layer(Layer.merge(nativeServices, standInDatabaseClock), { excludeTestServices: true })(
+  'native purchase-purpose Reads',
+  (suite) => {
+    suite.effect(
+      'reaches both Reads for the authorized caller, refuses any other, and is UNAVAILABLE without a Market adapter',
+      () => purchasePurposeReads,
+      120_000,
+    );
+  },
+);

@@ -1,5 +1,5 @@
 import { lockProfileIcoCorrelation } from '../persistence/profile-ico-correlation-fence.ts';
-import { defineScopedRoutine, requireModuleOperation } from '@app/core-runtime';
+import { defineScopedRoutine, requireModuleOperation, trustedNow } from '@app/core-runtime';
 import type { ReadServiceFactory } from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import {
@@ -223,7 +223,7 @@ export const organizationProfileIcoMigrationServices: ReadServiceFactory<
       }),
       { concurrency: 1 },
     );
-    const now = DateTime.formatIso(yield* DateTime.now);
+    const now = DateTime.formatIso(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     if (input.asOf > now) {
       return yield* new OrganizationProfileIcoRejected({
         code: 'STALE_PLAN',
@@ -308,7 +308,7 @@ export const organizationProfileIcoMigrationServices: ReadServiceFactory<
         .invoke(applyRoutine, [
           scope.principalId,
           invocationId,
-          DateTime.formatIso(yield* DateTime.now),
+          DateTime.formatIso(yield* trustedNow.pipe(Effect.mapError(unavailable))),
           {
             commitFenceChallenge: commitFence?.challenge ?? null,
             expectedAuthorityRevision: input.expectedAuthorityRevision ?? null,

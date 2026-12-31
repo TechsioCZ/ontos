@@ -29,6 +29,7 @@ import {
 import type { CustomerExportCursor } from '../../src/persistence/customer-profile-export-persistence.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const platform = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -36,7 +37,7 @@ const platform = NodeChildProcessSpawner.layer.pipe(
 );
 
 /** CI-only PostgreSQL proof: the exact native Ensure used by completed shop enrollment has no import binding. */
-it.layer(platform, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(platform, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'native shop profile enters company export candidates without changing source-only paging, and guests/foreign scopes do not',
     () =>

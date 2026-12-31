@@ -28,6 +28,7 @@ import { purchasePurposeContextAuthority } from '../../src/services/purchase-pur
 import type { PurchasePurposeMarketEligibility } from '../../src/services/purchase-purpose-context.service.ts';
 import { marketResolved, marketUnavailableResponse } from '../support/purchase-purpose-market-fixtures.ts';
 import { subjectRestrictionsFixture } from '../support/subject-restrictions-fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const labelOf = (outcome: { readonly _tag: string }): string =>
   'reason' in outcome ? [outcome._tag, String(outcome.reason)].join(':') : outcome._tag;
@@ -185,6 +186,7 @@ it.effect('verifies the context of a signed-in Retail holder for the Cart withou
         expect(subjectKinds(seen)).toStrictEqual([undefined]);
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -198,6 +200,7 @@ it.effect('verifies the context of a signed-in Counterparty holder for the Cart 
         expect(subjectKinds(seen)).toStrictEqual([undefined]);
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -221,6 +224,7 @@ it.effect(
           expect(labelOf(wrongChannel.result)).toBe('PURCHASE_CONTEXT_NOT_AUTHORIZED:MARKET_NOT_ELIGIBLE');
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
 );
 
@@ -234,5 +238,6 @@ it.effect('still ends a context whose holder lost the right, and never puts the 
         expect(seen.every(({ subject }) => subject === undefined)).toBe(true);
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );

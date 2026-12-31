@@ -40,6 +40,7 @@ import {
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
 import { observedEligibleCounterpartyRole } from '../support/observed-counterparty-role.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const platform = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -481,7 +482,7 @@ const organizationSourceOwnerScenario = Effect.gen(function* organizationSourceO
   return yield* Effect.void;
 });
 
-it.layer(platform, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(platform, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'consumes current Organization CUSTOMER proof for source creation and actor-free exact original recovery',
     () => organizationSourceOwnerScenario,

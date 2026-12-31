@@ -25,6 +25,7 @@ import {
   makeProfileCounterpartyRoleEligibilityResolver,
   profileCounterpartyRoleEligibilityResolverFactoryLive,
 } from '../../src/profile-counterparty-role-eligibility.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000001';
@@ -170,7 +171,7 @@ it.effect('accepts one exact Current CUSTOMER role and preserves immutable Party
           validUntil: '2026-09-09T10:00:30.000Z',
         });
       }).pipe(Effect.provideContext(cryptoServices)),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.effect('fails closed when Party Registry returns another managed Legal Entity', () =>
@@ -187,7 +188,7 @@ it.effect('fails closed when Party Registry returns another managed Legal Entity
     const result = yield* resolverWith(execute)({ counterpartyResourceId, tenantId });
 
     expect(result).toEqual({ outcome: 'INELIGIBLE' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it('uses inclusive validFrom and exclusive validTo Current-time semantics', () => {
@@ -206,6 +207,22 @@ it('uses inclusive validFrom and exclusive validTo Current-time semantics', () =
 
   expect(active.outcome).toBe('ELIGIBLE');
   expect(ended).toEqual({ outcome: 'INELIGIBLE' });
+});
+
+it('accepts a role Party granted at an instant this process clock has not reached yet', () => {
+  const justGranted = '2026-12-31T00:00:00.020Z';
+  const granted = {
+    ...response,
+    currentRoles: response.currentRoles.map((role) => ({ ...role, recordedAt: justGranted, validFrom: justGranted })),
+  };
+  expect(
+    classifyProfileCounterpartyRoleEligibility(
+      granted,
+      { legalEntityId, tenantId },
+      counterpartyResourceId,
+      '2026-12-31T00:00:00.000Z',
+    ).outcome,
+  ).toBe('ELIGIBLE');
 });
 
 it.effect('does not accept an archived Party or a non-CUSTOMER role', () =>
@@ -230,7 +247,7 @@ it.effect('does not accept an archived Party or a non-CUSTOMER role', () =>
     expect(yield* resolverWith(supplierOnly)({ counterpartyResourceId, tenantId })).toEqual({
       outcome: 'INELIGIBLE',
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('does not choose arbitrarily between overlapping Current CUSTOMER roles', () =>
@@ -255,7 +272,7 @@ it.effect('does not choose arbitrarily between overlapping Current CUSTOMER role
     const result = yield* resolverWith(execute)({ counterpartyResourceId, tenantId });
 
     expect(result).toEqual({ outcome: 'INDETERMINATE' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects a non-canonical owner evidence version', () =>
@@ -273,7 +290,7 @@ it.effect('rejects a non-canonical owner evidence version', () =>
     const result = yield* resolverWith(execute)({ counterpartyResourceId, tenantId });
 
     expect(result).toEqual({ outcome: 'INDETERMINATE' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('maps governed Party Registry failures to the typed persistence dependency error', () =>
@@ -349,7 +366,7 @@ it.effect('resolves through a delegated Assertion subject and the authorized Par
     expect(read.headers.get('x-ontos-composition-revision')).toBe(snapshot.composition.revision);
     expect(read.headers.get('x-correlation-id')).toBe(serverScope.requestCorrelation);
     expect(yield* Effect.promise(() => read.json())).toEqual({ counterpartyRef: response.counterpartyRef });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('fails closed without server composition authority', () =>
@@ -558,7 +575,7 @@ it.effect(
           roleResourceRevision: recordedAt,
         }).pipe(Effect.flip),
       ).toBeInstanceOf(ProfilePersistenceDependencyFailure);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rechecks prepared role expiry after mutation before its owner transaction can commit', () =>

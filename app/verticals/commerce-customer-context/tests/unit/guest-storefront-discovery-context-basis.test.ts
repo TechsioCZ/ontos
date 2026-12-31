@@ -6,6 +6,7 @@ import {
   ONTOS_SHELL_CONTRIBUTION_ABI,
   trustVerifiedGatewayPrincipalContext,
   validateActiveApplicationCompositionSnapshot,
+  TrustedClock,
 } from '@app/core-runtime';
 import { makeActiveApplicationCompositionService } from '@app/core-runtime/modules/active-application-composition';
 import {
@@ -48,6 +49,7 @@ import type {
 import { assessGuestProjectionBasis } from '../../src/services/guest-projection-basis.ts';
 import type { MarketBootstrapPolicyBatchCurrentResponse } from '../../shared/domain/customer-commerce-policy-administration.ts';
 import { MarketBootstrapDependencyUnavailable } from '../../shared/domain/market-bootstrap-dependency.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const sellerId = '22222222-2222-4222-8222-222222222222';
@@ -436,15 +438,15 @@ const compareLiveAndBuild = (registryExpiry?: DateTime.Utc, oauthExpiry?: DateTi
   });
 
 it.effect('returns the build evaluator basis while keeping evidence specific to each admission', () =>
-  compareLiveAndBuild(),
+  compareLiveAndBuild().pipe(withStandInDatabaseClock),
 );
 
 it.effect('caps the live and build basis at the Registry effective end when it precedes the Market end', () =>
-  compareLiveAndBuild(registryBoundary),
+  compareLiveAndBuild(registryBoundary).pipe(withStandInDatabaseClock),
 );
 
 it.effect('caps admission at the shorter OAuth recheck end without changing the build basis', () =>
-  compareLiveAndBuild(registryBoundary, oauthBoundary, earlierOauthBoundary),
+  compareLiveAndBuild(registryBoundary, oauthBoundary, earlierOauthBoundary).pipe(withStandInDatabaseClock),
 );
 
 it.effect('re-resolves the default policy per request and keeps policy expiry outside the material key', () =>
@@ -462,7 +464,7 @@ it.effect('re-resolves the default policy per request and keeps policy expiry ou
     expect(revised.materialBasis.tuple.marketId).toBe(replacement.marketRef.resourceId);
     expect(revised.materialBasis.basisKey).not.toBe(initial.materialBasis.basisKey);
     expect(policyReads()).toBe(2);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const expectMarketUnavailable = (
@@ -488,14 +490,14 @@ it.effect('returns retryable unavailability when only resolution sees a future s
       completenessEvidence: { ...snapshot.completenessEvidence, nextApplicabilityBoundary: suspensionAt },
       nextApplicabilityBoundary: suspensionAt,
     };
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('returns retryable unavailability when only the Market owner revisions disagree', () =>
   expectMarketUnavailable((snapshot) => ({
     ...snapshot,
     completenessEvidence: { ...snapshot.completenessEvidence, ownerRevision: 'market-snapshot-r2' },
-  })),
+  })).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects a broader Market stamp even with the same predicate reference', () =>
@@ -509,7 +511,7 @@ it.effect('rejects a broader Market stamp even with the same predicate reference
         predicateRef: snapshot.completenessEvidence.scope.predicateRef,
       },
     },
-  })),
+  })).pipe(withStandInDatabaseClock),
 );
 
 const changePredicate =
@@ -523,26 +525,30 @@ const changePredicate =
   });
 
 it.effect.each(['eligible', 'resolved'] as const)('rejects false Guest coverage on the %s leg', (leg) =>
-  expectMarketUnavailable((snapshot) => ({ ...snapshot, guestPredicateCoveredToObservation: false }), leg),
+  expectMarketUnavailable((snapshot) => ({ ...snapshot, guestPredicateCoveredToObservation: false }), leg).pipe(
+    withStandInDatabaseClock,
+  ),
 );
 
 it.effect.each(['eligible', 'resolved'] as const)('rejects absent Guest coverage on the %s leg', (leg) =>
-  expectMarketUnavailable(({ guestPredicateCoveredToObservation: _coverage, ...snapshot }) => snapshot, leg),
+  expectMarketUnavailable(({ guestPredicateCoveredToObservation: _coverage, ...snapshot }) => snapshot, leg).pipe(
+    withStandInDatabaseClock,
+  ),
 );
 
 it.effect.each(['eligible', 'resolved', 'both'] as const)('rejects a wrong seller predicate on %s', (leg) =>
-  expectMarketUnavailable(changePredicate(predicateRef(firstAt, principalId)), leg),
+  expectMarketUnavailable(changePredicate(predicateRef(firstAt, principalId)), leg).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects two matching predicates for the wrong effective instant', () =>
-  expectMarketUnavailable(changePredicate(predicateRef(secondAt)), 'both'),
+  expectMarketUnavailable(changePredicate(predicateRef(secondAt)), 'both').pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects a Market observation that contradicts its own evaluation instant', () =>
   expectMarketUnavailable((snapshot) => ({
     ...snapshot,
     completenessEvidence: { ...snapshot.completenessEvidence, observedAt: firstAt },
-  })),
+  })).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects a Market stamp missing the boundary reported in its answer', () =>
@@ -551,7 +557,7 @@ it.effect('rejects a Market stamp missing the boundary reported in its answer', 
       ...snapshot,
       completenessEvidence: stamp,
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects a Market stamp whose boundary differs from the one reported in its answer', () =>
@@ -561,7 +567,7 @@ it.effect('rejects a Market stamp whose boundary differs from the one reported i
       ...snapshot.completenessEvidence,
       nextApplicabilityBoundary: DateTime.add(marketBoundary, { days: 1 }),
     },
-  })),
+  })).pipe(withStandInDatabaseClock),
 );
 
 const deniedOutcome = { outcome: 'DENIED' } as const;
@@ -586,7 +592,7 @@ it.effect.each(['assortment', 'commerce-search'] as const)('admits the managed c
     expect(registryRequests).not.toContainEqual(
       expect.objectContaining({ expectedStorefrontApplicationId: storefrontApplicationId }),
     );
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const expectRefusedBeforeOwners = (
@@ -608,7 +614,9 @@ it.effect.each([
   ['a session credential', { principal: { authMethod: 'session' } }],
   ['an unrelated credential namespace', { principal: { authenticationNamespaceId: 'unit.other-namespace.v1' } }],
   ['a governed decision without the storefront-client enrollment', { storefrontClientAdmission: Option.some(false) }],
-] as const)('denies %s before any owner call', ([, options]) => expectRefusedBeforeOwners(options, deniedOutcome));
+] as const)('denies %s before any owner call', ([, options]) =>
+  expectRefusedBeforeOwners(options, deniedOutcome).pipe(withStandInDatabaseClock),
+);
 
 it.effect.each(['assortment', 'commerce-search'] as const)(
   'refuses a %s relay of an API key signed without its bound credential before any owner call',
@@ -619,11 +627,13 @@ it.effect.each(['assortment', 'commerce-search'] as const)(
       expect(control.storefrontAppId).toBe(storefrontAppId);
       // Core never verifies an API key context without its binding, so no verified scope reaches the relay guard.
       yield* expectRefusedBeforeOwners({ principal: { bound: false, relay } }, unavailableOutcome);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('returns retryable unavailability when the subject branch cannot be read', () =>
-  expectRefusedBeforeOwners({ storefrontClientAdmission: Option.none() }, unavailableOutcome),
+  expectRefusedBeforeOwners({ storefrontClientAdmission: Option.none() }, unavailableOutcome).pipe(
+    withStandInDatabaseClock,
+  ),
 );
 
 it.effect('denies a B2B request before any owner call', () =>
@@ -654,7 +664,7 @@ it.effect('denies a binding the Registry refuses for the signed seller before Ma
     (leg, current) => (leg === 0 ? forbidden : { _tag: 'Ok', value: current }),
     deniedOutcome,
     firstLegOnly,
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.effect('denies when the Registry authoritatively refuses B2C for the bound application', () =>
@@ -674,7 +684,7 @@ it.effect('denies when the Registry authoritatively refuses B2C for the bound ap
     }),
     deniedOutcome,
     firstLegOnly,
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.effect('denies when the binding is revoked before the second Registry leg', () =>
@@ -682,7 +692,7 @@ it.effect('denies when the binding is revoked before the second Registry leg', (
     (leg, current) => (leg === 1 ? forbidden : { _tag: 'Ok', value: current }),
     deniedOutcome,
     bothLegs,
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.effect.each([
@@ -703,7 +713,7 @@ it.effect.each([
     (leg, current) => ({ _tag: 'Ok', value: leg === 1 ? change(current) : current }),
     unavailableOutcome,
     bothLegs,
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.effect('returns retryable unavailability when a current application has no UUID', () =>
@@ -711,7 +721,7 @@ it.effect('returns retryable unavailability when a current application has no UU
     (_leg, current) => ({ _tag: 'Ok', value: withoutApplicationId(current) }),
     unavailableOutcome,
     firstLegOnly,
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.effect.each([
@@ -740,7 +750,7 @@ it.effect.each([
       unavailableOutcome,
       bothLegs,
     );
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 /** The production Guest read hosted as its own owner release, with its two declared providers composed. */
@@ -909,7 +919,7 @@ it.effect('ends admission at the application end when it precedes the Registry r
     yield* TestClock.setTime(DateTime.toEpochMillis(firstAt));
     const { result } = yield* runGuestStorefrontDiscoveryContext(explicit, late.context);
     expect(result).toStrictEqual(deniedOutcome);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('denies when eligibility proves only another tenant tuple with the same IDs and stamps', () =>
@@ -920,7 +930,7 @@ it.effect('denies when eligibility proves only another tenant tuple with the sam
       runGuestStorefrontDiscoveryContext(input, context),
     );
     expect(results.map(({ result }) => result)).toStrictEqual([deniedOutcome, deniedOutcome]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const registryResponse = guestStorefrontDiscoveryContextCalls.currentStorefront.operation.response;
@@ -951,7 +961,7 @@ it.effect.each([
         ),
       unavailableOutcome,
       calls,
-    ),
+    ).pipe(withStandInDatabaseClock),
 );
 
 const admitThroughRegistryWire = (registry: RegistryAnswer) =>
@@ -975,7 +985,7 @@ it.effect('admits one canonical application when the Registry legs spell its UUI
     expect(mixed.materialBasis.storefrontApplicationId).toBe(storefrontApplicationId);
     expect(mixed.materialBasis.basisKey).toBe(control.materialBasis.basisKey);
     expect(mixed.materialBasis).toEqual(control.materialBasis);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const earlierStart = '2030-05-01T00:00:00.000Z';
@@ -1007,11 +1017,33 @@ it.effect.each([
         }),
       unavailableOutcome,
       bothLegs,
-    ),
+    ).pipe(withStandInDatabaseClock),
 );
 
 const transactionsOf = (steps: ReturnType<ReturnType<typeof fixture>['steps']>) =>
   steps.filter((step) => step.kind === 'begin').length;
+
+/** Market, as its database answers: it covers only an instant its own clock has reached. */
+const coveredAt =
+  (database: DateTime.Utc): typeof marketSnapshot =>
+  (effectiveAt, evaluatedAt) => ({
+    ...marketSnapshot(effectiveAt, evaluatedAt),
+    guestPredicateCoveredToObservation: DateTime.Order(effectiveAt, database) <= 0,
+  });
+
+it.effect.each([-300_000, -5000, -20, 20, 5000, 300_000])(
+  'admits a Guest with the application clock %i ms off the database',
+  (offset) =>
+    Effect.gen(function* applicationClockOff() {
+      yield* TestClock.setTime(DateTime.toEpochMillis(firstAt) + offset);
+      const { context } = fixture({
+        eligibleSnapshot: coveredAt(firstAt),
+        resolveSnapshot: coveredAt(firstAt),
+      });
+      const admission = yield* requireAdmission(request, context);
+      expect(DateTime.toEpochMillis(admission.evaluatedAt)).toBe(DateTime.toEpochMillis(firstAt));
+    }).pipe(Effect.provideService(TrustedClock, Effect.succeed(firstAt))),
+);
 
 it.effect('opens one owner transaction per admission, which also reads the default policy once', () =>
   Effect.gen(function* oneTransaction() {
@@ -1038,7 +1070,7 @@ it.effect('opens one owner transaction per admission, which also reads the defau
     expect(result).toStrictEqual(deniedOutcome);
     expect(transactionsOf(notEnrolled.steps())).toBe(1);
     expect(notEnrolled.policyReads()).toBe(0);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const captureLogs = () => {
@@ -1073,7 +1105,7 @@ it.effect('admits the signed seller when Market eligibility also names another s
     expect(policyReads()).toBe(2);
     expect(ownerCalls(steps())).toEqual(bothLegs);
     expect(warnings()).toEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('answers unavailable when the policy statement fails inside the one owner transaction', () =>
@@ -1092,7 +1124,7 @@ it.effect('answers unavailable when the policy statement fails inside the one ow
     ]);
     expect(transactionsOf(steps())).toBe(1);
     expect(ownerCalls(steps())).toEqual(['currentStorefront', 'eligibleTuples']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('denies a Registry refusal without asking Market, even when Market is unavailable', () =>
@@ -1107,7 +1139,7 @@ it.effect('denies a Registry refusal without asking Market, even when Market is 
       expect(result).toStrictEqual(deniedOutcome);
     }
     expect(ownerCalls(steps())).toEqual(['currentStorefront', 'currentStorefront']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('logs one private timing line per admission and keeps timing out of the answer', () =>
@@ -1155,5 +1187,5 @@ it.effect('logs one private timing line per admission and keeps timing out of th
     entries.length = 0;
     yield* runGuestStorefrontDiscoveryContext(request, fixture().context).pipe(record);
     expect(entries).toEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

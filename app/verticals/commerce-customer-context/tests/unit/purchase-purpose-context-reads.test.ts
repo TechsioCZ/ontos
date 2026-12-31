@@ -15,6 +15,7 @@ import {
   verifyPurchasePurposeContextRead,
 } from '../../src/api/verify-purchase-purpose-context.read.ts';
 import { purchasePurposeContextAuthority } from '../../src/services/purchase-purpose-context.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const labelOf = (outcome: { readonly _tag: string }): string =>
   'reason' in outcome ? [outcome._tag, String(outcome.reason)].join(':') : outcome._tag;
@@ -96,5 +97,5 @@ it.effect('issues a context and verifies it again through the Reads, and states 
       const ineligible = yield* handleIssuePurchasePurposeContext(request, authority('NOT_ELIGIBLE'));
       expect(labelOf(ineligible.result)).toBe('PURCHASE_CONTEXT_NOT_AUTHORIZED:MARKET_NOT_ELIGIBLE');
     }).pipe(Effect.provideContext(environment)),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

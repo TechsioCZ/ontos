@@ -21,6 +21,7 @@ import {
   ReadPermissionDenied,
   requireModuleOperation,
   OperationContextUnavailable,
+  trustedNow,
 } from '@app/core-runtime';
 import type { OperationalScope, ReadServiceFactory, ScopedTransactionExecutor } from '@app/core-runtime';
 import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement';
@@ -766,7 +767,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
       const decisions = yield* privacy
         .checkSet(scope, requests, sourcePageSetRequirements.privacy)
         .pipe(Effect.mapError(unavailable));
-      const now = DateTime.formatIso(yield* DateTime.now);
+      const now = DateTime.formatIso(yield* trustedNow.pipe(Effect.mapError(unavailable)));
       yield* Effect.forEach(
         requests,
         (request, index) => {
@@ -848,7 +849,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
     yield* requireModuleOperation(requirementKey);
     const requests = items.map((item) => sourceProfilePrivacyRequest(item.source, item, SOURCE_READ_ROUTINE_KEY));
     const decisions = yield* privacy.checkSet(scope, requests, requirementKey);
-    const now = DateTime.formatIso(yield* DateTime.now);
+    const now = DateTime.formatIso(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     const permitted = yield* Effect.filter(
       Arr.zip(items, Arr.zip(requests, decisions)),
       ([, [request, decision]]) => decidedPermit(scope, request, decision, now).pipe(Effect.isSuccess),

@@ -28,6 +28,7 @@ import type { InventoryBackendConfigurationCall } from '../../src/services/inven
 import { inventoryQualifiedContextProducer } from '../../src/services/inventory-qualified-context.service.ts';
 import { purchasePurposeAuthorityForTransaction } from '../../src/services/purchase-purpose-context-production.ts';
 import type { PurchasePurposeMarketEligibility } from '../../src/services/purchase-purpose-context.service.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const labelOf = (outcome: { readonly _tag: string }): string =>
   'reason' in outcome ? [outcome._tag, String(outcome.reason)].join(':') : outcome._tag;
@@ -70,154 +71,157 @@ const callOf =
           },
     );
 
-it.live(
-  'states the slice only from Inventory’s Current statement, over real Guest session rows under the request role',
-  () =>
-    Effect.gen(function* postgresQualifiedContext() {
-      const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
-      const admin = yield* makeTestDatabaseFromClient(adminClient, commerceCustomerContextRelations);
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, commerceCustomerContextRelations);
-      const tenantId = randomUUID();
-      const legalEntityId = randomUUID();
-      const principalId = randomUUID();
-      const marketId = randomUUID();
-      const scope = {
-        authMethod: 'system',
-        correlationId: randomUUID(),
-        legalEntityId,
-        principalId,
-        tenantId,
-        trustedStorefrontId: storefrontAppId,
-      } satisfies OperationalScope;
-      const inScope = <Value, Failure, Requirements>(
-        operation: (transaction: CommerceCustomerContextTransaction) => Effect.Effect<Value, Failure, Requirements>,
-      ) =>
-        runtime.transaction((transaction) =>
-          transaction
-            .execute(
-              sql`select set_config('ontos.tenant_id', ${tenantId}, true), set_config('ontos.legal_entity_id', ${legalEntityId}, true)`,
-              'objects',
-            )
-            .pipe(Effect.flatMap(() => operation(transaction))),
-        );
-      yield* Effect.addFinalizer(() =>
-        admin
-          .transaction((transaction) =>
-            transaction
-              .execute(sql`set local session_replication_role = 'replica'`)
-              .pipe(
-                Effect.flatMap(() =>
-                  transaction.execute(
-                    sql`delete from commerce_customer_context.guest_sessions where tenant_id = ${tenantId}::uuid`,
-                  ),
-                ),
+const postgresQualifiedContext = Effect.gen(function* postgresQualifiedContext() {
+  const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
+  const admin = yield* makeTestDatabaseFromClient(adminClient, commerceCustomerContextRelations);
+  const runtime = yield* makeTestDatabaseFromClient(runtimeClient, commerceCustomerContextRelations);
+  const tenantId = randomUUID();
+  const legalEntityId = randomUUID();
+  const principalId = randomUUID();
+  const marketId = randomUUID();
+  const scope = {
+    authMethod: 'system',
+    correlationId: randomUUID(),
+    legalEntityId,
+    principalId,
+    tenantId,
+    trustedStorefrontId: storefrontAppId,
+  } satisfies OperationalScope;
+  const inScope = <Value, Failure, Requirements>(
+    operation: (transaction: CommerceCustomerContextTransaction) => Effect.Effect<Value, Failure, Requirements>,
+  ) =>
+    runtime.transaction((transaction) =>
+      transaction
+        .execute(
+          sql`select set_config('ontos.tenant_id', ${tenantId}, true), set_config('ontos.legal_entity_id', ${legalEntityId}, true)`,
+          'objects',
+        )
+        .pipe(Effect.flatMap(() => operation(transaction))),
+    );
+  yield* Effect.addFinalizer(() =>
+    admin
+      .transaction((transaction) =>
+        transaction
+          .execute(sql`set local session_replication_role = 'replica'`)
+          .pipe(
+            Effect.flatMap(() =>
+              transaction.execute(
+                sql`delete from commerce_customer_context.guest_sessions where tenant_id = ${tenantId}::uuid`,
               ),
-          )
-          .pipe(Effect.orDie),
-      );
-      const invokerOf = (transaction: CommerceCustomerContextTransaction) =>
-        scopedRoutineInvokerFromTransaction(
-          (statement) => transaction.execute<Record<string, never>>(statement, 'objects'),
-          { legalEntityId, tenantId },
-        );
-      const issuedAt = yield* DateTime.now;
-      const session = yield* inScope((transaction) =>
-        guestSessionPersistenceForTransaction(invokerOf(transaction)).issue({
-          actionInvocationId: randomUUID(),
-          actorPrincipalId: principalId,
-          expiresAt: DateTime.formatIso(DateTime.add(issuedAt, { hours: 1 })),
-          issuedAt: DateTime.formatIso(issuedAt),
-          storefrontAppId,
-        }),
-      );
-      const sessionId = Option.match(session, { onNone: () => '', onSome: ({ guestSessionId }) => guestSessionId });
-      expect(sessionId).not.toBe('');
-      const claim = {
-        candidateDigest: 'd'.repeat(64),
-        operation: 'PREPARE' as const,
-        purpose: 'PURCHASE' as const,
-        scope: {
-          channelId: 'B2C' as const,
-          holder: {
-            continuity: {
-              guestEvidenceRef: `ccc:guest-evidence:${sessionId}`,
-              guestSessionRef: `ccc:guest-session:${sessionId}`,
-            },
-            kind: 'GUEST' as const,
-          },
-          marketId,
-          sellingLegalEntityId: legalEntityId,
-          storefrontId: storefrontAppId,
-          tenantId,
-        },
-      };
-      const eligible: PurchasePurposeMarketEligibility = { verify: () => Effect.succeed('ELIGIBLE') };
-      const authorityIn = (transaction: CommerceCustomerContextTransaction) =>
-        purchasePurposeAuthorityForTransaction(
-          invokerOf(transaction),
-          scope,
-          { legalEntityId, storefrontId: storefrontAppId },
-          eligible,
-        );
-      const platform = yield* Layer.build(
-        Layer.mergeAll(
-          ConfigProvider.layer(
-            ConfigProvider.fromUnknown({
-              ONTOS_CUSTOMER_CONTEXT_CUSTOMER_CONFIGURATIONS: JSON.stringify([
-                { customerConfigurationId: 'customer-configuration-1', tenantId },
-              ]),
-              ONTOS_PURCHASING_CONTEXT_KEY: key,
-            }),
-          ),
-          NodeCrypto.layer,
-        ),
-      );
-      const issued = yield* inScope((transaction) => authorityIn(transaction).issue(claim)).pipe(
-        Effect.provideContext(platform),
-      );
-      const contextRef = 'contextRef' in issued ? issued.contextRef : '';
-      expect(contextRef.startsWith('ccc:purchase:')).toBe(true);
-
-      // The owner statement is Inventory's Current backend configuration, asked for the Tenant's configured Customer
-      // Configuration, or nothing when Inventory states none.
-      const ask = (kind: StatementKind) =>
-        inventoryCustomerConfigurationSource(tenantId, callOf(kind, tenantId)).pipe(
-          Effect.flatMap((source) =>
-            inScope((transaction) =>
-              inventoryQualifiedContextProducer(authorityIn(transaction), source).produce({
-                contextRef,
-                request: claim,
-              }),
             ),
           ),
-          Effect.provideContext(platform),
-        );
-      const unavailable = 'INVENTORY_QUALIFIED_CONTEXT_UNAVAILABLE:CUSTOMER_CONFIGURATION_OWNER_UNAVAILABLE';
-
-      const positive = yield* ask('CURRENT');
-      expect(labelOf(positive)).toBe('INVENTORY_QUALIFIED_CONTEXT_CURRENT');
-      expect(positive).toMatchObject({
-        channel: 'B2C',
-        customerConfigurationId: 'customer-configuration-1',
-        evidenceRef: 'inventory:backend-configuration:90000000-0000-4000-8000-000000000001:r1',
-        storefrontRef: { appId: storefrontAppId, tenantId },
-        tenantId,
-      });
-      // missing, foreign, conflicting and not yet selected evidence is never a positive slice
-      for (const kind of ['MISSING', 'FOREIGN_TENANT', 'OTHER_CONFIGURATION', 'NOT_YET_SELECTED'] as const) {
-        expect(labelOf(yield* ask(kind))).toBe(unavailable);
-      }
-      // the Guest session ends: the real rows no longer verify the context, whatever Inventory states
-      const revokedAt = DateTime.formatIso(yield* DateTime.now);
-      yield* inScope((transaction) =>
-        guestSessionPersistenceForTransaction(invokerOf(transaction)).revoke({
-          actionInvocationId: randomUUID(),
-          actorPrincipalId: principalId,
-          guestSessionId: sessionId,
-          revokedAt,
-        }),
-      );
-      expect(labelOf(yield* ask('CURRENT'))).toBe('INVENTORY_QUALIFIED_CONTEXT_REFUSED:CONTEXT_NOT_AUTHORIZED');
-      return yield* Effect.void;
+      )
+      .pipe(Effect.orDie),
+  );
+  const invokerOf = (transaction: CommerceCustomerContextTransaction) =>
+    scopedRoutineInvokerFromTransaction(
+      (statement) => transaction.execute<Record<string, never>>(statement, 'objects'),
+      { legalEntityId, tenantId },
+    );
+  const issuedAt = yield* DateTime.now;
+  const session = yield* inScope((transaction) =>
+    guestSessionPersistenceForTransaction(invokerOf(transaction)).issue({
+      actionInvocationId: randomUUID(),
+      actorPrincipalId: principalId,
+      expiresAt: DateTime.formatIso(DateTime.add(issuedAt, { hours: 1 })),
+      issuedAt: DateTime.formatIso(issuedAt),
+      storefrontAppId,
     }),
-);
+  );
+  const sessionId = Option.match(session, { onNone: () => '', onSome: ({ guestSessionId }) => guestSessionId });
+  expect(sessionId).not.toBe('');
+  const claim = {
+    candidateDigest: 'd'.repeat(64),
+    operation: 'PREPARE' as const,
+    purpose: 'PURCHASE' as const,
+    scope: {
+      channelId: 'B2C' as const,
+      holder: {
+        continuity: {
+          guestEvidenceRef: `ccc:guest-evidence:${sessionId}`,
+          guestSessionRef: `ccc:guest-session:${sessionId}`,
+        },
+        kind: 'GUEST' as const,
+      },
+      marketId,
+      sellingLegalEntityId: legalEntityId,
+      storefrontId: storefrontAppId,
+      tenantId,
+    },
+  };
+  const eligible: PurchasePurposeMarketEligibility = { verify: () => Effect.succeed('ELIGIBLE') };
+  const authorityIn = (transaction: CommerceCustomerContextTransaction) =>
+    purchasePurposeAuthorityForTransaction(
+      invokerOf(transaction),
+      scope,
+      { legalEntityId, storefrontId: storefrontAppId },
+      eligible,
+    );
+  const platform = yield* Layer.build(
+    Layer.mergeAll(
+      ConfigProvider.layer(
+        ConfigProvider.fromUnknown({
+          ONTOS_CUSTOMER_CONTEXT_CUSTOMER_CONFIGURATIONS: JSON.stringify([
+            { customerConfigurationId: 'customer-configuration-1', tenantId },
+          ]),
+          ONTOS_PURCHASING_CONTEXT_KEY: key,
+        }),
+      ),
+      NodeCrypto.layer,
+    ),
+  );
+  const issued = yield* inScope((transaction) => authorityIn(transaction).issue(claim)).pipe(
+    Effect.provideContext(platform),
+  );
+  const contextRef = 'contextRef' in issued ? issued.contextRef : '';
+  expect(contextRef.startsWith('ccc:purchase:')).toBe(true);
+
+  // The owner statement is Inventory's Current backend configuration, asked for the Tenant's configured Customer
+  // Configuration, or nothing when Inventory states none.
+  const ask = (kind: StatementKind) =>
+    inventoryCustomerConfigurationSource(tenantId, callOf(kind, tenantId)).pipe(
+      Effect.flatMap((source) =>
+        inScope((transaction) =>
+          inventoryQualifiedContextProducer(authorityIn(transaction), source).produce({
+            contextRef,
+            request: claim,
+          }),
+        ),
+      ),
+      Effect.provideContext(platform),
+    );
+  const unavailable = 'INVENTORY_QUALIFIED_CONTEXT_UNAVAILABLE:CUSTOMER_CONFIGURATION_OWNER_UNAVAILABLE';
+
+  const positive = yield* ask('CURRENT');
+  expect(labelOf(positive)).toBe('INVENTORY_QUALIFIED_CONTEXT_CURRENT');
+  expect(positive).toMatchObject({
+    channel: 'B2C',
+    customerConfigurationId: 'customer-configuration-1',
+    evidenceRef: 'inventory:backend-configuration:90000000-0000-4000-8000-000000000001:r1',
+    storefrontRef: { appId: storefrontAppId, tenantId },
+    tenantId,
+  });
+  // missing, foreign, conflicting and not yet selected evidence is never a positive slice
+  for (const kind of ['MISSING', 'FOREIGN_TENANT', 'OTHER_CONFIGURATION', 'NOT_YET_SELECTED'] as const) {
+    expect(labelOf(yield* ask(kind))).toBe(unavailable);
+  }
+  // the Guest session ends: the real rows no longer verify the context, whatever Inventory states
+  const revokedAt = DateTime.formatIso(yield* DateTime.now);
+  yield* inScope((transaction) =>
+    guestSessionPersistenceForTransaction(invokerOf(transaction)).revoke({
+      actionInvocationId: randomUUID(),
+      actorPrincipalId: principalId,
+      guestSessionId: sessionId,
+      revokedAt,
+    }),
+  );
+  expect(labelOf(yield* ask('CURRENT'))).toBe('INVENTORY_QUALIFIED_CONTEXT_REFUSED:CONTEXT_NOT_AUTHORIZED');
+  return yield* Effect.void;
+});
+
+it.layer(standInDatabaseClock, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'states the slice only from Inventory’s Current statement, over real Guest session rows under the request role',
+    () => postgresQualifiedContext,
+  );
+});

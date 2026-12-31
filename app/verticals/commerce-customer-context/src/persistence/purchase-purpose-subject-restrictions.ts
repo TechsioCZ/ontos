@@ -25,5 +25,5 @@ export const purchasePurposeSubjectRestrictionsForTransaction = (
           { tenantId },
           profilePersistenceServicesForTransaction(transaction, { legalEntityId, principalId, tenantId })
             .marketSubjectRestrictionsCurrent,
-        );
+        ).pipe(Effect.mapError(marketUnverifiableBecause));
 };

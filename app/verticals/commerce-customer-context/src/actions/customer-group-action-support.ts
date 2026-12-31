@@ -1,5 +1,5 @@
 import type { OperationalScope } from '@app/core-runtime';
-import { OperationContextUnavailable } from '@app/core-runtime';
+import { OperationContextUnavailable, trustedNow } from '@app/core-runtime';
 import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { DateTime, Effect } from 'effect';
@@ -9,7 +9,10 @@ import { customerGroupPersistenceForTransaction } from '../persistence/group-per
 import { customerGroupStaffSearchedPersistence } from '../services/customer-group-staff-index.service.ts';
 import type { CustomerGroupScopedRoutineInvoker } from '../persistence/group-persistence.ts';
 
-export const customerGroupRecordedAt = DateTime.now.pipe(Effect.map((instant) => DateTime.formatIso(instant)));
+export const customerGroupRecordedAt = trustedNow.pipe(
+  Effect.orDie,
+  Effect.map((instant) => DateTime.formatIso(instant)),
+);
 
 export const requireCustomerGroupLegalEntityId = (
   legalEntityId: string | undefined,

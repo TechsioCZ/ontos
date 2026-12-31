@@ -2,6 +2,7 @@ import {
   ActiveApplicationCompositionService,
   loadActiveApplicationComposition,
   requireLiveActiveApplicationCompositionLease,
+  trustedNow,
 } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import {
@@ -106,11 +107,12 @@ const hasExactTenantEvidence = (
   response.party.storedPartyRef.tenantId === scope.tenantId &&
   response.currentRoles.every(({ rolePeriodRef }) => rolePeriodRef.tenantId === scope.tenantId);
 
+/**
+ * Party answers only roles that have begun, so their beginning and recording times are not measured against this
+ * process's clock again: a clock behind Party's would refuse a role just granted. Only the end is checked here.
+ */
 const isEligibleCustomerRole = (role: CounterpartyRole, now: string): boolean =>
-  role.roleType === 'CUSTOMER' &&
-  role.state === 'ACTIVE' &&
-  role.validFrom <= now &&
-  (role.validTo === null || role.validTo > now);
+  role.roleType === 'CUSTOMER' && role.state === 'ACTIVE' && (role.validTo === null || role.validTo > now);
 
 const classifyEligibleRoles = (
   eligibleRoles: readonly CounterpartyRole[],
@@ -121,12 +123,7 @@ const classifyEligibleRoles = (
     return ineligibleEligibility();
   }
   const [eligibleRole] = eligibleRoles;
-  if (
-    eligibleRoles.length !== 1 ||
-    eligibleRole === undefined ||
-    !isCanonicalInstant(eligibleRole.recordedAt) ||
-    eligibleRole.recordedAt > now
-  ) {
+  if (eligibleRoles.length !== 1 || eligibleRole === undefined || !isCanonicalInstant(eligibleRole.recordedAt)) {
     return indeterminateEligibility();
   }
 
@@ -210,7 +207,8 @@ export const makeProfileCounterpartyRoleEligibilityResolver =
     return read.pipe(
       Effect.mapError((cause) => dependencyFailure('Party Registry Counterparty eligibility is unavailable', cause)),
       Effect.flatMap((response) =>
-        DateTime.now.pipe(
+        trustedNow.pipe(
+          Effect.mapError((cause) => dependencyFailure('Counterparty role eligibility has no trusted time', cause)),
           Effect.map(DateTime.formatIso),
           Effect.map((now) =>
             Schema.is(CounterpartyReadResponseSchema)(response) && isCanonicalInstant(now)
@@ -229,7 +227,11 @@ export const assertPreparedCounterpartyRoleCurrent = Effect.fn(
   if (role.outcome !== 'ELIGIBLE') {
     return yield* Effect.void;
   }
-  const now = DateTime.toEpochMillis(yield* DateTime.now);
+  const now = DateTime.toEpochMillis(
+    yield* trustedNow.pipe(
+      Effect.mapError((cause) => dependencyFailure('Counterparty role eligibility has no trusted time', cause)),
+    ),
+  );
   if (
     role.observedAt === undefined ||
     !isCanonicalInstant(role.observedAt) ||

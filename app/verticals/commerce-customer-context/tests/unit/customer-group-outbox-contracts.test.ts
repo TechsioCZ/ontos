@@ -34,6 +34,7 @@ import { createRemoveCustomerGroupCommerceCustomerContextCustomerGroupMembership
 import { createRemoveCustomerGroupCommerceCustomerContextCustomerGroupMembershipEndedV1OutboxMessage as createEndedMessage } from '../../src/actions/remove-customer-group.commerce-customer-context-customer-group-membership-ended-v1.outbox-message.ts';
 import { removeCustomerGroupAction } from '../../src/actions/remove-customer-group.action.ts';
 import { createUpdateCustomerGroupCommerceCustomerContextCustomerGroupUpdatedV1OutboxMessage as createUpdatedMessage } from '../../src/actions/update-customer-group.commerce-customer-context-customer-group-updated-v1.outbox-message.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000001';
@@ -288,7 +289,7 @@ it.layer(UnrecordedStaffWritersLive)((suite) => {
         afterDefinitionRevision: 1,
         definitionChangeKind: 'CREATED',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -349,6 +350,6 @@ it.layer(UnrecordedStaffWritersLive)((suite) => {
       const replayEvidence = yield* collectRemoval(endedMembership, false);
       expect(replayEvidence.domainEvents).toHaveLength(0);
       expect(replayEvidence.outboxMessages).toHaveLength(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

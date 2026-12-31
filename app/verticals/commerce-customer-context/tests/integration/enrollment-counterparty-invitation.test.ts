@@ -103,6 +103,7 @@ import type { CounterpartyInvitationRealm } from '../support/counterparty-invita
 import type { CounterpartyPermissionCode } from '../../shared/domain/permission-catalog.ts';
 import { acquireOutlivingCleanup } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { fixturePreflightDatabaseLive } from '../support/database-identities.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * The Counterparty invitation enrollment journey, end to end on the deployed composition.
@@ -827,7 +828,7 @@ it.live(
         );
         expect(rows).toEqual([{ grants: '0', invocations: '0', memberships: '0' }]);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   300_000,
 );
 
@@ -957,7 +958,7 @@ it.live(
           { outcome: 'denied', outcome_code: 'spicedb_permission_denied', outcome_stage: 'authz', status: 'rejected' },
         ]);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   300_000,
 );
 
@@ -1111,7 +1112,7 @@ it.live(
         expect((yield* followUp()).status).toBe(403);
         return yield* Effect.void;
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   300_000,
 );
 
@@ -1159,7 +1160,7 @@ it.live(
         expect(invitationRow.lifecycle).toBe('PENDING');
         expect(invitationRow.claimed_by_principal_id).toBeNull();
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   300_000,
 );
 
@@ -1214,7 +1215,7 @@ it.live(
           claims,
         );
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   300_000,
 );
 
@@ -1280,7 +1281,7 @@ it.live(
         expect(invitationRow.lifecycle).toBe('PENDING');
         expect(invitationRow.claimed_by_principal_id).toBeNull();
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   300_000,
 );
 
@@ -1323,7 +1324,7 @@ it.live(
           (yield* readCounterpartyInvitationRow(scenario.fixture, scenario.realm, scenario.invitationId)).lifecycle,
         ).toBe('PENDING');
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   300_000,
 );
 
@@ -1403,7 +1404,7 @@ it.live(
         ).toStrictEqual(claimedInvitation);
         yield* completeAcceptedInvitation(scenario);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   300_000,
 );
 
@@ -1470,7 +1471,7 @@ it.live(
         ).toStrictEqual(claimedInvitation);
         yield* completeAcceptedInvitation(scenario);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   300_000,
 );
 
@@ -1525,7 +1526,7 @@ it.live(
         );
         yield* completeAcceptedInvitation(scenario);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   300_000,
 );
 
@@ -1586,6 +1587,6 @@ it.live(
         ).toBe(scenario.realm.recipientPrincipalId);
         yield* completeAcceptedInvitation(scenario);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   300_000,
 );

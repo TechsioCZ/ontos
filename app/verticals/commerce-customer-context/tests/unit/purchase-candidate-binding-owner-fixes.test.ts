@@ -14,6 +14,7 @@ import type { PurchaseCandidatePort } from '../../src/services/purchase-candidat
 import { purchasePurposeContextAuthority } from '../../src/services/purchase-purpose-context.service.ts';
 import type { CounterpartyPurchasingProfileLookup } from '../../src/services/purchase-purpose-market.ts';
 import type { PurchasePurposeRights } from '../../src/services/purchase-purpose-context.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const NOW = 1_800_000_000_000;
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -113,6 +114,7 @@ it.effect('carries the operation of the candidate: a READ context verifies only 
         ).toBe('CONTEXT_MISMATCH');
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -142,6 +144,7 @@ it.effect('refuses a Purchasing Profile that is not the one the verified Counter
         ).toBe('UNAVAILABLE');
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -196,5 +199,5 @@ it.effect('requires a candidate from the Commerce Storefront API and resolves no
     // Another admitted actor keeps the unchanged resolution of a request that names no candidate.
     yield* run('commerce-cart');
     expect(resolved).toBe(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

@@ -18,6 +18,7 @@ import {
   PurchasePurposeOwnerUnavailable,
   purchasePurposeContextAuthority,
 } from '../../src/services/purchase-purpose-context.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const labelOf = (outcome: { readonly _tag: string }): string =>
   'reason' in outcome ? [outcome._tag, String(outcome.reason)].join(':') : outcome._tag;
@@ -127,6 +128,7 @@ it.effect('states the slice of a verified intent from the owner statement of the
         });
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -146,6 +148,7 @@ it.effect('is unavailable, never positive, without an owner statement of the Cus
         );
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -199,5 +202,6 @@ it.effect('refuses another intent or a revoked right, and reports an owner that 
         );
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );

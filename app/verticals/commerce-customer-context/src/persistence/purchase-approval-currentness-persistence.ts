@@ -1,4 +1,4 @@
-import { OperationContextUnavailable, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { OperationContextUnavailable, TrustedPrincipalContextSchema, trustedNow } from '@app/core-runtime';
 import type {
   ActionServiceFactory,
   ActionServicePreparationContext,
@@ -115,6 +115,8 @@ const mapCurrentnessError =
   (reason: string) =>
   (cause: unknown): PurchasingApprovalRejected =>
     currentnessRejected(reason, cause);
+
+const timeUnavailable = mapCurrentnessError('Purchase approval has no trusted time');
 
 const denied = (reason: string): PurchasingApprovalRejected =>
   new PurchasingApprovalRejected({ code: 'PERMISSION_DENIED', reason, retryable: false });
@@ -593,7 +595,7 @@ const loadCurrentApprovalFacts = Effect.fn('PurchaseApprovalCurrentnessPersisten
     const counterpartyRef = yield* Schema.decodeUnknownEffect(PurchaseLimitCounterpartyRefSchema)(
       snapshot.proposal.identity.counterpartyRef,
     ).pipe(Effect.mapError(mapCurrentnessError(INVALID_COUNTERPARTY_REFERENCE)));
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.mapError(timeUnavailable));
     const [profile, buyer, externalFacts, policyState] = yield* Effect.all(
       [
         currentProfile(transaction, snapshot, scope, profileDependencies, profileActorPrincipalId),
@@ -675,7 +677,7 @@ const purchaseApprovalCurrentnessForTransaction = (
             ),
             Effect.mapError(mapCurrentnessError('The final Bundle/Attempt authority evidence is unavailable')),
           ));
-        const verificationNow = yield* DateTime.now;
+        const verificationNow = yield* trustedNow.pipe(Effect.mapError(timeUnavailable));
         const { binding } = finalBindingEvidence;
         if (
           !sameRef(binding.attemptRef, claimed.finalBinding.attemptRef) ||
@@ -943,7 +945,7 @@ const prepareApprovalOwnerObservation = Effect.fn('PurchaseApprovalCurrentness.p
       return yield* denied('The claimed Storefront does not match the trusted operation');
     }
     yield* assertClaimedTarget(claimed, snapshot, businessScope);
-    const observedAt = yield* DateTime.now;
+    const observedAt = yield* trustedNow.pipe(Effect.mapError(timeUnavailable));
     if (!DateTime.isLessThan(observedAt, snapshot.request.expiresAt)) {
       return yield* new PurchasingApprovalRejected({
         code: 'OWNER_CONFIRMATION_EXPIRED',
@@ -994,7 +996,7 @@ const recheckApprovalOwnerObservation = Effect.fn('PurchaseApprovalCurrentness.r
       Effect.mapError(mapCurrentnessError(PREPARED_APPROVAL_ROLE_UNAVAILABLE)),
     );
     const current = yield* invokeCurrentnessSnapshot(transaction, prepared.snapshot.request.requestRef);
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.mapError(timeUnavailable));
     if (
       !sameApprovalSnapshot(prepared.snapshot, current) ||
       DateTime.isLessThan(now, prepared.observedAt) ||
@@ -1095,7 +1097,7 @@ export const preparePurchaseApprovalRevalidationCurrentness = Effect.fn(
   )(function* revalidationCommitServices(transaction, scope, revision) {
     const revalidate = () =>
       recheckApprovalOwnerObservation(transaction, scope, revision, context, owner).pipe(
-        Effect.andThen(DateTime.now),
+        Effect.andThen(trustedNow.pipe(Effect.mapError(timeUnavailable))),
         Effect.filterOrFail(
           (now) =>
             !DateTime.isGreaterThan(finalBindingEvidence.observedAt, now) &&
@@ -1189,7 +1191,7 @@ export const prepareOrderPurchaseApprovalRevalidation = Effect.fn(
   )(providedFinalBindingEvidence).pipe(
     Effect.mapError(mapCurrentnessError('The verified Order binding evidence is invalid')),
   );
-  const now = yield* DateTime.now;
+  const now = yield* trustedNow.pipe(Effect.mapError(timeUnavailable));
   const { binding } = finalBindingEvidence;
   if (
     claimed.finalBinding === undefined ||
@@ -1209,7 +1211,7 @@ export const prepareOrderPurchaseApprovalRevalidation = Effect.fn(
     function* orderCommitValidator(transaction, actualScope, revision) {
       const revalidate = () =>
         recheckApprovalOwnerObservation(transaction, actualScope, revision, context, prepared).pipe(
-          Effect.andThen(DateTime.now),
+          Effect.andThen(trustedNow.pipe(Effect.mapError(timeUnavailable))),
           Effect.filterOrFail(
             (instant) => DateTime.isLessThan(instant, finalBindingEvidence.validUntil),
             () => currentnessRejected('The Order binding evidence expired before commit'),
@@ -1236,7 +1238,7 @@ export const prepareOrderPurchaseApprovalRevalidation = Effect.fn(
         { concurrency: 1 },
       );
       yield* verifyCurrentApprovalEvaluation(evaluationSource, snapshot, businessScope);
-      const checkedAt = yield* DateTime.now;
+      const checkedAt = yield* trustedNow.pipe(Effect.mapError(timeUnavailable));
       const trusted = makeTrustedRevalidation({
         buyer: facts.buyer,
         claimed,

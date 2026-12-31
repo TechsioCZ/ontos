@@ -1,4 +1,5 @@
 import type { ActionHandlerContext, DomainEventContractMap, OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { BigDecimal, DateTime, Effect, Option } from 'effect';
 import type {
   OpenCartReplacement,
@@ -58,7 +59,7 @@ export const loadHistoryActionServices = Effect.fn('HistoryActions.loadHistoryAc
       transaction,
       scope,
     ),
-    now: DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+    now: trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso)),
     owners: {
       carts: Option.getOrElse(carts, () => unavailableOwners.carts),
     },

@@ -28,6 +28,7 @@ import {
 } from '../../shared/domain/purchase-limit-policy.ts';
 import type { PurchaseLimitPolicySnapshot } from '../../shared/domain/purchase-limit-policy.ts';
 import { ExactNonNegativeDecimalSchema } from '../../shared/domain/purchase-limit.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000001';
@@ -458,7 +459,7 @@ it.effect('returns stale input when the persisted counterparty policy advanced',
     const result = evaluatePurchaseLimit(input);
     expect(Predicate.isTagged(result, 'STALE_INPUT')).toBe(true);
     expect(result).toMatchObject({ staleSources: ['counterparty-policy'] });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('fails closed with a typed dependency outcome for cross-currency Launch inputs', () =>
@@ -521,7 +522,7 @@ it.effect('fails closed with a typed dependency outcome for cross-currency Launc
     }
     expect(failure.dependency).toBe('commerce.customer-context.purchase-limit-cross-currency');
     expect(failure.reason).toEqual(expect.any(String));
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('re-reads exact profile and proposal evidence for the approval trigger', () =>
@@ -675,7 +676,7 @@ it.effect('re-reads exact profile and proposal evidence for the approval trigger
       revision: proposalValue.sourceRevision,
       state: 'CURRENT',
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects approval evidence when the profile revision is not owner-current', () =>
@@ -781,7 +782,7 @@ it.effect('rejects approval evidence when the profile revision is not owner-curr
     }
     expect(failure.dependency).toBe('CUSTOMER_PROFILE');
     expect(failure.reason).toEqual(expect.any(String));
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects an external Currentness provider claiming owner-local revision sources', () =>

@@ -24,6 +24,7 @@ import type {
 import { profilePersistenceServicesForTransaction } from '../../src/persistence/profile-persistence.ts';
 import { CustomerHistoryPortsService, unavailableCustomerHistoryPorts } from '../../shared/domain/history-ports.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const scope = {
@@ -157,7 +158,7 @@ it.effect('keeps exact Counterparty history association independent from the new
       });
       expect(association).toBe('ABSENT');
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it('declares one scope-wide capability per history Read with the owner facts that name its record', () => {

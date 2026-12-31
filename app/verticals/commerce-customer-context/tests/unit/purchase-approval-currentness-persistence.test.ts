@@ -49,6 +49,7 @@ import type { TrustedRevalidatePurchaseApprovalInput } from '../../shared/domain
 import { purchaseApprovalCurrentnessFactoryLive } from '../../src/persistence/purchase-approval-currentness-persistence.ts';
 import { ProfileCounterpartyRoleEligibilityResolverFactory } from '../../src/profile-counterparty-role-eligibility.ts';
 import { purchasingApprovalCommercialFixture } from './purchasing-approval-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = Schema.decodeSync(TenantIdSchema)('10000000-0000-4000-8000-000000000001');
 const buyerId = Schema.decodeSync(PrincipalIdSchema)('10000000-0000-4000-8000-000000000002');
@@ -766,7 +767,7 @@ it.effect('supplies exact scoped Party role evidence to the real profile gate fo
         true,
       );
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('keeps missing, revoked, foreign and unavailable role evidence fail closed on both currentness paths', () =>
@@ -791,7 +792,7 @@ it.effect('keeps missing, revoked, foreign and unavailable role evidence fail cl
         expect(fixture.roleRequests).toHaveLength(1);
       }
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('writes freshly resolved sources in the captured proposal order required by the approval routine', () =>
@@ -800,7 +801,7 @@ it.effect('writes freshly resolved sources in the captured proposal order requir
     yield* currentProfileFixture().run('REVALIDATE', (frame) => {
       expect(frame.sourceRevisions).toEqual(sourceRevisions);
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('retains real profile identity, state, source vector and Core/owner authorization guards', () =>
@@ -838,7 +839,7 @@ it.effect('retains real profile identity, state, source vector and Core/owner au
         }
       }
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('fails closed when the real revalidation factory has no final Bundle/Attempt authority', () =>
@@ -871,7 +872,7 @@ it.effect('treats exact owner-proof expiry as exclusive after a nonempty observa
     const expired = yield* Effect.flip(currentProfileFixture({ finalAuthority: 'AT_EXPIRY' }).run('REVALIDATE'));
     expect(expired.code).toBe('CURRENT_STATE_INDETERMINATE');
     expect(expired.retryable).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('clamps a still-live owner observation to request E and preserves exclusive expiry at E', () =>
@@ -899,5 +900,5 @@ it.effect('clamps a still-live owner observation to request E and preserves excl
         expect(Schema.is(Schema.TaggedStruct(expected, {}))(decision)).toBe(true);
       });
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

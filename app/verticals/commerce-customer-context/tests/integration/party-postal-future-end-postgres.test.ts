@@ -88,6 +88,7 @@ import {
   describePriceGroupTemporalOwner,
   makePriceGroupTemporalComposition,
 } from '../support/price-group-temporal-protocol.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const appRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 const services = NodeChildProcessSpawner.layer.pipe(
@@ -1081,11 +1082,12 @@ const postalFutureEnd = Effect.fn('PostalFutureEnd.native')(function* postalFutu
 // `makeIsolatedNativeDatabaseFixture`; a `mise exec -- pnpm --filter @app/party-registry exec node`
 // child that resolves the workspace filter and rebuilds the owner schema; then the admin PgClient
 // layer, the physical-identity proof and the per-identity URL retargeting. 30 s + 30 s + 15 s.
-it.layer(Layer.merge(postalFixtureLayer, UnrecordedStaffWritersLive), { excludeTestServices: true, timeout: 75_000 })(
-  (testIt) => {
-    testIt.effect(
-      'real Party whole future End remains usable through registered native CCC Add and Update until its exclusive end',
-      () => postalFutureEnd(),
-    );
-  },
-);
+it.layer(Layer.merge(Layer.merge(postalFixtureLayer, UnrecordedStaffWritersLive), standInDatabaseClock), {
+  excludeTestServices: true,
+  timeout: 75_000,
+})((testIt) => {
+  testIt.effect(
+    'real Party whole future End remains usable through registered native CCC Add and Update until its exclusive end',
+    () => postalFutureEnd(),
+  );
+});

@@ -15,6 +15,7 @@ import {
   purchasePurposeContextAuthority,
 } from '../../src/services/purchase-purpose-context.service.ts';
 import type { PurchasePurposeRights } from '../../src/services/purchase-purpose-context.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const labelOf = (outcome: { readonly _tag: string }): string =>
   'reason' in outcome ? [outcome._tag, String(outcome.reason)].join(':') : outcome._tag;
@@ -143,6 +144,7 @@ it.effect('resolves for a candidate only after its purchase-purpose context is v
         expect(resolvedCount()).toBe(1);
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -190,6 +192,7 @@ it.effect('skips evidence for an unverifiable Quantity but binds an actual rules
         expect(writes).toBe(1);
       }).pipe(Effect.provideContext(environment)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -222,6 +225,7 @@ it.effect(
           ]);
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
 );
 
@@ -239,6 +243,7 @@ it.effect('is unavailable, never verified, while the Market of the candidate can
         expect(resolvedCount()).toBe(0);
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -247,5 +252,5 @@ it.effect('leaves a request that names no candidate to the unchanged resolution'
     const { resolvedCount, result } = handle(authorityFor(guestRights(false)), requestWithoutCandidate());
     expect(labelOf((yield* result).result)).toBe('MISSING_COMMERCE_QUANTITY_POLICY');
     expect(resolvedCount()).toBe(1);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

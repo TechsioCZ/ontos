@@ -28,6 +28,7 @@ import { purchasingContextRightsForTransaction } from '../../src/services/storef
 import { purchasePurposeRightsFromServices } from '../../src/services/purchase-purpose-context.service.ts';
 import type { PurchasePurposeRightsServices } from '../../src/services/purchase-purpose-context.service.ts';
 import { makeCapturingCounterpartyInvitationProofSealer } from '../support/counterparty-invitation-proof-capture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * #1933 on a real PostgreSQL under the runtime role: a real `counterparty.cart.read` grant is written by the owner's
@@ -384,5 +385,5 @@ it.live('answers the Cart read right from real Counterparty grants, scope union 
     ).toBe('REVOKED');
     expect(yield* prepareRead(buyerThree, STOREFRONT_A)).toBe('ALLOWED');
     expect(yield* prepareRead(buyerThree, STOREFRONT_B)).toBe('PROFILE_NOT_CURRENT');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

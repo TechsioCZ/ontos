@@ -12,6 +12,7 @@ import type { RetailPaymentTermPreferenceActionServices } from '../../src/action
 import { ChangeRetailPaymentTermPreferencePayloadSchema } from '../../shared/actions/change-retail-payment-term-preference.ts';
 import type { CustomerPaymentTermsState } from '../../shared/domain/payment-term-contracts.ts';
 import { settlePreferenceChange } from '../../shared/domain/payment-terms.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const profileRef = {
@@ -172,7 +173,7 @@ it.effect('delegates entitlement validation atomically and records a changed pre
       });
       // The handler shares its Requirements with the service factory, which acquires the catalog port with Crypto.
     }).pipe(Effect.provideContext(cryptoServices)),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 const collectorOf = () =>
@@ -241,7 +242,7 @@ it.effect('states a set without an instant from the commit instant, which the re
         effectiveAt: committedAt,
       });
     }).pipe(Effect.provideContext(cryptoServices)),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.effect('states a clear without an instant at the commit instant', () =>
@@ -267,7 +268,7 @@ it.effect('states a clear without an instant at the commit instant', () =>
         effectiveAt: committedAt,
       });
     }).pipe(Effect.provideContext(cryptoServices)),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it('settles an instant left to the owner, keeping the open preference of the same term', () => {

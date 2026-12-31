@@ -1,4 +1,4 @@
-import { OperationContextUnavailable, requireModuleOperation } from '@app/core-runtime';
+import { OperationContextUnavailable, requireModuleOperation, trustedNow } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { Array as EffectArray, DateTime, Effect, Option, Result } from 'effect';
 
@@ -204,7 +204,7 @@ const sourceSyncAnswers = Effect.fn('SourceCounterpartyBulkItems.sourceSync')(fu
   if (decisions.length !== eligible.length) {
     return yield* callUnavailable('Privacy answered another set');
   }
-  const now = DateTime.formatIso(yield* DateTime.now);
+  const now = DateTime.formatIso(yield* trustedNow.pipe(Effect.mapError(callUnavailable)));
   const permitted = EffectArray.zip(eligible, decisions).map(([{ item, request, role }, decision]) => {
     const proved = Effect.fromResult(decision).pipe(
       Effect.flatMap((authority) => requireSourceSyncProcessingPermit(scope, request, authority, now)),

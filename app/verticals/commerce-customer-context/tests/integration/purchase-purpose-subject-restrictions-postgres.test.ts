@@ -26,6 +26,7 @@ import type {
   PurchasePurposeMarketClaim,
 } from '../../src/services/purchase-purpose-market.ts';
 import { marketResolved } from '../support/purchase-purpose-market-fixtures.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const schemaName = 'commerce_customer_context';
 
@@ -162,5 +163,5 @@ it.live('decides the Market of a Retail holder from its own profile row, under t
       };
       expect(yield* verdictOf({ ...claim, holder: unknown })).toBe('MARKET_UNVERIFIABLE');
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

@@ -8,6 +8,7 @@ import {
 } from '../../shared/domain/organization-membership-source.ts';
 import { applyCustomerGroupMembershipSourceAction } from '../../src/actions/apply-customer-group-membership-source.action.ts';
 import { CommerceSourceProcessingEligibility } from '../../src/integrations/source-processing-eligibility.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const owner = 'commerce.customer-context';
@@ -134,7 +135,7 @@ it.effect('emits only safe organization events and matching outbox payloads for 
         expect(safe.membership.removal).not.toHaveProperty('reason');
       }
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('returns original organization receipt on replay without adding event or outbox evidence', () =>
@@ -142,5 +143,5 @@ it.effect('returns original organization receipt on replay without adding event 
     const evidence = yield* collectOrganizationChange('ASSIGNED', true);
     expect(evidence.domainEvents).toEqual([]);
     expect(evidence.outboxMessages).toEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

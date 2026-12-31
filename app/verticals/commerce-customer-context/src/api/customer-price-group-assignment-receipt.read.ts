@@ -5,6 +5,7 @@ import {
   ReadHandlerUnavailable,
   ReadPermissionDenied,
   OperationContextUnavailable,
+  trustedNow,
 } from '@app/core-runtime';
 import type { ReadHandlerContext } from '@app/core-runtime';
 import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement';
@@ -136,7 +137,7 @@ export const customerPriceGroupAssignmentReceiptRead = defineRead(
       ),
       Effect.map((receiptStore): ReceiptReadServices => ({
         ...receiptStore,
-        now: DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+        now: trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso)),
         profileValidation: customerPriceGroupProfileValidationForTransaction(transaction, { ...scope, legalEntityId }),
       })),
     );

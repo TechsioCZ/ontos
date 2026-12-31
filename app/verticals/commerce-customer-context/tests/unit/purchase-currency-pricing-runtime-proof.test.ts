@@ -32,6 +32,7 @@ import {
   issuedDelegatedContext,
   originatorSubject,
 } from '../support/delegated-gateway-acquisition.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '20000000-0000-4000-8000-000000000001';
 const sellingLegalEntityId = '40000000-0000-4000-8000-000000000001';
@@ -230,7 +231,7 @@ describe('Purchase Currency Pricing runtime proof', () => {
         throw new Error('Expected an originator fixture');
       }
       expect(JSON.stringify(response)).not.toContain(pricingSubject.actionInvocationId);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects explicit EUR when Pricing supports only CZK without falling back to the CZK default', () =>
@@ -263,7 +264,7 @@ describe('Purchase Currency Pricing runtime proof', () => {
         currencyCode: 'EUR',
         reason: 'PRICING_UNSUPPORTED',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('opens an evidence transaction only for a resolved candidate, not a 409 or 422', () =>
@@ -301,7 +302,7 @@ describe('Purchase Currency Pricing runtime proof', () => {
       expect(Schema.is(InconsistentPurchaseCurrencyPolicy)(yield* resolve({ contextRevision: 'stale' }))).toBe(true);
       expect(Schema.is(ExplicitPurchaseCurrencyChoiceInvalid)(yield* resolve({ explicitChoice: 'EUR' }))).toBe(true);
       expect(yield* resolve({})).toBe(outage);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails closed for stale and unavailable Pricing evidence', () =>
@@ -347,7 +348,7 @@ describe('Purchase Currency Pricing runtime proof', () => {
         expect(Schema.is(PurchaseCurrencyDependencyUnavailable)(failure)).toBe(true);
         expect(failure).toMatchObject({ code, retryable: true });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -390,5 +391,5 @@ it.effect('commits the registered Currency load before resolving the Cart purcha
       ),
       cryptoServices,
     ),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

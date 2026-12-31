@@ -17,6 +17,7 @@ import {
   CommerceQuantityResolutionRequestSchema,
   resolveCommerceQuantity,
 } from '../../shared/domain/commerce-quantity-resolution.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const sellingLegalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -615,7 +616,7 @@ describe('Issue #333 audit: Current owner observation and final validation', () 
         expect(result.lines[0]?.catalogCompleteness.observedAt).toBe(observations[1]);
         expect(result.observedAt).toBe('2026-09-21T10:00:00.010Z');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('discards a changed Catalog attempt and retries both owners without old/new mixing', () =>
@@ -651,7 +652,7 @@ describe('Issue #333 audit: Current owner observation and final validation', () 
       });
       expect(reads).toBe(4);
       expect(policyReads).toBe(4);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('does not publish success when the material policy set keeps changing', () =>
@@ -676,7 +677,7 @@ describe('Issue #333 audit: Current owner observation and final validation', () 
         reason: 'POLICY_EVIDENCE_STALE',
       });
       expect(reads).toBe(6);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 

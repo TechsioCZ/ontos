@@ -64,6 +64,7 @@ import { enrollmentApplicationCompositionSnapshot } from '../support/enrollment-
 import { makeCommerceCustomerContextDeniedAccess } from '../support/live-access-authority.ts';
 import { nativeTestDatabaseContainer } from '../support/native-test-database.ts';
 import { makeVerifiedGatewayPrincipals } from '../support/verified-gateway-principal.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -987,7 +988,7 @@ const scenario = Effect.fn('PreferencePeriod.nativeScenario')(function* nativeSc
   return yield* Effect.void;
 });
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'preserves exact preference periods through governed producers, native persistence and Current history',
     () => scenario(),

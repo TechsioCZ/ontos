@@ -1,4 +1,4 @@
-import { OperationContextUnavailable } from '@app/core-runtime';
+import { OperationContextUnavailable, trustedNow } from '@app/core-runtime';
 import type { ActionServiceFactory, ActionServicePreparationContext, OperationalScope } from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema, Struct } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -173,7 +173,7 @@ const prepareInvitation = Effect.fn('Invitation.prepare')(function* prepare(
     return null;
   }
   const { invitation } = before;
-  const now = DateTime.formatIso(yield* DateTime.now);
+  const now = DateTime.formatIso(yield* trustedNow);
   // SQL alone settles replay, expiry and CAS conflicts. None of those outcomes needs a new contact decision.
   const delivery = kind === 'RESEND' ? invitation : payload;
   const canIssue =
@@ -264,7 +264,8 @@ export const prepareCreateInvitationServices = Effect.fn('Invitation.prepareCrea
         const result = yield* port.createInvitation(input);
         if (result.outcome === 'CREATED') {
           if (
-            !sameCreate(selector, result.invitation) ||
+            // An omitted end is the owner's to choose; everything asked for must be what was stored.
+            !sameCreate({ expiresAt: result.invitation.expiresAt, ...selector }, result.invitation) ||
             result.invitation.invitedBy.principalId !== input.actor.principalId
           ) {
             return yield* mismatch();

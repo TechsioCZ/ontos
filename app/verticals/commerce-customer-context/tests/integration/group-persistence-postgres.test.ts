@@ -36,6 +36,7 @@ import { commerceCustomerContextRegistration } from '../../vertical.registration
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
 import { allowFixtureSourceProcessing } from '../support/source-processing-allowance.fixture.ts';
 import { makeVerifiedGatewayPrincipals } from '../support/verified-gateway-principal.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const profileTemporal = 'c7100000-0000-4000-8000-000000000001';
 const profileCancelled = 'c7100000-0000-4000-8000-000000000002';
@@ -1051,5 +1052,5 @@ it.live('preserves Customer Group temporal, replay, and concurrency invariants i
       NodeChildProcessSpawner.layer.pipe(Layer.provideMerge(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer))),
     ),
     (cryptoServices) => Effect.provideContext(Effect.scoped(postgresAcceptanceScenario), cryptoServices),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

@@ -64,6 +64,7 @@ import { enrollmentApplicationCompositionSnapshot } from '../support/enrollment-
 import { makeCommerceCustomerContextDeniedAccess } from '../support/live-access-authority.ts';
 import { nativeTestDatabaseContainer } from '../support/native-test-database.ts';
 import { makeVerifiedGatewayPrincipals } from '../support/verified-gateway-principal.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -1375,7 +1376,7 @@ const scenario = Effect.fn('FiniteEntitlement.nativeScenario')(function* nativeS
 });
 
 for (const mode of ['schema-only', 'empty'] as const) {
-  it.layer(services, { excludeTestServices: true })((suite) => {
+  it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
     suite.effect(
       `preserves finite original schedules and governed cancellation on ${mode} native storage`,
       () => scenario(mode),
@@ -1514,7 +1515,7 @@ const verifyComposedHookScenario = Effect.gen(function* verifyComposedHook() {
   }
 });
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'requires the safe Symmy hook on its exact Commerce table in composed storage',
     () =>

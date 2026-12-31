@@ -28,6 +28,7 @@ import type {
   PurchasePurposeMarketEligibility,
   PurchasePurposeRights,
 } from '../../src/services/purchase-purpose-context.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const labelOf = (outcome: { readonly _tag: string }): string =>
   'reason' in outcome ? [outcome._tag, String(outcome.reason)].join(':') : outcome._tag;
@@ -166,6 +167,7 @@ it.effect('resolves Guest Payment Terms for a candidate only after its purchase-
         expect(policyReads()).toBe(1);
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -187,6 +189,7 @@ it.effect('refuses a Guest candidate of another digest or an ended session befor
         expect(other.policyReads() + ended.policyReads()).toBe(0);
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 
@@ -200,6 +203,7 @@ it.effect('is unavailable, never verified, while the Market of the candidate can
         expect(policyReads()).toBe(0);
       }).pipe(Effect.provideContext(services)),
     ),
+    withStandInDatabaseClock,
   ),
 );
 

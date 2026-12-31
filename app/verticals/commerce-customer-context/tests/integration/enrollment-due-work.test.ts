@@ -44,6 +44,7 @@ import {
   enrollmentContinuationForTenants,
   makeEnrollmentContinuationHarness,
 } from '../support/enrollment-continuation-harness.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
  * The cross-Tenant due-work surface itself, on real PostgreSQL: who may read it, and in what order
@@ -219,7 +220,7 @@ it.live('advances a newer Attempt in one tick even when a whole page of older on
       expect(sweep.swept).toBe(1);
       expect((yield* Ref.get(advanced)).slice(spent)).toStrictEqual([fresh.portalEnrollmentAttemptId]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 /** Longer than this test takes, so only the database's clock decides what is stale here. */
@@ -271,7 +272,7 @@ it.live('re-advances a durably stale Attempt a waiting client keeps polling', ()
       expect(sweep.swept).toBe(1);
       expect((yield* Ref.get(advanced)).slice(polled)).toStrictEqual([attempt.portalEnrollmentAttemptId]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('the due-work listing answers a worker tick and refuses a caller with a verified Tenant', () =>
@@ -302,7 +303,7 @@ it.live('the due-work listing answers a worker tick and refuses a caller with a 
         .pipe(Effect.flip);
       expect(refusal.code).toBe('attempt_unavailable');
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('the sweep accounting answers a worker tick and refuses a caller with a verified Tenant', () =>
@@ -331,7 +332,7 @@ it.live('the sweep accounting answers a worker tick and refuses a caller with a 
         .pipe(Effect.flip);
       expect(refusal.code).toBe('attempt_unavailable');
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('stops listing an Attempt once its sweep budget is spent, and lists it again once it moves', () =>
@@ -376,7 +377,7 @@ it.live('stops listing an Attempt once its sweep budget is spent, and lists it a
 
       expect(ofScenario(yield* store.listDue(query)).map((row) => row.revision)).toStrictEqual([attempt.revision + 1]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('gives an Attempt whose sweep budget a previous release spent a fresh budget under the current one', () =>
@@ -410,7 +411,7 @@ it.live('gives an Attempt whose sweep budget a previous release spent a fresh bu
       expect(ofScenario(yield* store.listDue(query)).map((row) => row.revision)).toStrictEqual([attempt.revision]);
       expect(yield* store.claimSweep(sweep)).toStrictEqual(Option.some(1));
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('charges exactly one of two replicas bidding for the same sweep', () =>
@@ -438,7 +439,7 @@ it.live('charges exactly one of two replicas bidding for the same sweep', () =>
       expect(bids.filter(Option.isNone)).toHaveLength(1);
       expect(yield* readEnrollmentAcceptanceSweepCount(fixture, attempt.portalEnrollmentAttemptId)).toBe(1);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('withholds a claimed Attempt from every listing until the claim expires, then lets it be re-taken', () =>
@@ -474,7 +475,7 @@ it.live('withholds a claimed Attempt from every listing until the claim expires,
       expect(ofScenario(yield* store.listDue(query)).map((row) => row.revision)).toStrictEqual([attempt.revision]);
       expect(yield* store.claimSweep(sweepFor(attempt, tenantId, CLAIM_WINDOW_MILLIS))).toStrictEqual(Option.some(2));
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('refuses a claim against a listing snapshot the Attempt has since outgrown', () =>
@@ -512,7 +513,7 @@ it.live('refuses a claim against a listing snapshot the Attempt has since outgro
       const current = yield* readEnrollmentAcceptanceAttempt(fixture, attempt.portalEnrollmentAttemptId);
       expect(current.revision).toBe(attempt.revision + 1);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live(
@@ -578,7 +579,7 @@ it.live(
           attempt.portalEnrollmentAttemptId,
         ]);
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
 );
 
 const transactionUpdateAttemptState = (
@@ -677,7 +678,7 @@ it.live('never permanently excludes an owner still deciding owner_reconciliation
         attempt.portalEnrollmentAttemptId,
       ]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live("grows an owner-pending Attempt's claim by a capped doubling instead of a fixed TTL", () =>
@@ -736,5 +737,5 @@ it.live("grows an owner-pending Attempt's claim by a capped doubling instead of 
       expect(afterNinth).toBeGreaterThan(cappedTtl - BACKOFF_TOLERANCE_MILLIS);
       expect(afterNinth).toBeLessThan(cappedTtl + BACKOFF_TOLERANCE_MILLIS);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

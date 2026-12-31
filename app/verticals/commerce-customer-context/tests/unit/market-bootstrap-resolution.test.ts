@@ -65,6 +65,7 @@ import type {
   MarketBootstrapResolutionRunContext,
   MarketBootstrapResolutionServices,
 } from '../../src/api/market-bootstrap-resolution.read.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /* oxlint-disable anti-slop/no-conditional-empty-object-spread -- Test fixtures preserve exact optional schema fields. */
 
@@ -477,7 +478,7 @@ describe('Governed Market bootstrap resolution', () => {
         expect(policyCalls).toBe(0);
         expect(observedRequest?.bootstrapDefault).toBeUndefined();
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('overlaps explicit Market reads but never admits a resolution without eligibility', () =>
@@ -509,7 +510,7 @@ describe('Governed Market bootstrap resolution', () => {
       );
       expect(result.result.marketResolution.outcome).toBe('MARKET_ELIGIBILITY_UNAVAILABLE');
       expect(result.result.policyEvidence.status).toBe('NOT_EVALUATED_MARKET_UNAVAILABLE');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('uses SOLE_ELIGIBLE for one complete tuple when no bootstrap policy exists', () =>
@@ -533,7 +534,7 @@ describe('Governed Market bootstrap resolution', () => {
       });
       expect(result.result.policyEvidence.status).toBe('MISSING');
       expect(observedRequest?.bootstrapDefault).toBeUndefined();
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('returns MARKET_SELECTION_REQUIRED for a complete multi-Market set without policy', () =>
@@ -549,7 +550,7 @@ describe('Governed Market bootstrap resolution', () => {
 
       expect(result.result.marketResolution).toMatchObject({ outcome: 'MARKET_SELECTION_REQUIRED' });
       expect(result.result.policyEvidence.status).toBe('MISSING');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('turns a Market owner outage into a retryable legitimate outcome without consulting policy', () =>
@@ -584,7 +585,7 @@ describe('Governed Market bootstrap resolution', () => {
       });
       expect(result.result.policyEvidence.status).toBe('NOT_EVALUATED_MARKET_UNAVAILABLE');
       expect(policyCalled).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails closed when the Current bootstrap policy owner is unavailable', () =>
@@ -615,7 +616,7 @@ describe('Governed Market bootstrap resolution', () => {
       });
       expect(result.result.policyEvidence.status).toBe('UNVERIFIABLE');
       expect(resolveCalled).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('passes one valid configured default to the Market owner', () =>
@@ -653,7 +654,7 @@ describe('Governed Market bootstrap resolution', () => {
         selectedPolicyRevisionId: policyRevisionId,
         status: 'APPLIED',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('uses the actual evaluation instant and publishes the earliest owner boundary with evidence', () =>
@@ -702,7 +703,7 @@ describe('Governed Market bootstrap resolution', () => {
       ).toBe(policyBoundary);
       expect(DateTime.formatIso(result.result.policyEvidence.evaluatedAt)).toBe(evaluatedAt);
       expect(result.result.policyEvidence.status).toBe('APPLIED');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -725,7 +726,7 @@ describe('Market bootstrap resolution on the SDK kernel', () => {
         retryable: true,
       });
       expect(result.result.policyEvidence.status).toBe('MISSING');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('denies a Storefront outside the trusted scope before any call or transaction', () =>
@@ -934,7 +935,7 @@ describe('Public Guest storefront discovery', () => {
         expect(request.sellingLegalEntityRestriction).toEqual(sellerRef(sellerOneId));
         expect(request.storefrontRef).toEqual(storefrontRef);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps the public subject stable while binding admission evidence to the exact owner revision', () =>
@@ -953,7 +954,7 @@ describe('Public Guest storefront discovery', () => {
       expect(first.result.context.guestEvidence.evidenceRef.resourceId).not.toBe(
         revised.result.context.guestEvidence.evidenceRef.resourceId,
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects copied gateway scope and foreign Storefront selectors before contacting owners', () =>
@@ -992,7 +993,7 @@ describe('Public Guest storefront discovery', () => {
         const answer = yield* runGuestStorefrontDiscoveryContext(guestRequest, context);
         expect(answer.result).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses Market answers from two different owner snapshots as retryable unavailable', () =>
@@ -1001,7 +1002,7 @@ describe('Public Guest storefront discovery', () => {
       const fixture = guestHarness({ market: 'SNAPSHOT_REVISED' });
       const answer = yield* runGuestStorefrontDiscoveryContext(guestRequest, fixture.context);
       expect(answer.result).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('does not admit from stale Registry evidence after Market resolution', () =>
@@ -1020,7 +1021,7 @@ describe('Public Guest storefront discovery', () => {
         const answer = yield* runGuestStorefrontDiscoveryContext(guestRequest, fixture.context);
         expect(answer.result).toEqual(expected);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('refuses caller-supplied shopper identity, seller, or evaluation time', () => {

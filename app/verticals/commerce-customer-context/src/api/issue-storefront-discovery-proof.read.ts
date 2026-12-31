@@ -4,6 +4,7 @@ import {
   defineTenantModuleEntrypoint,
   isVerifiedGatewayPrincipalContext,
   readVerifiedGatewayActor,
+  trustedNow,
 } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { readAnswer } from '@app/core-runtime/sdk/read';
@@ -16,7 +17,7 @@ import type {
   IssueStorefrontDiscoveryProofRequest,
   IssueStorefrontDiscoveryProofResponse,
 } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
-import { Clock, DateTime, Effect, Option } from 'effect';
+import { DateTime, Effect, Option } from 'effect';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import {
   discoveryScopeOf,
@@ -81,7 +82,7 @@ export const runIssueStorefrontDiscoveryProof = Effect.fn('IssueStorefrontDiscov
     return unavailable();
   }
   const proofScope = trusted.value;
-  const issuedAt = yield* Clock.currentTimeMillis;
+  const issuedAt = yield* trustedNow.pipe(Effect.map(DateTime.toEpochMillis));
   const session = yield* auth.value.session(proofScope, authContextRef);
   if (session.outcome !== 'CURRENT') {
     return session.outcome === 'DENIED' ? denied() : unavailable();
@@ -103,7 +104,7 @@ export const runIssueStorefrontDiscoveryProof = Effect.fn('IssueStorefrontDiscov
   if (Option.isNone(sealed)) {
     return unavailable();
   }
-  if ((yield* Clock.currentTimeMillis) >= expiresAt) {
+  if ((yield* trustedNow.pipe(Effect.map(DateTime.toEpochMillis))) >= expiresAt) {
     return denied();
   }
   return answer({ discoveryProof: sealed.value, expiresAt: DateTime.makeUnsafe(expiresAt), outcome: 'ISSUED' });

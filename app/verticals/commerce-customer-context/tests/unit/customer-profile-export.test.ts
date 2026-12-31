@@ -29,6 +29,7 @@ import {
   customerExportBatchSize,
   customerExportPageUnavailable,
 } from '../../src/persistence/customer-profile-export-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '10000000-0000-4000-8000-000000000002';
@@ -195,7 +196,7 @@ describe('canonical company customer export', () => {
       expect(page.customers[0]?.sourceCorrelation).toBeUndefined();
       expect(page).not.toHaveProperty('count');
       expect(page.customers[0]).not.toHaveProperty('id');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect(
     'keeps canonical identity independent of creation origin; source association requires separate source admission',
@@ -209,7 +210,7 @@ describe('canonical company customer export', () => {
         );
         expect(page.customers.map(({ exportRef }) => exportRef.partyRef.resourceId)).toEqual(['imported', 'local']);
         expect(page.customers.every(({ sourceCorrelation }) => sourceCorrelation === undefined)).toBe(true);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
   it.effect(
     'denied subjects before and between allowed ones have no paging, total, search or short-page footprint',
@@ -238,7 +239,7 @@ describe('canonical company customer export', () => {
         );
         expect(searched.customers).toEqual([]);
         expect(searched.hasMore).toBe(false);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
   it.effect('deduplicates repeated eligible native profiles before pagination', () =>
     Effect.gen(function* deduplicate() {
@@ -248,7 +249,7 @@ describe('canonical company customer export', () => {
       expect(page.customers).toHaveLength(1);
       expect(page.customers[0]?.profileRef.resourceId).toBe('profile-a');
       expect(page.hasMore).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('stops at the distinct matching lookahead in profile order, not returned Party-ID order', () =>
     Effect.gen(function* bounded() {
@@ -282,7 +283,7 @@ describe('canonical company customer export', () => {
       expect(windows).toEqual([3, 2, 1]);
       expect(page.customers.map(({ party }) => party.partyRef.resourceId)).toEqual(['a']);
       expect(page.hasMore).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('bounds each owner window without truncating offsets beyond the first batch', () =>
     Effect.gen(function* deepOffset() {
@@ -307,7 +308,7 @@ describe('canonical company customer export', () => {
       expect(calls).toBe(72);
       expect(page.customers.map(({ party }) => party.lastName)).toEqual(['070']);
       expect(page.hasMore).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   for (const { calls, inspections, limit, offset, ownerReads } of [
     { calls: 10, inspections: 101, limit: 50, offset: 50, ownerReads: 9 },
@@ -346,7 +347,7 @@ describe('canonical company customer export', () => {
           Array.from({ length: limit }, (_, i) => String(offset + i).padStart(3, '0')),
         );
         expect(page.hasMore).toBe(true);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
   it.effect('rejects empty, missing, extra, duplicate or reordered batch decisions without partial results', () =>
@@ -498,7 +499,7 @@ describe('canonical company customer export', () => {
         );
         expect(hidden.customers).toEqual([]);
         expect(hidden.hasMore).toBe(false);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
   it.effect('a changed subject cannot disclose old Party fields or create a search hit or lookahead', () =>
     Effect.gen(function* subjectRace() {
@@ -520,7 +521,7 @@ describe('canonical company customer export', () => {
         expect(page.customers.map(({ party }) => party.lastName)).toEqual(q === undefined ? ['safe'] : []);
         expect(page.hasMore).toBe(false);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect(
     'revocation during a later owner call invalidates earlier offset and lookahead and refills from the cursor',
@@ -558,7 +559,7 @@ describe('canonical company customer export', () => {
           expect(page.profileExportValidUntil).toEqual(Option.some(deadline));
           expect(page.customers[0]?.party.profileExportValidUntil).toBe('2100-01-01T00:00:00.000Z');
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
   it('requires a finite private permission deadline for both person and organization exports', () => {
     const person = available('private');
@@ -646,7 +647,7 @@ describe('canonical company customer export', () => {
         const encoded = yield* Schema.encodeEffect(CustomerProfileExportPageResponseSchema)(page);
         expect(yield* Schema.decodeUnknownEffect(CustomerProfileExportPageResponseSchema)(encoded)).toEqual(expected);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   for (const scenario of [
     { expectedId: 'a', expiredId: 'a', name: 'returned winner', query: { limit: 1, offset: 0 } },
@@ -720,7 +721,7 @@ describe('canonical company customer export', () => {
               }
               expect(calls.slice(0, 2)).toEqual(['a', 'b']);
             }
-          }),
+          }).pipe(withStandInDatabaseClock),
       );
     }
   }

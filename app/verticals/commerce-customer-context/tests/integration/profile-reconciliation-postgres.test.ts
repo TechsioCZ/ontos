@@ -80,6 +80,7 @@ import {
 } from '../../src/profile-reconciliation-owner-verifier.ts';
 import type { ProfileReconciliationOwnerVerifierService } from '../../src/profile-reconciliation-owner-verifier.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * #327 on real PostgreSQL: the whole owner migration chain, the registered Actions and Reads, and the owner
@@ -1315,9 +1316,15 @@ const profileReconciliationScenario = Effect.gen(function* profileReconciliation
   expect(yield* resolveCounterparty).toMatchObject({ outcome: 'RECONCILIATION_RESOLVED' });
 });
 
-it.layer(Layer.mergeAll(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), UnrecordedStaffWritersLive), {
-  excludeTestServices: true,
-})((suite) => {
+it.layer(
+  Layer.merge(
+    Layer.mergeAll(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), UnrecordedStaffWritersLive),
+    standInDatabaseClock,
+  ),
+  {
+    excludeTestServices: true,
+  },
+)((suite) => {
   suite.effect(
     'reconciles two Retail profiles without a deadlock, a Permission union or a revived profile',
     () => profileReconciliationScenario,

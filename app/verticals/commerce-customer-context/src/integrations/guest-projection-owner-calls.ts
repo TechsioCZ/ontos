@@ -14,6 +14,7 @@ import {
 } from '@app/commerce-market-catalog/api/guest-projection-market-tuple';
 import { executeGuestProjectionMarketTupleWithAuthorization } from '@app/commerce-market-catalog/api/guest-projection-market-tuple-client';
 import type { OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import {
   readVerifiedGatewayCompositionRevision,
   readVerifiedGatewayWorkload,
@@ -417,7 +418,7 @@ export const readMarketBetweenRegistryReads = Effect.fn('ProjectionOwnerFacts.ma
 ) {
   const market = yield* leg.read(yield* issue(leg.call));
   const after = yield* readRegistry(market.stamp.effectiveAt);
-  const answeredAt = yield* DateTime.now;
+  const answeredAt = yield* trustedNow;
   if (hasExpired(market.stamp.nextApplicabilityBoundary, answeredAt)) {
     return yield* unavailable('Market projection facts expired before the answer');
   }
@@ -455,7 +456,7 @@ export const readGuestProjectionOwnerFacts = Effect.fn('GuestProjectionOwnerFact
     tenantId,
   });
 
-  const startedAt = yield* DateTime.now;
+  const startedAt = yield* trustedNow;
   const before = yield* readRegistry(startedAt);
   if (before.outcome === 'STALE' || before.outcome === 'UNAVAILABLE') {
     return yield* unavailable('Registry could not attest the requested Storefront');

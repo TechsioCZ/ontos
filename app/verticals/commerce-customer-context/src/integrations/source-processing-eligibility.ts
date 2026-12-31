@@ -1,4 +1,5 @@
 import type { OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import {
   SourceProcessingEligibilityResponseSchema,
   SourceProcessingEligibilityRequestSchema,
@@ -132,7 +133,16 @@ export const commerceSourceProcessingEligibilityLive = Layer.effect(
             });
           }
           if (yield* sourceSyncProcessingSelected) {
-            yield* requireSourceSyncProcessingPermit(scope, input, decision, DateTime.formatIso(yield* DateTime.now));
+            yield* requireSourceSyncProcessingPermit(
+              scope,
+              input,
+              decision,
+              DateTime.formatIso(
+                yield* trustedNow.pipe(
+                  Effect.mapError(rejected('UNAVAILABLE', 'Source processing has no trusted time')),
+                ),
+              ),
+            );
           }
           return decision;
         },
@@ -189,7 +199,9 @@ export const commerceSourceProcessingEligibilityLive = Layer.effect(
             return yield* rejected('UNAVAILABLE', INVALID_SOURCE_PROCESSING_EVIDENCE)();
           }
           const sourceSync = yield* sourceSyncProcessingSelected;
-          const now = DateTime.formatIso(yield* DateTime.now);
+          const now = DateTime.formatIso(
+            yield* trustedNow.pipe(Effect.mapError(rejected('UNAVAILABLE', 'Source processing has no trusted time'))),
+          );
           return yield* Effect.forEach(
             decisions,
             Effect.fnUntraced(function* judge(decision, index) {

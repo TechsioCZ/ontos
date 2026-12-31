@@ -14,6 +14,7 @@ import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
 import { servePurchaseFixtureHttpServer } from '../support/purchase-fixture-http-server.ts';
 import { makeOwnerPlacement } from '../support/preproposal-basis-native.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 it.layer(FetchHttpClient.layer, { excludeTestServices: true })((suite) => {
   suite.effect('owner placement announces its own keep-alive while preserving end-to-end response content', () =>
@@ -107,6 +108,6 @@ it.layer(NodeHttpServer.layerTest, { excludeTestServices: true })('purchase fixt
       expect(missing.status).toBe(404);
       expect(catalogCalls).toBe(1);
       return yield* Effect.void;
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

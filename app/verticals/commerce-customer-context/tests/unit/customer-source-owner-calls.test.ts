@@ -51,6 +51,7 @@ import { commerceSourceProfileOwnerProofLive } from '../../src/integrations/sour
 import { commerceCustomerContextRegisteredWorkloadCalls } from '../../src/registered-workload-calls.ts';
 import { commerceCustomerContextManifest } from '../../vertical.manifest.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const UNIT = 128;
 const at = '2026-11-23T12:00:00.000Z';
@@ -670,6 +671,7 @@ describe('the governed calls a read of many source customers makes to Party and 
           expect(new Set(single.delegated)).toEqual(new Set([...requirements.admission, ...requirements.eligibility]));
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -678,6 +680,7 @@ describe('the governed calls a read of many source customers makes to Party and 
       Effect.flatMap((services) =>
         Effect.provideContext(provesCarrier('membership route', 'NativeRouteRead of one request'), services),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -686,6 +689,7 @@ describe('the governed calls a read of many source customers makes to Party and 
       Effect.flatMap((services) =>
         Effect.provideContext(provesCarrier('recovery', 'RegisteredAssertion of one request'), services),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -719,6 +723,7 @@ describe('the governed calls a read of many source customers makes to Party and 
           expect(named(together.records('admission'), /^(?:person|company)/u)).toEqual([]);
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -736,6 +741,7 @@ describe('the governed calls a read of many source customers makes to Party and 
           expect(together.records('eligibility')).toEqual(last);
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -753,6 +759,7 @@ describe('the governed calls a read of many source customers makes to Party and 
           expect(together.calls('eligibility')).toHaveLength(UNIT);
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -768,6 +775,7 @@ describe('the governed calls a read of many source customers makes to Party and 
           expect(results).toMatchObject([{ _tag: 'REFUSED' }, { _tag: 'CURRENT' }, { _tag: 'CURRENT' }]);
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 
@@ -783,6 +791,7 @@ describe('the governed calls a read of many source customers makes to Party and 
           expect(yield* refused.pipe(Effect.flip)).toBeInstanceOf(ReadHandlerUnavailable);
         }).pipe(Effect.provideContext(services)),
       ),
+      withStandInDatabaseClock,
     ),
   );
 });

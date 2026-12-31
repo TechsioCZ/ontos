@@ -19,6 +19,7 @@ import {
 import { enrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
 import { makePurchasingApprovalNativeFixture } from '../support/purchasing-approval-native.ts';
 import { nativeTestDatabaseContainer } from '../support/native-test-database.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -349,7 +350,7 @@ const expectConflict = (result: Result.Result<unknown, unknown>) => {
   }
 };
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'rejects a new Decision after a real unchanged request-row lock waits across expiry',
     () =>

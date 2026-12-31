@@ -18,6 +18,7 @@ import {
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { counterpartyOwnerFacts, retailOwnerFacts } from '../../src/actions/owner-access-facts.ts';
 import { makeCommerceCustomerContextOwnerAuthorizationOverlay } from '../../src/persistence/owner-authorization-overlay.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * The Saved Address staff visibility function (`commerce_customer_context.staff_search_visible_saved_addresses`,
@@ -276,5 +277,5 @@ it.live('the Saved Address staff visibility function answers what the detail rea
       expect(visible.map(({ principalId }) => principalId)).toStrictEqual([world.granted]);
       expect(visible[0]?.function).toStrictEqual([world.addresses[0]?.savedAddressId]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
