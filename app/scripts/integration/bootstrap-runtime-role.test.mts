@@ -9,7 +9,7 @@ import { findPostgresFailure } from '../../packages/core-runtime/src/database/po
 
 import { loadDatabaseIdentityConnections } from '../../packages/core-runtime/src/db/config.ts';
 import { makeTestPgSession } from '../../packages/core-runtime/tests/support/database.ts';
-import { quoteIdentifier } from '../postgres/database-login-roles.mts';
+import { RuntimeRoleBootstrapError, quoteIdentifier } from '../postgres/database-login-roles.mts';
 import { manifestEntryForRole } from '../postgres/database-role-manifest.mts';
 import {
   assertDatabaseRoleManifestComplete,
@@ -23,6 +23,7 @@ import {
   tableGrantTarget,
 } from '../postgres/runtime-role-bootstrap.mts';
 import type { ExplicitManifestEntry } from '../postgres/runtime-role-bootstrap.mts';
+import { PRICING_RUNTIME_ROUTINE_SIGNATURES, PRICING_RUNTIME_TABLE_GRANTS } from '../postgres/runtime-role-grants.mts';
 
 const qualified = (relation: string): string => relation.split('.').map(quoteIdentifier).join('.');
 
@@ -70,26 +71,132 @@ const rolledBackGrantProbe = <Value, Failure>(body: (session: PgClient.PgClient)
     return yield* body(session).pipe(Effect.ensuring(session.unsafe('rollback').pipe(Effect.orDie)));
   }).pipe(Effect.scoped);
 
+const makeGrantProbeSession = Effect.gen(function* makeGrantProbeSessionEffect() {
+  const connections = yield* loadDatabaseIdentityConnections({
+    enrollment: APP_DATABASE_IDENTITY_ENROLLMENT,
+    envPath: '/dev/null',
+  });
+  const crypto = yield* SecureRandom.SecureRandom;
+  const database = `bootstrap_grants_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
+  const server = yield* makeTestPgSession(connections.admin.connectionString);
+  yield* Effect.acquireRelease(server.unsafe(`create database ${database}`), () =>
+    server.unsafe(`drop database ${database} with (force)`).pipe(Effect.orDie),
+  );
+  const url = new URL(connections.admin.connectionString);
+  url.pathname = `/${database}`;
+  return yield* makeTestPgSession(url.href);
+});
+
+const grantShared = (session: PgClient.PgClient) =>
+  Effect.forEach(legacySharedEntries, (entry) => grantSharedRuntimeRole(session, entry), { discard: true });
+
+const pricingAcls = (session: PgClient.PgClient) =>
+  session.unsafe<{ acl: string | null; target: string }>(`
+    select 'schema' as target, nspacl::text as acl from pg_namespace where nspname = 'pricing'
+    union all
+    select 'table:' || relname, relacl::text from pg_class where relnamespace = 'pricing'::regnamespace
+    union all
+    select 'column:' || c.relname || '.' || a.attname, a.attacl::text
+      from pg_attribute a join pg_class c on c.oid = a.attrelid
+      where c.relnamespace = 'pricing'::regnamespace and a.attacl is not null
+    union all
+    select 'routine:' || oid::regprocedure::text, proacl::text from pg_proc where pronamespace = 'pricing'::regnamespace
+    order by 1`);
+
+// Same starting ACLs and object identities on each side. Include PUBLIC, grant options, unrelated grantees
+// and objects outside the manifest, not just effective access for the shared role.
+const comparePricingGrants = (session: PgClient.PgClient, complete: boolean) =>
+  session.withTransaction(
+    Effect.gen(function* comparePricingAclSnapshots() {
+      const tables = PRICING_RUNTIME_TABLE_GRANTS.filter(
+        ({ table }) => complete || table === 'contractual_discount_action_invocation_receipts',
+      );
+      const routines = PRICING_RUNTIME_ROUTINE_SIGNATURES.filter(
+        (signature) => complete || signature === 'pricing.assess_external_price_source_authority_v1(uuid,uuid,jsonb)',
+      );
+      for (const { table } of tables) {
+        yield* session.unsafe(`create table if not exists pricing.${quoteIdentifier(table)} (id integer)`);
+      }
+      for (const signature of routines) {
+        yield* session.unsafe(`create or replace function ${signature} returns integer language sql as 'select 1'`);
+      }
+      yield* session.unsafe('grant all on schema pricing to public, ontos_runtime');
+      yield* session.unsafe('grant all on all tables in schema pricing to public, assortment_worker');
+      yield* session.unsafe('grant all on all tables in schema pricing to ontos_runtime with grant option');
+      yield* session.unsafe('grant execute on all functions in schema pricing to public, assortment_worker');
+      yield* session.unsafe('grant execute on all functions in schema pricing to ontos_runtime with grant option');
+      yield* session.unsafe(
+        'grant update(id) on pricing.contractual_discount_action_invocation_receipts to ontos_runtime',
+      );
+      yield* session.unsafe('revoke all on pricing.unlisted from public, ontos_runtime');
+      yield* session.unsafe('grant select on pricing.unlisted to ontos_runtime');
+      yield* session.unsafe(
+        'revoke all on function pricing.assess_external_price_source_authority_v1(text) from public, ontos_runtime',
+      );
+
+      yield* session.unsafe('savepoint original_grants');
+      yield* session.unsafe('revoke all on schema pricing from public, ontos_runtime');
+      yield* session.unsafe('grant usage on schema pricing to ontos_runtime');
+      for (const { privileges, table } of tables) {
+        const target = `pricing.${quoteIdentifier(table)}`;
+        yield* session.unsafe(`revoke all on table ${target} from public, ontos_runtime`);
+        yield* session.unsafe(`grant ${privileges.join(', ')} on table ${target} to ontos_runtime`);
+      }
+      for (const signature of routines) {
+        yield* session.unsafe(`revoke all on function ${signature} from public, ontos_runtime`);
+        yield* session.unsafe(`grant execute on function ${signature} to ontos_runtime`);
+      }
+      const sequential = yield* pricingAcls(session);
+      yield* session.unsafe('rollback to savepoint original_grants');
+      for (const pass of [1, 2]) {
+        yield* grantShared(session);
+        expect(yield* pricingAcls(session), `${complete ? 'full' : 'partial'} Pricing pass ${pass}`).toEqual(
+          sequential,
+        );
+      }
+    }),
+  );
+
 it.layer(NodeCrypto.layerSecureRandom, { excludeTestServices: true })((suite) => {
+  suite.effect('preserves sequential Pricing ACLs across migrations, overloads, retries and a failed grant', () =>
+    Effect.scoped(
+      Effect.gen(function* pricingGrantParity() {
+        const session = yield* makeGrantProbeSession;
+        const grant = grantShared(session);
+        yield* grant;
+        expect(yield* session.unsafe("select to_regnamespace('pricing') is null as absent")).toEqual([
+          { absent: true },
+        ]);
+        yield* session.unsafe('create schema pricing');
+        yield* grant;
+        expect(
+          yield* session.unsafe("select has_schema_privilege('ontos_runtime', 'pricing', 'usage') as usable"),
+        ).toEqual([{ usable: true }]);
+        yield* session.unsafe('create table pricing.unlisted (id integer)');
+        yield* session.unsafe(
+          "create function pricing.assess_external_price_source_authority_v1(text) returns integer language sql as 'select 2'",
+        );
+        // A manifest name occupied by an index resolves in to_regclass but cannot receive a table grant.
+        // The earlier schema changes must not survive the failed transaction.
+        yield* session.unsafe('create index fees on pricing.unlisted (id)');
+        yield* session.unsafe('grant all on schema pricing to public');
+        const before = yield* pricingAcls(session);
+        const failure = yield* session.withTransaction(grant).pipe(Effect.flip);
+        expect(failure).toBeInstanceOf(RuntimeRoleBootstrapError);
+        expect(failure.reason).toBe('PostgreSQL runtime-role bootstrap query failed');
+        expect(yield* pricingAcls(session)).toEqual(before);
+        yield* session.unsafe('alter index pricing.fees rename to unlisted_index');
+        yield* comparePricingGrants(session, false);
+        yield* comparePricingGrants(session, true);
+      }),
+    ),
+  );
+
   suite.effect('only retires Finance writes after the move and never reopens them on a later bootstrap', () =>
     Effect.scoped(
       Effect.gen(function* financeRecoveryGrants() {
-        const connections = yield* loadDatabaseIdentityConnections({
-          enrollment: APP_DATABASE_IDENTITY_ENROLLMENT,
-          envPath: '/dev/null',
-        });
-        const crypto = yield* SecureRandom.SecureRandom;
-        const database = `finance_grants_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
-        const server = yield* makeTestPgSession(connections.admin.connectionString);
-        yield* Effect.acquireRelease(server.unsafe(`create database ${database}`), () =>
-          server.unsafe(`drop database ${database} with (force)`).pipe(Effect.orDie),
-        );
-        const url = new URL(connections.admin.connectionString);
-        url.pathname = `/${database}`;
-        const session = yield* makeTestPgSession(url.href);
-        const grant = Effect.forEach(legacySharedEntries, (entry) => grantSharedRuntimeRole(session, entry), {
-          discard: true,
-        });
+        const session = yield* makeGrantProbeSession;
+        const grant = grantShared(session);
         yield* grant;
         yield* session.unsafe('create schema finance_billing');
         yield* session.unsafe('create table finance_billing.finance_states (state jsonb)');

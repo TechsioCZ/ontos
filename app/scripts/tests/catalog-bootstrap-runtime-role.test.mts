@@ -5,6 +5,7 @@ import { PgClient } from '@effect/sql-pg';
 import { Context, Layer, Effect, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { ChildProcess } from 'effect/process';
+import { parse } from 'libpg-query';
 import { Reactivity } from 'effect/reactivity';
 
 import { DATABASE_IDENTITIES } from '../../database/identity-enrollment.ts';
@@ -13,6 +14,7 @@ import {
   testSqlConnection,
 } from '../../packages/core-runtime/src/testing/scripted-pg-client.ts';
 import { grantSharedRuntimeRole, legacySharedEntries } from '../postgres/runtime-role-bootstrap.mts';
+import { PRICING_RUNTIME_ROUTINE_SIGNATURES, PRICING_RUNTIME_TABLE_GRANTS } from '../postgres/runtime-role-grants.mts';
 import { readMigrationStatements } from '../migration-reader.mts';
 import { collectToolingProcess } from './tooling-process-fixture.mts';
 
@@ -95,6 +97,63 @@ it.effect('bootstrap restores exact Catalog and Market table grants on every run
       expectOwnerGrants(statements);
       expect(statements.some((statement) => statement.includes('on table commerce_market_catalog.'))).toBe(false);
       available.add(absent);
+    }
+  }),
+);
+
+it.effect('reconciles Pricing runtime grants in grouped statements instead of once per object', () =>
+  Effect.gen(function* batchPricingGrantReconciliation() {
+    const legacy = Option.getOrThrow(Option.fromUndefinedOr(legacySharedEntries[0]));
+    const statements: string[] = [];
+    let pricingQueries = 0;
+    const connection = testSqlConnection((sql, values) =>
+      Effect.sync(() => {
+        const valueText = values.map(String).join(' ');
+        if (sql.includes('pricing') || valueText.includes('pricing')) {
+          pricingQueries += 1;
+        }
+        statements.push(normalizeSql(sql));
+        if (sql.includes('pg_catalog.unnest($1::text[])') && sql.includes('to_regclass')) {
+          return PRICING_RUNTIME_TABLE_GRANTS.map(({ table }) => ({ name: `pricing.${table}` }));
+        }
+        if (sql.includes('pg_catalog.unnest($1::text[])') && sql.includes('to_regprocedure')) {
+          return PRICING_RUNTIME_ROUTINE_SIGNATURES.map((name) => ({ name }));
+        }
+        if (sql.startsWith('select pg_catalog.to_regclass($1)')) {
+          return [{ exists: values[0] === 'pricing' || String(values[0]).startsWith('pricing.') }];
+        }
+        if (sql.startsWith('select exists(select 1 from pg_catalog.pg_namespace')) {
+          return [{ exists: values[0] === 'pricing' }];
+        }
+        return [];
+      }),
+    );
+    const client = yield* Layer.build(
+      scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer)),
+    ).pipe(Effect.map((context) => Context.get(context, PgClient.PgClient)));
+
+    yield* grantSharedRuntimeRole(client, legacy);
+
+    expect(pricingQueries).toBe(13);
+    const pricingDdl = statements.filter(
+      (statement) => statement.includes('pricing') && /^(?:grant|revoke)/u.test(statement),
+    );
+    expect(pricingDdl.filter((statement) => statement.startsWith('revoke all on table '))).toHaveLength(1);
+    expect(
+      pricingDdl.filter((statement) => statement.startsWith('grant ') && statement.includes(' on table ')),
+    ).toHaveLength(5);
+    expect(pricingDdl.filter((statement) => statement.startsWith('revoke all on function '))).toHaveLength(1);
+    expect(pricingDdl.filter((statement) => statement.startsWith('grant execute on function '))).toHaveLength(1);
+    const grants = pricingDdl.join(' ');
+    for (const { table } of PRICING_RUNTIME_TABLE_GRANTS) {
+      expect(grants).toContain(`pricing.${table}`);
+    }
+    for (const signature of PRICING_RUNTIME_ROUTINE_SIGNATURES) {
+      expect(grants).toContain(signature);
+    }
+    for (const statement of pricingDdl) {
+      const { stmts } = yield* Effect.promise(() => parse(statement));
+      expect(stmts?.length).toBe(1);
     }
   }),
 );

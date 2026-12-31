@@ -399,29 +399,49 @@ export const grantSharedRuntimeRole = (
     if (yield* exists(client, schemaExistsQuery, 'pricing')) {
       yield* query(client, 'revoke all on schema pricing from public, ontos_runtime');
       yield* query(client, 'grant usage on schema pricing to ontos_runtime');
-      yield* Effect.forEach(
-        PRICING_RUNTIME_TABLE_GRANTS,
-        ({ privileges, table }) =>
-          Effect.gen(function* grantPricingTablePrivilegesEffect() {
-            const qualifiedTable = `pricing.${quoteIdentifier(table)}`;
-            if (yield* exists(client, tableExistsQuery, `pricing.${table}`)) {
-              yield* query(client, `revoke all on table ${qualifiedTable} from public, ontos_runtime`);
-              yield* query(client, `grant ${privileges.join(', ')} on table ${qualifiedTable} to ontos_runtime`);
-            }
-          }),
-        { concurrency: 1, discard: true },
+      const existingTables = new Set(
+        (yield* query<{ name: string }>(
+          client,
+          `select expected as name
+               from pg_catalog.unnest($1::text[]) as expected
+              where pg_catalog.to_regclass(expected) is not null`,
+          [textArrayLiteral(PRICING_RUNTIME_TABLE_GRANTS.map(({ table }) => `pricing.${table}`))],
+        )).map(({ name }) => name),
       );
-      yield* Effect.forEach(
-        PRICING_RUNTIME_ROUTINE_SIGNATURES,
-        (signature) =>
-          Effect.gen(function* grantPricingRoutinePrivilegesEffect() {
-            if (yield* exists(client, routineExistsQuery, signature)) {
-              yield* query(client, `revoke all on function ${signature} from public, ontos_runtime`);
-              yield* query(client, `grant execute on function ${signature} to ontos_runtime`);
-            }
-          }),
-        { concurrency: 1, discard: true },
+      const pricingTables = PRICING_RUNTIME_TABLE_GRANTS.filter(({ table }) => existingTables.has(`pricing.${table}`));
+      if (pricingTables.length > 0) {
+        yield* query(
+          client,
+          `revoke all on table ${pricingTables
+            .map(({ table }) => qualifiedRelation(`pricing.${table}`))
+            .join(', ')} from public, ontos_runtime`,
+        );
+        const tablesByPrivilege = new Map<string, string[]>();
+        for (const { privileges, table } of pricingTables) {
+          const privilege = privileges.join(', ');
+          const tables = tablesByPrivilege.get(privilege) ?? [];
+          tables.push(qualifiedRelation(`pricing.${table}`));
+          tablesByPrivilege.set(privilege, tables);
+        }
+        for (const [privileges, tables] of tablesByPrivilege) {
+          yield* query(client, `grant ${privileges} on table ${tables.join(', ')} to ontos_runtime`);
+        }
+      }
+      const existingRoutines = new Set(
+        (yield* query<{ name: string }>(
+          client,
+          `select expected as name
+               from pg_catalog.unnest($1::text[]) as expected
+              where pg_catalog.to_regprocedure(expected) is not null`,
+          [textArrayLiteral(PRICING_RUNTIME_ROUTINE_SIGNATURES)],
+        )).map(({ name }) => name),
       );
+      const pricingRoutines = PRICING_RUNTIME_ROUTINE_SIGNATURES.filter((signature) => existingRoutines.has(signature));
+      if (pricingRoutines.length > 0) {
+        const signatures = pricingRoutines.join(', ');
+        yield* query(client, `revoke all on function ${signatures} from public, ontos_runtime`);
+        yield* query(client, `grant execute on function ${signatures} to ontos_runtime`);
+      }
     }
   });
 
