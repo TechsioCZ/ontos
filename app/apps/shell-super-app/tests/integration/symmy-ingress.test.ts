@@ -1877,6 +1877,71 @@ it.effect('sends no admission for the units of a repeated request that have a jo
   }),
 );
 
+it.effect('starts the shop copy of an admitted products unit although another unit fails the request', () =>
+  Effect.gen(function* copiesAdmittedProducts() {
+    let accepted: readonly number[] = [];
+    let copies = 0;
+    let copiesBeforeFailure = 0;
+    let reachable = false;
+    // The second unit gives the copy of the first one its turns before it fails, and no clock: a copy that waits for
+    // every unit has not started by then, and the count tells.
+    const failAfterCopy = Effect.replicateEffect(Effect.yieldNow, 1000, { concurrency: 1, discard: true }).pipe(
+      Effect.andThen(
+        Effect.suspend(() => {
+          copiesBeforeFailure = copies;
+          return Effect.fail(symmyUnavailableProblem);
+        }),
+      ),
+    );
+    const { dispatched, post } = yield* unitServer(
+      (index) => (index === 1 && !reachable ? failAfterCopy : Effect.void),
+      ({ replayRequest, routeKey }) =>
+        Effect.suspend(() => {
+          // The repeat of a request is looked up under its key. Only a copy selects the products route without one.
+          if (replayRequest === undefined && routeKey === 'productsBatch') {
+            copies += 1;
+          }
+          // The route enrolls no import into the shop, so the copy ends with its selection.
+          return Schema.decodeUnknownEffect(SymmyRouteContextResponseSchema)({
+            ...internalRoute,
+            acceptedParts: accepted.map((index) => ({ index, jobId: unitJobId(index) })),
+          });
+        }).pipe(
+          Effect.orDie,
+          Effect.map((route) => ({
+            apiBaseUrl: host,
+            assertion: Redacted.make('scoped-assertion'),
+            compositionRevision: revision,
+            route,
+          })),
+        ),
+    );
+    const send = Effect.fnUntraced(function* send() {
+      dispatched.length = 0;
+      copies = 0;
+      copiesBeforeFailure = 0;
+      const response = yield* post(SYMMY_ROUTES.productsBatch.path, manyProducts(200));
+      return { body: yield* Effect.promise(() => response.json()), status: response.status };
+    });
+
+    // One copy: the admitted unit asks for it, and the failed one does not.
+    expect(yield* send()).toEqual({ body: symmyUnavailableProblem, status: 503 });
+    expect(admittedUnits(dispatched)).toEqual(expectedUnits(2));
+    expect(dispatched.map((unit) => productCodes(unit).length)).toEqual([128, 72]);
+    expect([copiesBeforeFailure, copies]).toEqual([1, 1]);
+
+    // A repeat asks for it again for the unit that has its job, without admitting that unit once more.
+    accepted = [0];
+    expect(yield* send()).toEqual({ body: symmyUnavailableProblem, status: 503 });
+    expect(admittedUnits(dispatched)).toEqual(expectedUnits(2).slice(1));
+    expect([copiesBeforeFailure, copies]).toEqual([1, 1]);
+
+    reachable = true;
+    expect(yield* send()).toEqual({ body: { jobId: unitJobId(0), status: 'queued' }, status: 202 });
+    expect(admittedUnits(dispatched)).toEqual(expectedUnits(2).slice(1));
+  }),
+);
+
 /** Products of a base price and three group prices: six plan items each, as the partner sends them. */
 const pricedProducts = (count: number) => ({
   products: Array.from({ length: count }, (_, index) =>
