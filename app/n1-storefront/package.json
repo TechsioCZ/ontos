@@ -26,7 +26,7 @@
     "@modern-js/bff-effect": "catalog:ultramodern",
     "@ontos/storefront-runtime": "workspace:*",
     "@techsio/ui-kit": "catalog:",
-    "@zag-js/dom-query": "1.47.0",
+    "@zag-js/dom-query": "1.50.0",
     "effect": "4.2.2",
     "next": "16.4.6",
     "react": "19.3.1",
