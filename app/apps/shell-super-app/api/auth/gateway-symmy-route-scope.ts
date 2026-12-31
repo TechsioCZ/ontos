@@ -327,11 +327,13 @@ const routeScopeOperations = (destination: InstalledContract, route: Route, fact
             : [],
         ),
         ...(destination.manifest.publicSurface.operationContracts ?? []).flatMap((operation) =>
-          (((!replay || syncRoute) && operation.entrypoint.entrypointKey === symmySyncAdmissionReadKey) ||
+          (((!replay || syncRoute) &&
+            operation.entrypoint.entrypointKey === symmySyncAdmissionReadKey &&
+            operation.schemaVersion === '1') ||
             (!replay &&
               facts.routeKey === 'productsBatch' &&
-              operation.entrypoint.entrypointKey === 'integration.symmy.api.symmy-copy-recovery')) &&
-          operation.schemaVersion === '1' &&
+              operation.entrypoint.entrypointKey === 'integration.symmy.api.symmy-copy-recovery' &&
+              operation.schemaVersion === '2')) &&
           operation.entrypoint.access === 'read'
             ? [{ entrypointKey: operation.entrypoint.entrypointKey, schemaVersion: operation.schemaVersion }]
             : [],

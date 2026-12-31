@@ -92,7 +92,7 @@ export const symmyCopyRecoveryRead = defineRead(
     policies: [],
     readKey: 'integration.symmy.api.symmy-copy-recovery',
     resultSchema: SymmyCopyRecoveryResponseSchema,
-    schemaVersion: '1',
+    schemaVersion: '2',
   },
   handleSymmyCopyRecovery,
   symmyJobOperationFactory,

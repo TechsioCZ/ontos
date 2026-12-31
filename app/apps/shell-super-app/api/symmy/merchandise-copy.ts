@@ -466,10 +466,11 @@ const SOURCE_RECORD_PREFIXES = [
 ] as const;
 const isSourceRecordId = Schema.is(CatalogSourceCorrelationSchema.fields.recordId);
 /** The record ids `products/batch` gives a source value too long for one: a digest, which is then its own code. */
-const isDigestRecordId = (value: string) => /^symmy-(?:product|variant):/u.test(value);
+const isDigestRecordId = (value: string) => /^symmy-(?:product|variant):[0-9a-f]{64}$/u.test(value);
+/** A code that looks like such a record id can also be the ERP's own code: it is looked for as both. */
 const sourceRecordIdsOf = (code: string): readonly string[] =>
-  (isDigestRecordId(code) ? [code] : SOURCE_RECORD_PREFIXES.map((prefix) => `${prefix}${code}`)).flatMap((recordId) =>
-    isSourceRecordId(recordId) ? [recordId] : [],
+  [...(isDigestRecordId(code) ? [code] : []), ...SOURCE_RECORD_PREFIXES.map((prefix) => `${prefix}${code}`)].flatMap(
+    (recordId) => (isSourceRecordId(recordId) ? [recordId] : []),
   );
 /**
  * The codes with, for each that no record id can hold, the record ids `recordIdOf` of the product plan keeps it by: so
@@ -478,7 +479,7 @@ const sourceRecordIdsOf = (code: string): readonly string[] =>
 const withDigests = (codes: readonly string[]): readonly string[] =>
   codes.flatMap((code) => [
     code,
-    ...(isDigestRecordId(code) ? [] : SOURCE_RECORD_PREFIXES).flatMap((prefix) => {
+    ...SOURCE_RECORD_PREFIXES.flatMap((prefix) => {
       const recordId = `${prefix}${code}`;
       return isSourceRecordId(recordId)
         ? []
@@ -1000,8 +1001,13 @@ const upsert = Effect.fn('SymmyMerchandiseCopy.upsert')(function* upsertOne(
   const answer = 'sourceUpsert' in result ? result.sourceUpsert : undefined;
   // Without a word of what was done with the product (a proposal waits for a person), the shop did not take it.
   return answer === undefined
-    ? ({ outcome: 'WAITS', priceEndsUnknown: 0, reason: null } as const)
-    : { outcome: answer.outcome, priceEndsUnknown: answer.priceEndsUnknown ?? 0, reason: answer.reason };
+    ? ({ notApplied: [], outcome: 'WAITS', priceEndsUnknown: 0, reason: null } as const)
+    : {
+        notApplied: answer.notApplied ?? [],
+        outcome: answer.outcome,
+        priceEndsUnknown: answer.priceEndsUnknown ?? 0,
+        reason: answer.reason,
+      };
 });
 
 /** What proves a copy's calls: a Symmy request's admission and its services. */
@@ -1022,6 +1028,8 @@ interface Ledger {
   countedAt: number;
   /** How many products a copy of every product recorded so far. */
   listed: number;
+  /** The records that asked for it when it began: one that came later asks for another whole one. */
+  listing: CopyRecord['copyIds'];
   /** When it is asked next, and when it was asked last (epoch ms). */
   lookAt: number;
   readAt: number;
@@ -1113,21 +1121,41 @@ const readCopyPlan = Effect.fn('SymmyMerchandiseCopy.read')(function* readPlan(
   return { ...figures, incomplete, legalEntityId, products, tenantId: write.tenantId, unpriced };
 });
 
+const codesOfRecord = (recordId: string): readonly string[] =>
+  isDigestRecordId(recordId)
+    ? [recordId]
+    : SOURCE_RECORD_PREFIXES.flatMap((prefix) =>
+        recordId.startsWith(prefix) && recordId.length > prefix.length ? [recordId.slice(prefix.length)] : [],
+      );
+
 /**
  * Every source code that names the product: the source values of its record and of its Variants' records, and a record
  * id that is no value but a digest.
  */
 const codesNaming = (item: SourceProduct): readonly string[] => [
   ...new Set(
-    [item.source_record_id, ...item.variantSources.map((variant) => variant.source_record_id)].flatMap((recordId) =>
-      isDigestRecordId(recordId)
-        ? [recordId]
-        : SOURCE_RECORD_PREFIXES.flatMap((prefix) =>
-            recordId.startsWith(prefix) && recordId.length > prefix.length ? [recordId.slice(prefix.length)] : [],
-          ),
-    ),
+    [item.source_record_id, ...item.variantSources.map((variant) => variant.source_record_id)].flatMap(codesOfRecord),
   ),
 ];
+
+/**
+ * The codes of the variants whose stock the command carries, and those of the others: stock is settled only for the
+ * first. A code of the product stands for all its variants.
+ */
+const stockCodesOf = (item: SourceProduct, command: UpsertCommand) => {
+  const carried = new Set(
+    command.variants.flatMap(({ catalogVariantId, stockOnHand }) =>
+      stockOnHand === undefined ? [] : [catalogVariantId],
+    ),
+  );
+  const missing = item.variantSources.filter(({ variantId }) => !carried.has(variantId));
+  const unknown = new Set(
+    [...(missing.length === 0 ? [] : [item.source_record_id]), ...missing.map((each) => each.source_record_id)].flatMap(
+      codesOfRecord,
+    ),
+  );
+  return codesNaming(item).filter((code) => !unknown.has(code));
+};
 
 /**
  * Merchandise writes of a targeted run in flight at once. Merchandise applies a company's writes one after another, so
@@ -1156,10 +1184,14 @@ interface ProductName {
 interface ProductCopy extends ProductName {
   /** The write to repeat as the same request. */
   readonly attempt?: SymmyCopyAttempt;
+  /** The differing variants by reason. */
+  readonly differences?: NonNullable<CopyRecord['differences']>;
   /** When a price of the product changes next by itself: the product is due again then. */
   readonly nextPriceChangeAt?: NonNullable<CatalogPageBaseState['nextChangeAt']>;
   readonly outcome: 'COPIED' | 'DIFFERS' | 'FAILED';
   readonly reason?: string;
+  /** The codes whose stock the shop took. */
+  readonly stockCodes?: readonly string[];
   /** The variants whose price the shop may not show as Pricing holds it. */
   readonly variants: number;
 }
@@ -1194,7 +1226,6 @@ const observedAs = (
 interface CopyRequest {
   readonly attempt: SymmyCopyAttempt;
   readonly command: UpsertCommand;
-  readonly repeated: boolean;
 }
 /**
  * The write of the command. Every read of an unchanged price has a later time, so what the command says is compared
@@ -1208,7 +1239,6 @@ const requestOf = (unanswered: SymmyCopyAttempt | undefined, command: UpsertComm
     return {
       attempt: unanswered,
       command: observedAs(command, (variantId) => unanswered.observedAt[variantId]),
-      repeated: true,
     };
   }
   const observedAt = Object.fromEntries(
@@ -1216,36 +1246,66 @@ const requestOf = (unanswered: SymmyCopyAttempt | undefined, command: UpsertComm
       priceSource === undefined ? [] : [[catalogVariantId, priceSource.observedAt] as const],
     ),
   );
-  return { attempt: { digest, id: runId, observedAt }, command, repeated: false };
+  return { attempt: { digest, id: runId, observedAt }, command };
 };
 
-/** Why the shop does not show a product whose command it took at the price Pricing holds. */
-const shopPriceReason = (imprecise: number, neverPriced: number, endsUnknown: number) => {
-  if (neverPriced > 0) {
-    return UNPRICED_REASON;
-  }
-  if (imprecise > 0) {
-    return IMPRECISE_REASON;
-  }
-  return endsUnknown > 0 ? END_UNKNOWN_REASON : 'PRICE_ENDED';
-};
+type Upserted = Effect.Success<ReturnType<typeof upsert>>;
+/** A refusal of figures the shop knows newer ones of is no word on the product as it is now. */
+const refusalOf = ({ notApplied, reason }: Pick<Upserted, 'notApplied' | 'reason'>) =>
+  notApplied.length > 0
+    ? ({ outcome: 'FAILED', reason: 'OUTDATED' } as const)
+    : ({ outcome: 'DIFFERS', reason: reason ?? 'unknown' } as const);
 
-/** What a product is after the shop took its command: the shop can still hold no price, or not the one Pricing holds. */
+/**
+ * What a product is after the shop answered its command. The shop can still hold no price or not the one Pricing holds,
+ * each variant for its own reason. What it left out because it knows something newer says nothing of what it holds: the
+ * owners are read again, and no record of the product is settled.
+ */
 const pricedCopy = (
   product: Omit<ProductCopy, 'outcome' | 'variants'>,
   command: UpsertCommand,
-  endsUnknown: number,
+  { notApplied, priceEndsUnknown }: Pick<Upserted, 'notApplied' | 'priceEndsUnknown'>,
 ): ProductCopy => {
-  const imprecise = command.variants.filter(({ priceNetMinor }) => priceNetMinor === null).length;
-  const missing = command.variants.filter(({ priceNetMinor }) => priceNetMinor === undefined).length;
+  // Without a price there is none to be newer than: that the variant has none is what is reported.
+  const unpriced = new Set(
+    command.variants.flatMap(({ catalogVariantId, priceNetMinor, priceRemoved }) =>
+      priceNetMinor === undefined && priceRemoved !== true ? [catalogVariantId] : [],
+    ),
+  );
+  const outdated = new Set(
+    notApplied.flatMap(({ catalogVariantId, figure, reason }) =>
+      reason === 'OLDER' || (reason === 'UNDATED' && !(figure === 'PRICE' && unpriced.has(catalogVariantId)))
+        ? [catalogVariantId]
+        : [],
+    ),
+  );
+  if (outdated.size > 0) {
+    return { ...product, outcome: 'FAILED', reason: 'OUTDATED', variants: outdated.size };
+  }
+  const notStored = new Set(
+    notApplied.flatMap(({ catalogVariantId, reason }) =>
+      reason === 'NOT_STORED' && command.lifecycle !== 'RETIRED' ? [catalogVariantId] : [],
+    ),
+  );
   const ended = command.variants.filter(({ priceRemoved }) => priceRemoved === true).length;
-  return imprecise + missing === 0
+  const endUnknown = Math.min(ended, priceEndsUnknown);
+  const [first, ...others] = [
+    { reason: UNPRICED_REASON, variants: unpriced.size },
+    {
+      reason: IMPRECISE_REASON,
+      variants: command.variants.filter(({ priceNetMinor }) => priceNetMinor === null).length,
+    },
+    { reason: END_UNKNOWN_REASON, variants: endUnknown },
+    { reason: 'PRICE_ENDED', variants: ended - endUnknown },
+    { reason: 'NOT_STORED', variants: notStored.size },
+  ].filter(({ variants }) => variants > 0);
+  return first === undefined
     ? { ...product, outcome: 'COPIED', variants: 0 }
     : {
         ...product,
+        differences: [first, ...others],
         outcome: 'DIFFERS',
-        reason: shopPriceReason(imprecise, missing - ended, endsUnknown),
-        variants: imprecise + missing,
+        variants: [first, ...others].reduce((sum, { variants }) => sum + variants, 0),
       };
 };
 
@@ -1305,19 +1365,14 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
       requests.set(item, requestOf(unanswered, command, runId));
     }
   }
-  const sent = [...requests].flatMap(([item, { attempt, repeated }]): CopyRecord[] =>
-    repeated
-      ? []
-      : [
-          {
-            attempt,
-            catalogProductId: ProductUuidSchema.make(item.product.productRef.resourceId),
-            codes: codesNaming(item),
-            copyIds: [],
-            outcome: 'SENT',
-          },
-        ],
-  );
+  // A repeated one too: its answer settles what was recorded up to now.
+  const sent = [...requests].map(([item, { attempt }]): CopyRecord => ({
+    attempt,
+    catalogProductId: ProductUuidSchema.make(item.product.productRef.resourceId),
+    codes: codesNaming(item),
+    copyIds: [],
+    outcome: 'SENT',
+  }));
   if (sent.length > 0) {
     yield* remember(sent);
   }
@@ -1386,24 +1441,30 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
             ended = endsItsRequest(error);
           }),
         ),
-        orLogged(`${item.source_record_id} failed`, { outcome: 'FAILED', priceEndsUnknown: 0, reason: null }),
+        orLogged(`${item.source_record_id} failed`, {
+          notApplied: [],
+          outcome: 'FAILED',
+          priceEndsUnknown: 0,
+          reason: null,
+        }),
       );
       count(result.outcome);
       if (result.outcome === 'FAILED' || (yield* Clock.currentTimeMillis) - askedAt > BUSY_WRITE_MS) {
         pressure.busy = true;
       }
       if (result.outcome === 'REFUSED') {
-        const reason = result.reason ?? 'unknown';
-        refused.push(`${code}:${reason}`);
-        return { ...product, outcome: 'DIFFERS', reason, variants };
+        const refusal = refusalOf(result);
+        refused.push(`${code}:${refusal.reason}`);
+        return { ...product, ...refusal, variants };
       }
       if (result.outcome === 'WAITS' || result.outcome === 'FAILED') {
         const failed = { ...product, outcome: 'FAILED', reason: 'NOT_WRITTEN', variants } as const;
         return ended ? failed : { ...failed, attempt };
       }
+      const written = { ...product, stockCodes: stockCodesOf(item, command) };
       return incomplete.has(resourceId)
-        ? { ...product, outcome: 'FAILED', reason: 'UNREADABLE', variants: unpriced.has(resourceId) ? variants : 0 }
-        : pricedCopy(product, command, result.priceEndsUnknown);
+        ? { ...written, outcome: 'FAILED', reason: 'UNREADABLE', variants: unpriced.has(resourceId) ? variants : 0 }
+        : pricedCopy(written, command, result);
     }),
     { concurrency: checks ? 1 : TARGETED_WRITES },
   );
@@ -1445,8 +1506,8 @@ export const copySymmyProductsToMerchandise = (admission: SymmyIngressAdmission,
  * then records what it left of each. So a change accepted during a run keeps its own record and is copied after it, and
  * a run that ends in an error or a restart leaves its records as they were: they are never given up.
  *
- * One run at a time per process, each over at most RUN_CODES codes of stock and as many of products, the companies in
- * turn. A run is proved with the company's newest request, whose key is verified again on every owner call. A run that
+ * One run at a time per process, each over at most RUN_CODES codes of stock and products together (a product of more
+ * codes is not cut), the companies in turn. A run is proved with the company's newest request, whose key is verified again on every owner call. A run that
  * fails as a whole (a revoked key, another release, an owner out of reach) runs again after a growing pause, or at once
  * with the next request of the company; a product that fails alone, or misses a figure an owner did not answer, is due
  * again after a pause of its own that grows to an hour, and holds back no other product.
@@ -1465,19 +1526,51 @@ const COUNTS_MS = Duration.toMillis(Duration.minutes(10));
 const LEDGER_WAIT = '10 seconds';
 /** The most due products one answer names. */
 const DUE_PAGE = 100;
-/** The most copies one call records. */
+/** The most copies one call records, the most codes and due records one of them names, and all of a call together. */
 const RECORDS = 200;
+const RECORD_CODES = 2000;
+const RECORD_IDS = 5000;
+const CALL_NAMES = 10_000;
+/** The record in parts that one call takes each: the last one tells what is left of the product, the others the same. */
+const recordParts = (copy: CopyRecord): readonly CopyRecord[] => {
+  const codes = EffectArray.chunksOf(copy.codes, RECORD_CODES);
+  const copyIds = EffectArray.chunksOf(copy.copyIds, RECORD_IDS);
+  return Array.from({ length: Math.max(1, codes.length, copyIds.length) }, (_, index) => ({
+    ...copy,
+    codes: codes[index] ?? [],
+    copyIds: copyIds[index] ?? [],
+  }));
+};
+const recordCalls = (copies: readonly CopyRecord[]): readonly (readonly CopyRecord[])[] => {
+  const calls: CopyRecord[][] = [];
+  let names = 0;
+  for (const copy of copies.flatMap(recordParts)) {
+    const call = calls.at(-1);
+    names += copy.codes.length + copy.copyIds.length;
+    if (call === undefined || call.length === RECORDS || names > CALL_NAMES) {
+      calls.push([copy]);
+      names = copy.codes.length + copy.copyIds.length;
+    } else {
+      call.push(copy);
+    }
+  }
+  return calls;
+};
 
 /** When the company's next run is due (epoch ms). */
 const nextRunAt = ({ ledger, retryAt }: Company) => Math.max(ledger.lookAt, retryAt);
 
 /** The first products whose codes fit one run together: whole products, at least one. */
-const fitting = <Product>(products: Iterable<Product>, codesOf: (product: Product) => number): readonly Product[] => {
+const fitting = <Product>(
+  products: Iterable<Product>,
+  codesOf: (product: Product) => number,
+  most: number,
+): readonly Product[] => {
   const taken: Product[] = [];
   let codes = 0;
   for (const product of products) {
     codes += codesOf(product);
-    if (taken.length > 0 && codes > RUN_CODES) {
+    if (taken.length > 0 && codes > most) {
       break;
     }
     taken.push(product);
@@ -1527,7 +1620,7 @@ const recordCopies = Effect.fn('SymmyMerchandiseCopy.recordCopies')(function* re
   copies: readonly CopyRecord[],
 ) {
   yield* Effect.forEach(
-    EffectArray.chunksOf(copies, RECORDS),
+    recordCalls(copies),
     Effect.fnUntraced(function* recordPage(page) {
       const { credential, options, requestId } = yield* ledgerCall(admission, company);
       yield* executeRecordSymmyCopiesWithAuthorization({ copies: page }, credential, requestId, {
@@ -1557,6 +1650,8 @@ const notePrices = Effect.fn('SymmyMerchandiseCopy.prices')(function* notePrices
     failed,
     imprecise,
     oldestDueSeconds,
+    stockDue,
+    stockFailed,
     unchecked,
     unfinished,
     unpriced,
@@ -1570,11 +1665,13 @@ const notePrices = Effect.fn('SymmyMerchandiseCopy.prices')(function* notePrices
     failed,
     imprecise,
     oldestDueSeconds,
+    stockDue,
+    stockFailed,
     unchecked,
     unfinished,
     unpriced,
   });
-  const counted = `due=${String(due)} failed=${String(failed)} differing=${String(differing)} unpriced=${String(unpriced)} imprecise=${String(imprecise)} endUnknown=${String(endUnknown)}`;
+  const counted = `due=${String(due)} failed=${String(failed)} differing=${String(differing)} unpriced=${String(unpriced)} imprecise=${String(imprecise)} endUnknown=${String(endUnknown)} stockDue=${String(stockDue)} stockFailed=${String(stockFailed)}`;
   if (counted !== ledger.counted || now - ledger.countedAt >= COUNTS_MS) {
     ledger.counted = counted;
     ledger.countedAt = now;
@@ -1642,8 +1739,8 @@ const priceChangeOf = (catalogProductId: string, at: string) => ({ at: DateTime.
 
 /**
  * What a run records: each product once, with the due records it answers. A due product Catalog does not hold is kept as
- * different; stock of a product Catalog does not hold is nobody's, and a price of a product this integration does not
- * hold is not its to copy. Both are said only of a product Catalog was read for: one the run did not come to keeps its records.
+ * different, stock too; a price of a product this integration does not hold is not its to copy. Stock is settled only by a
+ * write that carried it for the very item: after any other, also a failed one, its records stay stock. All of it is said only of a product Catalog was read for: one the run did not come to keeps its records.
  */
 const recordsOf = (
   due: readonly DueProduct[],
@@ -1658,6 +1755,8 @@ const recordsOf = (
     }
   }
   const answered = new Map<ProductCopy, CopyRecord['copyIds']>();
+  /** The stock of products whose copy failed. */
+  const stock = new Map<ProductCopy, CopyRecord['copyIds']>();
   const unknown: CopyRecord[] = [];
   for (const { catalogProductId, codes, copyIds, kind } of due) {
     if (catalogProductId === null ? codes.some((code) => waitingCodes.has(code)) : waitingIds.has(catalogProductId)) {
@@ -1672,30 +1771,45 @@ const recordsOf = (
     if (worst === undefined) {
       const missing = { codes, copyIds, outcome: 'DIFFERS', reason: 'NOT_IN_CATALOG', variants: 0 } as const;
       const known = catalogProductId === null ? missing : { ...missing, catalogProductId };
-      unknown.push(codes.length > 0 && kind !== 'STOCK' ? known : { codes, copyIds, outcome: 'COPIED' });
+      unknown.push(codes.length > 0 ? known : { codes, copyIds, outcome: 'COPIED' });
+    } else if (kind === 'STOCK' && worst.outcome === 'FAILED') {
+      stock.set(worst, [...(stock.get(worst) ?? []), ...copyIds]);
+    } else if (kind === 'STOCK') {
+      const taken = codes.every((code) =>
+        (byCode.get(code) ?? []).every(({ stockCodes }) => stockCodes?.includes(code) === true),
+      );
+      unknown.push({ codes: [], copyIds, outcome: taken ? 'COPIED' : 'KEPT' });
     } else {
       answered.set(worst, [...(answered.get(worst) ?? []), ...copyIds]);
     }
   }
-  return [
-    ...copies.flatMap((copied): CopyRecord[] => {
-      const { nextPriceChangeAt, productId, ...left } = copied;
-      const copy = { ...left, catalogProductId: ProductUuidSchema.make(productId) };
-      const copyIds = answered.get(copied) ?? [];
-      if (nextPriceChangeAt !== undefined) {
-        return [
-          {
-            ...copy,
-            copyIds,
-            nextPriceChange: priceChangeOf(productId, nextPriceChangeAt),
-          },
-        ];
-      }
-      // Also of a copied product no record asked for: its write is answered and no longer kept.
-      return [{ ...copy, copyIds }];
-    }),
-    ...unknown,
-  ];
+  const known = copies.flatMap((copied): CopyRecord[] => {
+    const { nextPriceChangeAt, productId, stockCodes: _stock, ...left } = copied;
+    const copy = { ...left, catalogProductId: ProductUuidSchema.make(productId) };
+    const copyIds = answered.get(copied) ?? [];
+    const stockIds = stock.get(copied);
+    if (stockIds !== undefined && copyIds.length === 0) {
+      // Its stock alone asked for it, and asks for it again: the product needs no failed record beside it.
+      const { attempt, catalogProductId, codes } = copy;
+      const kept = { catalogProductId, codes, copyIds: stockIds, outcome: 'KEPT' } as const;
+      return [attempt === undefined ? kept : { ...kept, attempt }];
+    }
+    if (stockIds !== undefined) {
+      unknown.push({ codes: [], copyIds: stockIds, outcome: 'KEPT' });
+    }
+    if (nextPriceChangeAt !== undefined) {
+      return [
+        {
+          ...copy,
+          copyIds,
+          nextPriceChange: priceChangeOf(productId, nextPriceChangeAt),
+        },
+      ];
+    }
+    // Also of a copied product no record asked for: its write is answered and no longer kept.
+    return [{ ...copy, copyIds }];
+  });
+  return [...known, ...unknown];
 };
 
 /** The most products one run checks that no change is known of: a change that arrives meanwhile waits a few seconds. */
@@ -1744,6 +1858,9 @@ const recordEveryProduct = Effect.fn('SymmyMerchandiseCopy.recordEveryProduct')(
   requests: readonly DueProduct[],
 ) {
   const { ledger } = company;
+  if (ledger.listed === 0) {
+    ledger.listing = requests.flatMap(({ copyIds }) => copyIds);
+  }
   const { count, products, scheduled } = yield* Effect.gen(function* readPage() {
     const read = yield* selectRoute(admission, 'adminProducts');
     const page = yield* projectSymmySourceProducts(
@@ -1778,7 +1895,7 @@ const recordEveryProduct = Effect.fn('SymmyMerchandiseCopy.recordEveryProduct')(
     ];
   });
   if (every) {
-    records.push({ codes: [], copyIds: requests.flatMap(({ copyIds }) => copyIds), outcome: 'LISTED' });
+    records.push({ codes: [], copyIds: ledger.listing, outcome: 'LISTED' });
   }
   if (records.length > 0) {
     yield* recordCopies(admission, company, records);
@@ -1814,10 +1931,11 @@ const copyAndRecord = Effect.fn('SymmyMerchandiseCopy.copyAndRecord')(function* 
     return yield* Effect.die('Merchandise took none of its products');
   }
   const records = recordsOf(due, run);
-  if (records.some(({ outcome }) => outcome === 'FAILED')) {
+  const again = records.filter(({ outcome }) => outcome === 'FAILED' || outcome === 'KEPT');
+  if (again.length > 0) {
     yield* Console.error(
-      `${LOG} not copied whole, due again: [${records
-        .flatMap(({ codes, outcome }) => (outcome === 'FAILED' ? codes.slice(0, 1) : []))
+      `${LOG} not copied whole, due again: [${again
+        .flatMap(({ codes }) => codes.slice(0, 1))
         .slice(0, 20)
         .join(', ')}]`,
     );
@@ -1842,10 +1960,13 @@ const runDue = Effect.fn('SymmyMerchandiseCopy.runDue')(function* runDue(
     ledger.lookAt = Math.min(ledger.lookAt, now + BUSY_LOOK_MS);
   }
   // Stock has its own part of a run, so neither it nor the products wait for all of the other.
-  const parts = (['CHANGED', 'STOCK'] as const).map((part) => {
-    const page = due.filter(({ kind }) => kind === part);
-    const named = fitting(page, ({ catalogProductId, codes }) =>
-      catalogProductId === null ? Math.max(1, codes.length) : 1,
+  const pages = (['CHANGED', 'STOCK'] as const).map((part) => due.filter(({ kind }) => kind === part));
+  const most = pages.every((page) => page.length > 0) ? RUN_CODES / 2 : RUN_CODES;
+  const parts = pages.map((page) => {
+    const named = fitting(
+      page,
+      ({ catalogProductId, codes }) => (catalogProductId === null ? Math.max(1, codes.length) : 1),
+      most,
     );
     return { more: page.length === DUE_PAGE, named, page };
   });
@@ -2002,6 +2123,7 @@ const companyOf = Effect.fn('SymmyMerchandiseCopy.company')(function* companyOfR
       counted: '',
       countedAt: 0,
       listed: 0,
+      listing: [],
       lookAt: 0,
       readAt: 0,
       unread: 0,

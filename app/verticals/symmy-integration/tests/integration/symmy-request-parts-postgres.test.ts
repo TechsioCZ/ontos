@@ -354,8 +354,24 @@ it.layer(NodeServices.layer)((suite) => {
           { codes: ['P-0', 'P-0-V'], kind: 'CHANGED' },
           { codes: ['P-2'], kind: 'UNCHANGED' },
         ]);
+        const differingId = ProductUuidSchema.make(crypto.randomUUID());
+        const named = { catalogProductId: differingId, codes: ['P-1'], copyIds: [] };
+        const attempt = { digest: 'c'.repeat(64), id: 'request-1', observedAt: {} };
+        // Every reason counts for itself. A refusal recorded after a write was made is newer than its answer: it stays.
+        yield* record({ ...named, attempt, outcome: 'SENT' });
+        yield* record({
+          ...named,
+          differences: [
+            { reason: 'NO_PRICE', variants: 1 },
+            { reason: 'PRICE_PRECISION', variants: 2 },
+          ],
+          outcome: 'DIFFERS',
+        });
+        yield* record({ ...named, outcome: 'COPIED' });
+        expect((yield* read()).prices).toMatchObject({ imprecise: 2, unpriced: 1 });
+        yield* record({ ...named, attempt, outcome: 'SENT' });
         yield* record(
-          { codes: ['P-1'], copyIds: [], outcome: 'COPIED' },
+          { ...named, outcome: 'COPIED' },
           ...again.due.map(({ codes, copyIds }) => ({ codes, copyIds, outcome: 'COPIED' as const })),
         );
         expect((yield* read()).prices).toMatchObject({ differing: 0, due: 0, failed: 0, oldestDueSeconds: 0 });
@@ -685,6 +701,31 @@ it.layer(NodeServices.layer)((suite) => {
         expect(yield* rows).toEqual([]);
       }
 
+      // Another step of the product expired, so the product is copied while this call is still open: its record is not
+      // answered, and a copy cannot settle what the call may yet commit.
+      yield* admin
+        .update(symmyJobEffects)
+        .set({ claimToken: null, leaseUntil: null, outcome: outcomeSql('accepted_change'), state: 'settled' })
+        .where(eq(symmyJobEffects.effectId, unpriced ?? ''));
+      yield* claimTogether(jobId, [priced], crypto.randomUUID());
+      const live = (yield* rows).find(({ effectId }) => effectId === priced);
+      yield* admin
+        .update(symmyJobEffects)
+        .set({
+          claimToken: crypto.randomUUID(),
+          leaseUntil: sql`now() - interval '1 minute'`,
+          outcome: null,
+          state: 'attempting',
+        })
+        .where(eq(symmyJobEffects.effectId, unpriced ?? ''));
+      const partly = yield* read;
+      expect(partly).toHaveLength(1);
+      expect(partly[0]?.copyIds).not.toContain(live?.copyId);
+      yield* copied(partly);
+      expect((yield* rows).map(({ copyId }) => copyId)).toEqual([live?.copyId]);
+      yield* leaseOver;
+      yield* copied(yield* read);
+
       // The step settles while a copy runs: its record is due at once under a new id, which that copy does not settle.
       const last = crypto.randomUUID();
       yield* claimTogether(jobId, [priced], last);
@@ -819,6 +860,20 @@ it.layer(NodeServices.layer)((suite) => {
       ).toEqual(['P-0', 'P-1', 'P-2']);
       const left = yield* admin.select().from(symmyShopCopies).where(eq(symmyShopCopies.tenantId, tenantId));
       expect(new Set(left.flatMap(({ jobId }) => jobId ?? []))).toEqual(new Set([kept]));
+      // Another job is erased while that copy lists the products, maybe past its own: the list does not settle it.
+      const listing = due.find(({ kind }) => kind === 'EVERY_PRODUCT')?.copyIds ?? [];
+      yield* admin
+        .update(symmyImportJobs)
+        .set({
+          executionPlan: sql`symmy_integration.erase_symmy_plan_payload(${symmyImportJobs.executionPlan})`,
+          fixtureId: 'ERASED',
+        })
+        .where(eq(symmyImportJobs.jobId, kept ?? ''));
+      yield* run((store) => store.recordCopies([{ codes: [], copyIds: listing, outcome: 'LISTED' }]), caller);
+      const once = yield* run((store) => store.recover(), caller).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)),
+      );
+      expect(once.due).toMatchObject([{ copyIds: [expect.any(String)], kind: 'EVERY_PRODUCT' }]);
     }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
   );
 
@@ -969,13 +1024,14 @@ it.layer(NodeServices.layer)((suite) => {
         const [again] = yield* readAs(caller);
         expect(again).toMatchObject({ codes: ['SKU-1'], kind: 'STOCK' });
         expect(again?.copyIds).not.toEqual(stock?.copyIds);
-        yield* record({ codes: ['SKU-1'], copyIds: again?.copyIds ?? [], outcome: 'FAILED', variants: 1 });
+        yield* record({ codes: [], copyIds: again?.copyIds ?? [], outcome: 'KEPT' });
         const kept = yield* rows;
         expect(kept).toHaveLength(1);
-        expect(kept[0]).toMatchObject({ createdAt: asked.createdAt, state: 'failed' });
+        expect(kept[0]).toMatchObject({ createdAt: asked.createdAt, state: 'due', tries: 1 });
+        expect(yield* readAs(caller)).toEqual([]);
         yield* dueAgain;
         const [last] = yield* readAs(caller);
-        expect(last).toMatchObject({ codes: ['SKU-1'], kind: 'CHANGED' });
+        expect(last).toMatchObject({ codes: ['SKU-1'], kind: 'STOCK' });
         yield* record({ codes: ['SKU-1'], copyIds: last?.copyIds ?? [], outcome: 'COPIED' });
         expect(yield* rows).toEqual([]);
         // One company's shop took it; the other's still waits for it.

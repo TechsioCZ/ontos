@@ -50,6 +50,9 @@ export const SymmyCopyRecoveryResponseSchema = Schema.Struct({
     /** Of the differing: the price has more than two decimals, so the shop sells at the last good one. */
     imprecise: CountSchema,
     oldestDueSeconds: CountSchema,
+    /** Accepted stock the shop was not shown to take yet, by item, and how much of it a copy already failed to bring. */
+    stockDue: CountSchema,
+    stockFailed: CountSchema,
     /** No change is known; a copy of every product has not come to them yet. */
     unchecked: CountSchema,
     /** Accepted by an import that still works on the product: it is copied when its last step settles. */
@@ -67,7 +70,7 @@ export const symmyCopyRecoveryOperation = moduleOperation({
   provider: {
     entrypointKey: 'integration.symmy.api.symmy-copy-recovery',
     moduleId: 'integration.symmy',
-    schemaVersion: '1',
+    schemaVersion: '2',
   },
   request: SymmyCopyRecoveryRequestSchema,
   response: SymmyCopyRecoveryResponseSchema,

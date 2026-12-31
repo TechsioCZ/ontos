@@ -24,10 +24,15 @@ export type SymmyCopyAttempt = typeof SymmyCopyAttemptSchema.Type;
 export const RecordSymmyCopiesPayloadSchema = Schema.Struct({
   copies: Schema.Array(
     Schema.Struct({
-      /** Of a SENT or FAILED product: the write to repeat as the same request while the product says the same. */
+      /** Of a SENT, KEPT or FAILED product: the write to repeat as the same request while the product says the same. */
       attempt: Schema.optionalKey(SymmyCopyAttemptSchema),
       /** The product, once Catalog was read: then this names its record, whatever its source codes are. */
       catalogProductId: Schema.optionalKey(ProductUuidSchema),
+      /** Of a DIFFERS product: why its variants differ and how many for each reason, in place of `reason`. */
+      differences: Schema.Struct({
+        reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+        variants: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      }).pipe(Schema.NonEmptyArray, Schema.optionalKey),
       /** Every source code that names the product; none for a due product the company's source does not hold. */
       codes: Schema.Array(CopyCodeSchema).check(Schema.isMaxLength(2000)),
       copyIds: Schema.Array(SymmyShopCopyIdSchema).check(Schema.isMaxLength(5000)),
@@ -41,12 +46,14 @@ export const RecordSymmyCopiesPayloadSchema = Schema.Struct({
       /**
        * COPIED: the shop holds what the owners hold. DIFFERS: the shop refused it and a repeat cannot change that.
        * FAILED: it stays due and is copied again after a pause. DUE: a product a copy of every product is to check.
+       * KEPT: stock the shop was not shown to take. Its records stay as they are and are due again after a pause that
+       * grows as that of a FAILED product. With a product it says all a failed copy left of one only its stock asked for.
        * SENT: a write of the product is about to be sent; it settles nothing, and a restart finds what was sent.
        * LISTED: every product of the company is recorded, so the next copy of every product is due a day later.
        * UNFINISHED: the import still works on the products of these records; they are looked at again after a pause, or
        * as soon as their last step settles.
        */
-      outcome: Schema.Literals(['COPIED', 'DIFFERS', 'DUE', 'FAILED', 'LISTED', 'SENT', 'UNFINISHED']),
+      outcome: Schema.Literals(['COPIED', 'DIFFERS', 'DUE', 'FAILED', 'KEPT', 'LISTED', 'SENT', 'UNFINISHED']),
       reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
       /** How many variants of the product a DUE record stands for. */
       variants: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),

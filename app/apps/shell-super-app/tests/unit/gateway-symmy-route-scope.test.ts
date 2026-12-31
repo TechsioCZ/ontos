@@ -199,7 +199,7 @@ const symmyContract = {
           role: 'api',
         }),
         operationKey: `read${index}.execute`,
-        schemaVersion: '1',
+        schemaVersion: entrypointKey === 'integration.symmy.api.symmy-copy-recovery' ? '2' : '1',
       })),
     },
   },
@@ -2254,7 +2254,7 @@ it.effect('signs only exact admission Actions and the approved v1 sync lookup fo
           makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
         ),
       );
-    const recovery = { entrypointKey: 'integration.symmy.api.symmy-copy-recovery', schemaVersion: '1' };
+    const recovery = { entrypointKey: 'integration.symmy.api.symmy-copy-recovery', schemaVersion: '2' };
     const record = { entrypointKey: 'integration.symmy.record-symmy-copies', schemaVersion: '1' };
     expect(readVerifiedGatewayRouteScope(redeemed)).toMatchObject({
       operations: expect.arrayContaining([recovery, record]),

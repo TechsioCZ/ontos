@@ -200,7 +200,7 @@ export const readDueShopCopies = (
         cross join lateral jsonb_array_elements(j.execution_plan->'items') item
         where item->>'itemKey' ~ '^product-[0-9]+(-|$)'
       ), products as (
-        select array_agg(distinct c.copy_id) filter (where c.copy_id is not null) as copy_ids,
+        select array_agg(distinct c.copy_id) filter (where c.retry_at <= clock_timestamp()) as copy_ids,
           array_agg(distinct r.copy_id) filter (where r.copy_id is not null) as ready_ids,
           bool_or(e.state <> 'settled') and min(c.created_at) > clock_timestamp() - ${LONGEST_IMPORT}
             and not bool_or(e.state = 'blocked' or (e.outcome is null and (e.state = 'indeterminate'
@@ -287,6 +287,9 @@ export const readShopPriceCounts = Effect.fn('SymmyShopCopies.counts')(function*
       imprecise: differingFor(IMPRECISE_REASON),
       oldestDueSeconds: sql<number>`coalesce(greatest(0, extract(epoch from clock_timestamp()
         - min(${symmyShopCopies.createdAt}) filter (where ${failed} or (${dueChange})))), 0)::integer`,
+      stockDue: sql<number>`(count(*) filter (where ${symmyShopCopies.askedAt} is not null))::integer`,
+      stockFailed: sql<number>`(count(*) filter (where ${symmyShopCopies.askedAt} is not null
+        and ${symmyShopCopies.tries} > 0))::integer`,
       unchecked: sumWhere(sql`${symmyShopCopies.checkOnly} and ${symmyShopCopies.state} = 'due'`),
       unfinished: sumWhere(
         sql`${symmyShopCopies.state} = 'due' and ${symmyShopCopies.jobId} is not null and ${symmyShopCopies.retryAt} > clock_timestamp()`,
@@ -303,12 +306,27 @@ export const readShopPriceCounts = Effect.fn('SymmyShopCopies.counts')(function*
       failed: 0,
       imprecise: 0,
       oldestDueSeconds: 0,
+      stockDue: 0,
+      stockFailed: 0,
       unchecked: 0,
       unfinished: 0,
       unpriced: 0,
     }
   );
 });
+
+/**
+ * A write keeps its own row from before it was sent, so a refusal recorded after that is newer than what the write was
+ * made from: it stays. When a refusal was recorded is its `retry_at`, on the database's clock as the write's own.
+ */
+const settledBySent = (scope: ShopCopyScope, productIds: readonly string[]) => sql`exists (
+  select from symmy_integration.shop_copies sent
+  where sent.tenant_id = ${scope.tenantId} and sent.legal_entity_id = ${scope.legalEntityId}
+    and sent.principal_id = ${scope.principalId} and sent.state = 'sent'
+    and sent.catalog_product_id = any(${`{${productIds.join(',')}}`}::uuid[])
+    and sent.created_at >= shop_copies.retry_at
+    and (sent.catalog_product_id = shop_copies.catalog_product_id
+      or (shop_copies.catalog_product_id is null and sent.codes && shop_copies.codes)))`;
 
 /** 10 s after the first failure, doubled by each one in a row, at most an hour. It is never given up. */
 const pauseAfter = (tries: number) => Math.min(3600, 5 * 2 ** Math.min(tries, 10));
@@ -334,20 +352,27 @@ const recordKept = Effect.fn('SymmyShopCopies.recordKept')(function* recordKept(
     .returning({ createdAt: symmyShopCopies.createdAt, tries: symmyShopCopies.tries });
   const tries = Math.max(0, ...replaced.map((row) => row.tries)) + 1;
   const [oldest] = replaced.map((row) => row.createdAt).toSorted((left, right) => left.getTime() - right.getTime());
-  yield* transaction.insert(symmyShopCopies).values({
-    ...scope,
-    attemptDigest: attempt?.digest ?? null,
-    attemptId: attempt?.id ?? null,
-    attemptObservedAt: attempt?.observedAt ?? null,
-    catalogProductId: catalogProductId ?? null,
-    codes: codes.length === 0 ? null : [...codes],
-    createdAt: oldest ?? sql`clock_timestamp()`,
-    prices: variants,
-    reason: reason ?? null,
-    retryAt: sql`clock_timestamp() + ${pauseAfter(tries)}::integer * interval '1 second'`,
-    state,
-    tries,
-  });
+  // Each reason has its own row, so none hides another.
+  const differences = (state === 'differs' ? copy.differences : undefined) ?? [{ reason: reason ?? null, variants }];
+  yield* transaction.insert(symmyShopCopies).values(
+    differences.map((difference) => ({
+      ...scope,
+      attemptDigest: attempt?.digest ?? null,
+      attemptId: attempt?.id ?? null,
+      attemptObservedAt: attempt?.observedAt ?? null,
+      catalogProductId: catalogProductId ?? null,
+      codes: codes.length === 0 ? null : [...codes],
+      createdAt: oldest ?? sql`clock_timestamp()`,
+      prices: difference.variants,
+      reason: difference.reason,
+      retryAt:
+        state === 'differs'
+          ? sql`clock_timestamp()`
+          : sql`clock_timestamp() + ${pauseAfter(tries)}::integer * interval '1 second'`,
+      state,
+      tries,
+    })),
+  );
 });
 
 /** Records the products a copy of every product found, except those that wait for a copy already. */
@@ -448,7 +473,7 @@ const recordSent = Effect.fn('SymmyShopCopies.recordSent')(function* recordSent(
   copies: readonly Copy[],
 ) {
   const productIds = copies.flatMap(({ catalogProductId, outcome }) =>
-    catalogProductId !== undefined && ['COPIED', 'DIFFERS', 'FAILED', 'SENT'].includes(outcome)
+    catalogProductId !== undefined && ['COPIED', 'DIFFERS', 'FAILED', 'KEPT', 'SENT'].includes(outcome)
       ? [catalogProductId]
       : [],
   );
@@ -465,7 +490,7 @@ const recordSent = Effect.fn('SymmyShopCopies.recordSent')(function* recordSent(
       );
   }
   const sent = copies.flatMap(({ attempt, catalogProductId, codes, outcome }) =>
-    outcome === 'SENT' && attempt !== undefined && catalogProductId !== undefined
+    (outcome === 'SENT' || outcome === 'KEPT') && attempt !== undefined && catalogProductId !== undefined
       ? [
           {
             ...scope,
@@ -493,21 +518,33 @@ export const recordShopCopies = Effect.fn('SymmyShopCopies.record')(function* re
   scope: ShopCopyScope,
   copies: readonly Copy[],
 ) {
-  yield* recordSent(transaction, scope, copies);
   const copied = copies.filter(({ outcome }) => outcome === 'COPIED' || outcome === 'LISTED');
   const copyIds = copied.flatMap((copy) => copy.copyIds);
   if (copyIds.length > 0) {
     yield* transaction.delete(symmyShopCopies).where(and(inScope(scope), inArray(symmyShopCopies.copyId, copyIds)));
   }
-  if (copied.some(({ catalogProductId, codes }) => catalogProductId !== undefined || codes.length > 0)) {
+  const productIds = copied.flatMap(({ catalogProductId }) => catalogProductId ?? []);
+  if (productIds.length > 0) {
     yield* transaction
       .delete(symmyShopCopies)
-      .where(and(inScope(scope), eq(symmyShopCopies.state, 'differs'), naming(copied)));
+      .where(and(inScope(scope), eq(symmyShopCopies.state, 'differs'), settledBySent(scope, productIds)));
     // The shop took the product since: a write that waited before that is not repeated as the same request.
     yield* transaction
       .update(symmyShopCopies)
       .set({ attemptDigest: null, attemptId: null, attemptObservedAt: null })
       .where(and(inScope(scope), isNotNull(symmyShopCopies.attemptId), naming(copied)));
+  }
+  yield* recordSent(transaction, scope, copies);
+  const kept = copies.flatMap((copy) => (copy.outcome === 'KEPT' ? copy.copyIds : []));
+  if (kept.length > 0) {
+    yield* transaction
+      .update(symmyShopCopies)
+      .set({
+        retryAt: sql`clock_timestamp()
+          + least(3600, 5 * power(2, least(${symmyShopCopies.tries} + 1, 10))) * interval '1 second'`,
+        tries: sql`${symmyShopCopies.tries} + 1`,
+      })
+      .where(and(inScope(scope), inArray(symmyShopCopies.copyId, kept)));
   }
   const unfinished = copies.flatMap((copy) => (copy.outcome === 'UNFINISHED' ? copy.copyIds : []));
   if (unfinished.length > 0) {
