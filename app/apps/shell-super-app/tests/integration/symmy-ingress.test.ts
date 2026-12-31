@@ -4,6 +4,7 @@ import {
   ActiveApplicationCompositionService,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime/modules/active-application-composition';
+import { FAIR_TURN_MS } from '@app/core-runtime/runtime/fair-turn';
 import { moduleReleaseApiBaseUrl } from '@app/core-runtime/unit-service-fetch';
 import {
   GatewayAuthenticationRequiredProblemSchema,
@@ -23,19 +24,7 @@ import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { DEFAULT_DATA_BATCH_ENDPOINT } from '@modern-js/bff-effect/data-platform';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
 import { dispatchEffectBffRequest, HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import {
-  Array as EffectArray,
-  Cause,
-  Deferred,
-  Effect,
-  Fiber,
-  Layer,
-  Logger,
-  Option,
-  Redacted,
-  Ref,
-  Schema,
-} from 'effect';
+import { Array as EffectArray, Cause, Clock, Deferred, Effect, Layer, Logger, Option, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import {
   PriceGroupDefinitionRequestSchema,
@@ -52,6 +41,7 @@ import { CustomerGroupDefinitionSourceRequestSchema } from '@app/commerce-custom
 import { SourceStockPositionResolutionRequestSchema } from '@app/inventory/api/source-stock-position-resolution';
 import { assert, expect, it } from 'effect-rstest';
 
+import { besideNeighbour } from '../../../../packages/core-runtime/tests/support/neighbour-turns.ts';
 import { SymmyIngressAuthenticationLive, SymmyIngressDefectLive } from '../../api/index.ts';
 import {
   SymmyFixtureJobIdSchema,
@@ -368,6 +358,7 @@ const fixtureApi = HttpApi.make(ShellAuthenticationApi.identifier)
 const start = ({
   acquireOwnerAssertion,
   acquireRouteAssertion,
+  clock,
   defect,
   dispatch,
   enableBatch = false,
@@ -376,6 +367,7 @@ const start = ({
 }: {
   readonly acquireOwnerAssertion?: NonNullable<SymmyIngressAdmission['acquireOwnerAssertion']>;
   readonly acquireRouteAssertion?: NonNullable<SymmyIngressAdmission['acquireRouteAssertion']>;
+  readonly clock?: Clock.Clock | undefined;
   readonly defect?: Cause.Cause<never>;
   readonly dispatch?: typeof SymmyIngress.Service.dispatch;
   readonly enableBatch?: boolean;
@@ -447,6 +439,7 @@ const start = ({
         SymmyIngressSchemaErrorLive,
         SymmyIngressDefectLive,
         logger,
+        clock === undefined ? Layer.empty : Layer.succeed(Clock.Clock, clock),
         Layer.succeed(FetchHttpClient.Fetch, ownerFetch),
         SecureRandom.layerWebCrypto,
       ),
@@ -737,6 +730,7 @@ const internalProductInput = {
 it.effect('accepts the public products body and forwards the rows with their identity and no contract version', () =>
   Effect.gen(function* versionedBusinessRequest() {
     const recoveryRoutes: string[] = [];
+    const copyStarted = yield* Deferred.make<true>();
     const forwarded: SymmyIngressRequest[] = [];
     const admittedJobId = yield* Schema.decodeUnknownEffect(SymmyFixtureJobIdSchema)(jobId);
     const server = yield* Effect.acquireRelease(
@@ -744,7 +738,7 @@ it.effect('accepts the public products body and forwards the rows with their ide
         start({
           acquireRouteAssertion: ({ routeKey }) => {
             recoveryRoutes.push(routeKey);
-            return Effect.never;
+            return Deferred.succeed(copyStarted, true).pipe(Effect.andThen(Effect.never));
           },
           dispatch: {
             apply: () => Effect.fail(symmyUnavailableProblem),
@@ -777,6 +771,8 @@ it.effect('accepts the public products body and forwards the rows with their ide
     );
     expect(response.status).toBe(202);
     expect(yield* Effect.promise(() => response.json())).toEqual({ jobId, status: 'queued' });
+    // The copy into the shop starts behind the answer, which never waits for it.
+    yield* Deferred.await(copyStarted);
     expect(recoveryRoutes).toEqual(['productsBatch']);
     expect(forwarded).toEqual([{ idempotencyKey, products: publicProductRows, route: 'productsBatch' }]);
   }),
@@ -1001,6 +997,7 @@ const unitServer = Effect.fn('SymmyIngressTest.unitServer')(function* unitServer
   before: (index: number) => Effect.Effect<unknown, UnitProblem> = () => Effect.void,
   acquireRouteAssertion?: NonNullable<SymmyIngressAdmission['acquireRouteAssertion']>,
   record: () => Effect.Effect<unknown, UnitProblem> = () => Effect.void,
+  clock?: Clock.Clock,
 ) {
   const dispatched: SymmyIngressRequest[] = [];
   const flight = { active: 0, peak: 0 };
@@ -1037,6 +1034,7 @@ const unitServer = Effect.fn('SymmyIngressTest.unitServer')(function* unitServer
       ),
     );
   const options = {
+    clock,
     dispatch: {
       apply: ({ request }: { readonly request: UnitApply }) => apply(request),
       poll: () => Effect.fail(symmyUnavailableProblem),
@@ -1117,27 +1115,22 @@ it.effect('admits at most six units of one request at once', () =>
   }),
 );
 
-it.effect('lets the other requests of the Shell run while it reads a large products request', () =>
+it.live('lets the other requests of the Shell run while it reads a large products request', () =>
   Effect.gen(function* sharesTheLoop() {
-    const turns = yield* Ref.make(0);
-    const turnsBeforeAdmission = yield* Deferred.make<number>();
-    const { dispatched, post } = yield* unitServer(() =>
-      Ref.get(turns).pipe(Effect.flatMap((count) => Deferred.succeed(turnsBeforeAdmission, count))),
+    // Each product takes one millisecond to read and one more to write, on a clock of the test's own.
+    const { elapsed, longestHold, value } = yield* besideNeighbour(1, (clock) =>
+      Effect.gen(function* largeRequest() {
+        const { dispatched, post } = yield* unitServer(undefined, undefined, undefined, clock);
+        const response = yield* post(SYMMY_ROUTES.productsBatch.path, manyProducts(800));
+        return { dispatched, status: response.status };
+      }),
     );
-    // Another request of the process goes on by one step at every turn of the event loop.
-    const neighbour = yield* Effect.yieldNow.pipe(
-      Effect.andThen(Ref.update(turns, (count) => count + 1)),
-      Effect.forever,
-      Effect.forkChild,
-    );
-    const response = yield* post(SYMMY_ROUTES.productsBatch.path, manyProducts(800));
-    yield* Fiber.interrupt(neighbour);
-    expect(response.status).toBe(202);
-    // The body is read in 100 steps of eight products and written as one text in 100 more. The neighbour shares the
-    // scheduler, so it goes on once in two of them.
-    expect(yield* Deferred.await(turnsBeforeAdmission)).toBeGreaterThanOrEqual(100);
+    expect(value.status).toBe(202);
+    expect(elapsed).toBeGreaterThanOrEqual(2 * 800);
+    // The body is read in one loop and written in another, so the end of one turn and the start of the next can meet.
+    expect(longestHold).toBeLessThanOrEqual(2 * (FAIR_TURN_MS + 1));
     // Saved admissions name this digest: another one would refuse a repeated request as a different body.
-    expect(bodyDigests(dispatched)).toEqual(['89734bd3b6f13ecc0c25ab4beec118f033ba7742f31df489fc8bd2df71d71ca7']);
+    expect(bodyDigests(value.dispatched)).toEqual(['89734bd3b6f13ecc0c25ab4beec118f033ba7742f31df489fc8bd2df71d71ca7']);
   }),
 );
 

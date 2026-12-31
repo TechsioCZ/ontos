@@ -1,4 +1,5 @@
-import { Effect, Fiber, Ref, References, Result, Schema } from 'effect';
+import { FAIR_TURN_MS } from '@app/core-runtime/runtime/fair-turn';
+import { Effect, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -8,6 +9,7 @@ import {
 import { mapSymmyProductsBatchRequest } from '../../api/symmy/products-batch-public-contract.ts';
 import { SymmyClientIdempotencyKeySchema } from '../../api/symmy/contract.ts';
 import { symmyIntentDigests } from '../../api/symmy/transport.ts';
+import { besideNeighbour } from '../../../../packages/core-runtime/tests/support/neighbour-turns.ts';
 import { priceGroupRef, productRef, unitRef, variantRef } from './symmy-price-requests.fixtures.ts';
 import type { Json } from './symmy-price-requests.fixtures.ts';
 
@@ -236,6 +238,8 @@ describe('Symmy products batch request: attributes', () => {
   });
 });
 
+const readLargeBody = () => Schema.decodeUnknownEffect(SymmyProductsBatchPayloadSchema)({ products: products(1000) });
+
 describe('Symmy products batch request: variants', () => {
   it('accepts a variant with every field', () => {
     expect(
@@ -377,19 +381,12 @@ describe('Symmy products batch request: variants', () => {
 
   it.live('reads a large body in turns by time, not one for every few products', () =>
     Effect.gen(function* largeBody() {
-      const turns = yield* Ref.make(0);
-      const neighbour = yield* Effect.yieldNow.pipe(
-        Effect.andThen(Ref.update(turns, (count) => count + 1)),
-        Effect.forever,
-        Effect.forkChild,
-      );
-      const body = yield* Schema.decodeUnknownEffect(SymmyProductsBatchPayloadSchema)({ products: products(4000) });
-      const during = yield* Ref.get(turns);
-      yield* Fiber.interrupt(neighbour);
-      expect(body.products).toHaveLength(4000);
-      expect(during).toBeGreaterThan(0);
-      // With a turn for every eight products the neighbour ran 250 times, and the body waited for each run.
-      expect(during).toBeLessThan(150);
+      const slow = yield* besideNeighbour(1, readLargeBody);
+      expect(slow.value.products).toHaveLength(1000);
+      expect(slow.elapsed).toBeGreaterThanOrEqual(1000);
+      expect(slow.longestHold).toBeLessThanOrEqual(FAIR_TURN_MS + 1);
+      // Products that take no time give no turns: in a busy process the body waits for every one of them.
+      expect((yield* besideNeighbour(0, readLargeBody)).turns).toBeLessThanOrEqual(1);
     }),
   );
 
@@ -402,21 +399,12 @@ describe('Symmy products batch request: variants', () => {
         products: rows,
         route: 'productsBatch' as const,
       };
-      const turns = yield* Ref.make(0);
-      const neighbour = yield* Effect.yieldNow.pipe(
-        Effect.andThen(Ref.update(turns, (count) => count + 1)),
-        Effect.forever,
-        Effect.forkChild,
-      );
-      // Only the turns the loop gives itself count, not those the scheduler takes after many operations.
-      const digests = yield* symmyIntentDigests(Array.from({ length: 1000 }, () => unit)).pipe(
-        Effect.provideService(References.MaxOpsBeforeYield, Number.MAX_SAFE_INTEGER),
-      );
-      const during = yield* Ref.get(turns);
-      yield* Fiber.interrupt(neighbour);
-      expect(new Set(digests).size).toBe(1);
-      expect(during).toBeGreaterThan(1);
-      expect(during).toBeLessThan(500);
+      const units = Array.from({ length: 200 }, () => unit);
+      const { longestHold, value } = yield* besideNeighbour(1, () => symmyIntentDigests(units));
+      expect(new Set(value).size).toBe(1);
+      // A turn is given between two units, so the last unit of a turn still ends: its eight products.
+      expect(longestHold).toBeLessThanOrEqual(FAIR_TURN_MS + rows.length + 1);
+      expect((yield* besideNeighbour(0, () => symmyIntentDigests(units))).turns).toBeLessThanOrEqual(1);
     }),
   );
 });
