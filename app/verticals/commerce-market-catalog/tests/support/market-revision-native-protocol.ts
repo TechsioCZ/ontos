@@ -26,7 +26,9 @@ export const MarketRevisionNativeIssueSchema = Schema.Struct({
 const customerContextStateSchema = Schema.Literals(['active', 'suspended']);
 export type MarketRevisionNativeCustomerContextState = typeof customerContextStateSchema.Type;
 export const MarketRevisionNativeCommandSchema = Schema.Union([
-  Schema.Struct({ type: Schema.Literals(['CLOSE_STOREFRONT', 'CREATE_R1', 'REVISE_R2', 'STOP']) }),
+  Schema.Struct({
+    type: Schema.Literals(['USE_AS_SELLER_DEFAULT', 'CLOSE_STOREFRONT', 'CREATE_R1', 'REVISE_R2', 'STOP']),
+  }),
   Schema.Struct({ type: Schema.Literal('EVIDENCE') }),
   Schema.Struct({ input: MarketRevisionNativeIssueSchema, type: Schema.Literal('ISSUE') }),
   Schema.Struct({ state: customerContextStateSchema, type: Schema.Literal('SET_CCC_STATE') }),
@@ -102,7 +104,7 @@ export const MarketRevisionNativeResponseSchema = Schema.Union([
     type: Schema.Literal('ISSUED'),
   }),
   Schema.Struct({ stage: MarketRevisionNativeIssueFailureStageSchema, type: Schema.Literal('FAILED') }),
-  Schema.Struct({ type: Schema.Literals(['STOREFRONT_CLOSED', 'STOPPED', 'UNAVAILABLE']) }),
+  Schema.Struct({ type: Schema.Literals(['SELLER_DEFAULT_SET', 'STOREFRONT_CLOSED', 'STOPPED', 'UNAVAILABLE']) }),
   MarketRevisionNativeEvidenceSchema,
   Schema.Struct({ state: customerContextStateSchema, type: Schema.Literal('CCC_STATE_SET') }),
 ]);

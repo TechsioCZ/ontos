@@ -103,9 +103,11 @@ const definiteReservationFailure = (
     Match.when('ASSESSMENT_STALE', () =>
       Option.some(stale('The original Customer Context reservation basis is stale')),
     ),
-    Match.when(
-      Match.is('LIVE_REFERENCE_CONFLICT', 'RESERVATION_STATE_CONFLICT', 'RETIREMENT_RESERVATION_CONFLICT'),
-      () => Option.some(rejected('Customer Context definitively rejected the original reservation')),
+    Match.when('LIVE_REFERENCE_CONFLICT', () =>
+      Option.some(rejected('Market retirement is blocked by current Market references')),
+    ),
+    Match.when(Match.is('RESERVATION_STATE_CONFLICT', 'RETIREMENT_RESERVATION_CONFLICT'), () =>
+      Option.some(rejected('Customer Context definitively rejected the original reservation')),
     ),
     Match.orElse(() => Option.none()),
   );

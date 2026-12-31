@@ -397,6 +397,13 @@ export const spawnMarketRevisionNativeOwner = Effect.fn('MarketRevisionNativeLau
           return yield* Effect.void;
         },
       ),
+      setSellerDefault: Effect.fn('MarketRevisionNativeLauncher.setSellerDefault')(function* setSellerDefault() {
+        const response = yield* exchange({ type: 'USE_AS_SELLER_DEFAULT' });
+        if (response.type !== 'SELLER_DEFAULT_SET') {
+          return yield* unavailable();
+        }
+        return yield* Effect.void;
+      }),
     });
   },
 );

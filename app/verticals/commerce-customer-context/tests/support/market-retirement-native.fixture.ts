@@ -103,8 +103,7 @@ const isOwnedDatabase = (database: string) =>
 /**
  * CCC-owned native test infrastructure, not a business endpoint or Current-response fixture.
  * The three existing production groups retain their generated handlers, default owner factories,
- * real Core composition locks/scope/permissions and durable gateway redemption. Business rows
- * are never manufactured here: an empty exact Market predicate is read from the actual owner DB.
+ * real Core composition locks/scope/permissions and durable gateway redemption. The default predicate is empty; tests can insert a live seller default in this isolated owner database.
  */
 export const makeMarketRetirementNativeReceiver = Effect.fn('MarketRetirementNativeReceiver.make')(
   function* makeMarketRetirementNativeReceiver() {
@@ -364,7 +363,33 @@ export const makeMarketRetirementNativeReceiver = Effect.fn('MarketRetirementNat
         if (Number(status) !== 0) {
           return yield* unavailable('migration');
         }
-        return yield* Ref.set(migrated, Option.some(pair.runtime));
+        yield* Ref.set(migrated, Option.some(pair.runtime));
+        return Effect.fn('MarketRetirementNativeReceiver.setSellerDefault')(function* setSellerDefault(input: {
+          readonly legalEntityId: string;
+          readonly marketId: string;
+          readonly principalId: string;
+          readonly tenantId: string;
+        }) {
+          yield* ensureOpen;
+          const sql = yield* PgClient.make({ url: options.adminConnectionString }).pipe(
+            Effect.provideService(Reactivity.Reactivity, yield* Reactivity.make),
+          );
+          yield* sql.withTransaction(
+            Effect.gen(function* installSellerDefault() {
+              yield* sql`select set_config('ontos.tenant_id', ${input.tenantId}, true), set_config('ontos.legal_entity_id', ${input.legalEntityId}, true)`;
+              yield* sql`insert into commerce_customer_context.market_bootstrap_policy_revisions (
+              policy_revision_id, tenant_id, legal_entity_id, scope_kind, effective_from, applicable_from,
+              lifecycle, idempotency_key, action_invocation_id, actor_principal_id, reason, default_channel_id,
+              default_commerce_market_id, default_selling_legal_entity_id
+            ) values (
+              gen_random_uuid(), ${input.tenantId}::uuid, ${input.legalEntityId}::uuid, 'SELLER',
+              '2020-01-01'::timestamptz, '2020-01-01'::timestamptz, 'ACTIVE', 'retirement-live-default',
+              gen_random_uuid(), ${input.principalId}::uuid, 'Native retirement live reference', 'web',
+              ${input.marketId}, ${input.legalEntityId}::uuid
+            )`;
+            }),
+          );
+        });
       }),
     });
   },

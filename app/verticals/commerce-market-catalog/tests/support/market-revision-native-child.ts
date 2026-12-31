@@ -211,6 +211,10 @@ const serve = Effect.scoped(
             const actual = yield* owner.setCustomerContextState(command.state);
             return yield* send({ state: actual.state, type: 'CCC_STATE_SET' });
           }
+          if (command.type === 'USE_AS_SELLER_DEFAULT') {
+            yield* owner.setSellerDefault();
+            return yield* send({ type: 'SELLER_DEFAULT_SET' });
+          }
           if (command.type === 'CLOSE_STOREFRONT') {
             yield* owner.closeStorefront();
             return yield* send({ type: 'STOREFRONT_CLOSED' });
