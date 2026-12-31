@@ -148,6 +148,7 @@
     "./resources/person": "./src/resources/person.ts",
     "./runtime/boot-warm-up-imports": "./src/runtime/boot-warm-up-imports.ts",
     "./runtime/background-work": "./src/runtime/background-work.ts",
+    "./runtime/fair-turn": "./src/runtime/fair-turn.ts",
     "./people/search": "./src/people/system-search-provider.ts",
     "./people/search-rebuild": "./src/modules/actions/request-people-search-rebuild.action.ts",
     "./drizzle-config": "./src/environment/drizzle-config.ts",

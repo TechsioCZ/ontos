@@ -215,12 +215,12 @@ it.live('ends a page before the product that would exceed its variant budget and
   }),
 );
 
-it.live('lets the other requests of the process run between the products of a page', () =>
+it.live('gives the other requests of the process a turn every few milliseconds, not after each product of a page', () =>
   Effect.gen(function* fairPage() {
-    const variants = Array.from({ length: 20 }, (_, index) => leaf(String(index)));
+    const variants = Array.from({ length: 40 }, (_, index) => leaf(String(index)));
     const rows = yield* Effect.forEach(
-      Array.from({ length: 50 }, (_, index) => `p${index}`),
-      (id) => pageRow(id, 50, variants),
+      Array.from({ length: 200 }, (_, index) => `p${index}`),
+      (id) => pageRow(id, 200, variants),
       { concurrency: 1 },
     );
     const turns = yield* Ref.make(0);
@@ -233,8 +233,10 @@ it.live('lets the other requests of the process run between the products of a pa
     const { page } = yield* read(rows);
     const during = yield* Ref.get(turns);
     yield* Fiber.interrupt(neighbour);
-    expect(page.suggestions).toHaveLength(50);
-    expect(during).toBeGreaterThanOrEqual(rows.length);
+    expect(page.suggestions).toHaveLength(200);
+    expect(during).toBeGreaterThan(1);
+    // On a busy event loop each turn costs the page a neighbour's work, so it must not take one per product.
+    expect(during).toBeLessThan(rows.length);
   }),
 );
 
