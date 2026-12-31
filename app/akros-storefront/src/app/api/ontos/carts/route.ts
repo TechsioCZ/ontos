@@ -5,7 +5,15 @@ import {
   SaveCustomerCartsPayloadSchema,
 } from "@app/merchandise-storefront-contracts/storefront-order";
 import { createOperation } from "@ontos/storefront-runtime";
+import type { Operation } from "@ontos/storefront-runtime";
 import { Option, Schema } from "effect";
+import {
+  FAILED_QUOTE,
+  NO_CHOICE,
+  OPENING_QUOTE_HEADER,
+  requestedChoices,
+} from "@/lib/opening-quote";
+import type { CheckoutChoice } from "@/lib/opening-quote";
 import { portalCookie } from "@/ontos/account";
 import { getActiveMarketEntry, marketReadsFor } from "@/ontos/active-market";
 import { OntosError, storefrontAction, storefrontRead } from "@/ontos/gateway";
@@ -17,13 +25,81 @@ import {
   requestOrigin,
   RequestError,
 } from "@/ontos/http";
+import { assertCart, quoteCart } from "@/ontos/quote";
 import { storefrontRuntime } from "@/ontos/runtime";
 
 const path = "/merchandise/customer-carts";
 const headers = { "cache-control": "no-store" };
+type Dictionary = ReturnType<typeof requestDictionary>;
+
+/** The owner's verdict on the active cart, or null when there is nothing to verify. */
+const quoteActive = async (
+  { collection }: typeof CartSnapshotSchema.Type,
+  choices: Readonly<Record<string, CheckoutChoice>>,
+  t: Dictionary,
+  operation: Operation,
+) => {
+  const active = collection?.carts.find(({ id }) => id === collection.activeCartId);
+  if (
+    active === undefined ||
+    active.cart.lines.length === 0 ||
+    active.cart.lines.some((line) => line.cut !== undefined && line.cutQuote === undefined)
+  ) {
+    return null;
+  }
+  const { deliveryId, paymentMethodId } = choices[active.id] ?? NO_CHOICE;
+  const cart: unknown = active.cart;
+  assertCart(cart, t);
+  return await quoteCart(cart, deliveryId, t, { operation }, paymentMethodId);
+};
+
+/** The carts at once, then the verdict on the active one. The operation lives until the answer ends. */
+const withQuote = (
+  snapshot: typeof CartSnapshotSchema.Type,
+  choices: Readonly<Record<string, CheckoutChoice>>,
+  t: Dictionary,
+  operation: Operation,
+) => {
+  const encoder = new TextEncoder();
+  // Started here, inside the request whose session and market it reads.
+  const verdict = Promise.allSettled([quoteActive(snapshot, choices, t, operation)]);
+  const body = new ReadableStream<Uint8Array>({
+    cancel: () => {
+      operation.dispose();
+    },
+    start: async (controller) => {
+      const line = (
+        value: typeof snapshot | Awaited<ReturnType<typeof quoteCart>> | typeof FAILED_QUOTE,
+      ) => {
+        if (!operation.signal.aborted) {
+          controller.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
+        }
+      };
+      line(snapshot);
+      const [quote] = await verdict;
+      if (operation.signal.aborted) {
+        return;
+      }
+      if (quote.status === "rejected") {
+        // The same report as a refused check of its own; only its answer travels as a line.
+        problem(quote.reason, t.server.outage.cart);
+        line(FAILED_QUOTE);
+      } else if (quote.value !== null) {
+        line(quote.value);
+      }
+      controller.close();
+      operation.dispose();
+    },
+  });
+  return new Response(body, {
+    headers: { ...headers, "content-type": "application/x-ndjson; charset=utf-8" },
+  });
+};
+
 const carts = async (request: Request) => {
   const t = requestDictionary(request);
   const operation = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
+  let streaming = false;
   try {
     if (request.method === "POST") {
       guard(request, t);
@@ -50,7 +126,12 @@ const carts = async (request: Request) => {
       if (Option.isNone(snapshot) || snapshot.value.marketId !== marketId) {
         return Response.json({ message: t.server.outage.cart }, { headers, status: 503 });
       }
-      return Response.json(snapshot.value, { headers });
+      const choices = requestedChoices(request.headers.get(OPENING_QUOTE_HEADER));
+      if (choices === null) {
+        return Response.json(snapshot.value, { headers });
+      }
+      streaming = true;
+      return withQuote(snapshot.value, choices, t, operation);
     }
     // The edge verifies the original account against the current session, even after a different tab signs in.
     const input = Schema.decodeUnknownOption(Schema.toEncoded(SaveCustomerCartsPayloadSchema))(
@@ -70,7 +151,9 @@ const carts = async (request: Request) => {
     }
     return problem(error, t.server.outage.cart);
   } finally {
-    operation.dispose();
+    if (!streaming) {
+      operation.dispose();
+    }
   }
 };
 export { carts as GET, carts as POST };

@@ -1,5 +1,9 @@
 import { CartSnapshotSchema } from "@app/merchandise-storefront-contracts/storefront-order";
 import { Option, Schema } from "effect";
+import { encodeChoices, NO_CHOICE, OPENING_QUOTE_HEADER } from "@/lib/opening-quote";
+import type { CheckoutChoice } from "@/lib/opening-quote";
+import { isCartQuote } from "@/ontos/cart-quote";
+import type { Quote } from "@/ontos/cart-quote";
 import { marketRequestHeaders } from "@/ontos/market-locale";
 import { combineCarts, createCartCollection, snapshotCartCollection } from "./cart-collection";
 import type { CartCollection, DefaultCartNames } from "./cart-collection";
@@ -92,20 +96,139 @@ const mergeAttempt = (local: Storage | null, key: string, guest: CartState) => {
   return merge;
 };
 
+type Snapshot = typeof CartSnapshotSchema.Type;
+
+const checkoutDraftPrefix = "sf-checkout-v2";
+const decodeChoice = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      draft: Schema.Struct({ deliveryId: Schema.String, paymentMethodId: Schema.String }),
+    }),
+  ),
+);
+/** What the shopper chose in this tab, by cart id (the last part of the checkout draft's key). */
+const storedChoices = () => {
+  const choices: Record<string, CheckoutChoice> = {};
+  try {
+    for (const [key, value] of Object.entries(window.sessionStorage)) {
+      const choice = key.startsWith(checkoutDraftPrefix)
+        ? Option.getOrUndefined(decodeChoice(value))?.draft
+        : undefined;
+      if (choice !== undefined && (choice.deliveryId !== "" || choice.paymentMethodId !== "")) {
+        choices[key.slice(key.lastIndexOf(":") + 1)] = choice;
+      }
+    }
+  } catch {
+    // Without tab storage the checkout starts without a choice as well.
+  }
+  return choices;
+};
+
+/** The owner's verdict, "failed" when it could not be reached, null when the answer brought none. */
+type OpeningAnswer = Quote | "failed" | null;
+/** The verdict that travels behind a snapshot, and the choices it was asked for. */
+interface PendingQuote {
+  readonly answer: Promise<OpeningAnswer>;
+  readonly choices: Readonly<Record<string, CheckoutChoice>>;
+}
+const pendingQuotes = new WeakMap<Snapshot, PendingQuote>();
+
+/** The first line now, the rest when it arrives. */
+const readLines = async (body: ReadableStream<Uint8Array>) => {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  const readUntil = async (ended: () => boolean): Promise<void> => {
+    if (ended()) {
+      return;
+    }
+    const { done, value } = await reader.read();
+    if (!done) {
+      text += decoder.decode(value, { stream: true });
+      await readUntil(ended);
+    }
+  };
+  await readUntil(() => text.includes("\n"));
+  const [first = ""] = text.split("\n", 1);
+  const rest = async () => {
+    await readUntil(() => false);
+    return text.slice(first.length + 1);
+  };
+  return { first, rest };
+};
+
 const readSnapshot = async (signal: AbortSignal) => {
+  // Only the document of a cart page asks for the verdict too, and only once: later checks have a cart to send.
+  const choices = document.body.dataset.sfCartQuote === undefined ? undefined : storedChoices();
+  delete document.body.dataset.sfCartQuote;
   const response = await fetch(endpoint, {
     cache: "no-store",
-    headers: marketRequestHeaders(),
+    headers: {
+      ...marketRequestHeaders(),
+      ...(choices !== undefined && { [OPENING_QUOTE_HEADER]: encodeChoices(choices) }),
+    },
     signal,
   });
   if (!response.ok) {
     return null;
   }
-  const decoded = decodeSnapshot(await response.text());
+  const lines =
+    choices === undefined || response.body === null ? null : await readLines(response.body);
+  const decoded = decodeSnapshot(lines === null ? await response.text() : lines.first);
   if (Option.isNone(decoded) || signal.aborted) {
     return null;
   }
-  return decoded.value;
+  const snapshot = decoded.value;
+  if (choices !== undefined && lines !== null) {
+    const read = async (): Promise<OpeningAnswer> => {
+      const text = await lines.rest();
+      if (text === "") {
+        return null;
+      }
+      const quote: unknown = JSON.parse(text);
+      return isCartQuote(quote) ? quote : "failed";
+    };
+    const answer = read();
+    // Observed where it is used; a page that never uses it has nothing to report.
+    void Promise.allSettled([answer]);
+    pendingQuotes.set(snapshot, { answer, choices });
+  }
+  return snapshot;
+};
+
+/** How long an arrived verdict still speaks for the moment the page asks for it. */
+const OPENING_QUOTE_MS = 5000;
+interface OpeningQuote {
+  readonly answer: Promise<OpeningAnswer>;
+  answeredAt?: number;
+  readonly cart: CartState;
+  readonly choice: CheckoutChoice;
+}
+let openingQuote: OpeningQuote | null = null;
+
+const openWith = (cart: CartState, cartId: string, { answer, choices }: PendingQuote) => {
+  const opening: OpeningQuote = { answer, cart, choice: choices[cartId] ?? NO_CHOICE };
+  openingQuote = opening;
+  const settle = async () => {
+    await Promise.allSettled([answer]);
+    opening.answeredAt = performance.now();
+  };
+  void settle();
+};
+
+/** The verdict already on its way for exactly this cart, delivery and payment; null when the page has to ask. */
+export const openingQuoteFor = (cart: CartState, { deliveryId, paymentMethodId }: CheckoutChoice) =>
+  openingQuote !== null &&
+  openingQuote.cart === cart &&
+  openingQuote.choice.deliveryId === deliveryId &&
+  openingQuote.choice.paymentMethodId === paymentMethodId &&
+  (openingQuote.answeredAt === undefined ||
+    performance.now() - openingQuote.answeredAt < OPENING_QUOTE_MS)
+    ? openingQuote
+    : null;
+/** The page has taken the verdict: the next check asks the owner again. */
+export const closeOpeningQuote = () => {
+  openingQuote = null;
 };
 
 // One document has one market. Overlap the two independently authorized reads on document load and sign-in,
@@ -220,6 +343,17 @@ export const loadAccountCarts = async (
     if (!(await write(collection))) {
       return null;
     }
+  }
+  const pendingQuote = pendingQuotes.get(snapshot);
+  const active = collection.carts.find((entry) => entry.id === collection.activeCartId);
+  // The verdict is for the saved cart: a guest's lines merged into it, or a cart created here, are checked anew.
+  if (
+    pendingQuote !== undefined &&
+    active !== undefined &&
+    snapshot.collection !== undefined &&
+    (merge === undefined || merge === last)
+  ) {
+    openWith(active.cart, active.id, pendingQuote);
   }
   return { collection, write };
 };

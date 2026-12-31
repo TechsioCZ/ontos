@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import type { VariantRecordSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
-import type { StorefrontOrderResultSchema } from "@app/merchandise-storefront-contracts/storefront-order";
+import type {
+  CartSnapshotSchema,
+  StorefrontOrderResultSchema,
+} from "@app/merchandise-storefront-contracts/storefront-order";
 import {
   CartCollectionSchema,
   PlaceStorefrontOrderPayloadSchema,
@@ -17,6 +20,8 @@ import { isCartQuote } from "@/ontos/cart-quote";
 import { readCheckoutQuote } from "@/ontos/checkout-response";
 import { clearSharedReads } from "@/ontos/shared-read";
 import { POST as quoteRoute } from "@/app/api/ontos/cart/route";
+import { GET as cartsRoute } from "@/app/api/ontos/carts/route";
+import { FAILED_QUOTE, OPENING_QUOTE_HEADER, encodeChoices } from "@/lib/opening-quote";
 import { testMarket } from "../support/market-fixture";
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
@@ -130,6 +135,8 @@ let priceGroupId: string | null = null;
 let returnedMarketId: string | null = null;
 /** Set: the full product read answers once the customer's prices were asked for (true), or gives up (false). */
 let pricesAsked: PromiseWithResolvers<boolean> | null = null;
+/** The customer's carts as merchandise keeps them. */
+let savedCarts: typeof CartSnapshotSchema.Encoded | null = null;
 /** The Catalog variants of each price question, in order. */
 const priceQuestions: string[][] = [];
 const decodePriceQuestion = Schema.decodeUnknownSync(
@@ -217,6 +224,9 @@ beforeAll(async () => {
           variantId: variant.variantId,
         })),
       });
+    }
+    if (path === `${STOREFRONT_API_PREFIX}/merchandise/customer-carts`) {
+      return Response.json(savedCarts);
     }
     if (path === "/api/ontos/cart") {
       const context = nextRequest(request.url, { headers: request.headers });
@@ -341,6 +351,75 @@ describe("prices of a cart whose products were read before", () => {
     expect(priceQuestions).toEqual([]);
     const sent = await actionSent[0]?.json();
     expect(sent.command.lines[0]).not.toHaveProperty("customerGroupPrice");
+  });
+});
+
+/** The lines of the answer. */
+const readCarts = async (choices?: Parameters<typeof encodeChoices>[0]) => {
+  const context = nextRequest(`${network.origin}/api/ontos/carts`, {
+    headers: {
+      "x-akros-market-locale": "cs",
+      ...(choices !== undefined && { [OPENING_QUOTE_HEADER]: encodeChoices(choices) }),
+    },
+  });
+  context.request.headers.set("cookie", "commerce-portal.session_token=fixture-only");
+  context.request.headers.set("host", new URL(network.origin).host);
+  try {
+    return await context.run(async () => {
+      const response = await cartsRoute(context.request);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      const text = await response.text();
+      return text.trimEnd().split("\n");
+    });
+  } finally {
+    await context.close();
+    await network.idle();
+  }
+};
+
+describe("the one request of a cart page", () => {
+  beforeEach(() => {
+    savedCarts = {
+      collection: {
+        activeCartId: "site",
+        carts: [
+          { cart: { lines: [], version: 3 }, id: "default", name: "Košík" },
+          { cart: cart(1, 121), id: "site", name: "Stavba" },
+        ],
+      },
+      customerAccountId: "customer",
+      marketId: testMarket.marketId,
+      revision: 4,
+    };
+  });
+
+  it("brings the carts and the owner's verdict on the active one for its chosen delivery", async () => {
+    const [snapshot = "", quote = "", ...rest] = await readCarts({
+      default: { deliveryId: "GLS", paymentMethodId: "" },
+      site: { deliveryId: "PPL", paymentMethodId: "CASH_ON_DELIVERY" },
+    });
+    expect(rest).toEqual([]);
+    expect(JSON.parse(snapshot)).toMatchObject({ customerAccountId: "customer", revision: 4 });
+    expect(isCartQuote(JSON.parse(quote))).toBe(true);
+    expect(await actionSent[0]?.json()).toMatchObject({
+      command: { dryRun: true, paymentMethod: "CASH_ON_DELIVERY", shippingMethod: "PPL" },
+    });
+    expect(actionSent).toHaveLength(1);
+  });
+
+  it("verifies nothing when the page did not ask or the active cart is empty", async () => {
+    expect(await readCarts()).toHaveLength(1);
+    savedCarts = { customerAccountId: "customer", marketId: testMarket.marketId, revision: 0 };
+    expect(await readCarts({})).toHaveLength(1);
+    expect(actionSent).toHaveLength(0);
+  });
+
+  it("names a verdict that could not be reached instead of a total", async () => {
+    returnedMarketId = "0b3d6c1e-2f4a-4c5b-8d6e-7f8091a2b3c9";
+    const [, quote = ""] = await readCarts({});
+    expect(JSON.parse(quote)).toEqual(FAILED_QUOTE);
+    expect(actionSent).toHaveLength(0);
   });
 });
 
