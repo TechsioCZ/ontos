@@ -332,7 +332,7 @@ import {
 import { acquirePaymentRouteScopeProof, issuePaymentRouteScopeAssertion } from './auth/gateway-payment-route-scope.ts';
 import { SymmyGovernedDispatch, SymmyGovernedDispatchLive } from './symmy/governed-dispatch.ts';
 import { symmyOwnerReleaseFetchLive } from './symmy/owner-release-transport.ts';
-import { reconcileSymmyShop, SymmyMerchandiseCopyLive } from './symmy/merchandise-copy.ts';
+import { SymmyMerchandiseCopyLive } from './symmy/merchandise-copy.ts';
 
 import { ShellAuthenticationApi } from '../shared/api.ts';
 import {
@@ -3629,7 +3629,7 @@ export const admitSymmyIngress = Effect.fn('ShellGateway.admitSymmyIngress')(fun
       : (yield* prove(caller, routeAdmission.routeRequest)).proof;
     return yield* mintSymmyOwnerAssertion(caller, input, admission.compositionRevision, proof);
   });
-  const verified = {
+  return {
     ...admission,
     acquireOwnerAssertion: (input: { readonly audience: string; readonly legalEntityId?: string }) =>
       acquireOwner(input).pipe(Effect.provide(context)),
@@ -3637,8 +3637,6 @@ export const admitSymmyIngress = Effect.fn('ShellGateway.admitSymmyIngress')(fun
       acquireRoute(input).pipe(Effect.provide(context)),
     newRequestIdentifier: random.uuidV4(),
   };
-  yield* reconcileSymmyShop(verified, admitted.principal);
-  return verified;
 });
 
 /** Every Symmy handler receives its admitted caller from here, before any part of its request is decoded. */

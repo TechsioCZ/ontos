@@ -25,7 +25,6 @@ import {
   copySymmyProductsToMerchandise,
   copySymmyStockToMerchandise,
   makeSymmyCopyProcess,
-  reconcileSymmyShop,
   renewSymmyCopyCredentials,
   scheduleSymmyMerchandiseCopy,
   SymmyCopyProcess,
@@ -1226,25 +1225,6 @@ const shellProcess = Effect.fn('test.SymmyCopy.process')(function* shellProcess(
     Effect.provideService(Console.Console, quiet),
   );
 });
-
-it.effect('a fresh Shell reconciles lost watches on authenticated traffic without a catalogue request', () =>
-  Effect.gen(function* restartShop() {
-    const owners = ownersOf(ownedProducts(2), 4);
-    const principal = { principalId: 'connector', tenantId };
-    for (const count of [2, 4]) {
-      yield* shellProcess(owners, () =>
-        Effect.gen(function* afterBoot() {
-          yield* reconcileSymmyShop(owners.admission, principal);
-          yield* reconcileSymmyShop(owners.admission, principal);
-          yield* until(() => owners.writes.length === count);
-          yield* seconds(61);
-          expect(owners.writes).toHaveLength(count);
-          expect(codesOf(owners.writes.slice(-2))).toEqual(['P-0000', 'P-0001']);
-        }),
-      );
-    }
-  }),
-);
 
 /** What a call takes in the counted imports, by owner (ms); the copies' speed is measured against it. */
 const CALL_MS = new Map([

@@ -73,24 +73,6 @@ released and the job settled as `settle-released-symmy-job.mts --apply` does, so
 owner calls need reconciliation is left and named in the boot log. A running delivery's last attempt settles every
 step it could not finish, sent or not, as `unavailable`.
 
-## Updating with imports in flight
-
-Apply additive migrations first. While releases overlap, both workers must read every queued plan, receipt and outbox
-payload; deploy readers before emitting a new shape or meaning, and remove old fields only after old workers and
-retained work no longer need them. In particular, do not enable non-default stock units while a worker that assumes
-one default unit can claim them. Never rewrite a pinned job to match today's route.
-
-Adding the first stock-unit dictionary alone advances the enrollment token without rotating the execution epoch.
-Existing jobs keep their pinned operations and units; new requests see the new dictionary. A route stop still closes
-all generations. Other replacements, including changes of issuer, company, operations or locale, require settled work.
-On an interrupted admission, resend the identical request with the same key. A committed delivery is reclaimed after
-its lease expires (normally three minutes); the worker checks uncertain owner receipts before retrying.
-
-Shell reconciles the shop from current owner records on the first authenticated Symmy request after restart, then
-on traffic at most once per 15 minutes per principal in addition to normal read-triggered sweeps. This covers lost
-product watches and pending stock copies. Without a fresh authorized caller it cannot write the shop; no caller key
-is stored on disk.
-
 ## Product, price and stock readiness
 
 A new ERP item needs no per-item OntOS Action. Products, base prices, price-list prices and stock rows of new items are
