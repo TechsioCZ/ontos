@@ -19,6 +19,8 @@ import { symmyIntegrationRelations } from '../../src/db/schema.ts';
 import {
   createdAnswer,
   createdBy,
+  createdVariants,
+  createdWith,
   creationRefused,
   readinessAnswer,
   readinessRefused,
@@ -703,20 +705,42 @@ it.layer(NodeServices.layer)((suite) => {
             call: creation,
             name: 'no first revision',
           },
+          {
+            answer: createdWith(crypto.randomUUID(), createdVariants.twice),
+            call: creation,
+            name: 'the created Variant twice',
+          },
           { answer: readinessAnswer('CONFIRM', true), call: axes, name: 'another step' },
+          {
+            answer: { outcome: 'UNAVAILABLE' },
+            call: axes,
+            name: 'a rolled back and a completed answer',
+            second: readinessAnswer('AXES', true),
+          },
+          {
+            answer: { outcome: 'UNAVAILABLE' },
+            call: axes,
+            name: 'two rolled back answers',
+            second: { outcome: 'UNAVAILABLE' },
+          },
           { answer: stockAnswer([], { binding: null }), call: stock, name: 'a part without its disposition' },
           { answer: skuAnswer({}), call: sku, name: 'a code without its change' },
           { answer: readinessAnswer('AXES', true), authority: anotherRun(), call: axes, name: 'another authority' },
           { answer: readinessRefused, authority: anotherRun(), call: axes, name: 'a refusal of another authority' },
         ];
-        for (const { answer, authority, call, name } of cases) {
+        for (const { answer, authority, call, name, second } of cases) {
           const dead = yield* job(['unproven'], new Map([['unproven', call.action]]));
           const key = crypto.randomUUID();
           yield* dead.pin(['unproven'], key);
           const invocation = {
             actionKey: call.bulk,
             key,
-            reply: { items: [{ itemKey: dead.idOf('unproven'), ...answer }] },
+            reply: {
+              items: (second === undefined ? [answer] : [answer, second]).map((item) => ({
+                itemKey: dead.idOf('unproven'),
+                ...item,
+              })),
+            },
           };
           yield* dead.invoke(
             admin,

@@ -419,6 +419,11 @@ export const releasedJobOwnerCalls = (
           Option.getOrNull(invocation.requestHash) === Option.getOrNull(effect.requestHash),
       ),
     );
+  // A call answers an effect once. Two answers contradict each other, or their reply cannot be read, whatever they say;
+  // so this comes before a rolled back one is left out.
+  if (new Set(found.map(({ effectId }) => effectId)).size !== found.length) {
+    return Option.none();
+  }
   // An item the pinned call rolled back is no invocation of its effect: the owner says it wrote nothing of it.
   const isRolledBack = (invocation: SymmyReleasedJobInvocation) =>
     invocation.status === 'rolled_back' && !invocation.uncompleted && Option.isSome(effectOf(invocation));
@@ -464,7 +469,6 @@ export const releasedJobOwnerCalls = (
   const reconciled = new Map(
     committed.map(({ effectId, invocationId, status }) => [effectId, { invocationId, status }]),
   );
-  const callsUnder = (effectId: string) => invocations.filter((invocation) => invocation.effectId === effectId).length;
   const rejected = new Map<string, string>();
   const refusedAs = new Map<string, CommittedStatus>();
   for (const invocation of invocations) {
@@ -472,7 +476,7 @@ export const releasedJobOwnerCalls = (
       continue;
     }
     const effect = Option.getOrUndefined(effectOf(invocation));
-    if (effect === undefined || callsUnder(effect.effectId) !== 1) {
+    if (effect === undefined) {
       return Option.none();
     }
     const status = refusedStatus(effect, invocation);
@@ -484,7 +488,6 @@ export const releasedJobOwnerCalls = (
     rejected.set(effect.effectId, invocation.actionInvocationId);
   }
   return committed.length + uncommitted.length + rejected.size === invocations.length &&
-    committed.every(({ effectId }) => callsUnder(effectId) === 1) &&
     unfinished.every(
       (effect) =>
         (effect.state !== 'attempting' ||

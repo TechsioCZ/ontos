@@ -1,7 +1,6 @@
 import { AssignSkusBulkResultSchema } from '@app/catalog/actions/assign-skus-bulk';
 import { CreateProductsBulkResultSchema } from '@app/catalog/actions/create-products-bulk';
 import { PrepareSourceProductsBulkResultSchema } from '@app/catalog/actions/prepare-source-products-bulk';
-import type { PrepareSourceProductsBulkResult } from '@app/catalog/actions/prepare-source-products-bulk';
 import { SetProductLocalizedFactsBulkResultSchema } from '@app/catalog/actions/set-product-localized-facts-bulk';
 import { SetVariantLocalizedFactsBulkResultSchema } from '@app/catalog/actions/set-variant-localized-facts-bulk';
 import { ProvisionSourceStockItemsBulkResultSchema } from '@app/inventory/actions/provision-source-stock-items-bulk';
@@ -16,7 +15,10 @@ import {
   provisionedStockItemAnswer,
   readinessStepAnswer,
 } from '../services/symmy-catalog-inventory-bulk-answers.ts';
-import type { SymmyCatalogInventoryBulkAnswer } from '../services/symmy-catalog-inventory-bulk-answers.ts';
+import type {
+  SymmyCatalogInventoryBulkAnswer,
+  SymmyReadinessStep,
+} from '../services/symmy-catalog-inventory-bulk-answers.ts';
 
 type SettledAs = Extract<SymmyCatalogInventoryBulkAnswer, { readonly status: 'settled' }>['settledAs'];
 /** What a committed answer proves of its effect: what the completed command did, or why the owner refused it. */
@@ -45,7 +47,8 @@ const settled = (answer: SymmyCatalogInventoryBulkAnswer): Option.Option<SymmyPr
 /**
  * Catalog writes each item of a call under an id only that call and item have, and names the id that created the
  * Product. The same id is a new Product; another one is a Product an earlier command created. The worker would leave a
- * draft without the revision its readiness starts from unresolved, so a reply without it proves neither.
+ * draft without the revision its readiness starts from unresolved, so a reply without it proves neither. Nor does one
+ * whose Product does not hold the created Variant exactly once, which the worker does not take either.
  */
 const createdProduct = (answer: Schema.Json, callInvocationId: string): Option.Option<SymmyProvenAnswer> =>
   createdItem(answer).pipe(
@@ -53,8 +56,9 @@ const createdProduct = (answer: Schema.Json, callInvocationId: string): Option.O
       if (item.outcome !== 'COMPLETED') {
         return settled(createdProductAnswer(item));
       }
-      const { businessOriginalCreateInvocationId: original, initialVariantRevision } = item.result;
-      if (original === undefined || initialVariantRevision === undefined) {
+      const { businessOriginalCreateInvocationId: original, initialVariantRevision, product, variantId } = item.result;
+      const variants = product.variants.filter((variant) => variant.variantId === variantId);
+      if (original === undefined || initialVariantRevision === undefined || variants.length !== 1) {
         return Option.none();
       }
       return Option.some({
@@ -67,15 +71,10 @@ const createdProduct = (answer: Schema.Json, callInvocationId: string): Option.O
     }),
   );
 
-type ReadinessStep = Extract<
-  PrepareSourceProductsBulkResult['items'][number],
-  { readonly outcome: 'COMPLETED' }
->['result']['step'];
-/** One Action carries every readiness step, and its answer names the step: only the step of the effect answers it. */
-const preparedProduct = (answer: Schema.Json, step: ReadinessStep) =>
+const preparedProduct = (answer: Schema.Json, step: SymmyReadinessStep) =>
   readinessItem(answer).pipe(
-    Option.filter((item) => item.outcome !== 'COMPLETED' || item.result.step === step),
-    Option.flatMap((item) => settled(readinessStepAnswer(item))),
+    Option.flatMap((item) => readinessStepAnswer(item, step)),
+    Option.flatMap(settled),
   );
 
 /**

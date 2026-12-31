@@ -44,6 +44,7 @@ import {
   readinessStepAnswer,
 } from './symmy-catalog-inventory-bulk-answers.ts';
 import type { SymmyBulkCreatedProduct } from './symmy-catalog-inventory-bulk-answers.ts';
+import { symmyJobWorkerUnavailable } from './symmy-job-worker-error.ts';
 
 /** What one owner answer of a command settles an effect as, whether it was asked alone or in a bulk call. */
 export type SymmyOwnerStatus = Exclude<
@@ -374,7 +375,17 @@ const sendPrepareProducts = Effect.fn('SymmyBulkOwnerCalls.prepareProducts')(fun
     requestCorrelation,
     options,
   );
-  return 'items' in reply ? Option.some(reply.items.map(readinessStepAnswer)) : Option.none();
+  if (!('items' in reply)) {
+    return Option.none();
+  }
+  const steps = new Map(payload.items.map((item) => [item.itemKey, item.payload.step]));
+  // An answer to a step that was not sent settles nothing and leaves the call open.
+  const answers = Option.all(
+    reply.items.map((item) =>
+      Option.fromUndefinedOr(steps.get(item.itemKey)).pipe(Option.flatMap((step) => readinessStepAnswer(item, step))),
+    ),
+  );
+  return Option.isSome(answers) ? answers : yield* symmyJobWorkerUnavailable();
 });
 const sendProvisionStockItems = Effect.fn('SymmyBulkOwnerCalls.provisionStockItems')(function* provisionStockItems(
   items: readonly SymmyBulkOwnerItem[],

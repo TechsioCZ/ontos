@@ -2,14 +2,16 @@ import { Schema } from 'effect';
 
 // Items of committed bulk Catalog and Inventory calls, in the form Core saves the reply of their Actions.
 const tenantId = '10000000-0000-4000-8000-000000000001';
+const CATALOG = 'commerce.catalog';
 const refOf = (moduleId: string, resourceType: string, index: number) => ({
   moduleId,
   resourceId: `10000000-0000-4000-8000-0000000000${String(index)}`,
   resourceType: `${moduleId}.${resourceType}`,
   tenantId,
 });
-const productRef = refOf('commerce.catalog', 'product', 15);
-const variantRef = refOf('commerce.catalog', 'variant', 16);
+const productRef = refOf(CATALOG, 'product', 15);
+const variantRef = refOf(CATALOG, 'variant', 16);
+const unitRef = refOf(CATALOG, 'product-unit', 24);
 const variant = { lifecycle: 'ACTIVE', productRef, variantId: variantRef.resourceId, variantRef };
 const product = {
   catalogReady: false,
@@ -27,6 +29,20 @@ const completed = <Result extends Schema.Json>(result: Result) => ({ outcome: 'C
 /** A creation that states these fields besides its Product. */
 export const createdAnswer = (stated: ItemAnswer) =>
   completed({ ...stated, product, variantId: variantRef.resourceId });
+/** The Variants a created Product may state: the created one, another one, or the created one twice. */
+export const createdVariants = {
+  another: [{ ...variant, variantId: productRef.resourceId }],
+  none: [],
+  twice: [variant, variant],
+};
+/** A creation whose Product holds these Variants. */
+export const createdWith = (originalId: string, variants: Schema.Json) =>
+  completed({
+    businessOriginalCreateInvocationId: originalId,
+    initialVariantRevision: 1,
+    product: { ...product, variants },
+    variantId: variantRef.resourceId,
+  });
 /** A creation as Catalog answers it now, with the id that created its Product. */
 export const createdBy = (originalId: string) =>
   createdAnswer({ businessOriginalCreateInvocationId: originalId, initialVariantRevision: 1 });
@@ -52,6 +68,8 @@ const readinessResults = (changed: boolean) => ({
     variant,
     variantRevision: 2,
   },
+  UNIT: { changed, ruleRevision: { revision: 1, rounding: 'UP', step: '1', unit: unitRef }, unit: unitRef },
+  UNTYPED: { changed, decisionRevision: 1, decisionState: 'CONFIRMED', productRef },
 });
 export const readinessAnswer = (step: keyof ReturnType<typeof readinessResults>, changed: boolean) =>
   completed({ result: readinessResults(changed)[step], step });
