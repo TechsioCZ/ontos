@@ -1392,6 +1392,87 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
       expect(row).toMatchObject({ attemptsCount: 1, claimedBy: null, status: 'dead' });
     }),
   );
+  suite.effect(
+    'six maximum-length claims persist six continuations without a crash or retry charge',
+    () =>
+      Effect.gen(function* continueAtBound() {
+        const { adminDatabase, database, tenantId } = yield* tenantFixture;
+        yield* activateConsumer(database, tenantId);
+        const message = yield* insertMessage(database, tenantId);
+        const worker = defineOutboxWorker(
+          { ...makeWorker('consumer.fixture.bounded', { maxAttempts: 1 }).descriptor, maxClaimDurationMs: 1100 },
+          () => Effect.never,
+        );
+        const fixture = yield* publishAuthority(adminDatabase, [worker]);
+        const runtime = makeOutboxRuntime(makeOutboxRepository(database, yield* SecureRandom.SecureRandom, fixture));
+        yield* runtime.matchMessages({ compositionRevision: fixture.revision });
+        for (let n = 0; n < 6; n += 1) {
+          expect(
+            yield* runtime.runCycle({
+              claimOwner: `runtime-${String(n)}`,
+              compositionRevision: fixture.revision,
+              maxDeliveries: 1,
+              registrations: [worker],
+              subscriptions: [worker.descriptor],
+            }),
+          ).toMatchObject({ claimed: 1, dead: 0, failed: 0 });
+        }
+        const [row] = yield* database
+          .select()
+          .from(outboxDeliveries)
+          .where(eq(outboxDeliveries.outboxMessageId, message.messageId));
+        expect(row).toMatchObject({ attemptsCount: 0, claimedBy: null, status: 'pending' });
+        const attempts = yield* database.select().from(outboxAttempts);
+        expect(attempts).toHaveLength(6);
+        expect(attempts.every((attempt) => attempt.finishedAt !== null)).toBe(true);
+      }),
+    { timeout: 60_000 },
+  );
+  suite.effect('four abandoned payment recovery claims followed by progress reset the crash guard', () =>
+    Effect.gen(function* resetCrashLoop() {
+      const { adminDatabase, database, tenantId } = yield* tenantFixture;
+      const { compositionRevision, now, registration, repository } = yield* matchedWorker(
+        adminDatabase,
+        database,
+        tenantId,
+        'payment.core.recover-gateway-operation',
+        { consumerModuleKey: 'payment.core', maxAttempts: 1 },
+      );
+      const take = (n: number) =>
+        repository
+          .claimNext([registration], `runtime-${String(n)}`, advanceDate(now, n * 1001), compositionRevision)
+          .pipe(Effect.map((row) => Option.getOrThrow(row)));
+      for (const n of [0, 1, 2, 3]) {
+        expect((yield* take(n)).attemptNumber).toBe(1);
+      }
+      const progress = yield* take(4);
+      const end = advanceDate(now, 5004);
+      yield* repository.fail(progress, 'continuing', end, end);
+      for (const n of [5, 6, 7, 8, 9]) {
+        expect((yield* take(n)).attemptNumber).toBe(1);
+      }
+    }),
+  );
+  suite.effect('an expired delivery missing its open attempt cannot block the next delivery', () =>
+    Effect.gen(function* isolateBrokenAttempt() {
+      const { adminDatabase, database, tenantId } = yield* tenantFixture;
+      const { compositionRevision, now, registration, repository } = yield* matchedWorker(
+        adminDatabase,
+        database,
+        tenantId,
+        'consumer.fixture.broken-attempt',
+        { messages: 2 },
+      );
+      const first = Option.getOrThrow(yield* repository.claimNext([registration], 'old', now, compositionRevision));
+      yield* database
+        .update(outboxAttempts)
+        .set({ finishedAt: now })
+        .where(eq(outboxAttempts.outboxAttemptId, first.attemptId));
+      const poll = repository.claimNext([registration], 'new', advanceDate(now, 1001), compositionRevision);
+      expect(Option.isNone(yield* poll)).toBe(true);
+      expect(Option.getOrThrow(yield* poll).deliveryId).not.toBe(first.deliveryId);
+    }),
+  );
   suite.effect('claims by due time, then tenant sequence, and an expired lease in its own place', () =>
     Effect.gen(function* claimsInOrder() {
       const { adminDatabase, database, tenantId } = yield* tenantFixture;
@@ -1906,7 +1987,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
     );
   }
 
-  suite.effect('parks an interrupted provider call until reconciliation', () =>
+  suite.effect('refunds an interrupted payment claim for owner recovery', () =>
     Effect.gen(function* providerInterrupted() {
       const { adminDatabase, database, tenantId } = yield* tenantFixture;
       const { compositionRevision, now, registration, repository } = yield* matchedWorker(
@@ -1936,10 +2017,9 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
         .select()
         .from(outboxDeliveries)
         .where(eq(outboxDeliveries.workerKey, registration.descriptor.workerKey));
-      expect(row).toMatchObject({ attemptsCount: 1, claimedBy: null, status: 'dead' });
-      expect(
-        Option.isNone(yield* repository.claimNext([registration], 'new', advanceDate(now, 5000), compositionRevision)),
-      ).toBe(true);
+      expect(row).toMatchObject({ attemptsCount: 0, claimedBy: null, status: 'pending' });
+      const next = Option.getOrThrow(yield* repository.claimNext([registration], 'new', now, compositionRevision));
+      expect(next.attemptNumber).toBe(1);
     }),
   );
   suite.effect('planned stop returns a hung claim immediately and rejects both stale finalizers', () =>
