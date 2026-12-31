@@ -66,7 +66,7 @@ const classificationOf = (product: ProductFixture) => (product.vatRate === 21 ? 
 
 /** One ChangePrice of `p1` the way persistence runs it: locked head, working set, pure evolve, delta write. */
 const changePriceOnce = Effect.fn('TaxClassificationMigration.changePriceOnce')(function* changePriceOnce(
-  tx: Parameters<typeof loadHead>[0],
+  tx: Parameters<typeof persistChange>[0],
   company: { readonly legalEntityId: string; readonly tenantId: string },
   actor: typeof PrincipalRefSchema.Type,
   priceMinor: number,
