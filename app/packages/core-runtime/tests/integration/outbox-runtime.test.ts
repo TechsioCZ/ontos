@@ -40,7 +40,11 @@ import { makeOutboxRepository as makeNativeOutboxRepository, makeOutboxWake } fr
 import { makeNativeOutboxWorkerFixture } from '../support/outbox-worker-native-fixture.ts';
 import { makeOutboxRuntime } from '../../src/outbox/runtime.ts';
 import { makeIsolatedNativeDatabaseFixture } from '../../src/testing/isolated-native-database.ts';
-import { awaitTestCoreOutboxMessageLock, matchTestCoreOutbox } from '../../src/testing/owner-evidence.ts';
+import {
+  awaitTestCoreOutboxMessageLock,
+  matchTestCoreOutbox,
+  testCoreDatabase,
+} from '../../src/testing/owner-evidence.ts';
 import { purgeFixtureRows } from '../support/fixture-cleanup.ts';
 
 const MessageKeySchema = Schema.String.pipe(Schema.brand('MessageKey'));
@@ -806,6 +810,269 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
         .where(eq(outboxMessages.tenantId, tenantId));
       expect(messages.every(({ matchedAt }) => matchedAt !== null)).toBe(true);
     }),
+  );
+  suite.effect('matches a full hundred-message batch with one delivery insert and one message update', () =>
+    Effect.gen(function* batchMatchStatements() {
+      const { adminDatabase, database, tenantId } = yield* tenantFixture;
+      yield* Effect.forEach(Array.from({ length: 100 }), () => insertMessage(database, tenantId), {
+        concurrency: 1,
+        discard: true,
+      });
+      const claimFixture = yield* publishAuthority(adminDatabase, [makeWorker('consumer.fixture.batch')]);
+      const repository = makeOutboxRepository(database, yield* SecureRandom.SecureRandom);
+      const match = yield* statementsOf(
+        repository.matchUnmatched(claimFixture.revision, dateAt('2026-08-03T10:00:00Z')),
+      );
+      expect(match.exit).toStrictEqual(Exit.succeed({ deliveriesCreated: 100, messagesMatched: 100 }));
+      const writes = match.statements.filter((statement) => /^\s*(?:insert|update)\b/iu.test(statement));
+      expect(writes, 'The hundred-message batch writes in two statements instead of two per message').toHaveLength(2);
+      expect(
+        writes.filter((statement) => /\binsert\s+into\b[\s\S]*\boutbox_deliveries\b/iu.test(statement)),
+      ).toHaveLength(1);
+      expect(writes.filter((statement) => /\bupdate\b[\s\S]*\boutbox_messages\b/iu.test(statement))).toHaveLength(1);
+    }),
+  );
+  suite.effect('marks every message matched with one update and no insert when no subscription matches', () =>
+    Effect.gen(function* emptySubscriptionBatch() {
+      const { adminDatabase, database, tenantId } = yield* tenantFixture;
+      yield* Effect.forEach(Array.from({ length: 25 }), () => insertMessage(database, tenantId), {
+        concurrency: 1,
+        discard: true,
+      });
+      const claimFixture = yield* publishAuthority(adminDatabase, []);
+      const repository = makeOutboxRepository(database, yield* SecureRandom.SecureRandom);
+      const match = yield* statementsOf(
+        repository.matchUnmatched(claimFixture.revision, dateAt('2026-08-03T10:00:00Z')),
+      );
+      expect(match.exit).toStrictEqual(Exit.succeed({ deliveriesCreated: 0, messagesMatched: 25 }));
+      const writes = match.statements.filter((statement) => /^\s*(?:insert|update)\b/iu.test(statement));
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toMatch(/^\s*update\b[\s\S]*\boutbox_messages\b/iu);
+      const messages = yield* database
+        .select({ matchedAt: outboxMessages.matchedAt })
+        .from(outboxMessages)
+        .where(eq(outboxMessages.tenantId, tenantId));
+      expect(messages).toHaveLength(25);
+      expect(messages.every(({ matchedAt }) => matchedAt !== null)).toBe(true);
+      const deliveries = yield* database
+        .select({ deliveryId: outboxDeliveries.outboxDeliveryId })
+        .from(outboxDeliveries)
+        .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
+        .where(eq(outboxMessages.tenantId, tenantId));
+      expect(deliveries).toEqual([]);
+    }),
+  );
+  suite.effect('batches more than one thousand fan-out deliveries without duplicating or losing rows', () =>
+    Effect.gen(function* batchesWideFanout() {
+      const { adminDatabase, database, tenantId } = yield* tenantFixture;
+      yield* Effect.forEach(Array.from({ length: 100 }), () => insertMessage(database, tenantId), {
+        concurrency: 1,
+        discard: true,
+      });
+      const workers = Array.from({ length: 12 }, (_, index) =>
+        makeWorker(`consumer.fixture.fanout-${String(index).padStart(2, '0')}`),
+      );
+      const claimFixture = yield* publishAuthority(adminDatabase, workers);
+      const repository = makeOutboxRepository(database, yield* SecureRandom.SecureRandom);
+      const before = yield* database
+        .select({ messageId: outboxMessages.outboxMessageId })
+        .from(outboxMessages)
+        .where(eq(outboxMessages.tenantId, tenantId))
+        .orderBy(asc(outboxMessages.outboxMessageId));
+      const match = yield* statementsOf(
+        repository.matchUnmatched(claimFixture.revision, dateAt('2026-08-03T10:00:00Z')),
+      );
+      expect(match.exit).toStrictEqual(Exit.succeed({ deliveriesCreated: 1200, messagesMatched: 100 }));
+      const writes = match.statements.filter((statement) => /^\s*(?:insert|update)\b/iu.test(statement));
+      expect(writes).toHaveLength(3);
+      expect(
+        writes.filter((statement) => /\binsert\s+into\b[\s\S]*\boutbox_deliveries\b/iu.test(statement)),
+      ).toHaveLength(2);
+      expect(writes.filter((statement) => /\bupdate\b[\s\S]*\boutbox_messages\b/iu.test(statement))).toHaveLength(1);
+      const after = yield* database
+        .select({ matchedAt: outboxMessages.matchedAt, messageId: outboxMessages.outboxMessageId })
+        .from(outboxMessages)
+        .where(eq(outboxMessages.tenantId, tenantId))
+        .orderBy(asc(outboxMessages.outboxMessageId));
+      expect(after.map(({ messageId }) => messageId)).toEqual(before.map(({ messageId }) => messageId));
+      expect(after.every(({ matchedAt }) => matchedAt !== null)).toBe(true);
+      const deliveries = yield* database
+        .select({ messageId: outboxDeliveries.outboxMessageId, workerKey: outboxDeliveries.workerKey })
+        .from(outboxDeliveries)
+        .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
+        .where(eq(outboxMessages.tenantId, tenantId));
+      expect(deliveries).toHaveLength(1200);
+      const workersByMessage = new Map<string, string[]>();
+      for (const delivery of deliveries) {
+        const existing = workersByMessage.get(delivery.messageId);
+        if (existing === undefined) {
+          workersByMessage.set(delivery.messageId, [delivery.workerKey]);
+        } else {
+          existing.push(delivery.workerKey);
+        }
+      }
+      const expectedWorkers = workers.map(({ descriptor }) => descriptor.workerKey).toSorted();
+      expect([...workersByMessage.keys()].toSorted()).toEqual(before.map(({ messageId }) => messageId).toSorted());
+      for (const workersForMessage of workersByMessage.values()) {
+        expect(workersForMessage.toSorted()).toEqual(expectedWorkers);
+      }
+    }),
+  );
+  suite.effect('counts only newly inserted deliveries when a batched message already has a matching delivery', () =>
+    Effect.gen(function* duplicateDeliveryBatch() {
+      const { adminDatabase, database, tenantId } = yield* tenantFixture;
+      const messages = yield* Effect.forEach(Array.from({ length: 3 }), () => insertMessage(database, tenantId), {
+        concurrency: 1,
+      });
+      const firstMessage = Option.getOrThrow(Option.fromNullishOr(messages[0]));
+      const workers = [makeWorker('consumer.fixture.duplicate-alpha'), makeWorker('consumer.fixture.duplicate-beta')];
+      const claimFixture = yield* publishAuthority(adminDatabase, workers);
+      const existingWorker = Option.getOrThrow(Option.fromNullishOr(workers[0]));
+      yield* database.insert(outboxDeliveries).values({
+        consumerModuleKey: existingWorker.descriptor.consumerModuleKey,
+        outboxMessageId: firstMessage.messageId,
+        workerKey: existingWorker.descriptor.workerKey,
+      });
+      const repository = makeOutboxRepository(database, yield* SecureRandom.SecureRandom);
+      const match = yield* statementsOf(
+        repository.matchUnmatched(claimFixture.revision, dateAt('2026-08-03T10:00:00Z')),
+      );
+      expect(match.exit).toStrictEqual(Exit.succeed({ deliveriesCreated: 5, messagesMatched: 3 }));
+      const writes = match.statements.filter((statement) => /^\s*(?:insert|update)\b/iu.test(statement));
+      expect(writes).toHaveLength(2);
+      const deliveries = yield* database
+        .select({ messageId: outboxDeliveries.outboxMessageId, workerKey: outboxDeliveries.workerKey })
+        .from(outboxDeliveries)
+        .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
+        .where(eq(outboxMessages.tenantId, tenantId));
+      expect(deliveries).toHaveLength(6);
+      expect(deliveries.filter(({ messageId }) => messageId === firstMessage.messageId)).toHaveLength(2);
+      const messagesAfter = yield* database
+        .select({ matchedAt: outboxMessages.matchedAt })
+        .from(outboxMessages)
+        .where(eq(outboxMessages.tenantId, tenantId));
+      expect(messagesAfter.every(({ matchedAt }) => matchedAt !== null)).toBe(true);
+    }),
+  );
+  suite.effect('lets concurrent matchers partition a batch without losing or duplicating deliveries', () =>
+    Effect.gen(function* concurrentMatchersPartition() {
+      const { adminDatabase, database, tenantId } = yield* tenantFixture;
+      yield* Effect.forEach(Array.from({ length: 10 }), () => insertMessage(database, tenantId), {
+        concurrency: 1,
+        discard: true,
+      });
+      const workers = [makeWorker('consumer.fixture.concurrent-alpha'), makeWorker('consumer.fixture.concurrent-beta')];
+      const claimFixture = yield* publishAuthority(adminDatabase, workers);
+      const repository = makeOutboxRepository(database, yield* SecureRandom.SecureRandom);
+      const matches = yield* Effect.all(
+        [
+          repository.matchUnmatched(claimFixture.revision, dateAt('2026-08-03T10:00:00Z')),
+          repository.matchUnmatched(claimFixture.revision, dateAt('2026-08-03T10:00:00Z')),
+        ],
+        { concurrency: 2 },
+      );
+      expect(matches.reduce((total, { deliveriesCreated }) => total + deliveriesCreated, 0)).toBe(20);
+      expect(matches.reduce((total, { messagesMatched }) => total + messagesMatched, 0)).toBe(10);
+      const deliveries = yield* database
+        .select({ deliveryId: outboxDeliveries.outboxDeliveryId })
+        .from(outboxDeliveries)
+        .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
+        .where(eq(outboxMessages.tenantId, tenantId));
+      expect(deliveries).toHaveLength(20);
+      const messages = yield* database
+        .select({ matchedAt: outboxMessages.matchedAt })
+        .from(outboxMessages)
+        .where(eq(outboxMessages.tenantId, tenantId));
+      expect(messages).toHaveLength(10);
+      expect(messages.every(({ matchedAt }) => matchedAt !== null)).toBe(true);
+    }),
+  );
+  suite.effect(
+    'rolls back earlier insert batches after a later delivery lock timeout and succeeds on retry',
+    () =>
+      Effect.gen(function* rollbackAndRetryWideFanout() {
+        const { adminDatabase, configuration, database, tenantId } = yield* tenantFixture;
+        yield* Effect.forEach(Array.from({ length: 100 }), () => insertMessage(database, tenantId), {
+          concurrency: 1,
+          discard: true,
+        });
+        const workers = Array.from({ length: 12 }, (_, index) =>
+          makeWorker(`consumer.fixture.retry-${String(index).padStart(2, '0')}`),
+        );
+        const claimFixture = yield* publishAuthority(adminDatabase, workers);
+        const orderedMessages = yield* database
+          .select({ messageId: outboxMessages.outboxMessageId })
+          .from(outboxMessages)
+          .where(eq(outboxMessages.tenantId, tenantId))
+          .orderBy(asc(outboxMessages.createdAt), asc(outboxMessages.outboxMessageId));
+        expect(orderedMessages).toHaveLength(100);
+        const blockedMessage = Option.getOrThrow(Option.fromNullishOr(orderedMessages[83]));
+        const blockedWorker = Option.getOrThrow(Option.fromNullishOr(workers[4]));
+        const staged = yield* Deferred.make<null>();
+        const release = yield* Deferred.make<null>();
+        const blocker = yield* adminDatabase
+          .transaction((transaction) =>
+            Effect.gen(function* holdSecondBatchConflict() {
+              yield* transaction.insert(outboxDeliveries).values({
+                consumerModuleKey: blockedWorker.descriptor.consumerModuleKey,
+                outboxMessageId: blockedMessage.messageId,
+                workerKey: blockedWorker.descriptor.workerKey,
+              });
+              yield* Deferred.succeed(staged, null);
+              yield* Deferred.await(release);
+              return yield* Effect.fail('roll back the staged conflicting delivery' as const);
+            }),
+          )
+          .pipe(Effect.exit, Effect.forkScoped);
+        yield* Deferred.await(staged);
+
+        const reactivity = yield* Reactivity.make;
+        const matcherClient = yield* PgClient.make({
+          maxConnections: 1,
+          url: Redacted.make(configuration.runtime.connectionString),
+        }).pipe(Effect.provideService(Reactivity.Reactivity, reactivity));
+        yield* matcherClient`set statement_timeout = '2s'`;
+        yield* matcherClient`set lock_timeout = '250ms'`;
+        const matcherExecutor = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, matcherClient));
+        const repository = makeOutboxRepository(matcherExecutor, yield* SecureRandom.SecureRandom);
+        const failed = yield* statementsOf(
+          repository.matchUnmatched(claimFixture.revision, dateAt('2026-08-03T10:00:00Z')),
+        );
+        expect(Exit.isFailure(failed.exit)).toBe(true);
+        expect(
+          failed.statements.filter((statement) => /\binsert\s+into\b[\s\S]*\boutbox_deliveries\b/iu.test(statement)),
+        ).toHaveLength(2);
+        expect(
+          failed.statements.filter((statement) => /\bupdate\b[\s\S]*\boutbox_messages\b/iu.test(statement)),
+        ).toHaveLength(0);
+        yield* Deferred.succeed(release, null);
+        expect(Exit.isFailure(yield* Fiber.join(blocker))).toBe(true);
+        yield* matcherClient`set statement_timeout = 0`;
+        yield* matcherClient`set lock_timeout = 0`;
+
+        const messagesAfterFailure = yield* database
+          .select({ matchedAt: outboxMessages.matchedAt })
+          .from(outboxMessages)
+          .where(eq(outboxMessages.tenantId, tenantId));
+        expect(messagesAfterFailure).toHaveLength(100);
+        expect(messagesAfterFailure.every(({ matchedAt }) => matchedAt === null)).toBe(true);
+        const deliveriesAfterFailure = yield* database
+          .select({ deliveryId: outboxDeliveries.outboxDeliveryId })
+          .from(outboxDeliveries)
+          .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
+          .where(eq(outboxMessages.tenantId, tenantId));
+        expect(deliveriesAfterFailure).toEqual([]);
+
+        const retry = yield* repository.matchUnmatched(claimFixture.revision, dateAt('2026-08-03T10:01:00Z'));
+        expect(retry).toStrictEqual({ deliveriesCreated: 1200, messagesMatched: 100 });
+        const deliveriesAfterRetry = yield* database
+          .select({ deliveryId: outboxDeliveries.outboxDeliveryId })
+          .from(outboxDeliveries)
+          .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
+          .where(eq(outboxMessages.tenantId, tenantId));
+        expect(deliveriesAfterRetry).toHaveLength(1200);
+      }),
+    { timeout: 60_000 },
   );
   suite.effect('matches complete authority subscriptions while owner-local consumer processes are offline', () =>
     Effect.gen(function* matchesTheCompleteSubscriptionCatalog() {

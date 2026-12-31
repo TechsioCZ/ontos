@@ -1,6 +1,5 @@
 import { attestNativeOutboxClaim, prepareNativeOutboxClaimAdmission } from './worker-runtime-binding.ts';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
-import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import type { SQL } from 'drizzle-orm';
 import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -22,7 +21,7 @@ import {
   ApplicationCompositionAuthorityError,
   lockApplicationCompositionAuthority,
 } from '../modules/application-composition-authority.ts';
-import type { AnyOutboxWorkerRegistration, OutboxWorkerRetryPolicy } from './definition.ts';
+import type { AnyOutboxWorkerRegistration, OutboxWorkerRetryPolicy, OutboxWorkerSubscription } from './definition.ts';
 import { OutboxDueBoard } from './due-board.ts';
 import type { WatchedOutboxWorker } from './due-board.ts';
 import { OutboxWake } from './wake.ts';
@@ -69,6 +68,55 @@ export interface OutboxClaim {
 }
 const LOST_CLAIM = 'Outbox Worker lease expired before completion';
 const LOST_CLAIM_LIMIT = 5;
+/** Keeps one multi-row delivery insert below PostgreSQL's bound-parameter limit under wide fan-out. */
+const DELIVERY_INSERT_BATCH_SIZE = 1000;
+
+interface PendingOutboxDelivery {
+  readonly consumerModuleKey: string;
+  readonly outboxMessageId: string;
+  readonly workerKey: string;
+}
+
+const pendingOutboxDeliveries = (
+  subscriptions: readonly OutboxWorkerSubscription[],
+  messages: readonly {
+    readonly messageId: string;
+    readonly producerModuleKey: string;
+    readonly topic: string;
+  }[],
+): PendingOutboxDelivery[] => {
+  const deliveries: PendingOutboxDelivery[] = [];
+  for (const message of messages) {
+    for (const subscription of subscriptions) {
+      if (subscription.producerModuleKey === message.producerModuleKey && subscription.topic === message.topic) {
+        deliveries.push({
+          consumerModuleKey: subscription.consumerModuleKey,
+          outboxMessageId: message.messageId,
+          workerKey: subscription.workerKey,
+        });
+      }
+    }
+  }
+  return deliveries;
+};
+
+const outboxDeliveryInsertBatches = (deliveries: readonly PendingOutboxDelivery[]): PendingOutboxDelivery[][] => {
+  const batches: PendingOutboxDelivery[][] = [];
+  for (let offset = 0; offset < deliveries.length; offset += DELIVERY_INSERT_BATCH_SIZE) {
+    batches.push(deliveries.slice(offset, offset + DELIVERY_INSERT_BATCH_SIZE));
+  }
+  return batches;
+};
+
+const insertOutboxDeliveryBatch = (transaction: CoreTransaction, batch: PendingOutboxDelivery[]) =>
+  transaction
+    .insert(outboxDeliveries)
+    .values(batch)
+    .onConflictDoNothing()
+    .returning({ deliveryId: outboxDeliveries.outboxDeliveryId })
+    .pipe(Effect.map((inserted) => inserted.length));
+
+const sumCounts = (counts: readonly number[]): number => counts.reduce((total, count) => total + count, 0);
 
 const OutboxFailureStatusSchema = Schema.Literals(['dead', 'pending']);
 export type OutboxFailureStatus = typeof OutboxFailureStatusSchema.Type;
@@ -348,40 +396,27 @@ export const makeOutboxRepository = (
             .orderBy(asc(outboxMessages.createdAt), asc(outboxMessages.outboxMessageId))
             .limit(100)
             .for('update', { skipLocked: true });
-          const matchMessage = Effect.fn('OutboxRepository.matchMessage')(function* matchNextMessage(
-            messageIndex: number,
-            deliveriesCreated: number,
-          ): Effect.fn.Return<number, EffectDrizzleQueryError> {
-            const message = messages[messageIndex];
-            if (message === undefined) {
-              return deliveriesCreated;
-            }
-            const matches = subscriptions.filter(
-              (subscription) =>
-                subscription.producerModuleKey === message.producerModuleKey && subscription.topic === message.topic,
-            );
-            let nextDeliveriesCreated = deliveriesCreated;
-            if (matches.length > 0) {
-              const inserted = yield* transaction
-                .insert(outboxDeliveries)
-                .values(
-                  matches.map((subscription) => ({
-                    consumerModuleKey: subscription.consumerModuleKey,
-                    outboxMessageId: message.messageId,
-                    workerKey: subscription.workerKey,
-                  })),
-                )
-                .onConflictDoNothing()
-                .returning({ deliveryId: outboxDeliveries.outboxDeliveryId });
-              nextDeliveriesCreated += inserted.length;
-            }
+          const insertBatches = outboxDeliveryInsertBatches(pendingOutboxDeliveries(subscriptions, messages));
+          const insertedCounts = yield* Effect.forEach(
+            insertBatches,
+            (batch) => insertOutboxDeliveryBatch(transaction, batch),
+            { concurrency: 1 },
+          );
+          const deliveriesCreated = sumCounts(insertedCounts);
+          if (messages.length > 0) {
             yield* transaction
               .update(outboxMessages)
               .set({ matchedAt: now })
-              .where(and(eq(outboxMessages.outboxMessageId, message.messageId), isNull(outboxMessages.matchedAt)));
-            return yield* matchMessage(messageIndex + 1, nextDeliveriesCreated);
-          });
-          const deliveriesCreated = yield* matchMessage(0, 0);
+              .where(
+                and(
+                  inArray(
+                    outboxMessages.outboxMessageId,
+                    messages.map(({ messageId }) => messageId),
+                  ),
+                  isNull(outboxMessages.matchedAt),
+                ),
+              );
+          }
           return { deliveriesCreated, messagesMatched: messages.length };
         }),
       )
